@@ -1,0 +1,49 @@
+# Java / Maven
+gateway/target/
+gateway/.mvn/wrapper/maven-wrapper.jar
+*.class
+*.jar
+!docker/
+
+# Python
+policy-service/.venv/
+policy-service/__pycache__/
+policy-service/policy_service/__pycache__/
+policy-service/tests/__pycache__/
+policy-service/policy_service/bandits/__pycache__/
+policy-service/policy_service/reward/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+*.db
+
+# Node / Dashboard
+dashboard/node_modules/
+dashboard/dist/
+dashboard/.vite/
+
+# Environment / secrets — NEVER commit these
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# IDE
+.idea/
+.vscode/
+*.iml
+*.iws
+.DS_Store
+
+# Docker volumes (if accidentally created locally)
+postgres_data/
+redis_data/
+grafana_data/
+
+# Logs
+*.log
+logs/

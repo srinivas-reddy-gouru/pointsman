@@ -1,0 +1,82 @@
+spring:
+  application:
+    name: intelligent-llm-gateway
+  threads:
+    virtual:
+      enabled: true   # Java 21 virtual threads — makes blocking provider HTTP calls cheap
+
+  datasource:
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/${POSTGRES_DB:illg}
+    username: ${POSTGRES_USER:illg}
+    password: ${POSTGRES_PASSWORD:illg}
+    hikari:
+      maximum-pool-size: 20
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+
+  ai:
+    openai:
+      api-key: ${OPENAI_API_KEY:}
+      base-url: ${OPENAI_BASE_URL:https://api.openai.com}
+    anthropic:
+      api-key: ${ANTHROPIC_API_KEY:}
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+
+server:
+  port: 8080
+  tomcat:
+    threads:
+      max: 200
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      show-details: always
+  metrics:
+    export:
+      prometheus:
+        enabled: true
+
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level [%X{requestId}] [%X{tenantId}] %logger{36} - %msg%n"
+  level:
+    io.illg.gateway: DEBUG
+    org.springframework.ai: INFO
+
+# Policy service configuration
+illg:
+  policy:
+    base-url: ${POLICY_SERVICE_URL:http://localhost:8081}
+    timeout-ms: 50
+    circuit-breaker:
+      failure-rate-threshold: 50
+      wait-duration-in-open-state: 10s
+
+  cache:
+    semantic:
+      threshold: 0.92
+      ttl-seconds: 86400       # 24h default for stable Q&A
+      ttl-jitter-percent: 10   # ±10% jitter to prevent thundering herd
+      short-ttl-seconds: 300   # 5min for time-sensitive queries
+
+  providers:
+    openai:
+      max-connections: 120
+      max-idle-time: 60s
+    anthropic:
+      max-connections: 60
+      max-idle-time: 60s

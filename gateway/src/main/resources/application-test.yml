@@ -1,0 +1,14 @@
+spring:
+  ai:
+    openai:
+      api-key: test-key
+    anthropic:
+      api-key: test-key
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+
+illg:
+  policy:
+    base-url: http://localhost:9999  # WireMock stub in tests
+    timeout-ms: 500

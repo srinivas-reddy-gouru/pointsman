@@ -1,0 +1,97 @@
+# Intelligent LLM Gateway
+
+> An open-source LLM gateway with **bandit-based adaptive routing** — built for Java/Spring teams.
+
+[![CI](https://github.com/YOUR_USERNAME/intelligent-ai-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/YOUR_USERNAME/intelligent-ai-gateway/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+[![Java](https://img.shields.io/badge/Java-21-orange.svg)](https://openjdk.org/projects/jdk/21/)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5.x-brightgreen.svg)](https://spring.io/projects/spring-boot)
+
+## What is this?
+
+A production-ready LLM gateway that **learns which model to use** based on actual outcomes — latency, cost, and response quality — rather than hand-written rules.
+
+Unlike every other gateway (LiteLLM, Portkey, Helicone, Bifrost, TensorZero), it ships **bandit-based adaptive routing** as a first-class feature: a Thompson Sampling → LinUCB policy service that continuously improves routing decisions from real traffic feedback.
+
+Built Java-native on Spring Boot 3.5 + Spring AI 1.1 — the stack Fortune 500 Java teams already run.
+
+## Quickstart
+
+```bash
+# Prerequisites: Docker Desktop, Java 21
+git clone https://github.com/YOUR_USERNAME/intelligent-ai-gateway.git
+cd intelligent-ai-gateway
+
+# Set your API keys
+export OPENAI_API_KEY=sk-...
+export ANTHROPIC_API_KEY=sk-ant-...
+
+# Start everything
+docker compose -f docker/docker-compose.yml up
+
+# Test the gateway
+curl localhost:8080/actuator/health
+curl -X POST localhost:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your-virtual-key" \
+  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}]}'
+```
+
+## Features (v0.1 — in progress)
+
+- [x] Monorepo scaffold (Week 1)
+- [ ] OpenAI-compatible `/v1/chat/completions` proxy (Week 2)
+- [ ] Multi-provider: OpenAI + Anthropic + Ollama with fallback (Week 3)
+- [ ] Two-tier semantic cache: exact (SHA256) + semantic (Redis Stack + MiniLM) (Weeks 5–6)
+- [ ] Per-tenant virtual keys with hard budget enforcement (Week 7)
+- [ ] Bandit policy service: Thompson Sampling + ε-greedy (Week 8)
+- [ ] Contextual bandit: LinUCB with prompt features (Week 9)
+- [ ] React dashboard: cost, cache hit rate, per-arm reward (Week 10)
+
+## How it compares
+
+| Feature | This | LiteLLM | Portkey | Helicone | Bifrost | TensorZero |
+|---------|------|---------|---------|----------|---------|------------|
+| Language | Java/Spring | Python | TypeScript | TypeScript | Go | Rust |
+| Adaptive routing | Thompson + LinUCB | Rule-based | Preference | Manual | Rule-based | Schema-based |
+| Semantic cache | Redis Stack | ❌ | ✓ | ❌ | ✓ | ❌ |
+| Multi-tenant | ✓ | ✓ | ✓ | ✓ | ✓ | ❌ |
+| OSS license | Apache 2.0 | MIT | Apache 2.0 | Apache 2.0 | MIT | Apache 2.0 |
+
+**The one thing no one else does:** routing that *learns* from outcome signals.
+
+## Architecture
+
+```
+Client (OpenAI SDK)
+    │ POST /v1/chat/completions
+    ▼
+Gateway (Spring Boot 3.5 / Java 21 / Virtual Threads)
+    ├── VirtualKeyAuthFilter → tenant context
+    ├── SemanticCacheService → L1 exact + L2 semantic (Redis Stack)
+    ├── AdaptiveRouter → PolicyClient (50ms timeout + circuit breaker)
+    │                        │
+    │                   Policy Service (FastAPI / Python 3.12)
+    │                   POST /policy/decide → Thompson / LinUCB
+    │                   POST /policy/reward ← async feedback
+    │
+    ├── OpenAiProvider   (Spring AI)
+    ├── AnthropicProvider (Spring AI)
+    └── OllamaProvider   (Spring AI)
+```
+
+## Roadmap
+
+See [docs/ROADMAP.md](docs/ROADMAP.md).
+
+**v0.2 (Weeks 13–16):** Bedrock + Vertex providers, off-policy evaluation, LLM-as-judge worker  
+**v0.3 (Weeks 17–20):** Guardrails (PII + jailbreak), SOC 2 prep, hosted Pro tier  
+**Future:** Spring Boot 4 + Spring AI 2.0 migration, Neural LinUCB
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). This project is in active development — Week 1 scaffold only.
+
+## License
+
+Apache 2.0. See [LICENSE](LICENSE).
