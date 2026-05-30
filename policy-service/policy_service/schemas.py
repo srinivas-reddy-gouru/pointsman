@@ -1,14 +1,15 @@
 from __future__ import annotations
-from pydantic import BaseModel, Field
-from typing import Optional
+
 import uuid
+
+from pydantic import BaseModel, Field
 
 
 class DecideRequest(BaseModel):
     tenant: str
     task_type: str  # code | summarize | chat | extract
     candidates: list[str] = Field(min_length=1)
-    context: Optional[dict] = None  # week 9: prompt embedding + metadata
+    context: dict | None = None  # week 9: prompt embedding + metadata
 
 
 class DecideResponse(BaseModel):
@@ -23,7 +24,7 @@ class RewardRequest(BaseModel):
     reward: float = Field(ge=0.0, le=1.0)
     latency_ms: int
     cost_usd: float
-    quality_score: Optional[float] = None  # thumbs-up/down or LLM-as-judge; None = default 0.5
+    quality_score: float | None = None  # thumbs-up/down or LLM-as-judge; None = default 0.5
 
 
 class HealthResponse(BaseModel):

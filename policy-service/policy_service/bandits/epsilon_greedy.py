@@ -1,6 +1,6 @@
 """ε-greedy bandit as a baseline comparator to Thompson Sampling."""
 from __future__ import annotations
-import numpy as np
+
 from numpy.random import default_rng
 
 

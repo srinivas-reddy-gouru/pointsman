@@ -5,12 +5,10 @@ Assert that Thompson Sampling accumulates less regret than ε-greedy.
 True arm reward probabilities: arm_0=0.3, arm_1=0.7 (best), arm_2=0.5
 Expected result: Thompson converges to arm_1 faster → lower cumulative regret.
 """
-import numpy as np
-import pytest
 from numpy.random import default_rng
 
-from policy_service.bandits.thompson import ThompsonSampler
 from policy_service.bandits.epsilon_greedy import EpsilonGreedy
+from policy_service.bandits.thompson import ThompsonSampler
 
 TRUE_PROBS = {"arm_0": 0.3, "arm_1": 0.7, "arm_2": 0.5}
 ARMS = list(TRUE_PROBS.keys())

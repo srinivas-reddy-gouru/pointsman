@@ -1,10 +1,12 @@
 from __future__ import annotations
-from fastapi import FastAPI, HTTPException
-from contextlib import asynccontextmanager
-import logging
 
-from .schemas import DecideRequest, DecideResponse, RewardRequest, HealthResponse
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException
+
 from .bandits.registry import BanditRegistry
+from .schemas import DecideRequest, DecideResponse, HealthResponse, RewardRequest
 
 logger = logging.getLogger(__name__)
 

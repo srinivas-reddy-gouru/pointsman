@@ -1,5 +1,7 @@
 from __future__ import annotations
+
 import logging
+
 from .thompson import ThompsonSampler
 
 logger = logging.getLogger(__name__)
