@@ -171,6 +171,13 @@
             <version>3.0.1</version>
             <scope>test</scope>
         </dependency>
+        <!-- H2 in-memory DB — replaces Postgres in the test profile so tests
+             run without Docker. Swap back to Testcontainers when Docker is available. -->
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

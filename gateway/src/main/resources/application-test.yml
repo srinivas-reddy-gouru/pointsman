@@ -1,14 +1,35 @@
 spring:
+  # ── Disable infrastructure auto-configurations that need Docker/running services ──
+  autoconfigure:
+    exclude:
+      # Redis — no Redis running locally; re-enable when Docker is available
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisReactiveAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
+
+  # ── H2 in-memory DB instead of Postgres (no Docker needed for unit tests) ──
+  datasource:
+    url: jdbc:h2:mem:testdb;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    database-platform: org.hibernate.dialect.H2Dialect
+    show-sql: false
+
+  # ── Spring AI — dummy keys; beans are created but never called in unit tests ──
   ai:
     openai:
       api-key: test-key
     anthropic:
       api-key: test-key
-  jpa:
-    hibernate:
-      ddl-auto: create-drop
+    ollama:
+      base-url: http://localhost:11434  # not called in unit tests
 
 illg:
   policy:
-    base-url: http://localhost:9999  # WireMock stub in tests
+    base-url: http://localhost:9999   # WireMock stub in integration tests
     timeout-ms: 500
