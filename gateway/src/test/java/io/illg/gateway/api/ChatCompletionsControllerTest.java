@@ -1,0 +1,217 @@
+package io.illg.gateway.api;
+
+import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+import java.util.List;
+import java.util.Map;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Integration tests for POST /v1/chat/completions.
+ *
+ * <p>WireMock replaces the real OpenAI API so tests are deterministic and require no
+ * network access or API key. Spring AI's {@code base-url} is overridden via
+ * {@link DynamicPropertySource} to point to the WireMock server.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@ActiveProfiles("test")
+class ChatCompletionsControllerTest {
+
+    // ── WireMock — stands in for api.openai.com ────────────────────────────────
+
+    @RegisterExtension
+    static WireMockExtension openAiMock = WireMockExtension.newInstance()
+            .options(wireMockConfig().dynamicPort())
+            .build();
+
+    @DynamicPropertySource
+    static void overrideOpenAiBaseUrl(DynamicPropertyRegistry registry) {
+        // Spring AI appends /v1/chat/completions to this URL
+        registry.add("spring.ai.openai.base-url", openAiMock::baseUrl);
+    }
+
+    // ── Spring fixtures ────────────────────────────────────────────────────────
+
+    @LocalServerPort
+    int port;
+
+    @Autowired
+    TestRestTemplate restTemplate;
+
+    // ── Canned OpenAI responses ────────────────────────────────────────────────
+
+    private static final String OPENAI_CHAT_RESPONSE = """
+            {
+              "id": "chatcmpl-wiremock",
+              "object": "chat.completion",
+              "created": 1700000000,
+              "model": "gpt-4o-mini",
+              "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "Hello! How can I help you today?"},
+                "finish_reason": "stop"
+              }],
+              "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 9,
+                "total_tokens": 19
+              }
+            }
+            """;
+
+    /**
+     * OpenAI SSE stream: two content tokens then DONE.
+     * Each data: line is a JSON chunk; the blank line separates events (SSE spec).
+     */
+    private static final String OPENAI_STREAM_RESPONSE =
+            "data: {\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\"," +
+            "\"created\":1700000000,\"model\":\"gpt-4o-mini\"," +
+            "\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello\"}," +
+            "\"finish_reason\":null}]}\n\n" +
+
+            "data: {\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\"," +
+            "\"created\":1700000000,\"model\":\"gpt-4o-mini\"," +
+            "\"choices\":[{\"index\":0,\"delta\":{\"content\":\" world\"}," +
+            "\"finish_reason\":null}]}\n\n" +
+
+            "data: {\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\"," +
+            "\"created\":1700000000,\"model\":\"gpt-4o-mini\"," +
+            "\"choices\":[{\"index\":0,\"delta\":{}," +
+            "\"finish_reason\":\"stop\"}]}\n\n" +
+
+            "data: [DONE]\n\n";
+
+    // ── Tests ──────────────────────────────────────────────────────────────────
+
+    @Test
+    void nonStreamingReturnsOpenAiShape() {
+        // Arrange
+        openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(OPENAI_CHAT_RESPONSE)));
+
+        var body = Map.of(
+                "model",    "gpt-4o-mini",
+                "messages", List.of(Map.of("role", "user", "content", "Hello")),
+                "stream",   false
+        );
+
+        // Act
+        ResponseEntity<Map> response = postJson("/v1/chat/completions", body);
+
+        // Assert
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody()).containsKey("id");
+        assertThat(response.getBody()).containsKey("choices");
+        assertThat(response.getBody()).containsKey("usage");
+
+        @SuppressWarnings("unchecked")
+        var choices = (List<Map<String, Object>>) response.getBody().get("choices");
+        assertThat(choices).hasSize(1);
+
+        @SuppressWarnings("unchecked")
+        var message = (Map<String, Object>) choices.get(0).get("message");
+        assertThat(message.get("role")).isEqualTo("assistant");
+        assertThat(message.get("content").toString()).isNotBlank();
+    }
+
+    @Test
+    void streamingResponseHasEventStreamContentType() {
+        // Arrange
+        openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "text/event-stream")
+                        .withBody(OPENAI_STREAM_RESPONSE)));
+
+        var body = Map.of(
+                "model",    "gpt-4o-mini",
+                "messages", List.of(Map.of("role", "user", "content", "Hello")),
+                "stream",   true
+        );
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setAccept(List.of(MediaType.TEXT_EVENT_STREAM));
+
+        // Act — use raw String body so we can inspect the SSE text
+        ResponseEntity<String> response = restTemplate.postForEntity(
+                "http://localhost:" + port + "/v1/chat/completions",
+                new HttpEntity<>(body, headers),
+                String.class
+        );
+
+        // Assert
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getHeaders().getContentType())
+                .isNotNull()
+                .satisfies(ct -> assertThat(ct.toString()).contains("text/event-stream"));
+        // The body should contain at least one SSE data line and the terminal [DONE]
+        assertThat(response.getBody()).contains("data:");
+        assertThat(response.getBody()).contains("[DONE]");
+    }
+
+    @Test
+    void missingModelFieldReturns400() {
+        // Arrange — no WireMock stub needed; validation fires before any I/O
+        var body = Map.of(
+                // model is intentionally omitted
+                "messages", List.of(Map.of("role", "user", "content", "Hello"))
+        );
+
+        // Act
+        ResponseEntity<Map> response = postJson("/v1/chat/completions", body);
+
+        // Assert
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).containsKey("error");
+    }
+
+    @Test
+    void emptyMessagesListReturns400() {
+        var body = Map.of(
+                "model",    "gpt-4o-mini",
+                "messages", List.of()
+        );
+
+        ResponseEntity<Map> response = postJson("/v1/chat/completions", body);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).containsKey("error");
+    }
+
+    // ── Utilities ──────────────────────────────────────────────────────────────
+
+    @SuppressWarnings("unchecked")
+    private ResponseEntity<Map> postJson(String path, Object body) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        return restTemplate.postForEntity(
+                "http://localhost:" + port + path,
+                new HttpEntity<>(body, headers),
+                Map.class
+        );
+    }
+}

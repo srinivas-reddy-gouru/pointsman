@@ -20,10 +20,11 @@ spring:
     database-platform: org.hibernate.dialect.H2Dialect
     show-sql: false
 
-  # ── Spring AI — dummy keys; beans are created but never called in unit tests ──
+  # ── Spring AI — dummy keys; base-url overridden per-test via @DynamicPropertySource ──
   ai:
     openai:
       api-key: test-key
+      base-url: http://localhost:0    # placeholder; overridden by WireMock in integration tests
     anthropic:
       api-key: test-key
     ollama:

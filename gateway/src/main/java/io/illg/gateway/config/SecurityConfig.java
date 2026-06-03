@@ -22,6 +22,8 @@ public class SecurityConfig {
                 .requestMatchers("/actuator/health", "/actuator/info", "/actuator/prometheus").permitAll()
                 // Internal diagnostics — open for now; restrict to private network in prod
                 .requestMatchers("/internal/**").permitAll()
+                // Chat completions and other LLM endpoints — open until Week 7 VirtualKeyAuthFilter
+                .requestMatchers("/v1/**").permitAll()
                 // Everything else requires a valid virtual key (Week 7: VirtualKeyAuthFilter)
                 .anyRequest().authenticated()
             );
