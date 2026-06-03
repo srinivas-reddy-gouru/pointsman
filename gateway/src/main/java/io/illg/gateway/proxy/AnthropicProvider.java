@@ -1,0 +1,158 @@
+package io.illg.gateway.proxy;
+
+import io.illg.gateway.api.dto.ChatChunk;
+import io.illg.gateway.api.dto.ChatChoice;
+import io.illg.gateway.api.dto.ChatChoiceDelta;
+import io.illg.gateway.api.dto.ChatCompletionRequest;
+import io.illg.gateway.api.dto.ChatCompletionResponse;
+import io.illg.gateway.api.dto.ChatMessage;
+import io.illg.gateway.api.dto.Usage;
+import io.illg.gateway.routing.LlmProvider;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.ai.anthropic.AnthropicChatModel;
+import org.springframework.ai.anthropic.AnthropicChatOptions;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.stereotype.Service;
+import reactor.core.publisher.Flux;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * LLM provider adapter for Anthropic Claude models.
+ *
+ * <p>Routes all {@code claude-*} model requests. When used as a fallback provider
+ * (i.e., the original request targeted another provider), the {@link ModelRouter}
+ * substitutes a default Claude model so the request is well-formed.
+ *
+ * <p>Anthropic's API <em>requires</em> {@code max_tokens}; if the caller omits it
+ * we default to {@value #DEFAULT_MAX_TOKENS}.
+ */
+@Service
+public class AnthropicProvider implements LlmProvider {
+
+    private static final Logger log    = LoggerFactory.getLogger(AnthropicProvider.class);
+    private static final int DEFAULT_MAX_TOKENS = 4_096;
+
+    private final AnthropicChatModel chatModel;
+
+    public AnthropicProvider(AnthropicChatModel chatModel) {
+        this.chatModel = chatModel;
+    }
+
+    // ── LlmProvider contract ───────────────────────────────────────────────────
+
+    @Override
+    public String name() { return "anthropic"; }
+
+    @Override
+    public boolean supports(String model) {
+        return model != null && model.toLowerCase().startsWith("claude-");
+    }
+
+    // ── Non-streaming ──────────────────────────────────────────────────────────
+
+    @Override
+    public ChatCompletionResponse complete(ChatCompletionRequest req) {
+        log.debug("sync call model={} messages={}", req.model(), req.messages().size());
+        ChatResponse aiResponse = chatModel.call(buildPrompt(req));
+        return mapResponse(aiResponse, req.model());
+    }
+
+    // ── Streaming ──────────────────────────────────────────────────────────────
+
+    @Override
+    public Flux<ChatChunk> stream(ChatCompletionRequest req) {
+        log.debug("stream call model={} messages={}", req.model(), req.messages().size());
+        String chunkId = generateId();
+        long   created = Instant.now().getEpochSecond();
+        return chatModel.stream(buildPrompt(req))
+                .map(aiChunk -> mapChunk(aiChunk, req.model(), chunkId, created))
+                .doOnError(ex -> log.error("streaming error model={}", req.model(), ex));
+    }
+
+    // ── Helpers ────────────────────────────────────────────────────────────────
+
+    private Prompt buildPrompt(ChatCompletionRequest req) {
+        List<Message> messages = req.messages().stream()
+                .map(this::toAiMessage)
+                .toList();
+
+        AnthropicChatOptions.Builder opts = AnthropicChatOptions.builder()
+                .model(req.model())
+                // Anthropic requires max_tokens; use caller's value or our safe default
+                .maxTokens(req.maxTokens() != null ? req.maxTokens() : DEFAULT_MAX_TOKENS);
+
+        if (req.temperature() != null) {
+            opts.temperature(req.temperature());
+        }
+
+        return new Prompt(messages, opts.build());
+    }
+
+    private Message toAiMessage(ChatMessage msg) {
+        return switch (msg.role()) {
+            case "system"    -> new SystemMessage(msg.content());
+            case "assistant" -> new AssistantMessage(msg.content());
+            default          -> new UserMessage(msg.content());
+        };
+    }
+
+    private ChatCompletionResponse mapResponse(ChatResponse aiResponse, String model) {
+        Generation generation = aiResponse.getResult();
+
+        String content     = extractText(generation);
+        String finishReason = extractFinishReason(generation);
+
+        var choice = new ChatChoice(0, new ChatMessage("assistant", content), finishReason);
+
+        Usage usage = null;
+        if (aiResponse.getMetadata() != null && aiResponse.getMetadata().getUsage() != null) {
+            var u = aiResponse.getMetadata().getUsage();
+            int prompt     = u.getPromptTokens()     != null ? u.getPromptTokens()     : 0;
+            int completion = u.getCompletionTokens() != null ? u.getCompletionTokens() : 0;
+            usage = new Usage(prompt, completion, prompt + completion);
+        }
+
+        return new ChatCompletionResponse(
+                generateId(), "chat.completion", Instant.now().getEpochSecond(),
+                model, List.of(choice), usage);
+    }
+
+    private ChatChunk mapChunk(ChatResponse aiChunk, String model, String id, long created) {
+        Generation result = aiChunk.getResult();
+        var delta  = new ChatMessage("assistant", extractText(result));
+        var choice = new ChatChoiceDelta(0, delta, extractFinishReason(result));
+        return new ChatChunk(id, "chat.completion.chunk", created, model, List.of(choice));
+    }
+
+    private static String extractText(Generation g) {
+        return Optional.ofNullable(g)
+                .map(Generation::getOutput)
+                .map(AssistantMessage::getText)
+                .orElse("");
+    }
+
+    private static String extractFinishReason(Generation g) {
+        return Optional.ofNullable(g)
+                .map(Generation::getMetadata)
+                .map(ChatGenerationMetadata::getFinishReason)
+                .map(String::toLowerCase)
+                .filter(s -> !s.isBlank())
+                .orElse(null);
+    }
+
+    private static String generateId() {
+        return "chatcmpl-" + UUID.randomUUID().toString().replace("-", "");
+    }
+}

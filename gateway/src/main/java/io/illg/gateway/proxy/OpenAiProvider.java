@@ -7,6 +7,7 @@ import io.illg.gateway.api.dto.ChatCompletionRequest;
 import io.illg.gateway.api.dto.ChatCompletionResponse;
 import io.illg.gateway.api.dto.ChatMessage;
 import io.illg.gateway.api.dto.Usage;
+import io.illg.gateway.routing.LlmProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -36,7 +37,7 @@ import java.util.UUID;
  * serialises to individual SSE {@code data:} lines.
  */
 @Service
-public class OpenAiProvider {
+public class OpenAiProvider implements LlmProvider {
 
     private static final Logger log = LoggerFactory.getLogger(OpenAiProvider.class);
 
@@ -46,8 +47,22 @@ public class OpenAiProvider {
         this.chatModel = chatModel;
     }
 
+    // ── LlmProvider contract ───────────────────────────────────────────────────
+
+    @Override
+    public String name() { return "openai"; }
+
+    @Override
+    public boolean supports(String model) {
+        if (model == null) return false;
+        String m = model.toLowerCase();
+        return m.startsWith("gpt-") || m.startsWith("o1-") || m.startsWith("o3-")
+               || m.startsWith("chatgpt-");
+    }
+
     // ── Non-streaming ──────────────────────────────────────────────────────────
 
+    @Override
     public ChatCompletionResponse complete(ChatCompletionRequest req) {
         log.debug("sync call model={} messages={}", req.model(), req.messages().size());
         Prompt prompt = buildPrompt(req);
@@ -57,6 +72,7 @@ public class OpenAiProvider {
 
     // ── Streaming ──────────────────────────────────────────────────────────────
 
+    @Override
     public Flux<ChatChunk> stream(ChatCompletionRequest req) {
         log.debug("stream call model={} messages={}", req.model(), req.messages().size());
         Prompt prompt = buildPrompt(req);

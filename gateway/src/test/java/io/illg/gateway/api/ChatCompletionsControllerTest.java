@@ -44,9 +44,12 @@ class ChatCompletionsControllerTest {
             .build();
 
     @DynamicPropertySource
-    static void overrideOpenAiBaseUrl(DynamicPropertyRegistry registry) {
-        // Spring AI appends /v1/chat/completions to this URL
-        registry.add("spring.ai.openai.base-url", openAiMock::baseUrl);
+    static void overrideProviderBaseUrls(DynamicPropertyRegistry registry) {
+        // Spring AI appends /v1/chat/completions to these URLs
+        registry.add("spring.ai.openai.base-url",    openAiMock::baseUrl);
+        // Anthropic bean is created by autoconfigure; point it to WireMock so
+        // context startup succeeds even though these tests don't call Claude models.
+        registry.add("spring.ai.anthropic.base-url", openAiMock::baseUrl);
     }
 
     // ── Spring fixtures ────────────────────────────────────────────────────────
