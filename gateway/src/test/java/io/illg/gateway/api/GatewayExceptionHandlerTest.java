@@ -1,0 +1,169 @@
+package io.illg.gateway.api;
+
+import io.illg.gateway.exception.*;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Unit tests for {@link GatewayExceptionHandler} — no Spring context needed.
+ *
+ * <p>Verifies that each exception type is serialised with the correct HTTP status
+ * code and OpenAI-compatible error envelope:
+ * <pre>
+ * {"error": {"message": "...", "type": "..."}}
+ * </pre>
+ */
+class GatewayExceptionHandlerTest {
+
+    private final GatewayExceptionHandler handler = new GatewayExceptionHandler();
+
+    private static final String PROVIDER = "openai";
+    private static final String MODEL    = "gpt-4o-mini";
+
+    // ── GatewayException dispatch: all 9 subtypes ─────────────────────────────
+
+    @Test
+    void rateLimitExceptionMapsTo429WithRateLimitErrorType() {
+        var response = handler.handleGatewayException(new RateLimitException(PROVIDER, MODEL, null));
+
+        assertStatus(response, HttpStatus.TOO_MANY_REQUESTS);
+        assertErrorType(response, "rate_limit_error");
+    }
+
+    @Test
+    void authenticationExceptionMapsTo401WithAuthenticationErrorType() {
+        var response = handler.handleGatewayException(new AuthenticationException(PROVIDER, MODEL, null));
+
+        assertStatus(response, HttpStatus.UNAUTHORIZED);
+        assertErrorType(response, "authentication_error");
+    }
+
+    @Test
+    void modelNotFoundExceptionMapsTo404WithNotFoundErrorType() {
+        var response = handler.handleGatewayException(new ModelNotFoundException(PROVIDER, MODEL, null));
+
+        assertStatus(response, HttpStatus.NOT_FOUND);
+        assertErrorType(response, "not_found_error");
+    }
+
+    @Test
+    void contextWindowExceededMapsTo400WithContextWindowExceededType() {
+        var response = handler.handleGatewayException(
+                new ContextWindowExceededException(PROVIDER, MODEL, null));
+
+        assertStatus(response, HttpStatus.BAD_REQUEST);
+        assertErrorType(response, "context_window_exceeded");
+    }
+
+    @Test
+    void contentPolicyExceptionMapsTo400WithContentPolicyViolationType() {
+        var response = handler.handleGatewayException(new ContentPolicyException(PROVIDER, MODEL, null));
+
+        assertStatus(response, HttpStatus.BAD_REQUEST);
+        assertErrorType(response, "content_policy_violation");
+    }
+
+    @Test
+    void providerUnavailableExceptionMapsTo503WithProviderUnavailableType() {
+        var response = handler.handleGatewayException(
+                new ProviderUnavailableException(PROVIDER, MODEL, null));
+
+        assertStatus(response, HttpStatus.SERVICE_UNAVAILABLE);
+        assertErrorType(response, "provider_unavailable");
+    }
+
+    @Test
+    void badGatewayExceptionMapsTo502WithProviderErrorType() {
+        var response = handler.handleGatewayException(new BadGatewayException(PROVIDER, MODEL, null));
+
+        assertStatus(response, HttpStatus.BAD_GATEWAY);
+        assertErrorType(response, "provider_error");
+    }
+
+    @Test
+    void providerTimeoutExceptionMapsTo408WithTimeoutErrorType() {
+        var response = handler.handleGatewayException(new ProviderTimeoutException(PROVIDER, MODEL, null));
+
+        assertStatus(response, HttpStatus.REQUEST_TIMEOUT);
+        assertErrorType(response, "timeout_error");
+    }
+
+    @Test
+    void invalidRequestExceptionMapsTo400WithInvalidRequestErrorType() {
+        var response = handler.handleGatewayException(new InvalidRequestException(PROVIDER, MODEL, null));
+
+        assertStatus(response, HttpStatus.BAD_REQUEST);
+        assertErrorType(response, "invalid_request_error");
+    }
+
+    // ── Error envelope shape ──────────────────────────────────────────────────
+
+    @Test
+    void responseBodyHasOpenAiCompatibleErrorEnvelope() {
+        var response = handler.handleGatewayException(new RateLimitException(PROVIDER, MODEL, null));
+        var body     = response.getBody();
+
+        assertThat(body).isNotNull().containsKey("error");
+
+        @SuppressWarnings("unchecked")
+        var errorMap = (Map<String, String>) body.get("error");
+
+        assertThat(errorMap).containsKey("message").containsKey("type");
+        assertThat(errorMap.get("message")).isNotBlank();
+    }
+
+    @Test
+    void errorMessageReflectsExceptionMessage() {
+        var ex       = new RateLimitException(PROVIDER, MODEL, null);
+        var response = handler.handleGatewayException(ex);
+
+        @SuppressWarnings("unchecked")
+        var errorMap = (Map<String, String>) response.getBody().get("error");
+
+        assertThat(errorMap.get("message")).isEqualTo(ex.getMessage());
+    }
+
+    // ── Catch-all handler ─────────────────────────────────────────────────────
+
+    @Test
+    void genericExceptionMapsTo502WithProviderErrorType() {
+        var response = handler.handleGeneric(new RuntimeException("unexpected failure"));
+
+        assertStatus(response, HttpStatus.BAD_GATEWAY);
+        assertErrorType(response, "provider_error");
+    }
+
+    @Test
+    void genericExceptionMessageContainsCauseText() {
+        var response = handler.handleGeneric(new RuntimeException("database crashed"));
+
+        @SuppressWarnings("unchecked")
+        var errorMap = (Map<String, String>) response.getBody().get("error");
+
+        assertThat(errorMap.get("message")).contains("database crashed");
+    }
+
+    @Test
+    void genericHandlerReturnsBadGatewayForNullMessage() {
+        var response = handler.handleGeneric(new RuntimeException((String) null));
+
+        assertStatus(response, HttpStatus.BAD_GATEWAY);
+    }
+
+    // ── Helpers ───────────────────────────────────────────────────────────────
+
+    private static void assertStatus(ResponseEntity<?> response, HttpStatus expected) {
+        assertThat(response.getStatusCode()).isEqualTo(expected);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void assertErrorType(ResponseEntity<Map<String, Object>> response, String expectedType) {
+        var errorMap = (Map<String, String>) response.getBody().get("error");
+        assertThat(errorMap.get("type")).isEqualTo(expectedType);
+    }
+}

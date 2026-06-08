@@ -21,7 +21,10 @@ spring:
     show-sql: false
 
   # ── Spring AI — dummy keys; base-url overridden per-test via @DynamicPropertySource ──
+  # Spring AI retry disabled — Resilience4j handles retries; double-retry causes long hangs.
   ai:
+    retry:
+      max-attempts: 1
     openai:
       api-key: test-key
       base-url: http://localhost:0    # placeholder; overridden by WireMock in integration tests
@@ -39,7 +42,16 @@ illg:
   policy:
     base-url: http://localhost:9999   # WireMock stub in integration tests
     timeout-ms: 500
+  routing:
+    default-provider: openai
+    rules:
+      - provider: openai
+        patterns: ["^gpt-", "^o[13]-", "^chatgpt-"]
+      - provider: anthropic
+        patterns: ["^claude-"]
+      - provider: ollama
+        patterns: ["^llama", "^mistral", "^phi", "^gemma", "^qwen", "^deepseek", "^codellama"]
   providers:
     openai-fallback-model: gpt-4o-mini
-    anthropic-fallback-model: claude-3-haiku-20240307
+    anthropic-fallback-model: claude-haiku-4-5
     ollama-fallback-model: llama3.2

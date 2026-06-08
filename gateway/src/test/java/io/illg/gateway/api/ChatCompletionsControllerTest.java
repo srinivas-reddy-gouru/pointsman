@@ -19,9 +19,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import java.util.List;
 import java.util.Map;
 
-import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
-import static com.github.tomakehurst.wiremock.client.WireMock.post;
-import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.*;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -85,6 +83,51 @@ class ChatCompletionsControllerTest {
      * OpenAI SSE stream: two content tokens then DONE.
      * Each data: line is a JSON chunk; the blank line separates events (SSE spec).
      */
+    /**
+     * OpenAI 429 error response body — triggers RateLimitException in the pipeline.
+     */
+    private static final String OPENAI_429_RESPONSE = """
+            {
+              "error": {
+                "message": "Rate limit reached for model gpt-4o-mini",
+                "type": "tokens",
+                "param": null,
+                "code": "rate_limit_exceeded"
+              }
+            }
+            """;
+
+    /**
+     * OpenAI 500 error response body — triggers BadGatewayException in the pipeline.
+     */
+    private static final String OPENAI_500_RESPONSE = """
+            {
+              "error": {
+                "message": "The server had an error while processing your request.",
+                "type": "server_error",
+                "param": null,
+                "code": null
+              }
+            }
+            """;
+
+    /**
+     * Anthropic success response body for {@code POST /v1/messages}.
+     * Used to verify the fallback chain: OpenAI fails → Anthropic succeeds → client gets 200.
+     */
+    private static final String ANTHROPIC_CHAT_RESPONSE = """
+            {
+              "id": "msg_wiremock",
+              "type": "message",
+              "role": "assistant",
+              "content": [{"type": "text", "text": "Hello from Anthropic fallback!"}],
+              "model": "claude-haiku-4-5",
+              "stop_reason": "end_turn",
+              "stop_sequence": null,
+              "usage": {"input_tokens": 10, "output_tokens": 6}
+            }
+            """;
+
     private static final String OPENAI_STREAM_RESPONSE =
             "data: {\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\"," +
             "\"created\":1700000000,\"model\":\"gpt-4o-mini\"," +
@@ -203,6 +246,90 @@ class ChatCompletionsControllerTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(response.getBody()).containsKey("error");
+    }
+
+    // ── Error handling and fallback chain ─────────────────────────────────────
+
+    /**
+     * OpenAI 429 is a retryable RateLimitException. ModelRouter falls back to Anthropic,
+     * which responds with a 200. Client receives the Anthropic fallback response.
+     */
+    @Test
+    void openAi429FallsBackToAnthropicAndReturns200() {
+        // OpenAI returns 429
+        openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(429)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(OPENAI_429_RESPONSE)));
+
+        // Anthropic (same WireMock, different path) returns success
+        openAiMock.stubFor(post(urlEqualTo("/v1/messages"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(ANTHROPIC_CHAT_RESPONSE)));
+
+        var body = Map.of(
+                "model",    "gpt-4o-mini",  // routes to OpenAI; falls back to Anthropic on 429
+                "messages", List.of(Map.of("role", "user", "content", "Hello")),
+                "stream",   false
+        );
+
+        ResponseEntity<Map> response = postJson("/v1/chat/completions", body);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).containsKey("choices");
+    }
+
+    /**
+     * OpenAI 500 is a retryable BadGatewayException. ModelRouter falls back to Anthropic.
+     */
+    @Test
+    void openAi500FallsBackToAnthropicAndReturns200() {
+        openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(500)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(OPENAI_500_RESPONSE)));
+
+        openAiMock.stubFor(post(urlEqualTo("/v1/messages"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(ANTHROPIC_CHAT_RESPONSE)));
+
+        var body = Map.of(
+                "model",    "gpt-4o-mini",
+                "messages", List.of(Map.of("role", "user", "content", "Hello")),
+                "stream",   false
+        );
+
+        ResponseEntity<Map> response = postJson("/v1/chat/completions", body);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).containsKey("choices");
+    }
+
+    /**
+     * Validation errors return 400 with OpenAI-compatible error envelope.
+     * Verifies the error body shape (not just the status code).
+     */
+    @Test
+    void validationErrorHasOpenAiErrorEnvelopeShape() {
+        var body = Map.of(
+                "model",    "gpt-4o-mini",
+                "messages", List.of()   // empty → @NotEmpty violation
+        );
+
+        ResponseEntity<Map> response = postJson("/v1/chat/completions", body);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+
+        @SuppressWarnings("unchecked")
+        var error = (java.util.Map<String, Object>) response.getBody().get("error");
+        assertThat(error).containsKey("message").containsKey("type");
+        assertThat(error.get("type")).isEqualTo("invalid_request_error");
     }
 
     // ── Utilities ──────────────────────────────────────────────────────────────

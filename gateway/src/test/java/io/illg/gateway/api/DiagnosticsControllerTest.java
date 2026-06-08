@@ -1,0 +1,73 @@
+package io.illg.gateway.api;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.web.servlet.MockMvc;
+
+import static org.hamcrest.Matchers.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+/**
+ * Slice test for {@link DiagnosticsController} using Spring MVC's {@link MockMvc}.
+ *
+ * <p>Exercises {@code GET /internal/thread-info} and asserts:
+ * <ul>
+ *   <li>HTTP 200 (the endpoint is open — no auth required).</li>
+ *   <li>Response contains the four required keys.</li>
+ *   <li>Thread state is {@code "RUNNABLE"} during the test execution.</li>
+ * </ul>
+ */
+@WebMvcTest(DiagnosticsController.class)
+@Import(io.illg.gateway.config.SecurityConfig.class)
+class DiagnosticsControllerTest {
+
+    @Autowired
+    MockMvc mockMvc;
+
+    @Test
+    void threadInfoReturns200() throws Exception {
+        mockMvc.perform(get("/internal/thread-info"))
+               .andExpect(status().isOk());
+    }
+
+    @Test
+    void threadInfoResponseContainsAllRequiredFields() throws Exception {
+        mockMvc.perform(get("/internal/thread-info"))
+               .andExpect(status().isOk())
+               .andExpect(jsonPath("$.name").exists())
+               .andExpect(jsonPath("$.isVirtual").exists())
+               .andExpect(jsonPath("$.threadId").exists())
+               .andExpect(jsonPath("$.state").exists());
+    }
+
+    @Test
+    void threadInfoStateIsRunnable() throws Exception {
+        mockMvc.perform(get("/internal/thread-info"))
+               .andExpect(status().isOk())
+               .andExpect(jsonPath("$.state").value("RUNNABLE"));
+    }
+
+    @Test
+    void threadInfoResponseIsJson() throws Exception {
+        mockMvc.perform(get("/internal/thread-info"))
+               .andExpect(status().isOk())
+               .andExpect(content().contentTypeCompatibleWith("application/json"));
+    }
+
+    @Test
+    void threadInfoThreadIdIsPositive() throws Exception {
+        mockMvc.perform(get("/internal/thread-info"))
+               .andExpect(status().isOk())
+               .andExpect(jsonPath("$.threadId").value(greaterThan(0)));
+    }
+
+    @Test
+    void threadInfoNameIsNotBlank() throws Exception {
+        mockMvc.perform(get("/internal/thread-info"))
+               .andExpect(status().isOk())
+               .andExpect(jsonPath("$.name").value(not(emptyString())));
+    }
+}

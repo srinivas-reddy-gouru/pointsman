@@ -1,0 +1,52 @@
+# ── Provider routing rules ────────────────────────────────────────────────────
+#
+# Rules are evaluated top-to-bottom; the FIRST matching pattern wins.
+# Patterns are case-insensitive regular expressions anchored to the start of the
+# model name (use "^" explicitly if you want strict prefix matching).
+#
+# To add a new model family:
+#   1. Add a pattern line under the correct provider block — no Java change needed.
+#
+# To add a new provider:
+#   1. Add a "- provider: <name>" block here.
+#   2. Create a @Service implementing LlmProvider with name() == "<name>".
+#   That's it — ModelRouter and StaticRulesRouter need no modification.
+#
+# Week 8 note:
+#   AdaptiveRouter (bandit-based) will replace StaticRulesRouter as the active
+#   RouterStrategy. These rules will remain as the static fallback used whenever
+#   the policy service is unreachable.
+# ─────────────────────────────────────────────────────────────────────────────
+
+illg:
+  routing:
+    # Provider used when no rule matches the requested model name
+    default-provider: openai
+
+    rules:
+      # ── OpenAI ──────────────────────────────────────────────────────────────
+      - provider: openai
+        patterns:
+          - "^gpt-"        # gpt-4o, gpt-4o-mini, gpt-4-turbo, …
+          - "^o[13]-"      # o1-mini, o1-preview, o3-mini, …
+          - "^chatgpt-"    # chatgpt-4o-latest
+
+      # ── Anthropic ───────────────────────────────────────────────────────────
+      - provider: anthropic
+        patterns:
+          - "^claude-"     # claude-haiku-4-5, claude-sonnet-4-5, claude-opus-4-5, …
+
+      # ── Ollama (local) ───────────────────────────────────────────────────────
+      - provider: ollama
+        patterns:
+          - "^llama"       # llama3.2, llama3.1:70b, …
+          - "^mistral"     # mistral, mistral-nemo, …
+          - "^phi"         # phi3, phi3.5, …
+          - "^gemma"       # gemma2, gemma2:27b, …
+          - "^qwen"        # qwen2.5, qwen2.5-coder, …
+          - "^deepseek"    # deepseek-r1, deepseek-coder-v2, …
+          - "^codellama"   # codellama, …
+          - "^vicuna"
+          - "^orca"
+          - "^neural-chat"
+          - "^stablelm"

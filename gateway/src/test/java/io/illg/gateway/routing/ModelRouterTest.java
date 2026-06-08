@@ -7,6 +7,9 @@ import io.illg.gateway.api.dto.ChatCompletionRequest;
 import io.illg.gateway.api.dto.ChatCompletionResponse;
 import io.illg.gateway.api.dto.ChatMessage;
 import io.illg.gateway.config.ProviderProperties;
+import io.illg.gateway.config.RoutingProperties;
+import io.illg.gateway.exception.ContextWindowExceededException;
+import io.illg.gateway.exception.RateLimitException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -20,18 +23,18 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.*;
 
 /**
  * Unit tests for provider selection and fallback chain logic in {@link ModelRouter}.
  *
- * <p>All three providers are mocked so tests run without network or Spring context.
+ * <p>All three providers are mocked. Routing decisions come from a real
+ * {@link StaticRulesRouter} built from an in-memory {@link RoutingProperties} —
+ * this exercises the YAML → compiled-pattern pipeline without a Spring context.
  *
- * <p>LENIENT strictness is used because {@code supports()} is stubbed for all providers in
- * {@code @BeforeEach}, but Java's {@code Stream.filter().findFirst()} short-circuits —
- * not every provider's {@code supports()} is called for every test.
+ * <p>LENIENT strictness is kept because {@link LlmProvider#supports} stubs are
+ * needed for model-substitution in the fallback path, but not every test triggers
+ * a fallback.
  */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -47,8 +50,22 @@ class ModelRouterTest {
             "gpt-4o-mini", "claude-haiku-4-5", "llama3.2");
 
     /**
-     * No-wait retry so fallback tests run fast.
-     * maxAttempts=1 means each provider is tried once before failing over.
+     * Real StaticRulesRouter built from in-memory properties — tests the full
+     * YAML → compiled-pattern → provider-name pipeline.
+     */
+    private static final RouterStrategy ROUTER_STRATEGY = new StaticRulesRouter(
+            new RoutingProperties(
+                    List.of(
+                            new RoutingProperties.RoutingRule("openai",    List.of("^gpt-", "^o[13]-", "^chatgpt-")),
+                            new RoutingProperties.RoutingRule("anthropic", List.of("^claude-")),
+                            new RoutingProperties.RoutingRule("ollama",    List.of("^llama", "^mistral", "^phi"))
+                    ),
+                    "openai"   // default provider
+            )
+    );
+
+    /**
+     * No-wait retry: each provider is tried once before failing over.
      */
     private static final RetryRegistry NO_WAIT_RETRY =
             RetryRegistry.of(RetryConfig.custom().maxAttempts(1).build());
@@ -59,7 +76,7 @@ class ModelRouterTest {
         when(anthropicProvider.name()).thenReturn("anthropic");
         when(ollamaProvider.name()).thenReturn("ollama");
 
-        // Realistic prefix-based supports() for each mock
+        // supports() is used only for model-substitution during fallback (not for routing).
         when(openAiProvider.supports(any())).thenAnswer(i -> {
             String m = ((String) i.getArgument(0)).toLowerCase();
             return m.startsWith("gpt-") || m.startsWith("o1-") || m.startsWith("o3-");
@@ -73,12 +90,13 @@ class ModelRouterTest {
 
         router = new ModelRouter(
                 List.of(openAiProvider, anthropicProvider, ollamaProvider),
+                ROUTER_STRATEGY,
                 CircuitBreakerRegistry.ofDefaults(),
                 NO_WAIT_RETRY,
                 PROPS);
     }
 
-    // ── Provider selection ─────────────────────────────────────────────────────
+    // ── Provider selection via StaticRulesRouter ───────────────────────────────
 
     @Test
     void routesGptToOpenAi() {
@@ -124,19 +142,17 @@ class ModelRouterTest {
     }
 
     /**
-     * An unknown model defaults to the first registered provider (OpenAI).
-     * Because OpenAI doesn't {@code supports("unknown-model-xyz")}, the router
-     * substitutes the configured fallback model ("gpt-4o-mini").
+     * An unknown model falls back to the default provider (openai) per YAML config.
+     * Because OpenAI's {@code supports()} returns false for "unknown-model-xyz",
+     * the model is substituted with the configured openai fallback model ("gpt-4o-mini").
      */
     @Test
     void unknownModelDefaultsToOpenAiWithFallbackModel() {
-        // The substituted request that actually reaches the provider
         var effectiveReq = request(PROPS.openaiFallbackModel());  // "gpt-4o-mini"
         var resp         = dummyResponse(PROPS.openaiFallbackModel());
         when(openAiProvider.complete(effectiveReq)).thenReturn(resp);
 
-        var result = router.complete(request("unknown-model-xyz"));
-        assertThat(result).isSameAs(resp);
+        assertThat(router.complete(request("unknown-model-xyz"))).isSameAs(resp);
     }
 
     // ── Fallback chain ─────────────────────────────────────────────────────────
@@ -165,7 +181,41 @@ class ModelRouterTest {
                 .hasMessageContaining("All providers exhausted");
     }
 
-    // ── selectPrimary (package-private, tested directly) ──────────────────────
+    /**
+     * A retryable error (rate-limit) should continue the fallback chain.
+     */
+    @Test
+    void retryableErrorContinuesFallbackChain() {
+        var req         = request("gpt-4o-mini");
+        var fallbackReq = request(PROPS.anthropicFallbackModel());
+        var resp        = dummyResponse(PROPS.anthropicFallbackModel());
+
+        when(openAiProvider.complete(req))
+                .thenThrow(new RateLimitException("openai", "gpt-4o-mini", null));
+        when(anthropicProvider.complete(fallbackReq)).thenReturn(resp);
+
+        assertThat(router.complete(req)).isSameAs(resp);
+        verify(anthropicProvider).complete(fallbackReq);
+    }
+
+    /**
+     * A non-retryable error (context window exceeded) must NOT trigger the fallback
+     * chain — the same prompt would fail at every other provider for the same reason.
+     */
+    @Test
+    void nonRetryableErrorSkipsFallbackChain() {
+        when(openAiProvider.complete(any()))
+                .thenThrow(new ContextWindowExceededException("openai", "gpt-4o-mini", null));
+
+        assertThatThrownBy(() -> router.complete(request("gpt-4o-mini")))
+                .isInstanceOf(RuntimeException.class);
+
+        // Anthropic and Ollama must never be called
+        verify(anthropicProvider, never()).complete(any());
+        verify(ollamaProvider,    never()).complete(any());
+    }
+
+    // ── selectPrimary via RouterStrategy ──────────────────────────────────────
 
     @Test
     void selectPrimaryPicksCorrectProvider() {

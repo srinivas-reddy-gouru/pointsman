@@ -5,6 +5,9 @@ spring:
     virtual:
       enabled: true   # Java 21 virtual threads — makes blocking provider HTTP calls cheap
 
+  config:
+    import: "classpath:routing.yml"   # provider routing rules — edit without touching Java
+
   # ── Redis excluded until Week 5 (semantic cache) ──────────────────────────
   autoconfigure:
     exclude:

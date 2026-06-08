@@ -7,6 +7,8 @@ import io.illg.gateway.api.dto.ChatCompletionRequest;
 import io.illg.gateway.api.dto.ChatCompletionResponse;
 import io.illg.gateway.api.dto.ChatMessage;
 import io.illg.gateway.api.dto.Usage;
+import io.illg.gateway.exception.GatewayException;
+import io.illg.gateway.exception.ProviderExceptionMapper;
 import io.illg.gateway.routing.LlmProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -50,9 +52,11 @@ public class OllamaProvider implements LlmProvider {
     );
 
     private final OllamaChatModel chatModel;
+    private final ProviderExceptionMapper exceptionMapper;
 
-    public OllamaProvider(OllamaChatModel chatModel) {
+    public OllamaProvider(OllamaChatModel chatModel, ProviderExceptionMapper exceptionMapper) {
         this.chatModel = chatModel;
+        this.exceptionMapper = exceptionMapper;
     }
 
     // ── LlmProvider contract ───────────────────────────────────────────────────
@@ -72,8 +76,14 @@ public class OllamaProvider implements LlmProvider {
     @Override
     public ChatCompletionResponse complete(ChatCompletionRequest req) {
         log.debug("sync call model={} messages={}", req.model(), req.messages().size());
-        ChatResponse aiResponse = chatModel.call(buildPrompt(req));
-        return mapResponse(aiResponse, req.model());
+        try {
+            ChatResponse aiResponse = chatModel.call(buildPrompt(req));
+            return mapResponse(aiResponse, req.model());
+        } catch (GatewayException ge) {
+            throw ge;  // already typed — pass through
+        } catch (Exception ex) {
+            throw exceptionMapper.map(name(), req.model(), ex);
+        }
     }
 
     // ── Streaming ──────────────────────────────────────────────────────────────
@@ -85,6 +95,8 @@ public class OllamaProvider implements LlmProvider {
         long   created = Instant.now().getEpochSecond();
         return chatModel.stream(buildPrompt(req))
                 .map(aiChunk -> mapChunk(aiChunk, req.model(), chunkId, created))
+                .onErrorMap(ex -> !(ex instanceof GatewayException),
+                        ex -> exceptionMapper.map(name(), req.model(), ex))
                 .doOnError(ex -> log.error("streaming error model={}", req.model(), ex));
     }
 

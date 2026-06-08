@@ -18,26 +18,24 @@ import java.util.List;
 import java.util.function.Supplier;
 
 /**
- * Routes a {@link ChatCompletionRequest} to the correct upstream provider based on
- * model name prefix and executes a fallback chain when the primary provider fails.
+ * Routes a {@link ChatCompletionRequest} to the correct upstream provider and
+ * executes a fallback chain when the primary provider fails.
  *
- * <h2>Routing rules</h2>
- * <table>
- *   <tr><th>Model prefix</th><th>Primary provider</th></tr>
- *   <tr><td>{@code gpt-*}, {@code o1-*}, {@code o3-*}</td><td>OpenAI</td></tr>
- *   <tr><td>{@code claude-*}</td><td>Anthropic</td></tr>
- *   <tr><td>{@code llama*}, {@code mistral*}, {@code phi*}, …</td><td>Ollama</td></tr>
- *   <tr><td>(unknown)</td><td>OpenAI (default)</td></tr>
- * </table>
+ * <h2>Routing</h2>
+ * <p>Delegates primary-provider selection entirely to {@link RouterStrategy}.
+ * The current implementation is {@link StaticRulesRouter} (YAML regex rules).
+ * Week 8 swaps in {@code AdaptiveRouter} (bandit-based) without changing this class.
  *
  * <h2>Fallback chain</h2>
- * OpenAI → Anthropic → Ollama.  On 4xx/5xx or timeout the next provider in the
- * chain is tried with a <em>default model</em> substituted for that provider
- * (configurable via {@code illg.providers.*}).
+ * <p>On provider failure the remaining providers are tried in registration order,
+ * each with a substituted fallback model (configurable via {@code illg.providers.*}).
+ * Non-retryable errors (context window exceeded, content policy, bad request) skip
+ * the fallback chain — retrying with the same prompt at another provider would fail
+ * for the same reason.
  *
  * <h2>Resilience4j</h2>
- * Each provider call is wrapped with a per-provider {@link CircuitBreaker} and
- * {@link Retry}. Instance names match {@link LlmProvider#name()} (e.g. "openai").
+ * <p>Each provider call is wrapped with a per-provider {@link CircuitBreaker} and
+ * {@link Retry}. Instance names match {@link LlmProvider#name()} (e.g. {@code "openai"}).
  * If no named instance exists in the registry the library falls back to defaults.
  */
 @Service
@@ -46,25 +44,35 @@ public class ModelRouter {
     private static final Logger log = LoggerFactory.getLogger(ModelRouter.class);
 
     private final List<LlmProvider>      providers;
+    private final RouterStrategy         routerStrategy;
     private final CircuitBreakerRegistry cbRegistry;
     private final RetryRegistry          retryRegistry;
     private final ProviderProperties     props;
 
     public ModelRouter(List<LlmProvider> providers,
+                       RouterStrategy routerStrategy,
                        CircuitBreakerRegistry cbRegistry,
                        RetryRegistry retryRegistry,
                        ProviderProperties props) {
-        this.providers    = providers;
-        this.cbRegistry   = cbRegistry;
-        this.retryRegistry = retryRegistry;
-        this.props         = props;
-        log.info("ModelRouter initialised with providers: {}",
-                providers.stream().map(LlmProvider::name).toList());
+        this.providers      = providers;
+        this.routerStrategy = routerStrategy;
+        this.cbRegistry     = cbRegistry;
+        this.retryRegistry  = retryRegistry;
+        this.props          = props;
+        log.info("ModelRouter initialised with providers: {} | strategy: {}",
+                providers.stream().map(LlmProvider::name).toList(),
+                routerStrategy.getClass().getSimpleName());
     }
 
     // ── Public API ─────────────────────────────────────────────────────────────
 
-    /** Non-streaming: try primary, then each fallback in order. */
+    /**
+     * Non-streaming: try the primary provider, then each fallback in order.
+     *
+     * <p>Non-retryable {@link io.illg.gateway.exception.GatewayException}s
+     * (context-window exceeded, content-policy violation, bad request) short-circuit
+     * the fallback chain immediately — the same prompt would fail at every provider.
+     */
     public ChatCompletionResponse complete(ChatCompletionRequest request) {
         LlmProvider primary = selectPrimary(request.model());
         List<LlmProvider> chain = buildFallbackChain(primary);
@@ -74,6 +82,15 @@ public class ModelRouter {
             ChatCompletionRequest effectiveReq = substituteModel(request, provider);
             try {
                 return resilientComplete(provider, effectiveReq);
+            } catch (io.illg.gateway.exception.GatewayException ge) {
+                log.warn("Provider {} failed for model={} [{}]: {}",
+                        provider.name(), effectiveReq.model(),
+                        ge.getClass().getSimpleName(), ge.getMessage());
+                lastException = ge;
+                if (!ge.isRetryable()) {
+                    log.debug("Error is non-retryable — skipping remaining fallback providers");
+                    break;
+                }
             } catch (Exception ex) {
                 log.warn("Provider {} failed for model={}: {}",
                         provider.name(), effectiveReq.model(), ex.getMessage());
@@ -101,14 +118,19 @@ public class ModelRouter {
 
     // ── Provider selection ─────────────────────────────────────────────────────
 
+    /**
+     * Asks {@link RouterStrategy} for the provider name, then looks up the matching
+     * {@link LlmProvider} bean. Falls back to the first registered provider if the
+     * strategy returns a name that has no matching bean (configuration mismatch).
+     */
     LlmProvider selectPrimary(String model) {
+        String providerName = routerStrategy.selectProvider(model);
         return providers.stream()
-                .filter(p -> p.supports(model))
+                .filter(p -> p.name().equals(providerName))
                 .findFirst()
                 .orElseGet(() -> {
-                    // Unknown model → default to the first registered provider (OpenAI)
-                    log.warn("No provider claims model='{}'; defaulting to {}", model,
-                            providers.getFirst().name());
+                    log.warn("RouterStrategy selected provider='{}' for model='{}' but no bean found; "
+                            + "defaulting to '{}'", providerName, model, providers.getFirst().name());
                     return providers.getFirst();
                 });
     }

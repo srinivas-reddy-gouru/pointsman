@@ -1,5 +1,6 @@
 package io.illg.gateway.api;
 
+import io.illg.gateway.exception.GatewayException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -20,15 +21,49 @@ import java.util.Map;
  * {
  *   "error": {
  *     "message": "...",
- *     "type":    "..."
+ *     "type":    "rate_limit_error"
  *   }
  * }
  * </pre>
+ *
+ * <h2>Exception routing</h2>
+ * <ol>
+ *   <li>{@link GatewayException} subclasses — typed provider errors; HTTP status and
+ *       error type come directly from the exception (set by
+ *       {@link io.illg.gateway.exception.ProviderExceptionMapper}).</li>
+ *   <li>{@link MethodArgumentNotValidException} — validation failures on the request DTO; always 400.</li>
+ *   <li>{@link Exception} catch-all — unexpected errors; always 502.</li>
+ * </ol>
  */
 @RestControllerAdvice
 public class GatewayExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GatewayExceptionHandler.class);
+
+    // ── Typed provider exceptions ──────────────────────────────────────────────
+
+    /**
+     * Handles all {@link GatewayException} subtypes.
+     *
+     * <p>The HTTP status and OpenAI error-type string are carried on the exception itself,
+     * set by {@link io.illg.gateway.exception.ProviderExceptionMapper} at the provider layer.
+     * This handler just serialises them — no status-code logic here.
+     */
+    @ExceptionHandler(GatewayException.class)
+    public ResponseEntity<Map<String, Object>> handleGatewayException(GatewayException ex) {
+        // Log at WARN for retryable (transient), ERROR for non-retryable (client/auth issues)
+        if (ex.isRetryable()) {
+            log.warn("Provider error [{}]: {}", ex.getClass().getSimpleName(), ex.getMessage());
+        } else {
+            log.error("Non-retryable provider error [{}]: {}", ex.getClass().getSimpleName(), ex.getMessage());
+        }
+        return errorResponse(
+                HttpStatus.resolve(ex.getHttpStatus()),
+                ex.getMessage(),
+                ex.getErrorType());
+    }
+
+    // ── Request validation ─────────────────────────────────────────────────────
 
     /** Validation failures on the request DTO — 400 Bad Request. */
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -43,10 +78,18 @@ public class GatewayExceptionHandler {
         return errorResponse(HttpStatus.BAD_REQUEST, firstMessage, "invalid_request_error");
     }
 
-    /** Catch-all — 502 so the caller knows the upstream LLM is at fault, not the gateway. */
+    // ── Catch-all ──────────────────────────────────────────────────────────────
+
+    /**
+     * Catch-all for any exception not already mapped to a {@link GatewayException}.
+     *
+     * <p>Returns 502 so the caller knows the upstream is at fault, not the gateway itself.
+     * In practice this should rarely fire — every provider call is wrapped by
+     * {@link io.illg.gateway.exception.ProviderExceptionMapper}.
+     */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleGeneric(Exception ex) {
-        log.error("Unhandled gateway exception", ex);
+        log.error("Unexpected gateway exception — provider layer should have mapped this", ex);
         return errorResponse(HttpStatus.BAD_GATEWAY,
                 "The upstream provider returned an error: " + ex.getMessage(),
                 "provider_error");
@@ -56,6 +99,7 @@ public class GatewayExceptionHandler {
 
     private static ResponseEntity<Map<String, Object>> errorResponse(
             HttpStatus status, String message, String type) {
+        if (status == null) status = HttpStatus.BAD_GATEWAY;
         return ResponseEntity.status(status)
                 .body(Map.of("error", Map.of("message", message, "type", type)));
     }
