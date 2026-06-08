@@ -6,9 +6,11 @@ import io.github.resilience4j.retry.RetryRegistry;
 import io.illg.gateway.api.dto.ChatCompletionRequest;
 import io.illg.gateway.api.dto.ChatCompletionResponse;
 import io.illg.gateway.api.dto.ChatMessage;
+import io.illg.gateway.config.ModelAliasProperties;
 import io.illg.gateway.config.ProviderProperties;
 import io.illg.gateway.config.RoutingProperties;
 import io.illg.gateway.exception.ContextWindowExceededException;
+import io.illg.gateway.exception.ModelNotFoundException;
 import io.illg.gateway.exception.RateLimitException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +21,7 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -48,6 +51,17 @@ class ModelRouterTest {
 
     private static final ProviderProperties PROPS = new ProviderProperties(
             "gpt-4o-mini", "claude-haiku-4-5", "llama3.2");
+
+    /** No-op resolver — tests that don't exercise alias logic use this. */
+    private static final ModelAliasResolver NO_OP_RESOLVER =
+            new ModelAliasResolver(new ModelAliasProperties(Map.of()));
+
+    /** Resolver with a couple of known aliases for alias-specific tests. */
+    private static final ModelAliasResolver ALIAS_RESOLVER =
+            new ModelAliasResolver(new ModelAliasProperties(Map.of(
+                    "claude-3-haiku-20240307", "claude-haiku-4-5",
+                    "gpt-4",                  "gpt-4o"
+            )));
 
     /**
      * Real StaticRulesRouter built from in-memory properties — tests the full
@@ -93,7 +107,8 @@ class ModelRouterTest {
                 ROUTER_STRATEGY,
                 CircuitBreakerRegistry.ofDefaults(),
                 NO_WAIT_RETRY,
-                PROPS);
+                PROPS,
+                NO_OP_RESOLVER);
     }
 
     // ── Provider selection via StaticRulesRouter ───────────────────────────────
@@ -222,6 +237,149 @@ class ModelRouterTest {
         assertThat(router.selectPrimary("gpt-4o-mini").name()).isEqualTo("openai");
         assertThat(router.selectPrimary("claude-opus-4-5").name()).isEqualTo("anthropic");
         assertThat(router.selectPrimary("mistral").name()).isEqualTo("ollama");
+    }
+
+    // ── Alias resolution ───────────────────────────────────────────────────────
+
+    /**
+     * A deprecated Anthropic model ID is resolved to the canonical form before routing.
+     * The effective request sent to the provider uses the canonical model name.
+     */
+    @Test
+    void deprecatedModelAliasIsResolvedBeforeRouting() {
+        var aliasRouter = new ModelRouter(
+                List.of(openAiProvider, anthropicProvider, ollamaProvider),
+                ROUTER_STRATEGY,
+                CircuitBreakerRegistry.ofDefaults(),
+                NO_WAIT_RETRY,
+                PROPS,
+                ALIAS_RESOLVER);
+
+        // Client sends the old deprecated name
+        var clientReq     = request("claude-3-haiku-20240307");
+        // Anthropic receives the canonical name
+        var canonicalReq  = request("claude-haiku-4-5");
+        var resp          = dummyResponse("claude-haiku-4-5");
+
+        when(anthropicProvider.complete(canonicalReq)).thenReturn(resp);
+
+        assertThat(aliasRouter.complete(clientReq)).isSameAs(resp);
+        // Must be called with the canonical model, not the deprecated name
+        verify(anthropicProvider).complete(canonicalReq);
+        verify(openAiProvider,  never()).complete(any());
+        verify(ollamaProvider,  never()).complete(any());
+    }
+
+    @Test
+    void gpt4AliasIsResolvedToGpt4o() {
+        var aliasRouter = new ModelRouter(
+                List.of(openAiProvider, anthropicProvider, ollamaProvider),
+                ROUTER_STRATEGY,
+                CircuitBreakerRegistry.ofDefaults(),
+                NO_WAIT_RETRY,
+                PROPS,
+                ALIAS_RESOLVER);
+
+        var canonicalReq = request("gpt-4o");
+        var resp         = dummyResponse("gpt-4o");
+        when(openAiProvider.complete(canonicalReq)).thenReturn(resp);
+
+        assertThat(aliasRouter.complete(request("gpt-4"))).isSameAs(resp);
+        verify(openAiProvider).complete(canonicalReq);
+    }
+
+    // ── Intra-provider 404 fallback ────────────────────────────────────────────
+
+    /**
+     * When Anthropic returns 404 for a claude-* model (e.g. a typo like
+     * "claude-haiku-4-5-6"), the router retries on Anthropic with the configured
+     * fallback model ("claude-haiku-4-5") BEFORE cascading to Ollama or OpenAI.
+     * The client sees a successful response from Anthropic.
+     */
+    @Test
+    void modelNotFoundOnNaturalProviderRetriesWithSameProviderFallback() {
+        var typoReq    = request("claude-haiku-4-5-6");     // not a real model
+        var fallbackReq = request("claude-haiku-4-5");       // provider fallback model
+        var resp        = dummyResponse("claude-haiku-4-5");
+
+        // Anthropic rejects the typo model
+        when(anthropicProvider.complete(typoReq))
+                .thenThrow(new ModelNotFoundException("anthropic", "claude-haiku-4-5-6", null));
+        // Anthropic accepts the fallback model
+        when(anthropicProvider.complete(fallbackReq)).thenReturn(resp);
+
+        assertThat(router.complete(typoReq)).isSameAs(resp);
+
+        // Must stay on Anthropic — must NOT cascade to Ollama or OpenAI
+        verify(anthropicProvider).complete(typoReq);
+        verify(anthropicProvider).complete(fallbackReq);
+        verify(ollamaProvider,   never()).complete(any());
+        verify(openAiProvider,   never()).complete(any());
+    }
+
+    /**
+     * When the intra-provider retry also fails (e.g. the fallback model itself
+     * is rate-limited), the router cascades to the next provider as normal.
+     *
+     * <p>The providers list is [openai, anthropic, ollama], so the primary for
+     * a {@code claude-*} request is Anthropic.  The fallback chain after Anthropic
+     * is [openai, ollama] in that order.  OpenAI receives the substituted
+     * {@code gpt-4o-mini} and succeeds here.
+     */
+    @Test
+    void sameProviderRetryFailureCascadesToNextProvider() {
+        var typoReq     = request("claude-haiku-4-5-6");
+        var fallbackReq = request("claude-haiku-4-5");         // Anthropic retry
+        var openAiReq   = request(PROPS.openaiFallbackModel()); // "gpt-4o-mini" — next in chain
+        var resp        = dummyResponse(PROPS.openaiFallbackModel());
+
+        when(anthropicProvider.complete(typoReq))
+                .thenThrow(new ModelNotFoundException("anthropic", "claude-haiku-4-5-6", null));
+        when(anthropicProvider.complete(fallbackReq))
+                .thenThrow(new RateLimitException("anthropic", "claude-haiku-4-5", null));
+        // OpenAI is the next provider in the list after Anthropic; it gets its fallback model
+        when(openAiProvider.complete(openAiReq)).thenReturn(resp);
+
+        assertThat(router.complete(typoReq)).isSameAs(resp);
+
+        verify(anthropicProvider).complete(typoReq);
+        verify(anthropicProvider).complete(fallbackReq);
+        verify(openAiProvider).complete(openAiReq);
+        verify(ollamaProvider, never()).complete(any());
+    }
+
+    /**
+     * ModelNotFoundException from a FALLBACK provider (not the natural provider
+     * for the model) should NOT trigger intra-provider retry — the model was
+     * already substituted, so retrying with the same model would loop.
+     */
+    @Test
+    void modelNotFoundOnFallbackProviderCascadesToNextFallback() {
+        // OpenAI fails with rate-limit → Anthropic is next fallback
+        // Anthropic's fallback model (claude-haiku-4-5) is not found
+        // → should cascade to Ollama without infinite retry
+        var openAiReq    = request("gpt-4o-mini");
+        var anthropicReq = request("claude-haiku-4-5");    // substituted; anthropic supports this
+        var ollamaReq    = request(PROPS.ollamaFallbackModel());
+        var resp         = dummyResponse(PROPS.ollamaFallbackModel());
+
+        when(openAiProvider.complete(openAiReq))
+                .thenThrow(new RateLimitException("openai", "gpt-4o-mini", null));
+        // anthropic "supports" claude-haiku-4-5 → triggers same-provider retry
+        // but we want to test that a successful same-provider retry is returned
+        // (this is implicitly tested by the "retries with same provider fallback" test above)
+        // Here we test the case where anthropic is the *fallback* provider and fails
+        when(anthropicProvider.complete(anthropicReq))
+                .thenThrow(new ModelNotFoundException("anthropic", "claude-haiku-4-5", null));
+        // The intra-provider retry would use "claude-haiku-4-5" again (same model),
+        // which would create an infinite loop. The guard condition
+        //   !fallback.equals(effectiveReq.model())
+        // prevents this: the retry is SKIPPED when the effective model already IS
+        // the fallback model. So we cascade to Ollama directly.
+        when(ollamaProvider.complete(ollamaReq)).thenReturn(resp);
+
+        assertThat(router.complete(openAiReq)).isSameAs(resp);
+        verify(ollamaProvider).complete(ollamaReq);
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────

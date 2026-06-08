@@ -18,5 +18,5 @@ class LinUCBPlaceholder:
     otherwise hand-rolled (~30 lines of NumPy).
     """
 
-    def decide(self, *args, **kwargs):
+    def decide(self, *args: object, **kwargs: object) -> None:
         raise NotImplementedError("LinUCB is implemented in Week 9")

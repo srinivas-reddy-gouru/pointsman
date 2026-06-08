@@ -144,6 +144,71 @@ class AnthropicExceptionStrategyTest {
         assertThat(strategy.map(PROVIDER, MODEL, original)).isSameAs(original);
     }
 
+    // ── Spring AI message-format extraction ───────────────────────────────────
+    //
+    // Spring AI 1.1.x produces NonTransientAiException with a message built by
+    // RetryUtils.DEFAULT_RESPONSE_ERROR_HANDLER as:
+    //   String.format("%s - %s", response.getStatusCode().value(), error)
+    // i.e. exactly "NNN - <body>" — numeric status, space-dash-space, raw body.
+    // No reason phrase, no "HTTP" prefix.  See SPRING_AI_BODY_PATTERN for the
+    // fragility note and the v0.2 upgrade path.
+
+    @Test
+    void springAiNotFoundErrorMessageIsMappedToModelNotFoundException() {
+        // Exact Spring AI 1.1.x format: "404 - {json_body}"
+        var ex = new RuntimeException(
+                "404 - {\"type\":\"error\",\"error\":{" +
+                "\"type\":\"not_found_error\",\"message\":\"model: claude-haiku-4-5-6\"}}");
+
+        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(ModelNotFoundException.class);
+    }
+
+    @Test
+    void springAiOverloadedErrorMessageIsMappedToProviderUnavailable() {
+        var ex = new RuntimeException(
+                "529 - {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"," +
+                "\"message\":\"Overloaded\"}}");
+
+        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(ProviderUnavailableException.class);
+    }
+
+    @Test
+    void springAiPromptTooLongMessageIsMappedToContextWindowExceeded() {
+        var ex = new RuntimeException(
+                "400 - {\"type\":\"error\",\"error\":{" +
+                "\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 210000 tokens\"}}");
+
+        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(ContextWindowExceededException.class);
+    }
+
+    @Test
+    void springAiContentPolicyViolationMessageIsMappedToContentPolicyException() {
+        var ex = new RuntimeException(
+                "400 - {\"type\":\"error\",\"error\":{" +
+                "\"type\":\"content_policy_violation\",\"message\":\"Output blocked\"}}");
+
+        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(ContentPolicyException.class);
+    }
+
+    @Test
+    void springAiRateLimitMessageIsMappedToRateLimitException() {
+        // 429 with JSON body — no Anthropic-specific keyword, falls through to generic 429 mapping
+        var ex = new RuntimeException(
+                "429 - {\"error\":{\"message\":\"rate limit exceeded\"}}");
+
+        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(RateLimitException.class);
+    }
+
+    @Test
+    void springAiMessageBodyWorksWhenWrappedInAnotherException() {
+        // The NonTransientAiException may itself be wrapped inside another RuntimeException
+        var inner = new RuntimeException(
+                "404 - {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\"}}");
+        var outer = new RuntimeException("Provider call failed", inner);
+
+        assertThat(strategy.map(PROVIDER, MODEL, outer)).isInstanceOf(ModelNotFoundException.class);
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     private static HttpClientErrorException httpClientError(HttpStatus status, String body) {

@@ -1,6 +1,7 @@
 package io.illg.gateway.api;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -93,6 +94,20 @@ class ChatCompletionsControllerTest {
                 "type": "tokens",
                 "param": null,
                 "code": "rate_limit_exceeded"
+              }
+            }
+            """;
+
+    /**
+     * Anthropic 404 error response body — model not found.
+     * Triggers ModelNotFoundException → intra-provider fallback in ModelRouter.
+     */
+    private static final String ANTHROPIC_404_RESPONSE = """
+            {
+              "type": "error",
+              "error": {
+                "type": "not_found_error",
+                "message": "model: claude-haiku-4-5-6"
               }
             }
             """;
@@ -312,6 +327,49 @@ class ChatCompletionsControllerTest {
     }
 
     /**
+     * Anthropic returns {@code "stop_reason": "end_turn"} natively.
+     * The gateway must normalise this to OpenAI's {@code "finish_reason": "stop"}
+     * so that every OpenAI-compatible client works regardless of which provider
+     * actually served the request.
+     *
+     * <p>Mapping table exercised:
+     * <pre>
+     * Anthropic "end_turn"  →  OpenAI "stop"
+     * </pre>
+     */
+    @Test
+    void anthropicFinishReasonIsNormalisedToOpenAiConvention() {
+        // Route to OpenAI first (gpt-4o-mini) — make it fail so Anthropic fallback is used
+        openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(429)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(OPENAI_429_RESPONSE)));
+
+        // Anthropic returns "stop_reason": "end_turn" — gateway must emit "stop"
+        openAiMock.stubFor(post(urlEqualTo("/v1/messages"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(ANTHROPIC_CHAT_RESPONSE)));  // contains "stop_reason": "end_turn"
+
+        var body = Map.of(
+                "model",    "gpt-4o-mini",
+                "messages", List.of(Map.of("role", "user", "content", "Hello")),
+                "stream",   false
+        );
+
+        ResponseEntity<Map> response = postJson("/v1/chat/completions", body);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        @SuppressWarnings("unchecked")
+        var choices = (List<Map<String, Object>>) response.getBody().get("choices");
+        assertThat(choices).isNotEmpty();
+        assertThat(choices.get(0).get("finish_reason")).isEqualTo("stop");
+    }
+
+    /**
      * Validation errors return 400 with OpenAI-compatible error envelope.
      * Verifies the error body shape (not just the status code).
      */
@@ -330,6 +388,76 @@ class ChatCompletionsControllerTest {
         var error = (java.util.Map<String, Object>) response.getBody().get("error");
         assertThat(error).containsKey("message").containsKey("type");
         assertThat(error.get("type")).isEqualTo("invalid_request_error");
+    }
+
+    // ── Model alias resolution ────────────────────────────────────────────────
+
+    /**
+     * The alias map in routing.yml maps {@code claude-3-haiku-20240307} to
+     * {@code claude-haiku-4-5} before routing.  Anthropic receives the canonical
+     * name and responds successfully.  The client sees a normal 200 response.
+     */
+    @Test
+    void deprecatedModelAliasIsResolvedBeforeProviderCall() {
+        // Anthropic stub — will be called with the canonical model name in the body
+        openAiMock.stubFor(post(urlEqualTo("/v1/messages"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(ANTHROPIC_CHAT_RESPONSE)));
+
+        var body = Map.of(
+                "model",    "claude-3-haiku-20240307",   // deprecated — in alias map
+                "messages", List.of(Map.of("role", "user", "content", "Hello")),
+                "stream",   false
+        );
+
+        ResponseEntity<Map> response = postJson("/v1/chat/completions", body);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).containsKey("choices");
+    }
+
+    /**
+     * When a {@code claude-*} model name is a typo (not in the alias map),
+     * Anthropic returns 404.  The router retries on the same provider with its
+     * configured fallback model ({@code claude-haiku-4-5}) before cascading to
+     * Ollama or OpenAI.  The client receives a successful 200 from Anthropic.
+     *
+     * <p>Implemented via a WireMock scenario: first call returns 404,
+     * the intra-provider retry call returns 200.
+     */
+    @Test
+    void claudeTypoModelFallsBackToSameProviderFallbackModel() {
+        // First call (with the typo model in the body) → 404
+        openAiMock.stubFor(post(urlEqualTo("/v1/messages"))
+                .inScenario("claude-typo-fallback")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willReturn(aResponse()
+                        .withStatus(404)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(ANTHROPIC_404_RESPONSE))
+                .willSetStateTo("retry-ready"));
+
+        // Second call (intra-provider retry with claude-haiku-4-5) → 200
+        openAiMock.stubFor(post(urlEqualTo("/v1/messages"))
+                .inScenario("claude-typo-fallback")
+                .whenScenarioStateIs("retry-ready")
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(ANTHROPIC_CHAT_RESPONSE)));
+
+        var body = Map.of(
+                "model",    "claude-haiku-4-5-6",  // typo — NOT in alias map
+                "messages", List.of(Map.of("role", "user", "content", "Hello")),
+                "stream",   false
+        );
+
+        ResponseEntity<Map> response = postJson("/v1/chat/completions", body);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).containsKey("choices");
     }
 
     // ── Utilities ──────────────────────────────────────────────────────────────

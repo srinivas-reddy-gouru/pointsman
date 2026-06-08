@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -9,7 +10,7 @@ class DecideRequest(BaseModel):
     tenant: str
     task_type: str  # code | summarize | chat | extract
     candidates: list[str] = Field(min_length=1)
-    context: dict | None = None  # week 9: prompt embedding + metadata
+    context: dict[str, Any] | None = None  # week 9: prompt embedding + metadata
 
 
 class DecideResponse(BaseModel):

@@ -9,6 +9,7 @@ import io.illg.gateway.routing.ModelRouter;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -19,6 +20,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.Disposable;
 
 import java.io.IOException;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -98,13 +100,21 @@ public class ChatCompletionsController {
         AtomicLong startMs       = new AtomicLong(System.currentTimeMillis());
         AtomicInteger chunkCount = new AtomicInteger(0);
 
+        // Capture the MDC context map while we are still on the request thread
+        // (RequestCorrelationFilter has already populated requestId / tenantId).
+        // Reactor subscription callbacks execute on a different thread and will not
+        // inherit this thread's ThreadLocal MDC state — we restore the snapshot
+        // manually at the top of each callback and clear it in a finally block.
+        final Map<String, String> mdcSnapshot = MDC.getCopyOfContextMap();
+
         auditLogger.logStreamStart(request);
 
         Disposable subscription = router.stream(request)
                 .subscribe(
                         chunk -> {
-                            chunkCount.incrementAndGet();
+                            restoreMdc(mdcSnapshot);
                             try {
+                                chunkCount.incrementAndGet();
                                 emitter.send(SseEmitter.event()
                                         .data(objectMapper.writeValueAsString(chunk)));
                             } catch (JsonProcessingException e) {
@@ -114,22 +124,32 @@ public class ChatCompletionsController {
                                 log.debug("SSE write failed (client likely disconnected): {}",
                                         e.getMessage());
                                 emitter.completeWithError(e);
+                            } finally {
+                                MDC.clear();
                             }
                         },
                         ex -> {
-                            auditLogger.logError(request, "unknown", ex.getMessage());
-                            emitter.completeWithError(ex);
+                            restoreMdc(mdcSnapshot);
+                            try {
+                                auditLogger.logError(request, "unknown", ex.getMessage());
+                                emitter.completeWithError(ex);
+                            } finally {
+                                MDC.clear();
+                            }
                         },
                         () -> {
-                            auditLogger.logStreamEnd(request,
-                                    System.currentTimeMillis() - startMs.get(),
-                                    chunkCount.get());
+                            restoreMdc(mdcSnapshot);
                             try {
+                                auditLogger.logStreamEnd(request,
+                                        System.currentTimeMillis() - startMs.get(),
+                                        chunkCount.get());
                                 emitter.send(SseEmitter.event().data("[DONE]"));
                                 emitter.complete();
                             } catch (IOException e) {
                                 log.debug("Could not send [DONE] marker: {}", e.getMessage());
                                 emitter.completeWithError(e);
+                            } finally {
+                                MDC.clear();
                             }
                         }
                 );
@@ -139,5 +159,23 @@ public class ChatCompletionsController {
         emitter.onError(ex -> subscription.dispose());
 
         return emitter;
+    }
+
+    /**
+     * Restores a previously captured MDC snapshot on the current thread.
+     *
+     * <p>Called at the start of each Reactor subscriber callback to ensure log
+     * lines emitted during SSE streaming carry the same {@code requestId} and
+     * {@code tenantId} as the original request thread.
+     *
+     * @param snapshot the MDC context map captured on the request thread, or
+     *                 {@code null} if MDC was empty when the snapshot was taken
+     */
+    private static void restoreMdc(Map<String, String> snapshot) {
+        if (snapshot == null || snapshot.isEmpty()) {
+            MDC.clear();
+        } else {
+            MDC.setContextMap(snapshot);
+        }
     }
 }

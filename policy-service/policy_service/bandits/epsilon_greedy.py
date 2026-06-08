@@ -1,6 +1,8 @@
 """ε-greedy bandit as a baseline comparator to Thompson Sampling."""
 from __future__ import annotations
 
+import math
+
 from numpy.random import default_rng
 
 
@@ -25,7 +27,7 @@ class EpsilonGreedy:
 
     def _effective_epsilon(self) -> float:
         t = max(1, self._total_pulls)
-        return self._epsilon / (t ** 0.5)
+        return self._epsilon / math.sqrt(t)
 
     def sample(self, candidates: list[str]) -> tuple[str, dict[str, float], bool]:
         for arm in candidates:

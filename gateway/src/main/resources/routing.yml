@@ -19,6 +19,34 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 illg:
+  # ── Model aliases ──────────────────────────────────────────────────────────
+  #
+  # Resolved BEFORE routing — lets callers use deprecated or common short-form
+  # model IDs without hitting a 404 from the provider.
+  #
+  # Format:  "requested-name": "canonical-name"
+  #
+  # Add entries here when a provider deprecates or renames a model.
+  # Arbitrary typos (e.g. "claude-haiku-4-5-6") that do NOT appear in this map
+  # are handled by the intra-provider fallback in ModelRouter: the gateway retries
+  # on the same provider with its configured fallback model before cascading.
+  # ─────────────────────────────────────────────────────────────────────────────
+  models:
+    aliases:
+      # Anthropic deprecated API IDs → current equivalents
+      "claude-3-haiku-20240307":     "claude-haiku-4-5"
+      "claude-3-5-haiku-20241022":   "claude-haiku-4-5"
+      "claude-3-sonnet-20240229":    "claude-sonnet-4-5"
+      "claude-3-5-sonnet-20241022":  "claude-sonnet-4-5"
+      "claude-3-opus-20240229":      "claude-opus-4-5"
+      # Short-form aliases
+      "claude-haiku":                "claude-haiku-4-5"
+      "claude-sonnet":               "claude-sonnet-4-5"
+      "claude-opus":                 "claude-opus-4-5"
+      # OpenAI deprecated / common aliases
+      "gpt-4":                       "gpt-4o"
+      "gpt-4-turbo":                 "gpt-4o"
+
   routing:
     # Provider used when no rule matches the requested model name
     default-provider: openai

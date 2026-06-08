@@ -42,6 +42,60 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
     /** Matches any 4xx/5xx status code appearing as a standalone token in a string. */
     private static final Pattern HTTP_STATUS_PATTERN = Pattern.compile("\\b([45]\\d{2})\\b");
 
+    /**
+     * Matches the <em>exact</em> message format produced by Spring AI 1.1.x when a
+     * provider returns a 4xx/5xx response.
+     *
+     * <h3>Confirmed format (Spring AI 1.1.x)</h3>
+     * <p>{@code RetryUtils.DEFAULT_RESPONSE_ERROR_HANDLER} builds the message as:
+     * <pre>
+     *   String.format("%s - %s", response.getStatusCode().value(), error)
+     * </pre>
+     * which produces, for example:
+     * <pre>
+     *   "404 - {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",...}}"
+     *   "429 - {\"error\":{\"message\":\"rate_limit_exceeded\"}}"
+     *   "503 - Service Unavailable"
+     *   "401 - Incorrect API key provided"
+     * </pre>
+     * The body after " - " may be raw JSON (starts with '{') or a plain-text string.
+     * Group 1 captures the JSON body (only matches when body starts with '{').
+     *
+     * <h3>⚠  Fragility warning</h3>
+     * <p>This message format is an <em>internal implementation detail</em> of
+     * {@code RetryUtils} — it is not part of Spring AI's public API contract and
+     * is not documented in the reference docs.
+     *
+     * <ul>
+     *   <li>GitHub issue <b>#3857</b> ("Enhance AI Error Classification with
+     *       Message Content Analysis") proposes adding body-inspection logic to
+     *       {@code RetryUtils} which could change the message format or introduce
+     *       new fields in a patch release.</li>
+     *   <li>Neither {@code NonTransientAiException} nor {@code TransientAiException}
+     *       exposes {@code getStatusCode()} or {@code getResponseBody()} methods —
+     *       the only programmatic access to the HTTP status and body is through
+     *       the message string.</li>
+     * </ul>
+     *
+     * <h3>Upgrade path for v0.2</h3>
+     * <p>Replace this string-parsing approach with a
+     * {@code ClientHttpRequestInterceptor} registered on the {@code RestClient.Builder}
+     * used by {@code OpenAiApi} / {@code AnthropicApi}.  The interceptor captures the
+     * raw {@code ClientHttpResponse} (status code + body) <em>before</em>
+     * {@code RetryUtils} fires and stores it in a {@code ThreadLocal&lt;ProviderErrorContext&gt;}.
+     * The exception-mapping pipeline reads from the {@code ThreadLocal} instead of
+     * parsing {@code getMessage()}.  This approach is version-independent and unaffected
+     * by any future changes to {@code RetryUtils}.
+     * (Blocked on Spring AI issue <b>#5757</b>: auto-configure does not yet expose a
+     * {@code RestClientBuilderCustomizer} hook; requires manual bean construction.)
+     *
+     * @see org.springframework.ai.retry.RetryUtils
+     * @see org.springframework.ai.retry.NonTransientAiException
+     * @see org.springframework.ai.retry.TransientAiException
+     */
+    private static final Pattern SPRING_AI_BODY_PATTERN =
+            Pattern.compile("^[45]\\d{2} - (\\{.*)", Pattern.DOTALL);
+
     // ── Template Method entry point ────────────────────────────────────────────
 
     /**
@@ -202,12 +256,59 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
     // ── Shared utilities (accessible to subclasses) ───────────────────────────
 
     /**
-     * Extracts the HTTP response body from the Spring cause chain.
-     * Returns {@code null} if no {@link HttpStatusCodeException} is present.
+     * Extracts the HTTP response body from the exception using two strategies,
+     * tried in priority order:
+     *
+     * <ol>
+     *   <li><b>Spring {@link HttpStatusCodeException}</b> in the cause chain —
+     *       highest fidelity: a structured object with typed status code and body
+     *       string.  Present when the caller uses Spring's {@code RestTemplate} or
+     *       an {@code HttpStatusCodeException}-producing interceptor.</li>
+     *   <li><b>Spring AI message parsing</b> — Spring AI's
+     *       {@code NonTransientAiException} / {@code TransientAiException} embed the
+     *       HTTP status code and raw response body in {@code getMessage()} as
+     *       {@code "NNN - {json_body}"} (confirmed for Spring AI 1.1.x; see
+     *       {@link #SPRING_AI_BODY_PATTERN} for the fragility caveat).
+     *       Returns the JSON body only when it starts with {@code '{'} — plain-text
+     *       bodies (e.g. {@code "Incorrect API key provided"}) are not returned and
+     *       the pipeline falls through to status-code parsing in step 6.</li>
+     * </ol>
+     *
+     * <p>Returns {@code null} if neither strategy extracts a body.  The pipeline
+     * degrades gracefully: step 6 still extracts the numeric status code from the
+     * raw message string, and step 7 does keyword matching on the full cause chain.
      */
     protected final String extractResponseBody(Throwable ex) {
+        // Strategy 1 — Spring's HttpStatusCodeException: structured, most reliable
         HttpStatusCodeException httpEx = findHttpStatusException(ex);
-        return httpEx != null ? httpEx.getResponseBodyAsString() : null;
+        if (httpEx != null) return httpEx.getResponseBodyAsString();
+
+        // Strategy 2 — Spring AI message format: "NNN - {json_body}" (see SPRING_AI_BODY_PATTERN)
+        // Walk the full cause chain so wrapped exceptions are also inspected.
+        Throwable curr = ex;
+        while (curr != null) {
+            String body = parseBodyFromSpringAiMessage(curr.getMessage());
+            if (body != null) return body;
+            curr = curr.getCause();
+        }
+
+        return null;
+    }
+
+    /**
+     * Extracts the JSON body from a Spring AI exception message matching the pattern
+     * {@code "NNN - \{json\}"} (see {@link #SPRING_AI_BODY_PATTERN}).
+     *
+     * <p>Returns {@code null} when:
+     * <ul>
+     *   <li>{@code msg} is null or does not start with a 4xx/5xx code</li>
+     *   <li>the body after {@code " - "} is plain text, not JSON (no leading '{')</li>
+     * </ul>
+     */
+    private static String parseBodyFromSpringAiMessage(String msg) {
+        if (msg == null) return null;
+        Matcher m = SPRING_AI_BODY_PATTERN.matcher(msg);
+        return m.find() ? m.group(1).trim() : null;
     }
 
     // ── Private helpers ───────────────────────────────────────────────────────

@@ -246,6 +246,83 @@ class GenericExceptionStrategyTest {
         assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(InvalidRequestException.class);
     }
 
+    // ── Spring AI message-format body extraction (step 4 path) ───────────────
+    //
+    // Spring AI 1.1.x builds NonTransientAiException messages in RetryUtils as:
+    //   String.format("%s - %s", response.getStatusCode().value(), error)
+    // Confirmed format: "NNN - <raw_body>" — numeric code, no reason phrase, no "HTTP" prefix.
+    // extractResponseBody() matches this via SPRING_AI_BODY_PATTERN and makes the JSON
+    // body available to mapProviderSpecific() and mapByStatus() even when no
+    // HttpStatusCodeException is present.
+
+    @Test
+    void springAiStyle404MessageMapsToModelNotFoundException() {
+        // Exact Spring AI 1.1.x format: "NNN - {json}"
+        var ex = new RuntimeException(
+                "404 - {\"error\":{\"type\":\"model_not_found\",\"message\":\"bad-model\"}}");
+
+        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(ModelNotFoundException.class);
+    }
+
+    @Test
+    void springAiStyle429MessageMapsToRateLimitException() {
+        var ex = new RuntimeException(
+                "429 - {\"error\":{\"message\":\"rate_limit_exceeded\"}}");
+
+        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(RateLimitException.class);
+    }
+
+    @Test
+    void springAiStyle401MessageMapsToAuthenticationException() {
+        var ex = new RuntimeException(
+                "401 - {\"error\":{\"message\":\"Invalid API key\"}}");
+
+        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(AuthenticationException.class);
+    }
+
+    @Test
+    void springAiStyle503MessageMapsToProviderUnavailableException() {
+        var ex = new RuntimeException(
+                "503 - {\"error\":{\"message\":\"service unavailable\"}}");
+
+        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(ProviderUnavailableException.class);
+    }
+
+    @Test
+    void springAiStyle400WithContextLengthBodyMapsToContextWindowExceeded() {
+        var ex = new RuntimeException(
+                "400 - {\"error\":{\"code\":\"context_length_exceeded\"," +
+                "\"message\":\"This model's maximum context length is 128000 tokens\"}}");
+
+        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(ContextWindowExceededException.class);
+    }
+
+    /**
+     * Verifies graceful degradation for messages that do NOT match the Spring AI
+     * body-extraction pattern (e.g. plain-text bodies, or a format that a future
+     * Spring AI version might use).  The pipeline falls through to step 6 (parse
+     * numeric status from the message string via {@code HTTP_STATUS_PATTERN}), which
+     * correctly returns the right exception type without needing the JSON body.
+     */
+    @Test
+    void nonStandardMessageFormatDegradesToStatusCodeFallback() {
+        // Plain-text body: no '{', so SPRING_AI_BODY_PATTERN returns null → step 6 fires.
+        // HTTP_STATUS_PATTERN still finds the numeric 404 token and maps correctly.
+        var ex = new RuntimeException("404 - model not found (plain text body)");
+
+        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(ModelNotFoundException.class);
+    }
+
+    @Test
+    void springAiMessageBodyWorksWhenInCauseChain() {
+        // The message with body may be on an inner exception, not the top-level one
+        var inner = new RuntimeException(
+                "429 - {\"error\":{\"message\":\"rate limit\"}}");
+        var outer = new RuntimeException("upstream call failed", inner);
+
+        assertThat(strategy.map(PROVIDER, MODEL, outer)).isInstanceOf(RateLimitException.class);
+    }
+
     // ── Step 6: Status parsed from message ────────────────────────────────────
 
     @Test

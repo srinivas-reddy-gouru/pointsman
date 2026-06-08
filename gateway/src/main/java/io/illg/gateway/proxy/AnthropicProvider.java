@@ -155,13 +155,36 @@ public class AnthropicProvider implements LlmProvider {
                 .orElse("");
     }
 
+    /**
+     * Normalises Anthropic's native {@code stop_reason} values to the OpenAI-compatible
+     * equivalents so that any OpenAI client can parse {@code finish_reason} without
+     * knowing which underlying provider served the request.
+     *
+     * <pre>
+     * Anthropic         →  OpenAI
+     * ──────────────────────────────
+     * "end_turn"        →  "stop"        (natural completion)
+     * "stop_sequence"   →  "stop"        (hit a stop sequence)
+     * "max_tokens"      →  "length"      (token budget exhausted)
+     * "tool_use"        →  "tool_calls"  (model invoked a tool — future)
+     * </pre>
+     */
     private static String extractFinishReason(Generation g) {
-        return Optional.ofNullable(g)
+        String raw = Optional.ofNullable(g)
                 .map(Generation::getMetadata)
                 .map(ChatGenerationMetadata::getFinishReason)
                 .map(String::toLowerCase)
                 .filter(s -> !s.isBlank())
                 .orElse(null);
+
+        if (raw == null) return null;
+
+        return switch (raw) {
+            case "end_turn", "stop_sequence" -> "stop";
+            case "max_tokens"                -> "length";
+            case "tool_use"                  -> "tool_calls";
+            default                          -> raw;
+        };
     }
 
     private static String generateId() {

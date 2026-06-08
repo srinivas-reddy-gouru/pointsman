@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
@@ -14,7 +15,7 @@ bandit_registry: BanditRegistry | None = None
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     global bandit_registry
     bandit_registry = BanditRegistry()
     logger.info("Policy service started. Bandit registry initialized.")
@@ -56,7 +57,7 @@ async def decide(req: DecideRequest) -> DecideResponse:
 
 
 @app.post("/policy/reward", status_code=202)
-async def reward(req: RewardRequest) -> dict:
+async def reward(req: RewardRequest) -> dict[str, bool]:
     if bandit_registry is None:
         raise HTTPException(status_code=503, detail="Bandit registry not initialized")
 
