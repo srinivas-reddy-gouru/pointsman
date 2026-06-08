@@ -8,8 +8,15 @@ import jakarta.validation.constraints.NotEmpty;
 import java.util.List;
 
 /**
- * OpenAI-compatible POST /v1/chat/completions request body.
- * Only the fields needed for Week 2 are declared; unknown fields are silently ignored by Jackson.
+ * Gateway request body for {@code POST /v1/chat/completions}.
+ *
+ * <p>Follows the OpenAI wire format so that any OpenAI-compatible client (Python
+ * {@code openai} SDK, LangChain, LlamaIndex, etc.) works without modification.
+ * Internally the gateway routes to OpenAI, Anthropic, or Ollama based on the
+ * {@code model} field — the client never needs to know which provider handled it.
+ *
+ * <p>Unknown JSON fields in the request body are silently ignored by Jackson,
+ * ensuring forward-compatibility with newer OpenAI client versions.
  */
 public record ChatCompletionRequest(
     @NotBlank(message = "model must not be blank")

@@ -10,7 +10,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * illg:
  *   providers:
  *     openai-fallback-model: gpt-4o-mini
- *     anthropic-fallback-model: claude-3-haiku-20240307
+ *     anthropic-fallback-model: claude-haiku-4-5
  *     ollama-fallback-model: llama3.2
  * </pre>
  */
@@ -22,7 +22,7 @@ public record ProviderProperties(
 ) {
     public ProviderProperties {
         if (openaiFallbackModel   == null) openaiFallbackModel   = "gpt-4o-mini";
-        if (anthropicFallbackModel == null) anthropicFallbackModel = "claude-3-haiku-20240307";
+        if (anthropicFallbackModel == null) anthropicFallbackModel = "claude-haiku-4-5";
         if (ollamaFallbackModel   == null) ollamaFallbackModel   = "llama3.2";
     }
 }

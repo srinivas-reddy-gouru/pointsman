@@ -44,7 +44,7 @@ class ModelRouterTest {
     ModelRouter router;
 
     private static final ProviderProperties PROPS = new ProviderProperties(
-            "gpt-4o-mini", "claude-3-haiku-20240307", "llama3.2");
+            "gpt-4o-mini", "claude-haiku-4-5", "llama3.2");
 
     /**
      * No-wait retry so fallback tests run fast.
@@ -103,8 +103,8 @@ class ModelRouterTest {
 
     @Test
     void routesClaudeToAnthropic() {
-        var req  = request("claude-3-haiku-20240307");
-        var resp = dummyResponse("claude-3-haiku-20240307");
+        var req  = request("claude-haiku-4-5");
+        var resp = dummyResponse("claude-haiku-4-5");
         when(anthropicProvider.complete(req)).thenReturn(resp);
 
         assertThat(router.complete(req)).isSameAs(resp);
@@ -144,7 +144,7 @@ class ModelRouterTest {
     @Test
     void fallsBackToAnthropicWhenOpenAiFails() {
         var req         = request("gpt-4o-mini");
-        var fallbackReq = request(PROPS.anthropicFallbackModel());  // "claude-3-haiku-20240307"
+        var fallbackReq = request(PROPS.anthropicFallbackModel());  // "claude-haiku-4-5"
         var resp        = dummyResponse(PROPS.anthropicFallbackModel());
 
         when(openAiProvider.complete(req)).thenThrow(new RuntimeException("OpenAI 429"));
@@ -170,7 +170,7 @@ class ModelRouterTest {
     @Test
     void selectPrimaryPicksCorrectProvider() {
         assertThat(router.selectPrimary("gpt-4o-mini").name()).isEqualTo("openai");
-        assertThat(router.selectPrimary("claude-3-opus-20240229").name()).isEqualTo("anthropic");
+        assertThat(router.selectPrimary("claude-opus-4-5").name()).isEqualTo("anthropic");
         assertThat(router.selectPrimary("mistral").name()).isEqualTo("ollama");
     }
 

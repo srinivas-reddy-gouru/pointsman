@@ -11,15 +11,16 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import java.util.Map;
 
 /**
- * Translates exceptions into OpenAI-shaped error envelopes so that drop-in clients
- * (Python openai SDK, etc.) can parse them without modification.
+ * Translates exceptions into OpenAI-compatible error envelopes so that any
+ * OpenAI-compatible client (Python {@code openai} SDK, LangChain, LlamaIndex,
+ * custom HTTP clients) can parse errors without modification, regardless of
+ * which upstream provider (OpenAI, Anthropic, Ollama) caused the failure.
  *
  * <pre>
  * {
  *   "error": {
  *     "message": "...",
- *     "type":    "...",
- *     "code":    "..."        // optional
+ *     "type":    "..."
  *   }
  * }
  * </pre>

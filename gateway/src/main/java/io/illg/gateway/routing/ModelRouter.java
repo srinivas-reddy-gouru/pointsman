@@ -108,8 +108,8 @@ public class ModelRouter {
                 .orElseGet(() -> {
                     // Unknown model → default to the first registered provider (OpenAI)
                     log.warn("No provider claims model='{}'; defaulting to {}", model,
-                            providers.get(0).name());
-                    return providers.get(0);
+                            providers.getFirst().name());
+                    return providers.getFirst();
                 });
     }
 

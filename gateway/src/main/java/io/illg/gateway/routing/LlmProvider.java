@@ -9,15 +9,25 @@ import reactor.core.publisher.Flux;
  * Common contract for every upstream LLM provider adapter.
  *
  * <p>Each implementation wraps one Spring AI {@code ChatModel} bean, translates
- * our OpenAI-shaped DTOs into Spring AI {@link org.springframework.ai.chat.prompt.Prompt}s,
- * and maps the results back into our DTO layer.
+ * the gateway's internal DTOs into Spring AI {@link org.springframework.ai.chat.prompt.Prompt}s,
+ * calls the upstream provider, and maps the result back to the gateway's DTO layer.
+ * The DTOs follow the OpenAI wire format at the HTTP boundary so clients see a
+ * consistent shape regardless of which provider handled the request.
  *
  * <p>The gateway currently ships three concrete implementations:
  * <ul>
- *   <li>{@code OpenAiProvider}  — handles {@code gpt-*}, {@code o1-*}, {@code o3-*} models</li>
- *   <li>{@code AnthropicProvider} — handles {@code claude-*} models</li>
- *   <li>{@code OllamaProvider}  — handles locally-served open-source models</li>
+ *   <li>{@code OpenAiProvider}  — handles {@code gpt-*}, {@code o1-*}, {@code o3-*},
+ *       {@code chatgpt-*} models via {@code api.openai.com}</li>
+ *   <li>{@code AnthropicProvider} — handles {@code claude-*} models via
+ *       {@code api.anthropic.com}</li>
+ *   <li>{@code OllamaProvider}  — handles locally-served open-source models
+ *       ({@code llama*}, {@code mistral*}, {@code phi*}, {@code gemma*}, etc.)
+ *       via a local Ollama server</li>
  * </ul>
+ *
+ * <p>New providers can be added by implementing this interface and annotating with
+ * {@code @Service} — the {@link ModelRouter} discovers all implementations via
+ * Spring's {@code List<LlmProvider>} injection.
  */
 public interface LlmProvider {
 

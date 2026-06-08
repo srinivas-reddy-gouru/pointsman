@@ -122,7 +122,7 @@ public class OpenAiProvider implements LlmProvider {
 
         var choice = new ChatChoice(0, new ChatMessage("assistant", content), finishReason);
 
-        // Usage — OpenAI always returns this for sync responses
+        // Usage — OpenAI returns this for all sync responses; null-guard retained for safety
         Usage usage = null;
         if (aiResponse.getMetadata() != null && aiResponse.getMetadata().getUsage() != null) {
             var u = aiResponse.getMetadata().getUsage();

@@ -5,8 +5,18 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.List;
 
 /**
- * OpenAI-compatible non-streaming response body.
- * object is always "chat.completion"; created is epoch-seconds.
+ * Gateway non-streaming response body for {@code POST /v1/chat/completions}.
+ *
+ * <p>Follows the OpenAI wire format regardless of which upstream provider
+ * (OpenAI, Anthropic, Ollama) handled the request. Clients always receive a
+ * consistent shape — provider-specific response fields are mapped and discarded
+ * by the provider adapters before this object is constructed.
+ *
+ * <ul>
+ *   <li>{@code object} is always {@code "chat.completion"}</li>
+ *   <li>{@code created} is epoch-seconds (UTC)</li>
+ *   <li>{@code usage} may be {@code null} for providers that do not return token counts (e.g. Ollama)</li>
+ * </ul>
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record ChatCompletionResponse(

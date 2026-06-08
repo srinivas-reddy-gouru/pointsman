@@ -5,24 +5,35 @@ spring:
     virtual:
       enabled: true   # Java 21 virtual threads — makes blocking provider HTTP calls cheap
 
+  # ── Redis excluded until Week 5 (semantic cache) ──────────────────────────
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisReactiveAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
+      - org.springframework.ai.vectorstore.redis.autoconfigure.RedisVectorStoreAutoConfiguration
+
   datasource:
-    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/${POSTGRES_DB:illg}
-    username: ${POSTGRES_USER:illg}
-    password: ${POSTGRES_PASSWORD:illg}
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5433}/${POSTGRES_DB:intelligent_gateway}
+    username: ${POSTGRES_USER:postgres}
+    password: ${POSTGRES_PASSWORD:postgres}
+    driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: 20
 
   jpa:
     hibernate:
-      ddl-auto: validate
+      # update: creates/alters tables automatically — safe for development.
+      # Switch to validate + Flyway migrations before going to production.
+      ddl-auto: update
     open-in-view: false
 
-  data:
-    redis:
-      host: ${REDIS_HOST:localhost}
-      port: ${REDIS_PORT:6379}
-
   ai:
+    # Disable Spring AI's built-in retry — we use Resilience4j for all retry/circuit-breaker
+    # logic. Without this, Spring AI retries internally AND Resilience4j retries on top,
+    # causing 60+ second waits before the client gets any error response.
+    retry:
+      max-attempts: 1
     openai:
       api-key: ${OPENAI_API_KEY:}
       base-url: ${OPENAI_BASE_URL:https://api.openai.com}
@@ -66,16 +77,9 @@ illg:
       failure-rate-threshold: 50
       wait-duration-in-open-state: 10s
 
-  cache:
-    semantic:
-      threshold: 0.92
-      ttl-seconds: 86400       # 24h default for stable Q&A
-      ttl-jitter-percent: 10   # ±10% jitter to prevent thundering herd
-      short-ttl-seconds: 300   # 5min for time-sensitive queries
-
   providers:
     openai-fallback-model: gpt-4o-mini
-    anthropic-fallback-model: claude-3-haiku-20240307
+    anthropic-fallback-model: claude-haiku-4-5
     ollama-fallback-model: llama3.2
 
 # ── Resilience4j — per-provider circuit breaker + retry ───────────────────────
