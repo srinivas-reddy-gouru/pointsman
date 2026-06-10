@@ -85,6 +85,28 @@ illg:
     anthropic-fallback-model: claude-haiku-4-5
     ollama-fallback-model: llama3.2
 
+  # ── Two-tier semantic cache (Week 1 data plane; see docs/semantic-cache.md) ──
+  # L2 currently uses an in-process vector index + a dependency-free hashing text
+  # embedder — no Redis or model download required. Swap in RedisVectorIndex +
+  # MiniLM-L6-v2 (ONNX) behind the same seams in Week 2 with no caller change.
+  cache:
+    enabled: true
+    model-key: exact                    # exact | family
+    version: v1                         # key salt — bump to invalidate everything
+    min-prompt-chars: 20
+    allow-nondeterministic-semantic: false
+    l1:
+      max-size: 10000
+      ttl-minutes: 15
+    l2:
+      ttl-hours: 24
+      warn-threshold: 0.85
+    modalities:
+      text:
+        enabled: true
+        threshold: 0.92
+        embedder: hashing-text-v1
+
 # ── Resilience4j — per-provider circuit breaker + retry ───────────────────────
 resilience4j:
   circuitbreaker:

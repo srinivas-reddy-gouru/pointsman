@@ -1,0 +1,166 @@
+package io.illg.gateway.cache;
+
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import io.illg.gateway.api.dto.ChatCompletionResponse;
+import io.illg.gateway.cache.content.ContentPart;
+import io.illg.gateway.cache.embed.ContentEmbedder;
+import io.illg.gateway.cache.index.VectorIndex;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * L2 semantic cache: per-modality vector namespaces over a {@link VectorIndex}, plus a
+ * response store keyed by a shared response id.
+ *
+ * <h2>Matching</h2>
+ * <ul>
+ *   <li><strong>Single part (v0.1 text):</strong> embed the part, KNN query its
+ *       {@code {tenant}:sem:{modality}} namespace, take the top hit ≥ threshold.</li>
+ *   <li><strong>Multi part (gate mode, v0.2 mixed-modality):</strong> every part must produce a
+ *       hit, and the hits must agree on a common response id; the match similarity is the
+ *       <em>minimum</em> across parts (the weakest link). Never serve a response whose image (or
+ *       any) part wasn't matched — {@code docs/semantic-cache.md} E17.</li>
+ * </ul>
+ *
+ * <h2>Storage</h2>
+ * <p>On write a single {@code responseId} is generated; each part's vector is upserted under that
+ * id in its modality namespace, and the response is stored once under {@code responseId}. An L2
+ * hit whose response has since expired degrades to a miss.
+ *
+ * <p>All methods may throw; the orchestrating {@link CacheService} treats any throw as a miss /
+ * no-op (fail open).
+ */
+@Component
+public class SemanticCache {
+
+    private static final Logger log = LoggerFactory.getLogger(SemanticCache.class);
+    private static final int QUERY_TOP_K = 10;
+
+    private final Map<Modality, ContentEmbedder> embedders = new EnumMap<>(Modality.class);
+    private final VectorIndex index;
+    private final CacheProperties props;
+    private final Cache<String, ChatCompletionResponse> responseStore;
+
+    public SemanticCache(List<ContentEmbedder> embedderBeans,
+                         VectorIndex index,
+                         CacheProperties props) {
+        for (ContentEmbedder e : embedderBeans) {
+            this.embedders.putIfAbsent(e.modality(), e);
+        }
+        this.index = index;
+        this.props = props;
+        this.responseStore = Caffeine.newBuilder()
+                .maximumSize(Math.max(props.l1().maxSize(), 10_000))
+                .expireAfterWrite(Duration.ofHours(props.l2().ttlHours()))
+                .build();
+        log.info("SemanticCache initialised with embedders={} index={}",
+                embedders.keySet(), index.getClass().getSimpleName());
+    }
+
+    // ── Read ────────────────────────────────────────────────────────────────────
+
+    /**
+     * @return an L2 hit, or {@link Optional#empty()} on miss. Caller (CacheService) has already
+     *         applied the determinism gate and min-length guard.
+     */
+    public Optional<CacheResult> lookup(List<ContentPart> parts, String tenantId, String model) {
+        // Per-part candidate maps: id → similarity (only parts with an enabled embedder count).
+        List<Map<String, Double>> perPart = new ArrayList<>(parts.size());
+        Modality singleModality = parts.size() == 1 ? parts.get(0).modality() : null;
+
+        for (ContentPart part : parts) {
+            Modality m = part.modality();
+            ContentEmbedder embedder = embedders.get(m);
+            if (embedder == null || !props.modalityEnabled(m)) {
+                return Optional.empty(); // can't match this part → whole request misses (gate)
+            }
+            float[] vector = embedder.embed(part);
+            String ns = namespace(tenantId, m);
+            var hits = index.query(ns, vector, QUERY_TOP_K, props.thresholdFor(m));
+            if (hits.isEmpty()) {
+                return Optional.empty();
+            }
+            Map<String, Double> byId = new HashMap<>();
+            for (var h : hits) {
+                byId.merge(h.id(), h.similarity(), Math::max);
+            }
+            perPart.add(byId);
+        }
+
+        // Intersect candidate ids across all parts (gate). Single-part → trivially the part's ids.
+        Set<String> common = new HashSet<>(perPart.get(0).keySet());
+        for (int i = 1; i < perPart.size(); i++) {
+            common.retainAll(perPart.get(i).keySet());
+        }
+        if (common.isEmpty()) {
+            return Optional.empty();
+        }
+
+        // Pick the id maximising the weakest-link similarity across parts.
+        String bestId = null;
+        double bestScore = -1.0;
+        for (String id : common) {
+            double minSim = 1.0;
+            for (Map<String, Double> byId : perPart) {
+                minSim = Math.min(minSim, byId.get(id));
+            }
+            if (minSim > bestScore) {
+                bestScore = minSim;
+                bestId = id;
+            }
+        }
+
+        ChatCompletionResponse response = responseStore.getIfPresent(bestId);
+        if (response == null) {
+            return Optional.empty(); // vector outlived its response → miss
+        }
+        return Optional.of(CacheResult.l2(singleModality, bestScore, response));
+    }
+
+    // ── Write ─────────────────────────────────────────────────────────────────────
+
+    /** Store the response under one shared id, with one vector per part in its modality namespace. */
+    public void store(List<ContentPart> parts, String tenantId, String model,
+                      ChatCompletionResponse response) {
+        String responseId = UUID.randomUUID().toString();
+        Duration ttl = Duration.ofHours(props.l2().ttlHours());
+        boolean storedAny = false;
+
+        for (ContentPart part : parts) {
+            Modality m = part.modality();
+            ContentEmbedder embedder = embedders.get(m);
+            if (embedder == null || !props.modalityEnabled(m)) {
+                continue; // nothing we can index for this modality yet
+            }
+            float[] vector = embedder.embed(part);
+            Map<String, String> metadata = Map.of(
+                    "model", model,
+                    "modality", m.token(),
+                    "version", props.version());
+            index.upsert(namespace(tenantId, m), responseId, vector, metadata, ttl);
+            storedAny = true;
+        }
+
+        if (storedAny) {
+            responseStore.put(responseId, response);
+        }
+    }
+
+    /** {@code "{tenantId}:sem:{modality}"} — tenant- and modality-scoped (invariant #2). */
+    static String namespace(String tenantId, Modality modality) {
+        return tenantId + ":sem:" + modality.token();
+    }
+}

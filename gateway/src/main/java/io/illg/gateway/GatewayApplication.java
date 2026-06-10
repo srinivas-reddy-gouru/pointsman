@@ -1,5 +1,6 @@
 package io.illg.gateway;
 
+import io.illg.gateway.cache.CacheProperties;
 import io.illg.gateway.config.ModelAliasProperties;
 import io.illg.gateway.config.ProviderProperties;
 import io.illg.gateway.config.RoutingProperties;
@@ -10,7 +11,8 @@ import org.springframework.scheduling.annotation.EnableAsync;
 
 @SpringBootApplication
 @EnableAsync
-@EnableConfigurationProperties({ProviderProperties.class, RoutingProperties.class, ModelAliasProperties.class})
+@EnableConfigurationProperties({ProviderProperties.class, RoutingProperties.class,
+        ModelAliasProperties.class, CacheProperties.class})
 public class GatewayApplication {
 
     public static void main(String[] args) {

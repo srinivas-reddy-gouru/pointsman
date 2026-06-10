@@ -4,7 +4,10 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.illg.gateway.api.dto.ChatCompletionRequest;
 import io.illg.gateway.api.dto.ChatCompletionResponse;
+import io.illg.gateway.cache.CacheResult;
+import io.illg.gateway.cache.CacheService;
 import io.illg.gateway.observability.ProviderCallLogger;
+import io.illg.gateway.observability.RequestCorrelationFilter;
 import io.illg.gateway.routing.ModelRouter;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
@@ -14,12 +17,14 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.Disposable;
 
 import java.io.IOException;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -57,13 +62,16 @@ public class ChatCompletionsController {
     private final ModelRouter        router;
     private final ObjectMapper       objectMapper;
     private final ProviderCallLogger auditLogger;
+    private final CacheService       cacheService;
 
     public ChatCompletionsController(ModelRouter router,
                                      ObjectMapper objectMapper,
-                                     ProviderCallLogger auditLogger) {
+                                     ProviderCallLogger auditLogger,
+                                     CacheService cacheService) {
         this.router       = router;
         this.objectMapper = objectMapper;
         this.auditLogger  = auditLogger;
+        this.cacheService = cacheService;
     }
 
     /**
@@ -75,11 +83,13 @@ public class ChatCompletionsController {
     @PostMapping(value = "/chat/completions", consumes = MediaType.APPLICATION_JSON_VALUE)
     public Object chatCompletions(
             @Valid @RequestBody ChatCompletionRequest request,
+            @RequestHeader(value = "X-Cache-Control", required = false) String cacheControlHeader,
             jakarta.servlet.http.HttpServletResponse servletResponse) {
 
         auditLogger.logRequest(request);
 
         if (request.isStreaming()) {
+            // Streaming caching (buffer + SSE replay) is Week 2; the sync path is cached today.
             log.debug("streaming request model={}", request.model());
             servletResponse.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache");
             servletResponse.setHeader("X-Accel-Buffering", "no");
@@ -87,10 +97,38 @@ public class ChatCompletionsController {
         }
 
         log.debug("sync request model={}", request.model());
-        long start    = System.currentTimeMillis();
+        String tenantId = resolveTenantId();
+        CacheService.CacheControl cc = CacheService.CacheControl.parse(cacheControlHeader);
+
+        CacheResult cached = cacheService.lookup(request, tenantId, cc);
+        if (cached.hit()) {
+            servletResponse.setHeader("X-Cache", cached.source());
+            if ("HIT-L2".equals(cached.source())) {
+                servletResponse.setHeader("X-Cache-Similarity",
+                        String.format(Locale.ROOT, "%.4f", cached.similarity()));
+            }
+            auditLogger.logResponse(request, cached.response(), 0);
+            return cached.response();
+        }
+
+        long start = System.currentTimeMillis();
         ChatCompletionResponse response = router.complete(request);
-        auditLogger.logResponse(request, response, System.currentTimeMillis() - start);
+        long elapsed = System.currentTimeMillis() - start;
+
+        cacheService.store(request, response, tenantId, cc);
+        servletResponse.setHeader("X-Cache", "MISS");
+        auditLogger.logResponse(request, response, elapsed);
         return response;
+    }
+
+    /**
+     * Resolves the tenant scope for cache keys from the MDC. Until auth lands (Week 4),
+     * {@link RequestCorrelationFilter} leaves the tenant blank, so we use the {@code "_anon"}
+     * placeholder — the tenant prefix is never absent (build-plan invariant #2).
+     */
+    private static String resolveTenantId() {
+        String t = MDC.get(RequestCorrelationFilter.MDC_TENANT_ID);
+        return (t == null || t.isBlank()) ? "_anon" : t;
     }
 
     // ── Private helpers ────────────────────────────────────────────────────────

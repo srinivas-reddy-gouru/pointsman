@@ -55,3 +55,9 @@ illg:
     openai-fallback-model: gpt-4o-mini
     anthropic-fallback-model: claude-haiku-4-5
     ollama-fallback-model: llama3.2
+  # Cache off by default in tests so the existing provider/fallback integration tests
+  # behave exactly as before (an L1 hit would otherwise serve a cross-test cached
+  # response and silently bypass the fallback assertions). Cache-specific tests opt in
+  # via @TestPropertySource(properties = "illg.cache.enabled=true").
+  cache:
+    enabled: false
