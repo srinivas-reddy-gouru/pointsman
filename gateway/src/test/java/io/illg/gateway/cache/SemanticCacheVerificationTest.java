@@ -37,7 +37,7 @@ class SemanticCacheVerificationTest {
 
     private SemanticCache cache(HitVerifier verifier) {
         return new SemanticCache(List.of(new ConstantEmbedder()), new InMemoryVectorIndex(),
-                new CaffeineResponseStore(100, Duration.ofHours(1)), verifier, props());
+                new CaffeineResponseStore(100, Duration.ofHours(1)), verifier, true, props());
     }
 
     @Test

@@ -8,6 +8,7 @@ import io.illg.gateway.cache.store.ResponseStore;
 import io.illg.gateway.cache.verify.HitVerifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
@@ -53,12 +54,14 @@ public class SemanticCache {
     private final VectorIndex index;
     private final ResponseStore responseStore;
     private final HitVerifier verifier;
+    private final boolean refreshOnHit;
     private final CacheProperties props;
 
     public SemanticCache(List<ContentEmbedder> embedderBeans,
                          VectorIndex index,
                          ResponseStore responseStore,
                          HitVerifier verifier,
+                         @Value("${illg.cache.refresh-on-hit:true}") boolean refreshOnHit,
                          CacheProperties props) {
         for (ContentEmbedder e : embedderBeans) {
             this.embedders.putIfAbsent(e.modality(), e);
@@ -66,10 +69,11 @@ public class SemanticCache {
         this.index = index;
         this.responseStore = responseStore;
         this.verifier = verifier;
+        this.refreshOnHit = refreshOnHit;
         this.props = props;
-        log.info("SemanticCache initialised with embedders={} index={} responseStore={} verifier={}",
+        log.info("SemanticCache initialised with embedders={} index={} responseStore={} verifier={} refreshOnHit={}",
                 embedders.keySet(), index.getClass().getSimpleName(),
-                responseStore.getClass().getSimpleName(), verifier.getClass().getSimpleName());
+                responseStore.getClass().getSimpleName(), verifier.getClass().getSimpleName(), refreshOnHit);
     }
 
     // ── Read ────────────────────────────────────────────────────────────────────
@@ -132,6 +136,9 @@ public class SemanticCache {
         if (response == null) {
             return Optional.empty(); // vector outlived its response → miss
         }
+        if (refreshOnHit) {
+            refresh(parts, tenantId, scope, bestId); // sliding TTL: a served entry stays warm
+        }
         return Optional.of(CacheResult.l2(singleModality, bestScore, response));
     }
 
@@ -165,6 +172,23 @@ public class SemanticCache {
 
         if (storedAny) {
             responseStore.put(responseId, response, ttl);
+        }
+    }
+
+    /**
+     * Slide the TTL of the matched vector(s) and the response body so a frequently-served entry
+     * stays warm (refresh on hit). Swallows failures: a refresh hiccup must never turn a valid hit
+     * into a miss.
+     */
+    private void refresh(List<ContentPart> parts, String tenantId, String scope, String id) {
+        try {
+            Duration ttl = Duration.ofHours(props.l2().ttlHours());
+            for (ContentPart part : parts) {
+                index.refreshTtl(namespace(tenantId, part.modality(), scope), id, ttl);
+            }
+            responseStore.refreshTtl(id, ttl);
+        } catch (RuntimeException e) {
+            log.debug("refresh-on-hit failed (ignored; hit still served): {}", e.toString());
         }
     }
 

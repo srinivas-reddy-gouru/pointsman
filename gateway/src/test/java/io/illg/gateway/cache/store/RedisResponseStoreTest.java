@@ -103,6 +103,17 @@ class RedisResponseStoreTest {
         assertThat(jedis.pttl(RedisResponseStore.PREFIX + "id1")).isGreaterThan(0L);
     }
 
+    @Test
+    void refreshTtlExtendsTheExpiry() {
+        var store = new RedisResponseStore(jedis, MAPPER);
+        store.put("id1", response("Paris."), Duration.ofSeconds(30));
+        long before = jedis.pttl(RedisResponseStore.PREFIX + "id1");
+
+        store.refreshTtl("id1", Duration.ofHours(2));
+
+        assertThat(jedis.pttl(RedisResponseStore.PREFIX + "id1")).isGreaterThan(before);
+    }
+
     // ── the P0 proof: cross-instance sharing ─────────────────────────────────────────
 
     @Test
@@ -114,7 +125,7 @@ class RedisResponseStoreTest {
         SemanticCache instanceA = new SemanticCache(
                 List.<ContentEmbedder>of(new HashingTextEmbedder()),
                 new RedisVectorIndex(jedis), new RedisResponseStore(jedis, MAPPER),
-                new io.illg.gateway.cache.verify.AcceptingHitVerifier(), props);
+                new io.illg.gateway.cache.verify.AcceptingHitVerifier(), true, props);
         instanceA.store(parts, "_anon", "scopeX", response("Paris."));
 
         // Instance B has its OWN index + response-store objects (no shared in-process state),
@@ -122,7 +133,7 @@ class RedisResponseStoreTest {
         SemanticCache instanceB = new SemanticCache(
                 List.<ContentEmbedder>of(new HashingTextEmbedder()),
                 new RedisVectorIndex(jedis), new RedisResponseStore(jedis, MAPPER),
-                new io.illg.gateway.cache.verify.AcceptingHitVerifier(), props);
+                new io.illg.gateway.cache.verify.AcceptingHitVerifier(), true, props);
 
         Optional<CacheResult> hit = await().atMost(Duration.ofSeconds(5))
                 .until(() -> instanceB.lookup(parts, "_anon", "scopeX"), Optional::isPresent);

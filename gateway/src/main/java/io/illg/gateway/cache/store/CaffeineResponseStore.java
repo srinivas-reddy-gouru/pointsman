@@ -36,4 +36,13 @@ public class CaffeineResponseStore implements ResponseStore {
     public Optional<ChatCompletionResponse> get(String id) {
         return Optional.ofNullable(cache.getIfPresent(id));
     }
+
+    @Override
+    public void refreshTtl(String id, Duration ttl) {
+        // Caffeine's expiry is keyed on write time; re-inserting the same value resets it.
+        ChatCompletionResponse current = cache.getIfPresent(id);
+        if (current != null) {
+            cache.put(id, current);
+        }
+    }
 }

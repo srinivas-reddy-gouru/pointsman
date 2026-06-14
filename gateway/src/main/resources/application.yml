@@ -100,6 +100,12 @@ illg:
     min-prompt-chars: 20
     allow-nondeterministic-semantic: false
 
+    # Refresh-on-hit (sliding TTL): when true, serving an entry re-extends its TTL so frequently
+    # asked questions stay warm and one-offs age out on schedule. L1 uses expire-after-access; L2
+    # re-applies the TTL to the matched vector + response body on each hit. There is no absolute
+    # max-age cap in v0.1 — for volatile content prefer a shorter l2.ttl-hours (or per-route TTL).
+    refresh-on-hit: true
+
     # L2 hit verification (false-positive guard applied AFTER the cosine threshold):
     #   none    → threshold only (default)
     #   lexical → also require word-overlap (Jaccard) between query and the cached question.

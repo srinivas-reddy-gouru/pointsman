@@ -40,10 +40,10 @@ class CacheServiceTest {
         ContentExtractor extractor = new ContentExtractor();
         List<Fingerprinter> fps = List.of(new TextFingerprinter());
         List<ContentEmbedder> embs = List.of(new HashingTextEmbedder());
-        ExactMatchCache l1 = new ExactMatchCache(props);
+        ExactMatchCache l1 = new ExactMatchCache(props, true);
         ResponseStore responseStore = new CaffeineResponseStore(
                 10_000, Duration.ofHours(props.l2().ttlHours()));
-        SemanticCache l2 = new SemanticCache(embs, index, responseStore, new AcceptingHitVerifier(), props);
+        SemanticCache l2 = new SemanticCache(embs, index, responseStore, new AcceptingHitVerifier(), true, props);
         return new CacheService(props, extractor, fps, l1, l2, new SimpleMeterRegistry());
     }
 

@@ -131,6 +131,16 @@ public class RedisVectorIndex implements VectorIndex {
         return hits;
     }
 
+    // ── Refresh (sliding TTL) ─────────────────────────────────────────────────────
+
+    @Override
+    public void refreshTtl(String namespace, String id, Duration ttl) {
+        long millis = ttl.toMillis();
+        if (millis > 0) {
+            jedis.pexpire(key(namespace, id), millis); // no-op if the key is gone
+        }
+    }
+
     // ── Delete ────────────────────────────────────────────────────────────────────
 
     @Override

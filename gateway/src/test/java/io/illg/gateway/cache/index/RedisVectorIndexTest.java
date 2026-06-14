@@ -156,4 +156,16 @@ class RedisVectorIndexTest {
         assertThat(queryEventually("tenantA:sem:image", basis(0), 5, 0.0)).isEmpty();
         assertThat(queryEventually("tenantB:sem:text",  basis(0), 5, 0.0)).hasSize(1);
     }
+
+    @Test
+    void refreshTtlExtendsTheKeyExpiry() {
+        index.upsert("t:sem:text", "id1", basis(0), Map.of(), Duration.ofSeconds(30));
+        String key = RedisVectorIndex.PREFIX + "t:sem:text:id1"; // key TTL is set synchronously on upsert
+        long before = jedis.pttl(key);
+        assertThat(before).isGreaterThan(0L);
+
+        index.refreshTtl("t:sem:text", "id1", Duration.ofHours(2));
+
+        assertThat(jedis.pttl(key)).isGreaterThan(before);
+    }
 }

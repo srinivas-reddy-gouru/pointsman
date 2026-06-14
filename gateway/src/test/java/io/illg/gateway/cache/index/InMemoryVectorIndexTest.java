@@ -81,4 +81,27 @@ class InMemoryVectorIndexTest {
         // cosine() returns -1.0 for differing lengths, which is below any threshold ≥ 0.
         assertThat(index.query("t:sem:text", A, 5, 0.0)).isEmpty();
     }
+
+    @Test
+    void refreshTtlExtendsAnAboutToExpireEntry() {
+        var index = new InMemoryVectorIndex();
+        index.upsert("t:sem:text", "id1", A, Map.of(), Duration.ZERO); // expiresAt == now
+        index.refreshTtl("t:sem:text", "id1", TTL);                    // slide it out before a read removes it
+        assertThat(index.query("t:sem:text", A, 5, 0.0)).hasSize(1);
+    }
+
+    @Test
+    void refreshTtlToZeroExpiresEntry() {
+        var index = new InMemoryVectorIndex();
+        index.upsert("t:sem:text", "id1", A, Map.of(), TTL);
+        index.refreshTtl("t:sem:text", "id1", Duration.ZERO);
+        assertThat(index.query("t:sem:text", A, 5, 0.0)).isEmpty();
+    }
+
+    @Test
+    void refreshTtlOnMissingEntryIsNoOp() {
+        var index = new InMemoryVectorIndex();
+        index.refreshTtl("t:sem:text", "ghost", TTL); // must not throw
+        assertThat(index.query("t:sem:text", A, 5, 0.0)).isEmpty();
+    }
 }

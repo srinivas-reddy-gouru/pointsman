@@ -64,4 +64,12 @@ public class RedisResponseStore implements ResponseStore {
             return Optional.empty();
         }
     }
+
+    @Override
+    public void refreshTtl(String id, Duration ttl) {
+        long millis = ttl.toMillis();
+        if (millis > 0) {
+            jedis.pexpire(PREFIX + id, millis); // no-op if the key is gone
+        }
+    }
 }

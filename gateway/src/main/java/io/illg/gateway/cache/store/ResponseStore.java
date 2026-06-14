@@ -29,4 +29,13 @@ public interface ResponseStore {
 
     /** @return the stored response, or {@link Optional#empty()} if absent/expired. */
     Optional<ChatCompletionResponse> get(String id);
+
+    /**
+     * Extend the lifetime of an existing entry to {@code ttl} from now (refresh on hit / sliding
+     * TTL). No-op if absent. Default no-op so backends opt in; must stay paired with the vector's
+     * {@link io.illg.gateway.cache.index.VectorIndex#refreshTtl} so body and vector age together.
+     */
+    default void refreshTtl(String id, Duration ttl) {
+        // backends that support TTL refresh override this
+    }
 }

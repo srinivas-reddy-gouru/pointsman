@@ -40,6 +40,15 @@ public interface VectorIndex {
      */
     void deleteByPrefix(String namespacePrefix);
 
+    /**
+     * Extend the lifetime of an existing {@code (namespace, id)} entry to {@code ttl} from now —
+     * the "refresh on hit" / sliding-TTL operation that keeps frequently-served entries warm.
+     * No-op if the entry is absent. Default no-op so backends opt in.
+     */
+    default void refreshTtl(String namespace, String id, Duration ttl) {
+        // backends that support TTL refresh override this; others (and test doubles) no-op
+    }
+
     /** A single search hit: the stored id, its cosine similarity to the query, and its metadata. */
     record VectorHit(String id, double similarity, Map<String, String> metadata) { }
 }

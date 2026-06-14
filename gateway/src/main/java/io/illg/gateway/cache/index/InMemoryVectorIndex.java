@@ -66,6 +66,16 @@ public class InMemoryVectorIndex implements VectorIndex {
         store.keySet().removeIf(ns -> ns.startsWith(namespacePrefix));
     }
 
+    @Override
+    public void refreshTtl(String namespace, String id, Duration ttl) {
+        Map<String, Entry> bucket = store.get(namespace);
+        if (bucket == null) {
+            return;
+        }
+        long expiresAt = System.currentTimeMillis() + ttl.toMillis();
+        bucket.computeIfPresent(id, (k, e) -> new Entry(e.vector, e.metadata, expiresAt));
+    }
+
     // ── internals ───────────────────────────────────────────────────────────────
 
     /**

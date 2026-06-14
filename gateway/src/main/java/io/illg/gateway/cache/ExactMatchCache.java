@@ -3,6 +3,7 @@ package io.illg.gateway.cache;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import io.illg.gateway.api.dto.ChatCompletionResponse;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
@@ -11,20 +12,23 @@ import java.time.Duration;
  * L1 exact-match cache: an in-process Caffeine cache keyed by the composite fingerprint
  * (see {@link CacheKeys#composite}). Sub-millisecond; catches identical repeats and retries.
  *
- * <p>Bounded by {@code illg.cache.l1.max-size} (size eviction) and
- * {@code illg.cache.l1.ttl-minutes} (write expiry). Stats are recorded for the
- * {@code cache} actuator/metrics surface.
+ * <p>Bounded by {@code illg.cache.l1.max-size} (size eviction) and {@code illg.cache.l1.ttl-minutes}.
+ * The TTL is sliding when {@code illg.cache.refresh-on-hit} is true (expire-after-<em>access</em>:
+ * a repeated identical request keeps the entry warm) and fixed otherwise (expire-after-write).
+ * Stats are recorded for the {@code cache} actuator/metrics surface.
  */
 @Component
 public class ExactMatchCache {
 
     private final Cache<String, ChatCompletionResponse> cache;
 
-    public ExactMatchCache(CacheProperties props) {
-        this.cache = Caffeine.newBuilder()
+    public ExactMatchCache(CacheProperties props,
+                           @Value("${illg.cache.refresh-on-hit:true}") boolean refreshOnHit) {
+        Duration ttl = Duration.ofMinutes(props.l1().ttlMinutes());
+        Caffeine<Object, Object> builder = Caffeine.newBuilder()
                 .maximumSize(props.l1().maxSize())
-                .expireAfterWrite(Duration.ofMinutes(props.l1().ttlMinutes()))
-                .recordStats()
+                .recordStats();
+        this.cache = (refreshOnHit ? builder.expireAfterAccess(ttl) : builder.expireAfterWrite(ttl))
                 .build();
     }
 
