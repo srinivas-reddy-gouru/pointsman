@@ -99,6 +99,21 @@ illg:
     version: v1                         # key salt — bump to invalidate everything
     min-prompt-chars: 20
     allow-nondeterministic-semantic: false
+
+    # L2 hit verification (false-positive guard applied AFTER the cosine threshold):
+    #   none    → threshold only (default)
+    #   lexical → also require word-overlap (Jaccard) between query and the cached question.
+    #             Best paired with embedder=minilm: catches semantically-close-but-different
+    #             prompts the embedder over-generalises. Stores the query text in the index.
+    verification: none                  # none | lexical
+    verification-min-overlap: 0.4       # Jaccard floor for lexical mode
+
+    # Redis L2 eviction (only used when vector-backend=redis). Entries already carry per-key TTL;
+    # these add memory-pressure eviction, applied best-effort via CONFIG SET at startup (a managed
+    # Redis may ignore them). Recommended: volatile-lru (evicts only TTL'd cache keys — safe on a
+    # shared Redis) or allkeys-lfu (keeps the hot set). Blank = leave the server's policy untouched.
+    redis-maxmemory: ""                 # e.g. 512mb
+    redis-maxmemory-policy: ""          # e.g. volatile-lru | allkeys-lfu | allkeys-lru
     l1:
       max-size: 10000
       ttl-minutes: 15

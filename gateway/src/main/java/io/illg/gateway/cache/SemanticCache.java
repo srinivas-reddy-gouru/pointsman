@@ -5,6 +5,7 @@ import io.illg.gateway.cache.content.ContentPart;
 import io.illg.gateway.cache.embed.ContentEmbedder;
 import io.illg.gateway.cache.index.VectorIndex;
 import io.illg.gateway.cache.store.ResponseStore;
+import io.illg.gateway.cache.verify.HitVerifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -51,21 +52,24 @@ public class SemanticCache {
     private final Map<Modality, ContentEmbedder> embedders = new EnumMap<>(Modality.class);
     private final VectorIndex index;
     private final ResponseStore responseStore;
+    private final HitVerifier verifier;
     private final CacheProperties props;
 
     public SemanticCache(List<ContentEmbedder> embedderBeans,
                          VectorIndex index,
                          ResponseStore responseStore,
+                         HitVerifier verifier,
                          CacheProperties props) {
         for (ContentEmbedder e : embedderBeans) {
             this.embedders.putIfAbsent(e.modality(), e);
         }
         this.index = index;
         this.responseStore = responseStore;
+        this.verifier = verifier;
         this.props = props;
-        log.info("SemanticCache initialised with embedders={} index={} responseStore={}",
+        log.info("SemanticCache initialised with embedders={} index={} responseStore={} verifier={}",
                 embedders.keySet(), index.getClass().getSimpleName(),
-                responseStore.getClass().getSimpleName());
+                responseStore.getClass().getSimpleName(), verifier.getClass().getSimpleName());
     }
 
     // ── Read ────────────────────────────────────────────────────────────────────
@@ -88,12 +92,15 @@ public class SemanticCache {
             float[] vector = embedder.embed(part);
             String ns = namespace(tenantId, m, scope);
             var hits = index.query(ns, vector, QUERY_TOP_K, props.thresholdFor(m));
-            if (hits.isEmpty()) {
-                return Optional.empty();
-            }
             Map<String, Double> byId = new HashMap<>();
             for (var h : hits) {
+                if (!verifier.accept(part, h)) {
+                    continue; // cleared cosine but failed the secondary verification → drop it
+                }
                 byId.merge(h.id(), h.similarity(), Math::max);
+            }
+            if (byId.isEmpty()) {
+                return Optional.empty(); // nothing survived threshold + verification for this part
             }
             perPart.add(byId);
         }
@@ -144,9 +151,14 @@ public class SemanticCache {
                 continue; // nothing we can index for this modality yet
             }
             float[] vector = embedder.embed(part);
-            Map<String, String> metadata = Map.of(
-                    "modality", m.token(),
-                    "version", props.version());
+            Map<String, String> metadata = new HashMap<>();
+            metadata.put("modality", m.token());
+            metadata.put("version", props.version());
+            // Persist the query text only when a verifier needs it — keeps prompts out of the
+            // index unless verification is explicitly enabled.
+            if (verifier.requiresQueryText() && part instanceof ContentPart.TextPart(String text)) {
+                metadata.put("q", text);
+            }
             index.upsert(namespace(tenantId, m, scope), responseId, vector, metadata, ttl);
             storedAny = true;
         }

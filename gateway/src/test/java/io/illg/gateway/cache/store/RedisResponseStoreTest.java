@@ -113,14 +113,16 @@ class RedisResponseStoreTest {
         // Instance A writes the vector + body to Redis.
         SemanticCache instanceA = new SemanticCache(
                 List.<ContentEmbedder>of(new HashingTextEmbedder()),
-                new RedisVectorIndex(jedis), new RedisResponseStore(jedis, MAPPER), props);
+                new RedisVectorIndex(jedis), new RedisResponseStore(jedis, MAPPER),
+                new io.illg.gateway.cache.verify.AcceptingHitVerifier(), props);
         instanceA.store(parts, "_anon", "scopeX", response("Paris."));
 
         // Instance B has its OWN index + response-store objects (no shared in-process state),
         // pointing at the same Redis. Before the fix it would find the vector but get a null body.
         SemanticCache instanceB = new SemanticCache(
                 List.<ContentEmbedder>of(new HashingTextEmbedder()),
-                new RedisVectorIndex(jedis), new RedisResponseStore(jedis, MAPPER), props);
+                new RedisVectorIndex(jedis), new RedisResponseStore(jedis, MAPPER),
+                new io.illg.gateway.cache.verify.AcceptingHitVerifier(), props);
 
         Optional<CacheResult> hit = await().atMost(Duration.ofSeconds(5))
                 .until(() -> instanceB.lookup(parts, "_anon", "scopeX"), Optional::isPresent);

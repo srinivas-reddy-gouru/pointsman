@@ -10,6 +10,9 @@ import io.illg.gateway.cache.index.VectorIndex;
 import io.illg.gateway.cache.store.CaffeineResponseStore;
 import io.illg.gateway.cache.store.RedisResponseStore;
 import io.illg.gateway.cache.store.ResponseStore;
+import io.illg.gateway.cache.verify.AcceptingHitVerifier;
+import io.illg.gateway.cache.verify.HitVerifier;
+import io.illg.gateway.cache.verify.LexicalOverlapHitVerifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.transformers.TransformersEmbeddingModel;
@@ -17,6 +20,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.util.StringUtils;
 import redis.clients.jedis.JedisPooled;
 import redis.clients.jedis.UnifiedJedis;
 
@@ -62,13 +66,40 @@ public class CacheBackendConfig {
     /**
      * Dedicated Jedis client for the cache index. Separate from any Spring Data Redis template so
      * the cache owns its connection lifecycle. Only created when the Redis backend is selected.
+     *
+     * <p>Eviction: RediSearch entries already carry per-key TTL. For overflow before TTL the right
+     * lever is Redis's own {@code maxmemory} + {@code maxmemory-policy} (research consensus: TTL as
+     * the default, plus LRU/LFU for memory pressure — LFU when there's a hot set, which is typical
+     * for an LLM Q&A cache). When configured we apply them best-effort at startup; a managed Redis
+     * that forbids {@code CONFIG SET} just logs a warning and keeps its server-side policy.
      */
     @Bean(destroyMethod = "close")
     @ConditionalOnProperty(name = "illg.cache.vector-backend", havingValue = "redis")
     UnifiedJedis cacheJedis(@Value("${spring.data.redis.host:localhost}") String host,
-                            @Value("${spring.data.redis.port:6379}") int port) {
+                            @Value("${spring.data.redis.port:6379}") int port,
+                            @Value("${illg.cache.redis-maxmemory:}") String maxMemory,
+                            @Value("${illg.cache.redis-maxmemory-policy:}") String maxMemoryPolicy) {
         log.info("Cache Jedis client → {}:{}", host, port);
-        return new JedisPooled(host, port);
+        JedisPooled jedis = new JedisPooled(host, port);
+        applyEvictionConfig(jedis, maxMemory, maxMemoryPolicy);
+        return jedis;
+    }
+
+    /** Apply {@code maxmemory}/{@code maxmemory-policy} when configured; never fatal (fail open). */
+    private void applyEvictionConfig(UnifiedJedis jedis, String maxMemory, String policy) {
+        try {
+            if (StringUtils.hasText(maxMemory)) {
+                jedis.configSet("maxmemory", maxMemory.trim());
+                log.info("Redis cache maxmemory set to {}", maxMemory.trim());
+            }
+            if (StringUtils.hasText(policy)) {
+                jedis.configSet("maxmemory-policy", policy.trim());
+                log.info("Redis cache maxmemory-policy set to {}", policy.trim());
+            }
+        } catch (RuntimeException e) {
+            log.warn("Could not apply Redis eviction config (a managed Redis may forbid CONFIG SET); "
+                    + "leaving the server's existing policy in place: {}", e.toString());
+        }
     }
 
     // ── ResponseStore (L2 body store) ─────────────────────────────────────────────
@@ -107,5 +138,21 @@ public class CacheBackendConfig {
         model.afterPropertiesSet(); // downloads (~90 MB once) + initialises ONNX runtime + tokenizer
         log.info("all-MiniLM-L6-v2 model ready");
         return new MiniLmTextEmbedder(model);
+    }
+
+    // ── HitVerifier (L2 false-positive guard) ─────────────────────────────────────
+
+    @Bean
+    @ConditionalOnProperty(name = "illg.cache.verification", havingValue = "none", matchIfMissing = true)
+    HitVerifier acceptingHitVerifier() {
+        log.info("L2 hit verification: none (cosine threshold only)");
+        return new AcceptingHitVerifier();
+    }
+
+    @Bean
+    @ConditionalOnProperty(name = "illg.cache.verification", havingValue = "lexical")
+    HitVerifier lexicalHitVerifier(@Value("${illg.cache.verification-min-overlap:0.4}") double minOverlap) {
+        log.info("L2 hit verification: lexical overlap (Jaccard ≥ {})", minOverlap);
+        return new LexicalOverlapHitVerifier(minOverlap);
     }
 }

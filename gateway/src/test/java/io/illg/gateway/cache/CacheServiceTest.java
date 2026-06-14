@@ -14,6 +14,7 @@ import io.illg.gateway.cache.index.InMemoryVectorIndex;
 import io.illg.gateway.cache.index.VectorIndex;
 import io.illg.gateway.cache.store.CaffeineResponseStore;
 import io.illg.gateway.cache.store.ResponseStore;
+import io.illg.gateway.cache.verify.AcceptingHitVerifier;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
@@ -42,7 +43,7 @@ class CacheServiceTest {
         ExactMatchCache l1 = new ExactMatchCache(props);
         ResponseStore responseStore = new CaffeineResponseStore(
                 10_000, Duration.ofHours(props.l2().ttlHours()));
-        SemanticCache l2 = new SemanticCache(embs, index, responseStore, props);
+        SemanticCache l2 = new SemanticCache(embs, index, responseStore, new AcceptingHitVerifier(), props);
         return new CacheService(props, extractor, fps, l1, l2, new SimpleMeterRegistry());
     }
 
