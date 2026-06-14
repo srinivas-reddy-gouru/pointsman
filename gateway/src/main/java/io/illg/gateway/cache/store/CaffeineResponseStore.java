@@ -1,0 +1,39 @@
+package io.illg.gateway.cache.store;
+
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import io.illg.gateway.api.dto.ChatCompletionResponse;
+
+import java.time.Duration;
+import java.util.Optional;
+
+/**
+ * In-process {@link ResponseStore} (Caffeine) — the default, paired with
+ * {@link io.illg.gateway.cache.index.InMemoryVectorIndex}. Correct for a single instance; not shared
+ * across instances (which is fine, because the in-memory vector index isn't either).
+ *
+ * <p>The lifetime is uniform for all L2 entries, so it is fixed once at construction via
+ * {@code expireAfterWrite}; the per-entry {@code ttl} passed to {@link #put} is honoured by the
+ * Redis store and ignored here.
+ */
+public class CaffeineResponseStore implements ResponseStore {
+
+    private final Cache<String, ChatCompletionResponse> cache;
+
+    public CaffeineResponseStore(int maxSize, Duration ttl) {
+        this.cache = Caffeine.newBuilder()
+                .maximumSize(maxSize)
+                .expireAfterWrite(ttl)
+                .build();
+    }
+
+    @Override
+    public void put(String id, ChatCompletionResponse response, Duration ttl) {
+        cache.put(id, response);
+    }
+
+    @Override
+    public Optional<ChatCompletionResponse> get(String id) {
+        return Optional.ofNullable(cache.getIfPresent(id));
+    }
+}

@@ -39,6 +39,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 @ActiveProfiles("test")
 @TestPropertySource(properties = {
         "illg.cache.enabled=true",
+        // Pin the hermetic backends so this test never depends on a running Redis container or
+        // downloads the MiniLM model, regardless of what the app's application.yml defaults to.
+        "illg.cache.vector-backend=memory",
+        "illg.cache.embedder=hashing",
         "illg.cache.min-prompt-chars=20",
         "illg.cache.modalities.text.enabled=true",
         "illg.cache.modalities.text.threshold=0.92"

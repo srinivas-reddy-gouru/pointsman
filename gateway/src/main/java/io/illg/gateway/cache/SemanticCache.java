@@ -1,11 +1,10 @@
 package io.illg.gateway.cache;
 
-import com.github.benmanes.caffeine.cache.Cache;
-import com.github.benmanes.caffeine.cache.Caffeine;
 import io.illg.gateway.api.dto.ChatCompletionResponse;
 import io.illg.gateway.cache.content.ContentPart;
 import io.illg.gateway.cache.embed.ContentEmbedder;
 import io.illg.gateway.cache.index.VectorIndex;
+import io.illg.gateway.cache.store.ResponseStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -51,23 +50,22 @@ public class SemanticCache {
 
     private final Map<Modality, ContentEmbedder> embedders = new EnumMap<>(Modality.class);
     private final VectorIndex index;
+    private final ResponseStore responseStore;
     private final CacheProperties props;
-    private final Cache<String, ChatCompletionResponse> responseStore;
 
     public SemanticCache(List<ContentEmbedder> embedderBeans,
                          VectorIndex index,
+                         ResponseStore responseStore,
                          CacheProperties props) {
         for (ContentEmbedder e : embedderBeans) {
             this.embedders.putIfAbsent(e.modality(), e);
         }
         this.index = index;
+        this.responseStore = responseStore;
         this.props = props;
-        this.responseStore = Caffeine.newBuilder()
-                .maximumSize(Math.max(props.l1().maxSize(), 10_000))
-                .expireAfterWrite(Duration.ofHours(props.l2().ttlHours()))
-                .build();
-        log.info("SemanticCache initialised with embedders={} index={}",
-                embedders.keySet(), index.getClass().getSimpleName());
+        log.info("SemanticCache initialised with embedders={} index={} responseStore={}",
+                embedders.keySet(), index.getClass().getSimpleName(),
+                responseStore.getClass().getSimpleName());
     }
 
     // ── Read ────────────────────────────────────────────────────────────────────
@@ -76,7 +74,7 @@ public class SemanticCache {
      * @return an L2 hit, or {@link Optional#empty()} on miss. Caller (CacheService) has already
      *         applied the determinism gate and min-length guard.
      */
-    public Optional<CacheResult> lookup(List<ContentPart> parts, String tenantId, String model) {
+    public Optional<CacheResult> lookup(List<ContentPart> parts, String tenantId, String scope) {
         // Per-part candidate maps: id → similarity (only parts with an enabled embedder count).
         List<Map<String, Double>> perPart = new ArrayList<>(parts.size());
         Modality singleModality = parts.size() == 1 ? parts.get(0).modality() : null;
@@ -88,7 +86,7 @@ public class SemanticCache {
                 return Optional.empty(); // can't match this part → whole request misses (gate)
             }
             float[] vector = embedder.embed(part);
-            String ns = namespace(tenantId, m);
+            String ns = namespace(tenantId, m, scope);
             var hits = index.query(ns, vector, QUERY_TOP_K, props.thresholdFor(m));
             if (hits.isEmpty()) {
                 return Optional.empty();
@@ -123,7 +121,7 @@ public class SemanticCache {
             }
         }
 
-        ChatCompletionResponse response = responseStore.getIfPresent(bestId);
+        ChatCompletionResponse response = responseStore.get(bestId).orElse(null);
         if (response == null) {
             return Optional.empty(); // vector outlived its response → miss
         }
@@ -133,7 +131,7 @@ public class SemanticCache {
     // ── Write ─────────────────────────────────────────────────────────────────────
 
     /** Store the response under one shared id, with one vector per part in its modality namespace. */
-    public void store(List<ContentPart> parts, String tenantId, String model,
+    public void store(List<ContentPart> parts, String tenantId, String scope,
                       ChatCompletionResponse response) {
         String responseId = UUID.randomUUID().toString();
         Duration ttl = Duration.ofHours(props.l2().ttlHours());
@@ -147,20 +145,28 @@ public class SemanticCache {
             }
             float[] vector = embedder.embed(part);
             Map<String, String> metadata = Map.of(
-                    "model", model,
                     "modality", m.token(),
                     "version", props.version());
-            index.upsert(namespace(tenantId, m), responseId, vector, metadata, ttl);
+            index.upsert(namespace(tenantId, m, scope), responseId, vector, metadata, ttl);
             storedAny = true;
         }
 
         if (storedAny) {
-            responseStore.put(responseId, response);
+            responseStore.put(responseId, response, ttl);
         }
     }
 
-    /** {@code "{tenantId}:sem:{modality}"} — tenant- and modality-scoped (invariant #2). */
-    static String namespace(String tenantId, Modality modality) {
-        return tenantId + ":sem:" + modality.token();
+    /**
+     * {@code "{tenantId}:sem:{modality}:{scope}"} — tenant- and modality-scoped (invariant #2),
+     * plus a per-request <em>contract scope</em> (a hash of model + system prompt + generation
+     * params, computed in {@code CacheService}). The scope partitions the semantic space so a
+     * paraphrased question only ever matches an entry produced under the <strong>identical</strong>
+     * answer contract: changing the system prompt, model, or {@code max_tokens} lands in a different
+     * namespace and is structurally a miss (the L2 false-positive guard; see
+     * {@code docs/semantic-cache.md}). A tenant flush via {@code deleteByPrefix("{tenantId}:sem:")}
+     * still spans every scope.
+     */
+    static String namespace(String tenantId, Modality modality, String scope) {
+        return tenantId + ":sem:" + modality.token() + ":" + scope;
     }
 }

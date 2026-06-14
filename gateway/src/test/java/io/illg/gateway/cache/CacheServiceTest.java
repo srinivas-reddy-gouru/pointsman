@@ -12,6 +12,8 @@ import io.illg.gateway.cache.fingerprint.Fingerprinter;
 import io.illg.gateway.cache.fingerprint.TextFingerprinter;
 import io.illg.gateway.cache.index.InMemoryVectorIndex;
 import io.illg.gateway.cache.index.VectorIndex;
+import io.illg.gateway.cache.store.CaffeineResponseStore;
+import io.illg.gateway.cache.store.ResponseStore;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
@@ -38,7 +40,9 @@ class CacheServiceTest {
         List<Fingerprinter> fps = List.of(new TextFingerprinter());
         List<ContentEmbedder> embs = List.of(new HashingTextEmbedder());
         ExactMatchCache l1 = new ExactMatchCache(props);
-        SemanticCache l2 = new SemanticCache(embs, index, props);
+        ResponseStore responseStore = new CaffeineResponseStore(
+                10_000, Duration.ofHours(props.l2().ttlHours()));
+        SemanticCache l2 = new SemanticCache(embs, index, responseStore, props);
         return new CacheService(props, extractor, fps, l1, l2, new SimpleMeterRegistry());
     }
 
@@ -121,6 +125,58 @@ class CacheServiceTest {
 
         CacheResult miss = svc.lookup(req("Explain the rules of cricket in detail"), "_anon", DEFAULT);
         assertThat(miss.hit()).isFalse();
+    }
+
+    // ── Contract-scope partition (L2 false-positive guard) ──────────────────────────
+    // The semantic space is partitioned by the "answer contract" (model + system prompt + params),
+    // so a paraphrased question only matches an entry produced under the IDENTICAL contract.
+
+    private static ChatCompletionRequest reqSys(String system, String content) {
+        return new ChatCompletionRequest("gpt-4o-mini",
+                List.of(new ChatMessage("system", system), new ChatMessage("user", content)),
+                256, null, false);
+    }
+
+    @Test
+    void changedSystemPromptForcesMiss() {
+        CacheService svc = newService();
+        // Same question, but the system prompt asked for a short answer first…
+        svc.store(reqSys("You are concise. One sentence.", LONG_PROMPT), resp("Paris."), "_anon", DEFAULT);
+
+        // …now the caller wants an elaborate answer. Different contract → must NOT serve the short one.
+        CacheResult miss = svc.lookup(reqSys("Give an exhaustive, detailed answer.", LONG_PROMPT), "_anon", DEFAULT);
+        assertThat(miss.hit()).isFalse();
+    }
+
+    @Test
+    void sameSystemPromptStillAllowsParaphraseHit() {
+        CacheService svc = newService();
+        svc.store(reqSys("You are concise.", LONG_PROMPT), resp("Paris."), "_anon", DEFAULT);
+
+        // Identical system prompt + paraphrased question (no '?') → same scope → L2 still hits.
+        CacheResult hit = svc.lookup(reqSys("You are concise.", PARAPHRASE_PUNCT), "_anon", DEFAULT);
+        assertThat(hit.source()).isEqualTo("HIT-L2");
+        assertThat(hit.response().choices().get(0).message().content()).isEqualTo("Paris.");
+    }
+
+    @Test
+    void changedModelForcesMiss() {
+        CacheService svc = newService();
+        svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT); // model gpt-4o-mini
+
+        ChatCompletionRequest otherModel = new ChatCompletionRequest("gpt-4o",
+                List.of(new ChatMessage("user", PARAPHRASE_PUNCT)), 256, null, false);
+        assertThat(svc.lookup(otherModel, "_anon", DEFAULT).hit()).isFalse();
+    }
+
+    @Test
+    void changedMaxTokensForcesMiss() {
+        CacheService svc = newService();
+        svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT); // max_tokens 256
+
+        ChatCompletionRequest longer = new ChatCompletionRequest("gpt-4o-mini",
+                List.of(new ChatMessage("user", PARAPHRASE_PUNCT)), 4096, null, false);
+        assertThat(svc.lookup(longer, "_anon", DEFAULT).hit()).isFalse();
     }
 
     // ── Tenant isolation (invariant #2) ─────────────────────────────────────────────

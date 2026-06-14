@@ -103,6 +103,17 @@
             <version>${spring-ai.version}</version>
         </dependency>
 
+        <!-- Spring AI — local ONNX transformer embeddings (all-MiniLM-L6-v2, 384-d).
+             Core module only (no auto-configuration): the MiniLM model is heavy (~90 MB,
+             downloaded on first use), so we instantiate TransformersEmbeddingModel ourselves
+             in CacheBackendConfig ONLY when illg.cache.embedder=minilm. Default builds and the
+             test suite stay on the dependency-free HashingTextEmbedder. -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-transformers</artifactId>
+            <version>${spring-ai.version}</version>
+        </dependency>
+
         <!-- Resilience4j — circuit breaker + retry for provider fallback -->
         <dependency>
             <groupId>io.github.resilience4j</groupId>

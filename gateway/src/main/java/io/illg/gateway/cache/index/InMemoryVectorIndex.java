@@ -1,7 +1,5 @@
 package io.illg.gateway.cache.index;
 
-import org.springframework.stereotype.Component;
-
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -21,8 +19,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>Brute force is O(n) per query; fine while a tenant's hot set is small. The vector store is
  * not a system of record — entries are TTL'd and a cold start simply re-misses, so unbounded
  * growth is bounded by TTL plus eviction (deferred to the Redis backend).
+ *
+ * <p>Instantiated as the default {@link VectorIndex} bean by
+ * {@link io.illg.gateway.cache.CacheBackendConfig} when {@code illg.cache.vector-backend}
+ * is {@code memory} (or unset). Set it to {@code redis} to switch to {@link RedisVectorIndex}.
  */
-@Component
 public class InMemoryVectorIndex implements VectorIndex {
 
     /** namespace → (id → entry). */

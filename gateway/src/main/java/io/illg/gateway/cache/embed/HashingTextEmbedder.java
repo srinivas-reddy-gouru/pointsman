@@ -2,7 +2,6 @@ package io.illg.gateway.cache.embed;
 
 import io.illg.gateway.cache.Modality;
 import io.illg.gateway.cache.content.ContentPart;
-import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
@@ -23,8 +22,11 @@ import java.util.regex.Pattern;
  * ONNX via {@code spring-ai-transformers}) — a drop-in replacement behind {@link ContentEmbedder}
  * with no change to {@code SemanticCache}. Keeping the dimension at 384 means swapping the bean
  * doesn't touch any index wiring. See {@code docs/semantic-cache.md} §5.
+ *
+ * <p>Instantiated as the default text {@link ContentEmbedder} bean by
+ * {@link io.illg.gateway.cache.CacheBackendConfig} when {@code illg.cache.embedder} is
+ * {@code hashing} (or unset). Set it to {@code minilm} to switch to {@link MiniLmTextEmbedder}.
  */
-@Component
 public class HashingTextEmbedder implements ContentEmbedder {
 
     private static final int DIM = 384;

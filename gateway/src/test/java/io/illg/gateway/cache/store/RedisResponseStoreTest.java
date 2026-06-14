@@ -1,0 +1,138 @@
+package io.illg.gateway.cache.store;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.illg.gateway.api.dto.ChatChoice;
+import io.illg.gateway.api.dto.ChatCompletionResponse;
+import io.illg.gateway.api.dto.ChatMessage;
+import io.illg.gateway.api.dto.Usage;
+import io.illg.gateway.cache.CacheProperties;
+import io.illg.gateway.cache.CacheResult;
+import io.illg.gateway.cache.SemanticCache;
+import io.illg.gateway.cache.content.ContentPart;
+import io.illg.gateway.cache.embed.ContentEmbedder;
+import io.illg.gateway.cache.embed.HashingTextEmbedder;
+import io.illg.gateway.cache.index.RedisVectorIndex;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import redis.clients.jedis.JedisPooled;
+import redis.clients.jedis.UnifiedJedis;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+/**
+ * Verifies {@link RedisResponseStore} and — the point of the P0 fix — that with the Redis backend a
+ * response written by one gateway instance is fully serveable by another (shared vectors AND bodies).
+ *
+ * <p>Connect-or-skip against {@code ILLG_TEST_REDIS} (default {@code localhost:6380}); skipped when
+ * no Redis Stack is reachable, so the default suite needs no Docker. Start one with:
+ * {@code docker run -d -p 6380:6379 redis/redis-stack:latest}.
+ */
+class RedisResponseStoreTest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Duration TTL = Duration.ofHours(1);
+
+    private static UnifiedJedis jedis;
+
+    @BeforeAll
+    static void connect() {
+        String hostPort = System.getenv().getOrDefault("ILLG_TEST_REDIS", "localhost:6380");
+        String[] hp = hostPort.split(":");
+        UnifiedJedis candidate = null;
+        try {
+            candidate = new JedisPooled(hp[0], Integer.parseInt(hp[1]));
+            candidate.ping();
+        } catch (Exception e) {
+            if (candidate != null) {
+                candidate.close();
+            }
+            candidate = null;
+        }
+        jedis = candidate;
+        assumeTrue(jedis != null, "No Redis Stack reachable at ILLG_TEST_REDIS (default localhost:6380) — skipping");
+    }
+
+    @AfterAll
+    static void disconnect() {
+        if (jedis != null) {
+            jedis.close();
+        }
+    }
+
+    @BeforeEach
+    void flush() {
+        jedis.flushAll();
+    }
+
+    private static ChatCompletionResponse response(String content) {
+        return new ChatCompletionResponse("chatcmpl-1", "chat.completion", 1_700_000_000L, "gpt-4o-mini",
+                List.of(new ChatChoice(0, new ChatMessage("assistant", content), "stop")),
+                new Usage(10, 8, 18));
+    }
+
+    // ── store unit behaviour ────────────────────────────────────────────────────────
+
+    @Test
+    void roundTripsAResponse() {
+        var store = new RedisResponseStore(jedis, MAPPER);
+        store.put("id1", response("Paris."), TTL);
+
+        Optional<ChatCompletionResponse> got = store.get("id1");
+        assertThat(got).isPresent();
+        assertThat(got.get().choices().get(0).message().content()).isEqualTo("Paris.");
+        assertThat(got.get().usage().totalTokens()).isEqualTo(18);
+    }
+
+    @Test
+    void missingIdIsEmpty() {
+        assertThat(new RedisResponseStore(jedis, MAPPER).get("nope")).isEmpty();
+    }
+
+    @Test
+    void writesAnExpiry() {
+        new RedisResponseStore(jedis, MAPPER).put("id1", response("Paris."), TTL);
+        assertThat(jedis.pttl(RedisResponseStore.PREFIX + "id1")).isGreaterThan(0L);
+    }
+
+    // ── the P0 proof: cross-instance sharing ─────────────────────────────────────────
+
+    @Test
+    void responseStoredByOneInstanceIsServedByAnother() {
+        CacheProperties props = props();
+        List<ContentPart> parts = List.of(new ContentPart.TextPart("What is the capital of France?"));
+
+        // Instance A writes the vector + body to Redis.
+        SemanticCache instanceA = new SemanticCache(
+                List.<ContentEmbedder>of(new HashingTextEmbedder()),
+                new RedisVectorIndex(jedis), new RedisResponseStore(jedis, MAPPER), props);
+        instanceA.store(parts, "_anon", "scopeX", response("Paris."));
+
+        // Instance B has its OWN index + response-store objects (no shared in-process state),
+        // pointing at the same Redis. Before the fix it would find the vector but get a null body.
+        SemanticCache instanceB = new SemanticCache(
+                List.<ContentEmbedder>of(new HashingTextEmbedder()),
+                new RedisVectorIndex(jedis), new RedisResponseStore(jedis, MAPPER), props);
+
+        Optional<CacheResult> hit = await().atMost(Duration.ofSeconds(5))
+                .until(() -> instanceB.lookup(parts, "_anon", "scopeX"), Optional::isPresent);
+
+        assertThat(hit).isPresent();
+        assertThat(hit.get().response().choices().get(0).message().content()).isEqualTo("Paris.");
+    }
+
+    private static CacheProperties props() {
+        return new CacheProperties(true, "exact", "v1", 20, false,
+                new CacheProperties.L1(10_000, 15),
+                new CacheProperties.L2(24, 0.85),
+                Map.of("text", new CacheProperties.ModalityConfig(true, 0.92, "hashing-text-v1", false)));
+    }
+}

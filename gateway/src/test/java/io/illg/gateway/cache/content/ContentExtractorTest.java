@@ -48,4 +48,41 @@ class ContentExtractorTest {
         var parts = extractor.extract(req(new ChatMessage("user", null)));
         assertThat(((ContentPart.TextPart) parts.get(0)).text()).isEqualTo("user:");
     }
+
+    // ── Question view (L2 embedding) — system turns excluded ─────────────────────────
+
+    @Test
+    void extractQueryDropsSystemAndDeveloperTurns() {
+        var parts = extractor.extractQuery(req(
+                new ChatMessage("system", "Be concise"),
+                new ChatMessage("developer", "Answer in JSON"),
+                new ChatMessage("user", "Hi")));
+
+        // Only the user turn survives — the system/developer turns shape the answer, not the question.
+        assertThat(((ContentPart.TextPart) parts.get(0)).text()).isEqualTo("user: Hi");
+    }
+
+    @Test
+    void extractQueryWithOnlySystemYieldsEmptyPart() {
+        var parts = extractor.extractQuery(req(new ChatMessage("system", "Be concise")));
+        assertThat(parts).hasSize(1);
+        assertThat(((ContentPart.TextPart) parts.get(0)).text()).isEmpty();
+    }
+
+    // ── System view (contract scope) ─────────────────────────────────────────────────
+
+    @Test
+    void systemTextConcatenatesSystemAndDeveloperInOrder() {
+        String sys = extractor.systemText(req(
+                new ChatMessage("system", "Be concise"),
+                new ChatMessage("user", "Hi"),
+                new ChatMessage("developer", "Answer in JSON")));
+
+        assertThat(sys).isEqualTo("Be concise\nAnswer in JSON");
+    }
+
+    @Test
+    void systemTextIsEmptyWhenNoSystemTurns() {
+        assertThat(extractor.systemText(req(new ChatMessage("user", "Hi")))).isEmpty();
+    }
 }

@@ -80,9 +80,12 @@ public class CacheService {
                 return CacheResult.l1(l1Hit);
             }
 
-            // L2 — semantic (gated)
-            if (l2Eligible(request, parts)) {
-                Optional<CacheResult> l2Hit = l2.lookup(parts, tenantId, modelKey(request));
+            // L2 — semantic (gated). Embeds only the non-system turns (the question being
+            // paraphrased) and partitions by the answer-contract scope, so a changed system prompt,
+            // model, or max_tokens can never serve a stale-contract answer.
+            List<ContentPart> queryParts = extractor.extractQuery(request);
+            if (l2Eligible(request, queryParts)) {
+                Optional<CacheResult> l2Hit = l2.lookup(queryParts, tenantId, contractScope(request));
                 if (l2Hit.isPresent()) {
                     CacheResult r = l2Hit.get();
                     metrics.counter("gateway.cache.hits", "source", "HIT-L2").increment();
@@ -125,9 +128,11 @@ public class CacheService {
             // L1 — always (even for temperature > 0: an identical retry should still hit).
             l1.put(compositeKey(request, tenantId, parts), response);
 
-            // L2 — only when deterministic-enough and long enough.
-            if (l2Eligible(request, parts)) {
-                l2.store(parts, tenantId, modelKey(request), response);
+            // L2 — only when deterministic-enough and long enough. Embeds the question turns and
+            // partitions by the answer-contract scope (see contractScope / SemanticCache.namespace).
+            List<ContentPart> queryParts = extractor.extractQuery(request);
+            if (l2Eligible(request, queryParts)) {
+                l2.store(queryParts, tenantId, contractScope(request), response);
             }
         } catch (RuntimeException e) {
             metrics.counter("gateway.cache.errors", "stage", "store").increment();
@@ -194,6 +199,26 @@ public class CacheService {
     /** Exact model string today; {@code family} mode (collapsing variants) is a future opt-in. */
     private String modelKey(ChatCompletionRequest request) {
         return request.model();
+    }
+
+    /**
+     * The L2 <em>contract scope</em>: a hash over everything that defines the shape of a correct
+     * answer but is NOT the question being paraphrased — version salt, model, {@code max_tokens},
+     * {@code temperature}, and the system/developer prompt. Folded into the L2 namespace so semantic
+     * matching only ever collapses paraphrases produced under an identical contract. This realises
+     * the two-stage "semantic recall + exact contract filter" pattern as a pre-filter partition
+     * (GPTCache scoped-key / Portkey namespace style); see {@code docs/semantic-cache.md}.
+     */
+    private String contractScope(ChatCompletionRequest request) {
+        double temperature = request.temperature() == null ? 0.0 : request.temperature();
+        String maxTokens = request.maxTokens() == null ? "default" : request.maxTokens().toString();
+        String contract = String.join("|",
+                props.version(),
+                modelKey(request),
+                "max=" + maxTokens,
+                "temp=" + temperature,
+                "sys=" + extractor.systemText(request));
+        return CacheKeys.hex(CacheKeys.sha256(contract));
     }
 
     // ── Per-request opt-out ─────────────────────────────────────────────────────

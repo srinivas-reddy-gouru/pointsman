@@ -1,0 +1,20 @@
+# Test profile overrides (activated by @ActiveProfiles("test")).
+#
+# Pin the semantic cache to its dependency-free backends so the @SpringBootTest suite never
+# requires a running Redis container and never downloads the MiniLM model — regardless of what
+# the app's main application.yml selects for local/production runs. Individual tests may still
+# opt into specific backends via @TestPropertySource.
+illg:
+  cache:
+    vector-backend: memory   # InMemoryVectorIndex — no Redis
+    embedder: hashing        # HashingTextEmbedder — no model download
+
+# Spring AI's OpenAiApi/AnthropicApi factory beans refuse to instantiate with a blank key, even
+# though tests never make real calls (WireMock stands in and base-url is overridden per-test).
+# Provide dummy keys so the context starts without depending on the developer's shell environment.
+spring:
+  ai:
+    openai:
+      api-key: test-key
+    anthropic:
+      api-key: test-key
