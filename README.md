@@ -39,10 +39,10 @@ curl -X POST localhost:8080/v1/chat/completions \
 
 ## Features (v0.1 — in progress)
 
-- [x] Monorepo scaffold (Week 1)
-- [ ] OpenAI-compatible `/v1/chat/completions` proxy (Week 2)
-- [ ] Multi-provider: OpenAI + Anthropic + Ollama with fallback (Week 3)
-- [ ] Two-tier semantic cache: exact (SHA256) + semantic (Redis Stack + MiniLM) (Weeks 5–6)
+- [x] Monorepo scaffold
+- [x] OpenAI-compatible `/v1/chat/completions` proxy (sync + SSE streaming)
+- [x] Multi-provider: OpenAI + Anthropic + Ollama with fallback + circuit breaking
+- [x] Two-tier semantic cache: exact (SHA-256) + semantic (vector KNN), contract-scoped & tenant-isolated, with hit verification and refresh-on-hit TTL — swappable in-process ⇄ Redis Stack + MiniLM backends (dependency-free by default)
 - [ ] Per-tenant virtual keys with hard budget enforcement (Week 7)
 - [ ] Bandit policy service: Thompson Sampling + ε-greedy (Week 8)
 - [ ] Contextual bandit: LinUCB with prompt features (Week 9)
@@ -90,7 +90,7 @@ See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). This project is in active development — Week 1 scaffold only.
+See [CONTRIBUTING.md](CONTRIBUTING.md). This project is in active development — the proxy core, multi-provider fallback, and two-tier semantic cache are in place; the bandit policy service and dashboard are next.
 
 ## License
 
