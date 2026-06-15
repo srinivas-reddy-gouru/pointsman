@@ -38,4 +38,9 @@ public interface ResponseStore {
     default void refreshTtl(String id, Duration ttl) {
         // backends that support TTL refresh override this
     }
+
+    /** Remove every stored response (used by the cache invalidation API). Default no-op. */
+    default void clear() {
+        // real backends override this
+    }
 }

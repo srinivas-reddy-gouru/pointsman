@@ -54,6 +54,7 @@ public class SemanticCache {
     private final VectorIndex index;
     private final ResponseStore responseStore;
     private final HitVerifier verifier;
+    private final CacheThresholds thresholds;
     private final boolean refreshOnHit;
     private final CacheProperties props;
 
@@ -61,6 +62,7 @@ public class SemanticCache {
                          VectorIndex index,
                          ResponseStore responseStore,
                          HitVerifier verifier,
+                         CacheThresholds thresholds,
                          @Value("${illg.cache.refresh-on-hit:true}") boolean refreshOnHit,
                          CacheProperties props) {
         for (ContentEmbedder e : embedderBeans) {
@@ -69,6 +71,7 @@ public class SemanticCache {
         this.index = index;
         this.responseStore = responseStore;
         this.verifier = verifier;
+        this.thresholds = thresholds;
         this.refreshOnHit = refreshOnHit;
         this.props = props;
         log.info("SemanticCache initialised with embedders={} index={} responseStore={} verifier={} refreshOnHit={}",
@@ -78,11 +81,17 @@ public class SemanticCache {
 
     // ── Read ────────────────────────────────────────────────────────────────────
 
+    /** Look up using the global L2 TTL for refresh-on-hit. */
+    public Optional<CacheResult> lookup(List<ContentPart> parts, String tenantId, String scope) {
+        return lookup(parts, tenantId, scope, defaultTtl());
+    }
+
     /**
+     * @param ttl the (possibly per-model) lifetime used to slide the entry on a refresh-on-hit.
      * @return an L2 hit, or {@link Optional#empty()} on miss. Caller (CacheService) has already
      *         applied the determinism gate and min-length guard.
      */
-    public Optional<CacheResult> lookup(List<ContentPart> parts, String tenantId, String scope) {
+    public Optional<CacheResult> lookup(List<ContentPart> parts, String tenantId, String scope, Duration ttl) {
         // Per-part candidate maps: id → similarity (only parts with an enabled embedder count).
         List<Map<String, Double>> perPart = new ArrayList<>(parts.size());
         Modality singleModality = parts.size() == 1 ? parts.get(0).modality() : null;
@@ -95,7 +104,7 @@ public class SemanticCache {
             }
             float[] vector = embedder.embed(part);
             String ns = namespace(tenantId, m, scope);
-            var hits = index.query(ns, vector, QUERY_TOP_K, props.thresholdFor(m));
+            var hits = index.query(ns, vector, QUERY_TOP_K, thresholds.thresholdFor(m));
             Map<String, Double> byId = new HashMap<>();
             for (var h : hits) {
                 if (!verifier.accept(part, h)) {
@@ -137,18 +146,27 @@ public class SemanticCache {
             return Optional.empty(); // vector outlived its response → miss
         }
         if (refreshOnHit) {
-            refresh(parts, tenantId, scope, bestId); // sliding TTL: a served entry stays warm
+            refresh(parts, tenantId, scope, bestId, ttl); // sliding TTL: a served entry stays warm
         }
         return Optional.of(CacheResult.l2(singleModality, bestScore, response));
     }
 
     // ── Write ─────────────────────────────────────────────────────────────────────
 
-    /** Store the response under one shared id, with one vector per part in its modality namespace. */
+    /** Store using the global L2 TTL. */
     public void store(List<ContentPart> parts, String tenantId, String scope,
                       ChatCompletionResponse response) {
+        store(parts, tenantId, scope, defaultTtl(), response);
+    }
+
+    /**
+     * Store the response under one shared id, with one vector per part in its modality namespace.
+     *
+     * @param ttl the (possibly per-model) entry lifetime — see {@link CacheProperties#l2TtlFor}.
+     */
+    public void store(List<ContentPart> parts, String tenantId, String scope,
+                      Duration ttl, ChatCompletionResponse response) {
         String responseId = UUID.randomUUID().toString();
-        Duration ttl = Duration.ofHours(props.l2().ttlHours());
         boolean storedAny = false;
 
         for (ContentPart part : parts) {
@@ -180,9 +198,8 @@ public class SemanticCache {
      * stays warm (refresh on hit). Swallows failures: a refresh hiccup must never turn a valid hit
      * into a miss.
      */
-    private void refresh(List<ContentPart> parts, String tenantId, String scope, String id) {
+    private void refresh(List<ContentPart> parts, String tenantId, String scope, String id, Duration ttl) {
         try {
-            Duration ttl = Duration.ofHours(props.l2().ttlHours());
             for (ContentPart part : parts) {
                 index.refreshTtl(namespace(tenantId, part.modality(), scope), id, ttl);
             }
@@ -190,6 +207,26 @@ public class SemanticCache {
         } catch (RuntimeException e) {
             log.debug("refresh-on-hit failed (ignored; hit still served): {}", e.toString());
         }
+    }
+
+    private Duration defaultTtl() {
+        return Duration.ofHours(props.l2().ttlHours());
+    }
+
+    // ── Invalidation ────────────────────────────────────────────────────────────────
+
+    /** Flush all L2 entries (vectors + response bodies) across every tenant and scope. */
+    public void invalidateAll() {
+        index.deleteByPrefix("");   // empty prefix matches every namespace
+        responseStore.clear();
+    }
+
+    /**
+     * Flush a tenant's L2 semantic entries (every modality + scope) via the namespace prefix.
+     * Orphaned response bodies — keyed by id, not tenant — age out by TTL.
+     */
+    public void invalidateTenant(String tenantId) {
+        index.deleteByPrefix(tenantId + ":sem:");
     }
 
     /**

@@ -77,6 +77,7 @@ public class CacheService {
             ChatCompletionResponse l1Hit = l1.get(key);
             if (l1Hit != null) {
                 metrics.counter("gateway.cache.hits", "source", "HIT-L1").increment();
+                recordTokensSaved(l1Hit);
                 return CacheResult.l1(l1Hit);
             }
 
@@ -85,15 +86,16 @@ public class CacheService {
             // model, or max_tokens can never serve a stale-contract answer.
             List<ContentPart> queryParts = extractor.extractQuery(request);
             if (l2Eligible(request, queryParts)) {
-                Optional<CacheResult> l2Hit = l2.lookup(queryParts, tenantId, contractScope(request));
+                Optional<CacheResult> l2Hit = l2.lookup(
+                        queryParts, tenantId, contractScope(request), props.l2TtlFor(modelKey(request)));
                 if (l2Hit.isPresent()) {
                     CacheResult r = l2Hit.get();
                     metrics.counter("gateway.cache.hits", "source", "HIT-L2").increment();
                     metrics.summary("gateway.cache.similarity_score").record(r.similarity());
                     if (r.similarity() <= props.l2().warnThreshold()) {
-                        // never reached today (warn < threshold), kept for the MiniLM swap-in
                         metrics.counter("gateway.cache.warn_band_hits").increment();
                     }
+                    recordTokensSaved(r.response());
                     return r;
                 }
             }
@@ -128,16 +130,48 @@ public class CacheService {
             // L1 — always (even for temperature > 0: an identical retry should still hit).
             l1.put(compositeKey(request, tenantId, parts), response);
 
-            // L2 — only when deterministic-enough and long enough. Embeds the question turns and
-            // partitions by the answer-contract scope (see contractScope / SemanticCache.namespace).
+            // L2 — only when deterministic-enough and long enough. Embeds the question turns,
+            // partitions by the answer-contract scope, and uses the per-model L2 TTL.
             List<ContentPart> queryParts = extractor.extractQuery(request);
             if (l2Eligible(request, queryParts)) {
-                l2.store(queryParts, tenantId, contractScope(request), response);
+                l2.store(queryParts, tenantId, contractScope(request), props.l2TtlFor(modelKey(request)), response);
             }
         } catch (RuntimeException e) {
             metrics.counter("gateway.cache.errors", "stage", "store").increment();
             log.debug("cache store failed (ignored): {}", e.toString());
         }
+    }
+
+    // ── Invalidation (admin API) ────────────────────────────────────────────────
+
+    /** Flush the entire cache — L1 exact and all L2 vectors + response bodies, every tenant. */
+    public void invalidateAll() {
+        l1.clear();
+        l2.invalidateAll();
+        log.info("cache invalidated: all tenants");
+    }
+
+    /**
+     * Flush one tenant's L2 semantic entries. L1 is exact-keyed (opaque hash, not tenant-filterable),
+     * so it is flushed wholesale — cheap and short-lived — to guarantee no stale exact hit survives.
+     */
+    public void invalidateTenant(String tenantId) {
+        l1.clear();
+        l2.invalidateTenant(tenantId);
+        log.info("cache invalidated: tenant={}", tenantId);
+    }
+
+    // ── Metrics helpers ─────────────────────────────────────────────────────────
+
+    /** Count tokens a cache hit avoided generating at the provider (the cost-savings signal). */
+    private void recordTokensSaved(ChatCompletionResponse response) {
+        if (response == null || response.usage() == null) {
+            return;
+        }
+        var usage = response.usage();
+        metrics.counter("gateway.cache.tokens_saved", "kind", "prompt").increment(usage.promptTokens());
+        metrics.counter("gateway.cache.tokens_saved", "kind", "completion").increment(usage.completionTokens());
+        metrics.counter("gateway.cache.requests_saved").increment();
     }
 
     // ── Gates & helpers ─────────────────────────────────────────────────────────

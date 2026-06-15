@@ -6,9 +6,12 @@ import io.illg.gateway.api.dto.ChatCompletionResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import redis.clients.jedis.UnifiedJedis;
+import redis.clients.jedis.params.ScanParams;
 import redis.clients.jedis.params.SetParams;
+import redis.clients.jedis.resps.ScanResult;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -71,5 +74,19 @@ public class RedisResponseStore implements ResponseStore {
         if (millis > 0) {
             jedis.pexpire(PREFIX + id, millis); // no-op if the key is gone
         }
+    }
+
+    @Override
+    public void clear() {
+        ScanParams scan = new ScanParams().match(PREFIX + "*").count(500);
+        String cursor = ScanParams.SCAN_POINTER_START;
+        do {
+            ScanResult<String> page = jedis.scan(cursor, scan);
+            List<String> keys = page.getResult();
+            if (!keys.isEmpty()) {
+                jedis.del(keys.toArray(new String[0]));
+            }
+            cursor = page.getCursor();
+        } while (!ScanParams.SCAN_POINTER_START.equals(cursor));
     }
 }

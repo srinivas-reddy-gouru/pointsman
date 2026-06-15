@@ -36,8 +36,10 @@ class SemanticCacheVerificationTest {
     private static final List<ContentPart> STORED = List.of(new ContentPart.TextPart("alpha beta gamma delta"));
 
     private SemanticCache cache(HitVerifier verifier) {
+        CacheProperties props = props();
         return new SemanticCache(List.of(new ConstantEmbedder()), new InMemoryVectorIndex(),
-                new CaffeineResponseStore(100, Duration.ofHours(1)), verifier, true, props());
+                new CaffeineResponseStore(100, Duration.ofHours(1)), verifier,
+                new CacheThresholds(new org.springframework.mock.env.MockEnvironment(), props), true, props);
     }
 
     @Test
@@ -79,6 +81,7 @@ class SemanticCacheVerificationTest {
         return new CacheProperties(true, "exact", "v1", 20, false,
                 new CacheProperties.L1(10_000, 15),
                 new CacheProperties.L2(24, 0.85),
-                Map.of("text", new CacheProperties.ModalityConfig(true, 0.92, "hashing-text-v1", false)));
+                Map.of("text", new CacheProperties.ModalityConfig(true, 0.92, "hashing-text-v1", false)),
+                Map.of());
     }
 }

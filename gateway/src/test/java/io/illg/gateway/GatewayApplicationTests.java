@@ -1,11 +1,15 @@
 package io.illg.gateway;
 
+import io.illg.gateway.cache.CacheThresholds;
+import io.illg.gateway.cache.Modality;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.core.env.MapPropertySource;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -39,6 +43,35 @@ class GatewayApplicationTests {
         // MockMvc is fine here — we're just checking the route exists and responds
         mockMvc.perform(get("/actuator/health"))
                .andExpect(status().isOk());
+    }
+
+    @Test
+    void actuatorRefreshEndpointIsExposed() {
+        // Spring Cloud's POST /actuator/refresh must be reachable so the cache cosine threshold
+        // can be retuned at runtime without a restart (M1 hot-reload).
+        var response = restTemplate.postForEntity(
+                "http://localhost:" + port + "/actuator/refresh", null, String.class);
+        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+    }
+
+    @Autowired
+    CacheThresholds cacheThresholds;
+
+    @Autowired
+    ConfigurableEnvironment environment;
+
+    @Test
+    void cacheThresholdRetunesFromLiveEnvironmentWithoutRestart() {
+        // The wired CacheThresholds reads the live Environment — what POST /actuator/env mutates.
+        assertThat(cacheThresholds.thresholdFor(Modality.TEXT)).isEqualTo(0.92);
+
+        environment.getPropertySources().addFirst(new MapPropertySource("runtime-tune",
+                Map.of("illg.cache.modalities.text.threshold", "0.97")));
+        try {
+            assertThat(cacheThresholds.thresholdFor(Modality.TEXT)).isEqualTo(0.97); // picked up live
+        } finally {
+            environment.getPropertySources().remove("runtime-tune");
+        }
     }
 
     @Test

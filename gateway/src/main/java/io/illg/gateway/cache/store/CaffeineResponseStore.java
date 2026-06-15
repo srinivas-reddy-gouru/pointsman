@@ -45,4 +45,9 @@ public class CaffeineResponseStore implements ResponseStore {
             cache.put(id, current);
         }
     }
+
+    @Override
+    public void clear() {
+        cache.invalidateAll();
+    }
 }

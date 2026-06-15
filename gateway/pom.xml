@@ -28,6 +28,7 @@
     <properties>
         <java.version>21</java.version>
         <spring-ai.version>1.1.0</spring-ai.version>
+        <spring-cloud-context.version>4.3.0</spring-cloud-context.version>
         <resilience4j.version>2.3.0</resilience4j.version>
         <testcontainers.version>1.20.4</testcontainers.version>
     </properties>
@@ -57,6 +58,15 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <!-- Spring Cloud context — RefreshScope + POST /actuator/refresh and writable POST
+             /actuator/env, so the cache cosine threshold can be retuned at runtime (no restart).
+             Pinned directly (NOT via spring-cloud-dependencies BOM — that BOM overrides the
+             Resilience4j version and breaks resilience4j-spring-boot3's fallback autoconfig). -->
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-context</artifactId>
+            <version>${spring-cloud-context.version}</version>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>

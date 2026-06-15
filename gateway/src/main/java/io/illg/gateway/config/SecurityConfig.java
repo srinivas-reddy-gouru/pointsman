@@ -20,7 +20,11 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
                 // Actuator health/info/prometheus — open (Prometheus scrapes these)
                 .requestMatchers("/actuator/health", "/actuator/info", "/actuator/prometheus").permitAll()
-                // Internal diagnostics — open for now; restrict to private network in prod
+                // Spring Cloud refresh + writable env — used to retune the cache cosine threshold
+                // at runtime (no restart). Open for now; MUST be restricted to a private network /
+                // authenticated before production (env mutation + config exposure).
+                .requestMatchers("/actuator/refresh", "/actuator/env", "/actuator/env/**").permitAll()
+                // Internal diagnostics + cache admin (invalidation) — open for now; restrict in prod
                 .requestMatchers("/internal/**").permitAll()
                 // Chat completions and other LLM endpoints — open until Week 7 VirtualKeyAuthFilter
                 .requestMatchers("/v1/**").permitAll()

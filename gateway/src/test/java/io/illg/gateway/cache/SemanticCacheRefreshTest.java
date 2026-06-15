@@ -51,8 +51,10 @@ class SemanticCacheRefreshTest {
             List.of(new ContentPart.TextPart("What is the capital of France?"));
 
     private SemanticCache cache(RecordingIndex index, RecordingStore store, boolean refreshOnHit) {
+        CacheProperties props = props();
         return new SemanticCache(List.<ContentEmbedder>of(new HashingTextEmbedder()),
-                index, store, new AcceptingHitVerifier(), refreshOnHit, props());
+                index, store, new AcceptingHitVerifier(),
+                new CacheThresholds(new org.springframework.mock.env.MockEnvironment(), props), refreshOnHit, props);
     }
 
     @Test
@@ -90,6 +92,7 @@ class SemanticCacheRefreshTest {
         return new CacheProperties(true, "exact", "v1", 20, false,
                 new CacheProperties.L1(10_000, 15),
                 new CacheProperties.L2(24, 0.85),
-                Map.of("text", new CacheProperties.ModalityConfig(true, 0.92, "hashing-text-v1", false)));
+                Map.of("text", new CacheProperties.ModalityConfig(true, 0.92, "hashing-text-v1", false)),
+                Map.of());
     }
 }

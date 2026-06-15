@@ -2,6 +2,7 @@ package io.illg.gateway.cache;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.time.Duration;
 import java.util.Map;
 
 /**
@@ -34,7 +35,8 @@ public record CacheProperties(
         boolean allowNondeterministicSemantic,
         L1 l1,
         L2 l2,
-        Map<String, ModalityConfig> modalities
+        Map<String, ModalityConfig> modalities,
+        Map<String, Integer> modelTtlHours
 ) {
 
     public CacheProperties {
@@ -46,6 +48,7 @@ public record CacheProperties(
         if (modalities == null || modalities.isEmpty()) {
             modalities = Map.of("text", new ModalityConfig(true, 0.92, "hashing-text-v1", false));
         }
+        if (modelTtlHours == null) modelTtlHours = Map.of();
     }
 
     /** L1 (Caffeine, in-process exact match). */
@@ -84,5 +87,16 @@ public record CacheProperties(
     public boolean modalityEnabled(Modality m) {
         ModalityConfig c = modalities.get(m.token());
         return c != null ? c.enabled() : m == Modality.TEXT;
+    }
+
+    /**
+     * L2 lifetime for a given model: the per-model override from {@code model-ttl-hours} if present
+     * and positive, otherwise the global {@code l2.ttl-hours}. Lets volatile models cache briefly
+     * (e.g. a "latest-news" model at 1h) while stable ones live longer — the adaptive-TTL knob.
+     */
+    public Duration l2TtlFor(String model) {
+        Integer override = model == null ? null : modelTtlHours.get(model);
+        int hours = (override != null && override > 0) ? override : l2.ttlHours();
+        return Duration.ofHours(hours);
     }
 }

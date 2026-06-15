@@ -34,6 +34,9 @@ class CacheServiceTest {
 
     private static final CacheService.CacheControl DEFAULT = CacheService.CacheControl.DEFAULT;
 
+    /** Set by {@link #newService} so savings/metric assertions can read counters. */
+    private SimpleMeterRegistry registry;
+
     // ── Fixtures ────────────────────────────────────────────────────────────────
 
     private CacheService newService(CacheProperties props, VectorIndex index) {
@@ -43,8 +46,10 @@ class CacheServiceTest {
         ExactMatchCache l1 = new ExactMatchCache(props, true);
         ResponseStore responseStore = new CaffeineResponseStore(
                 10_000, Duration.ofHours(props.l2().ttlHours()));
-        SemanticCache l2 = new SemanticCache(embs, index, responseStore, new AcceptingHitVerifier(), true, props);
-        return new CacheService(props, extractor, fps, l1, l2, new SimpleMeterRegistry());
+        CacheThresholds thresholds = new CacheThresholds(new org.springframework.mock.env.MockEnvironment(), props);
+        SemanticCache l2 = new SemanticCache(embs, index, responseStore, new AcceptingHitVerifier(), thresholds, true, props);
+        this.registry = new SimpleMeterRegistry();
+        return new CacheService(props, extractor, fps, l1, l2, registry);
     }
 
     private CacheService newService() {
@@ -56,7 +61,8 @@ class CacheServiceTest {
                 enabled, "exact", "v1", 20, allowNondetSemantic,
                 new CacheProperties.L1(10_000, 15),
                 new CacheProperties.L2(24, 0.85),
-                Map.of("text", new CacheProperties.ModalityConfig(true, 0.92, "hashing-text-v1", false)));
+                Map.of("text", new CacheProperties.ModalityConfig(true, 0.92, "hashing-text-v1", false)),
+                Map.of());
     }
 
     private static ChatCompletionRequest req(String content) {
@@ -287,6 +293,42 @@ class CacheServiceTest {
     }
 
     // ── Fail open ───────────────────────────────────────────────────────────────────
+
+    // ── Invalidation & tokens-saved metric ─────────────────────────────────────────
+
+    @Test
+    void invalidateAllClearsBothLayers() {
+        CacheService svc = newService();
+        svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT);
+        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).hit()).isTrue();
+
+        svc.invalidateAll();
+
+        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).hit()).isFalse();      // L1 flushed
+        assertThat(svc.lookup(req(PARAPHRASE_PUNCT), "_anon", DEFAULT).hit()).isFalse(); // L2 flushed
+    }
+
+    @Test
+    void invalidateTenantClearsThatTenant() {
+        CacheService svc = newService();
+        svc.store(req(LONG_PROMPT), resp("Paris."), "tenantA", DEFAULT);
+
+        svc.invalidateTenant("tenantA");
+
+        assertThat(svc.lookup(req(LONG_PROMPT), "tenantA", DEFAULT).hit()).isFalse();
+        assertThat(svc.lookup(req(PARAPHRASE_PUNCT), "tenantA", DEFAULT).hit()).isFalse();
+    }
+
+    @Test
+    void cacheHitRecordsTokensSaved() {
+        CacheService svc = newService();
+        svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT); // usage = (prompt 10, completion 8)
+        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).source()).isEqualTo("HIT-L1");
+
+        assertThat(registry.counter("gateway.cache.tokens_saved", "kind", "completion").count()).isEqualTo(8.0);
+        assertThat(registry.counter("gateway.cache.tokens_saved", "kind", "prompt").count()).isEqualTo(10.0);
+        assertThat(registry.counter("gateway.cache.requests_saved").count()).isEqualTo(1.0);
+    }
 
     @Test
     void indexFailureFailsOpen() {

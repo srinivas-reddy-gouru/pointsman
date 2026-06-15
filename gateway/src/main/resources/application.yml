@@ -55,10 +55,15 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,prometheus,metrics
+        # refresh + (writable) env are Spring Cloud endpoints used to retune the cache cosine
+        # threshold at runtime without a restart — secure/network-restrict these in production.
+        include: health,info,prometheus,metrics,refresh,env
   endpoint:
     health:
       show-details: always
+    env:
+      post:
+        enabled: true   # allow POST /actuator/env to set illg.cache.modalities.*.threshold live
   metrics:
     export:
       prometheus:
@@ -120,6 +125,9 @@ illg:
     # shared Redis) or allkeys-lfu (keeps the hot set). Blank = leave the server's policy untouched.
     redis-maxmemory: ""                 # e.g. 512mb
     redis-maxmemory-policy: ""          # e.g. volatile-lru | allkeys-lfu | allkeys-lru
+    # Per-model L2 TTL overrides (hours). Models not listed use l2.ttl-hours. The adaptive-TTL
+    # knob: cache volatile models briefly and stable ones longer.
+    model-ttl-hours: {}                 # e.g. { gpt-4o: 1, claude-haiku-4-5: 48 }
     l1:
       max-size: 10000
       ttl-minutes: 15
