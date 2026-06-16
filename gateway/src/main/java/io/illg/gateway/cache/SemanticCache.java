@@ -88,6 +88,18 @@ public class SemanticCache {
                 responseStore.getClass().getSimpleName(), verifier.getClass().getSimpleName(), refreshOnHit);
     }
 
+    /**
+     * Stable fingerprint of the active embedder(s) — {@code namespace:id:dimension} per modality,
+     * sorted for determinism. {@link CacheService} folds this into the L2 scope so swapping or
+     * upgrading an embedder auto-partitions the cache (embedding-model drift guard; audit A-10).
+     */
+    public String embedderFingerprint() {
+        return embedders.values().stream()
+                .map(e -> e.namespace() + ":" + e.id() + ":" + e.dimension())
+                .sorted()
+                .collect(java.util.stream.Collectors.joining(","));
+    }
+
     // ── Read ────────────────────────────────────────────────────────────────────
 
     /** Look up using the global L2 TTL for refresh-on-hit. */

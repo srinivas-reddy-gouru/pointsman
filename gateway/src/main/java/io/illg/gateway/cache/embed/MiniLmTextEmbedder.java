@@ -46,6 +46,7 @@ public class MiniLmTextEmbedder implements ContentEmbedder {
     @Override public int dimension()     { return DIM; }
     @Override public String namespace()  { return "text"; }
     @Override public Modality modality() { return Modality.TEXT; }
+    @Override public String id()         { return "minilm-all-MiniLM-L6-v2"; }
 
     private static void l2normalise(float[] v) {
         double sum = 0.0;

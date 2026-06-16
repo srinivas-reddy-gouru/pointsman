@@ -28,4 +28,12 @@ public interface ContentEmbedder {
 
     /** The modality this embedder handles. */
     Modality modality();
+
+    /**
+     * Stable identity of this embedder — model + version, e.g. {@code "hashing-text-v1"} or
+     * {@code "minilm-all-MiniLM-L6-v2"}. Folded into the L2 cache scope so swapping or upgrading the
+     * embedder starts a <em>fresh partition</em> instead of comparing new query vectors against old,
+     * incompatible ones (embedding-model drift — the #1 semantic-cache pitfall; see audit A-10).
+     */
+    String id();
 }

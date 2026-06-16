@@ -390,12 +390,16 @@ public class CacheService {
         // conversation per the active context mode — empty for last-turn / summarize / selective,
         // the exact or recent-window prior turns otherwise — so a follow-up turn can't collide with
         // an earlier one (multi-turn false positive).
+        // The embedder fingerprint pins the embedding space: swapping/upgrading the embedder changes
+        // the scope, so old (incompatible) vectors become unreachable instead of being matched against
+        // new query vectors — the embedding-model-drift guard (audit A-10).
         String contract = String.join("|",
                 props.version(),
                 modelKey(request),
                 "temp=" + temperature,
                 "sys=" + extractor.systemText(request),
-                "ctx=" + contextScopeKey);
+                "ctx=" + contextScopeKey,
+                "emb=" + l2.embedderFingerprint());
         return CacheKeys.hex(CacheKeys.sha256(contract));
     }
 

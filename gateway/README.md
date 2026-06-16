@@ -1,4 +1,4 @@
-# Intelligent LLM Gateway — `gateway/`
+# Intelligent LLM Gateway - `gateway/`
 
 Spring Boot 3.5 / Java 21 service that exposes an **OpenAI-compatible REST API** and routes requests across multiple LLM providers (OpenAI, Anthropic, Ollama) with automatic fallback, circuit breaking, and structured audit logging.
 
@@ -27,13 +27,19 @@ Spring Boot 3.5 / Java 21 service that exposes an **OpenAI-compatible REST API**
 | Java | 21 (LTS) | `brew install --cask temurin@21` |
 | Maven | 3.9+ | bundled via `./mvnw` wrapper |
 | PostgreSQL | 16 | via Docker Compose (see below) |
-| Redis Stack | latest | only for the `redis` cache backend — `docker run -d -p 6379:6379 redis/redis-stack:latest` |
+| Redis Stack | latest | only for the `redis` cache backend - `docker run -d -p 6379:6379 redis/redis-stack:latest` |
 
-> **No Docker for local dev?** The default cache backends are in-process (no Redis, no model download), and the `test` profile swaps Postgres for H2 in-memory — so the full suite (~302 tests) runs Docker-free.
+> **No Docker for local dev?** The default cache backends are in-process (no Redis, no model download), and the `test` profile swaps Postgres for H2 in-memory - so the full suite (~302 tests) runs Docker-free.
 
 ---
 
 ## Quick Start
+
+> **Prerequisite - make Java 21 your default JDK.** Every `./mvnw` command below assumes `java -version` prints **21**. On macOS, set it for your shell (add to `~/.zshrc` to persist):
+> ```bash
+> export JAVA_HOME=$(/usr/libexec/java_home -v 21)
+> ```
+> (or manage versions with [`jenv`](https://www.jenv.be/) / [SDKMAN!](https://sdkman.io/)). If 21 isn't your default, prefix each command with that same `JAVA_HOME=$(/usr/libexec/java_home -v 21) ./mvnw …`.
 
 ### 1. Start infrastructure (requires Docker Desktop)
 
@@ -49,7 +55,7 @@ This starts Postgres 16, Redis Stack 8, Prometheus, and Grafana.
 ```bash
 export OPENAI_API_KEY=sk-...
 export ANTHROPIC_API_KEY=sk-ant-...
-# Optional — only needed if not using Docker Compose defaults
+# Optional - only needed if not using Docker Compose defaults
 export POSTGRES_HOST=localhost
 export POSTGRES_PORT=5432
 export POSTGRES_DB=illg
@@ -63,7 +69,7 @@ export REDIS_PORT=6379
 
 ```bash
 cd gateway
-JAVA_HOME=$(/usr/libexec/java_home -v 21) ./mvnw spring-boot:run
+./mvnw spring-boot:run
 ```
 
 ### 4. Verify
@@ -91,7 +97,7 @@ curl http://localhost:8080/v1/chat/completions \
 
 ## Environment Variables
 
-All secrets and infrastructure coordinates are supplied via environment variables — **never committed to source control**.
+All secrets and infrastructure coordinates are supplied via environment variables - **never committed to source control**.
 
 ### Required for production
 
@@ -118,14 +124,14 @@ All secrets and infrastructure coordinates are supplied via environment variable
 ### Example `.env` file (never commit this)
 
 ```bash
-# gateway/.env  — source before running
+# gateway/.env  - source before running
 OPENAI_API_KEY=sk-proj-xxxxxxxxxxxx
 ANTHROPIC_API_KEY=sk-ant-api03-xxxxxxxxxxxx
 POSTGRES_PASSWORD=supersecret
 ```
 
 ```bash
-source .env && JAVA_HOME=$(/usr/libexec/java_home -v 21) ./mvnw spring-boot:run
+source .env && ./mvnw spring-boot:run
 ```
 
 ---
@@ -152,10 +158,10 @@ These are the model names substituted when a fallback provider handles a request
 illg:
   policy:
     base-url: http://localhost:8081   # Python bandit policy service
-    timeout-ms: 50                    # hard timeout — gateway never blocks on policy
+    timeout-ms: 50                    # hard timeout - gateway never blocks on policy
 ```
 
-### Resilience4j — circuit breaker
+### Resilience4j - circuit breaker
 
 ```yaml
 resilience4j:
@@ -170,7 +176,7 @@ resilience4j:
       ollama: { ... same ... }
 ```
 
-### Resilience4j — retry
+### Resilience4j - retry
 
 ```yaml
 resilience4j:
@@ -223,7 +229,7 @@ OpenAI-compatible chat completions endpoint.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `model` | string | yes | Model name — determines which provider handles the request |
+| `model` | string | yes | Model name - determines which provider handles the request |
 | `messages` | array | yes | Conversation history; each item has `role` and `content` |
 | `max_tokens` | integer | no | Maximum tokens in the response |
 | `temperature` | float | no | Sampling temperature (0–2) |
@@ -306,7 +312,7 @@ curl http://localhost:8080/actuator/prometheus
 
 ### `GET /internal/thread-info`
 
-Diagnostic endpoint — confirms virtual threads are active.
+Diagnostic endpoint - confirms virtual threads are active.
 
 ```bash
 curl http://localhost:8080/internal/thread-info
@@ -358,18 +364,19 @@ A two-tier, tenant-scoped response cache sits in front of provider routing. A hi
 request → L1 exact (Caffeine)  →  L2 semantic (vector KNN)  →  provider   (on miss: store, then return)
 ```
 
-- **L1 — exact match.** Composite SHA-256 key over `tenant | version | model | full-conversation`. Catches identical repeats and retries. Sub-millisecond.
-- **L2 — semantic match.** Embeds **only the latest user turn**, KNN-searches a per-`(tenant, contract)` vector namespace, and serves the top hit at cosine ≥ threshold (default `0.92`).
+- **L1 - exact match.** Composite SHA-256 key over `tenant | version | model | full-conversation`. Catches identical repeats and retries. Sub-millisecond.
+- **L2 - semantic match.** Embeds **only the latest user turn**, KNN-searches a per-`(tenant, contract)` vector namespace, and serves the top hit at cosine ≥ threshold (default `0.92`).
 
 ### Correctness guarantees
 
-- **Tenant isolation** — every key/namespace is prefixed with the tenant id; a hit for one tenant is never returned to another.
-- **Contract scoping** — the L2 namespace is partitioned by a hash of `model + system prompt + temperature + prior-conversation`. Change the system prompt (e.g. "be concise" → "be exhaustive") or the model and you get a **guaranteed miss**, never a stale-style answer. Optionally a `lexical` verifier adds a word-overlap floor on top of cosine.
-- **Multi-turn safety** — by default (`context-mode: exact-prefix`) only the *latest user turn* is embedded for similarity and the prior turns are pinned exactly in the scope hash. So a follow-up turn (history + a new question) lands in a fresh scope and can never be served the previous turn's answer, and two different conversations that happen to end with the same words stay separated. How multi-turn context is handled is selectable — see [Context handling](#context-handling-multi-turn).
-- **`max_tokens` is a ceiling, not part of the key** — it's enforced by a *finish-reason-aware servability check* instead of partitioning the namespace. A **complete** cached answer (`finish_reason != "length"`) is reused for any request whose cap is at least the answer's length, so a 256-cap "Paris." also serves a 4096-cap ask. A **truncated** answer (`finish_reason == "length"`) was cut at its own cap, so it's only reused at that exact cap — a larger cap recomputes. (When token counts are absent, e.g. Ollama, only complete answers are reused.)
-- **Temperature mode** — how `temperature > 0` (non-deterministic sampling) is cached is selectable (see [Temperature handling](#temperature-handling)). The default (`exact-only`) still serves identical L1 retries but skips the L2 paraphrase layer for `temperature > 0`.
-- **Fail open** — any cache error is swallowed and treated as a miss; the request always reaches the provider. The cache can never affect correctness or availability.
-- **Only successful, non-empty completions are cached** — never errors, timeouts, or blanks.
+- **Tenant isolation** - every key/namespace is prefixed with the tenant id; a hit for one tenant is never returned to another. The isolation mechanism is in place and tested (`differentTenantNeverHits`). **v0.1 caveat:** until auth lands (Week 4), no real tenant is resolved - the id is a fixed `_anon` placeholder, so the cache is effectively single-tenant today. It activates automatically once auth writes a real tenant into the request context.
+- **Contract scoping** - the L2 namespace is partitioned by a hash of `model + system prompt + temperature + prior-conversation + embedder-identity`. Change the system prompt (e.g. "be concise" → "be exhaustive") or the model and you get a **guaranteed miss**, never a stale-style answer. Optionally a `lexical` verifier adds a word-overlap floor on top of cosine.
+- **Embedding-drift safe** - the embedder's identity (`ContentEmbedder.id()` + dimension) is part of the L2 scope, so swapping or upgrading the embedder (e.g. `hashing` → `minilm`) auto-starts a fresh partition instead of comparing new query vectors against old, incompatible ones. No manual `version` bump needed for an embedder change.
+- **Multi-turn safety** - by default (`context-mode: exact-prefix`) only the *latest user turn* is embedded for similarity and the prior turns are pinned exactly in the scope hash. So a follow-up turn (history + a new question) lands in a fresh scope and can never be served the previous turn's answer, and two different conversations that happen to end with the same words stay separated. How multi-turn context is handled is selectable - see [Context handling](#context-handling-multi-turn).
+- **`max_tokens` is a ceiling, not part of the key** - it's enforced by a *finish-reason-aware servability check* instead of partitioning the namespace. A **complete** cached answer (`finish_reason != "length"`) is reused for any request whose cap is at least the answer's length, so a 256-cap "Paris." also serves a 4096-cap ask. A **truncated** answer (`finish_reason == "length"`) was cut at its own cap, so it's only reused at that exact cap - a larger cap recomputes. (When token counts are absent, e.g. Ollama, only complete answers are reused.)
+- **Temperature mode** - how `temperature > 0` (non-deterministic sampling) is cached is selectable (see [Temperature handling](#temperature-handling)). The default (`exact-only`) still serves identical L1 retries but skips the L2 paraphrase layer for `temperature > 0`.
+- **Fail open** - any cache error is swallowed and treated as a miss; the request always reaches the provider. The cache can never affect correctness or availability.
+- **Only successful, non-empty completions are cached** - never errors, timeouts, or blanks.
 
 ### Swappable backends (behind seams)
 
@@ -381,19 +388,19 @@ request → L1 exact (Caffeine)  →  L2 semantic (vector KNN)  →  provider   
 
 The response **body** store follows `vector-backend` automatically (`memory` → Caffeine, `redis` → Redis key `illgcache:resp:{id}`), so a hit written by one instance is fully serveable by another.
 
-> **The default build is dependency-free.** `memory` + `hashing` need no Redis and no model download — the whole test suite runs Docker-free. Flip both selectors to `redis` + `minilm` for the production setup (needs Redis Stack — see [Prerequisites](#prerequisites)). After switching backends, `version` bump or `FLUSHALL` clears entries written under the old layout.
+> **The default build is dependency-free.** `memory` + `hashing` need no Redis and no model download - the whole test suite runs Docker-free. Flip both selectors to `redis` + `minilm` for the production setup (needs Redis Stack - see [Prerequisites](#prerequisites)). After switching backends, `version` bump or `FLUSHALL` clears entries written under the old layout.
 
 ### Eviction & TTL
 
-- **TTL** — L1 `l1.ttl-minutes` (15), L2 `l2.ttl-hours` (24); applied as per-key expiry on every backend.
-- **Refresh-on-hit (sliding TTL)** — `refresh-on-hit: true` (default): serving an entry re-extends its TTL, so popular questions stay warm while one-offs age out. Bounded by **`max-age-hours`** (default 168 = 7 days): an entry can't be kept warm past that from its first write — it then expires and is recomputed, capping the staleness of a perpetually-hot entry. Set `max-age-hours: 0` for unbounded sliding.
-- **Per-model TTL** — `model-ttl-hours: { gpt-4o: 1, claude-haiku-4-5: 48 }` overrides `l2.ttl-hours` per model, so volatile models cache briefly and stable ones longer. Models not listed use the global L2 TTL.
-- **Size eviction** — the in-process caches use Caffeine **W-TinyLFU**, bounded by `l1.max-size`.
-- **Redis eviction** — set `redis-maxmemory` + `redis-maxmemory-policy` (e.g. `volatile-lru` to evict only TTL'd cache keys, or `allkeys-lfu` for a hot set); applied best-effort via `CONFIG SET` at startup. Blank (default) leaves the server's policy untouched → TTL-only.
+- **TTL** - L1 `l1.ttl-minutes` (15), L2 `l2.ttl-hours` (24); applied as per-key expiry on every backend.
+- **Refresh-on-hit (sliding TTL)** - `refresh-on-hit: true` (default): serving an entry re-extends its TTL, so popular questions stay warm while one-offs age out. Bounded by **`max-age-hours`** (default 168 = 7 days): an entry can't be kept warm past that from its first write - it then expires and is recomputed, capping the staleness of a perpetually-hot entry. Set `max-age-hours: 0` for unbounded sliding.
+- **Per-model TTL** - `model-ttl-hours: { gpt-4o: 1, claude-haiku-4-5: 48 }` overrides `l2.ttl-hours` per model, so volatile models cache briefly and stable ones longer. Models not listed use the global L2 TTL.
+- **Size eviction** - the in-process caches use Caffeine **W-TinyLFU**, bounded by `l1.max-size`.
+- **Redis eviction** - set `redis-maxmemory` + `redis-maxmemory-policy` (e.g. `volatile-lru` to evict only TTL'd cache keys, or `allkeys-lfu` for a hot set); applied best-effort via `CONFIG SET` at startup. Blank (default) leaves the server's policy untouched → TTL-only.
 
 ### Stampede protection (single-flight)
 
-`single-flight: enabled` (default) coalesces concurrent **identical, deterministic** misses: only the first ("leader") calls the provider; the rest wait for and share its result (which is also stored). This kills the thundering herd when a cold popular prompt arrives in parallel — N simultaneous requests become **one** provider call. It's scoped to the non-streaming path and to deterministic requests (sharing one sample across `temperature > 0` callers would be wrong). Followers never hang — if the leader stalls past `follower-timeout-ms`, they compute themselves. Coalesced requests are metered as `gateway_cache_coalesced_total`.
+`single-flight: enabled` (default) coalesces concurrent **identical, deterministic** misses: only the first ("leader") calls the provider; the rest wait for and share its result (which is also stored). This kills the thundering herd when a cold popular prompt arrives in parallel - N simultaneous requests become **one** provider call. It's scoped to the non-streaming path and to deterministic requests (sharing one sample across `temperature > 0` callers would be wrong). Followers never hang - if the leader stalls past `follower-timeout-ms`, they compute themselves. Coalesced requests are metered as `gateway_cache_coalesced_total`.
 
 ### Per-request opt-out
 
@@ -409,11 +416,11 @@ At `temperature > 0` the model samples a different answer each call, so reusing 
 
 | Mode | Exact (L1) repeats | Paraphrase (L2) at `temp>0` | Variety preserved |
 |------|--------------------|-----------------------------|-------------------|
-| `exact-only` *(default)* | hit | **skipped** | no — caller uses `no-cache` |
-| `full` | hit | hit (LiteLLM-style) | no — maximum savings |
+| `exact-only` *(default)* | hit | **skipped** | no - caller uses `no-cache` |
+| `full` | hit | hit (LiteLLM-style) | no - maximum savings |
 | `probabilistic` | mostly hit | mostly hit | **yes, automatically** |
 
-`probabilistic` is GPTCache's approach: a temperature-scaled fraction of reads randomly bypass the cache and recompute — `P(skip) = 1/(1+e^(1/t))`, i.e. **0%** at `temp ≤ 0`, **~22%** at `0.8`, **~27%** at `1.0`, **100%** at `temp ≥ 2`. So a high temperature still gets fresh answers some of the time while the cache absorbs the rest. The legacy `allow-nondeterministic-semantic: true` flag is equivalent to `full`. A three-way comparison of how LiteLLM / GPTCache / this gateway handle `temp>0` is in [`docs/semantic-cache-audit.md`](../docs/semantic-cache-audit.md).
+`probabilistic` is GPTCache's approach: a temperature-scaled fraction of reads randomly bypass the cache and recompute - `P(skip) = 1/(1+e^(1/t))`, i.e. **0%** at `temp ≤ 0`, **~22%** at `0.8`, **~27%** at `1.0`, **100%** at `temp ≥ 2`. So a high temperature still gets fresh answers some of the time while the cache absorbs the rest. The legacy `allow-nondeterministic-semantic: true` flag is equivalent to `full`. A three-way comparison of how LiteLLM / GPTCache / this gateway handle `temp>0` is in [`docs/semantic-cache-audit.md`](../docs/semantic-cache-audit.md).
 
 ```bash
 # one creative request that should always be fresh, regardless of the global mode:
@@ -434,43 +441,43 @@ For chat requests that carry a conversation history (`[system, user, assistant, 
 
 **Cheap modes** (`exact-prefix`/`last-turn`/`recent-window`) are Java-native, add nothing, and cover most needs. **Model-backed modes** (`summarize`/`selective`) run in the [policy-service](../policy-service) (the heavy weights stay out of the gateway JVM; install with `uv sync --extra context`). They give genuine *fuzzy* multi-turn matching but:
 
-- the model runs **before every cacheable lookup**, so for fast providers the added latency can exceed the call you're trying to save — measure before enabling globally;
+- the model runs **before every cacheable lookup**, so for fast providers the added latency can exceed the call you're trying to save - measure before enabling globally;
 - single-turn requests skip the model automatically (nothing to condense);
-- they **reintroduce false-positive risk** (a summary can collide for different contexts) — pair with `verification: lexical` when enabling;
+- they **reintroduce false-positive risk** (a summary can collide for different contexts) - pair with `verification: lexical` when enabling;
 - if the policy-service is slow/down/missing the `context` extra, the gateway **fails open to `exact-prefix`** (never a wrong answer; hit-rate for that mode just drops). Tracked by `gateway_cache_context_fallback_total`.
 
-> `summarize` matches GPTCache's `SummarizationContextProcess` exactly (BART). `selective` uses LLMLingua-2 — the maintained, pydantic-v2-compatible successor to GPTCache's abandoned `selective_context` library — for the same importance-pruning goal. Full trade-off discussion: [`docs/semantic-cache.md` §3.5](../docs/semantic-cache.md) and [`docs/semantic-cache-audit.md`](../docs/semantic-cache-audit.md).
+> `summarize` matches GPTCache's `SummarizationContextProcess` exactly (BART). `selective` uses LLMLingua-2 - the maintained, pydantic-v2-compatible successor to GPTCache's abandoned `selective_context` library - for the same importance-pruning goal. Full trade-off discussion: [`docs/semantic-cache.md` §3.5](../docs/semantic-cache.md) and [`docs/semantic-cache-audit.md`](../docs/semantic-cache-audit.md).
 
 ### Invalidation
 
 | Request | Effect |
 |---------|--------|
-| `DELETE /internal/cache` | flush everything — L1 exact + all L2 vectors/bodies, every tenant |
+| `DELETE /internal/cache` | flush everything - L1 exact + all L2 vectors/bodies, every tenant |
 | `DELETE /internal/cache?tenant={id}` | flush one tenant's L2 entries (L1 is flushed wholesale since it isn't tenant-filterable) |
 
-Logical invalidation without freeing memory: bump `illg.cache.version` (changes every key/namespace so old entries become unreachable and TTL out). The endpoint is under `/internal/**` — **restrict it to a private network / add auth before production.**
+Logical invalidation without freeing memory: bump `illg.cache.version` (changes every key/namespace so old entries become unreachable and TTL out). The endpoint is under `/internal/**` - **restrict it to a private network / add auth before production.**
 
 ### Streaming responses
 
 `stream:true` requests are cached transport-agnostically (the cache key ignores `stream`):
-- **Miss** — the provider stream is forwarded to the client unchanged *and* accumulated; the assembled answer is stored on clean completion (never a partial/aborted stream).
-- **Hit** — the stored answer is re-emitted as proper `chat.completion.chunk` SSE events terminated with `[DONE]` (it is **not** dumped as raw `chat.completion` JSON — the common bug). A non-streamed cached answer can serve a streaming request and vice-versa.
+- **Miss** - the provider stream is forwarded to the client unchanged *and* accumulated; the assembled answer is stored on clean completion (never a partial/aborted stream).
+- **Hit** - the stored answer is re-emitted as proper `chat.completion.chunk` SSE events terminated with `[DONE]` (it is **not** dumped as raw `chat.completion` JSON - the common bug). A non-streamed cached answer can serve a streaming request and vice-versa.
 
-Replay chunking is configurable via `illg.cache.streaming.replay`: `single` (whole answer in one delta — instant, the right default) or `paced` (word-by-word with `pace-delay-ms` between chunks — a cosmetic typewriter effect that deliberately slows an already-ready answer).
+Replay chunking is configurable via `illg.cache.streaming.replay`: `single` (whole answer in one delta - instant, the right default) or `paced` (word-by-word with `pace-delay-ms` between chunks - a cosmetic typewriter effect that deliberately slows an already-ready answer).
 
 ### Runtime threshold tuning (no restart)
 
 The L2 cosine threshold reads the **live Environment** (via Spring Cloud Context), so it can be retuned on a running instance:
 
 ```bash
-# raise the text-modality threshold to 0.95 — takes effect on the next lookup, no restart
+# raise the text-modality threshold to 0.95 - takes effect on the next lookup, no restart
 curl -X POST localhost:8080/actuator/env \
   -H 'Content-Type: application/json' \
   -d '{"name":"illg.cache.modalities.text.threshold","value":"0.95"}'
 # (POST /actuator/refresh reloads from the configured sources)
 ```
 
-`/actuator/env` and `/actuator/refresh` are exposed for this — **secure / network-restrict them before production** (env mutation + config exposure).
+`/actuator/env` and `/actuator/refresh` are exposed for this - **secure / network-restrict them before production** (env mutation + config exposure).
 
 ### Configuration
 
@@ -482,7 +489,7 @@ illg:
     embedder: hashing               # hashing | minilm
     verification: none              # none | lexical
     verification-min-overlap: 0.4   # Jaccard floor for lexical mode
-    refresh-on-hit: true            # sliding TTL — a hit re-extends the entry's life
+    refresh-on-hit: true            # sliding TTL - a hit re-extends the entry's life
     max-age-hours: 168              # absolute cap on refresh-on-hit (0 = unbounded)
     streaming:
       enabled: true                 # cache stream:true responses (buffer on miss, SSE replay on hit)
@@ -492,7 +499,7 @@ illg:
       enabled: true                 # coalesce concurrent identical deterministic misses → 1 provider call
       follower-timeout-ms: 60000
     model-key: exact
-    version: v1                     # key salt — bump to invalidate everything
+    version: v1                     # key salt - bump to invalidate everything
     min-prompt-chars: 20            # skip L2 for very short prompts
     temperature-mode: exact-only    # exact-only | full | probabilistic (how temp>0 is cached)
     allow-nondeterministic-semantic: false   # legacy; true ⇒ temperature-mode=full
@@ -515,9 +522,9 @@ On `/actuator/prometheus`: `gateway_cache_requests_total`, `gateway_cache_hits_t
 
 ### Hit-rate benchmark (M1 gate)
 
-`CacheReplayBenchmarkTest` replays a fixed, documented [`ReplayCorpus`](src/test/java/io/illg/gateway/cache/benchmark/ReplayCorpus.java) (50 requests: 30 unique + 10 exact repeats + 10 surface rephrasings) and asserts **hit rate ≥ 30%** with **100% precision** (every hit returned that topic's answer — the rate can't be inflated by false positives). It runs in CI on the dependency-free `hashing` embedder (no model download); pass `-Dillg.test.minilm=true` to certify the same on the production MiniLM embedder. Current: **40% hit rate (L1 10 / L2 10 / 50), precision 100%** on both.
+`CacheReplayBenchmarkTest` replays a fixed, documented [`ReplayCorpus`](src/test/java/io/illg/gateway/cache/benchmark/ReplayCorpus.java) (50 requests: 30 unique + 10 exact repeats + 10 surface rephrasings) and asserts **hit rate ≥ 30%** with **100% precision** (every hit returned that topic's answer - the rate can't be inflated by false positives). It runs in CI on the dependency-free `hashing` embedder (no model download); pass `-Dillg.test.minilm=true` to certify the same on the production MiniLM embedder. Current: **40% hit rate (L1 10 / L2 10 / 50), precision 100%** on both.
 
-> The built-in corpus is a **CI regression gate**, not a prediction of your real number — hit rate is a property of *your* traffic. Measure your own by pointing the benchmark at an exported sample (one prompt per line, or JSONL `{"text":...,"topic":...}`):
+> The built-in corpus is a **CI regression gate**, not a prediction of your real number - hit rate is a property of *your* traffic. Measure your own by pointing the benchmark at an exported sample (one prompt per line, or JSONL `{"text":...,"topic":...}`):
 > ```bash
 > ./mvnw test -Dtest=CacheReplayBenchmarkTest -Dillg.benchmark.corpus=/path/traffic.txt   # add -Dillg.test.minilm=true for the production embedder
 > ```
@@ -525,7 +532,7 @@ On `/actuator/prometheus`: `gateway_cache_requests_total`, `gateway_cache_hits_t
 
 ### Grafana dashboard
 
-`docker compose up` auto-provisions a **Semantic Cache** dashboard (`docker/grafana/provisioning/`) at Grafana → `localhost:3000` (admin/admin): live **hit-rate gauge** (30/70 thresholds), L1-vs-L2 split, hits/misses rate, **provider calls & tokens saved**, and average L2 similarity — all from the `gateway_cache_*` Prometheus metrics.
+`docker compose up` auto-provisions a **Semantic Cache** dashboard (`docker/grafana/provisioning/`) at Grafana → `localhost:3000` (admin/admin): live **hit-rate gauge** (30/70 thresholds), L1-vs-L2 split, hits/misses rate, **provider calls & tokens saved**, and average L2 similarity - all from the `gateway_cache_*` Prometheus metrics.
 
 ---
 
@@ -557,27 +564,27 @@ ModelRouter
 ```
 
 **Key invariants:**
-- All responses are re-serialised into the OpenAI wire format — clients never see provider-specific payloads
-- Prompt content is **never logged** (GDPR/PII constraint) — only structural metadata (model, message count, token counts, latency)
+- All responses are re-serialised into the OpenAI wire format - clients never see provider-specific payloads
+- Prompt content is **never logged** (GDPR/PII constraint) - only structural metadata (model, message count, token counts, latency)
 - Virtual threads (`spring.threads.virtual.enabled=true`) make blocking provider HTTP calls cheap without needing reactive code throughout
 
 ---
 
 ## Running Tests
 
-Tests run **without Docker** — Postgres is swapped for H2 in-memory, Redis is disabled, and providers are stubbed with WireMock.
+Tests run **without Docker** - Postgres is swapped for H2 in-memory, Redis is disabled, and providers are stubbed with WireMock.
 
 ```bash
 cd gateway
 
 # Run all tests
-JAVA_HOME=$(/usr/libexec/java_home -v 21) ./mvnw test
+./mvnw test
 
 # Run a single test class
-JAVA_HOME=$(/usr/libexec/java_home -v 21) ./mvnw test -Dtest=ModelRouterTest
+./mvnw test -Dtest=ModelRouterTest
 
 # Run tests with full debug output
-JAVA_HOME=$(/usr/libexec/java_home -v 21) ./mvnw test -X
+./mvnw test -X
 ```
 
 **Test suite (~302 tests, all green; 3 gated MiniLM tests skip by default):**
@@ -586,14 +593,14 @@ JAVA_HOME=$(/usr/libexec/java_home -v 21) ./mvnw test -X
 |------|------------------------|----------------|
 | Routing & proxy | `ModelRouterTest`, `ChatCompletionsControllerTest`, `GatewayApplicationTests` | Provider selection, fallback chain, model substitution, OpenAI response shape, SSE content-type, validation errors, context load, virtual threads |
 | Exception mapping | `*ExceptionStrategyTest` | Per-provider HTTP → OpenAI error envelope mapping |
-| Cache — facade & content | `CacheServiceTest`, `ContentExtractorTest`, `SemanticCacheVerificationTest`, `SemanticCacheRefreshTest` | L1/L2 read-write path, contract scoping, determinism/min-length gates, hit verification, refresh-on-hit |
-| Cache — backends | `InMemoryVectorIndexTest`, `RedisVectorIndexTest`, `RedisResponseStoreTest`, `*EmbedderTest`, `LexicalOverlapHitVerifierTest` | Vector KNN + TTL, shared response store, embedders, lexical verifier |
+| Cache - facade & content | `CacheServiceTest`, `ContentExtractorTest`, `SemanticCacheVerificationTest`, `SemanticCacheRefreshTest` | L1/L2 read-write path, contract scoping, determinism/min-length gates, hit verification, refresh-on-hit |
+| Cache - backends | `InMemoryVectorIndexTest`, `RedisVectorIndexTest`, `RedisResponseStoreTest`, `*EmbedderTest`, `LexicalOverlapHitVerifierTest` | Vector KNN + TTL, shared response store, embedders, lexical verifier |
 
 > **Backend tests are connect-or-skip / gated** so the default run needs no Docker: `RedisVectorIndexTest` / `RedisResponseStoreTest` skip unless a Redis Stack is reachable (`ILLG_TEST_REDIS`, default `localhost:6380`); `MiniLmTextEmbedderTest` runs only with `-Dillg.test.minilm=true` (downloads the model).
 
-**Active test profile** (`src/test/resources/application-test.yml`) — every `@SpringBootTest` context starts with **zero external services**, matching CI:
+**Active test profile** (`src/test/resources/application-test.yml`) - every `@SpringBootTest` context starts with **zero external services**, matching CI:
 - H2 in-memory database (`jdbc:h2:mem:illg`, PostgreSQL mode) in place of Postgres
-- Cache pinned to the dependency-free backends (`vector-backend: memory`, `embedder: hashing`) — no Redis, no model download
+- Cache pinned to the dependency-free backends (`vector-backend: memory`, `embedder: hashing`) - no Redis, no model download
 - Spring AI keys set to `test-key`; provider base-urls overridden per-test via `@DynamicPropertySource` to WireMock
 
 ---
@@ -606,11 +613,11 @@ Spring AI abstracts provider-specific HTTP, authentication, and request/response
 
 ### Why `SseEmitter` instead of `Flux<ServerSentEvent>`?
 
-Spring Cloud Gateway has a [known SSE stall bug (#3833)](https://github.com/spring-cloud/spring-cloud-gateway/issues/3833). `SseEmitter` returned directly from a Spring MVC controller uses `ResponseBodyEmitterReturnValueHandler` which writes straight to the Tomcat socket — no Gateway involvement, no stall.
+Spring Cloud Gateway has a [known SSE stall bug (#3833)](https://github.com/spring-cloud/spring-cloud-gateway/issues/3833). `SseEmitter` returned directly from a Spring MVC controller uses `ResponseBodyEmitterReturnValueHandler` which writes straight to the Tomcat socket - no Gateway involvement, no stall.
 
 ### Why virtual threads?
 
-Each provider HTTP call blocks while waiting for the LLM response (often 1–30 seconds). Virtual threads make this cheap — the JVM parks the carrier thread and reuses it for other requests. This gives throughput comparable to reactive code without the complexity of `Flux`/`Mono` chains throughout the business logic.
+Each provider HTTP call blocks while waiting for the LLM response (often 1–30 seconds). Virtual threads make this cheap - the JVM parks the carrier thread and reuses it for other requests. This gives throughput comparable to reactive code without the complexity of `Flux`/`Mono` chains throughout the business logic.
 
 ### Why Resilience4j circuit breakers?
 
@@ -618,8 +625,8 @@ If OpenAI returns 5xx for several requests in a row, the circuit opens and the g
 
 ### Why not Spring Cloud Gateway `ProxyExchange`?
 
-`ProxyExchange` is a transparent HTTP proxy — it forwards raw bytes from the client to the upstream and back. That works for simple proxying but prevents us from:
-- Caching responses semantically (the two-tier L1/L2 [cache](#semantic-cache) — implemented)
+`ProxyExchange` is a transparent HTTP proxy - it forwards raw bytes from the client to the upstream and back. That works for simple proxying but prevents us from:
+- Caching responses semantically (the two-tier L1/L2 [cache](#semantic-cache) - implemented)
 - Substituting models in the fallback chain
 - Applying tenant-scoped budget limits (Week 7)
 - Feeding cost/latency signals into the bandit router (Weeks 8–9)
@@ -628,4 +635,4 @@ Full deserialise → route → re-serialise gives us interception points at ever
 
 ### Why a custom `VectorIndex` / `ResponseStore` / `ContentEmbedder` seam instead of Spring AI's `VectorStore` directly?
 
-Small, owned interfaces let the cache compile and unit-test with **zero infrastructure** (in-memory index + hashing embedder) while a production backend (RediSearch HNSW + MiniLM, shared across instances) drops in behind the same seam via a config flag — no caller changes. It also keeps each concern swappable independently (vector store, body store, embedder, hit verifier) so the [semantic cache](#semantic-cache) can evolve (multimodal embedders, alternate verifiers) without touching the orchestration.
+Small, owned interfaces let the cache compile and unit-test with **zero infrastructure** (in-memory index + hashing embedder) while a production backend (RediSearch HNSW + MiniLM, shared across instances) drops in behind the same seam via a config flag - no caller changes. It also keeps each concern swappable independently (vector store, body store, embedder, hit verifier) so the [semantic cache](#semantic-cache) can evolve (multimodal embedders, alternate verifiers) without touching the orchestration.

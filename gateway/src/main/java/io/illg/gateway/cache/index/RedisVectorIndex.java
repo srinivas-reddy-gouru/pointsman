@@ -181,8 +181,16 @@ public class RedisVectorIndex implements VectorIndex {
             jedis.ftCreate(INDEX, createParams, schema);
             log.info("Created RediSearch index {} (prefix={}, dim={})", INDEX, PREFIX, DIM);
         } catch (JedisDataException e) {
-            if (e.getMessage() != null && e.getMessage().toLowerCase().contains("already exists")) {
+            String msg = e.getMessage() == null ? "" : e.getMessage().toLowerCase();
+            if (msg.contains("already exists")) {
                 log.debug("RediSearch index {} already exists — reusing", INDEX);
+            } else if (msg.contains("unknown command")) {
+                // Redis is reachable but lacks the RediSearch module (FT.CREATE is unknown). Same
+                // invariant as an outage: degrade to fail-open instead of crashing boot. Every L2 op
+                // then misses/no-ops until a RediSearch-capable Redis is used. Run redis/redis-stack
+                // (RediSearch + vector) to enable the semantic layer.
+                log.warn("Redis is missing the RediSearch module (FT.CREATE unknown) — L2 semantic "
+                        + "cache degraded to fail-open. Use redis/redis-stack to enable it: {}", e.toString());
             } else {
                 throw e;
             }

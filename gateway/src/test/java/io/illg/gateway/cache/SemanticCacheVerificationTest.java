@@ -31,6 +31,7 @@ class SemanticCacheVerificationTest {
         @Override public int dimension() { return 3; }
         @Override public String namespace() { return "text"; }
         @Override public Modality modality() { return Modality.TEXT; }
+        @Override public String id() { return "constant-test-v1"; }
     }
 
     private static final List<ContentPart> STORED = List.of(new ContentPart.TextPart("alpha beta gamma delta"));

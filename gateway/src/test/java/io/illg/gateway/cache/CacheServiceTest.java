@@ -75,6 +75,20 @@ class CacheServiceTest {
         return newService(props(true, false), new InMemoryVectorIndex(), mode);
     }
 
+    /** A service over a SHARED index + response store, using a specific embedder (for the A-10 drift test). */
+    private CacheService serviceWithEmbedder(ContentEmbedder embedder, VectorIndex index, ResponseStore store) {
+        CacheProperties props = props(true, false);
+        ContentExtractor extractor = new ContentExtractor();
+        CacheThresholds thresholds = new CacheThresholds(new org.springframework.mock.env.MockEnvironment(), props);
+        SemanticCache l2 = new SemanticCache(List.of(embedder), index, store, new AcceptingHitVerifier(), thresholds, true, props);
+        var env = new org.springframework.mock.env.MockEnvironment();
+        ContextResolver ctx = new ContextResolver(extractor, new ContextCachePolicy(env),
+                new CacheContextClient("http://localhost:0", 50), new SimpleMeterRegistry());
+        return new CacheService(props, extractor, List.of(new TextFingerprinter()),
+                new ExactMatchCache(props, true), l2, new SingleFlight(60_000),
+                new TemperatureCachePolicy(env, props), ctx, new SimpleMeterRegistry(), true);
+    }
+
     private static CacheProperties props(boolean enabled, boolean allowNondetSemantic) {
         return new CacheProperties(
                 enabled, "exact", "v1", 20, allowNondetSemantic,
@@ -503,6 +517,27 @@ class CacheServiceTest {
         // trade-off; this is the case exact-prefix correctly refuses above).
         assertThat(svc.lookup(france, "_anon", DEFAULT, null, ContextMode.LAST_TURN).source())
                 .isEqualTo("HIT-L2");
+    }
+
+    // ── Embedding-model drift (A-10): embedder identity partitions the L2 cache ──────
+
+    @Test
+    void switchingEmbedderDoesNotServeAcrossIncompatibleVectorSpaces() {
+        VectorIndex index = new InMemoryVectorIndex();
+        ResponseStore store = new CaffeineResponseStore(10_000, Duration.ofHours(24));
+        CacheService hashing = serviceWithEmbedder(new HashingTextEmbedder(), index, store);
+        // Same vectors, but a different reported identity — simulates a model swap/upgrade.
+        CacheService drifted = serviceWithEmbedder(new HashingTextEmbedder() {
+            @Override public String id() { return "minilm-all-MiniLM-L6-v2"; }
+        }, index, store);
+
+        hashing.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT);
+
+        // Sanity: the original embedder still hits L2 on a paraphrase.
+        assertThat(hashing.lookup(req(PARAPHRASE_PUNCT), "_anon", DEFAULT).source()).isEqualTo("HIT-L2");
+        // Drift: a different embedder identity → different scope partition → MISS, even though the two
+        // share the index/store and produce identical vectors. (No confidently-wrong cross-space hit.)
+        assertThat(drifted.lookup(req(PARAPHRASE_PUNCT), "_anon", DEFAULT).hit()).isFalse();
     }
 
     @Test

@@ -197,6 +197,35 @@ class ModelRouterTest {
     }
 
     /**
+     * A-6: when every provider fails with a RETRYABLE error, the chain must be fully exhausted —
+     * each provider in [openai → anthropic → ollama] is actually attempted (no premature
+     * short-circuit) — and the terminal error must preserve the last provider's failure as its cause.
+     */
+    @Test
+    void retryableFailuresExhaustTheWholeChainAndPreserveTheLastCause() {
+        var openAiReq    = request("gpt-4o-mini");
+        var anthropicReq = request(PROPS.anthropicFallbackModel()); // substituted "claude-haiku-4-5"
+        var ollamaReq    = request(PROPS.ollamaFallbackModel());     // substituted "llama3.2"
+        var lastError    = new RateLimitException("ollama", PROPS.ollamaFallbackModel(), null);
+
+        when(openAiProvider.complete(openAiReq))
+                .thenThrow(new RateLimitException("openai", "gpt-4o-mini", null));
+        when(anthropicProvider.complete(anthropicReq))
+                .thenThrow(new RateLimitException("anthropic", PROPS.anthropicFallbackModel(), null));
+        when(ollamaProvider.complete(ollamaReq)).thenThrow(lastError);
+
+        assertThatThrownBy(() -> router.complete(openAiReq))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("All providers exhausted")
+                .hasCause(lastError); // the last failure is not swallowed
+
+        // Every provider in the chain was genuinely attempted.
+        verify(openAiProvider).complete(openAiReq);
+        verify(anthropicProvider).complete(anthropicReq);
+        verify(ollamaProvider).complete(ollamaReq);
+    }
+
+    /**
      * A retryable error (rate-limit) should continue the fallback chain.
      */
     @Test

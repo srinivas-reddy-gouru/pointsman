@@ -53,6 +53,7 @@ public class HashingTextEmbedder implements ContentEmbedder {
     @Override public int dimension()    { return DIM; }
     @Override public String namespace() { return "text"; }
     @Override public Modality modality(){ return Modality.TEXT; }
+    @Override public String id()        { return "hashing-text-v1"; }
 
     // ── internals ───────────────────────────────────────────────────────────────
 
