@@ -9,10 +9,13 @@ import io.illg.gateway.cache.CacheService;
 import io.illg.gateway.observability.ProviderCallLogger;
 import io.illg.gateway.observability.RequestCorrelationFilter;
 import io.illg.gateway.routing.ModelRouter;
+import io.illg.gateway.streaming.StreamAccumulator;
+import io.illg.gateway.streaming.StreamingCacheReplayer;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -59,19 +62,25 @@ public class ChatCompletionsController {
     /** 5-minute timeout; most LLM responses complete well under this. */
     private static final long SSE_TIMEOUT_MS = 5 * 60 * 1_000L;
 
-    private final ModelRouter        router;
-    private final ObjectMapper       objectMapper;
-    private final ProviderCallLogger auditLogger;
-    private final CacheService       cacheService;
+    private final ModelRouter            router;
+    private final ObjectMapper           objectMapper;
+    private final ProviderCallLogger     auditLogger;
+    private final CacheService           cacheService;
+    private final StreamingCacheReplayer streamReplayer;
+    private final boolean                streamingCacheEnabled;
 
     public ChatCompletionsController(ModelRouter router,
                                      ObjectMapper objectMapper,
                                      ProviderCallLogger auditLogger,
-                                     CacheService cacheService) {
-        this.router       = router;
-        this.objectMapper = objectMapper;
-        this.auditLogger  = auditLogger;
-        this.cacheService = cacheService;
+                                     CacheService cacheService,
+                                     StreamingCacheReplayer streamReplayer,
+                                     @Value("${illg.cache.streaming.enabled:true}") boolean streamingCacheEnabled) {
+        this.router                = router;
+        this.objectMapper          = objectMapper;
+        this.auditLogger           = auditLogger;
+        this.cacheService          = cacheService;
+        this.streamReplayer        = streamReplayer;
+        this.streamingCacheEnabled = streamingCacheEnabled;
     }
 
     /**
@@ -89,11 +98,30 @@ public class ChatCompletionsController {
         auditLogger.logRequest(request);
 
         if (request.isStreaming()) {
-            // Streaming caching (buffer + SSE replay) is Week 2; the sync path is cached today.
             log.debug("streaming request model={}", request.model());
             servletResponse.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache");
             servletResponse.setHeader("X-Accel-Buffering", "no");
-            return buildSseEmitter(request);
+
+            String tenantId = resolveTenantId();
+            CacheService.CacheControl cc = CacheService.CacheControl.parse(cacheControlHeader);
+
+            if (streamingCacheEnabled) {
+                // A stream hit can be served from any cached answer (transport-agnostic key): replay it
+                // as SSE chunks. On a miss, tee the provider stream → forward + accumulate → store.
+                CacheResult cached = cacheService.lookup(request, tenantId, cc);
+                if (cached.hit()) {
+                    servletResponse.setHeader("X-Cache", cached.source());
+                    if ("HIT-L2".equals(cached.source())) {
+                        servletResponse.setHeader("X-Cache-Similarity",
+                                String.format(Locale.ROOT, "%.4f", cached.similarity()));
+                    }
+                    auditLogger.logResponse(request, cached.response(), 0);
+                    return streamReplayer.replay(cached.response());
+                }
+                servletResponse.setHeader("X-Cache", "MISS");
+                return buildSseEmitter(request, tenantId, cc);
+            }
+            return buildSseEmitter(request, null, null); // streaming cache disabled — passthrough
         }
 
         log.debug("sync request model={}", request.model());
@@ -133,10 +161,17 @@ public class ChatCompletionsController {
 
     // ── Private helpers ────────────────────────────────────────────────────────
 
-    private SseEmitter buildSseEmitter(ChatCompletionRequest request) {
+    /**
+     * Streams from the provider. When {@code tenantId} is non-null (streaming cache enabled, miss path),
+     * each chunk is also accumulated and the assembled answer is stored on <em>successful</em> completion
+     * — never on error or client cancel, so partial streams are never cached. Storage is fail-open.
+     */
+    private SseEmitter buildSseEmitter(ChatCompletionRequest request, String tenantId,
+                                       CacheService.CacheControl cc) {
         SseEmitter emitter       = new SseEmitter(SSE_TIMEOUT_MS);
         AtomicLong startMs       = new AtomicLong(System.currentTimeMillis());
         AtomicInteger chunkCount = new AtomicInteger(0);
+        StreamAccumulator accumulator = tenantId != null ? new StreamAccumulator() : null;
 
         // Capture the MDC context map while we are still on the request thread
         // (RequestCorrelationFilter has already populated requestId / tenantId).
@@ -153,6 +188,9 @@ public class ChatCompletionsController {
                             restoreMdc(mdcSnapshot);
                             try {
                                 chunkCount.incrementAndGet();
+                                if (accumulator != null) {
+                                    accumulator.add(chunk); // tee: buffer for the cache while forwarding
+                                }
                                 emitter.send(SseEmitter.event()
                                         .data(objectMapper.writeValueAsString(chunk)));
                             } catch (JsonProcessingException e) {
@@ -183,6 +221,10 @@ public class ChatCompletionsController {
                                         chunkCount.get());
                                 emitter.send(SseEmitter.event().data("[DONE]"));
                                 emitter.complete();
+                                // Stream finished cleanly → write-through the assembled answer (fail-open).
+                                if (accumulator != null && accumulator.hasContent()) {
+                                    cacheService.store(request, accumulator.toResponse(), tenantId, cc);
+                                }
                             } catch (IOException e) {
                                 log.debug("Could not send [DONE] marker: {}", e.getMessage());
                                 emitter.completeWithError(e);

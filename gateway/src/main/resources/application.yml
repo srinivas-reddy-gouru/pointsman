@@ -111,6 +111,15 @@ illg:
     # max-age cap in v0.1 — for volatile content prefer a shorter l2.ttl-hours (or per-route TTL).
     refresh-on-hit: true
 
+    # Streaming-response caching. On a stream:true MISS the provider stream is forwarded to the client
+    # AND accumulated, then stored on clean completion; on a HIT the stored answer is re-emitted as
+    # proper chat.completion.chunk SSE events (the cache key ignores `stream`, so a non-streamed answer
+    # serves a streamed request and vice-versa).
+    streaming:
+      enabled: true            # cache streaming responses (set false to passthrough, no caching)
+      replay: single           # single (whole answer in one chunk, instant) | paced (word-by-word, cosmetic)
+      pace-delay-ms: 8         # inter-chunk delay for paced mode (ignored for single)
+
     # L2 hit verification (false-positive guard applied AFTER the cosine threshold):
     #   none    → threshold only (default)
     #   lexical → also require word-overlap (Jaccard) between query and the cached question.

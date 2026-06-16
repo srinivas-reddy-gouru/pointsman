@@ -17,6 +17,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -25,6 +26,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 /**
  * End-to-end cache wiring test: proves the {@link CacheService} integration in
@@ -78,12 +80,27 @@ class CacheIntegrationTest {
             }
             """;
 
+    /** OpenAI SSE: role+content, " stream.", finish, DONE. Assembles to "Cached stream.". */
+    private static final String OPENAI_STREAM_RESPONSE =
+            "data: {\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Cached\"},\"finish_reason\":null}]}\n\n"
+          + "data: {\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" stream.\"},\"finish_reason\":null}]}\n\n"
+          + "data: {\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+          + "data: [DONE]\n\n";
+
     private void stubOpenAi() {
         openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(aResponse()
                         .withStatus(200)
                         .withHeader("Content-Type", "application/json")
                         .withBody(OPENAI_CHAT_RESPONSE)));
+    }
+
+    private void stubOpenAiStream() {
+        openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "text/event-stream")
+                        .withBody(OPENAI_STREAM_RESPONSE)));
     }
 
     @Test
@@ -117,6 +134,30 @@ class CacheIntegrationTest {
         assertThat(hit.getHeaders().getFirst("X-Cache-Similarity")).isNotBlank();
     }
 
+    @Test
+    void streamingMissThenHitReplaysCachedAnswerAsSse() {
+        stubOpenAiStream();
+        Object body = streamChat("Explain how virtual threads work in Java 21");
+
+        // 1st streaming request → MISS: forwarded from the provider in pieces, accumulated, stored.
+        ResponseEntity<String> miss = streamExchange(body);
+        assertThat(miss.getHeaders().getFirst("X-Cache")).isEqualTo("MISS");
+        assertThat(miss.getBody()).contains("Cached").contains("stream.").contains("[DONE]"); // arrives chunked
+
+        // 2nd identical streaming request → HIT: replayed from cache as proper chat.completion.chunk
+        // events (NOT the raw chat.completion JSON). Single-chunk replay → the answer is contiguous.
+        // Store is async, so retry until it lands.
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            ResponseEntity<String> hit = streamExchange(body);
+            assertThat(hit.getHeaders().getFirst("X-Cache")).isEqualTo("HIT-L1");
+            assertThat(hit.getBody())
+                    .contains("chat.completion.chunk")   // re-shaped to streaming form
+                    .contains("\"delta\"")               // delta-shaped, not "message"
+                    .contains("Cached stream.")          // assembled answer, one content chunk
+                    .contains("[DONE]");
+        });
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────────
 
     private static Object chat(String userContent) {
@@ -124,6 +165,25 @@ class CacheIntegrationTest {
                 "model", "gpt-4o-mini",
                 "messages", List.of(Map.of("role", "user", "content", userContent)),
                 "stream", false);
+    }
+
+    private static Object streamChat(String userContent) {
+        return Map.of(
+                "model", "gpt-4o-mini",
+                "messages", List.of(Map.of("role", "user", "content", userContent)),
+                "stream", true);
+    }
+
+    private ResponseEntity<String> streamExchange(Object body) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setAccept(List.of(MediaType.TEXT_EVENT_STREAM));
+        ResponseEntity<String> resp = restTemplate.postForEntity(
+                "http://localhost:" + port + "/v1/chat/completions",
+                new HttpEntity<>(body, headers),
+                String.class);
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        return resp;
     }
 
     @SuppressWarnings("unchecked")

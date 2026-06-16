@@ -7,6 +7,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import redis.clients.jedis.UnifiedJedis;
 import redis.clients.jedis.args.SortingOrder;
+import redis.clients.jedis.exceptions.JedisConnectionException;
 import redis.clients.jedis.exceptions.JedisDataException;
 import redis.clients.jedis.params.ScanParams;
 import redis.clients.jedis.resps.ScanResult;
@@ -185,6 +186,12 @@ public class RedisVectorIndex implements VectorIndex {
             } else {
                 throw e;
             }
+        } catch (JedisConnectionException e) {
+            // Invariant: the cache must never break gateway availability. If Redis is unreachable at
+            // startup, do NOT fail bean creation — start degraded. Every L2 op then fails open
+            // (CacheService swallows the connection error → miss/no-op) until Redis returns.
+            log.warn("Redis unreachable at startup — L2 semantic cache degraded to fail-open "
+                    + "(index will be created on a later boot once Redis is reachable): {}", e.toString());
         }
     }
 
