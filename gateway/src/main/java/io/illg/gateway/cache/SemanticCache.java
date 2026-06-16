@@ -58,6 +58,15 @@ public class SemanticCache {
     private final boolean refreshOnHit;
     private final CacheProperties props;
 
+    /**
+     * Absolute cap (hours) on how long refresh-on-hit may keep an entry alive past its first write —
+     * bounds the staleness of a perpetually-hot entry; {@code 0} disables it. Field-injected (not a
+     * constructor arg) so it is active in production but defaults to off when this class is constructed
+     * directly in unit tests, preserving their refresh-on-hit assertions.
+     */
+    @Value("${illg.cache.max-age-hours:168}")
+    private long maxAgeHours;
+
     public SemanticCache(List<ContentEmbedder> embedderBeans,
                          VectorIndex index,
                          ResponseStore responseStore,
@@ -94,6 +103,7 @@ public class SemanticCache {
     public Optional<CacheResult> lookup(List<ContentPart> parts, String tenantId, String scope, Duration ttl) {
         // Per-part candidate maps: id → similarity (only parts with an enabled embedder count).
         List<Map<String, Double>> perPart = new ArrayList<>(parts.size());
+        Map<String, Long> bornById = new HashMap<>(); // id → first-write time, for the max-age cap
         Modality singleModality = parts.size() == 1 ? parts.get(0).modality() : null;
 
         for (ContentPart part : parts) {
@@ -111,6 +121,7 @@ public class SemanticCache {
                     continue; // cleared cosine but failed the secondary verification → drop it
                 }
                 byId.merge(h.id(), h.similarity(), Math::max);
+                rememberBorn(bornById, h);
             }
             if (byId.isEmpty()) {
                 return Optional.empty(); // nothing survived threshold + verification for this part
@@ -146,7 +157,8 @@ public class SemanticCache {
             return Optional.empty(); // vector outlived its response → miss
         }
         if (refreshOnHit) {
-            refresh(parts, tenantId, scope, bestId, ttl); // sliding TTL: a served entry stays warm
+            // sliding TTL: a served entry stays warm — but never past its max-age (see capRefresh)
+            refresh(parts, tenantId, scope, bestId, ttl, bornById.getOrDefault(bestId, 0L));
         }
         return Optional.of(CacheResult.l2(singleModality, bestScore, response));
     }
@@ -179,6 +191,7 @@ public class SemanticCache {
             Map<String, String> metadata = new HashMap<>();
             metadata.put("modality", m.token());
             metadata.put("version", props.version());
+            metadata.put("born", Long.toString(System.currentTimeMillis())); // first-write time → max-age cap
             // Persist the query text only when a verifier needs it — keeps prompts out of the
             // index unless verification is explicitly enabled.
             if (verifier.requiresQueryText() && part instanceof ContentPart.TextPart(String text)) {
@@ -198,14 +211,45 @@ public class SemanticCache {
      * stays warm (refresh on hit). Swallows failures: a refresh hiccup must never turn a valid hit
      * into a miss.
      */
-    private void refresh(List<ContentPart> parts, String tenantId, String scope, String id, Duration ttl) {
+    private void refresh(List<ContentPart> parts, String tenantId, String scope, String id,
+                         Duration ttl, long bornMillis) {
         try {
+            long maxAgeMillis = maxAgeHours > 0 ? maxAgeHours * 3_600_000L : 0L;
+            Duration effective = capRefresh(ttl, bornMillis, maxAgeMillis, System.currentTimeMillis());
             for (ContentPart part : parts) {
-                index.refreshTtl(namespace(tenantId, part.modality(), scope), id, ttl);
+                index.refreshTtl(namespace(tenantId, part.modality(), scope), id, effective);
             }
-            responseStore.refreshTtl(id, ttl);
+            responseStore.refreshTtl(id, effective);
         } catch (RuntimeException e) {
             log.debug("refresh-on-hit failed (ignored; hit still served): {}", e.toString());
+        }
+    }
+
+    /**
+     * Cap a refresh-on-hit slide so an entry never lives past {@code born + maxAge}. Returns the base
+     * {@code ttl} when the cap is off or the birth time is unknown; the time remaining until max-age
+     * when that's shorter than {@code ttl}; or {@link Duration#ZERO} once max-age is reached (this hit
+     * is served, then the entry expires) — bounding the staleness of a perpetually-hot entry.
+     */
+    static Duration capRefresh(Duration ttl, long bornMillis, long maxAgeMillis, long nowMillis) {
+        if (maxAgeMillis <= 0 || bornMillis <= 0) {
+            return ttl; // cap disabled, or entry predates the born marker
+        }
+        long remaining = bornMillis + maxAgeMillis - nowMillis;
+        if (remaining <= 0) {
+            return Duration.ZERO; // past max-age → don't extend; let it expire now
+        }
+        return Duration.ofMillis(Math.min(ttl.toMillis(), remaining));
+    }
+
+    private static void rememberBorn(Map<String, Long> bornById, VectorIndex.VectorHit hit) {
+        String born = hit.metadata().get("born");
+        if (born != null) {
+            try {
+                bornById.putIfAbsent(hit.id(), Long.parseLong(born));
+            } catch (NumberFormatException ignored) {
+                // malformed/absent → treated as unknown (no cap for this entry)
+            }
         }
     }
 

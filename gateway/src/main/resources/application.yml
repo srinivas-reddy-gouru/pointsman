@@ -103,7 +103,36 @@ illg:
     model-key: exact                    # exact | family
     version: v1                         # key salt — bump to invalidate everything
     min-prompt-chars: 20
-    allow-nondeterministic-semantic: false
+    allow-nondeterministic-semantic: false   # legacy flag; superseded by temperature-mode (true ⇒ full)
+
+    # How the cache treats temperature > 0 (non-deterministic sampling). Hot-reloadable via
+    # POST /actuator/env (illg.cache.temperature-mode) and overridable per request with the
+    # X-Cache-Temperature-Mode header. See docs/semantic-cache.md §3.4 / docs/semantic-cache-audit.md.
+    #   exact-only    → default. Exact (L1) repeats still hit at any temperature; the semantic (L2)
+    #                   paraphrase layer is skipped for temperature > 0 (conservative).
+    #   full          → cache temperature > 0 in both tiers like temperature = 0 (LiteLLM-style).
+    #   probabilistic → GPTCache-style: a temperature-scaled fraction of reads bypass the cache and
+    #                   recompute, restoring variety (0% at temp≤0, ~22% at 0.8, 100% at temp≥2).
+    temperature-mode: exact-only
+
+    # How multi-turn conversation context is handled for L2 (what gets embedded + how prior turns scope
+    # the match). Hot-reloadable via POST /actuator/env; overridable per request with X-Cache-Context-Mode.
+    # See docs/semantic-cache.md §3.5 for the full pros/cons + memory/latency table.
+    #   exact-prefix  → default. Embed the latest user turn; pin prior turns EXACTLY in the scope.
+    #                   Correct & free; cross-session multi-turn needs byte-identical history.
+    #   last-turn     → embed latest user turn, IGNORE prior turns (GPTCache last_content). Free;
+    #                   risks context-loss false hits (same final words, different conversation).
+    #   recent-window → embed latest user turn, scope by the last N prior turns (context.recent-window-turns).
+    #                   Free middle ground.
+    #   summarize     → embed a model SUMMARY of the whole conversation (policy-service, GPTCache
+    #                   SummarizationContextProcess, default facebook/bart-large-cnn). Fuzzy multi-turn.
+    #                   +~1.6 GB RAM in policy-service, +0.5–2 s/request (CPU). Falls back to exact-prefix.
+    #   selective     → embed a model-COMPRESSED conversation (policy-service, GPTCache
+    #                   SelectiveContextProcess, selective_context lib). Fuzzy. +~0.5 GB, +0.1–0.5 s/request.
+    context-mode: exact-prefix
+    context:
+      recent-window-turns: 4     # N for recent-window
+      timeout-ms: 2000           # max wait for the policy-service to condense (summarize/selective)
 
     # Refresh-on-hit (sliding TTL): when true, serving an entry re-extends its TTL so frequently
     # asked questions stay warm and one-offs age out on schedule. L1 uses expire-after-access; L2
@@ -120,6 +149,11 @@ illg:
       replay: single           # single (whole answer in one chunk, instant) | paced (word-by-word, cosmetic)
       pace-delay-ms: 8         # inter-chunk delay for paced mode (ignored for single)
 
+    # Absolute max-age cap for refresh-on-hit: an L2 entry can be kept warm by repeated hits only up to
+    # this many hours past its first write, then it expires and is recomputed — bounds the staleness of
+    # a perpetually-hot entry. 0 disables the cap (unbounded sliding TTL).
+    max-age-hours: 168         # 7 days
+
     # L2 hit verification (false-positive guard applied AFTER the cosine threshold):
     #   none    → threshold only (default)
     #   lexical → also require word-overlap (Jaccard) between query and the cached question.
@@ -134,6 +168,12 @@ illg:
     # shared Redis) or allkeys-lfu (keeps the hot set). Blank = leave the server's policy untouched.
     redis-maxmemory: ""                 # e.g. 512mb
     redis-maxmemory-policy: ""          # e.g. volatile-lru | allkeys-lfu | allkeys-lru
+
+    # Single-flight (stampede protection): concurrent IDENTICAL deterministic misses are coalesced so
+    # only one calls the provider and the rest share its result. Applies to the non-streaming path.
+    single-flight:
+      enabled: true
+      follower-timeout-ms: 60000        # max a follower waits for the leader before computing itself
     # Per-model L2 TTL overrides (hours). Models not listed use l2.ttl-hours. The adaptive-TTL
     # knob: cache volatile models briefly and stable ones longer.
     model-ttl-hours: {}                 # e.g. { gpt-4o: 1, claude-haiku-4-5: 48 }

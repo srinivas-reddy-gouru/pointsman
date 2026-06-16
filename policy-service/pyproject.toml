@@ -26,6 +26,18 @@ dev = [
     "ruff>=0.7.0",
     "mypy>=1.13.0",
 ]
+# Heavy, opt-in models for the gateway's model-backed cache context modes (summarize / selective).
+# Not installed by default — `uv sync --extra context`. ~2 GB download (torch + models). Without it the
+# /context/process endpoint returns 503 and the gateway fails open to its exact-prefix mode.
+#   summarize → transformers BART (facebook/bart-large-cnn), identical to GPTCache.
+#   selective → LLMLingua-2 (microsoft), the maintained, pydantic-v2-compatible successor to GPTCache's
+#               abandoned `selective_context` lib (which pins spacy/pydantic<1.9). Same goal: drop
+#               low-importance tokens before embedding.
+context = [
+    "transformers>=4.44.0",
+    "torch>=2.4.0",
+    "llmlingua>=0.2.2",
+]
 
 [build-system]
 requires = ["hatchling"]

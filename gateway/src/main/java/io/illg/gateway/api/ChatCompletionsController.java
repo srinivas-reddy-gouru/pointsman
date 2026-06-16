@@ -6,6 +6,8 @@ import io.illg.gateway.api.dto.ChatCompletionRequest;
 import io.illg.gateway.api.dto.ChatCompletionResponse;
 import io.illg.gateway.cache.CacheResult;
 import io.illg.gateway.cache.CacheService;
+import io.illg.gateway.cache.ContextMode;
+import io.illg.gateway.cache.TemperatureMode;
 import io.illg.gateway.observability.ProviderCallLogger;
 import io.illg.gateway.observability.RequestCorrelationFilter;
 import io.illg.gateway.routing.ModelRouter;
@@ -93,9 +95,16 @@ public class ChatCompletionsController {
     public Object chatCompletions(
             @Valid @RequestBody ChatCompletionRequest request,
             @RequestHeader(value = "X-Cache-Control", required = false) String cacheControlHeader,
+            @RequestHeader(value = "X-Cache-Temperature-Mode", required = false) String temperatureModeHeader,
+            @RequestHeader(value = "X-Cache-Context-Mode", required = false) String contextModeHeader,
             jakarta.servlet.http.HttpServletResponse servletResponse) {
 
         auditLogger.logRequest(request);
+
+        // Per-request overrides (null → configured defaults): how temperature > 0 is cached, and how
+        // multi-turn conversation context is embedded/scoped.
+        TemperatureMode tempMode = TemperatureMode.parse(temperatureModeHeader);
+        ContextMode ctxMode = ContextMode.parse(contextModeHeader);
 
         if (request.isStreaming()) {
             log.debug("streaming request model={}", request.model());
@@ -108,7 +117,7 @@ public class ChatCompletionsController {
             if (streamingCacheEnabled) {
                 // A stream hit can be served from any cached answer (transport-agnostic key): replay it
                 // as SSE chunks. On a miss, tee the provider stream → forward + accumulate → store.
-                CacheResult cached = cacheService.lookup(request, tenantId, cc);
+                CacheResult cached = cacheService.lookup(request, tenantId, cc, tempMode, ctxMode);
                 if (cached.hit()) {
                     servletResponse.setHeader("X-Cache", cached.source());
                     if ("HIT-L2".equals(cached.source())) {
@@ -119,16 +128,16 @@ public class ChatCompletionsController {
                     return streamReplayer.replay(cached.response());
                 }
                 servletResponse.setHeader("X-Cache", "MISS");
-                return buildSseEmitter(request, tenantId, cc);
+                return buildSseEmitter(request, tenantId, cc, tempMode, ctxMode);
             }
-            return buildSseEmitter(request, null, null); // streaming cache disabled — passthrough
+            return buildSseEmitter(request, null, null, null, null); // streaming cache disabled — passthrough
         }
 
         log.debug("sync request model={}", request.model());
         String tenantId = resolveTenantId();
         CacheService.CacheControl cc = CacheService.CacheControl.parse(cacheControlHeader);
 
-        CacheResult cached = cacheService.lookup(request, tenantId, cc);
+        CacheResult cached = cacheService.lookup(request, tenantId, cc, tempMode, ctxMode);
         if (cached.hit()) {
             servletResponse.setHeader("X-Cache", cached.source());
             if ("HIT-L2".equals(cached.source())) {
@@ -140,10 +149,12 @@ public class ChatCompletionsController {
         }
 
         long start = System.currentTimeMillis();
-        ChatCompletionResponse response = router.complete(request);
+        // Single-flight: concurrent identical (deterministic) misses share one provider call.
+        // Stores write-through internally, so no separate store() call here.
+        ChatCompletionResponse response = cacheService.computeWithSingleFlight(
+                request, tenantId, cc, tempMode, ctxMode, () -> router.complete(request));
         long elapsed = System.currentTimeMillis() - start;
 
-        cacheService.store(request, response, tenantId, cc);
         servletResponse.setHeader("X-Cache", "MISS");
         auditLogger.logResponse(request, response, elapsed);
         return response;
@@ -167,7 +178,8 @@ public class ChatCompletionsController {
      * — never on error or client cancel, so partial streams are never cached. Storage is fail-open.
      */
     private SseEmitter buildSseEmitter(ChatCompletionRequest request, String tenantId,
-                                       CacheService.CacheControl cc) {
+                                       CacheService.CacheControl cc, TemperatureMode tempMode,
+                                       ContextMode ctxMode) {
         SseEmitter emitter       = new SseEmitter(SSE_TIMEOUT_MS);
         AtomicLong startMs       = new AtomicLong(System.currentTimeMillis());
         AtomicInteger chunkCount = new AtomicInteger(0);
@@ -223,7 +235,7 @@ public class ChatCompletionsController {
                                 emitter.complete();
                                 // Stream finished cleanly → write-through the assembled answer (fail-open).
                                 if (accumulator != null && accumulator.hasContent()) {
-                                    cacheService.store(request, accumulator.toResponse(), tenantId, cc);
+                                    cacheService.store(request, accumulator.toResponse(), tenantId, cc, tempMode, ctxMode);
                                 }
                             } catch (IOException e) {
                                 log.debug("Could not send [DONE] marker: {}", e.getMessage());

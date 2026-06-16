@@ -31,3 +31,22 @@ class RewardRequest(BaseModel):
 class HealthResponse(BaseModel):
     status: str
     version: str = "0.1.0"
+
+
+class ContextMessage(BaseModel):
+    role: str
+    content: str | None = None
+
+
+class ContextProcessRequest(BaseModel):
+    """A conversation to condense for the gateway's model-backed cache context modes."""
+
+    mode: str  # summarize | selective
+    messages: list[ContextMessage] = Field(min_length=1)
+    target_length: int = 512  # summarize: approx tokens to summarise down to
+    reduce_ratio: float = Field(default=0.35, ge=0.0, le=1.0)  # selective: fraction to drop
+    reduce_level: str = "phrase"  # selective: sent | phrase | token
+
+
+class ContextProcessResponse(BaseModel):
+    embedding_content: str  # the condensed text the gateway should embed for L2

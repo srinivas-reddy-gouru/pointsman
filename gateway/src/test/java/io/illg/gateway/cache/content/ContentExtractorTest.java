@@ -69,6 +69,55 @@ class ContentExtractorTest {
         assertThat(((ContentPart.TextPart) parts.get(0)).text()).isEmpty();
     }
 
+    @Test
+    void extractQueryReturnsOnlyTheLatestUserTurnInAMultiTurnChat() {
+        // Earlier turns are conversational context, not the question — only the last user turn is embedded.
+        var parts = extractor.extractQuery(req(
+                new ChatMessage("system", "Be concise"),
+                new ChatMessage("user", "Capital of Germany?"),
+                new ChatMessage("assistant", "Berlin."),
+                new ChatMessage("user", "And of France?")));
+
+        assertThat(((ContentPart.TextPart) parts.get(0)).text()).isEqualTo("user: And of France?");
+    }
+
+    // ── Conversation prefix (L2 scope) ───────────────────────────────────────────────
+
+    @Test
+    void conversationPrefixIsEmptyForASingleTurnRequest() {
+        assertThat(extractor.conversationPrefix(req(new ChatMessage("user", "Hi")))).isEmpty();
+        assertThat(extractor.conversationPrefix(req(
+                new ChatMessage("system", "Be concise"),
+                new ChatMessage("user", "Hi")))).isEmpty();
+    }
+
+    @Test
+    void conversationPrefixIsTheNonSystemTurnsBeforeTheLatestUserTurn() {
+        String prefix = extractor.conversationPrefix(req(
+                new ChatMessage("system", "Be concise"),     // scoped separately, excluded here
+                new ChatMessage("user", "Capital of Germany?"),
+                new ChatMessage("assistant", "Berlin."),
+                new ChatMessage("user", "And of France?")));  // the latest turn — excluded from the prefix
+
+        assertThat(prefix).isEqualTo("user: Capital of Germany?\nassistant: Berlin.");
+    }
+
+    @Test
+    void recentTurnsKeepsOnlyTheNewestNNonSystemTurnsBeforeTheLatest() {
+        ChatCompletionRequest r = req(
+                new ChatMessage("system", "Be concise"),
+                new ChatMessage("user", "Q1"),
+                new ChatMessage("assistant", "A1"),
+                new ChatMessage("user", "Q2"),
+                new ChatMessage("assistant", "A2"),
+                new ChatMessage("user", "Latest question here"));
+
+        // full prefix is Q1/A1/Q2/A2; the last 2 turns are Q2/A2 (oldest→newest order preserved)
+        assertThat(extractor.recentTurns(r, 2)).isEqualTo("user: Q2\nassistant: A2");
+        assertThat(extractor.recentTurns(r, 10)).isEqualTo(extractor.conversationPrefix(r)); // N >= prefix
+        assertThat(extractor.recentTurns(r, 0)).isEmpty();
+    }
+
     // ── System view (contract scope) ─────────────────────────────────────────────────
 
     @Test

@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * Cache facade: the single entry point the controller calls. Orchestrates the read path
@@ -40,14 +41,23 @@ public class CacheService {
     private final Map<Modality, Fingerprinter> fingerprinters = new EnumMap<>(Modality.class);
     private final ExactMatchCache l1;
     private final SemanticCache l2;
+    private final SingleFlight singleFlight;
+    private final TemperatureCachePolicy temperaturePolicy;
+    private final ContextResolver contextResolver;
     private final MeterRegistry metrics;
+    private final boolean singleFlightEnabled;
 
     public CacheService(CacheProperties props,
                         ContentExtractor extractor,
                         List<Fingerprinter> fingerprinterBeans,
                         ExactMatchCache l1,
                         SemanticCache l2,
-                        MeterRegistry metrics) {
+                        SingleFlight singleFlight,
+                        TemperatureCachePolicy temperaturePolicy,
+                        ContextResolver contextResolver,
+                        MeterRegistry metrics,
+                        @org.springframework.beans.factory.annotation.Value(
+                                "${illg.cache.single-flight.enabled:true}") boolean singleFlightEnabled) {
         this.props = props;
         this.extractor = extractor;
         for (Fingerprinter f : fingerprinterBeans) {
@@ -55,40 +65,73 @@ public class CacheService {
         }
         this.l1 = l1;
         this.l2 = l2;
+        this.singleFlight = singleFlight;
+        this.temperaturePolicy = temperaturePolicy;
+        this.contextResolver = contextResolver;
         this.metrics = metrics;
+        this.singleFlightEnabled = singleFlightEnabled;
     }
 
     // ── Read path ─────────────────────────────────────────────────────────────────
 
+    /** {@link #lookup} with no per-request overrides. */
+    public CacheResult lookup(ChatCompletionRequest request, String tenantId, CacheControl control) {
+        return lookup(request, tenantId, control, null, null);
+    }
+
+    /** {@link #lookup} with a temperature-mode override only. */
+    public CacheResult lookup(ChatCompletionRequest request, String tenantId, CacheControl control,
+                              TemperatureMode temperatureOverride) {
+        return lookup(request, tenantId, control, temperatureOverride, null);
+    }
+
     /**
      * Look up a cached response. Returns {@link CacheResult#miss()} when the cache is disabled,
      * the request opts out of reads, nothing matches, or any internal error occurs (fail open).
+     * {@code temperatureOverride} / {@code contextOverride} (from the {@code X-Cache-Temperature-Mode}
+     * / {@code X-Cache-Context-Mode} headers) override the global modes for this request; {@code null}
+     * uses the configured defaults.
      */
-    public CacheResult lookup(ChatCompletionRequest request, String tenantId, CacheControl control) {
+    public CacheResult lookup(ChatCompletionRequest request, String tenantId, CacheControl control,
+                              TemperatureMode temperatureOverride, ContextMode contextOverride) {
         if (!props.enabled() || control.skipRead()) {
             return CacheResult.miss();
         }
+        TemperatureMode mode = temperaturePolicy.effectiveMode(temperatureOverride);
         try {
             metrics.counter("gateway.cache.requests").increment();
+
+            // PROBABILISTIC mode: a temperature-scaled fraction of reads deliberately bypass the cache
+            // and recompute, restoring the variety a high temperature asks for (GPTCache behaviour).
+            // Deterministic temperatures never skip. The write path still populates the cache.
+            if (temperaturePolicy.shouldSkipRead(mode, request.temperature())) {
+                metrics.counter("gateway.cache.temperature_skips").increment();
+                metrics.counter("gateway.cache.misses").increment();
+                return CacheResult.miss();
+            }
+
             List<ContentPart> parts = extractor.extract(request);
 
             // L1 — exact
             String key = compositeKey(request, tenantId, parts);
             ChatCompletionResponse l1Hit = l1.get(key);
-            if (l1Hit != null) {
+            if (l1Hit != null && servableForMaxTokens(l1Hit, request.maxTokens())) {
                 metrics.counter("gateway.cache.hits", "source", "HIT-L1").increment();
                 recordTokensSaved(l1Hit);
                 return CacheResult.l1(l1Hit);
             }
 
-            // L2 — semantic (gated). Embeds only the non-system turns (the question being
-            // paraphrased) and partitions by the answer-contract scope, so a changed system prompt,
-            // model, or max_tokens can never serve a stale-contract answer.
-            List<ContentPart> queryParts = extractor.extractQuery(request);
-            if (l2Eligible(request, queryParts)) {
+            // L2 — semantic (gated). The context mode decides WHAT is embedded (latest user turn vs a
+            // model-condensed conversation) and the prior-context scope key; the answer-contract scope
+            // (model + system + temperature + that key) partitions the namespace so a changed contract
+            // or conversation can never serve a stale answer. max_tokens is handled by the
+            // finish-reason-aware servability check; the temperature mode gates L2 for temperature > 0.
+            ContextResolver.ResolvedContext ctx = contextResolver.resolve(request, contextOverride);
+            List<ContentPart> queryParts = ctx.embedParts();
+            if (l2Eligible(request, queryParts, mode)) {
                 Optional<CacheResult> l2Hit = l2.lookup(
-                        queryParts, tenantId, contractScope(request), props.l2TtlFor(modelKey(request)));
-                if (l2Hit.isPresent()) {
+                        queryParts, tenantId, contractScope(request, ctx.scopeKey()), props.l2TtlFor(modelKey(request)));
+                if (l2Hit.isPresent() && servableForMaxTokens(l2Hit.get().response(), request.maxTokens())) {
                     CacheResult r = l2Hit.get();
                     metrics.counter("gateway.cache.hits", "source", "HIT-L2").increment();
                     metrics.summary("gateway.cache.similarity_score").record(r.similarity());
@@ -112,34 +155,107 @@ public class CacheService {
 
     // ── Write path ────────────────────────────────────────────────────────────────
 
+    /** {@link #store} with no per-request overrides. */
+    public void store(ChatCompletionRequest request, ChatCompletionResponse response,
+                      String tenantId, CacheControl control) {
+        store(request, response, tenantId, control, null, null);
+    }
+
+    /** {@link #store} with a temperature-mode override only. */
+    public void store(ChatCompletionRequest request, ChatCompletionResponse response,
+                      String tenantId, CacheControl control, TemperatureMode temperatureOverride) {
+        store(request, response, tenantId, control, temperatureOverride, null);
+    }
+
     /**
      * Write-through after a provider response. No-op when the cache is disabled, the request
      * opted out of writes, the response is non-cacheable, or any internal error occurs.
+     * The overrides mirror {@link #lookup}, so the write embeds/scopes exactly as the read did.
      */
     public void store(ChatCompletionRequest request, ChatCompletionResponse response,
-                      String tenantId, CacheControl control) {
+                      String tenantId, CacheControl control,
+                      TemperatureMode temperatureOverride, ContextMode contextOverride) {
         if (!props.enabled() || control == CacheControl.NO_STORE) {
             return;
         }
         if (!isCacheable(response)) {
             return;
         }
+        TemperatureMode mode = temperaturePolicy.effectiveMode(temperatureOverride);
         try {
             List<ContentPart> parts = extractor.extract(request);
 
             // L1 — always (even for temperature > 0: an identical retry should still hit).
             l1.put(compositeKey(request, tenantId, parts), response);
 
-            // L2 — only when deterministic-enough and long enough. Embeds the question turns,
-            // partitions by the answer-contract scope, and uses the per-model L2 TTL.
-            List<ContentPart> queryParts = extractor.extractQuery(request);
-            if (l2Eligible(request, queryParts)) {
-                l2.store(queryParts, tenantId, contractScope(request), props.l2TtlFor(modelKey(request)), response);
+            // L2 — only when the temperature mode allows it and the prompt is long enough. The context
+            // mode decides the embed text + prior-context scope key (matching the read), and the
+            // per-model L2 TTL applies.
+            ContextResolver.ResolvedContext ctx = contextResolver.resolve(request, contextOverride);
+            List<ContentPart> queryParts = ctx.embedParts();
+            if (l2Eligible(request, queryParts, mode)) {
+                l2.store(queryParts, tenantId, contractScope(request, ctx.scopeKey()),
+                        props.l2TtlFor(modelKey(request)), response);
             }
         } catch (RuntimeException e) {
             metrics.counter("gateway.cache.errors", "stage", "store").increment();
             log.debug("cache store failed (ignored): {}", e.toString());
         }
+    }
+
+    // ── Compute path (single-flight) ────────────────────────────────────────────────
+
+    /**
+     * Compute a miss through the provider with stampede protection: concurrent <em>identical</em>
+     * deterministic requests are coalesced so only one hits the provider, and all share the result
+     * (which is also write-through stored). Falls back to a plain compute-and-store when single-flight
+     * is disabled, the request opts out of writes, or the request is non-deterministic (where each
+     * caller must get its own sample). Fail-open: any single-flight error degrades to a direct compute.
+     * This overload takes no per-request overrides.
+     */
+    public ChatCompletionResponse computeWithSingleFlight(ChatCompletionRequest request, String tenantId,
+                                                          CacheControl control,
+                                                          Supplier<ChatCompletionResponse> provider) {
+        return computeWithSingleFlight(request, tenantId, control, null, null, provider);
+    }
+
+    /** {@link #computeWithSingleFlight} with a temperature-mode override only. */
+    public ChatCompletionResponse computeWithSingleFlight(ChatCompletionRequest request, String tenantId,
+                                                          CacheControl control, TemperatureMode temperatureOverride,
+                                                          Supplier<ChatCompletionResponse> provider) {
+        return computeWithSingleFlight(request, tenantId, control, temperatureOverride, null, provider);
+    }
+
+    public ChatCompletionResponse computeWithSingleFlight(ChatCompletionRequest request, String tenantId,
+                                                          CacheControl control, TemperatureMode temperatureOverride,
+                                                          ContextMode contextOverride,
+                                                          Supplier<ChatCompletionResponse> provider) {
+        TemperatureMode mode = temperaturePolicy.effectiveMode(temperatureOverride);
+        if (!singleFlightEnabled || !props.enabled() || control == CacheControl.NO_STORE
+                || !temperaturePolicy.coalesceEligibleForTemperature(mode, request.temperature())) {
+            return computeAndStore(request, tenantId, control, temperatureOverride, contextOverride, provider);
+        }
+        String key;
+        try {
+            key = compositeKey(request, tenantId, extractor.extract(request));
+        } catch (RuntimeException e) {
+            return computeAndStore(request, tenantId, control, temperatureOverride, contextOverride, provider);
+        }
+        SingleFlight.Outcome outcome = singleFlight.run(key,
+                () -> computeAndStore(request, tenantId, control, temperatureOverride, contextOverride, provider));
+        if (outcome.coalesced()) {
+            metrics.counter("gateway.cache.coalesced").increment();
+        }
+        return outcome.response();
+    }
+
+    private ChatCompletionResponse computeAndStore(ChatCompletionRequest request, String tenantId,
+                                                   CacheControl control, TemperatureMode temperatureOverride,
+                                                   ContextMode contextOverride,
+                                                   Supplier<ChatCompletionResponse> provider) {
+        ChatCompletionResponse response = provider.get();
+        store(request, response, tenantId, control, temperatureOverride, contextOverride);
+        return response;
     }
 
     // ── Invalidation (admin API) ────────────────────────────────────────────────
@@ -176,22 +292,13 @@ public class CacheService {
 
     // ── Gates & helpers ─────────────────────────────────────────────────────────
 
-    /** L2 is attempted only for deterministic-enough requests above the min-length guard. */
-    private boolean l2Eligible(ChatCompletionRequest request, List<ContentPart> parts) {
-        return isDeterministicEnough(request) && meetsMinLength(parts);
-    }
-
     /**
-     * Determinism gate ({@code docs/semantic-cache.md} §3.4). The DTO exposes only
-     * {@code temperature} today (no {@code seed}); {@code temperature == null} is treated as the
-     * provider's deterministic default.
+     * L2 is attempted only when the {@link TemperatureMode} allows it for this temperature (the
+     * determinism gate, {@code docs/semantic-cache.md} §3.4) and the prompt clears the min-length guard.
      */
-    private boolean isDeterministicEnough(ChatCompletionRequest request) {
-        Double t = request.temperature();
-        if (t == null || t == 0.0) {
-            return true;
-        }
-        return props.allowNondeterministicSemantic();
+    private boolean l2Eligible(ChatCompletionRequest request, List<ContentPart> parts, TemperatureMode mode) {
+        return temperaturePolicy.semanticEligibleForTemperature(mode, request.temperature())
+                && meetsMinLength(parts);
     }
 
     /** Skip L2 when every text part is shorter than {@code min-prompt-chars} (kills "ok"/"hi" collisions). */
@@ -227,7 +334,38 @@ public class CacheService {
             }
             prints.add(fp.fingerprint(part));
         }
-        return CacheKeys.composite(tenantId, props.version(), modelKey(request), prints);
+        // Fold temperature into the key (different sampling → different expected output). max_tokens is
+        // deliberately NOT in the key — it's a ceiling, not part of the answer's identity — so a
+        // complete cached answer can be reused across caps via the finish-reason-aware servability
+        // check (see servableForMaxTokens). null temp is normalised to 0.0 as contractScope() does.
+        String keyFields = modelKey(request)
+                + "|temp=" + (request.temperature() == null ? 0.0 : request.temperature());
+        return CacheKeys.composite(tenantId, props.version(), keyFields, prints);
+    }
+
+    /**
+     * Whether a cached response may be served for a request with this {@code requestMaxTokens} cap.
+     * {@code max_tokens} is a ceiling, so a <strong>complete</strong> answer (finish_reason != "length")
+     * is reusable under any cap at least as large as the answer's length; a <strong>truncated</strong>
+     * answer (finish_reason == "length") was cut at its own cap, so it's only reusable at that same cap.
+     * When token counts are unavailable (e.g. Ollama) we fall back to "reuse only a complete answer",
+     * which still serves identical-cap repeats while never serving a half-finished one.
+     */
+    static boolean servableForMaxTokens(ChatCompletionResponse cached, Integer requestMaxTokens) {
+        boolean truncated = cached.choices() != null && !cached.choices().isEmpty()
+                && "length".equals(cached.choices().get(0).finishReason());
+        Integer completion = cached.usage() == null ? null : cached.usage().completionTokens();
+
+        if (requestMaxTokens == null) {
+            return !truncated;          // no cap → wants the full answer; never serve a truncated one
+        }
+        if (completion == null) {
+            return !truncated;          // length unknown (e.g. Ollama) → reuse only a complete answer
+        }
+        if (truncated) {
+            return requestMaxTokens.intValue() == completion.intValue(); // same cap → same truncation
+        }
+        return requestMaxTokens >= completion;                          // complete → fits under the cap
     }
 
     /** Exact model string today; {@code family} mode (collapsing variants) is a future opt-in. */
@@ -237,21 +375,27 @@ public class CacheService {
 
     /**
      * The L2 <em>contract scope</em>: a hash over everything that defines the shape of a correct
-     * answer but is NOT the question being paraphrased — version salt, model, {@code max_tokens},
-     * {@code temperature}, and the system/developer prompt. Folded into the L2 namespace so semantic
-     * matching only ever collapses paraphrases produced under an identical contract. This realises
-     * the two-stage "semantic recall + exact contract filter" pattern as a pre-filter partition
-     * (GPTCache scoped-key / Portkey namespace style); see {@code docs/semantic-cache.md}.
+     * answer but is NOT the question being paraphrased — version salt, model, {@code temperature},
+     * the system/developer prompt, and the <em>prior conversation turns</em>. Folded into the L2
+     * namespace so semantic matching only ever collapses paraphrases produced under an identical
+     * contract <em>and</em> after an identical prior conversation. This realises the two-stage
+     * "semantic recall + exact contract filter" pattern as a pre-filter partition (GPTCache scoped-key
+     * / Portkey namespace style); see {@code docs/semantic-cache.md} §3.4.
      */
-    private String contractScope(ChatCompletionRequest request) {
+    private String contractScope(ChatCompletionRequest request, String contextScopeKey) {
         double temperature = request.temperature() == null ? 0.0 : request.temperature();
-        String maxTokens = request.maxTokens() == null ? "default" : request.maxTokens().toString();
+        // max_tokens is intentionally absent here — it's enforced by the finish-reason-aware
+        // servability check, not by partitioning the namespace (so larger-cap requests can reuse a
+        // complete short answer). The context scope key (from ContextResolver) pins the prior
+        // conversation per the active context mode — empty for last-turn / summarize / selective,
+        // the exact or recent-window prior turns otherwise — so a follow-up turn can't collide with
+        // an earlier one (multi-turn false positive).
         String contract = String.join("|",
                 props.version(),
                 modelKey(request),
-                "max=" + maxTokens,
                 "temp=" + temperature,
-                "sys=" + extractor.systemText(request));
+                "sys=" + extractor.systemText(request),
+                "ctx=" + contextScopeKey);
         return CacheKeys.hex(CacheKeys.sha256(contract));
     }
 

@@ -143,7 +143,14 @@ class CacheReplayBenchmarkTest {
         CacheThresholds thresholds = new CacheThresholds(new MockEnvironment(), props);
         SemanticCache l2 = new SemanticCache(List.of(embedder), new InMemoryVectorIndex(),
                 store, new AcceptingHitVerifier(), thresholds, true, props);
-        return new CacheService(props, extractor, fps, l1, l2, new SimpleMeterRegistry());
+        io.illg.gateway.cache.TemperatureCachePolicy tempPolicy =
+                new io.illg.gateway.cache.TemperatureCachePolicy(new MockEnvironment(), props);
+        io.illg.gateway.cache.ContextResolver contextResolver = new io.illg.gateway.cache.ContextResolver(
+                extractor, new io.illg.gateway.cache.ContextCachePolicy(new MockEnvironment()),
+                new io.illg.gateway.cache.CacheContextClient("http://localhost:0", 50), new SimpleMeterRegistry());
+        return new CacheService(props, extractor, fps, l1, l2,
+                new io.illg.gateway.cache.SingleFlight(60_000), tempPolicy, contextResolver,
+                new SimpleMeterRegistry(), true);
     }
 
     private static CacheProperties props() {

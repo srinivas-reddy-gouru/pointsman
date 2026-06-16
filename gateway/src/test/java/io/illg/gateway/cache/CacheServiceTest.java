@@ -40,6 +40,10 @@ class CacheServiceTest {
     // ── Fixtures ────────────────────────────────────────────────────────────────
 
     private CacheService newService(CacheProperties props, VectorIndex index) {
+        return newService(props, index, null);
+    }
+
+    private CacheService newService(CacheProperties props, VectorIndex index, TemperatureMode mode) {
         ContentExtractor extractor = new ContentExtractor();
         List<Fingerprinter> fps = List.of(new TextFingerprinter());
         List<ContentEmbedder> embs = List.of(new HashingTextEmbedder());
@@ -48,12 +52,27 @@ class CacheServiceTest {
                 10_000, Duration.ofHours(props.l2().ttlHours()));
         CacheThresholds thresholds = new CacheThresholds(new org.springframework.mock.env.MockEnvironment(), props);
         SemanticCache l2 = new SemanticCache(embs, index, responseStore, new AcceptingHitVerifier(), thresholds, true, props);
+        org.springframework.mock.env.MockEnvironment env = new org.springframework.mock.env.MockEnvironment();
+        if (mode != null) {
+            env.withProperty("illg.cache.temperature-mode", mode.name());
+        }
+        TemperatureCachePolicy tempPolicy = new TemperatureCachePolicy(env, props);
+        // Context-mode defaults to EXACT_PREFIX (env has no override) and the model client points
+        // nowhere — model-backed modes aren't exercised here (see ContextResolverTest for those).
+        ContextResolver contextResolver = new ContextResolver(
+                extractor, new ContextCachePolicy(env),
+                new CacheContextClient("http://localhost:0", 50), new SimpleMeterRegistry());
         this.registry = new SimpleMeterRegistry();
-        return new CacheService(props, extractor, fps, l1, l2, registry);
+        return new CacheService(props, extractor, fps, l1, l2, new SingleFlight(60_000), tempPolicy,
+                contextResolver, registry, true);
     }
 
     private CacheService newService() {
         return newService(props(true, false), new InMemoryVectorIndex());
+    }
+
+    private CacheService newServiceWithMode(TemperatureMode mode) {
+        return newService(props(true, false), new InMemoryVectorIndex(), mode);
     }
 
     private static CacheProperties props(boolean enabled, boolean allowNondetSemantic) {
@@ -81,6 +100,14 @@ class CacheServiceTest {
                 "chatcmpl-1", "chat.completion", 1_700_000_000L, "gpt-4o-mini",
                 List.of(new ChatChoice(0, new ChatMessage("assistant", content), "stop")),
                 new Usage(10, 8, 18));
+    }
+
+    /** A response cut off at the cap (finish_reason "length"), with completionTokens == the cap. */
+    private static ChatCompletionResponse respTruncated(String content, int completionTokens) {
+        return new ChatCompletionResponse(
+                "chatcmpl-1", "chat.completion", 1_700_000_000L, "gpt-4o-mini",
+                List.of(new ChatChoice(0, new ChatMessage("assistant", content), "length")),
+                new Usage(10, completionTokens, 10 + completionTokens));
     }
 
     private static final String LONG_PROMPT  = "What is the capital of France?";
@@ -177,13 +204,35 @@ class CacheServiceTest {
     }
 
     @Test
-    void changedMaxTokensForcesMiss() {
+    void completeAnswerIsReusedForALargerMaxTokensButNotForATinierCap() {
         CacheService svc = newService();
-        svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT); // max_tokens 256
+        svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT); // complete, ~8 completion tokens
 
-        ChatCompletionRequest longer = new ChatCompletionRequest("gpt-4o-mini",
+        // Larger cap → the complete short answer fits under it → reused (the finish-reason-aware win).
+        ChatCompletionRequest larger = new ChatCompletionRequest("gpt-4o-mini",
                 List.of(new ChatMessage("user", PARAPHRASE_PUNCT)), 4096, null, false);
-        assertThat(svc.lookup(longer, "_anon", DEFAULT).hit()).isFalse();
+        assertThat(svc.lookup(larger, "_anon", DEFAULT).source()).isEqualTo("HIT-L2");
+
+        // Cap smaller than the answer's length → serving it would exceed the cap → miss.
+        ChatCompletionRequest tiny = new ChatCompletionRequest("gpt-4o-mini",
+                List.of(new ChatMessage("user", PARAPHRASE_PUNCT)), 3, null, false);
+        assertThat(svc.lookup(tiny, "_anon", DEFAULT).hit()).isFalse();
+    }
+
+    @Test
+    void truncatedAnswerIsReusedOnlyAtTheSameCap() {
+        CacheService svc = newService();
+        ChatCompletionRequest capped = new ChatCompletionRequest("gpt-4o-mini",
+                List.of(new ChatMessage("user", LONG_PROMPT)), 100, null, false);
+        svc.store(capped, respTruncated("A partial, cut-off answer that hit the cap…", 100), "_anon", DEFAULT);
+
+        // A larger cap wants the full (untruncated) answer → must NOT be served the truncated one.
+        ChatCompletionRequest more = new ChatCompletionRequest("gpt-4o-mini",
+                List.of(new ChatMessage("user", LONG_PROMPT)), 500, null, false);
+        assertThat(svc.lookup(more, "_anon", DEFAULT).hit()).isFalse();
+
+        // The same cap that produced it → the truncated answer is exactly what they'd get → reused.
+        assertThat(svc.lookup(capped, "_anon", DEFAULT).hit()).isTrue();
     }
 
     // ── Tenant isolation (invariant #2) ─────────────────────────────────────────────
@@ -328,6 +377,144 @@ class CacheServiceTest {
         assertThat(registry.counter("gateway.cache.tokens_saved", "kind", "completion").count()).isEqualTo(8.0);
         assertThat(registry.counter("gateway.cache.tokens_saved", "kind", "prompt").count()).isEqualTo(10.0);
         assertThat(registry.counter("gateway.cache.requests_saved").count()).isEqualTo(1.0);
+    }
+
+    @Test
+    void differentTemperatureDoesNotCollideInTheKey() {
+        CacheService svc = newService();
+        ChatCompletionRequest warm = new ChatCompletionRequest(
+                "gpt-4o-mini", List.of(new ChatMessage("user", LONG_PROMPT)), 256, 0.2, false);
+        svc.store(warm, resp("Paris."), "_anon", DEFAULT);
+
+        // Different temperature = different sampling = different expected output → distinct key → miss.
+        // (temp > 0 is also non-deterministic, so L2 is skipped for it — both paths must miss.)
+        ChatCompletionRequest hot = new ChatCompletionRequest(
+                "gpt-4o-mini", List.of(new ChatMessage("user", LONG_PROMPT)), 256, 0.9, false);
+        assertThat(svc.lookup(hot, "_anon", DEFAULT).hit()).isFalse();
+
+        // Identical temperature → still a clean L1 hit (an exact retry).
+        assertThat(svc.lookup(warm, "_anon", DEFAULT).source()).isEqualTo("HIT-L1");
+    }
+
+    @Test
+    void fullModeCachesParaphrasesAtHighTemperature() {
+        CacheService svc = newServiceWithMode(TemperatureMode.FULL);
+        ChatCompletionRequest warm = new ChatCompletionRequest(
+                "gpt-4o-mini", List.of(new ChatMessage("user", LONG_PROMPT)), 256, 0.9, false);
+        svc.store(warm, resp("Paris."), "_anon", DEFAULT);
+
+        // FULL caches temp>0 in L2 too, so a paraphrase at the same temperature hits semantically.
+        ChatCompletionRequest paraphrase = new ChatCompletionRequest(
+                "gpt-4o-mini", List.of(new ChatMessage("user", PARAPHRASE_PUNCT)), 256, 0.9, false);
+        assertThat(svc.lookup(paraphrase, "_anon", DEFAULT).source()).isEqualTo("HIT-L2");
+    }
+
+    @Test
+    void perRequestOverrideEnablesSemanticCachingAtHighTemperature() {
+        CacheService svc = newService(); // global default = EXACT_ONLY
+        ChatCompletionRequest warm = new ChatCompletionRequest(
+                "gpt-4o-mini", List.of(new ChatMessage("user", LONG_PROMPT)), 256, 0.9, false);
+        // store under a FULL override so L2 is populated despite the conservative global default
+        svc.store(warm, resp("Paris."), "_anon", DEFAULT, TemperatureMode.FULL);
+
+        ChatCompletionRequest paraphrase = new ChatCompletionRequest(
+                "gpt-4o-mini", List.of(new ChatMessage("user", PARAPHRASE_PUNCT)), 256, 0.9, false);
+        // default mode → L2 skipped for temp>0 → miss
+        assertThat(svc.lookup(paraphrase, "_anon", DEFAULT).hit()).isFalse();
+        // per-request override to FULL → L2 eligible → paraphrase hit
+        assertThat(svc.lookup(paraphrase, "_anon", DEFAULT, TemperatureMode.FULL).source()).isEqualTo("HIT-L2");
+    }
+
+    // ── Multi-turn conversations (only the latest user turn is embedded; prior turns scope L2) ──
+
+    @Test
+    void followUpTurnDoesNotFalseHitThePreviousTurn() {
+        CacheService svc = newService();
+        ChatMessage ctxUser = new ChatMessage("user", "Tell me about Europe in some detail");
+        ChatMessage ctxAsst = new ChatMessage("assistant", "Sure — Europe is a continent of many countries.");
+
+        // Turn 3: ...context..., asks LONG_PROMPT, answered "Paris."
+        ChatCompletionRequest turn3 = new ChatCompletionRequest("gpt-4o-mini",
+                List.of(ctxUser, ctxAsst, new ChatMessage("user", LONG_PROMPT)), 256, null, false);
+        svc.store(turn3, resp("Paris."), "_anon", DEFAULT);
+
+        // Turn 4: the previous answer is appended and the SAME question is asked again. The history
+        // overlaps ~80%, but the grown prefix puts it in a different L2 scope → must NOT serve "Paris.".
+        ChatCompletionRequest turn4 = new ChatCompletionRequest("gpt-4o-mini",
+                List.of(ctxUser, ctxAsst, new ChatMessage("user", LONG_PROMPT),
+                        new ChatMessage("assistant", "Paris."),
+                        new ChatMessage("user", LONG_PROMPT)), 256, null, false);
+        assertThat(svc.lookup(turn4, "_anon", DEFAULT).hit()).isFalse();
+    }
+
+    @Test
+    void paraphrasedQuestionAfterAnIdenticalPriorConversationHitsL2() {
+        CacheService svc = newService();
+        ChatMessage ctxUser = new ChatMessage("user", "Let's talk about geography for a bit");
+        ChatMessage ctxAsst = new ChatMessage("assistant", "Sure, happy to help with geography.");
+
+        ChatCompletionRequest first = new ChatCompletionRequest("gpt-4o-mini",
+                List.of(ctxUser, ctxAsst, new ChatMessage("user", LONG_PROMPT)), 256, null, false);
+        svc.store(first, resp("Paris."), "_anon", DEFAULT);
+
+        // Identical prior conversation + a paraphrase of the final question → same scope, high
+        // last-turn similarity → a correct semantic hit.
+        ChatCompletionRequest second = new ChatCompletionRequest("gpt-4o-mini",
+                List.of(ctxUser, ctxAsst, new ChatMessage("user", PARAPHRASE_PUNCT)), 256, null, false);
+        assertThat(svc.lookup(second, "_anon", DEFAULT).source()).isEqualTo("HIT-L2");
+    }
+
+    @Test
+    void identicalFinalQuestionAfterADifferentContextDoesNotHit() {
+        CacheService svc = newService();
+        String followUp = "And what is the capital city there?"; // identical in both, clears min-length
+
+        ChatCompletionRequest aboutGermany = new ChatCompletionRequest("gpt-4o-mini", List.of(
+                new ChatMessage("user", "I am planning a long trip to Germany"),
+                new ChatMessage("assistant", "Germany is a great choice."),
+                new ChatMessage("user", followUp)), 256, null, false);
+        svc.store(aboutGermany, resp("Berlin."), "_anon", DEFAULT);
+
+        // Same final words, different prior context → different scope → must not return "Berlin.".
+        ChatCompletionRequest aboutFrance = new ChatCompletionRequest("gpt-4o-mini", List.of(
+                new ChatMessage("user", "I am planning a long trip to France"),
+                new ChatMessage("assistant", "France is a great choice."),
+                new ChatMessage("user", followUp)), 256, null, false);
+        assertThat(svc.lookup(aboutFrance, "_anon", DEFAULT).hit()).isFalse();
+    }
+
+    @Test
+    void lastTurnModeIgnoresContextSoTheSameFinalQuestionHitsAcrossConversations() {
+        CacheService svc = newService(); // global default = exact-prefix
+        String followUp = "And what is the capital city there?";
+
+        ChatCompletionRequest germany = new ChatCompletionRequest("gpt-4o-mini", List.of(
+                new ChatMessage("user", "I am planning a long trip to Germany"),
+                new ChatMessage("assistant", "Germany is a great choice."),
+                new ChatMessage("user", followUp)), 256, null, false);
+        // store under a LAST_TURN per-request override → only the final turn is embedded, no prefix scope
+        svc.store(germany, resp("Berlin."), "_anon", DEFAULT, null, ContextMode.LAST_TURN);
+
+        ChatCompletionRequest france = new ChatCompletionRequest("gpt-4o-mini", List.of(
+                new ChatMessage("user", "I am planning a long trip to France"),
+                new ChatMessage("assistant", "France is a great choice."),
+                new ChatMessage("user", followUp)), 256, null, false);
+        // LAST_TURN deliberately ignores the differing context → same final turn → a hit (the fuzzy
+        // trade-off; this is the case exact-prefix correctly refuses above).
+        assertThat(svc.lookup(france, "_anon", DEFAULT, null, ContextMode.LAST_TURN).source())
+                .isEqualTo("HIT-L2");
+    }
+
+    @Test
+    void computeWithSingleFlightReturnsProviderResultAndStoresWriteThrough() {
+        CacheService svc = newService();
+
+        ChatCompletionResponse r = svc.computeWithSingleFlight(
+                req(LONG_PROMPT), "_anon", DEFAULT, () -> resp("Paris."));
+        assertThat(r.choices().get(0).message().content()).isEqualTo("Paris.");
+
+        // write-through: an identical follow-up is now an L1 hit (no provider call)
+        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).source()).isEqualTo("HIT-L1");
     }
 
     @Test

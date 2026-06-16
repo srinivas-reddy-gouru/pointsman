@@ -7,7 +7,16 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 
 from .bandits.registry import BanditRegistry
-from .schemas import DecideRequest, DecideResponse, HealthResponse, RewardRequest
+from .context import ContextDepsMissing
+from .context import process as process_context
+from .schemas import (
+    ContextProcessRequest,
+    ContextProcessResponse,
+    DecideRequest,
+    DecideResponse,
+    HealthResponse,
+    RewardRequest,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,3 +80,27 @@ async def reward(req: RewardRequest) -> dict[str, bool]:
 
     logger.debug("reward: decision_id=%s reward=%.3f latency=%dms", req.decision_id, req.reward, req.latency_ms)
     return {"accepted": True}
+
+
+# A plain `def` so FastAPI runs the (blocking, CPU-heavy) model inference in a threadpool rather than
+# on the event loop. The gateway calls this only for context-mode summarize/selective, with a timeout
+# + fail-open, so a slow/missing model never breaks cache traffic.
+@app.post("/context/process", response_model=ContextProcessResponse)
+def context_process(req: ContextProcessRequest) -> ContextProcessResponse:
+    try:
+        content = process_context(
+            req.mode,
+            req.messages,
+            target_length=req.target_length,
+            reduce_ratio=req.reduce_ratio,
+            reduce_level=req.reduce_level,
+        )
+    except ContextDepsMissing as e:
+        # Optional model deps not installed → 503 so the gateway fails open to exact-prefix.
+        raise HTTPException(status_code=503, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    logger.debug("context/process: mode=%s turns=%d -> %d chars",
+                 req.mode, len(req.messages), len(content))
+    return ContextProcessResponse(embedding_content=content)
