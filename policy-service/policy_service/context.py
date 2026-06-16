@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 from functools import lru_cache
+from typing import Any
 
 from .schemas import ContextMessage
 
@@ -35,22 +36,25 @@ def format_conversation(messages: list[ContextMessage]) -> str:
 
 
 @lru_cache(maxsize=1)
-def _summarizer():  # type: ignore[no-untyped-def]
+def _summarizer() -> Any:
     try:
-        from transformers import pipeline  # type: ignore[import-not-found]
+        from transformers import pipeline
     except ImportError as e:  # pragma: no cover - depends on optional extra
         raise ContextDepsMissing(
             "context-mode 'summarize' needs the 'context' extra: uv sync --extra context "
             "(transformers + torch)"
         ) from e
     logger.info("loading summarization model %s (first call only)", SUMMARY_MODEL)
-    return pipeline("summarization", model=SUMMARY_MODEL)
+    # transformers' `pipeline` is a heavily @overload-ed stub; call it through an Any reference so the
+    # task string isn't matched against task-specific Literal overloads.
+    factory: Any = pipeline
+    return factory("summarization", model=SUMMARY_MODEL)
 
 
 @lru_cache(maxsize=1)
-def _selective():  # type: ignore[no-untyped-def]
+def _selective() -> Any:
     try:
-        from llmlingua import PromptCompressor  # type: ignore[import-not-found]
+        from llmlingua import PromptCompressor
     except ImportError as e:  # pragma: no cover - depends on optional extra
         raise ContextDepsMissing(
             "context-mode 'selective' needs the 'context' extra: uv sync --extra context (llmlingua)"
