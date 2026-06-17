@@ -13,6 +13,7 @@ Spring Boot 3.5 / Java 21 service that exposes an **OpenAI-compatible REST API**
 - [API Reference](#api-reference)
 - [Provider Routing](#provider-routing)
 - [Fallback Chain](#fallback-chain)
+- [Guardrails](#guardrails)
 - [Semantic Cache](#semantic-cache)
 - [Architecture](#architecture)
 - [Running Tests](#running-tests)
@@ -353,6 +354,99 @@ OpenAI → Anthropic → Ollama
 When falling back, the model name is **substituted** with that provider's configured fallback model (e.g., a request for `gpt-4o` that fails will be retried on Anthropic as `claude-haiku-4-5`). All substitutions are logged at `DEBUG` level.
 
 > **Streaming does not fall back.** Once an SSE stream has started, the HTTP response headers have already been sent. If the streaming provider fails, the client receives an error event. Only non-streaming requests use the full fallback chain.
+
+---
+
+## Guardrails
+
+A configurable rule chain validates every request **before** it reaches the cache or a provider, and every response **before** it reaches the client. v0.1 is pure rule-based enforcement (regex / checksum / limits - no ML, no extra dependencies); ML/external detectors (Presidio, jailbreak classifiers, moderation) are additive v0.2 plugins behind the same interface. Full design: [`docs/guardrails.md`](../docs/guardrails.md); the real-world-bug audit: [`docs/guardrails-audit.md`](../docs/guardrails-audit.md).
+
+```
+request ─▶ INPUT guardrails ─▶ cache ─▶ router ─▶ OUTPUT guardrails ─▶ response
+          (block / redact / flag)                 (block / redact / flag)
+```
+
+Each guardrail has three properties:
+- **Stage** - `INPUT` (the request) and/or `OUTPUT` (the response).
+- **Action** - `block` (reject → OpenAI-shaped 400) · `redact` (mask & continue) · `flag` (record only).
+- **Mode** - `enforce` (block/redact for real) or `monitor` (shadow: never blocks or mutates, only logs + a metric). Roll a new rule out in `monitor`, watch the flag metric, then flip to `enforce`.
+
+### Built-in rules (v0.1)
+
+| Rule | Stage | Default | Action | What it checks |
+|---|---|---|---|---|
+| `max-prompt-length` | input | on · enforce | block | total prompt chars (default 400k ≈ 100k tokens) |
+| `secrets` | input | on · enforce | block | API keys, AWS keys, JWT, private keys - reports the *type*, never the value |
+| `blocked-pattern` | input | on (empty) · enforce | block | operator regexes (banned phrases, competitor names, denied-topic keywords); **ReDoS-guarded** |
+| `pii` | input | off · monitor | redact / block | email, SSN, credit-card (Luhn-validated), phone → masks `[REDACTED_*]` |
+| `max-response-tokens` | output | on · enforce | block | `usage.total_tokens` backstop (default 32,768) |
+| `response-pii` | output | off · monitor | redact | same PII detection on the answer |
+
+### Why regex (and where it isn't)
+
+Detection matches the tool to the entity. **Regex + checksum** is the correct, zero-latency tool for *structured* PII, secrets, and exact patterns - it's literally what Microsoft Presidio runs underneath for those types. Semantic categories - *unstructured* PII (names/places), prompt injection, toxicity - need ML and arrive as **v0.2 plugins** behind the same `Guardrail` interface (offloaded to the policy-service, like the cache's summarize/selective models). See [`docs/guardrails.md` §3](../docs/guardrails.md).
+
+### Plug-and-play - add a custom rule
+
+One `@Component`, auto-discovered into the chain; no other file changes:
+
+```java
+@Component
+public class NoFooRule extends AbstractGuardrail {
+    public NoFooRule(@Value("${illg.guardrails.rules.no-foo.enabled:true}") boolean enabled,
+                     @Value("${illg.guardrails.rules.no-foo.mode:enforce}") String mode) {
+        super(enabled, GuardrailMode.parse(mode));
+    }
+    @Override public String name()        { return "no-foo"; }
+    @Override public Set<Stage> stages()  { return Set.of(Stage.INPUT); }
+    @Override public GuardrailDecision inspect(GuardrailContext ctx) {
+        boolean hit = ctx.request().messages().stream()
+                .anyMatch(m -> m.content() != null && m.content().contains("foo"));
+        return hit ? new GuardrailDecision.Block("guardrail_violation", "contains 'foo'")
+                   : GuardrailDecision.ALLOW;
+    }
+}
+```
+
+### Guarantees
+
+- **Block short-circuits before the provider** - an enforced input block returns 400 and the provider is never called.
+- **Fail-open** - a guardrail that throws an unexpected error degrades to *allow* + an error metric; a buggy/slow guardrail never breaks traffic.
+- **Redaction is field-preserving** - only message content changes; `model` / `max_tokens` / `temperature` / `stream` are copied verbatim.
+- **Input redaction reaches the provider** - the *redacted* prompt (not the original) is what's sent upstream and cached.
+- **Streaming-safe output enforcement** - a redaction guardrail in `enforce` switches a `stream:true` request to buffer-and-replay, so nothing is emitted before redaction (you can't un-send a chunk). A token-count backstop does *not* force buffering, so normal streaming stays live.
+- **Monitor mode never mutates** - shadow rules only log + flag.
+
+### Error shape (OpenAI-compatible)
+
+```json
+HTTP 400
+{ "error": {
+    "type": "invalid_request_error",
+    "message": "Request rejected by gateway guardrail [secrets]: detected a possible credential in the prompt (openai-api-key)"
+} }
+```
+
+### Configuration
+
+```yaml
+illg:
+  guardrails:
+    enabled: true
+    rules:
+      max-prompt-length:   { enabled: true,  mode: enforce, max-chars: 400000 }
+      secrets:             { enabled: true,  mode: enforce }
+      blocked-pattern:     { enabled: true,  mode: enforce, patterns: ["(?i)ignore (all|previous) instructions"] }
+      max-response-tokens: { enabled: true,  mode: enforce, max: 32768 }
+      pii:                 { enabled: false, mode: monitor, action: redact, types: [EMAIL, SSN, CREDIT_CARD] }
+      response-pii:        { enabled: false, mode: monitor, types: [EMAIL, SSN, CREDIT_CARD] }
+```
+
+Each rule logs its resolved `enabled` / `mode` at startup, so a config that didn't take effect is visible. Per-tenant / per-key guardrail config lands with auth (Week 4).
+
+### Metrics
+
+On `/actuator/prometheus`: `gateway_guardrail_evaluations_total{name,stage}`, `gateway_guardrail_blocks_total{name,stage}`, `gateway_guardrail_redactions_total{name,stage}`, `gateway_guardrail_flags_total{name,stage,mode}` (what *would* block in monitor mode - your pre-enforce signal), and `gateway_guardrail_errors_total{name}` (fail-open count).
 
 ---
 

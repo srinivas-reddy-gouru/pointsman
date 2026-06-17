@@ -13,6 +13,7 @@ endpoint returns 503 — the gateway then fails open to its exact-prefix mode.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from functools import lru_cache
 from typing import Any
 
@@ -73,22 +74,41 @@ def process(
 ) -> str:
     """Condense ``messages`` per ``mode`` and return the text the gateway should embed.
 
-    Raises :class:`ValueError` for an unknown mode and :class:`ContextDepsMissing` when the optional
-    model libraries aren't installed.
+    Raises :class:`ValueError` for an unknown mode and :class:`ContextDepsMissing` when the model-backed
+    mode is unavailable for ANY reason — deps not installed, an incompatible library version (e.g. a
+    transformers release without the ``summarization`` pipeline), a download failure, or OOM. Treating
+    every model failure as "unavailable" lets the endpoint return 503 and the gateway fail open to its
+    exact-prefix mode, rather than 500 on a best-effort optional feature.
     """
     text = format_conversation(messages)
     if not text.strip():
         return ""
 
     if mode == "summarize":
-        out = _summarizer()(text, max_length=target_length, truncation=True)
-        return str(out[0]["summary_text"]).strip()
+        return _run("summarize", lambda: _summary_text(text, target_length))
 
     if mode == "selective":
-        # LLMLingua's `rate` is the fraction to KEEP; our reduce_ratio is the fraction to DROP.
-        # reduce_level is accepted for GPTCache-API parity but LLMLingua-2 compresses at token level.
-        rate = max(0.0, min(1.0, 1.0 - reduce_ratio))
-        result = _selective().compress_prompt(text, rate=rate)
-        return str(result["compressed_prompt"]).strip()
+        return _run("selective", lambda: _selective_text(text, reduce_ratio))
 
     raise ValueError(f"unsupported context mode: {mode!r} (expected 'summarize' or 'selective')")
+
+
+def _summary_text(text: str, target_length: int) -> str:
+    out = _summarizer()(text, max_length=target_length, truncation=True)
+    return str(out[0]["summary_text"]).strip()
+
+
+def _selective_text(text: str, reduce_ratio: float) -> str:
+    # LLMLingua's `rate` is the fraction to KEEP; our reduce_ratio is the fraction to DROP.
+    rate = max(0.0, min(1.0, 1.0 - reduce_ratio))
+    result = _selective().compress_prompt(text, rate=rate)
+    return str(result["compressed_prompt"]).strip()
+
+
+def _run(mode: str, fn: Callable[[], str]) -> str:
+    try:
+        return fn()
+    except ContextDepsMissing:
+        raise
+    except Exception as e:  # noqa: BLE001 - any model failure degrades to "unavailable" (fail-open)
+        raise ContextDepsMissing(f"context-mode {mode!r} unavailable: {e}") from e

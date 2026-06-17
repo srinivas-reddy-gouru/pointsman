@@ -90,6 +90,21 @@ illg:
     anthropic-fallback-model: claude-haiku-4-5
     ollama-fallback-model: llama3.2
 
+  # ── Guardrails (see docs/guardrails.md) ──
+  # Plug-and-play request/response rule chain. Each rule is auto-discovered (implements Guardrail).
+  # Per-rule: enabled (default true) + mode (enforce | monitor — monitor logs/flags but never blocks).
+  # v0.1 rules are rule-based (regex/checksum/limits); ML/external guardrails are additive in v0.2.
+  guardrails:
+    enabled: true
+    rules:
+      max-prompt-length:   { enabled: true, mode: enforce, max-chars: 400000 }  # ~100k tokens
+      secrets:             { enabled: true, mode: enforce }                      # API keys / JWT / private keys
+      blocked-pattern:     { enabled: true, mode: enforce, patterns: [] }        # operator regexes (ReDoS-guarded)
+      max-response-tokens: { enabled: true, mode: enforce, max: 32768 }
+      # PII is opt-in + shadow-first (regex has false positives). action: redact | block.
+      pii:                 { enabled: false, mode: monitor, action: redact, types: [EMAIL, SSN, CREDIT_CARD] }
+      response-pii:        { enabled: false, mode: monitor, types: [EMAIL, SSN, CREDIT_CARD] }
+
   # ── Two-tier semantic cache (see docs/semantic-cache.md) ──
   # L2 backend and text embedder are swappable behind the VectorIndex / ContentEmbedder
   # seams. Defaults are dependency-free (in-process index + hashing embedder): no Redis,

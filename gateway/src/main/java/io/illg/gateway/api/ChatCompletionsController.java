@@ -8,6 +8,7 @@ import io.illg.gateway.cache.CacheResult;
 import io.illg.gateway.cache.CacheService;
 import io.illg.gateway.cache.ContextMode;
 import io.illg.gateway.cache.TemperatureMode;
+import io.illg.gateway.guardrail.GuardrailService;
 import io.illg.gateway.observability.ProviderCallLogger;
 import io.illg.gateway.observability.RequestCorrelationFilter;
 import io.illg.gateway.routing.ModelRouter;
@@ -69,6 +70,7 @@ public class ChatCompletionsController {
     private final ProviderCallLogger     auditLogger;
     private final CacheService           cacheService;
     private final StreamingCacheReplayer streamReplayer;
+    private final GuardrailService       guardrailService;
     private final boolean                streamingCacheEnabled;
 
     public ChatCompletionsController(ModelRouter router,
@@ -76,12 +78,14 @@ public class ChatCompletionsController {
                                      ProviderCallLogger auditLogger,
                                      CacheService cacheService,
                                      StreamingCacheReplayer streamReplayer,
+                                     GuardrailService guardrailService,
                                      @Value("${illg.cache.streaming.enabled:true}") boolean streamingCacheEnabled) {
         this.router                = router;
         this.objectMapper          = objectMapper;
         this.auditLogger           = auditLogger;
         this.cacheService          = cacheService;
         this.streamReplayer        = streamReplayer;
+        this.guardrailService      = guardrailService;
         this.streamingCacheEnabled = streamingCacheEnabled;
     }
 
@@ -105,59 +109,78 @@ public class ChatCompletionsController {
         // multi-turn conversation context is embedded/scoped.
         TemperatureMode tempMode = TemperatureMode.parse(temperatureModeHeader);
         ContextMode ctxMode = ContextMode.parse(contextModeHeader);
+        String tenantId = resolveTenantId();
 
-        if (request.isStreaming()) {
-            log.debug("streaming request model={}", request.model());
+        // INPUT guardrails (both streaming and non-streaming): may throw GuardrailViolationException
+        // (→ OpenAI-shaped 400) or return a redacted request to proceed with.
+        final ChatCompletionRequest req = guardrailService.applyInput(request, tenantId);
+        CacheService.CacheControl cc = CacheService.CacheControl.parse(cacheControlHeader);
+
+        if (req.isStreaming()) {
+            log.debug("streaming request model={}", req.model());
             servletResponse.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache");
             servletResponse.setHeader("X-Accel-Buffering", "no");
 
-            String tenantId = resolveTenantId();
-            CacheService.CacheControl cc = CacheService.CacheControl.parse(cacheControlHeader);
+            // A-G3: an enforcing OUTPUT guardrail that redacts/blocks can't run on a live stream — so
+            // buffer the full (guarded) response and replay it as SSE instead of streaming live.
+            if (guardrailService.requiresStreamBuffering()) {
+                log.debug("enforcing output guardrail active → buffer-and-replay this stream");
+                ChatCompletionResponse full = completeGuarded(req, tenantId, cc, tempMode, ctxMode, servletResponse);
+                auditLogger.logResponse(req, full, 0);
+                return streamReplayer.replay(full);
+            }
 
             if (streamingCacheEnabled) {
                 // A stream hit can be served from any cached answer (transport-agnostic key): replay it
                 // as SSE chunks. On a miss, tee the provider stream → forward + accumulate → store.
-                CacheResult cached = cacheService.lookup(request, tenantId, cc, tempMode, ctxMode);
+                CacheResult cached = cacheService.lookup(req, tenantId, cc, tempMode, ctxMode);
                 if (cached.hit()) {
-                    servletResponse.setHeader("X-Cache", cached.source());
-                    if ("HIT-L2".equals(cached.source())) {
-                        servletResponse.setHeader("X-Cache-Similarity",
-                                String.format(Locale.ROOT, "%.4f", cached.similarity()));
-                    }
-                    auditLogger.logResponse(request, cached.response(), 0);
+                    setCacheHeaders(servletResponse, cached);
+                    auditLogger.logResponse(req, cached.response(), 0);
                     return streamReplayer.replay(cached.response());
                 }
                 servletResponse.setHeader("X-Cache", "MISS");
-                return buildSseEmitter(request, tenantId, cc, tempMode, ctxMode);
+                return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode);
             }
-            return buildSseEmitter(request, null, null, null, null); // streaming cache disabled — passthrough
+            return buildSseEmitter(req, null, null, null, null); // streaming cache disabled — passthrough
         }
 
-        log.debug("sync request model={}", request.model());
-        String tenantId = resolveTenantId();
-        CacheService.CacheControl cc = CacheService.CacheControl.parse(cacheControlHeader);
-
-        CacheResult cached = cacheService.lookup(request, tenantId, cc, tempMode, ctxMode);
-        if (cached.hit()) {
-            servletResponse.setHeader("X-Cache", cached.source());
-            if ("HIT-L2".equals(cached.source())) {
-                servletResponse.setHeader("X-Cache-Similarity",
-                        String.format(Locale.ROOT, "%.4f", cached.similarity()));
-            }
-            auditLogger.logResponse(request, cached.response(), 0);
-            return cached.response();
-        }
-
+        log.debug("sync request model={}", req.model());
         long start = System.currentTimeMillis();
-        // Single-flight: concurrent identical (deterministic) misses share one provider call.
-        // Stores write-through internally, so no separate store() call here.
-        ChatCompletionResponse response = cacheService.computeWithSingleFlight(
-                request, tenantId, cc, tempMode, ctxMode, () -> router.complete(request));
+        ChatCompletionResponse response = completeGuarded(req, tenantId, cc, tempMode, ctxMode, servletResponse);
         long elapsed = System.currentTimeMillis() - start;
-
-        servletResponse.setHeader("X-Cache", "MISS");
-        auditLogger.logResponse(request, response, elapsed);
+        auditLogger.logResponse(req, response, elapsed);
         return response;
+    }
+
+    /**
+     * Cache lookup → provider compute, with OUTPUT guardrails applied <em>inside</em> the compute (so the
+     * cached/stored copy is already guarded — audit A-G2) and re-applied on a cache hit (in case rules
+     * changed since it was stored). Returns the final response; throws {@link
+     * io.illg.gateway.guardrail.GuardrailViolationException} if an enforcing output guardrail blocks.
+     */
+    private ChatCompletionResponse completeGuarded(ChatCompletionRequest req, String tenantId,
+                                                   CacheService.CacheControl cc, TemperatureMode tempMode,
+                                                   ContextMode ctxMode,
+                                                   jakarta.servlet.http.HttpServletResponse servletResponse) {
+        CacheResult cached = cacheService.lookup(req, tenantId, cc, tempMode, ctxMode);
+        if (cached.hit()) {
+            setCacheHeaders(servletResponse, cached);
+            return guardrailService.applyOutput(cached.response(), req, tenantId);
+        }
+        servletResponse.setHeader("X-Cache", "MISS");
+        // Single-flight shares one provider call; OUTPUT guardrails run inside the supplier so the
+        // write-through stored response is already redacted/guarded (not the raw provider response).
+        return cacheService.computeWithSingleFlight(req, tenantId, cc, tempMode, ctxMode,
+                () -> guardrailService.applyOutput(router.complete(req), req, tenantId));
+    }
+
+    private static void setCacheHeaders(jakarta.servlet.http.HttpServletResponse servletResponse, CacheResult cached) {
+        servletResponse.setHeader("X-Cache", cached.source());
+        if ("HIT-L2".equals(cached.source())) {
+            servletResponse.setHeader("X-Cache-Similarity",
+                    String.format(Locale.ROOT, "%.4f", cached.similarity()));
+        }
     }
 
     /**

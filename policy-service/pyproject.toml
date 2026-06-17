@@ -34,7 +34,9 @@ dev = [
 #               abandoned `selective_context` lib (which pins spacy/pydantic<1.9). Same goal: drop
 #               low-importance tokens before embedding.
 context = [
-    "transformers>=4.44.0",
+    # transformers 5.x reorganised the pipeline registry and dropped the "summarization" task name;
+    # pin to a 4.x that still ships the summarization pipeline. (Any incompatibility degrades to 503.)
+    "transformers>=4.44.0,<5.0.0",
     "torch>=2.4.0",
     "llmlingua>=0.2.2",
 ]

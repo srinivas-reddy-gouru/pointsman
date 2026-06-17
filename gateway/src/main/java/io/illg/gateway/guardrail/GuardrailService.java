@@ -1,0 +1,160 @@
+package io.illg.gateway.guardrail;
+
+import io.illg.gateway.api.dto.ChatCompletionRequest;
+import io.illg.gateway.api.dto.ChatCompletionResponse;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import java.util.Comparator;
+import java.util.List;
+
+/**
+ * Evaluates the guardrail chain for the request (INPUT) and response (OUTPUT) stages.
+ *
+ * <p>Spring injects every {@link Guardrail} bean; this service partitions them by stage, sorts by
+ * {@link Guardrail#order()}, and on each call walks the chain applying each guardrail's
+ * {@link GuardrailMode}: a {@code Block} in {@code ENFORCE} throws {@link GuardrailViolationException}
+ * (→ existing OpenAI error envelope); in {@code MONITOR} it only logs + flags. A {@code Redact} in
+ * {@code ENFORCE} swaps in the transformed request/response and feeds it to the next guardrail.
+ *
+ * <h2>Fail-open (invariant #1)</h2>
+ * <p>A guardrail that throws an <em>unexpected</em> error degrades to {@code ALLOW} (plus an error
+ * metric) — a buggy or unavailable guardrail must never take down traffic. A deliberate {@code Block}
+ * is not an error and is honoured.
+ */
+@Service
+public class GuardrailService {
+
+    private static final Logger log = LoggerFactory.getLogger(GuardrailService.class);
+
+    private final List<Guardrail> inputChain;
+    private final List<Guardrail> outputChain;
+    private final boolean enabled;
+    private final MeterRegistry metrics;
+
+    public GuardrailService(List<Guardrail> guardrails,
+                            MeterRegistry metrics,
+                            @Value("${illg.guardrails.enabled:true}") boolean enabled) {
+        this.metrics = metrics;
+        this.enabled = enabled;
+        this.inputChain = sortedFor(guardrails, Stage.INPUT);
+        this.outputChain = sortedFor(guardrails, Stage.OUTPUT);
+        log.info("GuardrailService initialised: {} input, {} output guardrails (globally enabled={})",
+                inputChain.size(), outputChain.size(), enabled);
+        // Log each rule's resolved enabled/mode so a config that silently didn't take effect is visible
+        // at boot (cf. LiteLLM #18363 "model-level guardrails do not take effect").
+        guardrails.stream()
+                .sorted(Comparator.comparingInt(Guardrail::order))
+                .forEach(g -> log.info("  guardrail [{}] stages={} enabled={} mode={} order={}",
+                        g.name(), g.stages(), g.enabled(), g.mode(), g.order()));
+    }
+
+    /**
+     * Whether a {@code stream:true} request must be buffered and replayed (rather than streamed live) so
+     * an enforcing OUTPUT guardrail can redact/block before any chunk is sent (audit A-G3). False when
+     * the only output guardrails are metadata-only backstops, so normal streaming stays live.
+     */
+    public boolean requiresStreamBuffering() {
+        return enabled && outputChain.stream()
+                .anyMatch(g -> g.enabled() && g.mode() == GuardrailMode.ENFORCE && g.requiresBufferedStream());
+    }
+
+    private static List<Guardrail> sortedFor(List<Guardrail> all, Stage stage) {
+        return all.stream()
+                .filter(g -> g.stages().contains(stage))
+                .sorted(Comparator.comparingInt(Guardrail::order))
+                .toList();
+    }
+
+    /**
+     * Run the INPUT chain. Returns the request to proceed with (possibly redacted); throws
+     * {@link GuardrailViolationException} if an enforced guardrail blocks.
+     */
+    public ChatCompletionRequest applyInput(ChatCompletionRequest request, String tenantId) {
+        if (!enabled) {
+            return request;
+        }
+        ChatCompletionRequest current = request;
+        for (Guardrail g : inputChain) {
+            if (!g.enabled()) {
+                continue;
+            }
+            GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.INPUT, current, null, tenantId));
+            metrics.counter("gateway.guardrail.evaluations", "name", g.name(), "stage", "input").increment();
+            switch (decision) {
+                case GuardrailDecision.Allow ignored -> { }
+                case GuardrailDecision.Block block -> enforceOrFlag(g, block, "input");
+                case GuardrailDecision.Redact redact -> {
+                    if (g.mode() == GuardrailMode.ENFORCE && redact.request() != null) {
+                        metrics.counter("gateway.guardrail.redactions", "name", g.name(), "stage", "input").increment();
+                        current = redact.request();
+                    } else {
+                        flag(g, "input");
+                    }
+                }
+            }
+        }
+        return current;
+    }
+
+    /**
+     * Run the OUTPUT chain. Returns the response to return (possibly redacted); throws
+     * {@link GuardrailViolationException} if an enforced guardrail blocks.
+     */
+    public ChatCompletionResponse applyOutput(ChatCompletionResponse response,
+                                              ChatCompletionRequest request, String tenantId) {
+        if (!enabled) {
+            return response;
+        }
+        ChatCompletionResponse current = response;
+        for (Guardrail g : outputChain) {
+            if (!g.enabled()) {
+                continue;
+            }
+            GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.OUTPUT, request, current, tenantId));
+            metrics.counter("gateway.guardrail.evaluations", "name", g.name(), "stage", "output").increment();
+            switch (decision) {
+                case GuardrailDecision.Allow ignored -> { }
+                case GuardrailDecision.Block block -> enforceOrFlag(g, block, "output");
+                case GuardrailDecision.Redact redact -> {
+                    if (g.mode() == GuardrailMode.ENFORCE && redact.response() != null) {
+                        metrics.counter("gateway.guardrail.redactions", "name", g.name(), "stage", "output").increment();
+                        current = redact.response();
+                    } else {
+                        flag(g, "output");
+                    }
+                }
+            }
+        }
+        return current;
+    }
+
+    private void enforceOrFlag(Guardrail g, GuardrailDecision.Block block, String stage) {
+        if (g.mode() == GuardrailMode.ENFORCE) {
+            metrics.counter("gateway.guardrail.blocks", "name", g.name(), "stage", stage).increment();
+            log.warn("guardrail [{}] blocked {}: {}", g.name(), stage, block.message());
+            throw new GuardrailViolationException(g.name(), block.message());
+        }
+        log.warn("guardrail [{}] would block {} (monitor): {}", g.name(), stage, block.message());
+        flag(g, stage);
+    }
+
+    private void flag(Guardrail g, String stage) {
+        metrics.counter("gateway.guardrail.flags", "name", g.name(), "stage", stage, "mode", "monitor").increment();
+    }
+
+    private GuardrailDecision safeInspect(Guardrail g, GuardrailContext ctx) {
+        try {
+            GuardrailDecision d = g.inspect(ctx);
+            return d == null ? GuardrailDecision.ALLOW : d;
+        } catch (RuntimeException e) {
+            // Fail open: a buggy/unavailable guardrail must never break traffic (invariant #1).
+            metrics.counter("gateway.guardrail.errors", "name", g.name()).increment();
+            log.warn("guardrail [{}] threw, failing open (allow): {}", g.name(), e.toString());
+            return GuardrailDecision.ALLOW;
+        }
+    }
+}

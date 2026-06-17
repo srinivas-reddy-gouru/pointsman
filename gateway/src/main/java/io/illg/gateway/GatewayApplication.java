@@ -4,6 +4,9 @@ import io.illg.gateway.cache.CacheProperties;
 import io.illg.gateway.config.ModelAliasProperties;
 import io.illg.gateway.config.ProviderProperties;
 import io.illg.gateway.config.RoutingProperties;
+import io.illg.gateway.guardrail.rules.BlockedPatternProperties;
+import io.illg.gateway.guardrail.rules.PiiProperties;
+import io.illg.gateway.guardrail.rules.ResponsePiiProperties;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -12,7 +15,8 @@ import org.springframework.scheduling.annotation.EnableAsync;
 @SpringBootApplication
 @EnableAsync
 @EnableConfigurationProperties({ProviderProperties.class, RoutingProperties.class,
-        ModelAliasProperties.class, CacheProperties.class})
+        ModelAliasProperties.class, CacheProperties.class,
+        BlockedPatternProperties.class, PiiProperties.class, ResponsePiiProperties.class})
 public class GatewayApplication {
 
     public static void main(String[] args) {

@@ -1,0 +1,71 @@
+package io.illg.gateway.guardrail.rules;
+
+import io.illg.gateway.api.dto.ChatChoice;
+import io.illg.gateway.api.dto.ChatCompletionResponse;
+import io.illg.gateway.api.dto.ChatMessage;
+import io.illg.gateway.guardrail.AbstractGuardrail;
+import io.illg.gateway.guardrail.GuardrailContext;
+import io.illg.gateway.guardrail.GuardrailDecision;
+import io.illg.gateway.guardrail.GuardrailMode;
+import io.illg.gateway.guardrail.Stage;
+import io.illg.gateway.guardrail.detect.PiiPatterns;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Structured-PII redaction on the <em>response</em> — masks PII the model emitted before it reaches the
+ * client. Default off + monitor.
+ *
+ * <p><strong>Streaming note (audit A-G3):</strong> when this rule is enabled in {@code ENFORCE}, the
+ * controller switches a {@code stream:true} request to buffer-and-replay so redaction can be applied
+ * before any chunk is sent — output redaction cannot be enforced on a live stream.
+ */
+@Component
+public class ResponsePiiRule extends AbstractGuardrail {
+
+    private final Set<PiiPatterns.Type> types;
+
+    public ResponsePiiRule(ResponsePiiProperties props) {
+        super(props.enabled(), GuardrailMode.parse(props.mode()));
+        EnumSet<PiiPatterns.Type> set = EnumSet.noneOf(PiiPatterns.Type.class);
+        for (String t : props.types()) {
+            PiiPatterns.parseType(t).ifPresent(set::add);
+        }
+        this.types = set.isEmpty() ? PiiPatterns.DEFAULT_TYPES : set;
+    }
+
+    @Override public String name() { return "response-pii"; }
+    @Override public Set<Stage> stages() { return Set.of(Stage.OUTPUT); }
+    @Override public int order() { return 200; }
+    @Override public boolean requiresBufferedStream() { return true; } // redaction must precede any chunk
+
+    @Override
+    public GuardrailDecision inspect(GuardrailContext ctx) {
+        ChatCompletionResponse response = ctx.response();
+        if (response == null || response.choices() == null) {
+            return GuardrailDecision.ALLOW;
+        }
+        List<ChatChoice> redacted = new ArrayList<>(response.choices().size());
+        boolean changed = false;
+        for (ChatChoice choice : response.choices()) {
+            ChatMessage msg = choice.message();
+            String content = msg == null ? null : msg.content();
+            PiiPatterns.RedactionResult r = PiiPatterns.redact(content, types);
+            if (r.changed()) {
+                redacted.add(new ChatChoice(choice.index(), new ChatMessage(msg.role(), r.text()), choice.finishReason()));
+                changed = true;
+            } else {
+                redacted.add(choice);
+            }
+        }
+        if (!changed) {
+            return GuardrailDecision.ALLOW;
+        }
+        return GuardrailDecision.Redact.response(new ChatCompletionResponse(
+                response.id(), response.object(), response.created(), response.model(), redacted, response.usage()));
+    }
+}

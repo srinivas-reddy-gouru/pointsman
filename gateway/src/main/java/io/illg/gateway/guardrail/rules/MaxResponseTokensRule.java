@@ -1,0 +1,48 @@
+package io.illg.gateway.guardrail.rules;
+
+import io.illg.gateway.api.dto.ChatCompletionResponse;
+import io.illg.gateway.guardrail.AbstractGuardrail;
+import io.illg.gateway.guardrail.GuardrailContext;
+import io.illg.gateway.guardrail.GuardrailDecision;
+import io.illg.gateway.guardrail.GuardrailMode;
+import io.illg.gateway.guardrail.Stage;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+import java.util.Set;
+
+/**
+ * An OUTPUT-stage guardrail that flags/blocks responses whose {@code usage.total_tokens} exceeds a
+ * limit — a backstop against runaway generations. No-op when the provider returns no usage (e.g. Ollama).
+ */
+@Component
+public class MaxResponseTokensRule extends AbstractGuardrail {
+
+    private final int maxTokens;
+
+    public MaxResponseTokensRule(
+            @Value("${illg.guardrails.rules.max-response-tokens.enabled:true}") boolean enabled,
+            @Value("${illg.guardrails.rules.max-response-tokens.mode:enforce}") String mode,
+            @Value("${illg.guardrails.rules.max-response-tokens.max:32768}") int maxTokens) {
+        super(enabled, GuardrailMode.parse(mode));
+        this.maxTokens = maxTokens;
+    }
+
+    @Override public String name() { return "max-response-tokens"; }
+    @Override public Set<Stage> stages() { return Set.of(Stage.OUTPUT); }
+    @Override public int order() { return 100; }
+
+    @Override
+    public GuardrailDecision inspect(GuardrailContext ctx) {
+        ChatCompletionResponse response = ctx.response();
+        if (response == null || response.usage() == null) {
+            return GuardrailDecision.ALLOW;
+        }
+        int total = response.usage().totalTokens();
+        if (total > maxTokens) {
+            return new GuardrailDecision.Block("guardrail_violation",
+                    "response exceeds the " + maxTokens + " token limit (" + total + ")");
+        }
+        return GuardrailDecision.ALLOW;
+    }
+}

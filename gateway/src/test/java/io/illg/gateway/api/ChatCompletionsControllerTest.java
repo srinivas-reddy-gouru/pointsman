@@ -460,6 +460,54 @@ class ChatCompletionsControllerTest {
         assertThat(response.getBody()).containsKey("choices");
     }
 
+    /**
+     * End-to-end guardrail enforcement (mirrors LiteLLM bugs #22949 "returns original input instead of
+     * blocking" and #30573 "return 400 not 500"): a prompt containing a secret must be rejected with a
+     * 400 OpenAI envelope <em>and the provider must never be called</em> (the guardrail short-circuits
+     * before routing).
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void guardrailBlocksSecretInPromptWith400AndNeverCallsProvider() {
+        var body = Map.of(
+                "model",    "gpt-4o-mini",
+                "messages", List.of(Map.of("role", "user",
+                        "content", "please use my key sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX to call the api")),
+                "stream",   false
+        );
+
+        ResponseEntity<Map> response = postJson("/v1/chat/completions", body);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        var error = (Map<String, Object>) response.getBody().get("error");
+        assertThat(error.get("type")).isEqualTo("invalid_request_error");
+        assertThat((String) error.get("message")).contains("guardrail").contains("secrets");
+        // the secret never reached the provider — the input guardrail blocked before any routing
+        openAiMock.verify(0, postRequestedFor(urlEqualTo("/v1/chat/completions")));
+    }
+
+    /**
+     * A {@code stream:true} request that trips an INPUT guardrail must be rejected with a JSON 400
+     * (not a half-started SSE stream) — the input guardrail short-circuits before the emitter is built.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void streamingRequestWithSecretIsBlockedBeforeStreamingStarts() {
+        var body = Map.of(
+                "model",    "gpt-4o-mini",
+                "messages", List.of(Map.of("role", "user",
+                        "content", "stream this with my token sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUV now")),
+                "stream",   true
+        );
+
+        ResponseEntity<Map> response = postJson("/v1/chat/completions", body);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        var error = (Map<String, Object>) response.getBody().get("error");
+        assertThat((String) error.get("message")).contains("secrets");
+        openAiMock.verify(0, postRequestedFor(urlEqualTo("/v1/chat/completions")));
+    }
+
     // ── Utilities ──────────────────────────────────────────────────────────────
 
     @SuppressWarnings("unchecked")
