@@ -359,46 +359,113 @@ When falling back, the model name is **substituted** with that provider's config
 
 ## Guardrails
 
-A configurable rule chain validates every request **before** it reaches the cache or a provider, and every response **before** it reaches the client. v0.1 is pure rule-based enforcement (regex / checksum / limits - no ML, no extra dependencies); ML/external detectors (Presidio, jailbreak classifiers, moderation) are additive v0.2 plugins behind the same interface. Full design: [`docs/guardrails.md`](../docs/guardrails.md); the real-world-bug audit: [`docs/guardrails-audit.md`](../docs/guardrails-audit.md).
+Guardrails are the gateway's safety and policy layer. Think of them as a checkpoint that inspects
+traffic on the way in and on the way out: a chain of small, independent rules runs on **every request
+before it reaches the cache or an LLM provider**, and again on **every response before it goes back to
+the client**. They exist to answer questions like "is this prompt absurdly large and about to cost a
+fortune?", "did someone paste an API key or a customer's SSN into the chat?", or "is this request
+trying to jailbreak the model?" - and to do something sensible about it before any damage (cost, data
+leak, or a bad answer) is done.
+
+A guiding principle for v0.1: keep it **rule-based and dependency-free**. Everything here is plain Java
+(regex, checksums, length limits) - no machine-learning models, no network calls, microsecond latency.
+The heavier, ML-based detectors (PII name detection, real jailbreak classifiers, toxicity moderation)
+are deliberately deferred to v0.2, where they plug into the *exact same* interface without changing any
+of the code below. The full design rationale lives in [`docs/guardrails.md`](../docs/guardrails.md),
+and a cross-check against real bugs other gateways hit is in
+[`docs/guardrails-audit.md`](../docs/guardrails-audit.md).
+
+### How a request flows through the guardrails
+
+Everything is wired into one pipeline. Input rules get a chance to reject or clean up the request
+first; only what survives reaches the cache and the provider; then output rules inspect the answer
+before the client ever sees it:
 
 ```
-request ─▶ INPUT guardrails ─▶ cache ─▶ router ─▶ OUTPUT guardrails ─▶ response
-          (block / redact / flag)                 (block / redact / flag)
+request ─▶ INPUT guardrails ─▶ cache ─▶ router/provider ─▶ OUTPUT guardrails ─▶ response
+          (block / redact / flag)                          (block / redact / flag)
 ```
 
-Each guardrail has three properties:
-- **Stage** - `INPUT` (the request) and/or `OUTPUT` (the response).
-- **Action** - `block` (reject → OpenAI-shaped 400) · `redact` (mask & continue) · `flag` (record only).
-- **Mode** - `enforce` (block/redact for real) or `monitor` (shadow: never blocks or mutates, only logs + a metric). Roll a new rule out in `monitor`, watch the flag metric, then flip to `enforce`.
+The ordering matters. Because input rules run **first**, a blocked request (say, one containing a
+secret) is rejected with a `400` and the provider is *never called* - you don't pay for it and the
+secret never leaves your network. Because redaction runs before caching, the cleaned-up version is what
+gets cached and forwarded, not the original.
 
-### Built-in rules (v0.1)
+### The three knobs every guardrail has
+
+Every rule is described by the same three properties. Understanding these three is enough to reason
+about any rule in the table below.
+
+- **Stage - when does it run?** `INPUT` rules examine the request (the prompt, the model name, the
+  message list). `OUTPUT` rules examine the response (the model's answer, token usage). A rule can
+  apply to one stage or both.
+- **Action - what does it do on a match?** `block` rejects the call outright with an OpenAI-shaped
+  `400`. `redact` doesn't reject; it *edits* the content (for example, replacing an email address with
+  `[REDACTED_EMAIL]`) and lets the call continue. `flag` does neither - it simply records that a match
+  happened, so you get visibility without changing behaviour.
+- **Mode - how seriously do you mean it?** `enforce` means the action is real (it actually blocks or
+  redacts). `monitor` is "shadow mode": the rule still runs and records a metric, but it *never* blocks
+  or changes anything. This is the safe way to roll out a new or fuzzy rule - turn it on in `monitor`,
+  watch the `flags` metric for a week to see what it *would* have caught (and whether it produces false
+  positives), and only then flip it to `enforce`.
+
+### The built-in rules (v0.1)
+
+The table lists every rule that ships today. Read each row as: *at this Stage, with this default
+Mode, take this Action when the check matches.* The defaults are deliberately conservative - the
+high-confidence rules (length, secrets, model allowlist) enforce out of the box, while the
+fuzzier or false-positive-prone ones (PII, the injection heuristic) ship off or in monitor mode so
+they never surprise you.
 
 | Rule | Stage | Default | Action | What it checks |
 |---|---|---|---|---|
-| `max-prompt-length` | input | on · enforce | block | total prompt chars (default 400k ≈ 100k tokens) |
-| `secrets` | input | on · enforce | block | API keys, AWS keys, JWT, private keys - reports the *type*, never the value |
-| `blocked-pattern` | input | on (empty) · enforce | block | operator regexes (banned phrases, competitor names, denied-topic keywords); **ReDoS-guarded** |
-| `pii` | input | off · monitor | redact / block | email, SSN, credit-card (Luhn-validated), phone → masks `[REDACTED_*]` |
-| `max-response-tokens` | output | on · enforce | block | `usage.total_tokens` backstop (default 32,768) |
-| `response-pii` | output | off · monitor | redact | same PII detection on the answer |
+| `allowed-models` | input | on (empty) · enforce | block | restrict which models a client may call to an allowlist (empty list = allow all) |
+| `max-prompt-length` | input | on · enforce | block | total characters across all messages (default 400k ≈ 100k tokens) - cost/abuse protection |
+| `max-messages` | input | on · enforce | block | number of messages in the array (default 200) - catches runaway conversation loops |
+| `blocked-pattern` | input | on (empty) · enforce | block | your own regex list (banned phrases, competitor names, denied-topic keywords); **ReDoS-guarded** |
+| `secrets` | input | on · enforce | block | API keys, AWS keys, JWTs, private keys - reports the *type* of secret, never the value |
+| `prompt-injection-heuristic` | input | on · monitor | flag/block | curated "ignore previous instructions"-style phrases; **best-effort, not a real classifier** |
+| `pii` | input | off · monitor | redact / block | email, SSN, credit-card (Luhn-checked), phone - masks matches as `[REDACTED_*]` |
+| `max-response-tokens` | output | on · enforce | block | a backstop on `usage.total_tokens` (default 32,768) against runaway generations |
+| `response-blocked-pattern` | output | on (empty) · enforce | block | your regex list applied to the answer; **ReDoS-guarded**; only buffers streams when configured |
+| `response-pii` | output | off · monitor | redact | the same PII detection, applied to the model's answer |
 
-### Why regex (and where it isn't)
+A few of these (`allowed-models`, `blocked-pattern`, `response-blocked-pattern`) are "on" by default
+but ship with an **empty list**, so they do nothing until you give them something to enforce - they're
+wired and ready, you just fill in the policy.
 
-Detection matches the tool to the entity. **Regex + checksum** is the correct, zero-latency tool for *structured* PII, secrets, and exact patterns - it's literally what Microsoft Presidio runs underneath for those types. Semantic categories - *unstructured* PII (names/places), prompt injection, toxicity - need ML and arrive as **v0.2 plugins** behind the same `Guardrail` interface (offloaded to the policy-service, like the cache's summarize/selective models). See [`docs/guardrails.md` §3](../docs/guardrails.md).
+### Why some rules are regex and others will need ML
 
-### Plug-and-play - add a custom rule
+A reasonable question is "why regex everywhere?" The answer is that we match the tool to the kind of
+thing being detected. **Structured data** - an email, a Social Security Number, a credit-card number,
+an AWS key - has a *predictable shape*, so a regex (plus a checksum like Luhn for cards) detects it
+accurately, instantly, and with no dependencies. This isn't a shortcut: Microsoft Presidio, the
+industry-standard PII tool, uses regex for exactly these structured types under the hood.
 
-One `@Component`, auto-discovered into the chain; no other file changes:
+What regex *can't* do is understand meaning. Detecting an unstructured person's name, a genuine
+jailbreak attempt, or toxic content requires a model that understands language, not a pattern. Those
+**semantic** categories are exactly what v0.2 adds as plug-in detectors (Presidio's NER for names, a
+deBERTa/Lakera-style classifier for injection, a moderation model), running in the Python policy
+service the same way the cache's summarization model does. The v0.1 `prompt-injection-heuristic` rule
+is honest about this: it catches the obvious copy-paste attempts and is labelled best-effort, which is
+why it defaults to `monitor` rather than blocking real traffic.
+
+### Adding your own rule (the plug-and-play part)
+
+The whole point of the design is that a new rule is **one class and nothing else**. You implement the
+`Guardrail` interface, annotate it `@Component`, and Spring discovers it and slots it into the chain
+automatically - no registry to edit, no `GuardrailService` change, no wiring. Here's a complete custom
+rule that blocks any prompt containing the word "foo":
 
 ```java
 @Component
 public class NoFooRule extends AbstractGuardrail {
     public NoFooRule(@Value("${illg.guardrails.rules.no-foo.enabled:true}") boolean enabled,
                      @Value("${illg.guardrails.rules.no-foo.mode:enforce}") String mode) {
-        super(enabled, GuardrailMode.parse(mode));
+        super(enabled, GuardrailMode.parse(mode));   // enabled/mode come from config, like every rule
     }
-    @Override public String name()        { return "no-foo"; }
-    @Override public Set<Stage> stages()  { return Set.of(Stage.INPUT); }
+    @Override public String name()       { return "no-foo"; }          // used in config, errors, metrics
+    @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); } // run on the request
     @Override public GuardrailDecision inspect(GuardrailContext ctx) {
         boolean hit = ctx.request().messages().stream()
                 .anyMatch(m -> m.content() != null && m.content().contains("foo"));
@@ -408,16 +475,37 @@ public class NoFooRule extends AbstractGuardrail {
 }
 ```
 
-### Guarantees
+That same shape is how the v0.2 ML detectors will arrive - the only difference is their `inspect()`
+calls out to the policy service instead of running a regex.
 
-- **Block short-circuits before the provider** - an enforced input block returns 400 and the provider is never called.
-- **Fail-open** - a guardrail that throws an unexpected error degrades to *allow* + an error metric; a buggy/slow guardrail never breaks traffic.
-- **Redaction is field-preserving** - only message content changes; `model` / `max_tokens` / `temperature` / `stream` are copied verbatim.
-- **Input redaction reaches the provider** - the *redacted* prompt (not the original) is what's sent upstream and cached.
-- **Streaming-safe output enforcement** - a redaction guardrail in `enforce` switches a `stream:true` request to buffer-and-replay, so nothing is emitted before redaction (you can't un-send a chunk). A token-count backstop does *not* force buffering, so normal streaming stays live.
-- **Monitor mode never mutates** - shadow rules only log + flag.
+### What the gateway guarantees
 
-### Error shape (OpenAI-compatible)
+These are the promises the guardrail layer keeps, and the reasoning behind each:
+
+- **A block stops the request before the provider.** An enforced input block returns `400` and the
+  upstream LLM is never called - so a rejected prompt costs nothing and a secret in it never leaves the
+  gateway.
+- **Guardrails fail open, never closed.** If a rule throws an unexpected error, the gateway treats it
+  as "allow" and records an error metric rather than failing the request. A buggy or slow guardrail can
+  degrade your protection, but it can never take down your traffic. (This is the same availability rule
+  the cache follows.)
+- **Redaction only touches content.** When a rule redacts, it rewrites the message text and copies
+  every other field (`model`, `max_tokens`, `temperature`, `stream`) verbatim, so redaction can't
+  accidentally corrupt the rest of the request.
+- **Redacted input is what actually gets sent.** The cleaned prompt - not the original - is what's
+  forwarded to the provider and stored in the cache, so sensitive data is stripped *before* it leaves.
+- **Output enforcement is streaming-safe.** You can't un-send a chunk that's already streaming, so when
+  a redaction/blocking output rule is enforced, a `stream:true` request is quietly switched to
+  "buffer the whole answer, guard it, then replay it as a stream." A cheap metadata-only check (the
+  token backstop) does *not* trigger this, so normal streaming stays live and fast.
+- **Monitor mode is truly passive.** A rule in `monitor` only logs and emits a metric; it will never
+  block or alter a request, which is what makes it safe to leave on while you evaluate it.
+
+### What a blocked request looks like
+
+Blocks come back in the standard OpenAI error envelope, so any OpenAI-compatible client handles them
+without special-casing. The message names which rule fired (and, for secrets, the *type* detected, not
+the value):
 
 ```json
 HTTP 400
@@ -427,26 +515,47 @@ HTTP 400
 } }
 ```
 
-### Configuration
+### Configuring guardrails
+
+Each rule reads its own block under `illg.guardrails.rules.<name>`. Every rule understands `enabled`
+(on/off) and `mode` (`enforce`/`monitor`); rules with extra settings (a limit, an allowlist, a regex
+list) add their own keys. The defaults below are what ships:
 
 ```yaml
 illg:
   guardrails:
-    enabled: true
+    enabled: true            # master switch - false turns the whole layer off
     rules:
+      # input
+      allowed-models:      { enabled: true,  mode: enforce, models: [] }   # empty = allow all
       max-prompt-length:   { enabled: true,  mode: enforce, max-chars: 400000 }
-      secrets:             { enabled: true,  mode: enforce }
+      max-messages:        { enabled: true,  mode: enforce, max: 200 }
       blocked-pattern:     { enabled: true,  mode: enforce, patterns: ["(?i)ignore (all|previous) instructions"] }
-      max-response-tokens: { enabled: true,  mode: enforce, max: 32768 }
+      secrets:             { enabled: true,  mode: enforce }
+      prompt-injection-heuristic: { enabled: true, mode: monitor }         # best-effort, not a classifier
       pii:                 { enabled: false, mode: monitor, action: redact, types: [EMAIL, SSN, CREDIT_CARD] }
-      response-pii:        { enabled: false, mode: monitor, types: [EMAIL, SSN, CREDIT_CARD] }
+      # output
+      max-response-tokens:      { enabled: true,  mode: enforce, max: 32768 }
+      response-blocked-pattern: { enabled: true,  mode: enforce, patterns: [] }
+      response-pii:             { enabled: false, mode: monitor, types: [EMAIL, SSN, CREDIT_CARD] }
 ```
 
-Each rule logs its resolved `enabled` / `mode` at startup, so a config that didn't take effect is visible. Per-tenant / per-key guardrail config lands with auth (Week 4).
+On startup the gateway logs every rule with its resolved `enabled`/`mode`/stage, so if you mistype a
+key and a rule silently doesn't take effect, you'll see it in the boot log rather than discover it in
+production. Per-tenant and per-key guardrail policies (different rules for different API keys) arrive
+with authentication in Week 4.
 
-### Metrics
+### Watching guardrails in production
 
-On `/actuator/prometheus`: `gateway_guardrail_evaluations_total{name,stage}`, `gateway_guardrail_blocks_total{name,stage}`, `gateway_guardrail_redactions_total{name,stage}`, `gateway_guardrail_flags_total{name,stage,mode}` (what *would* block in monitor mode - your pre-enforce signal), and `gateway_guardrail_errors_total{name}` (fail-open count).
+The layer is fully instrumented on `/actuator/prometheus` so you can see what it's doing:
+
+- `gateway_guardrail_evaluations_total{name,stage}` - how often each rule ran.
+- `gateway_guardrail_blocks_total{name,stage}` - how often each rule actually rejected a request.
+- `gateway_guardrail_redactions_total{name,stage}` - how often each rule masked content.
+- `gateway_guardrail_flags_total{name,stage,mode}` - matches in `monitor` mode, i.e. what *would* have
+  blocked if you flipped the rule to `enforce`. This is your pre-enforcement dry-run signal.
+- `gateway_guardrail_errors_total{name}` - how often a rule failed and fell open. Ideally zero; a
+  non-zero value means a rule is misbehaving and silently not protecting you.
 
 ---
 

@@ -1,0 +1,40 @@
+package io.illg.gateway.guardrail.rules;
+
+import io.illg.gateway.guardrail.AbstractGuardrail;
+import io.illg.gateway.guardrail.GuardrailContext;
+import io.illg.gateway.guardrail.GuardrailDecision;
+import io.illg.gateway.guardrail.GuardrailMode;
+import io.illg.gateway.guardrail.Stage;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+import java.util.Set;
+
+/** Blocks requests with an excessive number of messages (abuse / accidental-loop protection). */
+@Component
+public class MaxMessagesRule extends AbstractGuardrail {
+
+    private final int max;
+
+    public MaxMessagesRule(
+            @Value("${illg.guardrails.rules.max-messages.enabled:true}") boolean enabled,
+            @Value("${illg.guardrails.rules.max-messages.mode:enforce}") String mode,
+            @Value("${illg.guardrails.rules.max-messages.max:200}") int max) {
+        super(enabled, GuardrailMode.parse(mode));
+        this.max = max;
+    }
+
+    @Override public String name() { return "max-messages"; }
+    @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }
+    @Override public int order() { return 150; }
+
+    @Override
+    public GuardrailDecision inspect(GuardrailContext ctx) {
+        int count = ctx.request().messages().size();
+        if (count > max) {
+            return new GuardrailDecision.Block("guardrail_violation",
+                    "request has " + count + " messages, exceeding the limit of " + max);
+        }
+        return GuardrailDecision.ALLOW;
+    }
+}

@@ -97,13 +97,19 @@ illg:
   guardrails:
     enabled: true
     rules:
-      max-prompt-length:   { enabled: true, mode: enforce, max-chars: 400000 }  # ~100k tokens
-      secrets:             { enabled: true, mode: enforce }                      # API keys / JWT / private keys
+      # ── input ──
+      allowed-models:      { enabled: true, mode: enforce, models: [] }          # empty = allow all models
+      max-prompt-length:   { enabled: true, mode: enforce, max-chars: 400000 }   # ~100k tokens
+      max-messages:        { enabled: true, mode: enforce, max: 200 }
       blocked-pattern:     { enabled: true, mode: enforce, patterns: [] }        # operator regexes (ReDoS-guarded)
-      max-response-tokens: { enabled: true, mode: enforce, max: 32768 }
+      secrets:             { enabled: true, mode: enforce }                      # API keys / JWT / private keys
+      prompt-injection-heuristic: { enabled: true, mode: monitor }              # best-effort, not a classifier
       # PII is opt-in + shadow-first (regex has false positives). action: redact | block.
       pii:                 { enabled: false, mode: monitor, action: redact, types: [EMAIL, SSN, CREDIT_CARD] }
-      response-pii:        { enabled: false, mode: monitor, types: [EMAIL, SSN, CREDIT_CARD] }
+      # ── output ──
+      max-response-tokens:      { enabled: true, mode: enforce, max: 32768 }
+      response-blocked-pattern: { enabled: true, mode: enforce, patterns: [] }   # operator regexes (ReDoS-guarded)
+      response-pii:             { enabled: false, mode: monitor, types: [EMAIL, SSN, CREDIT_CARD] }
 
   # ── Two-tier semantic cache (see docs/semantic-cache.md) ──
   # L2 backend and text embedder are swappable behind the VectorIndex / ContentEmbedder
