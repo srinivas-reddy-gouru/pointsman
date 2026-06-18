@@ -508,6 +508,27 @@ class ChatCompletionsControllerTest {
         openAiMock.verify(0, postRequestedFor(urlEqualTo("/v1/chat/completions")));
     }
 
+    /**
+     * The {@code X-Guardrails} bypass header is ignored by default (`allow-request-override=false`), so
+     * an untrusted caller can't disable a safety control: the secret is still blocked with a 400.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void xGuardrailsHeaderIsIgnoredWhenOverrideNotAllowed() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("X-Guardrails", "secrets");   // attempt to skip the secrets rule
+        var body = Map.of("model", "gpt-4o-mini",
+                "messages", List.of(Map.of("role", "user", "content", "key sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX")),
+                "stream", false);
+
+        ResponseEntity<Map> response = restTemplate.postForEntity(
+                "http://localhost:" + port + "/v1/chat/completions", new HttpEntity<>(body, headers), Map.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST); // override ignored → still blocked
+        openAiMock.verify(0, postRequestedFor(urlEqualTo("/v1/chat/completions")));
+    }
+
     // ── Utilities ──────────────────────────────────────────────────────────────
 
     @SuppressWarnings("unchecked")

@@ -243,6 +243,7 @@ OpenAI-compatible chat completions endpoint.
 | `X-Cache-Control` | `no-cache`, `no-store` | Per-request [cache](#semantic-cache) opt-out. `no-cache` forces a fresh provider call but still stores the result; `no-store` bypasses the cache entirely. |
 | `X-Cache-Temperature-Mode` | `exact-only`, `full`, `probabilistic` | Per-request override of how `temperature > 0` is cached, beating the global default. See [Temperature handling](#temperature-handling). |
 | `X-Cache-Context-Mode` | `exact-prefix`, `last-turn`, `recent-window`, `summarize`, `selective` | Per-request override of multi-turn context handling. See [Context handling](#context-handling-multi-turn). |
+| `X-Guardrails` | comma-separated rule names, or `none` | Per-request list of [guardrails](#guardrails) to **skip** for this call (`none` skips all). **Ignored unless `illg.guardrails.allow-request-override=true`** - it bypasses safety controls. |
 
 **Non-streaming response** (`"stream": false`)
 
@@ -420,7 +421,6 @@ they never surprise you.
 | Rule | Stage | Default | Action | What it checks |
 |---|---|---|---|---|
 | `allowed-models` | input | on (empty) · enforce | block | restrict which models a client may call to an allowlist (empty list = allow all) |
-| `max-prompt-length` | input | on · enforce | block | total characters across all messages (default 400k ≈ 100k tokens) - cost/abuse protection |
 | `max-messages` | input | on · enforce | block | number of messages in the array (default 200) - catches runaway conversation loops |
 | `blocked-pattern` | input | on (empty) · enforce | block | your own regex list (banned phrases, competitor names, denied-topic keywords); **ReDoS-guarded** |
 | `secrets` | input | on · enforce | block | API keys, AWS keys, JWTs, private keys - reports the *type* of secret, never the value |
@@ -433,6 +433,13 @@ they never surprise you.
 A few of these (`allowed-models`, `blocked-pattern`, `response-blocked-pattern`) are "on" by default
 but ship with an **empty list**, so they do nothing until you give them something to enforce - they're
 wired and ready, you just fill in the policy.
+
+> **Note - "is this prompt too long for the model?" is *not* a guardrail.** A model's context window
+> is a property of the *model* (it differs across gpt-4o, Claude, etc.), so that check belongs in the
+> control plane, not in a fixed gateway-wide rule. It's handled by the per-model **context-window
+> pre-check** (`ModelContextWindowTable`, [Fallback Chain](#fallback-chain) / routing layer, Week 5),
+> which rejects an over-long prompt with `ContextWindowExceededException` before the provider does.
+> Guardrails deliberately stay model-independent.
 
 ### Why some rules are regex and others will need ML
 
@@ -525,10 +532,10 @@ list) add their own keys. The defaults below are what ships:
 illg:
   guardrails:
     enabled: true            # master switch - false turns the whole layer off
+    allow-request-override: false   # honour the X-Guardrails skip header? off = secure default
     rules:
       # input
       allowed-models:      { enabled: true,  mode: enforce, models: [] }   # empty = allow all
-      max-prompt-length:   { enabled: true,  mode: enforce, max-chars: 400000 }
       max-messages:        { enabled: true,  mode: enforce, max: 200 }
       blocked-pattern:     { enabled: true,  mode: enforce, patterns: ["(?i)ignore (all|previous) instructions"] }
       secrets:             { enabled: true,  mode: enforce }
@@ -545,6 +552,28 @@ key and a rule silently doesn't take effect, you'll see it in the boot log rathe
 production. Per-tenant and per-key guardrail policies (different rules for different API keys) arrive
 with authentication in Week 4.
 
+### Skipping guardrails for a single request
+
+Sometimes a trusted caller has a legitimate reason to bypass a rule for one call - a request that
+genuinely contains something a rule would flag, or a rule that's false-positiving on a known-good
+input. The `X-Guardrails` request header is a **skip list**: name the guardrails to bypass for that
+call, or use `none` to bypass all of them.
+
+```bash
+# skip just the secrets and pii rules for this request:
+curl ... -H 'X-Guardrails: secrets,pii'
+# skip every guardrail for this request:
+curl ... -H 'X-Guardrails: none'
+```
+
+Because this header *disables a safety control*, it is **ignored by default** and only honoured when an
+operator opts in with `illg.guardrails.allow-request-override: true`. The reasoning: until
+authentication lands (Week 4) every caller is anonymous, so a publicly-reachable gateway must not let
+just anyone turn off its guardrails. Turn the flag on only when the gateway sits behind auth or a
+trusted network where the caller setting the header is itself trusted. When the flag is off, an
+attempted override is ignored and counted (`gateway_guardrail_override_ignored_total`) so you can see
+it happening.
+
 ### Watching guardrails in production
 
 The layer is fully instrumented on `/actuator/prometheus` so you can see what it's doing:
@@ -556,6 +585,9 @@ The layer is fully instrumented on `/actuator/prometheus` so you can see what it
   blocked if you flipped the rule to `enforce`. This is your pre-enforcement dry-run signal.
 - `gateway_guardrail_errors_total{name}` - how often a rule failed and fell open. Ideally zero; a
   non-zero value means a rule is misbehaving and silently not protecting you.
+- `gateway_guardrail_overridden_total{name,stage}` / `gateway_guardrail_override_ignored_total` - rules
+  skipped via an honoured `X-Guardrails` header, and bypass attempts ignored because the override flag
+  is off (a signal worth watching - it's someone trying to disable your guardrails).
 
 ---
 

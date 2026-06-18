@@ -35,15 +35,19 @@ public class GuardrailService {
     private final boolean enabled;
     private final MeterRegistry metrics;
 
+    private final boolean allowRequestOverride;
+
     public GuardrailService(List<Guardrail> guardrails,
                             MeterRegistry metrics,
-                            @Value("${illg.guardrails.enabled:true}") boolean enabled) {
+                            @Value("${illg.guardrails.enabled:true}") boolean enabled,
+                            @Value("${illg.guardrails.allow-request-override:false}") boolean allowRequestOverride) {
         this.metrics = metrics;
         this.enabled = enabled;
+        this.allowRequestOverride = allowRequestOverride;
         this.inputChain = sortedFor(guardrails, Stage.INPUT);
         this.outputChain = sortedFor(guardrails, Stage.OUTPUT);
-        log.info("GuardrailService initialised: {} input, {} output guardrails (globally enabled={})",
-                inputChain.size(), outputChain.size(), enabled);
+        log.info("GuardrailService initialised: {} input, {} output guardrails (globally enabled={}, "
+                + "request-override allowed={})", inputChain.size(), outputChain.size(), enabled, allowRequestOverride);
         // Log each rule's resolved enabled/mode so a config that silently didn't take effect is visible
         // at boot (cf. LiteLLM #18363 "model-level guardrails do not take effect").
         guardrails.stream()
@@ -53,13 +57,36 @@ public class GuardrailService {
     }
 
     /**
+     * Gate a per-request {@code X-Guardrails} override against {@code allow-request-override}. When the
+     * operator hasn't opted in, the override is ignored (and counted), so guardrails can't be bypassed
+     * by an untrusted caller. Returns the effective override to apply.
+     */
+    public GuardrailOverride resolveOverride(GuardrailOverride raw) {
+        if (raw == null || raw.isNone()) {
+            return GuardrailOverride.NONE;
+        }
+        if (!allowRequestOverride) {
+            metrics.counter("gateway.guardrail.override_ignored").increment();
+            log.warn("X-Guardrails override present but illg.guardrails.allow-request-override=false - ignoring");
+            return GuardrailOverride.NONE;
+        }
+        return raw;
+    }
+
+    /** {@link #requiresStreamBuffering(GuardrailOverride)} with no override. */
+    public boolean requiresStreamBuffering() {
+        return requiresStreamBuffering(GuardrailOverride.NONE);
+    }
+
+    /**
      * Whether a {@code stream:true} request must be buffered and replayed (rather than streamed live) so
      * an enforcing OUTPUT guardrail can redact/block before any chunk is sent (audit A-G3). False when
-     * the only output guardrails are metadata-only backstops, so normal streaming stays live.
+     * the only output guardrails are metadata-only backstops (or are skipped by {@code override}), so
+     * normal streaming stays live.
      */
-    public boolean requiresStreamBuffering() {
-        return enabled && outputChain.stream()
-                .anyMatch(g -> g.enabled() && g.mode() == GuardrailMode.ENFORCE && g.requiresBufferedStream());
+    public boolean requiresStreamBuffering(GuardrailOverride override) {
+        return enabled && outputChain.stream().anyMatch(g -> g.enabled()
+                && g.mode() == GuardrailMode.ENFORCE && g.requiresBufferedStream() && !override.shouldSkip(g.name()));
     }
 
     private static List<Guardrail> sortedFor(List<Guardrail> all, Stage stage) {
@@ -69,17 +96,28 @@ public class GuardrailService {
                 .toList();
     }
 
+    /** {@link #applyInput(ChatCompletionRequest, String, GuardrailOverride)} with no override. */
+    public ChatCompletionRequest applyInput(ChatCompletionRequest request, String tenantId) {
+        return applyInput(request, tenantId, GuardrailOverride.NONE);
+    }
+
     /**
      * Run the INPUT chain. Returns the request to proceed with (possibly redacted); throws
-     * {@link GuardrailViolationException} if an enforced guardrail blocks.
+     * {@link GuardrailViolationException} if an enforced guardrail blocks. {@code override} (already
+     * gated by {@link #resolveOverride}) skips named guardrails for this request.
      */
-    public ChatCompletionRequest applyInput(ChatCompletionRequest request, String tenantId) {
+    public ChatCompletionRequest applyInput(ChatCompletionRequest request, String tenantId,
+                                            GuardrailOverride override) {
         if (!enabled) {
             return request;
         }
         ChatCompletionRequest current = request;
         for (Guardrail g : inputChain) {
             if (!g.enabled()) {
+                continue;
+            }
+            if (override.shouldSkip(g.name())) {
+                metrics.counter("gateway.guardrail.overridden", "name", g.name(), "stage", "input").increment();
                 continue;
             }
             GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.INPUT, current, null, tenantId));
@@ -100,18 +138,30 @@ public class GuardrailService {
         return current;
     }
 
-    /**
-     * Run the OUTPUT chain. Returns the response to return (possibly redacted); throws
-     * {@link GuardrailViolationException} if an enforced guardrail blocks.
-     */
+    /** {@link #applyOutput(ChatCompletionResponse, ChatCompletionRequest, String, GuardrailOverride)} with no override. */
     public ChatCompletionResponse applyOutput(ChatCompletionResponse response,
                                               ChatCompletionRequest request, String tenantId) {
+        return applyOutput(response, request, tenantId, GuardrailOverride.NONE);
+    }
+
+    /**
+     * Run the OUTPUT chain. Returns the response to return (possibly redacted); throws
+     * {@link GuardrailViolationException} if an enforced guardrail blocks. {@code override} skips named
+     * guardrails for this request.
+     */
+    public ChatCompletionResponse applyOutput(ChatCompletionResponse response,
+                                              ChatCompletionRequest request, String tenantId,
+                                              GuardrailOverride override) {
         if (!enabled) {
             return response;
         }
         ChatCompletionResponse current = response;
         for (Guardrail g : outputChain) {
             if (!g.enabled()) {
+                continue;
+            }
+            if (override.shouldSkip(g.name())) {
+                metrics.counter("gateway.guardrail.overridden", "name", g.name(), "stage", "output").increment();
                 continue;
             }
             GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.OUTPUT, request, current, tenantId));

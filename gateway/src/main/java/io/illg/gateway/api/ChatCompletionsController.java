@@ -8,6 +8,7 @@ import io.illg.gateway.cache.CacheResult;
 import io.illg.gateway.cache.CacheService;
 import io.illg.gateway.cache.ContextMode;
 import io.illg.gateway.cache.TemperatureMode;
+import io.illg.gateway.guardrail.GuardrailOverride;
 import io.illg.gateway.guardrail.GuardrailService;
 import io.illg.gateway.observability.ProviderCallLogger;
 import io.illg.gateway.observability.RequestCorrelationFilter;
@@ -101,6 +102,7 @@ public class ChatCompletionsController {
             @RequestHeader(value = "X-Cache-Control", required = false) String cacheControlHeader,
             @RequestHeader(value = "X-Cache-Temperature-Mode", required = false) String temperatureModeHeader,
             @RequestHeader(value = "X-Cache-Context-Mode", required = false) String contextModeHeader,
+            @RequestHeader(value = "X-Guardrails", required = false) String guardrailsHeader,
             jakarta.servlet.http.HttpServletResponse servletResponse) {
 
         auditLogger.logRequest(request);
@@ -111,9 +113,13 @@ public class ChatCompletionsController {
         ContextMode ctxMode = ContextMode.parse(contextModeHeader);
         String tenantId = resolveTenantId();
 
+        // Per-request guardrail skip list (X-Guardrails). resolveOverride gates it behind the operator
+        // opt-out flag, so an untrusted caller can't bypass guardrails when it's not allowed.
+        GuardrailOverride gOverride = guardrailService.resolveOverride(GuardrailOverride.parse(guardrailsHeader));
+
         // INPUT guardrails (both streaming and non-streaming): may throw GuardrailViolationException
         // (→ OpenAI-shaped 400) or return a redacted request to proceed with.
-        final ChatCompletionRequest req = guardrailService.applyInput(request, tenantId);
+        final ChatCompletionRequest req = guardrailService.applyInput(request, tenantId, gOverride);
         CacheService.CacheControl cc = CacheService.CacheControl.parse(cacheControlHeader);
 
         if (req.isStreaming()) {
@@ -123,9 +129,9 @@ public class ChatCompletionsController {
 
             // A-G3: an enforcing OUTPUT guardrail that redacts/blocks can't run on a live stream — so
             // buffer the full (guarded) response and replay it as SSE instead of streaming live.
-            if (guardrailService.requiresStreamBuffering()) {
+            if (guardrailService.requiresStreamBuffering(gOverride)) {
                 log.debug("enforcing output guardrail active → buffer-and-replay this stream");
-                ChatCompletionResponse full = completeGuarded(req, tenantId, cc, tempMode, ctxMode, servletResponse);
+                ChatCompletionResponse full = completeGuarded(req, tenantId, cc, tempMode, ctxMode, servletResponse, gOverride);
                 auditLogger.logResponse(req, full, 0);
                 return streamReplayer.replay(full);
             }
@@ -147,7 +153,7 @@ public class ChatCompletionsController {
 
         log.debug("sync request model={}", req.model());
         long start = System.currentTimeMillis();
-        ChatCompletionResponse response = completeGuarded(req, tenantId, cc, tempMode, ctxMode, servletResponse);
+        ChatCompletionResponse response = completeGuarded(req, tenantId, cc, tempMode, ctxMode, servletResponse, gOverride);
         long elapsed = System.currentTimeMillis() - start;
         auditLogger.logResponse(req, response, elapsed);
         return response;
@@ -162,17 +168,18 @@ public class ChatCompletionsController {
     private ChatCompletionResponse completeGuarded(ChatCompletionRequest req, String tenantId,
                                                    CacheService.CacheControl cc, TemperatureMode tempMode,
                                                    ContextMode ctxMode,
-                                                   jakarta.servlet.http.HttpServletResponse servletResponse) {
+                                                   jakarta.servlet.http.HttpServletResponse servletResponse,
+                                                   GuardrailOverride gOverride) {
         CacheResult cached = cacheService.lookup(req, tenantId, cc, tempMode, ctxMode);
         if (cached.hit()) {
             setCacheHeaders(servletResponse, cached);
-            return guardrailService.applyOutput(cached.response(), req, tenantId);
+            return guardrailService.applyOutput(cached.response(), req, tenantId, gOverride);
         }
         servletResponse.setHeader("X-Cache", "MISS");
         // Single-flight shares one provider call; OUTPUT guardrails run inside the supplier so the
         // write-through stored response is already redacted/guarded (not the raw provider response).
         return cacheService.computeWithSingleFlight(req, tenantId, cc, tempMode, ctxMode,
-                () -> guardrailService.applyOutput(router.complete(req), req, tenantId));
+                () -> guardrailService.applyOutput(router.complete(req), req, tenantId, gOverride));
     }
 
     private static void setCacheHeaders(jakarta.servlet.http.HttpServletResponse servletResponse, CacheResult cached) {

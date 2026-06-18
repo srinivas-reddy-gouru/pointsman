@@ -22,8 +22,12 @@ class GuardrailServiceTest {
     private SimpleMeterRegistry registry;
 
     private GuardrailService service(boolean enabled, Guardrail... guardrails) {
+        return service(enabled, true, guardrails);
+    }
+
+    private GuardrailService service(boolean enabled, boolean allowOverride, Guardrail... guardrails) {
         registry = new SimpleMeterRegistry();
-        return new GuardrailService(List.of(guardrails), registry, enabled);
+        return new GuardrailService(List.of(guardrails), registry, enabled, allowOverride);
     }
 
     private static ChatCompletionRequest req() {
@@ -188,6 +192,36 @@ class GuardrailServiceTest {
         assertThat(service(true, buffering(GuardrailMode.ENFORCE)).requiresStreamBuffering()).isTrue();
         // monitor mode never forces buffering (it can't enforce anyway)
         assertThat(service(true, buffering(GuardrailMode.MONITOR)).requiresStreamBuffering()).isFalse();
+    }
+
+    // ── per-request override (X-Guardrails) ─────────────────────────────────────────
+
+    @Test
+    void requestOverrideSkipsNamedGuardrailWhenAllowed() {
+        GuardrailService svc = service(true, true,
+                guard("blk", Stage.INPUT, GuardrailMode.ENFORCE, 1, GuardrailServiceTest::block));
+        GuardrailOverride ov = svc.resolveOverride(GuardrailOverride.parse("blk"));
+        assertThatCode(() -> svc.applyInput(req(), "_anon", ov)).doesNotThrowAnyException(); // skipped, no block
+        assertThat(counter("gateway.guardrail.overridden")).isEqualTo(1.0);
+    }
+
+    @Test
+    void overrideNoneSkipsEveryGuardrail() {
+        GuardrailService svc = service(true, true,
+                guard("blk", Stage.INPUT, GuardrailMode.ENFORCE, 1, GuardrailServiceTest::block));
+        GuardrailOverride ov = svc.resolveOverride(GuardrailOverride.parse("none"));
+        assertThatCode(() -> svc.applyInput(req(), "_anon", ov)).doesNotThrowAnyException();
+    }
+
+    @Test
+    void requestOverrideIsIgnoredWhenNotAllowedAndStillBlocks() {
+        GuardrailService svc = service(true, false, // allow-request-override = false
+                guard("blk", Stage.INPUT, GuardrailMode.ENFORCE, 1, GuardrailServiceTest::block));
+        GuardrailOverride ov = svc.resolveOverride(GuardrailOverride.parse("blk"));
+        assertThat(ov).isEqualTo(GuardrailOverride.NONE);                 // gated away
+        assertThat(counter("gateway.guardrail.override_ignored")).isEqualTo(1.0);
+        assertThatThrownBy(() -> svc.applyInput(req(), "_anon", ov))      // so the guardrail still fires
+                .isInstanceOf(GuardrailViolationException.class);
     }
 
     private static Guardrail buffering(GuardrailMode mode) {

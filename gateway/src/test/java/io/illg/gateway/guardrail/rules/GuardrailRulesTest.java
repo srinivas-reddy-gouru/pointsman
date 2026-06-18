@@ -14,7 +14,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Unit tests for the v0.1 rules: {@link MaxPromptLengthRule}, {@link SecretsRule}, {@link MaxResponseTokensRule}. */
+/** Unit tests for the v0.1 rules: {@link SecretsRule}, {@link MaxResponseTokensRule}. */
 class GuardrailRulesTest {
 
     private static GuardrailContext input(String... contents) {
@@ -32,17 +32,6 @@ class GuardrailRulesTest {
                 List.of(new ChatChoice(0, new ChatMessage("assistant", "hi"), "stop")), usage);
         ChatCompletionRequest req = new ChatCompletionRequest("gpt-4o-mini", List.of(new ChatMessage("user", "x")), 256, null, false);
         return new GuardrailContext(Stage.OUTPUT, req, resp, "_anon");
-    }
-
-    // ── MaxPromptLengthRule ────────────────────────────────────────────────────────
-
-    @Test
-    void maxPromptLengthBlocksOverTheLimitAndAllowsUnder() {
-        MaxPromptLengthRule rule = new MaxPromptLengthRule(true, "enforce", 10);
-        assertThat(rule.inspect(input("0123456789X"))).isInstanceOf(GuardrailDecision.Block.class); // 11 chars
-        assertThat(rule.inspect(input("short"))).isEqualTo(GuardrailDecision.ALLOW);
-        // summed across messages
-        assertThat(rule.inspect(input("123456", "78901"))).isInstanceOf(GuardrailDecision.Block.class); // 11 total
     }
 
     // ── SecretsRule ────────────────────────────────────────────────────────────────
@@ -78,14 +67,6 @@ class GuardrailRulesTest {
     private static GuardrailContext inputMsgs(ChatMessage... msgs) {
         return new GuardrailContext(Stage.INPUT,
                 new ChatCompletionRequest("gpt-4o-mini", List.of(msgs), 256, null, false), null, "_anon");
-    }
-
-    @Test
-    void maxPromptLengthIsInclusiveAtTheLimitAndCountsNullAsZero() {
-        MaxPromptLengthRule rule = new MaxPromptLengthRule(true, "enforce", 10);
-        assertThat(rule.inspect(input("0123456789"))).isEqualTo(GuardrailDecision.ALLOW);      // exactly 10
-        assertThat(rule.inspect(input("0123456789X"))).isInstanceOf(GuardrailDecision.Block.class); // 11
-        assertThat(rule.inspect(inputMsgs(new ChatMessage("user", null)))).isEqualTo(GuardrailDecision.ALLOW);
     }
 
     @Test

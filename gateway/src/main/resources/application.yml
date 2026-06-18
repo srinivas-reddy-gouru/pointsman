@@ -96,10 +96,12 @@ illg:
   # v0.1 rules are rule-based (regex/checksum/limits); ML/external guardrails are additive in v0.2.
   guardrails:
     enabled: true
+    # Per-request X-Guardrails header (skip list / "none"). Off by default because it BYPASSES safety
+    # controls - only enable behind auth / a trusted network, where the caller is trusted to set it.
+    allow-request-override: false
     rules:
       # ── input ──
       allowed-models:      { enabled: true, mode: enforce, models: [] }          # empty = allow all models
-      max-prompt-length:   { enabled: true, mode: enforce, max-chars: 400000 }   # ~100k tokens
       max-messages:        { enabled: true, mode: enforce, max: 200 }
       blocked-pattern:     { enabled: true, mode: enforce, patterns: [] }        # operator regexes (ReDoS-guarded)
       secrets:             { enabled: true, mode: enforce }                      # API keys / JWT / private keys
