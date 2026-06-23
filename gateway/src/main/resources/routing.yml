@@ -47,9 +47,90 @@ illg:
       "gpt-4":                       "gpt-4o"
       "gpt-4-turbo":                 "gpt-4o"
 
+  # ── Model catalog (metadata for capability-correct routing at scale) ────────
+  # Tag each model once; the constraint filter reads modality/params/context, tier
+  # downgrade reads tier, the cost strategy reads cost-per-1k. Absent modality =
+  # "unspecified" (never wrongly filtered). All fields optional. See docs/routing-model.md §R3.5.
+  # catalog:
+  #   models:
+  #     gpt-4o-mini:
+  #       provider: openai
+  #       family: gpt-4o
+  #       tier: economy
+  #       cost-per-1k: 0.0004
+  #       modality: [text, image]
+  #       context: 128000
+  #       params: [tools, json]
+  #       tags: [fast]
+  #     llama3.3:
+  #       provider: ollama
+  #       tier: economy
+  #       modality: [text]          # text-only → filtered out of image requests
+  #       context: 128000
+
   routing:
     # Provider used when no rule matches the requested model name
     default-provider: openai
+
+    # ── Model groups (the strategy ladder) ────────────────────────────────────
+    # A model GROUP is a logical model name that resolves to several candidate
+    # deployments; the configured `strategy` chooses between them PER REQUEST.
+    # A request whose model is NOT a group keeps the provider-by-rules routing
+    # below, unchanged — groups are purely additive.
+    #
+    # `default-strategy` applies when a group omits `strategy`. Available rungs:
+    #   priority | weighted-random | round-robin | random        (deterministic / stochastic)
+    #   latency | cost | least-busy                               (health/metric-aware — available)
+    #   usage                                                     (TPM headroom — later)
+    #   bandit (thompson) | linucb                                (adaptive — the wedge, opt-in, later)
+    # Health filtering applies to every group: a candidate whose provider breaker is OPEN is dropped
+    # from selection until it recovers. The bandit is NEVER forced: the default is weighted-random.
+    default-strategy: weighted-random
+    # ── Smart routing (blank-model path) ──────────────────────────────────────
+    #
+    # When smart-routing-enabled is true and the caller provides no model, the gateway:
+    #   1. Profiles the request (token estimate, message count, images, system prompt).
+    #   2. Infers a RoutingMode (COST / BALANCED / QUALITY) from the profile.
+    #   3. Caller can override via:  X-Routing-Mode: cost | balanced | quality
+    #   4. Routes to the tier configured for that mode (cascading fallback to cheaper tiers).
+    #
+    # Mode → tier mapping (configure all three for full coverage; missing tiers fall back):
+    #   COST     → default-tier    (cheapest; unknown models also enter here)
+    #   BALANCED → balanced-tier   (falls back to default-tier if absent)
+    #   QUALITY  → quality-tier    (falls back to balanced-tier → default-tier if absent)
+    #
+    # Mode inference thresholds:
+    #   QUALITY:  hasImages OR tokens ≥ 2000 OR messages ≥ 6
+    #   BALANCED: tokens ≥ 500  OR messages ≥ 3 OR hasSystemPrompt
+    #   COST:     everything else (short, simple, single-turn)
+    #
+    # The bandit (Step 6) will replace the inference thresholds with learned routing.
+    # ──────────────────────────────────────────────────────────────────────────
+    smart-routing-enabled: false     # set to true to enable blank-model smart routing
+    # default-tier: economy          # COST mode tier (also used for unknown model entry)
+    # balanced-tier: chat-smart      # BALANCED mode tier
+    # quality-tier: frontier         # QUALITY mode tier
+    # groups:
+    #   chat-smart:                      # callers send model: "chat-smart"
+    #     strategy: weighted-random      # ← switch to "bandit" to opt into adaptive routing
+    #     candidates:
+    #       - { provider: openai,    model: gpt-4o-mini,      weight: 7 }
+    #       - { provider: anthropic, model: claude-haiku-4-5, weight: 3 }
+    #
+    #   # Ordered tiers: when a group has no AVAILABLE candidate (none capable of the request, or all
+    #   # over budget), the request downgrades to `downgrade-to`. The group name is the tier name, so a
+    #   # catalogued model's `tier:` maps straight to a group. Last tier without downgrade-to → 4xx.
+    #   frontier:
+    #     strategy: latency
+    #     downgrade-to: balanced
+    #     candidates: [ { provider: openai, model: gpt-5.5 }, { provider: anthropic, model: opus-4.8 } ]
+    #   balanced:
+    #     strategy: cost
+    #     downgrade-to: economy
+    #     candidates: [ { provider: openai, model: gpt-4o-mini }, { provider: anthropic, model: claude-haiku-4-5 } ]
+    #   economy:
+    #     strategy: cost
+    #     candidates: [ { provider: ollama, model: llama3.3 } ]
 
     rules:
       # ── OpenAI ──────────────────────────────────────────────────────────────

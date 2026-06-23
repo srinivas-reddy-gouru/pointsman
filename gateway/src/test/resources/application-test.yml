@@ -26,6 +26,10 @@ spring:
       api-key: test-key
 
 illg:
+  auth:
+    # Existing /v1 tests send no key and must keep working as the "_anon" tenant. Auth-specific tests
+    # opt back into enforcement with @SpringBootTest(properties = "illg.auth.require-virtual-key=true").
+    require-virtual-key: false
   cache:
     # Pin the dependency-free backends so tests never need a Redis container or the MiniLM model,
     # regardless of what the app's application.yml selects for local/production runs.

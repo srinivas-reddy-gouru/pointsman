@@ -1,6 +1,7 @@
 package io.illg.gateway.api;
 
 import io.illg.gateway.exception.GatewayException;
+import io.illg.gateway.tenancy.AdminException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -61,6 +62,19 @@ public class GatewayExceptionHandler {
                 HttpStatus.resolve(ex.getHttpStatus()),
                 ex.getMessage(),
                 ex.getErrorType());
+    }
+
+    // ── Control-plane (admin API) errors ───────────────────────────────────────
+
+    /**
+     * Expected admin-API failures (unknown tenant/key → 404, duplicate username → 409). The status
+     * and type are carried on the exception, so an admin 404 never falls through to the global 502
+     * catch-all below. More specific than {@link Exception}, so it wins for {@link AdminException}.
+     */
+    @ExceptionHandler(AdminException.class)
+    public ResponseEntity<Map<String, Object>> handleAdmin(AdminException ex) {
+        log.warn("Admin API error [{}]: {}", ex.getStatus().value(), ex.getMessage());
+        return errorResponse(ex.getStatus(), ex.getMessage(), ex.getType());
     }
 
     // ── Request validation ─────────────────────────────────────────────────────

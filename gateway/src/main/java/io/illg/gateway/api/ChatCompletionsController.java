@@ -10,9 +10,19 @@ import io.illg.gateway.cache.ContextMode;
 import io.illg.gateway.cache.TemperatureMode;
 import io.illg.gateway.guardrail.GuardrailOverride;
 import io.illg.gateway.guardrail.GuardrailService;
+import io.illg.gateway.config.RoutingProperties;
+import io.illg.gateway.exception.ModelAccessDeniedException;
+import io.illg.gateway.exception.MissingModelException;
 import io.illg.gateway.observability.ProviderCallLogger;
 import io.illg.gateway.observability.RequestCorrelationFilter;
+import io.illg.gateway.routing.ModelResolver;
 import io.illg.gateway.routing.ModelRouter;
+import io.illg.gateway.routing.RequestProfile;
+import io.illg.gateway.routing.RoutingMode;
+import io.illg.gateway.tenancy.KeyLimitEnforcer;
+import io.illg.gateway.tenancy.UsageRecorder;
+import io.illg.gateway.tenancy.VirtualKeyAuthentication;
+import io.illg.gateway.tenancy.VirtualKeyPrincipal;
 import io.illg.gateway.streaming.StreamAccumulator;
 import io.illg.gateway.streaming.StreamingCacheReplayer;
 import jakarta.validation.Valid;
@@ -67,26 +77,38 @@ public class ChatCompletionsController {
     private static final long SSE_TIMEOUT_MS = 5 * 60 * 1_000L;
 
     private final ModelRouter            router;
+    private final ModelResolver          modelResolver;
+    private final RoutingProperties      routing;
     private final ObjectMapper           objectMapper;
     private final ProviderCallLogger     auditLogger;
     private final CacheService           cacheService;
     private final StreamingCacheReplayer streamReplayer;
     private final GuardrailService       guardrailService;
+    private final UsageRecorder          usageRecorder;
+    private final KeyLimitEnforcer       keyLimitEnforcer;
     private final boolean                streamingCacheEnabled;
 
     public ChatCompletionsController(ModelRouter router,
+                                     ModelResolver modelResolver,
+                                     RoutingProperties routing,
                                      ObjectMapper objectMapper,
                                      ProviderCallLogger auditLogger,
                                      CacheService cacheService,
                                      StreamingCacheReplayer streamReplayer,
                                      GuardrailService guardrailService,
+                                     UsageRecorder usageRecorder,
+                                     KeyLimitEnforcer keyLimitEnforcer,
                                      @Value("${illg.cache.streaming.enabled:true}") boolean streamingCacheEnabled) {
         this.router                = router;
+        this.modelResolver         = modelResolver;
+        this.routing               = routing;
         this.objectMapper          = objectMapper;
         this.auditLogger           = auditLogger;
         this.cacheService          = cacheService;
         this.streamReplayer        = streamReplayer;
         this.guardrailService      = guardrailService;
+        this.usageRecorder         = usageRecorder;
+        this.keyLimitEnforcer      = keyLimitEnforcer;
         this.streamingCacheEnabled = streamingCacheEnabled;
     }
 
@@ -103,7 +125,34 @@ public class ChatCompletionsController {
             @RequestHeader(value = "X-Cache-Temperature-Mode", required = false) String temperatureModeHeader,
             @RequestHeader(value = "X-Cache-Context-Mode", required = false) String contextModeHeader,
             @RequestHeader(value = "X-Guardrails", required = false) String guardrailsHeader,
+            @RequestHeader(value = "X-Routing-Mode", required = false) String routingModeHeader,
             jakarta.servlet.http.HttpServletResponse servletResponse) {
+
+        // Front-door model resolution: map a deprecated / typo / versioned / unknown / ABSENT model to a
+        // routable target before anything downstream (allow-list, budget, cache, routing) sees it — so the
+        // gateway never errors on an unfamiliar name. Echoed via X-Resolved-Model so it's never silent.
+        boolean modelWasBlank = request.model() == null || request.model().isBlank();
+        ModelResolver.Resolution resolved = modelResolver.resolve(request.model());
+        if (modelWasBlank && routing.smartRoutingEnabled()) {
+            // Smart routing supersedes the static default-tier for blank-model requests: pick the tier
+            // based on request signals (token count, images, message depth) rather than one static default.
+            request = handleBlankModel(request, routingModeHeader, servletResponse);
+        } else if (resolved.reason() == ModelResolver.Reason.BLANK) {
+            // Smart routing disabled and no default tier → callers must supply a model.
+            throw new MissingModelException();
+        } else {
+            if (resolved.rewritten()) {
+                String from = (resolved.original() == null || resolved.original().isBlank())
+                        ? "no model specified" : "\"" + resolved.original() + "\"";
+                log.info("model resolved: {} → '{}' ({})", from, resolved.model(), resolved.reason());
+                servletResponse.setHeader("X-Resolved-Model",
+                        resolved.model() + " (" + resolved.reason().name().toLowerCase(Locale.ROOT) + " from " + from + ")");
+                request = request.withModel(resolved.model());
+            }
+            if (resolved.preferredProvider() != null) {
+                MDC.put(ModelRouter.PREFERRED_PROVIDER, resolved.preferredProvider());  // soft in-family preference
+            }
+        }
 
         auditLogger.logRequest(request);
 
@@ -111,7 +160,17 @@ public class ChatCompletionsController {
         // multi-turn conversation context is embedded/scoped.
         TemperatureMode tempMode = TemperatureMode.parse(temperatureModeHeader);
         ContextMode ctxMode = ContextMode.parse(contextModeHeader);
-        String tenantId = resolveTenantId();
+
+        // Data-plane identity (set by VirtualKeyAuthFilter). The tenant scopes the cache + logs; the
+        // per-key model allow-list is enforced before any provider call (403 on a denied model).
+        VirtualKeyPrincipal key = currentKey();
+        if (key != null && !key.allowsModel(request.model())) {
+            throw new ModelAccessDeniedException(request.model());
+        }
+        // Budgets (402) + per-key rate limits (429), enforced before any provider call. Instance and
+        // per-model budgets apply even without auth; per-key/tenant budgets need a key.
+        keyLimitEnforcer.enforce(key, request.model());
+        String tenantId = resolveTenantId(key);
 
         // Per-request guardrail skip list (X-Guardrails). resolveOverride gates it behind the operator
         // opt-out flag, so an untrusted caller can't bypass guardrails when it's not allowed.
@@ -133,6 +192,7 @@ public class ChatCompletionsController {
                 log.debug("enforcing output guardrail active → buffer-and-replay this stream");
                 ChatCompletionResponse full = completeGuarded(req, tenantId, cc, tempMode, ctxMode, servletResponse, gOverride);
                 auditLogger.logResponse(req, full, 0);
+                recordUsage(key, full, wasCacheHit(servletResponse));
                 return streamReplayer.replay(full);
             }
 
@@ -143,12 +203,13 @@ public class ChatCompletionsController {
                 if (cached.hit()) {
                     setCacheHeaders(servletResponse, cached);
                     auditLogger.logResponse(req, cached.response(), 0);
+                    recordUsage(key, cached.response(), true);
                     return streamReplayer.replay(cached.response());
                 }
                 servletResponse.setHeader("X-Cache", "MISS");
-                return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode);
+                return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, key);
             }
-            return buildSseEmitter(req, null, null, null, null); // streaming cache disabled — passthrough
+            return buildSseEmitter(req, null, null, null, null, key); // streaming cache disabled — passthrough
         }
 
         log.debug("sync request model={}", req.model());
@@ -156,7 +217,36 @@ public class ChatCompletionsController {
         ChatCompletionResponse response = completeGuarded(req, tenantId, cc, tempMode, ctxMode, servletResponse, gOverride);
         long elapsed = System.currentTimeMillis() - start;
         auditLogger.logResponse(req, response, elapsed);
+        recordUsage(key, response, wasCacheHit(servletResponse));
         return response;
+    }
+
+    /**
+     * Handles a request with no model (BLANK reason from the resolver). When smart routing is enabled,
+     * analyzes the request and routes to the appropriate tier. Throws {@link MissingModelException}
+     * (400) when smart routing is disabled or no tier is configured for the chosen mode.
+     */
+    private ChatCompletionRequest handleBlankModel(ChatCompletionRequest request,
+                                                   String routingModeHeader,
+                                                   jakarta.servlet.http.HttpServletResponse servletResponse) {
+        if (!routing.smartRoutingEnabled()) {
+            throw new MissingModelException();   // operator has not enabled smart routing → 400
+        }
+        RequestProfile profile = RequestProfile.of(request);
+        // Caller may override the inferred mode via X-Routing-Mode: cost | balanced | quality.
+        RoutingMode mode = RoutingMode.parse(routingModeHeader);
+        if (mode == null) mode = profile.suggestedMode();
+
+        String tierName = routing.tierFor(mode);
+        if (tierName == null) {
+            throw new MissingModelException();   // smart routing enabled but no tier configured → 400
+        }
+        log.info("smart routing: no model provided, {} tokens, {} msgs → {} mode → tier '{}'",
+                profile.estimatedTokens(), profile.messageCount(), mode, tierName);
+        MDC.put("illg-routing-mode", mode.name().toLowerCase(Locale.ROOT));
+        servletResponse.setHeader("X-Routing-Mode", mode.name().toLowerCase(Locale.ROOT));
+        servletResponse.setHeader("X-Resolved-Model", tierName + " (smart:" + mode.name().toLowerCase(Locale.ROOT) + ")");
+        return request.withModel(tierName);
     }
 
     /**
@@ -191,13 +281,37 @@ public class ChatCompletionsController {
     }
 
     /**
-     * Resolves the tenant scope for cache keys from the MDC. Until auth lands (Week 4),
-     * {@link RequestCorrelationFilter} leaves the tenant blank, so we use the {@code "_anon"}
-     * placeholder — the tenant prefix is never absent (build-plan invariant #2).
+     * Resolves the tenant scope for cache keys. When a virtual key authenticated the request its
+     * tenant is authoritative; otherwise (anonymous requests, allowed only when
+     * {@code illg.auth.require-virtual-key=false}) we fall back to the MDC and finally to the
+     * {@code "_anon"} placeholder — so the tenant prefix is never absent (build-plan invariant #2).
      */
-    private static String resolveTenantId() {
+    private static String resolveTenantId(VirtualKeyPrincipal key) {
+        if (key != null) {
+            return key.tenantId();
+        }
         String t = MDC.get(RequestCorrelationFilter.MDC_TENANT_ID);
         return (t == null || t.isBlank()) ? "_anon" : t;
+    }
+
+    /** The virtual-key identity for the current request, or {@code null} if the request is anonymous. */
+    private static VirtualKeyPrincipal currentKey() {
+        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        return (auth instanceof VirtualKeyAuthentication vka) ? vka.principal() : null;
+    }
+
+    /** Records a billable usage event for an authenticated request (async, fail-safe; no-op if anonymous). */
+    private void recordUsage(VirtualKeyPrincipal key, ChatCompletionResponse response, boolean cacheHit) {
+        if (key == null || response == null) {
+            return;
+        }
+        usageRecorder.record(key, response.model(), response.usage(), cacheHit);
+    }
+
+    /** Whether the response was served from the semantic cache, read back from the {@code X-Cache} header. */
+    private static boolean wasCacheHit(jakarta.servlet.http.HttpServletResponse servletResponse) {
+        String header = servletResponse.getHeader("X-Cache");
+        return header != null && header.startsWith("HIT");
     }
 
     // ── Private helpers ────────────────────────────────────────────────────────
@@ -209,7 +323,7 @@ public class ChatCompletionsController {
      */
     private SseEmitter buildSseEmitter(ChatCompletionRequest request, String tenantId,
                                        CacheService.CacheControl cc, TemperatureMode tempMode,
-                                       ContextMode ctxMode) {
+                                       ContextMode ctxMode, VirtualKeyPrincipal key) {
         SseEmitter emitter       = new SseEmitter(SSE_TIMEOUT_MS);
         AtomicLong startMs       = new AtomicLong(System.currentTimeMillis());
         AtomicInteger chunkCount = new AtomicInteger(0);
@@ -265,7 +379,9 @@ public class ChatCompletionsController {
                                 emitter.complete();
                                 // Stream finished cleanly → write-through the assembled answer (fail-open).
                                 if (accumulator != null && accumulator.hasContent()) {
-                                    cacheService.store(request, accumulator.toResponse(), tenantId, cc, tempMode, ctxMode);
+                                    ChatCompletionResponse assembled = accumulator.toResponse();
+                                    cacheService.store(request, assembled, tenantId, cc, tempMode, ctxMode);
+                                    recordUsage(key, assembled, false);
                                 }
                             } catch (IOException e) {
                                 log.debug("Could not send [DONE] marker: {}", e.getMessage());

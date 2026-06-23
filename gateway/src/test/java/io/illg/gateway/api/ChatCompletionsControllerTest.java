@@ -199,6 +199,50 @@ class ChatCompletionsControllerTest {
     }
 
     @Test
+    void deprecatedModelAliasResolvesAtTheFrontDoorAndSetsHeader() {
+        // "gpt-4" is a deprecated alias → resolved to "gpt-4o" before routing → routes to OpenAI (WireMock).
+        openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(OPENAI_CHAT_RESPONSE)));
+
+        var body = Map.of(
+                "model",    "gpt-4",
+                "messages", List.of(Map.of("role", "user", "content", "Hello")),
+                "stream",   false
+        );
+
+        ResponseEntity<Map> response = postJson("/v1/chat/completions", body);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getHeaders().getFirst("X-Resolved-Model"))
+                .isNotNull()
+                .contains("gpt-4o")     // the model actually used
+                .contains("gpt-4");     // echoes the original — never a silent swap
+    }
+
+    @Test
+    void missingModelReturns400() {
+        // No model + no default-tier (test profile) → OpenAI-compatible 400 at the ingestion boundary.
+        var body = Map.of("messages", List.of(Map.of("role", "user", "content", "Hello")));
+        ResponseEntity<Map> response = postJson("/v1/chat/completions", body);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    void emptyStringModelReturns400() {
+        var body = Map.of("model", "", "messages", List.of(Map.of("role", "user", "content", "Hello")));
+        assertThat(postJson("/v1/chat/completions", body).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    void whitespaceOnlyModelReturns400() {
+        var body = Map.of("model", "   ", "messages", List.of(Map.of("role", "user", "content", "Hello")));
+        assertThat(postJson("/v1/chat/completions", body).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
     void streamingResponseHasEventStreamContentType() {
         // Arrange
         openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
