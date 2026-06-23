@@ -9,13 +9,28 @@ import io.illg.gateway.api.dto.ChatChunk;
 import io.illg.gateway.api.dto.ChatCompletionRequest;
 import io.illg.gateway.api.dto.ChatCompletionResponse;
 import io.illg.gateway.config.ProviderProperties;
-import io.illg.gateway.exception.ModelNotFoundException;
+import io.illg.gateway.exception.BudgetExceededException;
+import io.illg.gateway.exception.ModelCapabilityException;
+import io.illg.gateway.observability.RequestCorrelationFilter;
+import io.illg.gateway.routing.CandidateResolver.ResolvedGroup;
+import io.illg.gateway.routing.strategy.PriorityStrategy;
+import io.illg.gateway.routing.strategy.RouteCandidate;
+import io.illg.gateway.routing.strategy.RoutingContext;
+import io.illg.gateway.routing.strategy.RoutingDecision;
+import io.illg.gateway.routing.strategy.RoutingStrategyRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.SignalType;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -44,116 +59,107 @@ public class ModelRouter {
 
     private static final Logger log = LoggerFactory.getLogger(ModelRouter.class);
 
+    /** MDC key carrying the resolver's inferred provider family — a soft preference within a tier. */
+    public static final String PREFERRED_PROVIDER = "illg-preferred-provider";
+
     private final List<LlmProvider>      providers;
     private final RouterStrategy         routerStrategy;
     private final CircuitBreakerRegistry cbRegistry;
     private final RetryRegistry          retryRegistry;
     private final ProviderProperties     props;
     private final ModelAliasResolver     aliasResolver;
+    private final CandidateResolver      candidateResolver;
+    private final RoutingStrategyRegistry strategyRegistry;
+    private final DeploymentRegistry     deploymentRegistry;
+    private final RouteFilterChain       filterChain;
 
     public ModelRouter(List<LlmProvider> providers,
                        RouterStrategy routerStrategy,
                        CircuitBreakerRegistry cbRegistry,
                        RetryRegistry retryRegistry,
                        ProviderProperties props,
-                       ModelAliasResolver aliasResolver) {
-        this.providers      = providers;
-        this.routerStrategy = routerStrategy;
-        this.cbRegistry     = cbRegistry;
-        this.retryRegistry  = retryRegistry;
-        this.props          = props;
-        this.aliasResolver  = aliasResolver;
-        log.info("ModelRouter initialised with providers: {} | strategy: {}",
+                       ModelAliasResolver aliasResolver,
+                       CandidateResolver candidateResolver,
+                       RoutingStrategyRegistry strategyRegistry,
+                       DeploymentRegistry deploymentRegistry,
+                       RouteFilterChain filterChain) {
+        this.providers         = providers;
+        this.routerStrategy    = routerStrategy;
+        this.cbRegistry        = cbRegistry;
+        this.retryRegistry     = retryRegistry;
+        this.props             = props;
+        this.aliasResolver     = aliasResolver;
+        this.candidateResolver = candidateResolver;
+        this.strategyRegistry  = strategyRegistry;
+        this.deploymentRegistry = deploymentRegistry;
+        this.filterChain       = filterChain;
+        log.info("ModelRouter initialised with providers: {} | legacy strategy: {} | strategy ladder: {}",
                 providers.stream().map(LlmProvider::name).toList(),
-                routerStrategy.getClass().getSimpleName());
+                routerStrategy.getClass().getSimpleName(),
+                strategyRegistry.getDefault().name());
     }
 
     // ── Public API ─────────────────────────────────────────────────────────────
 
     /**
-     * Non-streaming: resolve alias → select primary provider → try each provider in
-     * fallback order.
+     * Non-streaming entry point. Every request — a configured group <em>or</em> a concrete model —
+     * resolves to a candidate set and runs the one pipeline: filter chain (constraint → budget →
+     * health) → strategy selection → execute with per-candidate fallback.
      *
-     * <h2>Alias resolution</h2>
-     * <p>Model names are first normalised via {@link ModelAliasResolver}: deprecated
-     * IDs (e.g. {@code claude-3-haiku-20240307}) and common aliases (e.g.
-     * {@code claude-haiku}) are mapped to their canonical equivalents before any
-     * routing decision is made.
-     *
-     * <h2>Intra-provider fallback on 404</h2>
-     * <p>When the <em>natural</em> provider for a model returns
-     * {@link ModelNotFoundException} — e.g. Anthropic for a {@code claude-*} model
-     * that turns out to be a typo ({@code claude-haiku-4-5-6}) — the router retries
-     * once on the <em>same</em> provider with its configured fallback model
-     * ({@code claude-haiku-4-5}) before cascading to an entirely different provider.
-     * This avoids returning a GPT response when the caller clearly intended Claude.
-     *
-     * <h2>Non-retryable errors</h2>
-     * <p>Context-window exceeded, content-policy, invalid request, and authentication
-     * errors short-circuit the chain immediately — the same prompt would fail at every
-     * provider for the same reason.
+     * <p>A concrete model becomes a candidate set via {@link #concreteRoute}: the natural provider with
+     * the requested model, then the other providers with their configured fallback models, chosen by the
+     * {@code priority} strategy (so the requested model is tried first). Model-name normalisation
+     * (deprecated / versioned / unknown ids) is handled upstream at the front door
+     * ({@code ChatCompletionsController} → {@link ModelResolver}); this method assumes a resolved name.
      */
     public ChatCompletionResponse complete(ChatCompletionRequest request) {
-        // Step 1 — normalise the model name via the alias map
-        ChatCompletionRequest resolvedRequest = resolveAlias(request);
+        return routeAcrossTiers(request, group -> completeViaGroup(request, group));
+    }
 
-        LlmProvider primary = selectPrimary(resolvedRequest.model());
-        List<LlmProvider> chain = buildFallbackChain(primary);
-
-        Exception lastException = null;
-        for (LlmProvider provider : chain) {
-            ChatCompletionRequest effectiveReq = substituteModel(resolvedRequest, provider);
+    /**
+     * Runs the routing executor over the entry group, moving to another tier when a group has no
+     * <em>available</em> candidate — by <b>direction of failure</b>:
+     * <ul>
+     *   <li><b>capability gap</b> ({@link ModelCapabilityException}, no model can do the request) →
+     *       <b>escalate up</b> to a more-capable tier; the fix is a tier that <em>has</em> the
+     *       capability, which is almost always higher, not cheaper.</li>
+     *   <li><b>over budget</b> ({@link BudgetExceededException}, none affordable) → <b>downgrade down</b>
+     *       to a cheaper tier.</li>
+     * </ul>
+     * Only when the whole reachable chain is exhausted does the last tier's reason (422 / 402) propagate.
+     * A visited set guards against cycles and bounds the traversal (each tier is tried at most once).
+     */
+    private <T> T routeAcrossTiers(ChatCompletionRequest request, Function<ResolvedGroup, T> executor) {
+        ResolvedGroup group = resolveRoute(request.model());
+        Set<String> visited = new HashSet<>();
+        RuntimeException unavailable = null;
+        while (group != null && visited.add(group.name())) {
             try {
-                return resilientComplete(provider, effectiveReq);
-
-            } catch (ModelNotFoundException mnfe) {
-                // 404 on the natural provider for this model family → try same-provider fallback
-                // before cross-provider cascade (handles typos like "claude-haiku-4-5-6")
-                log.warn("[{}] model='{}' not found — attempting same-provider fallback",
-                        provider.name(), effectiveReq.model());
-                lastException = mnfe;
-
-                if (provider.supports(effectiveReq.model())) {
-                    String fallback = getFallbackModelForProvider(provider.name());
-                    if (!fallback.equals(effectiveReq.model())) {
-                        log.info("[{}] retrying with fallback model '{}' before cross-provider cascade",
-                                provider.name(), fallback);
-                        try {
-                            return resilientComplete(provider, withModel(effectiveReq, fallback));
-                        } catch (io.illg.gateway.exception.GatewayException retryGe) {
-                            log.warn("[{}] same-provider retry failed [{}]: {}",
-                                    provider.name(), retryGe.getClass().getSimpleName(), retryGe.getMessage());
-                            lastException = retryGe;
-                            if (!retryGe.isRetryable()) {
-                                log.debug("Non-retryable error on same-provider retry — aborting chain");
-                                break;
-                            }
-                        } catch (Exception retryEx) {
-                            log.warn("[{}] same-provider retry threw unexpected exception: {}",
-                                    provider.name(), retryEx.getMessage());
-                            lastException = retryEx;
-                        }
-                    }
+                return executor.apply(group);
+            } catch (ModelCapabilityException e) {
+                unavailable = e;
+                ResolvedGroup up = candidateResolver.escalationTarget(group.name()).orElse(null);
+                if (up != null) {
+                    log.info("[tier '{}'] no capable candidate → escalate up to '{}'", group.name(), up.name());
                 }
-                // Continue to next provider in the chain
-
-            } catch (io.illg.gateway.exception.GatewayException ge) {
-                log.warn("Provider {} failed for model={} [{}]: {}",
-                        provider.name(), effectiveReq.model(),
-                        ge.getClass().getSimpleName(), ge.getMessage());
-                lastException = ge;
-                if (!ge.isRetryable()) {
-                    log.debug("Error is non-retryable — skipping remaining fallback providers");
-                    break;
+                group = up;
+            } catch (BudgetExceededException e) {
+                unavailable = e;
+                ResolvedGroup down = nextTier(group);
+                if (down != null) {
+                    log.info("[tier '{}'] all over budget → downgrade to '{}'", group.name(), group.downgradeTo());
                 }
-            } catch (Exception ex) {
-                log.warn("Provider {} failed for model={}: {}",
-                        provider.name(), effectiveReq.model(), ex.getMessage());
-                lastException = ex;
+                group = down;
             }
         }
-        throw new RuntimeException("All providers exhausted. Last error: "
-                + (lastException != null ? lastException.getMessage() : "unknown"), lastException);
+        throw unavailable != null ? unavailable
+                : new RuntimeException("No routing candidates available for '" + request.model() + "'");
+    }
+
+    /** The next cheaper tier to try, resolved from {@code downgrade-to}, or {@code null} if there is none. */
+    private ResolvedGroup nextTier(ResolvedGroup group) {
+        String to = group.downgradeTo();
+        return (to == null || to.isBlank()) ? null : candidateResolver.resolve(to).orElse(null);
     }
 
     /**
@@ -164,13 +170,132 @@ public class ModelRouter {
      * can return a non-streaming fallback or an error SSE event.
      */
     public Flux<ChatChunk> stream(ChatCompletionRequest request) {
-        ChatCompletionRequest resolvedRequest = resolveAlias(request);
-        LlmProvider primary = selectPrimary(resolvedRequest.model());
-        log.debug("stream via provider={} model={}", primary.name(), resolvedRequest.model());
-        CircuitBreaker cb = cbRegistry.circuitBreaker(primary.name());
-        // resilience4j-reactor uses the Flux.transform operator pattern
-        return primary.stream(resolvedRequest)
-                .transform(CircuitBreakerOperator.of(cb));
+        // The filter chain runs synchronously inside streamViaGroup (before the Flux is built), so an
+        // unavailable tier throws here and re-tiers — no mid-stream change once bytes are flowing.
+        return routeAcrossTiers(request, group -> streamViaGroup(request, group));
+    }
+
+    // ── Model-group routing (strategy ladder) ──────────────────────────────────
+
+    /**
+     * Routes via a configured model group: the group's strategy picks a primary candidate, then the
+     * router executes it and falls back through the remaining candidates (in configured order) on a
+     * retryable failure — the same error taxonomy as the legacy path ({@code isRetryable()}).
+     */
+    private ChatCompletionResponse completeViaGroup(ChatCompletionRequest request, ResolvedGroup group) {
+        // The pluggable filter chain narrows the candidates (constraint → budget → health → …) before selection.
+        List<RouteCandidate> candidates =
+                filterChain.apply(group.candidates(), new RouteContext(request, request.model()));
+        RoutingDecision decision = decide(request, group, candidates);
+        log.info("[group '{}'] strategy={} chose {} (decisionId={})",
+                request.model(), decision.strategy(), decision.candidate().id(), decision.decisionId());
+
+        List<RouteCandidate> chain = chainFrom(candidates, decision.candidate());
+        Exception lastException = null;
+        for (RouteCandidate candidate : chain) {
+            LlmProvider provider = providerByName(candidate.providerName());
+            if (provider == null) {
+                log.warn("[group] candidate {} references unknown provider '{}' — skipping",
+                        candidate.id(), candidate.providerName());
+                continue;
+            }
+            ChatCompletionRequest effective = withModel(request, candidate.model());
+            // Feed the deployment registry that least-busy / latency strategies read: hold an in-flight
+            // slot for the call and record its duration. The registry records latency on success only.
+            deploymentRegistry.started(candidate.id());
+            long startNanos = System.nanoTime();
+            boolean success = false;
+            try {
+                ChatCompletionResponse response = resilientComplete(provider, effective);
+                success = true;
+                return response;
+            } catch (io.illg.gateway.exception.GatewayException ge) {
+                log.warn("[group] candidate {} failed [{}]: {}",
+                        candidate.id(), ge.getClass().getSimpleName(), ge.getMessage());
+                lastException = ge;
+                if (!ge.isRetryable()) {
+                    break;   // same prompt would fail at every candidate for the same reason
+                }
+            } catch (Exception ex) {
+                log.warn("[group] candidate {} failed: {}", candidate.id(), ex.getMessage());
+                lastException = ex;
+            } finally {
+                deploymentRegistry.finished(candidate.id(), millisSince(startNanos), success);
+            }
+        }
+        throw new RuntimeException("All routing candidates exhausted. Last error: "
+                + (lastException != null ? lastException.getMessage() : "unknown"), lastException);
+    }
+
+    /** Streaming group route: pick one candidate via the strategy and stream from it (no mid-stream fallback). */
+    private Flux<ChatChunk> streamViaGroup(ChatCompletionRequest request, ResolvedGroup group) {
+        List<RouteCandidate> candidates =
+                filterChain.apply(group.candidates(), new RouteContext(request, request.model()));
+        RoutingDecision decision = decide(request, group, candidates);
+        RouteCandidate candidate = decision.candidate();
+        LlmProvider provider = providerByName(candidate.providerName());
+        if (provider == null) {
+            return Flux.error(new RuntimeException(
+                    "Group candidate " + candidate.id() + " references unknown provider '"
+                            + candidate.providerName() + "'"));
+        }
+        log.debug("[group '{}'] stream via {} (decisionId={})",
+                request.model(), candidate.id(), decision.decisionId());
+        CircuitBreaker cb = cbRegistry.circuitBreaker(provider.name());
+        // Track the registry over the stream's lifecycle: take an in-flight slot on subscribe and
+        // release it on any terminal signal, recording latency only when the stream completed cleanly.
+        // Lazily (doOnSubscribe) so a Flux that's never subscribed never leaks an in-flight slot.
+        AtomicLong startNanos = new AtomicLong();
+        return provider.stream(withModel(request, candidate.model()))
+                .transform(CircuitBreakerOperator.of(cb))
+                .doOnSubscribe(s -> {
+                    deploymentRegistry.started(candidate.id());
+                    startNanos.set(System.nanoTime());
+                })
+                .doFinally(signal -> deploymentRegistry.finished(
+                        candidate.id(), millisSince(startNanos.get()), signal == SignalType.ON_COMPLETE));
+    }
+
+    /** Elapsed wall-clock milliseconds since a {@code System.nanoTime()} mark. */
+    private static long millisSince(long startNanos) {
+        return (System.nanoTime() - startNanos) / 1_000_000;
+    }
+
+    /** The chosen candidate first, then the remaining candidates in their configured order. */
+    private static List<RouteCandidate> chainFrom(List<RouteCandidate> candidates, RouteCandidate chosen) {
+        List<RouteCandidate> chain = new ArrayList<>();
+        chain.add(chosen);
+        candidates.stream().filter(c -> !c.id().equals(chosen.id())).forEach(chain::add);
+        return chain;
+    }
+
+    private LlmProvider providerByName(String name) {
+        return providers.stream().filter(p -> p.name().equals(name)).findFirst().orElse(null);
+    }
+
+    /** The tenant for the current request from the MDC ({@code "_anon"} when auth is disabled). */
+    private static String currentTenant() {
+        return MDC.get(RequestCorrelationFilter.MDC_TENANT_ID);
+    }
+
+    /**
+     * Chooses a candidate. Soft <b>family preference</b> first: when an unknown model entered this tier,
+     * the resolver recorded its inferred provider family (e.g. {@code gpt-9-ultra} → {@code openai}); if a
+     * candidate from that family survived the filters, prefer it so the request stays in-family. Otherwise
+     * the tier's configured strategy decides.
+     */
+    private RoutingDecision decide(ChatCompletionRequest request, ResolvedGroup group, List<RouteCandidate> candidates) {
+        String preferred = MDC.get(PREFERRED_PROVIDER);
+        if (preferred != null && !preferred.isBlank()) {
+            RouteCandidate match = candidates.stream()
+                    .filter(c -> preferred.equals(c.providerName()))
+                    .findFirst().orElse(null);
+            if (match != null) {
+                return RoutingDecision.of(match, "family-preference");
+            }
+        }
+        return strategyRegistry.get(group.strategyName())
+                .select(RoutingContext.of(request.model(), currentTenant()), candidates);
     }
 
     // ── Provider selection ─────────────────────────────────────────────────────
@@ -192,57 +317,45 @@ public class ModelRouter {
                 });
     }
 
-    /** Returns [primary, ...remaining providers in registration order]. */
-    private List<LlmProvider> buildFallbackChain(LlmProvider primary) {
-        List<LlmProvider> chain = new java.util.ArrayList<>();
-        chain.add(primary);
+    /**
+     * Resolves any requested model to a routable candidate set: a configured group's candidates + its
+     * strategy, or — for a concrete model — {@link #concreteRoute}. Every request runs the same pipeline
+     * from here.
+     */
+    private ResolvedGroup resolveRoute(String model) {
+        return candidateResolver.resolve(model).orElseGet(() -> concreteRoute(model));
+    }
+
+    /**
+     * Turns a concrete model into a candidate set: the natural provider serving the requested model
+     * first (the {@code priority} head), then every other provider with its configured fallback model
+     * (e.g. Ollama can't serve a {@code claude-*} model → {@code llama3.2}). This replaces the old
+     * legacy fallback chain — the filter chain and per-candidate fallback in {@link #completeViaGroup}
+     * now do the work, so concrete-model requests get the constraint/budget/health filters too.
+     */
+    private ResolvedGroup concreteRoute(String requestedModel) {
+        String model = aliasResolver.resolve(requestedModel);
+        LlmProvider primary = selectPrimary(model);
+        List<RouteCandidate> candidates = new ArrayList<>();
+        candidates.add(RouteCandidate.of(primary.name(), substitutedModel(primary, model)));
         providers.stream()
                 .filter(p -> !p.name().equals(primary.name()))
-                .forEach(chain::add);
-        return chain;
+                .forEach(p -> candidates.add(RouteCandidate.of(p.name(), substitutedModel(p, model))));
+        return new ResolvedGroup(model, candidates, PriorityStrategy.NAME, null);
     }
 
-    /**
-     * If this provider is NOT the natural home for the requested model,
-     * substitute the provider's configured fallback model.
-     *
-     * <p>Example: when Ollama receives a {@code claude-*} request as part of the
-     * fallback chain, it cannot serve that model; substitute with {@code llama3.2}.
-     */
-    private ChatCompletionRequest substituteModel(ChatCompletionRequest req, LlmProvider provider) {
-        if (provider.supports(req.model())) {
-            return req;
-        }
-        String fallbackModel = getFallbackModelForProvider(provider.name());
-        log.debug("Substituting model '{}' with '{}' for provider {}",
-                req.model(), fallbackModel, provider.name());
-        return withModel(req, fallbackModel);
+    /** The model to send to {@code provider}: the requested model if it serves it, else its fallback model. */
+    private String substitutedModel(LlmProvider provider, String model) {
+        return provider.supports(model) ? model : getFallbackModelForProvider(provider.name());
     }
 
-    /**
-     * Returns the configured fallback model for the given provider name.
-     * Used both by {@link #substituteModel} and by the intra-provider 404 retry.
-     */
+    /** The configured fallback model for the given provider name; used by {@link #concreteRoute}. */
     private String getFallbackModelForProvider(String providerName) {
         return switch (providerName) {
             case "anthropic" -> props.anthropicFallbackModel();
             case "ollama"    -> props.ollamaFallbackModel();
             default          -> props.openaiFallbackModel();
         };
-    }
-
-    /**
-     * Resolves the model alias (if any) before routing.
-     * Returns the original request unchanged when no alias exists.
-     */
-    private ChatCompletionRequest resolveAlias(ChatCompletionRequest req) {
-        String original  = req.model();
-        String canonical = aliasResolver.resolve(original);
-        if (canonical != null && !canonical.equals(original)) {
-            log.info("Model alias resolved: '{}' → '{}'", original, canonical);
-            return withModel(req, canonical);
-        }
-        return req;
     }
 
     /** Creates a copy of {@code req} with only the model field replaced. */

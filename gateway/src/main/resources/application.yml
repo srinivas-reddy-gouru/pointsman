@@ -90,6 +90,71 @@ illg:
     anthropic-fallback-model: claude-haiku-4-5
     ollama-fallback-model: llama3.2
 
+  # ── Per-model token pricing (USD per 1,000 tokens) ──
+  # Turns each request's token usage into a cost on its UsageEvent, which budgets draw down from.
+  # A model with no entry costs 0 (usage still recorded, no budget impact). Keep these current —
+  # the values below are illustrative starting points. Local Ollama models are free (omitted).
+  pricing:
+    models:
+      gpt-4o-mini:       { input-per-1k: 0.00015, output-per-1k: 0.0006 }
+      gpt-4o:            { input-per-1k: 0.0025,  output-per-1k: 0.01 }
+      claude-haiku-4-5:  { input-per-1k: 0.001,   output-per-1k: 0.005 }
+      claude-sonnet-4-6: { input-per-1k: 0.003,   output-per-1k: 0.015 }
+
+  # ── Budgets (identity-free; work WITHOUT auth) ──
+  # Plan spend across LLMs with no keys: an instance-wide cap and per-model caps. Enforced before any
+  # provider call (402 when reached). These compose with per-key/tenant budgets (auth) — every budget
+  # that applies must pass. Absent = no cap. Needs the usage ledger (Postgres). reset: DAILY|WEEKLY|MONTHLY.
+  budgets:
+    # Where spend is counted (the SpendCounter backend):
+    #   ledger (default) → query the usage ledger directly on every check. Exact, no cache, one query
+    #                      per check. Correct for a single instance; needs no Redis.
+    #   redis            → a shared atomic counter (INCRBYFLOAT per request, window-keyed). Fast AND
+    #                      exact AND correct across instances — the multi-instance answer. Uses
+    #                      spring.data.redis.* and falls back to the ledger if Redis is unreachable.
+    counter-backend: ledger
+    redis:
+      # TTL applied when a Redis counter key is seeded. Only has to outlive the longest budget window
+      # (monthly) so an active key never expires mid-window; its job is to evict abandoned keys after a
+      # window rolls over. Default 40 days.
+      key-ttl-seconds: 3456000
+    # How long a tenant's budget *config* (the cap amount) is cached — i.e. how quickly an admin's
+    # change to a tenant budget takes effect. This caches the cap, not spend, so it never causes overspend.
+    tenant-config-ttl-seconds: 30
+  #   instance: { amount-usd: 200, reset: MONTHLY }   # whole-gateway monthly cap
+  #   models:
+  #     gpt-5.5:  { amount-usd: 50,  reset: MONTHLY }
+  #     opus-4.8: { amount-usd: 100 }                  # reset defaults to MONTHLY
+
+  # ── Auth & virtual keys (Week 4) ──
+  # Control-plane admins are real accounts in the `users` table (bcrypt). Virtual keys authenticate
+  # /v1/** data-plane traffic and carry per-key scope (allowed models + budget). See docs (Week 4).
+  auth:
+    # Require a valid virtual key on every /v1/** request. Default true (secure). When true a request
+    # with no key gets 401; when false it proceeds anonymously as the "_anon" tenant (handy for a local
+    # no-auth trial — the test profile sets this false). A present-but-invalid key is ALWAYS 401.
+    require-virtual-key: true
+    # How long an authenticated key lookup is cached (seconds). Bounds how long a revoked key keeps
+    # working; expiry is always checked live. Lower = faster revocation, more DB reads.
+    key-cache-ttl-seconds: 30
+    # The shared "default key" used for keyless traffic when require-virtual-key=false (the Kong
+    # anonymous-consumer pattern): every unauthenticated request acts as this one identity, so budgets,
+    # rate limits, model allow-list, and usage recording all apply through the normal per-key path.
+    # All fields optional (absent = no limit). Ignored when require-virtual-key=true.
+    # default-key:
+    #   budget-usd: 200
+    #   budget-reset: MONTHLY
+    #   rate-limit-rpm: 600
+    #   rate-limit-tpm: 200000
+    #   allowed-models: []          # empty = all models
+    # First-run admin. Seeded by BootstrapAdminSeeder ONLY when the users table is empty, so a fresh
+    # deployment isn't locked out of its own admin API. Once any account exists this is ignored — it
+    # never overwrites. Credentials come from the environment (invariant #5); never commit them.
+    # Leave both blank (the default) in dev/test: no admin is seeded and a warning is logged.
+    bootstrap:
+      username: ${ILLG_ADMIN_USERNAME:}
+      password: ${ILLG_ADMIN_PASSWORD:}
+
   # ── Guardrails (see docs/guardrails.md) ──
   # Plug-and-play request/response rule chain. Each rule is auto-discovered (implements Guardrail).
   # Per-rule: enabled (default true) + mode (enforce | monitor — monitor logs/flags but never blocks).

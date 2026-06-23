@@ -2,7 +2,6 @@ package io.illg.gateway.api.dto;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 
 import java.util.List;
@@ -19,7 +18,8 @@ import java.util.List;
  * ensuring forward-compatibility with newer OpenAI client versions.
  */
 public record ChatCompletionRequest(
-    @NotBlank(message = "model must not be blank")
+    // Optional at the DTO level so a missing model reaches the resolver: it routes to the configured
+    // default-tier when set, otherwise the controller returns an OpenAI-compatible 400 (model required).
     String model,
 
     @NotEmpty(message = "messages must not be empty")
@@ -37,5 +37,10 @@ public record ChatCompletionRequest(
     /** Null-safe convenience accessor so callers don't have to box-check everywhere. */
     public boolean isStreaming() {
         return Boolean.TRUE.equals(stream);
+    }
+
+    /** A copy with the model replaced — used after front-door resolution; everything else preserved. */
+    public ChatCompletionRequest withModel(String newModel) {
+        return new ChatCompletionRequest(newModel, messages, maxTokens, temperature, stream);
     }
 }

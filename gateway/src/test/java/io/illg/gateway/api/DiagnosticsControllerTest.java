@@ -1,9 +1,12 @@
 package io.illg.gateway.api;
 
+import io.illg.gateway.tenancy.AuthProperties;
+import io.illg.gateway.tenancy.VirtualKeyAuthenticator;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.hamcrest.Matchers.*;
@@ -26,6 +29,13 @@ class DiagnosticsControllerTest {
 
     @Autowired
     MockMvc mockMvc;
+
+    // SecurityConfig's filter chain depends on the data-plane authenticator + AuthProperties; the slice
+    // doesn't load those beans, so supply mocks. /internal/** is skipped by the filter anyway.
+    @MockitoBean
+    VirtualKeyAuthenticator virtualKeyAuthenticator;
+    @MockitoBean
+    AuthProperties authProperties;
 
     @Test
     void threadInfoReturns200() throws Exception {

@@ -1,8 +1,11 @@
 package io.illg.gateway.config;
 
+import io.illg.gateway.routing.RoutingMode;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * YAML-driven routing rules that map model-name patterns to provider names.
@@ -39,7 +42,13 @@ import java.util.List;
 @ConfigurationProperties(prefix = "illg.routing")
 public record RoutingProperties(
         List<RoutingRule> rules,
-        String defaultProvider
+        String defaultProvider,
+        Map<String, ModelGroup> groups,
+        // Smart routing — tier names for each RoutingMode (blank-model path)
+        String defaultTier,
+        String balancedTier,
+        String qualityTier,
+        boolean smartRoutingEnabled
 ) {
 
     /**
@@ -51,9 +60,90 @@ public record RoutingProperties(
             List<String> patterns
     ) {}
 
-    /** Apply defaults when values are absent from YAML. */
+    /**
+     * A <b>model group</b>: a logical model name that resolves to several candidate deployments, which
+     * the configured {@code strategy} (from the routing strategy ladder) chooses between per request.
+     *
+     * <pre>
+     * illg:
+     *   routing:
+     *     groups:
+     *       chat-smart:
+     *         strategy: weighted-random
+     *         candidates:
+     *           - { provider: openai,    model: gpt-4o-mini,       weight: 7 }
+     *           - { provider: anthropic, model: claude-haiku-4-5,  weight: 3 }
+     * </pre>
+     *
+     * A request whose model name is <em>not</em> a configured group keeps the existing
+     * provider-by-rules routing untouched.
+     */
+    public record ModelGroup(
+            String strategy,
+            List<Candidate> candidates,
+            String downgradeTo
+    ) {
+        /** Marks the canonical constructor for binding, since the convenience constructor below adds a second. */
+        @ConstructorBinding
+        public ModelGroup {
+        }
+
+        /** Convenience for tests / simple groups with no tier-downgrade chain. */
+        public ModelGroup(String strategy, List<Candidate> candidates) {
+            this(strategy, candidates, null);
+        }
+    }
+
+    /** One deployment in a {@link ModelGroup}: a provider, the concrete model, and a routing weight. */
+    public record Candidate(
+            String provider,
+            String model,
+            Integer weight
+    ) {}
+
+    /**
+     * Apply defaults when values are absent from YAML. Annotated {@code @ConstructorBinding} so Spring
+     * uses this canonical constructor for {@code @ConfigurationProperties} binding despite the
+     * convenience constructor below (otherwise the two constructors make binding ambiguous).
+     */
+    @ConstructorBinding
     public RoutingProperties {
         if (defaultProvider == null || defaultProvider.isBlank()) defaultProvider = "openai";
         if (rules == null) rules = List.of();
+        if (groups == null) groups = Map.of();
+    }
+
+    /**
+     * The tier group name to route to for the given {@link RoutingMode}, with graceful cascading
+     * fallback: QUALITY → BALANCED → COST. Returns {@code null} if no tier is configured at all.
+     */
+    public String tierFor(RoutingMode mode) {
+        return switch (mode) {
+            case QUALITY  -> firstNonBlank(qualityTier, balancedTier, defaultTier);
+            case BALANCED -> firstNonBlank(balancedTier, defaultTier);
+            case COST     -> blankToNull(defaultTier);
+        };
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String v : values) {
+            String t = blankToNull(v);
+            if (t != null) return t;
+        }
+        return null;
+    }
+
+    private static String blankToNull(String s) {
+        return (s == null || s.isBlank()) ? null : s.trim();
+    }
+
+    /** Convenience for tests/simple configs without model groups or smart routing. */
+    public RoutingProperties(List<RoutingRule> rules, String defaultProvider) {
+        this(rules, defaultProvider, Map.of(), null, null, null, false);
+    }
+
+    /** Convenience for tests/simple configs with groups but without smart routing. */
+    public RoutingProperties(List<RoutingRule> rules, String defaultProvider, Map<String, ModelGroup> groups) {
+        this(rules, defaultProvider, groups, null, null, null, false);
     }
 }
