@@ -14,12 +14,10 @@ import org.springframework.stereotype.Component;
  * <h2>Rules</h2>
  * <ol>
  *   <li><b>Only when empty.</b> The account is created solely if the {@code users} table has zero
- *       rows. Once any account exists — including one an operator created and then renamed or whose
- *       password they changed — the seeder never runs again and never overwrites anything.</li>
+ *       rows. Once any account exists the seeder never runs again and never overwrites anything.</li>
  *   <li><b>Only when configured.</b> If {@code illg.auth.bootstrap.username/password} are unset, the
- *       seeder creates nothing and logs a prominent warning describing the resulting lock-out and how
- *       to resolve it. This keeps test/CI contexts (which set no credentials) free of a phantom admin
- *       while making the misconfiguration obvious in a real deployment.</li>
+ *       seeder creates nothing and logs a prominent warning. This keeps test/CI contexts (which set
+ *       no credentials) free of a phantom admin while making the misconfiguration obvious.</li>
  *   <li><b>Password is hashed, never logged.</b> The raw password (from the environment, per
  *       invariant&nbsp;#5) is bcrypt-encoded before storage; only the username is logged.</li>
  * </ol>
@@ -32,11 +30,11 @@ public class BootstrapAdminSeeder implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(BootstrapAdminSeeder.class);
 
-    private final AdminUserRepository users;
+    private final UserRepository users;
     private final PasswordEncoder passwordEncoder;
     private final AuthProperties.Bootstrap bootstrap;
 
-    public BootstrapAdminSeeder(AdminUserRepository users,
+    public BootstrapAdminSeeder(UserRepository users,
                                 PasswordEncoder passwordEncoder,
                                 AuthProperties authProperties) {
         this.users = users;
@@ -60,15 +58,15 @@ public class BootstrapAdminSeeder implements ApplicationRunner {
 
         try {
             // Belt-and-braces against a race on parallel startup: count()==0 was checked above, but
-            // the unique username constraint is the real guarantee. Skip if it somehow now exists.
+            // the unique username constraint is the real guarantee.
             if (users.existsByUsername(bootstrap.username())) {
                 log.debug("Bootstrap admin '{}' already exists, skipping", bootstrap.username());
                 return;
             }
-            AdminUser admin = new AdminUser(
+            User admin = new User(
                     bootstrap.username(),
                     passwordEncoder.encode(bootstrap.password()),
-                    Role.ADMIN);
+                    Role.ADMIN);   // global ADMIN — tenantId is null
             users.save(admin);
             log.info("Seeded bootstrap admin account '{}' (role ADMIN). "
                     + "Change its password after first login.", admin.getUsername());

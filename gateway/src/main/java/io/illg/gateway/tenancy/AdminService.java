@@ -11,7 +11,7 @@ import java.util.UUID;
 
 /**
  * Control-plane operations behind the {@code /admin/**} API: provisioning tenants, issuing and
- * revoking virtual keys, and managing admin accounts. Holds all the transactional boundaries and
+ * revoking virtual keys, and managing user accounts. Holds all the transactional boundaries and
  * the invariants the REST layer must not bypass (tenant-must-exist, username-must-be-unique), and
  * is the single place a raw virtual key is ever produced.
  */
@@ -20,12 +20,12 @@ public class AdminService {
 
     private final TenantRepository tenants;
     private final VirtualKeyRepository keys;
-    private final AdminUserRepository users;
+    private final UserRepository users;
     private final VirtualKeyFactory keyFactory;
     private final PasswordEncoder passwordEncoder;
     private final VirtualKeyAuthenticator authenticator;
 
-    public AdminService(TenantRepository tenants, VirtualKeyRepository keys, AdminUserRepository users,
+    public AdminService(TenantRepository tenants, VirtualKeyRepository keys, UserRepository users,
                         VirtualKeyFactory keyFactory, PasswordEncoder passwordEncoder,
                         VirtualKeyAuthenticator authenticator) {
         this.tenants = tenants;
@@ -69,7 +69,7 @@ public class AdminService {
         VirtualKey key = new VirtualKey(tenant.getId(), generated.keyHash(), generated.keyPrefix(), spec.label());
         key.setAllowedModels(spec.allowedModels());
         key.setBudgetUsd(spec.budgetUsd());
-        key.setBudgetReset(spec.budgetReset());          // null → defaults to MONTHLY in the setter
+        key.setBudgetReset(spec.budgetReset());
         key.setRateLimitRpm(spec.rateLimitRpm());
         key.setRateLimitTpm(spec.rateLimitTpm());
         key.setExpiresAt(spec.expiresAt());
@@ -92,26 +92,33 @@ public class AdminService {
                 .orElseThrow(() -> AdminException.notFound("No virtual key with id " + keyId));
         key.setRevoked(true);
         keys.save(key);
-        // Drop the key from the auth cache so the revocation is effective immediately, rather than
-        // lingering until the 30s lookup-cache TTL expires.
+        // Drop the key from the auth cache so revocation is effective immediately.
         authenticator.evict(key.getKeyHash());
     }
 
-    // ── Admin accounts ──────────────────────────────────────────────────────────
+    // ── User accounts ──────────────────────────────────────────────────────────
 
+    /**
+     * Creates a new control-plane account.
+     *
+     * @param tenantId the tenant to scope this account to; {@code null} for a global ADMIN account.
+     *                 Must be non-null for {@link Role#TENANT_ADMIN} and {@link Role#VIEWER}.
+     */
     @Transactional
-    public AdminUser createUser(String username, String rawPassword, Role role) {
+    public User createUser(String username, String rawPassword, Role role, UUID tenantId) {
         if (users.existsByUsername(username)) {
             throw AdminException.conflict("An account named '" + username + "' already exists");
         }
-        return users.save(new AdminUser(
+        Role effectiveRole = role == null ? Role.ADMIN : role;
+        return users.save(new User(
                 username,
                 passwordEncoder.encode(rawPassword),
-                role == null ? Role.ADMIN : role));
+                effectiveRole,
+                tenantId));
     }
 
     @Transactional(readOnly = true)
-    public List<AdminUser> listUsers() {
+    public List<User> listUsers() {
         return users.findAll();
     }
 
@@ -120,8 +127,8 @@ public class AdminService {
      * serves both "enable/disable" and "reset password" without separate endpoints.
      */
     @Transactional
-    public AdminUser updateUser(UUID userId, Boolean enabled, String newRawPassword) {
-        AdminUser account = users.findById(userId)
+    public User updateUser(UUID userId, Boolean enabled, String newRawPassword) {
+        User account = users.findById(userId)
                 .orElseThrow(() -> AdminException.notFound("No account with id " + userId));
         if (enabled != null) {
             account.setEnabled(enabled);

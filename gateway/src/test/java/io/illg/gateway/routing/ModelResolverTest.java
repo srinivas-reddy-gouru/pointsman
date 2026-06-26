@@ -45,10 +45,10 @@ class ModelResolverTest {
                     "chat-smart", new ModelGroup("weighted-random", List.of(
                             new Candidate("openai", "gpt-4o-mini", 1),
                             new Candidate("anthropic", "claude-haiku-4-5", 1))),
-                    "economy", new ModelGroup("cost", List.of(
+                    "economy", new ModelGroup("cost-based", List.of(
                             new Candidate("ollama", "llama3.3", 1),
                             new Candidate("openai", "gpt-4o-mini", 1))),
-                    "frontier", new ModelGroup("latency", List.of(
+                    "frontier", new ModelGroup("latency-based", List.of(
                             new Candidate("openai", "gpt-5.5", 1),
                             new Candidate("anthropic", "opus-4.8", 1)))));
 

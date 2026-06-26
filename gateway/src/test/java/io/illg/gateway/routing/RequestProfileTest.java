@@ -306,7 +306,7 @@ class RequestProfileTest {
         }
 
         private static RoutingProperties routing(String def, String bal, String qual) {
-            return new RoutingProperties(List.of(), "openai", Map.of(), def, bal, qual, false);
+            return new RoutingProperties(List.of(), "openai", Map.of(), def, bal, qual, false, Map.of());
         }
     }
 }

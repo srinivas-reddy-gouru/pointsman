@@ -6,6 +6,7 @@ import io.illg.gateway.api.dto.ContentPart;
 import io.illg.gateway.config.CatalogProperties;
 import io.illg.gateway.config.ModelAliasProperties;
 import io.illg.gateway.config.RoutingProperties;
+import io.illg.gateway.exception.ContextWindowExceededException;
 import io.illg.gateway.exception.ModelCapabilityException;
 import io.illg.gateway.routing.strategy.RouteCandidate;
 import io.illg.gateway.tenancy.PricingProperties;
@@ -29,7 +30,17 @@ class ConstraintFilterTest {
                     "llama3.3", meta(List.of("text"))))));             // text-only; claude is uncatalogued
 
     private static CatalogProperties.ModelMetadata meta(List<String> modality) {
-        return new CatalogProperties.ModelMetadata(null, null, "economy", null, modality, 128000, List.of(), List.of());
+        return meta(modality, 128000);
+    }
+
+    private static CatalogProperties.ModelMetadata meta(List<String> modality, Integer context) {
+        return new CatalogProperties.ModelMetadata(null, null, "economy", null, modality, context, List.of(), List.of());
+    }
+
+    /** A request whose total message text is exactly {@code chars} characters long. */
+    private static ChatCompletionRequest requestWithChars(int chars) {
+        return new ChatCompletionRequest("g",
+                List.of(new ChatMessage("user", "a".repeat(chars))), null, null, false);
     }
 
     private static final RouteCandidate GPT = RouteCandidate.of("openai", "gpt-4o-mini");      // vision
@@ -65,5 +76,84 @@ class ConstraintFilterTest {
                 .isInstanceOf(ModelCapabilityException.class)
                 .hasMessageContaining("image")
                 .hasMessageContaining("vision-group");
+    }
+
+    // ── Context window gate ───────────────────────────────────────────────────
+
+    @Test
+    void contextWindowKeepsAllWhenRequestFits() {
+        // 400 chars → 100 estimated tokens; model context = 1000 → fits
+        ConstraintFilter f = filterWith("small-model", meta(List.of("text"), 1000));
+        RouteCandidate c = RouteCandidate.of("openai", "small-model");
+        assertThat(f.apply(List.of(c), new RouteContext(requestWithChars(400), "g")))
+                .containsExactly(c);
+    }
+
+    @Test
+    void contextWindowDropsModelThatIsTooSmall() {
+        // 4400 chars → 1100 estimated tokens; tiny-model context=1000 → dropped; big-model context=128000 → kept
+        ConstraintFilter f = filterWith(
+                "tiny-model", meta(List.of("text"), 1000),
+                "big-model",  meta(List.of("text"), 128000));
+        RouteCandidate tiny = RouteCandidate.of("openai", "tiny-model");
+        RouteCandidate big  = RouteCandidate.of("openai", "big-model");
+
+        assertThat(f.apply(List.of(tiny, big), new RouteContext(requestWithChars(4400), "g")))
+                .containsExactly(big);
+    }
+
+    @Test
+    void contextWindowKeepsUncataloguedModel() {
+        // Model not in catalog at all — unknown beats wrong; must be kept even for large requests
+        ConstraintFilter f = filterWith("known-model", meta(List.of("text"), 100));
+        RouteCandidate unknown = RouteCandidate.of("ollama", "uncatalogued-model");
+
+        assertThat(f.apply(List.of(unknown), new RouteContext(requestWithChars(4400), "g")))
+                .containsExactly(unknown);
+    }
+
+    @Test
+    void contextWindowKeepsModelWithNullContext() {
+        // Model in catalog but context field is null (unspecified) → keep regardless of request size
+        ConstraintFilter f = filterWith("no-ctx-model", meta(List.of("text"), null));
+        RouteCandidate c = RouteCandidate.of("openai", "no-ctx-model");
+
+        assertThat(f.apply(List.of(c), new RouteContext(requestWithChars(40_000), "g")))
+                .containsExactly(c);
+    }
+
+    @Test
+    void contextWindowThrowsWhenAllCandidatesExceedLimit() {
+        // 4400 chars → 1100 estimated tokens; both models are smaller than that
+        ConstraintFilter f = filterWith(
+                "model-a", meta(List.of("text"), 500),
+                "model-b", meta(List.of("text"), 1000));
+        RouteCandidate a = RouteCandidate.of("openai", "model-a");
+        RouteCandidate b = RouteCandidate.of("openai", "model-b");
+
+        assertThatThrownBy(() -> f.apply(List.of(a, b), new RouteContext(requestWithChars(4400), "chat-group")))
+                .isInstanceOf(ContextWindowExceededException.class)
+                .hasMessageContaining("chat-group")
+                .hasMessageContaining("1100")    // estimated tokens
+                .hasMessageContaining("1000");   // largest available window
+    }
+
+    // ── Helpers ───────────────────────────────────────────────────────────────
+
+    private static ConstraintFilter filterWith(String model, CatalogProperties.ModelMetadata m) {
+        return new ConstraintFilter(catalog(Map.of(model, m)));
+    }
+
+    private static ConstraintFilter filterWith(String m1, CatalogProperties.ModelMetadata meta1,
+                                               String m2, CatalogProperties.ModelMetadata meta2) {
+        return new ConstraintFilter(catalog(Map.of(m1, meta1, m2, meta2)));
+    }
+
+    private static ModelCatalog catalog(Map<String, CatalogProperties.ModelMetadata> models) {
+        return new ModelCatalog(
+                new RoutingProperties(List.of(), "openai", Map.of()),
+                new PricingProperties(Map.of()),
+                new ModelAliasProperties(Map.of()),
+                new CatalogProperties(models));
     }
 }

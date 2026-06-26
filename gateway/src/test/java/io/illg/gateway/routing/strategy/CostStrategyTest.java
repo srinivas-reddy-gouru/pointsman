@@ -29,7 +29,7 @@ class CostStrategyTest {
     void cheapestPricedCandidateWins() {
         RoutingDecision d = strategy.select(CTX, List.of(CLAUDE, GPT));
         assertThat(d.candidate()).isEqualTo(GPT);
-        assertThat(d.strategy()).isEqualTo("cost");
+        assertThat(d.strategy()).isEqualTo("cost-based");
         assertThat(d.decisionId()).isNotBlank();
     }
 

@@ -27,7 +27,7 @@ class TenancyRepositoryTest {
     TenantRepository tenants;
 
     @Autowired
-    AdminUserRepository users;
+    UserRepository users;
 
     @Autowired
     VirtualKeyRepository keys;
@@ -43,17 +43,30 @@ class TenancyRepositoryTest {
     }
 
     @Test
-    void findsAdminUserByUsername() {
-        users.save(new AdminUser("root", "$2a$hash", Role.ADMIN));
+    void findsUserByUsername() {
+        users.save(new User("root", "$2a$hash", Role.ADMIN));
 
         assertThat(users.existsByUsername("root")).isTrue();
-        Optional<AdminUser> found = users.findByUsername("root");
+        Optional<User> found = users.findByUsername("root");
         assertThat(found).get()
                 .satisfies(u -> {
                     assertThat(u.getRole()).isEqualTo(Role.ADMIN);
+                    assertThat(u.getTenantId()).isNull();   // global ADMIN
                     assertThat(u.isEnabled()).isTrue();
                 });
         assertThat(users.findByUsername("nobody")).isEmpty();
+    }
+
+    @Test
+    void findsTenantScopedUsersByTenantId() {
+        UUID tid = UUID.randomUUID();
+        users.save(new User("alice", "$2a$hash", Role.TENANT_ADMIN, tid));
+        users.save(new User("bob", "$2a$hash", Role.VIEWER, tid));
+        users.save(new User("root", "$2a$hash", Role.ADMIN));   // global — null tenantId
+
+        List<User> scoped = users.findByTenantId(tid);
+        assertThat(scoped).hasSize(2)
+                .extracting(User::getUsername).containsExactlyInAnyOrder("alice", "bob");
     }
 
     @Test
@@ -70,7 +83,6 @@ class TenancyRepositoryTest {
         VirtualKey loaded = found.get();
         assertThat(loaded.getTenantId()).isEqualTo(tenant.getId());
         assertThat(loaded.getKeyPrefix()).isEqualTo("ab12cd34");
-        // The @ElementCollection allow-list round-trips through its child table.
         assertThat(loaded.getAllowedModels()).containsExactlyInAnyOrder("gpt-4o-mini", "claude-haiku-4-5");
         assertThat(loaded.getBudgetUsd()).isEqualByComparingTo("100.00");
         assertThat(loaded.getRateLimitRpm()).isEqualTo(600);
@@ -92,7 +104,7 @@ class TenancyRepositoryTest {
     void activeAndModelScopeLogic() {
         VirtualKey unrestricted = new VirtualKey(UUID.randomUUID(), "h", "p", null);
         assertThat(unrestricted.isActive(Instant.now())).isTrue();
-        assertThat(unrestricted.allowsModel("anything")).isTrue();   // empty allow-list = all
+        assertThat(unrestricted.allowsModel("anything")).isTrue();
 
         VirtualKey scoped = new VirtualKey(UUID.randomUUID(), "h2", "p2", null);
         scoped.setAllowedModels(List.of("gpt-4o-mini"));

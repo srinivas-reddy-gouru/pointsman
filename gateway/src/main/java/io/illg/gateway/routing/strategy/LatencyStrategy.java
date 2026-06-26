@@ -1,31 +1,49 @@
 package io.illg.gateway.routing.strategy;
 
 import io.illg.gateway.routing.DeploymentRegistry;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
-import java.util.OptionalDouble;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * Latency-based load balancing: routes to the candidate with the lowest rolling (EWMA) latency, read
- * from the {@link DeploymentRegistry}.
+ * Latency-based load balancing using the <b>Peak EWMA</b> algorithm (Finagle / Twitter RPC),
+ * extended with a configurable buffer zone.
  *
- * <h2>Cold-start / recovery probing</h2>
- * <p>A candidate with no latency sample yet is <b>probed first</b> — selected ahead of any measured one
- * — so every deployment earns a measurement before greedy ranking kicks in. Without this, a pure
- * "lowest latency" rule would never try an unmeasured (new or just-recovered) deployment, and would herd
- * all traffic onto whichever it happened to measure first. Once all candidates are measured, it picks
- * the genuine minimum; ties keep the higher-priority (earlier) candidate.
+ * <h2>Algorithm</h2>
+ * <ol>
+ *   <li><b>Cold-start probe</b> — any unmeasured candidate is returned immediately so every
+ *       deployment earns a latency sample before scoring kicks in.</li>
+ *   <li><b>Peak EWMA score</b> — {@code score = ewmaLatency × (1 + inFlight)}.
+ *       Folding in-flight count into the score naturally penalises an overloaded provider even
+ *       when its EWMA is still fast, solving both pile-on <em>and</em> queue-depth build-up in one
+ *       formula.</li>
+ *   <li><b>Buffer zone</b> — a candidate pool is built from all deployments whose score falls
+ *       within {@code minScore + minScore × latencyBufferMultiplier} (default 1.5 → "within 250%
+ *       of the best score"). This prevents all traffic herding onto the single winner when scores
+ *       are close.</li>
+ *   <li><b>Random pick</b> from the pool — spreads load across roughly-equivalent candidates while
+ *       still excluding genuinely slow or congested ones.</li>
+ * </ol>
+ *
+ * <h2>Configuration</h2>
+ * <pre>
+ * illg.routing.latency-buffer-multiplier: 1.5   # default; raise to spread more, lower to be stricter
+ * </pre>
  */
 @Component
 public class LatencyStrategy implements RoutingStrategy {
 
-    public static final String NAME = "latency";
+    public static final String NAME = "latency-based";
 
     private final DeploymentRegistry registry;
+    private final double bufferMultiplier;
 
-    public LatencyStrategy(DeploymentRegistry registry) {
-        this.registry = registry;
+    public LatencyStrategy(DeploymentRegistry registry,
+                           @Value("${illg.routing.latency-buffer-multiplier:1.5}") double bufferMultiplier) {
+        this.registry        = registry;
+        this.bufferMultiplier = bufferMultiplier;
     }
 
     @Override
@@ -35,19 +53,32 @@ public class LatencyStrategy implements RoutingStrategy {
 
     @Override
     public RoutingDecision select(RoutingContext context, List<RouteCandidate> candidates) {
-        RouteCandidate best = null;
-        double bestMillis = Double.MAX_VALUE;
-        for (RouteCandidate candidate : candidates) {
-            OptionalDouble latency = registry.latencyMillis(candidate.id());
-            if (latency.isEmpty()) {
-                return RoutingDecision.of(candidate, NAME);   // unmeasured → probe it to earn a sample
-            }
-            if (latency.getAsDouble() < bestMillis) {         // strict: ties keep the earlier candidate
-                bestMillis = latency.getAsDouble();
-                best = candidate;
+        // Step 1 — cold-start probe: return the first unmeasured candidate immediately.
+        for (RouteCandidate c : candidates) {
+            if (registry.latencyMillis(c.id()).isEmpty()) {
+                return RoutingDecision.of(c, NAME);
             }
         }
-        // All measured: best is set. (Guard keeps the never-null contract regardless.)
-        return RoutingDecision.of(best != null ? best : candidates.get(0), NAME);
+
+        // Step 2 — Peak EWMA: score = ewmaLatency × (1 + inFlight)
+        double minScore = candidates.stream()
+                .mapToDouble(this::peakScore)
+                .min()
+                .orElse(0);
+
+        // Step 3 — buffer zone: admit all candidates within (minScore × bufferMultiplier) of the best
+        double threshold = minScore + minScore * bufferMultiplier;
+        List<RouteCandidate> pool = candidates.stream()
+                .filter(c -> peakScore(c) <= threshold)
+                .toList();
+
+        // Step 4 — random pick from the pool
+        return RoutingDecision.of(pool.get(ThreadLocalRandom.current().nextInt(pool.size())), NAME);
+    }
+
+    /** Peak EWMA score — lower is better. Unmeasured candidates score MAX_VALUE (cold-start guard). */
+    private double peakScore(RouteCandidate c) {
+        double latency = registry.latencyMillis(c.id()).orElse(Double.MAX_VALUE);
+        return latency * (1 + registry.inFlight(c.id()));
     }
 }

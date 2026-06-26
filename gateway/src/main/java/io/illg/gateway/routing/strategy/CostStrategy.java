@@ -19,7 +19,7 @@ import java.util.List;
 @Component
 public class CostStrategy implements RoutingStrategy {
 
-    public static final String NAME = "cost";
+    public static final String NAME = "cost-based";
 
     /** Nominal call used purely to turn per-1k rates into one comparable number; cancels out in ranking. */
     private static final int NOMINAL_TOKENS = 1000;

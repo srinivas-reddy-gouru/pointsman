@@ -87,6 +87,7 @@ public class ChatCompletionsController {
     private final UsageRecorder          usageRecorder;
     private final KeyLimitEnforcer       keyLimitEnforcer;
     private final boolean                streamingCacheEnabled;
+    private final io.illg.gateway.routing.SemanticGroupRouter semanticGroupRouter;
 
     public ChatCompletionsController(ModelRouter router,
                                      ModelResolver modelResolver,
@@ -98,7 +99,8 @@ public class ChatCompletionsController {
                                      GuardrailService guardrailService,
                                      UsageRecorder usageRecorder,
                                      KeyLimitEnforcer keyLimitEnforcer,
-                                     @Value("${illg.cache.streaming.enabled:true}") boolean streamingCacheEnabled) {
+                                     @Value("${illg.cache.streaming.enabled:true}") boolean streamingCacheEnabled,
+                                     io.illg.gateway.routing.SemanticGroupRouter semanticGroupRouter) {
         this.router                = router;
         this.modelResolver         = modelResolver;
         this.routing               = routing;
@@ -110,6 +112,7 @@ public class ChatCompletionsController {
         this.usageRecorder         = usageRecorder;
         this.keyLimitEnforcer      = keyLimitEnforcer;
         this.streamingCacheEnabled = streamingCacheEnabled;
+        this.semanticGroupRouter   = semanticGroupRouter;
     }
 
     /**
@@ -126,6 +129,7 @@ public class ChatCompletionsController {
             @RequestHeader(value = "X-Cache-Context-Mode", required = false) String contextModeHeader,
             @RequestHeader(value = "X-Guardrails", required = false) String guardrailsHeader,
             @RequestHeader(value = "X-Routing-Mode", required = false) String routingModeHeader,
+            @RequestHeader Map<String, String> allHeaders,
             jakarta.servlet.http.HttpServletResponse servletResponse) {
 
         // Front-door model resolution: map a deprecated / typo / versioned / unknown / ABSENT model to a
@@ -190,15 +194,14 @@ public class ChatCompletionsController {
             // buffer the full (guarded) response and replay it as SSE instead of streaming live.
             if (guardrailService.requiresStreamBuffering(gOverride)) {
                 log.debug("enforcing output guardrail active → buffer-and-replay this stream");
-                ChatCompletionResponse full = completeGuarded(req, tenantId, cc, tempMode, ctxMode, servletResponse, gOverride);
+                ChatCompletionResponse full = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
+                        servletResponse, gOverride, allHeaders);
                 auditLogger.logResponse(req, full, 0);
                 recordUsage(key, full, wasCacheHit(servletResponse));
                 return streamReplayer.replay(full);
             }
 
             if (streamingCacheEnabled) {
-                // A stream hit can be served from any cached answer (transport-agnostic key): replay it
-                // as SSE chunks. On a miss, tee the provider stream → forward + accumulate → store.
                 CacheResult cached = cacheService.lookup(req, tenantId, cc, tempMode, ctxMode);
                 if (cached.hit()) {
                     setCacheHeaders(servletResponse, cached);
@@ -207,14 +210,15 @@ public class ChatCompletionsController {
                     return streamReplayer.replay(cached.response());
                 }
                 servletResponse.setHeader("X-Cache", "MISS");
-                return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, key);
+                return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, key, allHeaders);
             }
-            return buildSseEmitter(req, null, null, null, null, key); // streaming cache disabled — passthrough
+            return buildSseEmitter(req, null, null, null, null, key, allHeaders);
         }
 
         log.debug("sync request model={}", req.model());
         long start = System.currentTimeMillis();
-        ChatCompletionResponse response = completeGuarded(req, tenantId, cc, tempMode, ctxMode, servletResponse, gOverride);
+        ChatCompletionResponse response = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
+                servletResponse, gOverride, allHeaders);
         long elapsed = System.currentTimeMillis() - start;
         auditLogger.logResponse(req, response, elapsed);
         recordUsage(key, response, wasCacheHit(servletResponse));
@@ -222,24 +226,45 @@ public class ChatCompletionsController {
     }
 
     /**
-     * Handles a request with no model (BLANK reason from the resolver). When smart routing is enabled,
-     * analyzes the request and routes to the appropriate tier. Throws {@link MissingModelException}
-     * (400) when smart routing is disabled or no tier is configured for the chosen mode.
+     * Handles a request with no model (BLANK reason from the resolver). Priority order:
+     * <ol>
+     *   <li>Semantic routing — if any groups have {@code description:} fields, pick the one whose
+     *       description best matches the user's prompt (cosine similarity ≥ threshold).</li>
+     *   <li>Tier-based smart routing — uses request signals (token count, images, message depth)
+     *       to pick a configured tier ({@code defaultTier} / {@code balancedTier} / {@code qualityTier}).</li>
+     * </ol>
+     * Throws {@link MissingModelException} (400) when smart routing is disabled or no tier is configured.
      */
     private ChatCompletionRequest handleBlankModel(ChatCompletionRequest request,
                                                    String routingModeHeader,
                                                    jakarta.servlet.http.HttpServletResponse servletResponse) {
         if (!routing.smartRoutingEnabled()) {
-            throw new MissingModelException();   // operator has not enabled smart routing → 400
+            throw new MissingModelException();
         }
+
+        // 1. Try semantic routing first
+        if (semanticGroupRouter != null && request.messages() != null) {
+            java.util.Optional<io.illg.gateway.routing.SemanticGroupRouter.SemanticMatch> match =
+                    semanticGroupRouter.resolveGroup(request.messages());
+            if (match.isPresent()) {
+                String group = match.get().groupName();
+                double score = match.get().score();
+                log.info("semantic routing: matched group '{}' (score={})", group, score);
+                servletResponse.setHeader("X-Resolved-Model", group + " (semantic)");
+                servletResponse.setHeader("X-Semantic-Group", group);
+                servletResponse.setHeader("X-Semantic-Score", String.format(Locale.ROOT, "%.4f", score));
+                return request.withModel(group);
+            }
+        }
+
+        // 2. Fall back to tier-based smart routing
         RequestProfile profile = RequestProfile.of(request);
-        // Caller may override the inferred mode via X-Routing-Mode: cost | balanced | quality.
         RoutingMode mode = RoutingMode.parse(routingModeHeader);
         if (mode == null) mode = profile.suggestedMode();
 
         String tierName = routing.tierFor(mode);
         if (tierName == null) {
-            throw new MissingModelException();   // smart routing enabled but no tier configured → 400
+            throw new MissingModelException();
         }
         log.info("smart routing: no model provided, {} tokens, {} msgs → {} mode → tier '{}'",
                 profile.estimatedTokens(), profile.messageCount(), mode, tierName);
@@ -259,17 +284,17 @@ public class ChatCompletionsController {
                                                    CacheService.CacheControl cc, TemperatureMode tempMode,
                                                    ContextMode ctxMode,
                                                    jakarta.servlet.http.HttpServletResponse servletResponse,
-                                                   GuardrailOverride gOverride) {
+                                                   GuardrailOverride gOverride,
+                                                   Map<String, String> requestHeaders) {
         CacheResult cached = cacheService.lookup(req, tenantId, cc, tempMode, ctxMode);
         if (cached.hit()) {
             setCacheHeaders(servletResponse, cached);
             return guardrailService.applyOutput(cached.response(), req, tenantId, gOverride);
         }
         servletResponse.setHeader("X-Cache", "MISS");
-        // Single-flight shares one provider call; OUTPUT guardrails run inside the supplier so the
-        // write-through stored response is already redacted/guarded (not the raw provider response).
         return cacheService.computeWithSingleFlight(req, tenantId, cc, tempMode, ctxMode,
-                () -> guardrailService.applyOutput(router.complete(req), req, tenantId, gOverride));
+                () -> guardrailService.applyOutput(
+                        router.complete(req, requestHeaders), req, tenantId, gOverride));
     }
 
     private static void setCacheHeaders(jakarta.servlet.http.HttpServletResponse servletResponse, CacheResult cached) {
@@ -323,22 +348,18 @@ public class ChatCompletionsController {
      */
     private SseEmitter buildSseEmitter(ChatCompletionRequest request, String tenantId,
                                        CacheService.CacheControl cc, TemperatureMode tempMode,
-                                       ContextMode ctxMode, VirtualKeyPrincipal key) {
+                                       ContextMode ctxMode, VirtualKeyPrincipal key,
+                                       Map<String, String> requestHeaders) {
         SseEmitter emitter       = new SseEmitter(SSE_TIMEOUT_MS);
         AtomicLong startMs       = new AtomicLong(System.currentTimeMillis());
         AtomicInteger chunkCount = new AtomicInteger(0);
         StreamAccumulator accumulator = tenantId != null ? new StreamAccumulator() : null;
 
-        // Capture the MDC context map while we are still on the request thread
-        // (RequestCorrelationFilter has already populated requestId / tenantId).
-        // Reactor subscription callbacks execute on a different thread and will not
-        // inherit this thread's ThreadLocal MDC state — we restore the snapshot
-        // manually at the top of each callback and clear it in a finally block.
         final Map<String, String> mdcSnapshot = MDC.getCopyOfContextMap();
 
         auditLogger.logStreamStart(request);
 
-        Disposable subscription = router.stream(request)
+        Disposable subscription = router.stream(request, requestHeaders)
                 .subscribe(
                         chunk -> {
                             restoreMdc(mdcSnapshot);

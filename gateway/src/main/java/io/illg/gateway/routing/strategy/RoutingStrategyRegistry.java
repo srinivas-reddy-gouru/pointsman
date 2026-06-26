@@ -3,6 +3,7 @@ package io.illg.gateway.routing.strategy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.cloud.context.config.annotation.RefreshScope;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -20,6 +21,7 @@ import java.util.stream.Collectors;
  * itself defaulting to {@code weighted-random}), so a typo degrades to a safe strategy rather than failing.
  */
 @Component
+@RefreshScope
 public class RoutingStrategyRegistry {
 
     private static final Logger log = LoggerFactory.getLogger(RoutingStrategyRegistry.class);

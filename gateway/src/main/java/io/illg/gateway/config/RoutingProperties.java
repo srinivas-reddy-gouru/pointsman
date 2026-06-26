@@ -48,7 +48,9 @@ public record RoutingProperties(
         String defaultTier,
         String balancedTier,
         String qualityTier,
-        boolean smartRoutingEnabled
+        boolean smartRoutingEnabled,
+        // Per-provider outbound rate-limit thresholds for ProviderHealthRegistry
+        Map<String, ProviderRateLimit> providerLimits
 ) {
 
     /**
@@ -70,6 +72,8 @@ public record RoutingProperties(
      *     groups:
      *       chat-smart:
      *         strategy: weighted-random
+     *         when: "#headers['X-Priority'] == 'high'"
+     *         description: "Fast multi-provider chat for low-latency use cases"
      *         candidates:
      *           - { provider: openai,    model: gpt-4o-mini,       weight: 7 }
      *           - { provider: anthropic, model: claude-haiku-4-5,  weight: 3 }
@@ -77,22 +81,52 @@ public record RoutingProperties(
      *
      * A request whose model name is <em>not</em> a configured group keeps the existing
      * provider-by-rules routing untouched.
+     *
+     * <p>{@code when} is a SpEL expression evaluated per-request — see
+     * {@link io.illg.gateway.routing.WhenExpressionEvaluator}. If it evaluates to {@code false},
+     * the group is skipped and the request falls through to provider-by-rules routing.
+     *
+     * <p>{@code description} is used by semantic routing: an embedding of this text is compared to
+     * the embedding of the user's prompt to select the best group for blank-model requests.
      */
     public record ModelGroup(
             String strategy,
             List<Candidate> candidates,
-            String downgradeTo
+            String downgradeTo,
+            String when,
+            String description
     ) {
         /** Marks the canonical constructor for binding, since the convenience constructor below adds a second. */
         @ConstructorBinding
         public ModelGroup {
         }
 
-        /** Convenience for tests / simple groups with no tier-downgrade chain. */
+        /** Convenience for tests / simple groups with no tier-downgrade chain or conditional/semantic fields. */
         public ModelGroup(String strategy, List<Candidate> candidates) {
-            this(strategy, candidates, null);
+            this(strategy, candidates, null, null, null);
+        }
+
+        /** Convenience for tests / configs with a downgrade-to chain but no when/description. */
+        public ModelGroup(String strategy, List<Candidate> candidates, String downgradeTo) {
+            this(strategy, candidates, downgradeTo, null, null);
         }
     }
+
+    /**
+     * Per-provider outbound rate-limit thresholds used by {@link io.illg.gateway.routing.ProviderHealthRegistry}.
+     * A provider is considered at capacity when its rolling 60-second usage exceeds 90% of these limits.
+     *
+     * <pre>
+     * illg:
+     *   routing:
+     *     provider-limits:
+     *       openai:     { tpm: 150000, rpm: 3000 }
+     *       anthropic:  { tpm: 100000, rpm: 2000 }
+     * </pre>
+     *
+     * Missing or zero values mean no limit is tracked for that dimension.
+     */
+    public record ProviderRateLimit(long tpm, long rpm) {}
 
     /** One deployment in a {@link ModelGroup}: a provider, the concrete model, and a routing weight. */
     public record Candidate(
@@ -111,6 +145,7 @@ public record RoutingProperties(
         if (defaultProvider == null || defaultProvider.isBlank()) defaultProvider = "openai";
         if (rules == null) rules = List.of();
         if (groups == null) groups = Map.of();
+        if (providerLimits == null) providerLimits = Map.of();
     }
 
     /**
@@ -139,11 +174,11 @@ public record RoutingProperties(
 
     /** Convenience for tests/simple configs without model groups or smart routing. */
     public RoutingProperties(List<RoutingRule> rules, String defaultProvider) {
-        this(rules, defaultProvider, Map.of(), null, null, null, false);
+        this(rules, defaultProvider, Map.of(), null, null, null, false, Map.of());
     }
 
     /** Convenience for tests/simple configs with groups but without smart routing. */
     public RoutingProperties(List<RoutingRule> rules, String defaultProvider, Map<String, ModelGroup> groups) {
-        this(rules, defaultProvider, groups, null, null, null, false);
+        this(rules, defaultProvider, groups, null, null, null, false, Map.of());
     }
 }

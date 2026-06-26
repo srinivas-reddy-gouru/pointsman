@@ -8,9 +8,11 @@ import io.github.resilience4j.retry.RetryRegistry;
 import io.illg.gateway.api.dto.ChatChunk;
 import io.illg.gateway.api.dto.ChatCompletionRequest;
 import io.illg.gateway.api.dto.ChatCompletionResponse;
+import io.illg.gateway.api.dto.ChatMessage;
 import io.illg.gateway.config.ProviderProperties;
 import io.illg.gateway.exception.BudgetExceededException;
 import io.illg.gateway.exception.ModelCapabilityException;
+import io.illg.gateway.exception.RateLimitException;
 import io.illg.gateway.observability.RequestCorrelationFilter;
 import io.illg.gateway.routing.CandidateResolver.ResolvedGroup;
 import io.illg.gateway.routing.strategy.PriorityStrategy;
@@ -28,6 +30,8 @@ import reactor.core.publisher.SignalType;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
@@ -62,16 +66,19 @@ public class ModelRouter {
     /** MDC key carrying the resolver's inferred provider family — a soft preference within a tier. */
     public static final String PREFERRED_PROVIDER = "illg-preferred-provider";
 
-    private final List<LlmProvider>      providers;
-    private final RouterStrategy         routerStrategy;
-    private final CircuitBreakerRegistry cbRegistry;
-    private final RetryRegistry          retryRegistry;
-    private final ProviderProperties     props;
-    private final ModelAliasResolver     aliasResolver;
-    private final CandidateResolver      candidateResolver;
+    private final List<LlmProvider>       providers;
+    private final RouterStrategy          routerStrategy;
+    private final CircuitBreakerRegistry  cbRegistry;
+    private final RetryRegistry           retryRegistry;
+    private final ProviderProperties      props;
+    private final ModelAliasResolver      aliasResolver;
+    private final CandidateResolver       candidateResolver;
     private final RoutingStrategyRegistry strategyRegistry;
-    private final DeploymentRegistry     deploymentRegistry;
-    private final RouteFilterChain       filterChain;
+    private final DeploymentRegistry      deploymentRegistry;
+    private final RouteFilterChain        filterChain;
+    private final ProviderHealthRegistry  healthRegistry;
+    private final CooldownCache           cooldownCache;
+    private final SemanticGroupRouter     semanticGroupRouter;   // null when no groups have descriptions
 
     public ModelRouter(List<LlmProvider> providers,
                        RouterStrategy routerStrategy,
@@ -82,17 +89,23 @@ public class ModelRouter {
                        CandidateResolver candidateResolver,
                        RoutingStrategyRegistry strategyRegistry,
                        DeploymentRegistry deploymentRegistry,
-                       RouteFilterChain filterChain) {
-        this.providers         = providers;
-        this.routerStrategy    = routerStrategy;
-        this.cbRegistry        = cbRegistry;
-        this.retryRegistry     = retryRegistry;
-        this.props             = props;
-        this.aliasResolver     = aliasResolver;
-        this.candidateResolver = candidateResolver;
-        this.strategyRegistry  = strategyRegistry;
-        this.deploymentRegistry = deploymentRegistry;
-        this.filterChain       = filterChain;
+                       RouteFilterChain filterChain,
+                       ProviderHealthRegistry healthRegistry,
+                       CooldownCache cooldownCache,
+                       SemanticGroupRouter semanticGroupRouter) {
+        this.providers           = providers;
+        this.routerStrategy      = routerStrategy;
+        this.cbRegistry          = cbRegistry;
+        this.retryRegistry       = retryRegistry;
+        this.props               = props;
+        this.aliasResolver       = aliasResolver;
+        this.candidateResolver   = candidateResolver;
+        this.strategyRegistry    = strategyRegistry;
+        this.deploymentRegistry  = deploymentRegistry;
+        this.filterChain         = filterChain;
+        this.healthRegistry      = healthRegistry;
+        this.cooldownCache       = cooldownCache;
+        this.semanticGroupRouter = semanticGroupRouter;
         log.info("ModelRouter initialised with providers: {} | legacy strategy: {} | strategy ladder: {}",
                 providers.stream().map(LlmProvider::name).toList(),
                 routerStrategy.getClass().getSimpleName(),
@@ -106,31 +119,28 @@ public class ModelRouter {
      * resolves to a candidate set and runs the one pipeline: filter chain (constraint → budget →
      * health) → strategy selection → execute with per-candidate fallback.
      *
-     * <p>A concrete model becomes a candidate set via {@link #concreteRoute}: the natural provider with
-     * the requested model, then the other providers with their configured fallback models, chosen by the
-     * {@code priority} strategy (so the requested model is tried first). Model-name normalisation
-     * (deprecated / versioned / unknown ids) is handled upstream at the front door
-     * ({@code ChatCompletionsController} → {@link ModelResolver}); this method assumes a resolved name.
+     * <p>HTTP request headers are forwarded for {@code when:} SpEL conditional routing.
      */
+    public ChatCompletionResponse complete(ChatCompletionRequest request, Map<String, String> requestHeaders) {
+        return routeAcrossTiers(request, requestHeaders, group -> completeViaGroup(request, group));
+    }
+
+    /** Overload for callers that don't have headers (e.g. tests, internal use). */
     public ChatCompletionResponse complete(ChatCompletionRequest request) {
-        return routeAcrossTiers(request, group -> completeViaGroup(request, group));
+        return complete(request, Map.of());
     }
 
     /**
      * Runs the routing executor over the entry group, moving to another tier when a group has no
      * <em>available</em> candidate — by <b>direction of failure</b>:
      * <ul>
-     *   <li><b>capability gap</b> ({@link ModelCapabilityException}, no model can do the request) →
-     *       <b>escalate up</b> to a more-capable tier; the fix is a tier that <em>has</em> the
-     *       capability, which is almost always higher, not cheaper.</li>
-     *   <li><b>over budget</b> ({@link BudgetExceededException}, none affordable) → <b>downgrade down</b>
-     *       to a cheaper tier.</li>
+     *   <li><b>capability gap</b> ({@link ModelCapabilityException}) → escalate up to a more-capable tier.</li>
+     *   <li><b>over budget</b> ({@link BudgetExceededException}) → downgrade to a cheaper tier.</li>
      * </ul>
-     * Only when the whole reachable chain is exhausted does the last tier's reason (422 / 402) propagate.
-     * A visited set guards against cycles and bounds the traversal (each tier is tried at most once).
      */
-    private <T> T routeAcrossTiers(ChatCompletionRequest request, Function<ResolvedGroup, T> executor) {
-        ResolvedGroup group = resolveRoute(request.model());
+    private <T> T routeAcrossTiers(ChatCompletionRequest request, Map<String, String> headers,
+                                    Function<ResolvedGroup, T> executor) {
+        ResolvedGroup group = resolveRoute(request.model(), headers, request);
         Set<String> visited = new HashSet<>();
         RuntimeException unavailable = null;
         while (group != null && visited.add(group.name())) {
@@ -163,16 +173,15 @@ public class ModelRouter {
     }
 
     /**
-     * Streaming: resolve alias → try the primary provider only.
-     *
-     * <p>Fallback mid-stream is not possible — the HTTP response has already started.
-     * If the primary circuit is open the Flux errors immediately so the controller
-     * can return a non-streaming fallback or an error SSE event.
+     * Streaming entry point. Headers are forwarded for {@code when:} evaluation.
      */
+    public Flux<ChatChunk> stream(ChatCompletionRequest request, Map<String, String> requestHeaders) {
+        return routeAcrossTiers(request, requestHeaders, group -> streamViaGroup(request, group));
+    }
+
+    /** Overload for callers without headers. */
     public Flux<ChatChunk> stream(ChatCompletionRequest request) {
-        // The filter chain runs synchronously inside streamViaGroup (before the Flux is built), so an
-        // unavailable tier throws here and re-tiers — no mid-stream change once bytes are flowing.
-        return routeAcrossTiers(request, group -> streamViaGroup(request, group));
+        return stream(request, Map.of());
     }
 
     // ── Model-group routing (strategy ladder) ──────────────────────────────────
@@ -208,11 +217,21 @@ public class ModelRouter {
             try {
                 ChatCompletionResponse response = resilientComplete(provider, effective);
                 success = true;
+                // Feed ProviderHealthRegistry so RateLimitAwareStrategy / isAvailable() stay current.
+                if (response.usage() != null) {
+                    healthRegistry.recordOutbound(candidate.providerName(),
+                            response.usage().promptTokens(), response.usage().completionTokens());
+                }
                 return response;
             } catch (io.illg.gateway.exception.GatewayException ge) {
                 log.warn("[group] candidate {} failed [{}]: {}",
                         candidate.id(), ge.getClass().getSimpleName(), ge.getMessage());
                 lastException = ge;
+                if (ge instanceof RateLimitException) {
+                    // Immediately pause this provider so the next request from any instance
+                    // doesn't hammer it again during the rate-limit window.
+                    cooldownCache.cooldown(candidate.providerName());
+                }
                 if (!ge.isRetryable()) {
                     break;   // same prompt would fail at every candidate for the same reason
                 }
@@ -318,12 +337,38 @@ public class ModelRouter {
     }
 
     /**
-     * Resolves any requested model to a routable candidate set: a configured group's candidates + its
-     * strategy, or — for a concrete model — {@link #concreteRoute}. Every request runs the same pipeline
-     * from here.
+     * Resolves any requested model to a routable candidate set.
+     *
+     * <ol>
+     *   <li>Try exact group match, evaluating the group's {@code when:} SpEL condition.</li>
+     *   <li>If model is blank and {@link SemanticGroupRouter} is wired, try semantic group selection.</li>
+     *   <li>Fall through to provider-by-rules ({@link #concreteRoute}).</li>
+     * </ol>
      */
-    private ResolvedGroup resolveRoute(String model) {
-        return candidateResolver.resolve(model).orElseGet(() -> concreteRoute(model));
+    private ResolvedGroup resolveRoute(String model, Map<String, String> headers,
+                                       ChatCompletionRequest request) {
+        String tenantId = currentTenant();
+
+        // 1. Exact group match (with when: evaluation when headers are present)
+        Optional<CandidateResolver.ResolvedGroup> group = (headers == null || headers.isEmpty())
+                ? candidateResolver.resolve(model)
+                : candidateResolver.resolve(model, headers, tenantId);
+        if (group.isPresent()) {
+            return group.get();
+        }
+
+        // 2. Semantic routing for blank-model requests
+        if (semanticGroupRouter != null && (model == null || model.isBlank())) {
+            Optional<SemanticGroupRouter.SemanticMatch> semanticMatch =
+                    semanticGroupRouter.resolveGroup(request.messages());
+            if (semanticMatch.isPresent()) {
+                return candidateResolver.resolve(semanticMatch.get().groupName())
+                        .orElseGet(() -> concreteRoute(model));
+            }
+        }
+
+        // 3. Provider-by-rules (legacy path)
+        return concreteRoute(model);
     }
 
     /**
@@ -341,7 +386,7 @@ public class ModelRouter {
         providers.stream()
                 .filter(p -> !p.name().equals(primary.name()))
                 .forEach(p -> candidates.add(RouteCandidate.of(p.name(), substitutedModel(p, model))));
-        return new ResolvedGroup(model, candidates, PriorityStrategy.NAME, null);
+        return new ResolvedGroup(model, candidates, PriorityStrategy.NAME, null, null);
     }
 
     /** The model to send to {@code provider}: the requested model if it serves it, else its fallback model. */
