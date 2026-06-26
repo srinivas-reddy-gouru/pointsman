@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import uuid
-from typing import Any
-
 from pydantic import BaseModel, Field
 
 
@@ -10,11 +7,14 @@ class DecideRequest(BaseModel):
     tenant: str
     task_type: str  # code | summarize | chat | extract
     candidates: list[str] = Field(min_length=1)
-    context: dict[str, Any] | None = None  # week 9: prompt embedding + metadata
+    context: dict[str, float] | None = None  # LinUCB feature vector from gateway
 
 
 class DecideResponse(BaseModel):
-    decision_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    # decision_id is always set explicitly by the /decide endpoint before returning.
+    # No default: a missing decision_id would create a UUID that is never registered
+    # in _pending, silently dropping every reward that follows.
+    decision_id: str
     choice: str
     probabilities: dict[str, float]
     exploration: bool  # True if bandit explored a non-greedy arm

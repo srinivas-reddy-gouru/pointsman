@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -138,5 +139,55 @@ class BanditStrategyTest {
 
         strategy.select(codeCtx, List.of(A, B));
         assertThat(capturedTaskType[0]).isEqualTo("code");
+    }
+
+    // ── LinUCB feature vector ─────────────────────────────────────────────────
+
+    @Test
+    void sendsFeatureVectorInContextMap() {
+        PolicyDecideResponse response = new PolicyDecideResponse(
+                "d1", A.id(), java.util.Map.of(), false);
+
+        @SuppressWarnings("unchecked")
+        final Map<String, Double>[] capturedCtx = new Map[1];
+        when(policyClient.decide(any())).thenAnswer(inv -> {
+            PolicyDecideRequest req = inv.getArgument(0);
+            capturedCtx[0] = req.context();
+            return Optional.of(response);
+        });
+
+        RoutingContext codeCtx = RoutingContext.of("chat-smart", "tenant-1",
+                List.of(new ChatMessage("user", "Write a function to sort a list")));
+        strategy.select(codeCtx, List.of(A, B));
+
+        assertThat(capturedCtx[0]).isNotNull();
+        assertThat(capturedCtx[0]).containsKey("log_prompt_length");
+        assertThat(capturedCtx[0].get("is_code")).isEqualTo(1.0);
+        assertThat(capturedCtx[0].get("is_chat")).isEqualTo(0.0);
+        assertThat(capturedCtx[0].get("is_summarize")).isEqualTo(0.0);
+        assertThat(capturedCtx[0].get("is_extract")).isEqualTo(0.0);
+    }
+
+    @Test
+    void logPromptLengthIsNaturalLogOfTokenCount() {
+        PolicyDecideResponse response = new PolicyDecideResponse(
+                "d1", A.id(), java.util.Map.of(), false);
+
+        final double[] capturedLogLen = new double[1];
+        when(policyClient.decide(any())).thenAnswer(inv -> {
+            PolicyDecideRequest req = inv.getArgument(0);
+            capturedLogLen[0] = req.context().get("log_prompt_length");
+            return Optional.of(response);
+        });
+
+        // "Hello" = 5 chars → 1 token → log(1) = 0
+        // "Hello, how are you?" = 19 chars → 4 tokens → log(4) ≈ 1.386
+        RoutingContext ctx = RoutingContext.of("chat-smart", "tenant-1",
+                List.of(new ChatMessage("user", "Hello, how are you?")));
+        strategy.select(ctx, List.of(A, B));
+
+        int estimatedTokens = 19 / 4;  // = 4
+        double expected = Math.log(Math.max(1, estimatedTokens));
+        assertThat(capturedLogLen[0]).isEqualTo(expected);
     }
 }
