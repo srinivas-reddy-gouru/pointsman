@@ -59,4 +59,17 @@ public final class TaskTypeClassifier {
         if (EXTRACT_PAT.matcher(text).find())   return "extract";
         return "chat";
     }
+
+    /**
+     * Estimates the total token count of a message list using the 4-chars-per-token heuristic.
+     * Returns at least 1 to keep {@code Math.log} well-defined.
+     */
+    public static int estimateTokens(List<ChatMessage> messages) {
+        if (messages == null) return 1;
+        int chars = 0;
+        for (ChatMessage m : messages) {
+            if (m.content() != null) chars += m.content().length();
+        }
+        return Math.max(1, chars / 4);
+    }
 }

@@ -11,6 +11,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -69,8 +70,17 @@ public class BanditStrategy implements RoutingStrategy {
             List<String> candidateIds = candidates.stream().map(RouteCandidate::id).toList();
             String taskType = TaskTypeClassifier.classify(context.messages());
 
+            int tokens = TaskTypeClassifier.estimateTokens(context.messages());
+            Map<String, Double> featureMap = Map.of(
+                    "log_prompt_length", Math.log(tokens),
+                    "is_code",      "code".equals(taskType)      ? 1.0 : 0.0,
+                    "is_summarize", "summarize".equals(taskType) ? 1.0 : 0.0,
+                    "is_extract",   "extract".equals(taskType)   ? 1.0 : 0.0,
+                    "is_chat",      "chat".equals(taskType)      ? 1.0 : 0.0
+            );
+
             PolicyDecideRequest req = new PolicyDecideRequest(
-                    context.tenantId(), taskType, candidateIds);
+                    context.tenantId(), taskType, candidateIds, featureMap);
 
             Optional<PolicyDecideResponse> resp = policyClient.decide(req);
             if (resp.isEmpty()) {

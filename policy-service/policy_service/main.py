@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
+import os
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -28,8 +31,37 @@ bandit_registry: BanditRegistry | None = None
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     global bandit_registry
     bandit_registry = BanditRegistry()
+
+    # Warn immediately if running multi-worker: BanditRegistry._pending is
+    # process-local, so rewards routed to a different worker than the one that
+    # called /decide will be silently dropped.  Run --workers 1 until _pending
+    # is migrated to Redis (v0.2 roadmap item).
+    workers = int(os.environ.get("WEB_CONCURRENCY", "1"))
+    if workers > 1:
+        logger.warning(
+            "BANDIT REGISTRY: policy service started with WEB_CONCURRENCY=%d. "
+            "BanditRegistry state is process-local — rewards hitting a different "
+            "worker than the one that made the decision will be silently dropped. "
+            "Set WEB_CONCURRENCY=1 until _pending is moved to Redis.",
+            workers,
+        )
+
+    # Background task: sweep pending decisions that never received a reward.
+    # Orphaned entries accumulate when the gateway restarts between decide and reward.
+    async def _evict_loop() -> None:
+        while True:
+            await asyncio.sleep(60)
+            if bandit_registry is not None:
+                bandit_registry.evict_stale_pending()
+
+    evict_task = asyncio.create_task(_evict_loop())
     logger.info("Policy service started. Bandit registry initialized.")
+
     yield
+
+    evict_task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await evict_task
     logger.info("Policy service shutting down.")
 
 
@@ -51,17 +83,18 @@ async def decide(req: DecideRequest) -> DecideResponse:
     if bandit_registry is None:
         raise HTTPException(status_code=503, detail="Bandit registry not initialized")
 
-    choice, probabilities, is_exploration = bandit_registry.decide(
+    choice, probabilities, is_exploration, x = bandit_registry.decide(
         tenant=req.tenant,
         task_type=req.task_type,
         candidates=req.candidates,
+        context=req.context,
     )
 
     # Generate decision_id here so we can register it for reward correlation
     # BEFORE returning — the reward endpoint pops it from _pending, so it must
     # be registered while the response is still in-flight to the gateway.
     decision_id = str(uuid.uuid4())
-    bandit_registry.register_decision(decision_id, req.tenant, req.task_type, choice)
+    bandit_registry.register_decision(decision_id, req.tenant, req.task_type, choice, x)
 
     response = DecideResponse(
         decision_id=decision_id,
