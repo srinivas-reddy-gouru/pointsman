@@ -4,12 +4,10 @@ from __future__ import annotations
 import tempfile
 
 import numpy as np
-import pytest
 
-from policy_service.bandits.linucb import D, FEATURE_NAMES, LinUCBSampler
+from policy_service.bandits.linucb import FEATURE_NAMES, D, LinUCBSampler
 from policy_service.bandits.registry import BanditRegistry
 from policy_service.bandits.store import BanditStore
-
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
