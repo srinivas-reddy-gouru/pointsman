@@ -6,9 +6,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Map;
 
@@ -90,6 +92,34 @@ public class GatewayExceptionHandler {
                 .orElse("invalid request");
 
         return errorResponse(HttpStatus.BAD_REQUEST, firstMessage, "invalid_request_error");
+    }
+
+    // ── HTTP status exceptions (e.g. 404 from controllers) ────────────────────
+
+    /**
+     * Handles {@link ResponseStatusException} thrown by controllers (e.g. 404 from
+     * {@link ModelsController}). Must be declared before the {@link Exception} catch-all so it
+     * isn't swallowed and re-mapped to 502.
+     */
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<Map<String, Object>> handleResponseStatus(ResponseStatusException ex) {
+        HttpStatus status = HttpStatus.resolve(ex.getStatusCode().value());
+        if (status == null) status = HttpStatus.INTERNAL_SERVER_ERROR;
+        String type = status.is4xxClientError() ? "invalid_request_error" : "provider_error";
+        return errorResponse(status, ex.getReason() != null ? ex.getReason() : ex.getMessage(), type);
+    }
+
+    // ── Spring Security exceptions ──────────────────────────────────────────────
+
+    /**
+     * Translates {@code @PreAuthorize} denials into 403 so they don't fall into the 502 catch-all.
+     * Spring Security's {@code ExceptionTranslationFilter} handles 403 at the servlet-filter level,
+     * but when method-security AOP throws {@link AccessDeniedException} from inside a controller
+     * method, Spring MVC routes it here first.
+     */
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<Map<String, Object>> handleAccessDenied(AccessDeniedException ex) {
+        return errorResponse(HttpStatus.FORBIDDEN, "Access denied", "permission_error");
     }
 
     // ── Catch-all ──────────────────────────────────────────────────────────────

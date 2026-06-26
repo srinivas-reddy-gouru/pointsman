@@ -2,6 +2,7 @@ package io.illg.gateway.routing;
 
 import io.illg.gateway.api.dto.ChatCompletionRequest;
 import io.illg.gateway.api.dto.ChatMessage;
+import io.illg.gateway.exception.ContextWindowExceededException;
 import io.illg.gateway.exception.ModelCapabilityException;
 import io.illg.gateway.routing.strategy.RouteCandidate;
 import org.slf4j.Logger;
@@ -13,12 +14,18 @@ import java.util.Set;
 
 /**
  * Correctness gate (always on, runs before budget/health/strategy): keeps only candidates that can
- * actually satisfy the request's hard input requirements — today, the input <em>modality</em>. An image
- * request must never reach a text-only model, which would silently drop the image and answer from the
- * text alone (see {@code docs/routing-model.md} §R3.5, rule R2.1).
+ * actually satisfy the request's hard input requirements.
  *
- * <p><b>Unknown beats wrong.</b> A candidate with no declared {@code modality} in the catalog is treated
- * as <em>unspecified</em> and kept — never excluded on a guess. Only an explicit, mismatching modality
+ * <p>Two checks are applied in order:
+ * <ol>
+ *   <li><b>Modality</b> — an image request must never reach a text-only model, which would silently
+ *       drop the image and answer from the text alone.</li>
+ *   <li><b>Context window</b> — a request whose estimated token count exceeds a candidate's declared
+ *       {@code context} is filtered out pre-flight, before any provider call is attempted.</li>
+ * </ol>
+ *
+ * <p><b>Unknown beats wrong.</b> A candidate with no declared field in the catalog is treated as
+ * <em>unspecified</em> and kept — never excluded on a guess. Only an explicit, mismatching value
  * removes a candidate.
  */
 @Component
@@ -43,27 +50,49 @@ public class ConstraintFilter implements RouteFilter {
     }
 
     /**
-     * Returns the candidates that satisfy the request's required input modalities. A no-op for a plain
-     * text request (no special requirement). Throws {@link ModelCapabilityException} (422) when a
-     * requirement exists but no candidate can meet it.
+     * Applies the modality gate then the context window gate in order. Throws a 422 when a gate
+     * eliminates every candidate; otherwise returns the survivors.
      */
     @Override
     public List<RouteCandidate> apply(List<RouteCandidate> candidates, RouteContext context) {
+
+        // ── Gate 1: modality ──────────────────────────────────────────────────
         Set<String> required = requiredModalities(context.request());
+        List<RouteCandidate> capable;
         if (required.isEmpty()) {
-            return candidates;
+            capable = candidates;
+        } else {
+            capable = candidates.stream()
+                    .filter(c -> supportsAll(c.model(), required))
+                    .toList();
+            if (capable.isEmpty()) {
+                throw new ModelCapabilityException(String.join(", ", required), context.groupName());
+            }
+            if (capable.size() < candidates.size()) {
+                log.info("[group '{}'] modality filter: {}/{} candidates support {}",
+                        context.groupName(), capable.size(), candidates.size(), required);
+            }
         }
-        List<RouteCandidate> capable = candidates.stream()
-                .filter(c -> supportsAll(c.model(), required))
+
+        // ── Gate 2: context window ────────────────────────────────────────────
+        int estimated = RequestProfile.of(context.request()).estimatedTokens();
+        List<RouteCandidate> withinWindow = capable.stream()
+                .filter(c -> fitsContextWindow(c.model(), estimated))
                 .toList();
-        if (capable.isEmpty()) {
-            throw new ModelCapabilityException(String.join(", ", required), context.groupName());
+        if (withinWindow.size() < capable.size()) {
+            if (withinWindow.isEmpty()) {
+                int maxWindow = capable.stream()
+                        .mapToInt(c -> catalog.metadata(c.model())
+                                .map(m -> m.context() != null ? m.context() : 0)
+                                .orElse(0))
+                        .max()
+                        .orElse(0);
+                throw new ContextWindowExceededException(context.groupName(), estimated, maxWindow);
+            }
+            log.info("[group '{}'] context window filter: {}/{} candidates fit {} estimated tokens",
+                    context.groupName(), withinWindow.size(), capable.size(), estimated);
         }
-        if (capable.size() < candidates.size()) {
-            log.info("[group '{}'] constraint filter: {}/{} candidates support {}",
-                    context.groupName(), capable.size(), candidates.size(), required);
-        }
-        return capable;
+        return withinWindow;
     }
 
     private boolean supportsAll(String model, Set<String> required) {
@@ -72,6 +101,16 @@ public class ConstraintFilter implements RouteFilter {
             return true;   // unspecified modality → unknown; keep it (never wrongly exclude)
         }
         return required.stream().allMatch(meta.get()::supportsModality);
+    }
+
+    /**
+     * Returns true when the candidate's declared context window is sufficient for the request, or
+     * when the window is unspecified (unknown beats wrong — never exclude on a guess).
+     */
+    private boolean fitsContextWindow(String model, int estimated) {
+        return catalog.metadata(model)
+                .map(m -> m.context() == null || estimated <= m.context())
+                .orElse(true);   // uncatalogued → unknown; keep it
     }
 
     /** The non-text input modalities the request requires. Today: {@code image}, when any message carries one. */

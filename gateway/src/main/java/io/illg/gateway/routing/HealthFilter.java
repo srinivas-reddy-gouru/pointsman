@@ -10,15 +10,23 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 
 /**
- * Health filter (cooldown): drops candidates whose provider circuit breaker is OPEN, so the strategy
- * only picks — and the fallback chain only contains — deployments that are currently up. HALF_OPEN
- * passes so recovery can be tried; the breaker half-opens on its own after the wait duration, returning
- * a cooled-down candidate to the set automatically.
+ * Health filter: drops candidates that are currently unavailable due to either a tripped circuit
+ * breaker or an active rate-limit cooldown, so the strategy only picks — and the fallback chain
+ * only contains — providers that are ready to accept traffic.
  *
- * <p>Breakers are keyed per <em>provider</em> today, so this filters at provider granularity
- * (per-deployment breakers are a later refinement). If <em>every</em> candidate is cooling down it
- * degrades gracefully to the full set — better to attempt (half-open trial / last-ditch) than to fail a
- * request with no candidates at all.
+ * <h2>Two independent signals</h2>
+ * <ul>
+ *   <li><b>Circuit breaker OPEN</b> — provider has failed repeatedly over the CB window
+ *       (sustained degradation, minutes-scale). HALF_OPEN passes so the CB probe can fire.</li>
+ *   <li><b>Rate-limit cooldown</b> — provider returned HTTP 429 within the last
+ *       {@code illg.routing.cooldown-seconds} seconds (seconds-scale). Suppresses the
+ *       thundering-herd of retries that follow a single rate-limit response. See
+ *       {@link CooldownCache} for multi-instance Redis vs. local-fallback design.</li>
+ * </ul>
+ *
+ * <p>If <em>every</em> candidate is unavailable the filter degrades gracefully to the full set
+ * rather than failing the request with zero candidates — the strategy picks one, the provider
+ * returns an error, and the existing fallback chain handles it.
  */
 @Component
 public class HealthFilter implements RouteFilter {
@@ -26,9 +34,11 @@ public class HealthFilter implements RouteFilter {
     private static final Logger log = LoggerFactory.getLogger(HealthFilter.class);
 
     private final CircuitBreakerRegistry cbRegistry;
+    private final CooldownCache cooldownCache;
 
-    public HealthFilter(CircuitBreakerRegistry cbRegistry) {
-        this.cbRegistry = cbRegistry;
+    public HealthFilter(CircuitBreakerRegistry cbRegistry, CooldownCache cooldownCache) {
+        this.cbRegistry   = cbRegistry;
+        this.cooldownCache = cooldownCache;
     }
 
     @Override
@@ -44,13 +54,18 @@ public class HealthFilter implements RouteFilter {
     @Override
     public List<RouteCandidate> apply(List<RouteCandidate> candidates, RouteContext context) {
         List<RouteCandidate> healthy = candidates.stream()
-                .filter(c -> !isBreakerOpen(c.providerName()))
+                .filter(c -> !isBreakerOpen(c.providerName())
+                          && !cooldownCache.isOnCooldown(c.providerName()))
                 .toList();
+
         if (healthy.isEmpty()) {
-            return candidates;   // all cooling down — degrade to the full set rather than fail with none
+            log.warn("[group '{}'] health filter: all {} candidates unavailable "
+                            + "(circuit-open or rate-limit cooldown) — using full list as fallback",
+                    context.groupName(), candidates.size());
+            return candidates;
         }
         if (healthy.size() < candidates.size()) {
-            log.info("[group '{}'] health filter: {}/{} candidates healthy (others cooling down)",
+            log.info("[group '{}'] health filter: {}/{} candidates healthy",
                     context.groupName(), healthy.size(), candidates.size());
         }
         return healthy;

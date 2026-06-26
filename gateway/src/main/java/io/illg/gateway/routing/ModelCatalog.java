@@ -87,6 +87,16 @@ public class ModelCatalog {
         return name != null && knownNames.contains(name);
     }
 
+    /** Concrete model IDs only (no group names, no deprecated alias keys), sorted alphabetically. */
+    public List<String> concreteModelIds() {
+        return knownModelsByLengthDesc.stream().sorted().toList();
+    }
+
+    /** Full catalog metadata map — keyed by model ID; only models with explicit catalog entries are present. */
+    public Map<String, ModelMetadata> catalogMetadata() {
+        return metadataByModel;
+    }
+
     /** The operator-supplied metadata for {@code model} (modality, tier, cost, …), or empty if uncatalogued. */
     public Optional<ModelMetadata> metadata(String model) {
         return model == null ? Optional.empty() : Optional.ofNullable(metadataByModel.get(model));

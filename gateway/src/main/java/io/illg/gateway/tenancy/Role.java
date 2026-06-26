@@ -1,15 +1,22 @@
 package io.illg.gateway.tenancy;
 
 /**
- * Control-plane authorisation role for an {@link AdminUser}.
+ * Control-plane authorisation role for a {@link User}.
  *
- * <p>v0.1 ships a single role — {@link #ADMIN} — which grants full control-plane access
- * (create tenants, issue/revoke virtual keys, manage users). The column exists as an enum,
- * rather than a boolean, so finer-grained roles (e.g. a read-only {@code VIEWER} for the
- * dashboard) are an additive change in a later milestone, with no schema migration of the
- * authentication path.
+ * <ul>
+ *   <li>{@link #ADMIN} — global; can manage everything: tenants, all keys, all users.</li>
+ *   <li>{@link #TENANT_ADMIN} — scoped to one tenant; can issue / revoke their own tenant's keys
+ *       and invite VIEWERs. Cannot touch other tenants.</li>
+ *   <li>{@link #VIEWER} — read-only within their tenant: dashboards, usage, key prefixes, budget.</li>
+ * </ul>
+ *
+ * <p>Stored as a string enum column so adding future roles is an additive DB change.
  */
 public enum Role {
-    /** Full control-plane access. The only role in v0.1. */
-    ADMIN
+    /** Full control-plane access — global (tenant_id = null). */
+    ADMIN,
+    /** Tenant-scoped management: issue/rotate/revoke own keys, invite VIEWERs. */
+    TENANT_ADMIN,
+    /** Tenant-scoped read-only: usage, budget, key prefixes. */
+    VIEWER
 }

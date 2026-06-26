@@ -92,15 +92,25 @@ class ModelRouterTest {
     private static final RetryRegistry NO_WAIT_RETRY =
             RetryRegistry.of(RetryConfig.custom().maxAttempts(1).build());
 
+    private static final io.illg.gateway.routing.WhenExpressionEvaluator NO_OP_WHEN =
+            new io.illg.gateway.routing.WhenExpressionEvaluator();
+
     /** No configured model groups → every test here exercises the legacy provider-by-rules path. */
     private static final CandidateResolver NO_GROUPS =
-            new CandidateResolver(new RoutingProperties(List.of(), "openai", Map.of()));
+            new CandidateResolver(new RoutingProperties(List.of(), "openai", Map.of()), NO_OP_WHEN);
 
     /** The strategy ladder; unused on the legacy path but required by the constructor. */
     private static final RoutingStrategyRegistry STRATEGY_REGISTRY = new RoutingStrategyRegistry(
             List.of(new PriorityStrategy(), new WeightedRandomStrategy(),
                     new RoundRobinStrategy(), new RandomStrategy()),
             "priority");
+
+    private static final io.illg.gateway.routing.ProviderHealthRegistry NO_OP_HEALTH =
+            new io.illg.gateway.routing.ProviderHealthRegistry(
+                    new RoutingProperties(List.of(), "openai"));
+
+    private static final io.illg.gateway.routing.CooldownCache NO_OP_COOLDOWN =
+            new io.illg.gateway.routing.CooldownCache(java.util.Optional.empty(), 5);
 
     /** Builds a router over the three mocked providers with the given alias resolver. */
     private ModelRouter newRouter(ModelAliasResolver aliasResolver) {
@@ -114,7 +124,10 @@ class ModelRouterTest {
                 NO_GROUPS,
                 STRATEGY_REGISTRY,
                 new DeploymentRegistry(),   // legacy path doesn't feed it
-                EMPTY_CHAIN);
+                EMPTY_CHAIN,
+                NO_OP_HEALTH,
+                NO_OP_COOLDOWN,
+                null);    // no semantic group router in unit tests
     }
 
     @BeforeEach

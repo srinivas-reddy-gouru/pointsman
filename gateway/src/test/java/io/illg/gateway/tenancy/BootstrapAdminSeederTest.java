@@ -22,24 +22,25 @@ class BootstrapAdminSeederTest {
 
     private final PasswordEncoder encoder = new BCryptPasswordEncoder();
 
-    private BootstrapAdminSeeder seeder(AdminUserRepository repo, String username, String password) {
+    private BootstrapAdminSeeder seeder(UserRepository repo, String username, String password) {
         AuthProperties props = new AuthProperties(new AuthProperties.Bootstrap(username, password));
         return new BootstrapAdminSeeder(repo, encoder, props);
     }
 
     @Test
     void seedsBcryptHashedAdminWhenTableEmptyAndConfigured() {
-        AdminUserRepository repo = mock(AdminUserRepository.class);
+        UserRepository repo = mock(UserRepository.class);
         when(repo.count()).thenReturn(0L);
         when(repo.existsByUsername("root")).thenReturn(false);
 
         seeder(repo, "root", "s3cret-pw").run(new DefaultApplicationArguments());
 
-        ArgumentCaptor<AdminUser> captor = ArgumentCaptor.forClass(AdminUser.class);
+        ArgumentCaptor<User> captor = ArgumentCaptor.forClass(User.class);
         verify(repo).save(captor.capture());
-        AdminUser saved = captor.getValue();
+        User saved = captor.getValue();
         assertThat(saved.getUsername()).isEqualTo("root");
         assertThat(saved.getRole()).isEqualTo(Role.ADMIN);
+        assertThat(saved.getTenantId()).isNull();   // global ADMIN — no tenant scope
         assertThat(saved.isEnabled()).isTrue();
         // The raw password is never stored; the stored value is a bcrypt hash that verifies.
         assertThat(saved.getPasswordHash()).isNotEqualTo("s3cret-pw");
@@ -48,7 +49,7 @@ class BootstrapAdminSeederTest {
 
     @Test
     void doesNothingWhenNoBootstrapCredentialsConfigured() {
-        AdminUserRepository repo = mock(AdminUserRepository.class);
+        UserRepository repo = mock(UserRepository.class);
         when(repo.count()).thenReturn(0L);
 
         seeder(repo, null, null).run(new DefaultApplicationArguments());
@@ -58,7 +59,7 @@ class BootstrapAdminSeederTest {
 
     @Test
     void doesNothingWhenAnAccountAlreadyExists() {
-        AdminUserRepository repo = mock(AdminUserRepository.class);
+        UserRepository repo = mock(UserRepository.class);
         when(repo.count()).thenReturn(1L);   // table not empty
 
         seeder(repo, "root", "s3cret-pw").run(new DefaultApplicationArguments());
@@ -68,7 +69,7 @@ class BootstrapAdminSeederTest {
 
     @Test
     void skipsWhenUsernameAlreadyTakenDespiteEmptyCountRace() {
-        AdminUserRepository repo = mock(AdminUserRepository.class);
+        UserRepository repo = mock(UserRepository.class);
         when(repo.count()).thenReturn(0L);
         when(repo.existsByUsername("root")).thenReturn(true);   // won the race
 

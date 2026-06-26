@@ -20,7 +20,7 @@ import java.util.UUID;
  * no JPA association) so aggregation queries — "spend this month for tenant X" — scan one table
  * with no joins. The primary key is a {@code BIGINT identity} rather than a UUID because this is a
  * high-volume append stream where a monotonic key keeps inserts and range scans cheap; the
- * control-plane tables ({@link Tenant}, {@link AdminUser}, {@link VirtualKey}) use UUIDs because
+ * control-plane tables ({@link Tenant}, {@link User}, {@link VirtualKey}) use UUIDs because
  * they are low-volume and benefit from non-enumerable ids.
  *
  * <p>The entity and table ship in Week&nbsp;4 (step&nbsp;1, schema). <em>Writing</em> a row on each

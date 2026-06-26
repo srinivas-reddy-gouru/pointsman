@@ -9,6 +9,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.Customizer;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -20,6 +21,7 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 
 @Configuration
 @EnableWebSecurity
+@EnableMethodSecurity
 public class SecurityConfig {
 
     @Bean
@@ -54,8 +56,9 @@ public class SecurityConfig {
                 .requestMatchers("/actuator/refresh", "/actuator/env", "/actuator/env/**").permitAll()
                 // Internal diagnostics + cache admin (invalidation) — open for now; restrict in prod
                 .requestMatchers("/internal/**").permitAll()
-                // Control-plane admin API — requires an authenticated ADMIN account.
-                .requestMatchers("/admin/**").hasRole("ADMIN")
+                // Control-plane admin API — any authenticated account can reach the URL; per-endpoint
+                // @PreAuthorize annotations enforce the actual role + tenant-scope rules.
+                .requestMatchers("/admin/**").hasAnyRole("ADMIN", "TENANT_ADMIN", "VIEWER")
                 // Chat completions: the VirtualKeyAuthFilter above resolves the key (and enforces
                 // presence when illg.auth.require-virtual-key=true); authorization itself stays open.
                 .requestMatchers("/v1/**").permitAll()
@@ -67,7 +70,7 @@ public class SecurityConfig {
     }
 
     /**
-     * Password hashing for control-plane {@link io.illg.gateway.tenancy.AdminUser} accounts.
+     * Password hashing for control-plane {@link io.illg.gateway.tenancy.User} accounts.
      *
      * <p>Bcrypt is used (not the fast SHA-256 applied to virtual keys) precisely because admin
      * passwords are human-chosen and therefore low-entropy: bcrypt's deliberate, salted slowness

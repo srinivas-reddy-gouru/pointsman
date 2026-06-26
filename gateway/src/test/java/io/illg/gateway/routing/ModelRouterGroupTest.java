@@ -81,6 +81,14 @@ class ModelRouterGroupTest {
             List.of(new PriorityStrategy(), new WeightedRandomStrategy(),
                     new RoundRobinStrategy(), new RandomStrategy()),
             "priority");
+    private static final io.illg.gateway.routing.WhenExpressionEvaluator NO_OP_WHEN =
+            new io.illg.gateway.routing.WhenExpressionEvaluator();
+    private static final io.illg.gateway.routing.ProviderHealthRegistry NO_OP_HEALTH =
+            new io.illg.gateway.routing.ProviderHealthRegistry(
+                    new RoutingProperties(List.of(), "openai"));
+
+    private static final io.illg.gateway.routing.CooldownCache NO_OP_COOLDOWN =
+            new io.illg.gateway.routing.CooldownCache(java.util.Optional.empty(), 5);
 
     /** No per-model budgets → budget-aware filtering is a no-op. */
     private static final ModelBudgetChecker NO_BUDGETS =
@@ -96,14 +104,15 @@ class ModelRouterGroupTest {
                 new RoutingProperties.Candidate("openai", "gpt-4o-mini", 1),
                 new RoutingProperties.Candidate("anthropic", "claude-haiku-4-5", 1)));
         CandidateResolver resolver = new CandidateResolver(
-                new RoutingProperties(List.of(), "openai", Map.of("chat-smart", group)));
+                new RoutingProperties(List.of(), "openai", Map.of("chat-smart", group)), NO_OP_WHEN);
         when(openAiProvider.name()).thenReturn("openai");
         when(anthropicProvider.name()).thenReturn("anthropic");
         RouteFilterChain chain = new RouteFilterChain(
-                List.of(constraintFilter, new BudgetFilter(budgetChecker), new HealthFilter(breakers)), "");
+                List.of(constraintFilter, new BudgetFilter(budgetChecker),
+                        new HealthFilter(breakers, NO_OP_COOLDOWN)), "");
         return new ModelRouter(List.of(openAiProvider, anthropicProvider), LEGACY,
                 breakers, NO_WAIT_RETRY, PROPS, NO_OP_RESOLVER,
-                resolver, STRATEGY_REGISTRY, registry, chain);
+                resolver, STRATEGY_REGISTRY, registry, chain, NO_OP_HEALTH, NO_OP_COOLDOWN, null);
     }
 
     @Test
@@ -248,11 +257,13 @@ class ModelRouterGroupTest {
         var balanced = new RoutingProperties.ModelGroup("priority",
                 List.of(new RoutingProperties.Candidate("anthropic", "claude-haiku-4-5", 1)));
         CandidateResolver resolver = new CandidateResolver(new RoutingProperties(List.of(), "openai",
-                Map.of("frontier", frontier, "balanced", balanced)));
+                Map.of("frontier", frontier, "balanced", balanced)), NO_OP_WHEN);
         RouteFilterChain chain = new RouteFilterChain(
-                List.of(constraintFilter, new BudgetFilter(checker), new HealthFilter(breakers)), "");
+                List.of(constraintFilter, new BudgetFilter(checker),
+                        new HealthFilter(breakers, NO_OP_COOLDOWN)), "");
         return new ModelRouter(List.of(openAiProvider, anthropicProvider), LEGACY,
-                breakers, NO_WAIT_RETRY, PROPS, NO_OP_RESOLVER, resolver, STRATEGY_REGISTRY, registry, chain);
+                breakers, NO_WAIT_RETRY, PROPS, NO_OP_RESOLVER, resolver, STRATEGY_REGISTRY, registry, chain,
+                NO_OP_HEALTH, NO_OP_COOLDOWN, null);
     }
 
     @Test
@@ -283,11 +294,13 @@ class ModelRouterGroupTest {
         var balanced = new RoutingProperties.ModelGroup("priority",
                 List.of(new RoutingProperties.Candidate("anthropic", "claude-haiku-4-5", 1)), "economy");
         CandidateResolver resolver = new CandidateResolver(new RoutingProperties(List.of(), "openai",
-                Map.of("economy", economy, "balanced", balanced)));
+                Map.of("economy", economy, "balanced", balanced)), NO_OP_WHEN);
         RouteFilterChain chain = new RouteFilterChain(
-                List.of(constraintFilter, new BudgetFilter(NO_BUDGETS), new HealthFilter(breakers)), "");
+                List.of(constraintFilter, new BudgetFilter(NO_BUDGETS),
+                        new HealthFilter(breakers, NO_OP_COOLDOWN)), "");
         ModelRouter router = new ModelRouter(List.of(openAiProvider, anthropicProvider), LEGACY,
-                breakers, NO_WAIT_RETRY, PROPS, NO_OP_RESOLVER, resolver, STRATEGY_REGISTRY, registry, chain);
+                breakers, NO_WAIT_RETRY, PROPS, NO_OP_RESOLVER, resolver, STRATEGY_REGISTRY, registry, chain,
+                NO_OP_HEALTH, NO_OP_COOLDOWN, null);
 
         var resp = dummyResponse("claude-haiku-4-5");
         when(anthropicProvider.complete(any())).thenReturn(resp);
