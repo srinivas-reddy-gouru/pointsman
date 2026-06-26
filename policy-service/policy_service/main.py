@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -56,12 +57,22 @@ async def decide(req: DecideRequest) -> DecideResponse:
         candidates=req.candidates,
     )
 
+    # Generate decision_id here so we can register it for reward correlation
+    # BEFORE returning — the reward endpoint pops it from _pending, so it must
+    # be registered while the response is still in-flight to the gateway.
+    decision_id = str(uuid.uuid4())
+    bandit_registry.register_decision(decision_id, req.tenant, req.task_type, choice)
+
     response = DecideResponse(
+        decision_id=decision_id,
         choice=choice,
         probabilities=probabilities,
         exploration=is_exploration,
     )
-    logger.debug("decide: tenant=%s task=%s choice=%s explore=%s", req.tenant, req.task_type, choice, is_exploration)
+    logger.debug(
+        "decide: tenant=%s task=%s choice=%s explore=%s decision_id=%s",
+        req.tenant, req.task_type, choice, is_exploration, decision_id,
+    )
     return response
 
 

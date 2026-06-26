@@ -314,7 +314,7 @@ public class ModelRouter {
             }
         }
         return strategyRegistry.get(group.strategyName())
-                .select(RoutingContext.of(request.model(), currentTenant()), candidates);
+                .select(RoutingContext.of(request.model(), currentTenant(), request.messages()), candidates);
     }
 
     // ── Provider selection ─────────────────────────────────────────────────────
