@@ -41,8 +41,12 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.Disposable;
 
 import java.io.IOException;
+import io.illg.gateway.routing.bandit.BanditStrategy;
+import io.illg.gateway.routing.bandit.RewardReporter;
+
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -88,6 +92,7 @@ public class ChatCompletionsController {
     private final KeyLimitEnforcer       keyLimitEnforcer;
     private final boolean                streamingCacheEnabled;
     private final io.illg.gateway.routing.SemanticGroupRouter semanticGroupRouter;
+    private final RewardReporter         rewardReporter;   // null when bandit disabled
 
     public ChatCompletionsController(ModelRouter router,
                                      ModelResolver modelResolver,
@@ -100,7 +105,8 @@ public class ChatCompletionsController {
                                      UsageRecorder usageRecorder,
                                      KeyLimitEnforcer keyLimitEnforcer,
                                      @Value("${illg.cache.streaming.enabled:true}") boolean streamingCacheEnabled,
-                                     io.illg.gateway.routing.SemanticGroupRouter semanticGroupRouter) {
+                                     io.illg.gateway.routing.SemanticGroupRouter semanticGroupRouter,
+                                     Optional<RewardReporter> rewardReporter) {
         this.router                = router;
         this.modelResolver         = modelResolver;
         this.routing               = routing;
@@ -113,6 +119,7 @@ public class ChatCompletionsController {
         this.keyLimitEnforcer      = keyLimitEnforcer;
         this.streamingCacheEnabled = streamingCacheEnabled;
         this.semanticGroupRouter   = semanticGroupRouter;
+        this.rewardReporter        = rewardReporter.orElse(null);
     }
 
     /**
@@ -196,8 +203,12 @@ public class ChatCompletionsController {
                 log.debug("enforcing output guardrail active → buffer-and-replay this stream");
                 ChatCompletionResponse full = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
                         servletResponse, gOverride, allHeaders);
+                String bufferedDecisionId = BanditStrategy.currentDecisionId();
+                Long bufferedStartMs      = BanditStrategy.callStartMs();
+                BanditStrategy.clearDecisionId();
                 auditLogger.logResponse(req, full, 0);
                 recordUsage(key, full, wasCacheHit(servletResponse));
+                reportReward(bufferedDecisionId, bufferedStartMs, full, wasCacheHit(servletResponse));
                 return streamReplayer.replay(full);
             }
 
@@ -220,8 +231,12 @@ public class ChatCompletionsController {
         ChatCompletionResponse response = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
                 servletResponse, gOverride, allHeaders);
         long elapsed = System.currentTimeMillis() - start;
+        String syncDecisionId = BanditStrategy.currentDecisionId();
+        Long   syncStartMs    = BanditStrategy.callStartMs();
+        BanditStrategy.clearDecisionId();
         auditLogger.logResponse(req, response, elapsed);
         recordUsage(key, response, wasCacheHit(servletResponse));
+        reportReward(syncDecisionId, syncStartMs, response, wasCacheHit(servletResponse));
         return response;
     }
 
@@ -333,6 +348,41 @@ public class ChatCompletionsController {
         usageRecorder.record(key, response.model(), response.usage(), cacheHit);
     }
 
+    /**
+     * Fires an async bandit reward update.  No-op when: bandit is disabled (rewardReporter null),
+     * no bandit decision was made (decisionId null), or the response was a cache hit (the bandit
+     * never selected a provider for a cache hit, so startMs would be null too).
+     */
+    private void reportReward(String decisionId, Long banditStartMs,
+                               ChatCompletionResponse response, boolean cacheHit) {
+        if (rewardReporter == null || decisionId == null || cacheHit || response == null) {
+            return;
+        }
+        long latencyMs = banditStartMs != null
+                ? System.currentTimeMillis() - banditStartMs
+                : 0L;
+        String finishReason = (response.choices() != null && !response.choices().isEmpty())
+                ? response.choices().get(0).finishReason()
+                : null;
+        rewardReporter.reportAsync(decisionId, latencyMs, response.model(),
+                response.usage(), finishReason);
+    }
+
+    /**
+     * Overload that accepts a pre-computed latency (streaming path where elapsed is already known).
+     */
+    private void reportReward(String decisionId, long latencyMs,
+                               ChatCompletionResponse response, boolean cacheHit) {
+        if (rewardReporter == null || decisionId == null || cacheHit || response == null) {
+            return;
+        }
+        String finishReason = (response.choices() != null && !response.choices().isEmpty())
+                ? response.choices().get(0).finishReason()
+                : null;
+        rewardReporter.reportAsync(decisionId, latencyMs, response.model(),
+                response.usage(), finishReason);
+    }
+
     /** Whether the response was served from the semantic cache, read back from the {@code X-Cache} header. */
     private static boolean wasCacheHit(jakarta.servlet.http.HttpServletResponse servletResponse) {
         String header = servletResponse.getHeader("X-Cache");
@@ -359,7 +409,18 @@ public class ChatCompletionsController {
 
         auditLogger.logStreamStart(request);
 
-        Disposable subscription = router.stream(request, requestHeaders)
+        // BanditStrategy.select() fires synchronously inside router.stream() (during Flux construction,
+        // before any subscription).  We capture the decision_id here — after the routing decision is
+        // made but before the actual HTTP call to the provider starts — so the onComplete callback can
+        // report the reward even though it runs on a different thread.
+        reactor.core.publisher.Flux<io.illg.gateway.api.dto.ChatChunk> streamFlux =
+                router.stream(request, requestHeaders);
+        final String streamDecisionId = BanditStrategy.currentDecisionId();
+        final long   streamBanditStart = BanditStrategy.callStartMs() != null
+                ? BanditStrategy.callStartMs() : startMs.get();
+        BanditStrategy.clearDecisionId();
+
+        Disposable subscription = streamFlux
                 .subscribe(
                         chunk -> {
                             restoreMdc(mdcSnapshot);
@@ -393,9 +454,8 @@ public class ChatCompletionsController {
                         () -> {
                             restoreMdc(mdcSnapshot);
                             try {
-                                auditLogger.logStreamEnd(request,
-                                        System.currentTimeMillis() - startMs.get(),
-                                        chunkCount.get());
+                                long streamElapsed = System.currentTimeMillis() - startMs.get();
+                                auditLogger.logStreamEnd(request, streamElapsed, chunkCount.get());
                                 emitter.send(SseEmitter.event().data("[DONE]"));
                                 emitter.complete();
                                 // Stream finished cleanly → write-through the assembled answer (fail-open).
@@ -403,6 +463,9 @@ public class ChatCompletionsController {
                                     ChatCompletionResponse assembled = accumulator.toResponse();
                                     cacheService.store(request, assembled, tenantId, cc, tempMode, ctxMode);
                                     recordUsage(key, assembled, false);
+                                    // Bandit reward: use full stream duration as the latency signal.
+                                    long banditLatency = System.currentTimeMillis() - streamBanditStart;
+                                    reportReward(streamDecisionId, banditLatency, assembled, false);
                                 }
                             } catch (IOException e) {
                                 log.debug("Could not send [DONE] marker: {}", e.getMessage());

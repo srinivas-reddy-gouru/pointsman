@@ -6,6 +6,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 
@@ -24,16 +26,18 @@ public class AdminService {
     private final VirtualKeyFactory keyFactory;
     private final PasswordEncoder passwordEncoder;
     private final VirtualKeyAuthenticator authenticator;
+    private final SpendCounter spendCounter;
 
     public AdminService(TenantRepository tenants, VirtualKeyRepository keys, UserRepository users,
                         VirtualKeyFactory keyFactory, PasswordEncoder passwordEncoder,
-                        VirtualKeyAuthenticator authenticator) {
+                        VirtualKeyAuthenticator authenticator, SpendCounter spendCounter) {
         this.tenants = tenants;
         this.keys = keys;
         this.users = users;
         this.keyFactory = keyFactory;
         this.passwordEncoder = passwordEncoder;
         this.authenticator = authenticator;
+        this.spendCounter = spendCounter;
     }
 
     /** Per-key scope supplied at issuance. Any field may be {@code null} (= "no limit"/default). */
@@ -44,6 +48,12 @@ public class AdminService {
 
     /** The result of issuing a key: the persisted row plus the raw secret, returned to the caller once. */
     public record IssuedKey(VirtualKey key, String rawKey) {
+    }
+
+    /** Spend vs. budget for a tenant in the current calendar month (UTC). */
+    public record UsageSummary(UUID tenantId, String tenantName,
+                               BigDecimal spentUsd, BigDecimal limitUsd,
+                               String period) {
     }
 
     // ── Tenants ─────────────────────────────────────────────────────────────────
@@ -120,6 +130,20 @@ public class AdminService {
     @Transactional(readOnly = true)
     public List<User> listUsers() {
         return users.findAll();
+    }
+
+    // ── Usage ─────────────────────────────────────────────────────────────────
+
+    /** Current-month spend vs. budget for a tenant. */
+    @Transactional(readOnly = true)
+    public UsageSummary usageSummary(UUID tenantId) {
+        Tenant tenant = tenants.findById(tenantId)
+                .orElseThrow(() -> AdminException.notFound("No tenant with id " + tenantId));
+        Instant windowStart = YearMonth.now(ZoneOffset.UTC).atDay(1)
+                .atStartOfDay().toInstant(ZoneOffset.UTC);
+        BigDecimal spent = spendCounter.spent(SpendScope.tenant(tenantId, windowStart));
+        String period = YearMonth.now(ZoneOffset.UTC).toString();   // e.g. "2026-06"
+        return new UsageSummary(tenantId, tenant.getName(), spent, tenant.getMonthlyBudgetUsd(), period);
     }
 
     /**

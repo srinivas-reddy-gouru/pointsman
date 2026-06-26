@@ -14,6 +14,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import org.springframework.web.bind.annotation.RequestParam;
+
 import java.util.List;
 import java.util.UUID;
 
@@ -93,6 +95,20 @@ public class AdminController {
     @PreAuthorize("hasRole('ADMIN')")
     public void revokeKey(@PathVariable UUID keyId) {
         admin.revokeKey(keyId);
+    }
+
+    // ── Usage ─────────────────────────────────────────────────────────────────
+
+    /**
+     * Current-month spend vs. budget for a tenant.
+     *
+     * <p>Example: {@code GET /admin/usage?tenant=<uuid>}
+     */
+    @GetMapping("/usage")
+    @PreAuthorize("hasRole('ADMIN') or "
+            + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.tenantId == #tenantId)")
+    public AdminService.UsageSummary getUsage(@RequestParam UUID tenant) {
+        return admin.usageSummary(tenant);
     }
 
     // ── User accounts ──────────────────────────────────────────────────────────

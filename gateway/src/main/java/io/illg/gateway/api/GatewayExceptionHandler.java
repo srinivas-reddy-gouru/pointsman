@@ -1,9 +1,11 @@
 package io.illg.gateway.api;
 
 import io.illg.gateway.exception.GatewayException;
+import io.illg.gateway.exception.KeyRateLimitException;
 import io.illg.gateway.tenancy.AdminException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
@@ -44,6 +46,22 @@ public class GatewayExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(GatewayExceptionHandler.class);
 
     // ── Typed provider exceptions ──────────────────────────────────────────────
+
+    /**
+     * Key rate-limit (429) — specific handler so we can attach {@code Retry-After: 60}.
+     * Spring prefers the most specific {@code @ExceptionHandler}, so this runs before the
+     * generic {@link GatewayException} handler below.
+     */
+    @ExceptionHandler(KeyRateLimitException.class)
+    public ResponseEntity<Map<String, Object>> handleKeyRateLimit(KeyRateLimitException ex) {
+        log.warn("Key rate limit exceeded: {}", ex.getMessage());
+        HttpHeaders headers = new HttpHeaders();
+        headers.set(HttpHeaders.RETRY_AFTER, "60");
+        headers.set("X-RateLimit-Limit", "see key configuration");
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .headers(headers)
+                .body(Map.of("error", Map.of("message", ex.getMessage(), "type", ex.getErrorType())));
+    }
 
     /**
      * Handles all {@link GatewayException} subtypes.
