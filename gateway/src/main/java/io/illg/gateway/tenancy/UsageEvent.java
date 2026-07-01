@@ -38,11 +38,26 @@ public class UsageEvent {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "tenant_id", nullable = false, updatable = false)
+    // Legacy scope — nullable now: a new identity-path event uses the org/app/user/key columns instead.
+    @Column(name = "tenant_id", updatable = false)
     private UUID tenantId;
 
-    @Column(name = "virtual_key_id", nullable = false, updatable = false)
+    @Column(name = "virtual_key_id", updatable = false)
     private UUID virtualKeyId;
+
+    // New identity-chain scope — nullable: a legacy-path event leaves these null. These are what the
+    // fail-closed budget oracle (LedgerBudgetOracle) sums over per scope.
+    @Column(name = "org_id", updatable = false)
+    private UUID orgId;
+
+    @Column(name = "app_id", updatable = false)
+    private UUID appId;
+
+    @Column(name = "user_id", updatable = false)
+    private UUID userId;
+
+    @Column(name = "api_key_id", updatable = false)
+    private UUID apiKeyId;
 
     @Column(updatable = false)
     private String model;
@@ -88,8 +103,42 @@ public class UsageEvent {
         this.createdAt = Instant.now();
     }
 
+    /** A new identity-path billable event, scoped by the org/app/user/key chain (legacy ids left null). */
+    public UsageEvent(UUID orgId, UUID appId, UUID userId, UUID apiKeyId, String model, String provider,
+                      int promptTokens, int completionTokens, int totalTokens,
+                      BigDecimal costUsd, boolean cacheHit) {
+        this.orgId = orgId;
+        this.appId = appId;
+        this.userId = userId;
+        this.apiKeyId = apiKeyId;
+        this.model = model;
+        this.provider = provider;
+        this.promptTokens = promptTokens;
+        this.completionTokens = completionTokens;
+        this.totalTokens = totalTokens;
+        this.costUsd = costUsd;
+        this.cacheHit = cacheHit;
+        this.createdAt = Instant.now();
+    }
+
     public Long getId() {
         return id;
+    }
+
+    public UUID getOrgId() {
+        return orgId;
+    }
+
+    public UUID getAppId() {
+        return appId;
+    }
+
+    public UUID getUserId() {
+        return userId;
+    }
+
+    public UUID getApiKeyId() {
+        return apiKeyId;
     }
 
     public UUID getTenantId() {
