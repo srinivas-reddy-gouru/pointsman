@@ -27,7 +27,7 @@ class TenancyRepositoryTest {
     TenantRepository tenants;
 
     @Autowired
-    UserRepository users;
+    AdminAccountRepository users;
 
     @Autowired
     VirtualKeyRepository keys;
@@ -44,10 +44,10 @@ class TenancyRepositoryTest {
 
     @Test
     void findsUserByUsername() {
-        users.save(new User("root", "$2a$hash", Role.ADMIN));
+        users.save(new AdminAccount("root", "$2a$hash", Role.ADMIN));
 
         assertThat(users.existsByUsername("root")).isTrue();
-        Optional<User> found = users.findByUsername("root");
+        Optional<AdminAccount> found = users.findByUsername("root");
         assertThat(found).get()
                 .satisfies(u -> {
                     assertThat(u.getRole()).isEqualTo(Role.ADMIN);
@@ -60,13 +60,13 @@ class TenancyRepositoryTest {
     @Test
     void findsTenantScopedUsersByTenantId() {
         UUID tid = UUID.randomUUID();
-        users.save(new User("alice", "$2a$hash", Role.TENANT_ADMIN, tid));
-        users.save(new User("bob", "$2a$hash", Role.VIEWER, tid));
-        users.save(new User("root", "$2a$hash", Role.ADMIN));   // global — null tenantId
+        users.save(new AdminAccount("alice", "$2a$hash", Role.TENANT_ADMIN, tid));
+        users.save(new AdminAccount("bob", "$2a$hash", Role.VIEWER, tid));
+        users.save(new AdminAccount("root", "$2a$hash", Role.ADMIN));   // global — null tenantId
 
-        List<User> scoped = users.findByTenantId(tid);
+        List<AdminAccount> scoped = users.findByTenantId(tid);
         assertThat(scoped).hasSize(2)
-                .extracting(User::getUsername).containsExactlyInAnyOrder("alice", "bob");
+                .extracting(AdminAccount::getUsername).containsExactlyInAnyOrder("alice", "bob");
     }
 
     @Test

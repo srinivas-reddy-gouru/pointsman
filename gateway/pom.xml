@@ -148,11 +148,31 @@
             <artifactId>caffeine</artifactId>
         </dependency>
 
+        <!-- commons-pool2 — connection pooling for the explicit two-instance Lettuce factories
+             (RedisConfig). Version managed by the Spring Boot parent BOM. -->
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-pool2</artifactId>
+        </dependency>
+
         <!-- Postgres JDBC driver -->
         <dependency>
             <groupId>org.postgresql</groupId>
             <artifactId>postgresql</artifactId>
             <scope>runtime</scope>
+        </dependency>
+
+        <!-- Flyway — versioned schema migrations (the greenfield identity schema lives in
+             src/main/resources/db/migration). Version managed by the Spring Boot parent BOM.
+             Kept disabled (spring.flyway.enabled=false) until the rate-limiter cutover flips
+             ddl-auto to validate and removes the legacy tenancy entities. -->
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
         </dependency>
 
         <!-- Test -->

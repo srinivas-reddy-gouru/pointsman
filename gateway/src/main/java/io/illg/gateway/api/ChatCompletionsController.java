@@ -13,6 +13,17 @@ import io.illg.gateway.guardrail.GuardrailService;
 import io.illg.gateway.config.RoutingProperties;
 import io.illg.gateway.exception.ModelAccessDeniedException;
 import io.illg.gateway.exception.MissingModelException;
+import io.illg.gateway.identity.ApiKeyAuthentication;
+import io.illg.gateway.identity.IdentityBundle;
+import io.illg.gateway.ratelimit.Admission;
+import io.illg.gateway.ratelimit.RateLimitDeniedException;
+import io.illg.gateway.ratelimit.RateLimitGateway;
+import io.illg.gateway.ratelimit.RateLimitLease;
+import io.illg.gateway.ratelimit.TokenEstimator;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import java.math.BigDecimal;
 import io.illg.gateway.observability.ProviderCallLogger;
 import io.illg.gateway.observability.RequestCorrelationFilter;
 import io.illg.gateway.routing.ModelResolver;
@@ -93,6 +104,10 @@ public class ChatCompletionsController {
     private final boolean                streamingCacheEnabled;
     private final io.illg.gateway.routing.SemanticGroupRouter semanticGroupRouter;
     private final RewardReporter         rewardReporter;   // null when bandit disabled
+    // New rate-limit path — active only when the identity-resolver flag is on (ApiKeyAuthentication present).
+    private final ObjectProvider<RateLimitGateway> rateLimitGateway;   // empty when Redis disabled
+    private final TokenEstimator         tokenEstimator;
+    private final BigDecimal             pricePer1kTokens;   // budget cost estimate; 0.0 = budget not priced yet
 
     public ChatCompletionsController(ModelRouter router,
                                      ModelResolver modelResolver,
@@ -106,7 +121,10 @@ public class ChatCompletionsController {
                                      KeyLimitEnforcer keyLimitEnforcer,
                                      @Value("${illg.cache.streaming.enabled:true}") boolean streamingCacheEnabled,
                                      io.illg.gateway.routing.SemanticGroupRouter semanticGroupRouter,
-                                     Optional<RewardReporter> rewardReporter) {
+                                     Optional<RewardReporter> rewardReporter,
+                                     ObjectProvider<RateLimitGateway> rateLimitGateway,
+                                     TokenEstimator tokenEstimator,
+                                     @Value("${illg.ratelimit.budget.price-per-1k-tokens:0.0}") BigDecimal pricePer1kTokens) {
         this.router                = router;
         this.modelResolver         = modelResolver;
         this.routing               = routing;
@@ -120,6 +138,9 @@ public class ChatCompletionsController {
         this.streamingCacheEnabled = streamingCacheEnabled;
         this.semanticGroupRouter   = semanticGroupRouter;
         this.rewardReporter        = rewardReporter.orElse(null);
+        this.rateLimitGateway      = rateLimitGateway;
+        this.tokenEstimator        = tokenEstimator;
+        this.pricePer1kTokens      = pricePer1kTokens;
     }
 
     /**
@@ -172,16 +193,42 @@ public class ChatCompletionsController {
         TemperatureMode tempMode = TemperatureMode.parse(temperatureModeHeader);
         ContextMode ctxMode = ContextMode.parse(contextModeHeader);
 
-        // Data-plane identity (set by VirtualKeyAuthFilter). The tenant scopes the cache + logs; the
-        // per-key model allow-list is enforced before any provider call (403 on a denied model).
-        VirtualKeyPrincipal key = currentKey();
-        if (key != null && !key.allowsModel(request.model())) {
-            throw new ModelAccessDeniedException(request.model());
+        // Data-plane identity + rate limits — two mutually-exclusive paths, chosen by which auth filter ran:
+        //   • NEW (identity-resolver flag ON): ApiKeyAuthentication carries the resolved IdentityBundle,
+        //     read ONCE here → allowed_models (403) + the multi-dimension RateLimitGateway (429). No re-resolve.
+        //   • LEGACY (flag OFF): VirtualKeyAuthentication → per-key allow-list + KeyLimitEnforcer. UNTOUCHED.
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        RateLimitGateway gateway = rateLimitGateway.getIfAvailable();
+        VirtualKeyPrincipal key;
+        String tenantId;
+        RateLimitLease lease = null;
+        if (auth instanceof ApiKeyAuthentication apiKeyAuth && gateway != null) {
+            key = null;                                      // new-path identity is the bundle, not a principal
+            IdentityBundle bundle = apiKeyAuth.identity();   // read ONCE — never re-resolved downstream
+            if (!bundle.allowsModel(request.model())) {
+                throw new ModelAccessDeniedException(request.model());   // 403 — before any admit
+            }
+            long estTokens = tokenEstimator.estimate(request);   // prompt + max_tokens (512 default)
+            Admission admission = gateway.admit(bundle, request.model(),
+                    request.isStreaming() ? "stream" : "chat", estTokens, costOf(estTokens), requestId());
+            if (!admission.allowed()) {
+                throw new RateLimitDeniedException(admission.dimension(), admission.scope(),
+                        admission.rpmRemaining(), admission.tpmRemaining());   // 429 (headers set by the handler)
+            }
+            lease = admission.lease();                        // reconcile + release after the provider call
+            tenantId = tenantScope(bundle);
+            // Emit remaining-quota headers SYNCHRONOUSLY now (reserve-time values), BEFORE any streaming
+            // response commits and regardless of response path — so streaming / cache-hit / replay / sync all
+            // carry them (avoids LiteLLM #27748, where a post-call hook silently dropped them on streaming).
+            emitRemainingHeaders(servletResponse, admission.rpmRemaining(), admission.tpmRemaining());
+        } else {
+            key = currentKey();
+            if (key != null && !key.allowsModel(request.model())) {
+                throw new ModelAccessDeniedException(request.model());
+            }
+            keyLimitEnforcer.enforce(key, request.model());
+            tenantId = resolveTenantId(key);
         }
-        // Budgets (402) + per-key rate limits (429), enforced before any provider call. Instance and
-        // per-model budgets apply even without auth; per-key/tenant budgets need a key.
-        keyLimitEnforcer.enforce(key, request.model());
-        String tenantId = resolveTenantId(key);
 
         // Per-request guardrail skip list (X-Guardrails). resolveOverride gates it behind the operator
         // opt-out flag, so an untrusted caller can't bypass guardrails when it's not allowed.
@@ -209,6 +256,7 @@ public class ChatCompletionsController {
                 auditLogger.logResponse(req, full, 0);
                 recordUsage(key, full, wasCacheHit(servletResponse));
                 reportReward(bufferedDecisionId, bufferedStartMs, full, wasCacheHit(servletResponse));
+                reconcileAndRelease(lease, full);   // synchronous exit (buffered replay) → reconcile + release now
                 return streamReplayer.replay(full);
             }
 
@@ -218,26 +266,42 @@ public class ChatCompletionsController {
                     setCacheHeaders(servletResponse, cached);
                     auditLogger.logResponse(req, cached.response(), 0);
                     recordUsage(key, cached.response(), true);
+                    reconcileAndRelease(lease, cached.response());   // synchronous exit (cache hit) → reconcile + release
                     return streamReplayer.replay(cached.response());
                 }
                 servletResponse.setHeader("X-Cache", "MISS");
-                return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, key, allHeaders);
+                return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, key, lease, allHeaders);
             }
-            return buildSseEmitter(req, null, null, null, null, key, allHeaders);
+            return buildSseEmitter(req, null, null, null, null, key, lease, allHeaders);
         }
 
         log.debug("sync request model={}", req.model());
         long start = System.currentTimeMillis();
-        ChatCompletionResponse response = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
-                servletResponse, gOverride, allHeaders);
-        long elapsed = System.currentTimeMillis() - start;
-        String syncDecisionId = BanditStrategy.currentDecisionId();
-        Long   syncStartMs    = BanditStrategy.callStartMs();
-        BanditStrategy.clearDecisionId();
-        auditLogger.logResponse(req, response, elapsed);
-        recordUsage(key, response, wasCacheHit(servletResponse));
-        reportReward(syncDecisionId, syncStartMs, response, wasCacheHit(servletResponse));
-        return response;
+        boolean reconciled = false;
+        try {
+            ChatCompletionResponse response = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
+                    servletResponse, gOverride, allHeaders);
+            long elapsed = System.currentTimeMillis() - start;
+            String syncDecisionId = BanditStrategy.currentDecisionId();
+            Long   syncStartMs    = BanditStrategy.callStartMs();
+            BanditStrategy.clearDecisionId();
+            auditLogger.logResponse(req, response, elapsed);
+            recordUsage(key, response, wasCacheHit(servletResponse));
+            reportReward(syncDecisionId, syncStartMs, response, wasCacheHit(servletResponse));
+            if (lease != null) {
+                long tokens = actualTokens(response);
+                lease.reconcile(tokens, costOf(tokens));   // reconcile to real usage on clean completion
+                reconciled = true;
+            }
+            return response;
+        } finally {
+            if (lease != null) {
+                if (!reconciled) {
+                    lease.reconcile(0, BigDecimal.ZERO);   // error path → refund the estimate
+                }
+                lease.release();                           // release fires on success AND error
+            }
+        }
     }
 
     /**
@@ -389,6 +453,68 @@ public class ChatCompletionsController {
         return header != null && header.startsWith("HIT");
     }
 
+    // ── New rate-limit path helpers (active only when ApiKeyAuthentication is present) ──────────────
+
+    /** Reconcile a lease to the response's real usage, then release it. No-op on the legacy path (null
+     *  lease). Used on the synchronous exits (sync + replays); the streaming path uses {@code doFinally}. */
+    private void reconcileAndRelease(RateLimitLease lease, ChatCompletionResponse response) {
+        if (lease == null) {
+            return;
+        }
+        long tokens = actualTokens(response);
+        lease.reconcile(tokens, costOf(tokens));
+        lease.release();
+    }
+
+    /** Budget cost estimate for {@code tokens} = {@code tokens/1000 × price}. A {@code 0} price yields
+     *  {@code ZERO} (budget is wired but not yet priced; pricing integration is a follow-up). */
+    private BigDecimal costOf(long tokens) {
+        if (pricePer1kTokens.signum() == 0 || tokens <= 0) {
+            return BigDecimal.ZERO;
+        }
+        return pricePer1kTokens.multiply(BigDecimal.valueOf(tokens))
+                .divide(BigDecimal.valueOf(1000), 6, java.math.RoundingMode.HALF_UP);
+    }
+
+    private static long actualTokens(ChatCompletionResponse response) {
+        return response != null && response.usage() != null ? response.usage().totalTokens() : 0L;
+    }
+
+    private static long streamingActualTokens(StreamAccumulator accumulator) {
+        return accumulator != null && accumulator.hasContent() ? actualTokens(accumulator.toResponse()) : 0L;
+    }
+
+    /** Tenant scope for the new path: org, else key, else anon — preserves the cache-namespace invariant (#2). */
+    private static String tenantScope(IdentityBundle bundle) {
+        if (bundle.orgId() != null) {
+            return bundle.orgId().toString();
+        }
+        if (bundle.keyId() != null) {
+            return bundle.keyId().toString();
+        }
+        return "_anon";
+    }
+
+    /** A unique id for this request, used as the concurrency-gauge member (admit ↔ release). */
+    private static String requestId() {
+        return java.util.UUID.randomUUID().toString();
+    }
+
+    /**
+     * Sets {@code X-RateLimit-Remaining-{Requests,Tokens}} from the gateway decision — omitting a metric
+     * that is unlimited ({@link Long#MAX_VALUE}) or unknown ({@code < 0}). Called synchronously before the
+     * response commits, so it lands on streaming, cache-hit, replay, and sync alike.
+     */
+    private static void emitRemainingHeaders(jakarta.servlet.http.HttpServletResponse resp,
+                                             long rpmRemaining, long tpmRemaining) {
+        if (rpmRemaining >= 0 && rpmRemaining < Long.MAX_VALUE) {
+            resp.setHeader("X-RateLimit-Remaining-Requests", Long.toString(rpmRemaining));
+        }
+        if (tpmRemaining >= 0 && tpmRemaining < Long.MAX_VALUE) {
+            resp.setHeader("X-RateLimit-Remaining-Tokens", Long.toString(tpmRemaining));
+        }
+    }
+
     // ── Private helpers ────────────────────────────────────────────────────────
 
     /**
@@ -399,7 +525,7 @@ public class ChatCompletionsController {
     private SseEmitter buildSseEmitter(ChatCompletionRequest request, String tenantId,
                                        CacheService.CacheControl cc, TemperatureMode tempMode,
                                        ContextMode ctxMode, VirtualKeyPrincipal key,
-                                       Map<String, String> requestHeaders) {
+                                       RateLimitLease lease, Map<String, String> requestHeaders) {
         SseEmitter emitter       = new SseEmitter(SSE_TIMEOUT_MS);
         AtomicLong startMs       = new AtomicLong(System.currentTimeMillis());
         AtomicInteger chunkCount = new AtomicInteger(0);
@@ -421,6 +547,16 @@ public class ChatCompletionsController {
         BanditStrategy.clearDecisionId();
 
         Disposable subscription = streamFlux
+                .doFinally(signalType -> {
+                    // Fires exactly once on ON_COMPLETE (clean), ON_ERROR (provider), or CANCEL. A client
+                    // socket abort → emitter terminal callback → subscription.dispose() → CANCEL propagates
+                    // HERE, so the concurrency slot is released by the PRIMARY path, not the eviction backstop.
+                    if (lease != null) {
+                        long tokens = streamingActualTokens(accumulator);
+                        lease.reconcile(tokens, costOf(tokens));   // real usage on complete; partial on abort/error
+                        lease.release();
+                    }
+                })
                 .subscribe(
                         chunk -> {
                             restoreMdc(mdcSnapshot);

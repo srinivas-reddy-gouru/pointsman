@@ -6,15 +6,15 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
-/** Spring Data repository for {@link User} control-plane accounts. */
-public interface UserRepository extends JpaRepository<User, UUID> {
+/** Spring Data repository for {@link AdminAccount} control-plane accounts. */
+public interface AdminAccountRepository extends JpaRepository<AdminAccount, UUID> {
 
     /** Looks up an account by login name — the entry point for the {@code UserDetailsService}. */
-    Optional<User> findByUsername(String username);
+    Optional<AdminAccount> findByUsername(String username);
 
     /** Whether an account with this login name already exists (used by the bootstrap seeder). */
     boolean existsByUsername(String username);
 
-    /** Lists all accounts scoped to a given tenant (TENANT_ADMIN + VIEWER members). */
-    List<User> findByTenantId(UUID tenantId);
+    /** Lists all accounts scoped to a given org (TENANT_ADMIN + VIEWER members). */
+    List<AdminAccount> findByTenantId(UUID tenantId);
 }

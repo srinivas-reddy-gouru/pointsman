@@ -1,0 +1,95 @@
+package io.illg.gateway.identity;
+
+import io.illg.gateway.tenancy.BudgetReset;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Table;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.UUID;
+
+/**
+ * The top of the limit hierarchy: {@code organizations → apps → users → api_keys}. An organization owns
+ * the limits shared across every app, user, and key beneath it. Its {@code id} also becomes the semantic
+ * cache namespace (build-plan invariant #2) — a standalone key with no org falls back to its own key id.
+ *
+ * <p>Limit columns are nullable ({@code null} = no limit at this level). The {@code BudgetReset} window
+ * governs the cost dimension's reset cadence; rpm/tpm windows are fixed by the rate-limit engine.
+ */
+@Entity
+@Table(name = "organizations")
+public class Organization {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    @Column(nullable = false, updatable = false)
+    private UUID id;
+
+    @Column(nullable = false)
+    private String name;
+
+    @Column(name = "rpm_limit")
+    private Integer rpmLimit;
+
+    @Column(name = "tpm_limit")
+    private Integer tpmLimit;
+
+    @Column(name = "max_budget", precision = 18, scale = 6)
+    private BigDecimal maxBudget;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "budget_window")
+    private BudgetReset budgetWindow;
+
+    @Column(name = "concurrency_limit")
+    private Integer concurrencyLimit;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private AccountStatus status = AccountStatus.ACTIVE;
+
+    @Column(name = "created_at", nullable = false, updatable = false)
+    private Instant createdAt;
+
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+
+    protected Organization() {
+    }
+
+    public Organization(String name) {
+        this.name = name;
+        this.createdAt = Instant.now();
+        this.updatedAt = this.createdAt;
+    }
+
+    @PreUpdate
+    void touch() {
+        this.updatedAt = Instant.now();
+    }
+
+    public UUID getId() { return id; }
+    public String getName() { return name; }
+    public void setName(String name) { this.name = name; }
+    public Integer getRpmLimit() { return rpmLimit; }
+    public void setRpmLimit(Integer rpmLimit) { this.rpmLimit = rpmLimit; }
+    public Integer getTpmLimit() { return tpmLimit; }
+    public void setTpmLimit(Integer tpmLimit) { this.tpmLimit = tpmLimit; }
+    public BigDecimal getMaxBudget() { return maxBudget; }
+    public void setMaxBudget(BigDecimal maxBudget) { this.maxBudget = maxBudget; }
+    public BudgetReset getBudgetWindow() { return budgetWindow; }
+    public void setBudgetWindow(BudgetReset budgetWindow) { this.budgetWindow = budgetWindow; }
+    public Integer getConcurrencyLimit() { return concurrencyLimit; }
+    public void setConcurrencyLimit(Integer concurrencyLimit) { this.concurrencyLimit = concurrencyLimit; }
+    public AccountStatus getStatus() { return status; }
+    public void setStatus(AccountStatus status) { this.status = status; }
+    public Instant getCreatedAt() { return createdAt; }
+    public Instant getUpdatedAt() { return updatedAt; }
+}

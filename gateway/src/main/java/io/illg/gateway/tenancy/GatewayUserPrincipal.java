@@ -41,8 +41,8 @@ public final class GatewayUserPrincipal implements UserDetails {
         this.enabled = enabled;
     }
 
-    /** Builds a principal from a persisted {@link User} account. */
-    public static GatewayUserPrincipal from(User account) {
+    /** Builds a principal from a persisted {@link AdminAccount}. */
+    public static GatewayUserPrincipal from(AdminAccount account) {
         return new GatewayUserPrincipal(
                 account.getUsername(),
                 account.getPasswordHash(),

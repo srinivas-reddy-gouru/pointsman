@@ -20,6 +20,12 @@ spring:
     database-platform: org.hibernate.dialect.H2Dialect
     show-sql: false
 
+  # Flyway off in the H2 test profile — the V1 migration is Postgres-specific (JSONB, text[],
+  # gen_random_uuid). Identity persistence fidelity (JSONB/array, F4) is covered by the
+  # Testcontainers-Postgres slice, not H2.
+  flyway:
+    enabled: false
+
   # ── Spring AI — dummy keys; base-url overridden per-test via @DynamicPropertySource ──
   # Spring AI retry disabled — Resilience4j handles retries; double-retry causes long hangs.
   ai:
@@ -42,6 +48,10 @@ illg:
   policy:
     base-url: http://localhost:9999   # WireMock stub in integration tests
     timeout-ms: 500
+  # No Redis in the fast suite — the explicit Lettuce factories (RedisConfig) are guarded off so the
+  # H2 unit/slice tests need no Redis. Redis-backed correctness tests opt in via Testcontainers.
+  redis:
+    enabled: false
   routing:
     default-provider: openai
     rules:
