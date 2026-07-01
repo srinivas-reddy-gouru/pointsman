@@ -292,8 +292,9 @@ public class ChatCompletionsController {
             recordUsage(key, response, wasCacheHit(servletResponse));
             reportReward(syncDecisionId, syncStartMs, response, wasCacheHit(servletResponse));
             if (lease != null) {
-                long tokens = actualTokens(response);
-                lease.reconcile(tokens, costOf(tokens));   // reconcile to real usage on clean completion
+                boolean hit = wasCacheHit(servletResponse);   // a cache hit drew no provider tokens/cost
+                long tokens = hit ? 0L : actualTokens(response);
+                lease.reconcile(tokens, hit ? BigDecimal.ZERO : costOf(tokens));   // real usage; zero on a hit
                 reconciled = true;
             }
             recordNewPathUsage(bundle, response, wasCacheHit(servletResponse));   // durable ledger write (async)
@@ -465,8 +466,11 @@ public class ChatCompletionsController {
     private void reconcileAndRelease(RateLimitLease lease, IdentityBundle bundle,
                                      ChatCompletionResponse response, boolean cacheHit) {
         if (lease != null) {
-            long tokens = actualTokens(response);
-            lease.reconcile(tokens, costOf(tokens));
+            // A cache hit drew no provider tokens/cost → no TPM/budget draw: reconcile to zero, refunding the
+            // reserve. Matches the legacy path (UsageRecorder charges 0 for a hit) and keeps the live counter
+            // in step with the ledger row (also 0), so the two never diverge on cache hits.
+            long tokens = cacheHit ? 0L : actualTokens(response);
+            lease.reconcile(tokens, cacheHit ? BigDecimal.ZERO : costOf(tokens));
             lease.release();
         }
         recordNewPathUsage(bundle, response, cacheHit);
