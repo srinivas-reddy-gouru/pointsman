@@ -16,5 +16,5 @@ public interface AdminAccountRepository extends JpaRepository<AdminAccount, UUID
     boolean existsByUsername(String username);
 
     /** Lists all accounts scoped to a given org (TENANT_ADMIN + VIEWER members). */
-    List<AdminAccount> findByTenantId(UUID tenantId);
+    List<AdminAccount> findByOrgId(UUID orgId);
 }

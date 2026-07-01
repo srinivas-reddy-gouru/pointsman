@@ -14,7 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>The presence of this bean (plus the {@code PasswordEncoder} bean) is what makes Spring Boot
  * wire a {@code DaoAuthenticationProvider} for HTTP Basic and stop generating a random default
  * password. The {@code role} becomes a {@code ROLE_<role>} authority; the returned
- * {@link GatewayUserPrincipal} additionally exposes {@code tenantId} and {@code role} so that
+ * {@link GatewayUserPrincipal} additionally exposes {@code orgId} and {@code role} so that
  * {@code @PreAuthorize} SpEL on {@code /admin/**} endpoints can reference them.
  */
 @Service

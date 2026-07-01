@@ -51,20 +51,20 @@ class TenancyRepositoryTest {
         assertThat(found).get()
                 .satisfies(u -> {
                     assertThat(u.getRole()).isEqualTo(Role.ADMIN);
-                    assertThat(u.getTenantId()).isNull();   // global ADMIN
+                    assertThat(u.getOrgId()).isNull();   // global ADMIN
                     assertThat(u.isEnabled()).isTrue();
                 });
         assertThat(users.findByUsername("nobody")).isEmpty();
     }
 
     @Test
-    void findsTenantScopedUsersByTenantId() {
-        UUID tid = UUID.randomUUID();
-        users.save(new AdminAccount("alice", "$2a$hash", Role.TENANT_ADMIN, tid));
-        users.save(new AdminAccount("bob", "$2a$hash", Role.VIEWER, tid));
-        users.save(new AdminAccount("root", "$2a$hash", Role.ADMIN));   // global — null tenantId
+    void findsOrgScopedAccountsByOrgId() {
+        UUID oid = UUID.randomUUID();
+        users.save(new AdminAccount("alice", "$2a$hash", Role.TENANT_ADMIN, oid));
+        users.save(new AdminAccount("bob", "$2a$hash", Role.VIEWER, oid));
+        users.save(new AdminAccount("root", "$2a$hash", Role.ADMIN));   // global — null orgId
 
-        List<AdminAccount> scoped = users.findByTenantId(tid);
+        List<AdminAccount> scoped = users.findByOrgId(oid);
         assertThat(scoped).hasSize(2)
                 .extracting(AdminAccount::getUsername).containsExactlyInAnyOrder("alice", "bob");
     }

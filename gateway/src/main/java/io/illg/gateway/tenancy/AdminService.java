@@ -111,11 +111,11 @@ public class AdminService {
     /**
      * Creates a new control-plane account.
      *
-     * @param tenantId the tenant to scope this account to; {@code null} for a global ADMIN account.
-     *                 Must be non-null for {@link Role#TENANT_ADMIN} and {@link Role#VIEWER}.
+     * @param orgId the org to scope this account to; {@code null} for a global ADMIN account.
+     *              Must be non-null for {@link Role#TENANT_ADMIN} and {@link Role#VIEWER}.
      */
     @Transactional
-    public AdminAccount createUser(String username, String rawPassword, Role role, UUID tenantId) {
+    public AdminAccount createUser(String username, String rawPassword, Role role, UUID orgId) {
         if (users.existsByUsername(username)) {
             throw AdminException.conflict("An account named '" + username + "' already exists");
         }
@@ -124,7 +124,7 @@ public class AdminService {
                 username,
                 passwordEncoder.encode(rawPassword),
                 effectiveRole,
-                tenantId));
+                orgId));
     }
 
     @Transactional(readOnly = true)

@@ -122,7 +122,7 @@ class AdminApiIntegrationTest {
                 Map.of("username", "alice", "password", "alice-pw"), Map.class);
         assertThat(userResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(userResp.getBody().get("role")).isEqualTo("ADMIN");
-        assertThat(userResp.getBody().get("tenant_id")).isNull();   // global ADMIN
+        assertThat(userResp.getBody().get("org_id")).isNull();   // global ADMIN
 
         List<Map<String, Object>> allUsers = admin.getForEntity(url("/admin/users"), List.class).getBody();
         assertThat(allUsers).extracting(u -> u.get("username")).contains("admin", "alice");
@@ -153,7 +153,7 @@ class AdminApiIntegrationTest {
 
         asAdmin().postForEntity(url("/admin/users"),
                 Map.of("username", "ta-alice", "password", "ta-pw",
-                        "role", "TENANT_ADMIN", "tenant_id", tenantId),
+                        "role", "TENANT_ADMIN", "org_id", tenantId),
                 Map.class);
 
         TestRestTemplate taAlice = rest.withBasicAuth("ta-alice", "ta-pw");
@@ -180,7 +180,7 @@ class AdminApiIntegrationTest {
         // TENANT_ADMIN scoped to Tenant 1.
         asAdmin().postForEntity(url("/admin/users"),
                 Map.of("username", "ta-t1", "password", "pw",
-                        "role", "TENANT_ADMIN", "tenant_id", t1Id),
+                        "role", "TENANT_ADMIN", "org_id", t1Id),
                 Map.class);
 
         TestRestTemplate ta = rest.withBasicAuth("ta-t1", "pw");
@@ -202,7 +202,7 @@ class AdminApiIntegrationTest {
 
         asAdmin().postForEntity(url("/admin/users"),
                 Map.of("username", "viewer-bob", "password", "bob-pw",
-                        "role", "VIEWER", "tenant_id", tenantId),
+                        "role", "VIEWER", "org_id", tenantId),
                 Map.class);
 
         TestRestTemplate bob = rest.withBasicAuth("viewer-bob", "bob-pw");

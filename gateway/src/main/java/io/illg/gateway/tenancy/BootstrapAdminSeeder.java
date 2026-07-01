@@ -66,7 +66,7 @@ public class BootstrapAdminSeeder implements ApplicationRunner {
             AdminAccount admin = new AdminAccount(
                     bootstrap.username(),
                     passwordEncoder.encode(bootstrap.password()),
-                    Role.ADMIN);   // global ADMIN — tenantId is null
+                    Role.ADMIN);   // global ADMIN — orgId is null
             users.save(admin);
             log.info("Seeded bootstrap admin account '{}' (role ADMIN). "
                     + "Change its password after first login.", admin.getUsername());

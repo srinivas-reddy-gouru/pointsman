@@ -32,25 +32,25 @@ class AdminUserDetailsServiceTest {
     }
 
     @Test
-    void exposesNullTenantIdForGlobalAdmin() {
+    void exposesNullOrgIdForGlobalAdmin() {
         AdminAccount admin = new AdminAccount("root", "$2a$hash", Role.ADMIN);
         when(repo.findByUsername("root")).thenReturn(Optional.of(admin));
 
         GatewayUserPrincipal principal = (GatewayUserPrincipal) service.loadUserByUsername("root");
 
-        assertThat(principal.getTenantId()).isNull();
+        assertThat(principal.getOrgId()).isNull();
         assertThat(principal.getRole()).isEqualTo(Role.ADMIN);
     }
 
     @Test
-    void exposesTenantIdForTenantAdmin() {
-        java.util.UUID tenantId = java.util.UUID.randomUUID();
-        AdminAccount ta = new AdminAccount("alice", "$2a$hash", Role.TENANT_ADMIN, tenantId);
+    void exposesOrgIdForTenantAdmin() {
+        java.util.UUID orgId = java.util.UUID.randomUUID();
+        AdminAccount ta = new AdminAccount("alice", "$2a$hash", Role.TENANT_ADMIN, orgId);
         when(repo.findByUsername("alice")).thenReturn(Optional.of(ta));
 
         GatewayUserPrincipal principal = (GatewayUserPrincipal) service.loadUserByUsername("alice");
 
-        assertThat(principal.getTenantId()).isEqualTo(tenantId);
+        assertThat(principal.getOrgId()).isEqualTo(orgId);
         assertThat(principal.getRole()).isEqualTo(Role.TENANT_ADMIN);
         assertThat(principal.getAuthorities()).extracting("authority").contains("ROLE_TENANT_ADMIN");
     }

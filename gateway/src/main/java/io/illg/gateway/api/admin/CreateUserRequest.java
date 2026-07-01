@@ -11,7 +11,7 @@ import java.util.UUID;
  *
  * <ul>
  *   <li>{@code role} is optional; defaults to {@code ADMIN} in {@link io.illg.gateway.tenancy.AdminService}.</li>
- *   <li>{@code tenantId} is required for {@code TENANT_ADMIN} and {@code VIEWER} roles;
+ *   <li>{@code orgId} is required for {@code TENANT_ADMIN} and {@code VIEWER} roles;
  *       ignored (and should be {@code null}) for global {@code ADMIN} accounts.</li>
  * </ul>
  */
@@ -24,7 +24,7 @@ public record CreateUserRequest(
 
         Role role,
 
-        @JsonProperty("tenant_id")
-        UUID tenantId
+        @JsonProperty("org_id")
+        UUID orgId
 ) {
 }

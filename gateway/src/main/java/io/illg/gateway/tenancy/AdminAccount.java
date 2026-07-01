@@ -29,14 +29,10 @@ import java.util.UUID;
  *
  * <h2>Roles and scope</h2>
  * <ul>
- *   <li>{@link Role#ADMIN} — global account; {@code tenantId} is {@code null}. Manages everything.</li>
- *   <li>{@link Role#TENANT_ADMIN} — scoped to one org; {@code tenantId} identifies it.</li>
- *   <li>{@link Role#VIEWER} — read-only within their org; {@code tenantId} identifies it.</li>
+ *   <li>{@link Role#ADMIN} — global account; {@code orgId} is {@code null}. Manages everything.</li>
+ *   <li>{@link Role#TENANT_ADMIN} — scoped to one org; {@code orgId} identifies it.</li>
+ *   <li>{@link Role#VIEWER} — read-only within their org; {@code orgId} identifies it.</li>
  * </ul>
- *
- * <p>Note: the {@code tenant_id} column / {@link #getTenantId()} accessor are renamed to {@code org_id}
- * at the Tenant→Organization cutover; kept as {@code tenantId} this slice to avoid cascading the
- * {@code @PreAuthorize} SpEL ({@code authentication.principal.tenantId}) prematurely.
  */
 @Entity
 @Table(name = "admin_accounts")
@@ -63,8 +59,8 @@ public class AdminAccount {
      * For {@link Role#TENANT_ADMIN} and {@link Role#VIEWER}: the org this account is scoped to.
      * {@code null} for {@link Role#ADMIN} (global access).
      */
-    @Column(name = "tenant_id")
-    private UUID tenantId;
+    @Column(name = "org_id")
+    private UUID orgId;
 
     /** A disabled account exists but cannot authenticate (soft-deactivation without deletion). */
     @Column(nullable = false)
@@ -82,12 +78,12 @@ public class AdminAccount {
         this(username, passwordHash, role, null);
     }
 
-    /** Creates an org-scoped account (TENANT_ADMIN or VIEWER). Pass {@code null} tenantId for ADMIN. */
-    public AdminAccount(String username, String passwordHash, Role role, UUID tenantId) {
+    /** Creates an org-scoped account (TENANT_ADMIN or VIEWER). Pass {@code null} orgId for ADMIN. */
+    public AdminAccount(String username, String passwordHash, Role role, UUID orgId) {
         this.username = username;
         this.passwordHash = passwordHash;
         this.role = role;
-        this.tenantId = tenantId;
+        this.orgId = orgId;
         this.enabled = true;
         this.createdAt = Instant.now();
     }
@@ -98,8 +94,8 @@ public class AdminAccount {
     public void setPasswordHash(String passwordHash) { this.passwordHash = passwordHash; }
     public Role getRole() { return role; }
     public void setRole(Role role) { this.role = role; }
-    public UUID getTenantId() { return tenantId; }
-    public void setTenantId(UUID tenantId) { this.tenantId = tenantId; }
+    public UUID getOrgId() { return orgId; }
+    public void setOrgId(UUID orgId) { this.orgId = orgId; }
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
     public Instant getCreatedAt() { return createdAt; }
