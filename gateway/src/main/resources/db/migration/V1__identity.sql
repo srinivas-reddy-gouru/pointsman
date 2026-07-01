@@ -88,7 +88,7 @@ CREATE TABLE admin_accounts (
     username      TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     role          TEXT NOT NULL,                         -- ADMIN | TENANT_ADMIN | VIEWER
-    tenant_id     UUID,                                  -- org scope; renamed to org_id at the Tenant→Organization cutover
+    org_id        UUID,                                  -- org scope (null = global ADMIN)
     enabled       BOOLEAN NOT NULL DEFAULT true,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );

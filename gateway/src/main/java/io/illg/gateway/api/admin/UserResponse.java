@@ -12,12 +12,12 @@ public record UserResponse(
         UUID id,
         String username,
         Role role,
-        @JsonProperty("tenant_id") UUID tenantId,
+        @JsonProperty("org_id") UUID orgId,
         boolean enabled,
         @JsonProperty("created_at") Instant createdAt
 ) {
     public static UserResponse from(AdminAccount user) {
         return new UserResponse(user.getId(), user.getUsername(), user.getRole(),
-                user.getTenantId(), user.isEnabled(), user.getCreatedAt());
+                user.getOrgId(), user.isEnabled(), user.getCreatedAt());
     }
 }

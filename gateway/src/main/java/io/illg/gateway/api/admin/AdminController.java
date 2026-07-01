@@ -26,11 +26,11 @@ import java.util.UUID;
  *
  * <ul>
  *   <li>{@code ADMIN} — global; can call any endpoint.</li>
- *   <li>{@code TENANT_ADMIN} — can issue/list keys and manage users only for their own tenant
- *       (enforced by comparing {@code authentication.principal.tenantId} with the path variable).
+ *   <li>{@code TENANT_ADMIN} — can issue/list keys and manage users only for their own org
+ *       (enforced by comparing {@code authentication.principal.orgId} with the path variable).
  *       Global operations (list all tenants, create tenants, revoke arbitrary keys) are
  *       ADMIN-only.</li>
- *   <li>{@code VIEWER} — read-only: {@code GET} endpoints for their own tenant.</li>
+ *   <li>{@code VIEWER} — read-only: {@code GET} endpoints for their own org.</li>
  * </ul>
  *
  * <h2>Endpoints</h2>
@@ -72,22 +72,22 @@ public class AdminController {
 
     // ── Virtual keys ──────────────────────────────────────────────────────────────
 
-    @PostMapping("/tenants/{tenantId}/keys")
+    @PostMapping("/tenants/{orgId}/keys")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasRole('ADMIN') or "
-            + "(hasRole('TENANT_ADMIN') and authentication.principal.tenantId == #tenantId)")
-    public IssuedKeyResponse issueKey(@PathVariable UUID tenantId,
+            + "(hasRole('TENANT_ADMIN') and authentication.principal.orgId == #orgId)")
+    public IssuedKeyResponse issueKey(@PathVariable UUID orgId,
                                       @RequestBody(required = false) IssueKeyRequest request) {
         IssueKeyRequest body = request == null ? IssueKeyRequest.empty() : request;
-        AdminService.IssuedKey issued = admin.issueKey(tenantId, body.toSpec());
+        AdminService.IssuedKey issued = admin.issueKey(orgId, body.toSpec());
         return IssuedKeyResponse.from(issued.key(), issued.rawKey());
     }
 
-    @GetMapping("/tenants/{tenantId}/keys")
+    @GetMapping("/tenants/{orgId}/keys")
     @PreAuthorize("hasRole('ADMIN') or "
-            + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.tenantId == #tenantId)")
-    public List<KeyResponse> listKeys(@PathVariable UUID tenantId) {
-        return admin.listKeys(tenantId).stream().map(KeyResponse::from).toList();
+            + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #orgId)")
+    public List<KeyResponse> listKeys(@PathVariable UUID orgId) {
+        return admin.listKeys(orgId).stream().map(KeyResponse::from).toList();
     }
 
     @DeleteMapping("/keys/{keyId}")
@@ -106,7 +106,7 @@ public class AdminController {
      */
     @GetMapping("/usage")
     @PreAuthorize("hasRole('ADMIN') or "
-            + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.tenantId == #tenantId)")
+            + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #tenant)")
     public AdminService.UsageSummary getUsage(@RequestParam UUID tenant) {
         return admin.usageSummary(tenant);
     }
@@ -118,7 +118,7 @@ public class AdminController {
     @PreAuthorize("hasRole('ADMIN')")
     public UserResponse createUser(@Valid @RequestBody CreateUserRequest request) {
         return UserResponse.from(admin.createUser(
-                request.username(), request.password(), request.role(), request.tenantId()));
+                request.username(), request.password(), request.role(), request.orgId()));
     }
 
     @GetMapping("/users")

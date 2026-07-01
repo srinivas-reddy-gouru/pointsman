@@ -40,7 +40,7 @@ class BootstrapAdminSeederTest {
         AdminAccount saved = captor.getValue();
         assertThat(saved.getUsername()).isEqualTo("root");
         assertThat(saved.getRole()).isEqualTo(Role.ADMIN);
-        assertThat(saved.getTenantId()).isNull();   // global ADMIN — no tenant scope
+        assertThat(saved.getOrgId()).isNull();   // global ADMIN — no org scope
         assertThat(saved.isEnabled()).isTrue();
         // The raw password is never stored; the stored value is a bcrypt hash that verifies.
         assertThat(saved.getPasswordHash()).isNotEqualTo("s3cret-pw");
