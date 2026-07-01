@@ -74,7 +74,9 @@ public class UsageEvent {
     @Column(name = "total_tokens", updatable = false)
     private int totalTokens;
 
-    @Column(name = "cost_usd", updatable = false)
+    // precision/scale MUST match V2's NUMERIC(18, 6): without them Hibernate's DDL defaults to scale 2,
+    // silently rounding sub-cent costs (a $0.0007 per-model spend became $0.00) in ddl-auto-created schemas.
+    @Column(name = "cost_usd", updatable = false, precision = 18, scale = 6)
     private BigDecimal costUsd;
 
     /** Whether this request was served from the semantic cache (no provider spend). */

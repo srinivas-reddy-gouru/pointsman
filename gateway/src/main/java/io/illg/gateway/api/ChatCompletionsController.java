@@ -31,6 +31,7 @@ import io.illg.gateway.routing.ModelRouter;
 import io.illg.gateway.routing.RequestProfile;
 import io.illg.gateway.routing.RoutingMode;
 import io.illg.gateway.tenancy.KeyLimitEnforcer;
+import io.illg.gateway.tenancy.PricingProperties;
 import io.illg.gateway.tenancy.UsageRecorder;
 import io.illg.gateway.tenancy.VirtualKeyAuthentication;
 import io.illg.gateway.tenancy.VirtualKeyPrincipal;
@@ -107,7 +108,8 @@ public class ChatCompletionsController {
     // New rate-limit path — active only when the identity-resolver flag is on (ApiKeyAuthentication present).
     private final ObjectProvider<RateLimitGateway> rateLimitGateway;   // empty when Redis disabled
     private final TokenEstimator         tokenEstimator;
-    private final BigDecimal             pricePer1kTokens;   // budget cost estimate; 0.0 = budget not priced yet
+    private final PricingProperties      pricing;            // per-model input/output rates
+    private final BigDecimal             pricePer1kTokens;   // flat fallback for models with no configured rate
 
     public ChatCompletionsController(ModelRouter router,
                                      ModelResolver modelResolver,
@@ -124,6 +126,7 @@ public class ChatCompletionsController {
                                      Optional<RewardReporter> rewardReporter,
                                      ObjectProvider<RateLimitGateway> rateLimitGateway,
                                      TokenEstimator tokenEstimator,
+                                     PricingProperties pricing,
                                      @Value("${illg.ratelimit.budget.price-per-1k-tokens:0.0}") BigDecimal pricePer1kTokens) {
         this.router                = router;
         this.modelResolver         = modelResolver;
@@ -140,6 +143,7 @@ public class ChatCompletionsController {
         this.rewardReporter        = rewardReporter.orElse(null);
         this.rateLimitGateway      = rateLimitGateway;
         this.tokenEstimator        = tokenEstimator;
+        this.pricing               = pricing;
         this.pricePer1kTokens      = pricePer1kTokens;
     }
 
@@ -209,9 +213,11 @@ public class ChatCompletionsController {
             if (!bundle.allowsModel(request.model())) {
                 throw new ModelAccessDeniedException(request.model());   // 403 — before any admit
             }
-            long estTokens = tokenEstimator.estimate(request);   // prompt + max_tokens (512 default)
+            long estPrompt = tokenEstimator.promptEstimate(request);          // counted from message content
+            long estOutput = tokenEstimator.outputEstimate(request);          // max_tokens (512 default)
             Admission admission = gateway.admit(bundle, request.model(),
-                    request.isStreaming() ? "stream" : "chat", estTokens, costOf(estTokens), requestId());
+                    request.isStreaming() ? "stream" : "chat", estPrompt + estOutput,
+                    costOf(request.model(), estPrompt, estOutput), requestId());
             if (!admission.allowed()) {
                 throw new RateLimitDeniedException(admission.dimension(), admission.scope(),
                         admission.rpmRemaining(), admission.tpmRemaining());   // 429 (headers set by the handler)
@@ -294,10 +300,11 @@ public class ChatCompletionsController {
             if (lease != null) {
                 boolean hit = wasCacheHit(servletResponse);   // a cache hit drew no provider tokens/cost
                 long tokens = hit ? 0L : actualTokens(response);
-                lease.reconcile(tokens, hit ? BigDecimal.ZERO : costOf(tokens));   // real usage; zero on a hit
+                BigDecimal cost = hit ? BigDecimal.ZERO : costOf(response);   // computed ONCE — counter = ledger
+                lease.reconcile(tokens, cost);                // real usage; zero on a hit
                 reconciled = true;
+                recordNewPathUsage(bundle, response, cost, hit);   // durable ledger write (async), same cost value
             }
-            recordNewPathUsage(bundle, response, wasCacheHit(servletResponse));   // durable ledger write (async)
             return response;
         } finally {
             if (lease != null) {
@@ -470,40 +477,51 @@ public class ChatCompletionsController {
             // reserve. Matches the legacy path (UsageRecorder charges 0 for a hit) and keeps the live counter
             // in step with the ledger row (also 0), so the two never diverge on cache hits.
             long tokens = cacheHit ? 0L : actualTokens(response);
-            lease.reconcile(tokens, cacheHit ? BigDecimal.ZERO : costOf(tokens));
+            BigDecimal cost = cacheHit ? BigDecimal.ZERO : costOf(response);   // computed ONCE — counter = ledger
+            lease.reconcile(tokens, cost);
             lease.release();
+            recordNewPathUsage(bundle, response, cost, cacheHit);
+            return;
         }
-        recordNewPathUsage(bundle, response, cacheHit);
+        recordNewPathUsage(bundle, response, cacheHit ? BigDecimal.ZERO : costOf(response), cacheHit);
     }
 
-    /** Persists the durable {@code usage_events} row for a new-path request (async, fail-safe), charging the
-     *  SAME cost the budget counter saw so the ledger oracle and the live counter agree. No-op on the legacy
-     *  path (null bundle). */
-    private void recordNewPathUsage(IdentityBundle bundle, ChatCompletionResponse response, boolean cacheHit) {
+    /** Persists the durable {@code usage_events} row for a new-path request (async, fail-safe). {@code cost}
+     *  is the SAME value the budget counter was reconciled with — passed in, never recomputed — so the
+     *  ledger oracle and the live counter agree by construction. No-op on the legacy path (null bundle). */
+    private void recordNewPathUsage(IdentityBundle bundle, ChatCompletionResponse response,
+                                    BigDecimal cost, boolean cacheHit) {
         if (bundle == null || response == null) {
             return;
         }
-        long tokens = actualTokens(response);
-        usageRecorder.recordNewPath(bundle, response.model(), response.usage(),
-                cacheHit ? BigDecimal.ZERO : costOf(tokens), cacheHit);
+        usageRecorder.recordNewPath(bundle, response.model(), response.usage(), cost, cacheHit);
     }
 
-    /** Budget cost estimate for {@code tokens} = {@code tokens/1000 × price}. A {@code 0} price yields
-     *  {@code ZERO} (budget is wired but not yet priced; pricing integration is a follow-up). */
-    private BigDecimal costOf(long tokens) {
-        if (pricePer1kTokens.signum() == 0 || tokens <= 0) {
+    /** Per-model cost from the response's routed model + actual usage split. */
+    private BigDecimal costOf(ChatCompletionResponse response) {
+        if (response == null || response.usage() == null) {
             return BigDecimal.ZERO;
         }
-        return pricePer1kTokens.multiply(BigDecimal.valueOf(tokens))
+        return costOf(response.model(), response.usage().promptTokens(), response.usage().completionTokens());
+    }
+
+    /** Cost in USD: the model's {@link PricingProperties} input/output rates when configured; otherwise the
+     *  flat {@code price-per-1k-tokens} fallback over the total. A {@code 0} flat price yields {@code ZERO}
+     *  for unlisted models (budget wired but not priced). */
+    private BigDecimal costOf(String model, long promptTokens, long completionTokens) {
+        if (model != null && pricing.models().containsKey(model)) {
+            return pricing.cost(model, (int) promptTokens, (int) completionTokens);
+        }
+        long totalTokens = promptTokens + completionTokens;
+        if (pricePer1kTokens.signum() == 0 || totalTokens <= 0) {
+            return BigDecimal.ZERO;
+        }
+        return pricePer1kTokens.multiply(BigDecimal.valueOf(totalTokens))
                 .divide(BigDecimal.valueOf(1000), 6, java.math.RoundingMode.HALF_UP);
     }
 
     private static long actualTokens(ChatCompletionResponse response) {
         return response != null && response.usage() != null ? response.usage().totalTokens() : 0L;
-    }
-
-    private static long streamingActualTokens(StreamAccumulator accumulator) {
-        return accumulator != null && accumulator.hasContent() ? actualTokens(accumulator.toResponse()) : 0L;
     }
 
     /** Tenant scope for the new path: org, else key, else anon — preserves the cache-namespace invariant (#2). */
@@ -573,14 +591,18 @@ public class ChatCompletionsController {
                     // Fires exactly once on ON_COMPLETE (clean), ON_ERROR (provider), or CANCEL. A client
                     // socket abort → emitter terminal callback → subscription.dispose() → CANCEL propagates
                     // HERE, so the concurrency slot is released by the PRIMARY path, not the eviction backstop.
+                    // Assemble the (possibly partial, on abort) response ONCE; reconcile and the ledger
+                    // write share its tokens + cost so the counter and the ledger agree by construction.
+                    ChatCompletionResponse assembled =
+                            accumulator != null && accumulator.hasContent() ? accumulator.toResponse() : null;
+                    long tokens = actualTokens(assembled);
+                    BigDecimal cost = costOf(assembled);
                     if (lease != null) {
-                        long tokens = streamingActualTokens(accumulator);
-                        lease.reconcile(tokens, costOf(tokens));   // real usage on complete; partial on abort/error
+                        lease.reconcile(tokens, cost);   // real usage on complete; partial on abort/error
                         lease.release();
                     }
-                    // Durable ledger write (async) for the new path — the assembled (or partial, on abort) usage.
-                    if (accumulator != null && accumulator.hasContent()) {
-                        recordNewPathUsage(bundle, accumulator.toResponse(), false);
+                    if (assembled != null) {
+                        recordNewPathUsage(bundle, assembled, cost, false);   // durable ledger write (async)
                     }
                 })
                 .subscribe(

@@ -38,15 +38,25 @@ class BudgetDimensionTest extends AbstractRedisStrategyTest {
 
         reservation.reconcile(new BigDecimal("0.70"));                      // real cost $0.70
 
+        // ONE counter per scope: the model/type slots are the SCOPE_TOTAL constant, never the request's
+        // model or type — a per-model key would fragment the cap (cap × models × types) and diverge from
+        // the ledger oracle, which sums the scope's total spend.
         long bucket = System.currentTimeMillis() / props.getBudgetWindowMillis();
-        long spentMicros = Long.parseLong(raw.opsForValue().get(
-                FixedWindowStrategy.windowKey(new CounterKey("budget:key=" + keyId, "gpt-4", "chat"), bucket)));
+        CounterKey unified = new CounterKey("budget:key=" + keyId, "-", "-");
+        long spentMicros = Long.parseLong(raw.opsForValue().get(FixedWindowStrategy.windowKey(unified, bucket)));
         assertThat(spentMicros).isEqualTo(700_000);                        // $0.70, reconciled up from $0.50
+        assertThat(raw.hasKey(FixedWindowStrategy.windowKey(
+                new CounterKey("budget:key=" + keyId, "gpt-4", "chat"), bucket)))
+                .as("no per-model budget fragment").isFalse();
+
+        // A DIFFERENT model's spend lands on the SAME counter — the cap is cumulative across models.
+        budget.reserve(bundle, "claude-3", "stream", new BigDecimal("0.30")).reconcile(new BigDecimal("0.30"));
+        assertThat(Long.parseLong(raw.opsForValue().get(FixedWindowStrategy.windowKey(unified, bucket))))
+                .isEqualTo(1_000_000);                                     // $0.70 + $0.30 on one counter
 
         // Confirm budget uses the BUDGET reset window, not the RPM minute: the rpm-minute bucket is absent.
         long rpmBucket = System.currentTimeMillis() / 60_000;
-        assertThat(raw.hasKey(FixedWindowStrategy.windowKey(
-                new CounterKey("budget:key=" + keyId, "gpt-4", "chat"), rpmBucket))).isFalse();
+        assertThat(raw.hasKey(FixedWindowStrategy.windowKey(unified, rpmBucket))).isFalse();
     }
 
     @Test
