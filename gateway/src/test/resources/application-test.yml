@@ -16,6 +16,10 @@ spring:
     hibernate:
       ddl-auto: create-drop
     database-platform: org.hibernate.dialect.H2Dialect
+  # The migrations are Postgres SQL (gen_random_uuid, JSONB, TEXT[], TIMESTAMPTZ) — the H2 fast suite
+  # runs Hibernate create-drop instead. FlywayValidateBootTest proves the real thing on Postgres.
+  flyway:
+    enabled: false
 
   # Spring AI's OpenAiApi/AnthropicApi factory beans refuse to instantiate with a blank key, even
   # though tests never make real calls (WireMock stands in and base-url is overridden per-test).

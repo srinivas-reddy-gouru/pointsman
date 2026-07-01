@@ -1,0 +1,93 @@
+package io.illg.gateway;
+
+import io.illg.gateway.identity.IdentityAdminService;
+import io.illg.gateway.identity.IdentityAdminService.KeySpec;
+import io.illg.gateway.identity.IdentityAdminService.LimitSpec;
+import io.illg.gateway.identity.IdentityBundle;
+import io.illg.gateway.identity.IdentityResolver;
+import io.illg.gateway.identity.ModelLimit;
+import io.illg.gateway.identity.Organization;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The cutover boot proof: on a fresh Postgres, <b>Flyway applies V1+V2 and Hibernate's
+ * {@code ddl-auto: validate} accepts the schema</b> — the production boot posture, end to end. If any
+ * entity mapping and the hand-written migrations disagree (a column type, a missing column), this
+ * context refuses to start and the suite goes red.
+ *
+ * <p>Beyond booting, it proves the Flyway-created schema actually <em>serves</em> the identity path:
+ * an org + a key with the exotic column types (JSONB {@code model_limits}, {@code TEXT[]}
+ * {@code allowed_models}, {@code NUMERIC(18,6)} budget, {@code TIMESTAMPTZ}) round-trip through
+ * {@link IdentityAdminService} → {@link IdentityResolver} on the migrated tables.
+ */
+@SpringBootTest
+@ActiveProfiles("test")
+@Testcontainers(disabledWithoutDocker = true)
+class FlywayValidateBootTest {
+
+    @Container
+    static final PostgreSQLContainer<?> PG = new PostgreSQLContainer<>("postgres:16");
+
+    @DynamicPropertySource
+    static void productionBootPosture(DynamicPropertyRegistry r) {
+        r.add("spring.datasource.url", PG::getJdbcUrl);
+        r.add("spring.datasource.username", PG::getUsername);
+        r.add("spring.datasource.password", PG::getPassword);
+        r.add("spring.datasource.driver-class-name", () -> "org.postgresql.Driver");
+        r.add("spring.jpa.database-platform", () -> "org.hibernate.dialect.PostgreSQLDialect");
+        // The production posture the main application.yml ships — overriding the H2 test profile.
+        r.add("spring.flyway.enabled", () -> "true");
+        r.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
+    }
+
+    @Autowired
+    JdbcTemplate jdbc;
+
+    @Autowired
+    IdentityAdminService admin;
+
+    @Autowired
+    IdentityResolver resolver;
+
+    @Test
+    void flywayMigratesAndValidateAcceptsAndTheSchemaServesTheIdentityPath() {
+        // Flyway applied both baselines (the context booting at all means validate accepted them).
+        List<String> applied = jdbc.queryForList(
+                "select version from flyway_schema_history where success order by installed_rank",
+                String.class);
+        assertThat(applied).containsExactly("1", "2");
+
+        // The migrated schema serves the real path: exotic column types round-trip.
+        Organization org = admin.createOrganization("boot-proof",
+                new LimitSpec(100, 10_000, new BigDecimal("12.50"), 5, null));
+        var issued = admin.issueKey(new KeySpec("boot-key", null, null, org.getId(),
+                new LimitSpec(10, null, new BigDecimal("0.123456"), null, null),
+                List.of("gpt-4o-mini", "claude-haiku-4-5"),
+                Map.of("gpt-4o-mini", new ModelLimit(80, 20_000)), null));
+
+        IdentityBundle bundle = resolver.resolve(issued.rawKey()).orElseThrow();
+        assertThat(bundle.active()).isTrue();
+        assertThat(bundle.orgId()).isEqualTo(org.getId());
+        assertThat(bundle.keyLimits().budget()).isEqualByComparingTo("0.123456");   // NUMERIC(18,6)
+        assertThat(bundle.orgLimits().budget()).isEqualByComparingTo("12.50");
+        assertThat(bundle.allowedModels()).containsExactly("gpt-4o-mini", "claude-haiku-4-5");   // TEXT[]
+        assertThat(bundle.modelLimits()).containsEntry("gpt-4o-mini", new ModelLimit(80, 20_000)); // JSONB
+        assertThat(issued.key().getLabel()).isEqualTo("boot-key");
+        assertThat(issued.key().getCreatedAt()).isNotNull();                        // TIMESTAMPTZ
+    }
+}
