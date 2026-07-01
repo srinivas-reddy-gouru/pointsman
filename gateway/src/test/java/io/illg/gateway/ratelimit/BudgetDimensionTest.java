@@ -60,6 +60,26 @@ class BudgetDimensionTest extends AbstractRedisStrategyTest {
     }
 
     @Test
+    void deniesAtTheGlobalGatewayBudgetCap() {
+        // The whole-gateway cap (the legacy "instance budget"): binds even for a key with NO caps of its
+        // own — the global scope is the only budget scope emitted for it.
+        RateLimitProperties props = new RateLimitProperties();
+        props.setGlobalBudgetMicros(1_000_000L);   // $1.00 gateway-wide
+        BudgetDimension budget = new BudgetDimension(new RateLimiter(),
+                new RateLimitStrategyRegistry(List.of(new FixedWindowStrategy(executor)), "fixed-window"),
+                props, LEDGER_UNDER);
+        IdentityBundle uncapped = keyBudget(UUID.randomUUID(), null);
+
+        BudgetReservation first = budget.reserve(uncapped, "gpt-4", "chat", new BigDecimal("0.60"));
+        assertThat(first.allowed()).isTrue();                                  // $0.60 ≤ $1.00
+        first.reconcile(new BigDecimal("0.60"));
+
+        BudgetReservation second = budget.reserve(uncapped, "gpt-4", "chat", new BigDecimal("0.60"));
+        assertThat(second.allowed()).isFalse();                                // $1.20 > $1.00 → deny
+        assertThat(second.rejectedScope()).isEqualTo("global");
+    }
+
+    @Test
     void failsClosedAdmittingOnlyWhenTheLedgerSaysUnderBudget() {
         BudgetDimension underBudget = failClosedDimension(LEDGER_UNDER);
         BudgetReservation reservation = underBudget.reserve(

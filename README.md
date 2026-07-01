@@ -43,7 +43,7 @@ curl -X POST localhost:8080/v1/chat/completions \
 - [x] OpenAI-compatible `/v1/chat/completions` proxy (sync + SSE streaming)
 - [x] Multi-provider: OpenAI + Anthropic + Ollama with fallback + circuit breaking
 - [x] Two-tier semantic cache: exact (SHA-256) + semantic (vector KNN), contract-scoped & tenant-isolated, with hit verification and refresh-on-hit TTL — swappable in-process ⇄ Redis Stack + MiniLM backends (dependency-free by default)
-- [ ] Per-tenant virtual keys with hard budget enforcement (Week 7)
+- [x] API keys on a 4-level identity chain with hard budget enforcement
 - [ ] Bandit policy service: Thompson Sampling + ε-greedy (Week 8)
 - [ ] Contextual bandit: LinUCB with prompt features (Week 9)
 - [ ] React dashboard: cost, cache hit rate, per-arm reward (Week 10)
@@ -67,7 +67,7 @@ Client (OpenAI SDK)
     │ POST /v1/chat/completions
     ▼
 Gateway (Spring Boot 3.5 / Java 21 / Virtual Threads)
-    ├── VirtualKeyAuthFilter → tenant context
+    ├── ApiKeyAuthFilter → identity chain (org → app → user → key)
     ├── SemanticCacheService → L1 exact + L2 semantic (Redis Stack)
     ├── AdaptiveRouter → PolicyClient (50ms timeout + circuit breaker)
     │                        │

@@ -10,6 +10,7 @@ import io.illg.gateway.identity.Organization;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -23,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The cutover boot proof: on a fresh Postgres, <b>Flyway applies V1+V2 and Hibernate's
@@ -59,6 +61,15 @@ class FlywayValidateBootTest {
     JdbcTemplate jdbc;
 
     @Autowired
+    io.illg.gateway.identity.OrganizationRepository orgs;
+
+    @Autowired
+    io.illg.gateway.identity.AppRepository apps;
+
+    @Autowired
+    io.illg.gateway.identity.UserRepository users;
+
+    @Autowired
     IdentityAdminService admin;
 
     @Autowired
@@ -89,5 +100,27 @@ class FlywayValidateBootTest {
         assertThat(bundle.modelLimits()).containsEntry("gpt-4o-mini", new ModelLimit(80, 20_000)); // JSONB
         assertThat(issued.key().getLabel()).isEqualTo("boot-key");
         assertThat(issued.key().getCreatedAt()).isNotNull();                        // TIMESTAMPTZ
+    }
+
+    @Test
+    void parentsWithLiveKeysCannotBeDeleted() {
+        // FK ON DELETE RESTRICT is constraint-level schema truth that lives ONLY in V1 — the entities
+        // carry no JPA associations, so Hibernate's ddl-auto schemas have no FKs and ddl-auto: validate
+        // never checks them. Only the Flyway-migrated schema (this test's posture) can prove it: a
+        // parent with live keys must be undeletable, so a key can never silently lose its chain.
+        Organization org = admin.createOrganization("restrict-org", LimitSpec.NONE);
+        var app = admin.createApp(org.getId(), "restrict-app", LimitSpec.NONE);
+        var user = admin.createUser(null, app.getId(), "restrict@x.com", LimitSpec.NONE);
+        admin.issueKey(new KeySpec("restrict-key", user.getId(), null, null, null, null, Map.of(), null));
+
+        assertThatThrownBy(() -> orgs.deleteById(org.getId()))
+                .as("org with live keys/apps/users must be undeletable")
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> apps.deleteById(app.getId()))
+                .as("app with live users/keys must be undeletable")
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> users.deleteById(user.getId()))
+                .as("user with live keys must be undeletable")
+                .isInstanceOf(DataIntegrityViolationException.class);
     }
 }

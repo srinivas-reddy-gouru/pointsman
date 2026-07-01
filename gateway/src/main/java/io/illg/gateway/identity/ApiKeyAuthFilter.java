@@ -39,7 +39,7 @@ import java.util.Optional;
  * depends on {@code require-virtual-key}: {@code true} → 401; {@code false} → the shared anonymous
  * standalone identity (the no-auth local/self-host trial keeps working), matching the legacy semantics.
  *
- * <p>Registered (flag-gated by {@code illg.auth.identity-resolver-enabled}) in {@code SecurityConfig};
+ * <p>Registered unconditionally in {@code SecurityConfig} (the only data-plane auth since the cutover);
  * {@link #shouldNotFilter} restricts it to {@code /v1/**}.
  */
 public class ApiKeyAuthFilter extends OncePerRequestFilter {

@@ -38,6 +38,20 @@ class TpmDimensionTest extends AbstractRedisStrategyTest {
     }
 
     @Test
+    void deniesWhenTheReserveWouldExceedTheTokenBudget() {
+        RateLimitProperties props = new RateLimitProperties();
+        props.setTpmWindowMillis(86_400_000);   // no refill during the test
+        TpmDimension tpm = new TpmDimension(new RateLimiter(),
+                new RateLimitStrategyRegistry(List.of(new TokenBucketStrategy(executor)), "token-bucket"), props);
+        IdentityBundle bundle = new IdentityBundle(UUID.randomUUID(), true, null, null, null,
+                new Limits(null, 1_000, null, null, null),   // key tpm = 1 000
+                Limits.NONE, Limits.NONE, Limits.NONE, Map.of(), List.of());
+
+        assertThat(tpm.reserve(bundle, "gpt-4", "chat", 800).allowed()).isTrue();    // 800 ≤ 1000
+        assertThat(tpm.reserve(bundle, "gpt-4", "chat", 800).allowed()).isFalse();   // 1600 > 1000 → deny
+    }
+
+    @Test
     void failsOpenAndReconcileIsANoOpWhenStoreDown() {
         RateLimitProperties props = new RateLimitProperties();
         props.setStrategy("throwing");
