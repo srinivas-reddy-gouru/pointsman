@@ -202,9 +202,10 @@ public class ChatCompletionsController {
         VirtualKeyPrincipal key;
         String tenantId;
         RateLimitLease lease = null;
+        IdentityBundle bundle = null;   // new-path identity; threaded to the reconcile point for the usage write
         if (auth instanceof ApiKeyAuthentication apiKeyAuth && gateway != null) {
             key = null;                                      // new-path identity is the bundle, not a principal
-            IdentityBundle bundle = apiKeyAuth.identity();   // read ONCE — never re-resolved downstream
+            bundle = apiKeyAuth.identity();                  // read ONCE — never re-resolved downstream
             if (!bundle.allowsModel(request.model())) {
                 throw new ModelAccessDeniedException(request.model());   // 403 — before any admit
             }
@@ -256,7 +257,8 @@ public class ChatCompletionsController {
                 auditLogger.logResponse(req, full, 0);
                 recordUsage(key, full, wasCacheHit(servletResponse));
                 reportReward(bufferedDecisionId, bufferedStartMs, full, wasCacheHit(servletResponse));
-                reconcileAndRelease(lease, full);   // synchronous exit (buffered replay) → reconcile + release now
+                // synchronous exit (buffered replay) → reconcile + release + record now
+                reconcileAndRelease(lease, bundle, full, wasCacheHit(servletResponse));
                 return streamReplayer.replay(full);
             }
 
@@ -266,13 +268,14 @@ public class ChatCompletionsController {
                     setCacheHeaders(servletResponse, cached);
                     auditLogger.logResponse(req, cached.response(), 0);
                     recordUsage(key, cached.response(), true);
-                    reconcileAndRelease(lease, cached.response());   // synchronous exit (cache hit) → reconcile + release
+                    // synchronous exit (cache hit) → reconcile + release + record (cost 0, no provider spend)
+                    reconcileAndRelease(lease, bundle, cached.response(), true);
                     return streamReplayer.replay(cached.response());
                 }
                 servletResponse.setHeader("X-Cache", "MISS");
-                return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, key, lease, allHeaders);
+                return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, key, lease, bundle, allHeaders);
             }
-            return buildSseEmitter(req, null, null, null, null, key, lease, allHeaders);
+            return buildSseEmitter(req, null, null, null, null, key, lease, bundle, allHeaders);
         }
 
         log.debug("sync request model={}", req.model());
@@ -293,6 +296,7 @@ public class ChatCompletionsController {
                 lease.reconcile(tokens, costOf(tokens));   // reconcile to real usage on clean completion
                 reconciled = true;
             }
+            recordNewPathUsage(bundle, response, wasCacheHit(servletResponse));   // durable ledger write (async)
             return response;
         } finally {
             if (lease != null) {
@@ -455,15 +459,29 @@ public class ChatCompletionsController {
 
     // ── New rate-limit path helpers (active only when ApiKeyAuthentication is present) ──────────────
 
-    /** Reconcile a lease to the response's real usage, then release it. No-op on the legacy path (null
-     *  lease). Used on the synchronous exits (sync + replays); the streaming path uses {@code doFinally}. */
-    private void reconcileAndRelease(RateLimitLease lease, ChatCompletionResponse response) {
-        if (lease == null) {
+    /** Reconcile a lease to the response's real usage, release it, and write the durable usage row. No-op
+     *  on the legacy path (null lease / null bundle). Used on the synchronous exits (sync + replays); the
+     *  streaming path uses {@code doFinally}. */
+    private void reconcileAndRelease(RateLimitLease lease, IdentityBundle bundle,
+                                     ChatCompletionResponse response, boolean cacheHit) {
+        if (lease != null) {
+            long tokens = actualTokens(response);
+            lease.reconcile(tokens, costOf(tokens));
+            lease.release();
+        }
+        recordNewPathUsage(bundle, response, cacheHit);
+    }
+
+    /** Persists the durable {@code usage_events} row for a new-path request (async, fail-safe), charging the
+     *  SAME cost the budget counter saw so the ledger oracle and the live counter agree. No-op on the legacy
+     *  path (null bundle). */
+    private void recordNewPathUsage(IdentityBundle bundle, ChatCompletionResponse response, boolean cacheHit) {
+        if (bundle == null || response == null) {
             return;
         }
         long tokens = actualTokens(response);
-        lease.reconcile(tokens, costOf(tokens));
-        lease.release();
+        usageRecorder.recordNewPath(bundle, response.model(), response.usage(),
+                cacheHit ? BigDecimal.ZERO : costOf(tokens), cacheHit);
     }
 
     /** Budget cost estimate for {@code tokens} = {@code tokens/1000 × price}. A {@code 0} price yields
@@ -525,7 +543,7 @@ public class ChatCompletionsController {
     private SseEmitter buildSseEmitter(ChatCompletionRequest request, String tenantId,
                                        CacheService.CacheControl cc, TemperatureMode tempMode,
                                        ContextMode ctxMode, VirtualKeyPrincipal key,
-                                       RateLimitLease lease, Map<String, String> requestHeaders) {
+                                       RateLimitLease lease, IdentityBundle bundle, Map<String, String> requestHeaders) {
         SseEmitter emitter       = new SseEmitter(SSE_TIMEOUT_MS);
         AtomicLong startMs       = new AtomicLong(System.currentTimeMillis());
         AtomicInteger chunkCount = new AtomicInteger(0);
@@ -555,6 +573,10 @@ public class ChatCompletionsController {
                         long tokens = streamingActualTokens(accumulator);
                         lease.reconcile(tokens, costOf(tokens));   // real usage on complete; partial on abort/error
                         lease.release();
+                    }
+                    // Durable ledger write (async) for the new path — the assembled (or partial, on abort) usage.
+                    if (accumulator != null && accumulator.hasContent()) {
+                        recordNewPathUsage(bundle, accumulator.toResponse(), false);
                     }
                 })
                 .subscribe(
