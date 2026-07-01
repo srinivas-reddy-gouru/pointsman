@@ -1,6 +1,7 @@
 package io.illg.gateway.tenancy;
 
 import io.illg.gateway.api.dto.Usage;
+import io.illg.gateway.identity.IdentityBundle;
 import io.illg.gateway.routing.LlmProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -74,6 +75,34 @@ public class UsageRecorder {
             }
         } catch (Exception e) {
             log.warn("Usage recording failed for key {} (non-fatal): {}", key.keyPrefix(), e.getMessage());
+        }
+    }
+
+    /**
+     * New identity-path usage write: persists the {@link UsageEvent} scoped by the bundle's
+     * org/app/user/key chain — the durable ledger the fail-closed {@code LedgerBudgetOracle} sums. It does
+     * <b>not</b> touch the legacy {@code SpendCounter}/{@code TokenRateLimiter} (the new path's live
+     * counting is the Redis engine); it only writes the row. {@code cost} is the <b>same</b> value the
+     * Redis budget counter was charged (passed from the reconcile point), so the ledger and the live
+     * counter agree. Async + fail-safe: a write failure is logged, never propagated — accounting can't
+     * inflate response tail latency or break the request.
+     */
+    @Async
+    public void recordNewPath(IdentityBundle bundle, String model, Usage usage, BigDecimal cost, boolean cacheHit) {
+        if (bundle == null) {
+            return;
+        }
+        try {
+            int prompt = usage != null ? usage.promptTokens() : 0;
+            int completion = usage != null ? usage.completionTokens() : 0;
+            int total = usage != null ? usage.totalTokens() : prompt + completion;
+            BigDecimal spend = cacheHit || cost == null ? BigDecimal.ZERO : cost;   // a cache hit incurs no spend
+            usageEvents.save(new UsageEvent(
+                    bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
+                    model, providerName(model),
+                    prompt, completion, total, spend, cacheHit));
+        } catch (Exception e) {
+            log.warn("New-path usage recording failed (non-fatal): {}", e.getMessage());
         }
     }
 
