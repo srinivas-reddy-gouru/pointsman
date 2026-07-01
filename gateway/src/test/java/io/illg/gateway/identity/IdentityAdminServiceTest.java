@@ -16,6 +16,9 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import org.springframework.test.context.transaction.TestTransaction;
+
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -56,10 +59,31 @@ class IdentityAdminServiceTest {
 
     private final ApiKeyFactory keyFactory = new ApiKeyFactory();
     private IdentityAdminService admin;
+    private RecordingInvalidator recording;
+
+    /** Captures which hashes the service invalidates, without Redis (methods overridden, never touch it). */
+    private static final class RecordingInvalidator extends IdentityInvalidator {
+        final List<String> hashes = new ArrayList<>();
+
+        RecordingInvalidator() {
+            super(null);
+        }
+
+        @Override
+        public void invalidate(String keyHash) {
+            hashes.add(keyHash);
+        }
+
+        @Override
+        public void invalidateAll(List<String> keyHashes) {
+            hashes.addAll(keyHashes);
+        }
+    }
 
     @BeforeEach
     void setUp() {
-        admin = new IdentityAdminService(orgs, apps, users, apiKeys, keyFactory);
+        recording = new RecordingInvalidator();
+        admin = new IdentityAdminService(orgs, apps, users, apiKeys, keyFactory, Optional.of(recording));
     }
 
     private IdentityResolver freshResolver() {
@@ -137,5 +161,83 @@ class IdentityAdminServiceTest {
         assertThat(afterRevoke.isEmpty() || !afterRevoke.get().active())
                 .as("revoked key must not be usable")
                 .isTrue();
+    }
+
+    // ── suspend / reactivate + invalidation fan-out ──────────────────────────────
+
+    @Test
+    void suspendAndReactivateOrganizationFlipTheResolvedBundle() {
+        Organization org = admin.createOrganization("flip-org", LimitSpec.NONE);
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, org.getId(), null, null, Map.of(), null));
+
+        admin.suspendOrganization(org.getId());
+        assertThat(freshResolver().resolve(issued.rawKey()).orElseThrow().active())
+                .as("suspended org → key inactive").isFalse();
+
+        admin.reactivateOrganization(org.getId());
+        assertThat(freshResolver().resolve(issued.rawKey()).orElseThrow().active())
+                .as("reactivated org → key active again").isTrue();
+    }
+
+    @Test
+    void suspendAndReactivateKeyFlipTheResolvedBundle() {
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, null, null, Map.of(), null));
+
+        admin.suspendKey(issued.key().getId());
+        assertThat(freshResolver().resolve(issued.rawKey()).orElseThrow().active()).isFalse();
+
+        admin.reactivateKey(issued.key().getId());
+        assertThat(freshResolver().resolve(issued.rawKey()).orElseThrow().active()).isTrue();
+    }
+
+    @Test
+    void aRevokedKeyCanNeverBeReactivated() {
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, null, null, Map.of(), null));
+        admin.revokeKey(issued.key().getId());
+
+        assertThatThrownBy(() -> admin.reactivateKey(issued.key().getId()))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("cannot reactivate a REVOKED key");
+    }
+
+    @Test
+    void parentMutationFansOutExactlyItsChildKeyHashesAfterCommit() {
+        // Chain org → app → user; one key issued via the USER (org_id arrives by D3 copy), one directly
+        // under the ORG, and one unrelated standalone key that must NOT be touched.
+        Organization org = admin.createOrganization("fanout-org", LimitSpec.NONE);
+        App app = admin.createApp(org.getId(), "fanout-app", LimitSpec.NONE);
+        User user = admin.createUser(null, app.getId(), "fan@x.com", LimitSpec.NONE);
+        IssuedKey viaUser = admin.issueKey(new KeySpec(user.getId(), null, null, null, null, Map.of(), null));
+        IssuedKey viaOrg = admin.issueKey(new KeySpec(null, null, org.getId(), null, null, Map.of(), null));
+        IssuedKey unrelated = admin.issueKey(new KeySpec(null, null, null, null, null, Map.of(), null));
+
+        admin.suspendOrganization(org.getId());
+
+        // Deferred until commit: firing inside the tx would let a racing resolver re-cache the OLD row.
+        assertThat(recording.hashes).as("no invalidation before commit").isEmpty();
+        TestTransaction.flagForCommit();
+        TestTransaction.end();
+
+        // Exactly the org's two keys — the user-scoped one is enumerable only because D3 denormalized
+        // org_id onto its row — and not the unrelated key.
+        assertThat(recording.hashes).containsExactlyInAnyOrder(
+                viaUser.key().getKeyHash(), viaOrg.key().getKeyHash());
+        assertThat(recording.hashes).doesNotContain(unrelated.key().getKeyHash());
+    }
+
+    @Test
+    void keyMutationInvalidatesOnlyItsOwnHashAfterCommit() {
+        Organization org = admin.createOrganization("one-key-org", LimitSpec.NONE);
+        IssuedKey target = admin.issueKey(new KeySpec(null, null, org.getId(), null, null, Map.of(), null));
+        IssuedKey sibling = admin.issueKey(new KeySpec(null, null, org.getId(), null, null, Map.of(), null));
+
+        admin.updateKeyLimits(target.key().getId(), new LimitSpec(99, null, null, null, null));
+
+        TestTransaction.flagForCommit();
+        TestTransaction.end();
+
+        // A key-level change is not a fan-out: its own hash only, never the sibling under the same org.
+        assertThat(recording.hashes).containsExactly(target.key().getKeyHash());
+        assertThat(apiKeys.findById(target.key().getId()).orElseThrow().getRpmLimit()).isEqualTo(99);
     }
 }

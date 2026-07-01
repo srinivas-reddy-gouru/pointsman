@@ -5,11 +5,14 @@ import io.illg.gateway.tenancy.BudgetReset;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -18,6 +21,17 @@ import java.util.UUID;
  * <b>copied onto the row</b>, so {@link IdentityResolver} can do its flat, join-free fetch on the auth hot
  * path (authoritative-on-key) and never has to re-derive the chain. A contradictory spec — e.g. a key
  * whose {@code org_id} ≠ its user's {@code org_id} — is rejected here, never persisted to drift.
+ *
+ * <h2>Cache invalidation — every mutating path, after commit</h2>
+ * Every mutation of an existing row ends by invalidating the affected cached bundles everywhere: a key
+ * mutation invalidates its one hash; a parent mutation (org/app/user status or limits) <b>fans out</b> to
+ * every key beneath the parent, enumerated by the D3-denormalized {@code org_id/app_id/user_id} columns
+ * ({@link ApiKeyRepository#findKeyHashesByOrgId} et al). The invalidation fires {@code afterCommit}, never
+ * inside the transaction — invalidating early lets a racing resolver re-read the <em>old</em> row after
+ * the eviction and re-cache it stale for a full TTL; after commit any re-read sees the new truth (and a
+ * rollback correctly invalidates nothing). Creates don't invalidate: no bundle can be cached under a
+ * brand-new random hash, and a new child never changes an existing key's bundle. With Redis disabled
+ * (single-instance dev) the invalidator bean is absent and staleness falls back to the resolver's TTL.
  *
  * <p>New in this rebuild; coexists with the legacy {@code AdminService} (Tenant/VirtualKey) until that is
  * deleted at cutover.
@@ -30,14 +44,17 @@ public class IdentityAdminService {
     private final UserRepository users;
     private final ApiKeyRepository apiKeys;
     private final ApiKeyFactory keyFactory;
+    private final IdentityInvalidator invalidator;   // null when illg.redis.enabled=false → TTL backstop only
 
     public IdentityAdminService(OrganizationRepository organizations, AppRepository apps,
-                                UserRepository users, ApiKeyRepository apiKeys, ApiKeyFactory keyFactory) {
+                                UserRepository users, ApiKeyRepository apiKeys, ApiKeyFactory keyFactory,
+                                Optional<IdentityInvalidator> invalidator) {
         this.organizations = organizations;
         this.apps = apps;
         this.users = users;
         this.apiKeys = apiKeys;
         this.keyFactory = keyFactory;
+        this.invalidator = invalidator.orElse(null);
     }
 
     /** Per-level limits for a create call ({@code null} field = no limit at that level). */
@@ -74,6 +91,43 @@ public class IdentityAdminService {
         return organizations.save(org);
     }
 
+    /** Suspends an org: every key beneath it resolves inactive once the fan-out lands. Idempotent. */
+    @Transactional
+    public void suspendOrganization(UUID orgId) {
+        setOrgStatus(orgId, AccountStatus.SUSPENDED);
+    }
+
+    /** Reactivates a suspended org: its keys resolve active again once the fan-out lands. Idempotent. */
+    @Transactional
+    public void reactivateOrganization(UUID orgId) {
+        setOrgStatus(orgId, AccountStatus.ACTIVE);
+    }
+
+    /** Replaces the org's limits with {@code limits} ({@code null} field = no limit); fans out. */
+    @Transactional
+    public Organization updateOrganizationLimits(UUID orgId, LimitSpec limits) {
+        Organization org = requireOrg(orgId);
+        LimitSpec l = orNone(limits);
+        org.setRpmLimit(l.rpm());
+        org.setTpmLimit(l.tpm());
+        org.setMaxBudget(l.budget());
+        org.setConcurrencyLimit(l.concurrency());
+        org.setBudgetWindow(l.budgetWindow());
+        organizations.save(org);
+        invalidateAfterCommit(apiKeys.findKeyHashesByOrgId(orgId));
+        return org;
+    }
+
+    private void setOrgStatus(UUID orgId, AccountStatus target) {
+        Organization org = requireOrg(orgId);
+        if (org.getStatus() == target) {
+            return;   // idempotent — nothing changed, nothing to invalidate
+        }
+        org.setStatus(target);
+        organizations.save(org);
+        invalidateAfterCommit(apiKeys.findKeyHashesByOrgId(orgId));
+    }
+
     // ── apps ───────────────────────────────────────────────────────────────────
 
     @Transactional
@@ -87,6 +141,43 @@ public class IdentityAdminService {
         app.setConcurrencyLimit(l.concurrency());
         app.setBudgetWindow(l.budgetWindow());
         return apps.save(app);
+    }
+
+    /** Suspends an app: every key beneath it resolves inactive once the fan-out lands. Idempotent. */
+    @Transactional
+    public void suspendApp(UUID appId) {
+        setAppStatus(appId, AccountStatus.SUSPENDED);
+    }
+
+    /** Reactivates a suspended app: its keys resolve active again once the fan-out lands. Idempotent. */
+    @Transactional
+    public void reactivateApp(UUID appId) {
+        setAppStatus(appId, AccountStatus.ACTIVE);
+    }
+
+    /** Replaces the app's limits with {@code limits} ({@code null} field = no limit); fans out. */
+    @Transactional
+    public App updateAppLimits(UUID appId, LimitSpec limits) {
+        App app = requireApp(appId);
+        LimitSpec l = orNone(limits);
+        app.setRpmLimit(l.rpm());
+        app.setTpmLimit(l.tpm());
+        app.setMaxBudget(l.budget());
+        app.setConcurrencyLimit(l.concurrency());
+        app.setBudgetWindow(l.budgetWindow());
+        apps.save(app);
+        invalidateAfterCommit(apiKeys.findKeyHashesByAppId(appId));
+        return app;
+    }
+
+    private void setAppStatus(UUID appId, AccountStatus target) {
+        App app = requireApp(appId);
+        if (app.getStatus() == target) {
+            return;   // idempotent
+        }
+        app.setStatus(target);
+        apps.save(app);
+        invalidateAfterCommit(apiKeys.findKeyHashesByAppId(appId));
     }
 
     // ── users ──────────────────────────────────────────────────────────────────
@@ -111,6 +202,43 @@ public class IdentityAdminService {
         user.setConcurrencyLimit(l.concurrency());
         user.setBudgetWindow(l.budgetWindow());
         return users.save(user);
+    }
+
+    /** Suspends a user: every key beneath them resolves inactive once the fan-out lands. Idempotent. */
+    @Transactional
+    public void suspendUser(UUID userId) {
+        setUserStatus(userId, AccountStatus.SUSPENDED);
+    }
+
+    /** Reactivates a suspended user: their keys resolve active again once the fan-out lands. Idempotent. */
+    @Transactional
+    public void reactivateUser(UUID userId) {
+        setUserStatus(userId, AccountStatus.ACTIVE);
+    }
+
+    /** Replaces the user's limits with {@code limits} ({@code null} field = no limit); fans out. */
+    @Transactional
+    public User updateUserLimits(UUID userId, LimitSpec limits) {
+        User user = requireUser(userId);
+        LimitSpec l = orNone(limits);
+        user.setRpmLimit(l.rpm());
+        user.setTpmLimit(l.tpm());
+        user.setMaxBudget(l.budget());
+        user.setConcurrencyLimit(l.concurrency());
+        user.setBudgetWindow(l.budgetWindow());
+        users.save(user);
+        invalidateAfterCommit(apiKeys.findKeyHashesByUserId(userId));
+        return user;
+    }
+
+    private void setUserStatus(UUID userId, AccountStatus target) {
+        User user = requireUser(userId);
+        if (user.getStatus() == target) {
+            return;   // idempotent
+        }
+        user.setStatus(target);
+        users.save(user);
+        invalidateAfterCommit(apiKeys.findKeyHashesByUserId(userId));
     }
 
     // ── keys ───────────────────────────────────────────────────────────────────
@@ -161,14 +289,106 @@ public class IdentityAdminService {
         return new IssuedKey(gen.rawKey(), key);
     }
 
+    /** Revokes a key — terminal (a revoked key can never be reactivated). Idempotent. */
     @Transactional
     public void revokeKey(UUID keyId) {
-        ApiKey key = apiKeys.findById(keyId).orElseThrow(() -> AdminException.notFound("unknown key " + keyId));
+        ApiKey key = requireKey(keyId);
+        if (key.getStatus() == KeyStatus.REVOKED) {
+            return;   // idempotent
+        }
         key.setStatus(KeyStatus.REVOKED);
         apiKeys.save(key);
+        invalidateAfterCommit(List.of(key.getKeyHash()));
+    }
+
+    /** Suspends a key — a reversible hold, unlike {@link #revokeKey}. Only an ACTIVE key can be suspended. */
+    @Transactional
+    public void suspendKey(UUID keyId) {
+        ApiKey key = requireKey(keyId);
+        if (key.getStatus() == KeyStatus.SUSPENDED) {
+            return;   // idempotent
+        }
+        if (key.getStatus() != KeyStatus.ACTIVE) {
+            throw AdminException.conflict("cannot suspend a " + key.getStatus() + " key");
+        }
+        key.setStatus(KeyStatus.SUSPENDED);
+        apiKeys.save(key);
+        invalidateAfterCommit(List.of(key.getKeyHash()));
+    }
+
+    /** Reactivates a suspended key. REVOKED/EXPIRED are terminal — reactivation is refused, so a kill
+     *  can never be quietly undone by a status flip. */
+    @Transactional
+    public void reactivateKey(UUID keyId) {
+        ApiKey key = requireKey(keyId);
+        if (key.getStatus() == KeyStatus.ACTIVE) {
+            return;   // idempotent
+        }
+        if (key.getStatus() != KeyStatus.SUSPENDED) {
+            throw AdminException.conflict("cannot reactivate a " + key.getStatus() + " key");
+        }
+        key.setStatus(KeyStatus.ACTIVE);
+        apiKeys.save(key);
+        invalidateAfterCommit(List.of(key.getKeyHash()));
+    }
+
+    /** Replaces the key's limit overrides with {@code limits} ({@code null} field = inherit); invalidates it. */
+    @Transactional
+    public ApiKey updateKeyLimits(UUID keyId, LimitSpec limits) {
+        ApiKey key = requireKey(keyId);
+        LimitSpec l = orNone(limits);
+        key.setRpmLimit(l.rpm());
+        key.setTpmLimit(l.tpm());
+        key.setMaxBudget(l.budget());
+        key.setConcurrencyLimit(l.concurrency());
+        // (No budget-window column on the key — the window comes from a parent at enforcement time.)
+        apiKeys.save(key);
+        invalidateAfterCommit(List.of(key.getKeyHash()));
+        return key;
+    }
+
+    /** Replaces the key's model allow-list + per-model buckets ({@code null} = all models / no buckets). */
+    @Transactional
+    public ApiKey updateKeyModels(UUID keyId, List<String> allowedModels, Map<String, ModelLimit> modelLimits) {
+        ApiKey key = requireKey(keyId);
+        key.setAllowedModels(allowedModels);
+        key.setModelLimits(modelLimits);
+        apiKeys.save(key);
+        invalidateAfterCommit(List.of(key.getKeyHash()));
+        return key;
+    }
+
+    // ── invalidation ─────────────────────────────────────────────────────────────
+
+    /**
+     * Invalidates the given cached bundles everywhere, <b>after this transaction commits</b>. Inside a
+     * transaction the work is deferred via {@link TransactionSynchronization#afterCommit()} — firing early
+     * would let a racing resolver re-read the old row post-eviction and re-cache it stale for a full TTL,
+     * and a rollback must invalidate nothing. Without an active transaction (plain calls in tests) the
+     * write is already committed, so it fires immediately. No-op when Redis is disabled (no invalidator
+     * bean): single-instance mode, where the resolver's TTL bounds staleness.
+     */
+    private void invalidateAfterCommit(List<String> keyHashes) {
+        if (invalidator == null || keyHashes.isEmpty()) {
+            return;
+        }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    invalidator.invalidateAll(keyHashes);
+                }
+            });
+        } else {
+            invalidator.invalidateAll(keyHashes);
+        }
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────
+
+    private ApiKey requireKey(UUID id) {
+        return apiKeys.findById(id).orElseThrow(() -> AdminException.notFound("unknown key " + id));
+    }
 
     private Organization requireOrg(UUID id) {
         return organizations.findById(id).orElseThrow(() -> AdminException.notFound("unknown organization " + id));

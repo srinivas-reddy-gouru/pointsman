@@ -5,9 +5,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -74,6 +76,25 @@ public class AuthRedis {
             redis.convertAndSend(channel, message);
         } catch (RuntimeException e) {
             log.debug("AuthRedis publish failed on {} ({}) — relying on TTL backstop", channel, e.toString());
+        }
+    }
+
+    /**
+     * Best-effort <b>pipelined</b> publish of many messages on one channel — the parent-mutation fan-out.
+     * One round trip per batch instead of one per message, so a several-thousand-key parent costs
+     * milliseconds of admin-path Redis work, not seconds of sequential round trips.
+     */
+    public void publishAll(String channel, List<String> messages) {
+        try {
+            byte[] ch = channel.getBytes(StandardCharsets.UTF_8);
+            redis.executePipelined((RedisCallback<Object>) connection -> {
+                for (String message : messages) {
+                    connection.commands().publish(ch, message.getBytes(StandardCharsets.UTF_8));
+                }
+                return null;
+            });
+        } catch (RuntimeException e) {
+            log.debug("AuthRedis publishAll failed on {} ({}) — relying on TTL backstop", channel, e.toString());
         }
     }
 }
