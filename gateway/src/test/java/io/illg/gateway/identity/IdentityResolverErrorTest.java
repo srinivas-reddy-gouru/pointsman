@@ -13,6 +13,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -33,6 +34,15 @@ class IdentityResolverErrorTest {
     private final IdentityResolver resolver = new IdentityResolver(
             apiKeys, orgs, apps, users, keyFactory, Optional.empty(), json,
             50_000, 10, 3, 60, 5, 0.2);
+
+    @Test
+    void blankOrNullKeyResolvesEmptyWithoutTouchingTheStore() {
+        // Garbage credentials short-circuit before any I/O — no DB round trip per bogus request.
+        assertThat(resolver.resolve(null)).isEmpty();
+        assertThat(resolver.resolve("")).isEmpty();
+        assertThat(resolver.resolve("   ")).isEmpty();
+        verifyNoInteractions(apiKeys);
+    }
 
     @Test
     void dbExceptionPropagatesAndIsNotCached() {

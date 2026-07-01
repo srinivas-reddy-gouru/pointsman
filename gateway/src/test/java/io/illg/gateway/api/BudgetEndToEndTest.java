@@ -186,6 +186,20 @@ class BudgetEndToEndTest {
         ResponseEntity<String> third = keylessChat("gpt-e2e-a", "anon-3");
         assertThat(third.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
         assertThat(third.getHeaders().getFirst("X-RateLimit-Dimension")).isEqualTo("budget");
+
+        // Anonymous usage is still recorded — as rows with NULL scope ids (the anonymous identity has no
+        // key/org), the post-cutover representation of the legacy "recorded under the default key".
+        long deadline = System.currentTimeMillis() + 5_000;
+        List<io.illg.gateway.tenancy.UsageEvent> anonRows = List.of();
+        while (System.currentTimeMillis() < deadline && anonRows.size() < 2) {
+            anonRows = usageEvents.findAll().stream()
+                    .filter(e -> e.getApiKeyId() == null && e.getOrgId() == null).toList();
+            if (anonRows.size() < 2) {
+                try { Thread.sleep(50); } catch (InterruptedException ignored) { }
+            }
+        }
+        assertThat(anonRows).as("keyless requests recorded with null scope ids").hasSizeGreaterThanOrEqualTo(2);
+        assertThat(anonRows).allSatisfy(e -> assertThat(e.getCostUsd()).isEqualByComparingTo("0.10"));
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────

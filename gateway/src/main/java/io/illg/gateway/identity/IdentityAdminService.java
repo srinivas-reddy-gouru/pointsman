@@ -37,8 +37,8 @@ import java.util.UUID;
  * brand-new random hash, and a new child never changes an existing key's bundle. With Redis disabled
  * (single-instance dev) the invalidator bean is absent and staleness falls back to the resolver's TTL.
  *
- * <p>New in this rebuild; coexists with the legacy {@code AdminService} (Tenant/VirtualKey) until that is
- * deleted at cutover.
+ * <p>The only identity control plane since the cutover (the legacy Tenant/VirtualKey {@code AdminService}
+ * was deleted; control-plane <em>accounts</em> live in {@code AdminAccountService}).
  */
 @Service
 public class IdentityAdminService {
