@@ -89,7 +89,6 @@ class SseAbortConcurrencyReleaseTest {
         registry.add("illg.redis.counter.host", REDIS::getHost);
         registry.add("illg.redis.counter.port", () -> REDIS.getMappedPort(6379));
         // New auth + rate-limit path ON for this test only.
-        registry.add("illg.auth.identity-resolver-enabled", () -> "true");
         // Large eviction window → a prompt ZCARD drop can ONLY be the release path, never eviction.
         registry.add("illg.ratelimit.concurrency.max-duration-ms", () -> "600000");
         registry.add("spring.ai.openai.base-url", openAiMock::baseUrl);

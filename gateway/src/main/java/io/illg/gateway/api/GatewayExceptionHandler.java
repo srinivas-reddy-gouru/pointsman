@@ -1,7 +1,6 @@
 package io.illg.gateway.api;
 
 import io.illg.gateway.exception.GatewayException;
-import io.illg.gateway.exception.KeyRateLimitException;
 import io.illg.gateway.ratelimit.RateLimitDeniedException;
 import io.illg.gateway.tenancy.AdminException;
 import org.slf4j.Logger;
@@ -48,22 +47,6 @@ public class GatewayExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(GatewayExceptionHandler.class);
 
     // ── Typed provider exceptions ──────────────────────────────────────────────
-
-    /**
-     * Key rate-limit (429) — specific handler so we can attach {@code Retry-After: 60}.
-     * Spring prefers the most specific {@code @ExceptionHandler}, so this runs before the
-     * generic {@link GatewayException} handler below.
-     */
-    @ExceptionHandler(KeyRateLimitException.class)
-    public ResponseEntity<Map<String, Object>> handleKeyRateLimit(KeyRateLimitException ex) {
-        log.warn("Key rate limit exceeded: {}", ex.getMessage());
-        HttpHeaders headers = new HttpHeaders();
-        headers.set(HttpHeaders.RETRY_AFTER, "60");
-        headers.set("X-RateLimit-Limit", "see key configuration");
-        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
-                .headers(headers)
-                .body(Map.of("error", Map.of("message", ex.getMessage(), "type", ex.getErrorType())));
-    }
 
     /**
      * Rate-limit denial (429) from the new multi-dimension gateway — carries the dimension + scope that

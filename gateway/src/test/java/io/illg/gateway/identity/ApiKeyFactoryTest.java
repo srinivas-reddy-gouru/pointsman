@@ -1,17 +1,18 @@
-package io.illg.gateway.tenancy;
+package io.illg.gateway.identity;
 
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Unit tests for {@link VirtualKeyFactory} — key shape, prefix, and hash contract. */
-class VirtualKeyFactoryTest {
+/** Unit tests for {@link ApiKeyFactory} — key shape, prefix, and hash contract (ported from the
+ *  legacy {@code VirtualKeyFactoryTest} at the cutover; the contract is identical). */
+class ApiKeyFactoryTest {
 
-    private final VirtualKeyFactory factory = new VirtualKeyFactory();
+    private final ApiKeyFactory factory = new ApiKeyFactory();
 
     @Test
     void newKeyHasExpectedShape() {
-        VirtualKeyFactory.GeneratedKey k = factory.newKey();
+        ApiKeyFactory.GeneratedKey k = factory.newKey();
 
         assertThat(k.rawKey()).startsWith("sk-illg-");
         // "sk-illg-" (8) + 32 hex chars

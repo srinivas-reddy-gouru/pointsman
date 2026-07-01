@@ -69,6 +69,7 @@ class IdentityFanOutTest {
     @Autowired OrganizationRepository orgs;
     @Autowired AppRepository apps;
     @Autowired UserRepository users;
+    @Autowired io.illg.gateway.tenancy.UsageEventRepository usageEvents;
 
     private final ApiKeyFactory keyFactory = new ApiKeyFactory();
     private final JsonMapper json = JsonMapper.builder().addModule(new ParameterNamesModule()).build();
@@ -84,7 +85,7 @@ class IdentityFanOutTest {
         redisFactory.afterPropertiesSet();
         redisFactory.start();
         authRedis = new AuthRedis(redisFactory);
-        admin = new IdentityAdminService(orgs, apps, users, apiKeys, keyFactory,
+        admin = new IdentityAdminService(orgs, apps, users, apiKeys, keyFactory, usageEvents,
                 Optional.of(new IdentityInvalidator(authRedis)));
     }
 
@@ -102,8 +103,8 @@ class IdentityFanOutTest {
         Organization org = admin.createOrganization("fanout-org", LimitSpec.NONE);
         App app = admin.createApp(org.getId(), "fanout-app", LimitSpec.NONE);
         User user = admin.createUser(null, app.getId(), "fan@x.com", LimitSpec.NONE);
-        IssuedKey viaUser = admin.issueKey(new KeySpec(user.getId(), null, null, null, null, Map.of(), null));
-        IssuedKey viaOrg = admin.issueKey(new KeySpec(null, null, org.getId(), null, null, Map.of(), null));
+        IssuedKey viaUser = admin.issueKey(new KeySpec(null, user.getId(), null, null, null, null, Map.of(), null));
+        IssuedKey viaOrg = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, Map.of(), null));
 
         // "Instance B": own L1 with a 5-MINUTE TTL (a flip within seconds can only be the push, not
         // expiry) + its own invalidation listener — exactly what a second gateway process runs.

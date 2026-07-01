@@ -1,34 +1,39 @@
 package io.illg.gateway.api.admin;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
-import io.illg.gateway.tenancy.AdminService;
-import io.illg.gateway.tenancy.BudgetReset;
+import io.illg.gateway.identity.IdentityAdminService;
+import io.illg.gateway.identity.IdentityAdminService.LimitSpec;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 /**
- * Body for {@code POST /admin/tenants/{tenantId}/keys}. Every field is optional — an empty body
- * issues an unrestricted, non-expiring key. {@code allowed_models} empty/absent means "all models";
- * {@code budget_usd} is the cap per {@code budget_reset} window (absent reset defaults to {@code MONTHLY}).
+ * Body for {@code POST /admin/organizations/{orgId}/keys}. Every field is optional — an empty body
+ * issues an unrestricted, non-expiring key under the org. {@code allowed_models} empty/absent means
+ * "all models"; {@code budget_usd} is the per-key cap, enforced over the engine's configured budget
+ * window. Deliberately no {@code budget_reset} field: per-scope reset windows are not enforced by the
+ * engine yet, and an accepted-but-inert knob would be worse than none (v0.2 roadmap).
  */
 public record IssueKeyRequest(
         String label,
         @JsonProperty("allowed_models") List<String> allowedModels,
         @JsonProperty("budget_usd") BigDecimal budgetUsd,
-        @JsonProperty("budget_reset") BudgetReset budgetReset,
         @JsonProperty("rate_limit_rpm") Integer rateLimitRpm,
         @JsonProperty("rate_limit_tpm") Integer rateLimitTpm,
         @JsonProperty("expires_at") Instant expiresAt
 ) {
     /** Used when the request has no body at all. */
     public static IssueKeyRequest empty() {
-        return new IssueKeyRequest(null, null, null, null, null, null, null);
+        return new IssueKeyRequest(null, null, null, null, null, null);
     }
 
-    public AdminService.KeySpec toSpec() {
-        return new AdminService.KeySpec(label, allowedModels, budgetUsd, budgetReset,
-                rateLimitRpm, rateLimitTpm, expiresAt);
+    /** The service-layer spec for an org-level key (the org comes from the request path). */
+    public IdentityAdminService.KeySpec toSpec(UUID orgId) {
+        return new IdentityAdminService.KeySpec(label, null, null, orgId,
+                new LimitSpec(rateLimitRpm, rateLimitTpm, budgetUsd, null, null),
+                allowedModels, Map.of(), expiresAt);
     }
 }

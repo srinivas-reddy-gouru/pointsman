@@ -1,6 +1,7 @@
 package io.illg.gateway.api.admin;
 
-import io.illg.gateway.tenancy.AdminService;
+import io.illg.gateway.identity.IdentityAdminService;
+import io.illg.gateway.tenancy.AdminAccountService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -11,10 +12,9 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
-
-import org.springframework.web.bind.annotation.RequestParam;
 
 import java.util.List;
 import java.util.UUID;
@@ -22,93 +22,97 @@ import java.util.UUID;
 /**
  * The control-plane REST API, mounted at {@code /admin/**} and gated by an authenticated
  * control-plane account (HTTP Basic — see {@code SecurityConfig}). Per-endpoint
- * {@code @PreAuthorize} enforces the role + tenant-scope rules:
+ * {@code @PreAuthorize} enforces the role + org-scope rules:
  *
  * <ul>
  *   <li>{@code ADMIN} — global; can call any endpoint.</li>
- *   <li>{@code TENANT_ADMIN} — can issue/list keys and manage users only for their own org
+ *   <li>{@code TENANT_ADMIN} — can issue/list keys and read usage only for their own org
  *       (enforced by comparing {@code authentication.principal.orgId} with the path variable).
- *       Global operations (list all tenants, create tenants, revoke arbitrary keys) are
+ *       Global operations (list/create organizations, revoke arbitrary keys, manage accounts) are
  *       ADMIN-only.</li>
  *   <li>{@code VIEWER} — read-only: {@code GET} endpoints for their own org.</li>
  * </ul>
  *
  * <h2>Endpoints</h2>
  * <ul>
- *   <li>{@code POST   /admin/tenants}                  — create a tenant (ADMIN)</li>
- *   <li>{@code GET    /admin/tenants}                  — list all tenants (ADMIN)</li>
- *   <li>{@code POST   /admin/tenants/{id}/keys}        — issue a virtual key (ADMIN or own TENANT_ADMIN)</li>
- *   <li>{@code GET    /admin/tenants/{id}/keys}        — list a tenant's keys (ADMIN or own TENANT_ADMIN/VIEWER)</li>
- *   <li>{@code DELETE /admin/keys/{id}}                — revoke a key (ADMIN)</li>
- *   <li>{@code POST   /admin/users}                    — create a user account (ADMIN)</li>
- *   <li>{@code GET    /admin/users}                    — list all user accounts (ADMIN)</li>
- *   <li>{@code PATCH  /admin/users/{id}}               — enable/disable or reset password (ADMIN)</li>
+ *   <li>{@code POST   /admin/organizations}                 — create an organization (ADMIN)</li>
+ *   <li>{@code GET    /admin/organizations}                 — list all organizations (ADMIN)</li>
+ *   <li>{@code POST   /admin/organizations/{orgId}/keys}    — issue an API key (ADMIN or own TENANT_ADMIN)</li>
+ *   <li>{@code GET    /admin/organizations/{orgId}/keys}    — list an org's keys (ADMIN or own TENANT_ADMIN/VIEWER)</li>
+ *   <li>{@code DELETE /admin/keys/{keyId}}                  — revoke a key (ADMIN)</li>
+ *   <li>{@code GET    /admin/usage?org=<uuid>}              — calendar-month spend vs budget (ADMIN or own org)</li>
+ *   <li>{@code POST   /admin/users}                         — create a control-plane account (ADMIN)</li>
+ *   <li>{@code GET    /admin/users}                         — list all accounts (ADMIN)</li>
+ *   <li>{@code PATCH  /admin/users/{id}}                    — enable/disable or reset password (ADMIN)</li>
  * </ul>
  */
 @RestController
 @RequestMapping("/admin")
 public class AdminController {
 
-    private final AdminService admin;
+    private final IdentityAdminService identityAdmin;
+    private final AdminAccountService accounts;
 
-    public AdminController(AdminService admin) {
-        this.admin = admin;
+    public AdminController(IdentityAdminService identityAdmin, AdminAccountService accounts) {
+        this.identityAdmin = identityAdmin;
+        this.accounts = accounts;
     }
 
-    // ── Tenants ─────────────────────────────────────────────────────────────────
+    // ── Organizations ───────────────────────────────────────────────────────────
 
-    @PostMapping("/tenants")
+    @PostMapping("/organizations")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasRole('ADMIN')")
-    public TenantResponse createTenant(@Valid @RequestBody CreateTenantRequest request) {
-        return TenantResponse.from(admin.createTenant(request.name(), request.monthlyBudgetUsd()));
+    public OrganizationResponse createOrganization(@Valid @RequestBody CreateOrganizationRequest request) {
+        return OrganizationResponse.from(identityAdmin.createOrganization(request.name(),
+                new IdentityAdminService.LimitSpec(null, null, request.maxBudget(), null, null)));
     }
 
-    @GetMapping("/tenants")
+    @GetMapping("/organizations")
     @PreAuthorize("hasRole('ADMIN')")
-    public List<TenantResponse> listTenants() {
-        return admin.listTenants().stream().map(TenantResponse::from).toList();
+    public List<OrganizationResponse> listOrganizations() {
+        return identityAdmin.listOrganizations().stream().map(OrganizationResponse::from).toList();
     }
 
-    // ── Virtual keys ──────────────────────────────────────────────────────────────
+    // ── API keys ────────────────────────────────────────────────────────────────
 
-    @PostMapping("/tenants/{orgId}/keys")
+    @PostMapping("/organizations/{orgId}/keys")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasRole('ADMIN') or "
             + "(hasRole('TENANT_ADMIN') and authentication.principal.orgId == #orgId)")
     public IssuedKeyResponse issueKey(@PathVariable UUID orgId,
                                       @RequestBody(required = false) IssueKeyRequest request) {
         IssueKeyRequest body = request == null ? IssueKeyRequest.empty() : request;
-        AdminService.IssuedKey issued = admin.issueKey(orgId, body.toSpec());
+        IdentityAdminService.IssuedKey issued = identityAdmin.issueKey(body.toSpec(orgId));
         return IssuedKeyResponse.from(issued.key(), issued.rawKey());
     }
 
-    @GetMapping("/tenants/{orgId}/keys")
+    @GetMapping("/organizations/{orgId}/keys")
     @PreAuthorize("hasRole('ADMIN') or "
             + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #orgId)")
     public List<KeyResponse> listKeys(@PathVariable UUID orgId) {
-        return admin.listKeys(orgId).stream().map(KeyResponse::from).toList();
+        return identityAdmin.listKeys(orgId).stream().map(KeyResponse::from).toList();
     }
 
     @DeleteMapping("/keys/{keyId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @PreAuthorize("hasRole('ADMIN')")
     public void revokeKey(@PathVariable UUID keyId) {
-        admin.revokeKey(keyId);
+        identityAdmin.revokeKey(keyId);
     }
 
     // ── Usage ─────────────────────────────────────────────────────────────────
 
     /**
-     * Current-month spend vs. budget for a tenant.
+     * Current calendar-month spend vs. budget for an organization.
      *
-     * <p>Example: {@code GET /admin/usage?tenant=<uuid>}
+     * <p>Example: {@code GET /admin/usage?org=<uuid>}
      */
     @GetMapping("/usage")
     @PreAuthorize("hasRole('ADMIN') or "
-            + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #tenant)")
-    public AdminService.UsageSummary getUsage(@RequestParam UUID tenant) {
-        return admin.usageSummary(tenant);
+            + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #org)")
+    public IdentityAdminService.UsageSummary getUsage(@RequestParam UUID org) {
+        return identityAdmin.usageSummary(org);
     }
 
     // ── User accounts ──────────────────────────────────────────────────────────
@@ -117,19 +121,19 @@ public class AdminController {
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasRole('ADMIN')")
     public UserResponse createUser(@Valid @RequestBody CreateUserRequest request) {
-        return UserResponse.from(admin.createUser(
+        return UserResponse.from(accounts.createUser(
                 request.username(), request.password(), request.role(), request.orgId()));
     }
 
     @GetMapping("/users")
     @PreAuthorize("hasRole('ADMIN')")
     public List<UserResponse> listUsers() {
-        return admin.listUsers().stream().map(UserResponse::from).toList();
+        return accounts.listUsers().stream().map(UserResponse::from).toList();
     }
 
     @PatchMapping("/users/{userId}")
     @PreAuthorize("hasRole('ADMIN')")
     public UserResponse updateUser(@PathVariable UUID userId, @RequestBody UpdateUserRequest request) {
-        return UserResponse.from(admin.updateUser(userId, request.enabled(), request.password()));
+        return UserResponse.from(accounts.updateUser(userId, request.enabled(), request.password()));
     }
 }

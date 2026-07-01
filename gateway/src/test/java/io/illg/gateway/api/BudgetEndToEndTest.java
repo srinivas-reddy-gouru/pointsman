@@ -84,13 +84,15 @@ class BudgetEndToEndTest {
         registry.add("illg.redis.cache.port", () -> REDIS.getMappedPort(6379));
         registry.add("illg.redis.counter.host", REDIS::getHost);
         registry.add("illg.redis.counter.port", () -> REDIS.getMappedPort(6379));
-        registry.add("illg.auth.identity-resolver-enabled", () -> "true");
         registry.add("illg.ratelimit.budget.price-per-1k-tokens", () -> "1.0");   // flat fallback: $1 / 1k
         // Test models at $1/1k input AND output → every 100-token stub response bills exactly $0.10.
         registry.add("illg.pricing.models.gpt-e2e-a.input-per-1k", () -> "1.0");
         registry.add("illg.pricing.models.gpt-e2e-a.output-per-1k", () -> "1.0");
         registry.add("illg.pricing.models.gpt-e2e-b.input-per-1k", () -> "1.0");
         registry.add("illg.pricing.models.gpt-e2e-b.output-per-1k", () -> "1.0");
+        // Keyless traffic (require-virtual-key=false, the test profile default) runs as the shared
+        // anonymous identity with the default-key limits — capped like any key, on the "key=anon" counter.
+        registry.add("illg.auth.default-key.budget-usd", () -> "0.25");
         registry.add("spring.ai.openai.base-url", openAiMock::baseUrl);
         registry.add("spring.ai.anthropic.base-url", openAiMock::baseUrl);
     }
@@ -172,6 +174,20 @@ class BudgetEndToEndTest {
         assertThat(spent).isNotEqualByComparingTo("0.10");           // NOT the flat $1/1k fallback
     }
 
+    @Test
+    void keylessTrafficIsCappedByTheDefaultKeyBudget() {
+        // No Authorization header at all: the filter authenticates the request as the shared anonymous
+        // identity (default-key budget $0.25) and budget enforces on the "key=anon" counter — the ported
+        // legacy default-key-budget behavior (402 then; 429 budget dimension now).
+        stubModel("gpt-e2e-a");
+
+        assertThat(keylessChat("gpt-e2e-a", "anon-1").getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(keylessChat("gpt-e2e-a", "anon-2").getStatusCode()).isEqualTo(HttpStatus.OK);
+        ResponseEntity<String> third = keylessChat("gpt-e2e-a", "anon-3");
+        assertThat(third.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(third.getHeaders().getFirst("X-RateLimit-Dimension")).isEqualTo("budget");
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────────
 
     /** A standalone key (no org/app/user) whose only limit is a budget cap. */
@@ -192,6 +208,15 @@ class BudgetEndToEndTest {
                  "usage":{"prompt_tokens":40,"completion_tokens":60,"total_tokens":100}}""".formatted(model);
         openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions")).willReturn(aResponse()
                 .withStatus(200).withHeader("Content-Type", "application/json").withBody(body)));
+    }
+
+    private ResponseEntity<String> keylessChat(String model, String content) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);   // no Authorization header
+        String body = "{\"model\":\"" + model + "\",\"messages\":[{\"role\":\"user\",\"content\":\"" + content
+                + "\"}],\"max_tokens\":50,\"stream\":false}";
+        return rest.exchange("http://localhost:" + port + "/v1/chat/completions",
+                HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
     }
 
     private ResponseEntity<String> chat(String model, String content, int maxTokens) {

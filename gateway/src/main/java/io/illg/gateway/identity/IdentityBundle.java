@@ -15,7 +15,7 @@ import java.util.UUID;
  * <h2>D3 — authoritative-on-key</h2>
  * The per-level limits below are fetched from the ids <b>stored on the key</b> ({@code orgId}/{@code
  * appId}/{@code userId}) at cache-load time (see {@link IdentityResolver#buildBundle}). The resolver
- * never re-derives the parent chain from the user row; {@code AdminService} guarantees chain
+ * never re-derives the parent chain from the user row; {@code IdentityAdminService} guarantees chain
  * consistency at write time. So a key with only {@code app_id}/{@code org_id} (no user) resolves through
  * the identical path as a key with a user — {@code userLimits} is just {@link Limits#NONE}.
  *

@@ -7,7 +7,7 @@ import java.math.BigDecimal;
 /**
  * The fail-closed validator for {@link BudgetDimension}: when the Redis budget counter is unavailable, the
  * gateway must not let spend run unbounded, so it validates against the <b>durable ledger</b> instead of
- * failing open. This is the seam for that read — a concrete adapter over {@code LedgerSpendCounter}
+ * failing open. This is the seam for that read — the concrete {@code LedgerBudgetOracle}
  * (summing {@code usage_events}) binds at the controller cutover, once the ledger carries org/app/user
  * columns. Kept an interface so the budget dimension's fail-closed logic is testable in isolation.
  */

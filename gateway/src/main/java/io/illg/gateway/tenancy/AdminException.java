@@ -4,7 +4,7 @@ import org.springframework.http.HttpStatus;
 
 /**
  * A control-plane (admin API) error carrying the HTTP status and OpenAI-style {@code type} to
- * return to the caller. Thrown by {@link AdminService} for expected failures — an unknown tenant or
+ * return to the caller. Thrown by the admin services for expected failures — an unknown org or
  * key (404), a duplicate username (409) — so they surface as precise client errors rather than the
  * global 502 catch-all.
  */

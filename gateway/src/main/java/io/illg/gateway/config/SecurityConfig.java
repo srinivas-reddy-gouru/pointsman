@@ -5,10 +5,6 @@ import io.illg.gateway.identity.ApiKeyAuthFilter;
 import io.illg.gateway.identity.IdentityBundle;
 import io.illg.gateway.identity.IdentityResolver;
 import io.illg.gateway.tenancy.AuthProperties;
-import io.illg.gateway.tenancy.VirtualKeyAuthFilter;
-import io.illg.gateway.tenancy.VirtualKeyAuthenticator;
-import io.illg.gateway.tenancy.VirtualKeyPrincipal;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -31,36 +27,20 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http,
-                                           VirtualKeyAuthenticator virtualKeyAuthenticator,
-                                           ObjectProvider<IdentityResolver> identityResolver,
+                                           IdentityResolver identityResolver,
                                            ObjectMapper objectMapper,
                                            AuthProperties authProperties,
-                                           @Value("${illg.auth.require-virtual-key:true}") boolean requireVirtualKey,
-                                           @Value("${illg.auth.identity-resolver-enabled:false}") boolean useIdentityResolver)
+                                           @Value("${illg.auth.require-virtual-key:true}") boolean requireVirtualKey)
             throws Exception {
 
-        // Data-plane auth (/v1/**). Constructed here, not as a @Component, so it lives only inside the
-        // Spring Security chain (the SecurityContext it sets survives to the controller) and is not also
-        // auto-registered as a top-level servlet filter.
-        //
-        // FLAG-GATED CUTOVER — illg.auth.identity-resolver-enabled (default FALSE) selects the auth path:
-        //   false → the legacy VirtualKeyAuthFilter, UNCHANGED. The live controller still reads
-        //           VirtualKeyPrincipal and the 900+ tests stay green — nothing about the default path moves.
-        //   true  → the new ApiKeyAuthFilter (IdentityResolver bundle). Flipped at the step-5 cutover,
-        //           together with the controller + rate-limiter switch to ApiKeyAuthentication.
-        // IdentityResolver via ObjectProvider so the filterChain bean does not hard-require it: @WebMvcTest
-        // slices that @Import(SecurityConfig) but don't load the resolver @Component still build the chain
-        // (flag off → getObject() is never called). It's only resolved when the new path is enabled.
-        OncePerRequestFilter dataPlaneAuthFilter;
-        if (useIdentityResolver) {
-            dataPlaneAuthFilter = new ApiKeyAuthFilter(
-                    identityResolver.getObject(), objectMapper, requireVirtualKey,
-                    anonIdentity(authProperties.defaultKey()));
-        } else {
-            VirtualKeyPrincipal defaultPrincipal = VirtualKeyPrincipal.anon(authProperties.defaultKey());
-            dataPlaneAuthFilter = new VirtualKeyAuthFilter(
-                    virtualKeyAuthenticator, objectMapper, requireVirtualKey, defaultPrincipal);
-        }
+        // Data-plane auth (/v1/**): ApiKeyAuthFilter, unconditionally. Constructed here, not as a
+        // @Component, so it lives only inside the Spring Security chain (the SecurityContext it sets
+        // survives to the controller) and is not also auto-registered as a top-level servlet filter.
+        // A missing key is 401 when require-virtual-key=true, or the shared anonymous identity when
+        // false (dev / the H2 fast suite); a present-but-invalid key is ALWAYS 401.
+        OncePerRequestFilter dataPlaneAuthFilter = new ApiKeyAuthFilter(
+                identityResolver, objectMapper, requireVirtualKey,
+                anonIdentity(authProperties.defaultKey()));
 
         http
             .csrf(AbstractHttpConfigurer::disable)
@@ -81,7 +61,7 @@ public class SecurityConfig {
                 // Control-plane admin API — any authenticated account can reach the URL; per-endpoint
                 // @PreAuthorize annotations enforce the actual role + tenant-scope rules.
                 .requestMatchers("/admin/**").hasAnyRole("ADMIN", "TENANT_ADMIN", "VIEWER")
-                // Chat completions: the VirtualKeyAuthFilter above resolves the key (and enforces
+                // Chat completions: the ApiKeyAuthFilter above resolves the key (and enforces
                 // presence when illg.auth.require-virtual-key=true); authorization itself stays open.
                 .requestMatchers("/v1/**").permitAll()
                 // Everything else requires authentication.

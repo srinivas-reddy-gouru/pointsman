@@ -23,6 +23,9 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, UUID> {
     /** Look up a key by the SHA-256 hash of the presented bearer token (unique). */
     Optional<ApiKey> findByKeyHash(String keyHash);
 
+    /** All keys under an organization, any status (the admin listing). */
+    List<ApiKey> findByOrgId(UUID orgId);
+
     /** Hashes of every key under an organization (any status) — the org-mutation fan-out set. */
     @Query("select k.keyHash from ApiKey k where k.orgId = :orgId")
     List<String> findKeyHashesByOrgId(@Param("orgId") UUID orgId);
