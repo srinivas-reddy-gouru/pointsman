@@ -89,7 +89,6 @@ class RateLimitHeadersAndBodyIsolationTest {
         registry.add("illg.redis.cache.port", () -> REDIS.getMappedPort(6379));
         registry.add("illg.redis.counter.host", REDIS::getHost);
         registry.add("illg.redis.counter.port", () -> REDIS.getMappedPort(6379));
-        registry.add("illg.auth.identity-resolver-enabled", () -> "true");
         registry.add("illg.ratelimit.rpm-window-millis", () -> "86400000");   // no refill during the test
         registry.add("illg.ratelimit.tpm-window-millis", () -> "86400000");
         registry.add("spring.ai.openai.base-url", openAiMock::baseUrl);

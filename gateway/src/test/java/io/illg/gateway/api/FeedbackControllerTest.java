@@ -1,10 +1,9 @@
 package io.illg.gateway.api;
 
+import io.illg.gateway.identity.IdentityBundle;
+import io.illg.gateway.identity.IdentityResolver;
 import io.illg.gateway.routing.bandit.PolicyClient;
 import io.illg.gateway.tenancy.AuthProperties;
-import io.illg.gateway.tenancy.BudgetReset;
-import io.illg.gateway.tenancy.VirtualKey;
-import io.illg.gateway.tenancy.VirtualKeyAuthenticator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,6 +14,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -28,9 +28,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Slice tests for {@link FeedbackController}.
  *
  * <p>Auth strategy: each test passes {@code Authorization: Bearer <UUID>} in the request header.
- * {@link #setupAuth()} configures the mock {@link VirtualKeyAuthenticator} to parse the token as a
- * UUID and return a mock {@link VirtualKey} with that UUID as the keyId. This gives every test its
- * own rate-limit window in the controller's Caffeine cache, preventing cross-test bleed.
+ * {@link #setupAuth()} configures the mock {@link IdentityResolver} to parse the token as a UUID and
+ * return an {@link IdentityBundle} with that UUID as the keyId. This gives every test its own
+ * rate-limit window in the controller's Caffeine cache, preventing cross-test bleed.
  */
 @WebMvcTest(FeedbackController.class)
 @Import(io.illg.gateway.config.SecurityConfig.class)
@@ -38,13 +38,13 @@ class FeedbackControllerTest {
 
     @Autowired MockMvc mockMvc;
 
-    @MockitoBean VirtualKeyAuthenticator virtualKeyAuthenticator;
-    @MockitoBean AuthProperties          authProperties;
-    @MockitoBean PolicyClient            policyClient;
+    @MockitoBean IdentityResolver identityResolver;
+    @MockitoBean AuthProperties   authProperties;
+    @MockitoBean PolicyClient     policyClient;
 
     @BeforeEach
     void setupAuth() {
-        when(virtualKeyAuthenticator.authenticate(anyString())).thenAnswer(inv -> {
+        when(identityResolver.resolve(anyString())).thenAnswer(inv -> {
             String token = inv.getArgument(0);
             UUID keyId;
             try {
@@ -52,16 +52,9 @@ class FeedbackControllerTest {
             } catch (IllegalArgumentException e) {
                 return Optional.empty();
             }
-            VirtualKey key = mock(VirtualKey.class);
-            when(key.getId()).thenReturn(keyId);
-            when(key.getTenantId()).thenReturn(UUID.randomUUID());
-            when(key.getKeyPrefix()).thenReturn("sk-test");
-            when(key.getAllowedModels()).thenReturn(List.of());
-            when(key.getBudgetUsd()).thenReturn(null);
-            when(key.getBudgetReset()).thenReturn(BudgetReset.MONTHLY);
-            when(key.getRateLimitRpm()).thenReturn(null);
-            when(key.getRateLimitTpm()).thenReturn(null);
-            return Optional.of(key);
+            return Optional.of(new IdentityBundle(keyId, true, null, null, null,
+                    IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                    IdentityBundle.Limits.NONE, Map.of(), List.of()));
         });
     }
 

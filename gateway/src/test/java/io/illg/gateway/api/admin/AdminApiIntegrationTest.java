@@ -1,10 +1,10 @@
 package io.illg.gateway.api.admin;
 
+import io.illg.gateway.identity.ApiKeyRepository;
+import io.illg.gateway.identity.OrganizationRepository;
 import io.illg.gateway.tenancy.AdminAccount;
 import io.illg.gateway.tenancy.AdminAccountRepository;
 import io.illg.gateway.tenancy.Role;
-import io.illg.gateway.tenancy.TenantRepository;
-import io.illg.gateway.tenancy.VirtualKeyRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,11 +23,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * End-to-end test of the {@code /admin/**} control-plane API: HTTP Basic authorisation plus the
- * full provisioning lifecycle (create tenant → issue key → list → revoke; create/list users), run
- * against the booted app with an in-memory H2 database (the {@code test} profile).
+ * full provisioning lifecycle (create organization → issue key → list → revoke; create/list
+ * accounts), run against the booted app with an in-memory H2 database (the {@code test} profile).
  *
- * <p>Also covers the Step&nbsp;7 role + method-security behaviour: TENANT_ADMIN can operate on
- * their own tenant's keys but not on other tenants', and VIEWER is restricted to reads.
+ * <p>Also covers the role + method-security behaviour: TENANT_ADMIN can operate on their own org's
+ * keys but not on other orgs', and VIEWER is restricted to reads. (Ported from the legacy
+ * {@code /admin/tenants} surface at the cutover — the scoping semantics are identical, enforced
+ * against {@code authentication.principal.orgId}.)
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
@@ -42,9 +44,9 @@ class AdminApiIntegrationTest {
     @Autowired
     AdminAccountRepository users;
     @Autowired
-    TenantRepository tenants;
+    OrganizationRepository orgs;
     @Autowired
-    VirtualKeyRepository keys;
+    ApiKeyRepository keys;
     @Autowired
     PasswordEncoder passwordEncoder;
 
@@ -52,7 +54,7 @@ class AdminApiIntegrationTest {
     void seedAdmin() {
         // Isolate each test: no leftover rows, exactly one known admin to authenticate as.
         keys.deleteAll();
-        tenants.deleteAll();
+        orgs.deleteAll();
         users.deleteAll();
         users.save(new AdminAccount("admin", passwordEncoder.encode("pw"), Role.ADMIN));
     }
@@ -67,7 +69,7 @@ class AdminApiIntegrationTest {
 
     @Test
     void rejectsUnauthenticatedAccess() {
-        assertThat(rest.getForEntity(url("/admin/tenants"), Map.class).getStatusCode())
+        assertThat(rest.getForEntity(url("/admin/organizations"), Map.class).getStatusCode())
                 .isEqualTo(HttpStatus.UNAUTHORIZED);
     }
 
@@ -76,7 +78,7 @@ class AdminApiIntegrationTest {
         AdminAccount ghost = new AdminAccount("ghost", passwordEncoder.encode("pw2"), Role.ADMIN);
         ghost.setEnabled(false);
         users.save(ghost);
-        assertThat(rest.withBasicAuth("ghost", "pw2").getForEntity(url("/admin/tenants"), Map.class)
+        assertThat(rest.withBasicAuth("ghost", "pw2").getForEntity(url("/admin/organizations"), Map.class)
                 .getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
     }
 
@@ -85,37 +87,38 @@ class AdminApiIntegrationTest {
     void fullProvisioningLifecycle() {
         TestRestTemplate admin = asAdmin();
 
-        // 1. Create a tenant.
-        var tenantResp = admin.postForEntity(url("/admin/tenants"), Map.of("name", "Acme Corp"), Map.class);
-        assertThat(tenantResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        String tenantId = (String) tenantResp.getBody().get("id");
-        assertThat(tenantId).isNotBlank();
+        // 1. Create an organization.
+        var orgResp = admin.postForEntity(url("/admin/organizations"), Map.of("name", "Acme Corp"), Map.class);
+        assertThat(orgResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        String orgId = (String) orgResp.getBody().get("id");
+        assertThat(orgId).isNotBlank();
 
         // 2. Issue a scoped key — the raw secret is returned exactly once.
-        var keyResp = admin.postForEntity(url("/admin/tenants/" + tenantId + "/keys"),
+        var keyResp = admin.postForEntity(url("/admin/organizations/" + orgId + "/keys"),
                 Map.of("label", "prod-backend", "allowed_models", List.of("gpt-4o-mini")), Map.class);
         assertThat(keyResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         Map<String, Object> issued = keyResp.getBody();
         assertThat((String) issued.get("key")).startsWith("sk-illg-");
         assertThat((String) issued.get("key_prefix")).hasSize(8);
+        assertThat((String) issued.get("label")).isEqualTo("prod-backend");
         assertThat((List<String>) issued.get("allowed_models")).containsExactly("gpt-4o-mini");
         String keyId = (String) issued.get("id");
 
         // 3. List keys — the raw secret is NEVER present in a listing, only the display prefix.
-        var listResp = admin.getForEntity(url("/admin/tenants/" + tenantId + "/keys"), List.class);
+        var listResp = admin.getForEntity(url("/admin/organizations/" + orgId + "/keys"), List.class);
         assertThat(listResp.getStatusCode()).isEqualTo(HttpStatus.OK);
         List<Map<String, Object>> listed = listResp.getBody();
         assertThat(listed).hasSize(1);
         assertThat(listed.get(0)).containsKey("key_prefix").doesNotContainKey("key");
-        assertThat(listed.get(0).get("revoked")).isEqualTo(false);
+        assertThat(listed.get(0).get("status")).isEqualTo("ACTIVE");
 
-        // 4. Revoke the key — 204, and it now reads back as revoked.
+        // 4. Revoke the key — 204, and it now reads back as REVOKED.
         var deleteResp = admin.exchange(url("/admin/keys/" + keyId),
                 org.springframework.http.HttpMethod.DELETE, null, Void.class);
         assertThat(deleteResp.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
         List<Map<String, Object>> afterRevoke =
-                admin.getForEntity(url("/admin/tenants/" + tenantId + "/keys"), List.class).getBody();
-        assertThat(afterRevoke.get(0).get("revoked")).isEqualTo(true);
+                admin.getForEntity(url("/admin/organizations/" + orgId + "/keys"), List.class).getBody();
+        assertThat(afterRevoke.get(0).get("status")).isEqualTo("REVOKED");
 
         // 5. Create a second admin account — the listing never exposes a password hash.
         var userResp = admin.postForEntity(url("/admin/users"),
@@ -130,9 +133,9 @@ class AdminApiIntegrationTest {
     }
 
     @Test
-    void issuingKeyForUnknownTenantReturns404() {
+    void issuingKeyForUnknownOrgReturns404() {
         var resp = asAdmin().postForEntity(
-                url("/admin/tenants/" + UUID.randomUUID() + "/keys"), Map.of(), Map.class);
+                url("/admin/organizations/" + UUID.randomUUID() + "/keys"), Map.of(), Map.class);
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 
@@ -145,74 +148,94 @@ class AdminApiIntegrationTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void tenantAdminCanIssueAndListKeysForOwnTenant() {
-        // ADMIN creates a tenant and a TENANT_ADMIN for it.
-        var tenantResp = asAdmin().postForEntity(url("/admin/tenants"),
+    void tenantAdminCanIssueAndListKeysForOwnOrg() {
+        // ADMIN creates an org and a TENANT_ADMIN for it.
+        var orgResp = asAdmin().postForEntity(url("/admin/organizations"),
                 Map.of("name", "Widget Co"), Map.class);
-        String tenantId = (String) tenantResp.getBody().get("id");
+        String orgId = (String) orgResp.getBody().get("id");
 
         asAdmin().postForEntity(url("/admin/users"),
                 Map.of("username", "ta-alice", "password", "ta-pw",
-                        "role", "TENANT_ADMIN", "org_id", tenantId),
+                        "role", "TENANT_ADMIN", "org_id", orgId),
                 Map.class);
 
         TestRestTemplate taAlice = rest.withBasicAuth("ta-alice", "ta-pw");
 
-        // TENANT_ADMIN can issue a key for their own tenant.
-        var keyResp = taAlice.postForEntity(url("/admin/tenants/" + tenantId + "/keys"),
+        // TENANT_ADMIN can issue a key for their own org.
+        var keyResp = taAlice.postForEntity(url("/admin/organizations/" + orgId + "/keys"),
                 Map.of("label", "my-key"), Map.class);
         assertThat(keyResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
 
-        // TENANT_ADMIN can list keys for their own tenant.
-        var listResp = taAlice.getForEntity(url("/admin/tenants/" + tenantId + "/keys"), List.class);
+        // TENANT_ADMIN can list keys for their own org.
+        var listResp = taAlice.getForEntity(url("/admin/organizations/" + orgId + "/keys"), List.class);
         assertThat(listResp.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(listResp.getBody()).hasSize(1);
     }
 
     @Test
-    void tenantAdminCannotIssueKeysForAnotherTenant() {
-        // Create two tenants.
-        var t1Resp = asAdmin().postForEntity(url("/admin/tenants"), Map.of("name", "Tenant 1"), Map.class);
-        String t1Id = (String) t1Resp.getBody().get("id");
-        var t2Resp = asAdmin().postForEntity(url("/admin/tenants"), Map.of("name", "Tenant 2"), Map.class);
-        String t2Id = (String) t2Resp.getBody().get("id");
+    void tenantAdminCannotIssueKeysForAnotherOrg() {
+        // Create two orgs.
+        var o1Resp = asAdmin().postForEntity(url("/admin/organizations"), Map.of("name", "Org 1"), Map.class);
+        String o1Id = (String) o1Resp.getBody().get("id");
+        var o2Resp = asAdmin().postForEntity(url("/admin/organizations"), Map.of("name", "Org 2"), Map.class);
+        String o2Id = (String) o2Resp.getBody().get("id");
 
-        // TENANT_ADMIN scoped to Tenant 1.
+        // TENANT_ADMIN scoped to Org 1.
         asAdmin().postForEntity(url("/admin/users"),
-                Map.of("username", "ta-t1", "password", "pw",
-                        "role", "TENANT_ADMIN", "org_id", t1Id),
+                Map.of("username", "ta-o1", "password", "pw",
+                        "role", "TENANT_ADMIN", "org_id", o1Id),
                 Map.class);
 
-        TestRestTemplate ta = rest.withBasicAuth("ta-t1", "pw");
+        TestRestTemplate ta = rest.withBasicAuth("ta-o1", "pw");
 
-        // Attempting to issue a key on Tenant 2 must be forbidden (403).
-        var resp = ta.postForEntity(url("/admin/tenants/" + t2Id + "/keys"), Map.of(), Map.class);
+        // Attempting to issue a key on Org 2 must be forbidden (403).
+        var resp = ta.postForEntity(url("/admin/organizations/" + o2Id + "/keys"), Map.of(), Map.class);
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
     }
 
     @Test
-    void viewerCanListKeysForOwnTenantButNotCreateThem() {
-        var tenantResp = asAdmin().postForEntity(url("/admin/tenants"),
+    void viewerCanListKeysForOwnOrgButNotCreateThem() {
+        var orgResp = asAdmin().postForEntity(url("/admin/organizations"),
                 Map.of("name", "View Only Co"), Map.class);
-        String tenantId = (String) tenantResp.getBody().get("id");
+        String orgId = (String) orgResp.getBody().get("id");
 
         // Seed one key so the list is non-empty.
-        asAdmin().postForEntity(url("/admin/tenants/" + tenantId + "/keys"),
+        asAdmin().postForEntity(url("/admin/organizations/" + orgId + "/keys"),
                 Map.of("label", "existing"), Map.class);
 
         asAdmin().postForEntity(url("/admin/users"),
                 Map.of("username", "viewer-bob", "password", "bob-pw",
-                        "role", "VIEWER", "org_id", tenantId),
+                        "role", "VIEWER", "org_id", orgId),
                 Map.class);
 
         TestRestTemplate bob = rest.withBasicAuth("viewer-bob", "bob-pw");
 
-        // VIEWER can list keys for their tenant.
-        var listResp = bob.getForEntity(url("/admin/tenants/" + tenantId + "/keys"), List.class);
+        // VIEWER can list keys for their org.
+        var listResp = bob.getForEntity(url("/admin/organizations/" + orgId + "/keys"), List.class);
         assertThat(listResp.getStatusCode()).isEqualTo(HttpStatus.OK);
 
         // VIEWER cannot issue keys.
-        var issueResp = bob.postForEntity(url("/admin/tenants/" + tenantId + "/keys"), Map.of(), Map.class);
+        var issueResp = bob.postForEntity(url("/admin/organizations/" + orgId + "/keys"), Map.of(), Map.class);
         assertThat(issueResp.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
+    @Test
+    void usageSummaryIsOrgScoped() {
+        var orgResp = asAdmin().postForEntity(url("/admin/organizations"),
+                Map.of("name", "Usage Co", "max_budget", 100), Map.class);
+        String orgId = (String) orgResp.getBody().get("id");
+
+        // ADMIN reads any org's summary; a TENANT_ADMIN of ANOTHER org is forbidden.
+        var summary = asAdmin().getForEntity(url("/admin/usage?org=" + orgId), Map.class);
+        assertThat(summary.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(summary.getBody().get("orgName")).isEqualTo("Usage Co");
+
+        asAdmin().postForEntity(url("/admin/users"),
+                Map.of("username", "ta-other", "password", "pw",
+                        "role", "TENANT_ADMIN", "org_id", UUID.randomUUID().toString()),
+                Map.class);
+        var forbidden = rest.withBasicAuth("ta-other", "pw")
+                .getForEntity(url("/admin/usage?org=" + orgId), Map.class);
+        assertThat(forbidden.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
     }
 }

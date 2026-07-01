@@ -1,14 +1,14 @@
 package io.illg.gateway.api;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
-import io.illg.gateway.tenancy.Tenant;
-import io.illg.gateway.tenancy.TenantRepository;
-import io.illg.gateway.tenancy.AdminService;
+import io.illg.gateway.identity.ApiKeyRepository;
+import io.illg.gateway.identity.IdentityAdminService;
+import io.illg.gateway.identity.IdentityAdminService.KeySpec;
+import io.illg.gateway.identity.KeyStatus;
+import io.illg.gateway.identity.Organization;
+import io.illg.gateway.identity.OrganizationRepository;
 import io.illg.gateway.tenancy.UsageEvent;
 import io.illg.gateway.tenancy.UsageEventRepository;
-import io.illg.gateway.tenancy.VirtualKey;
-import io.illg.gateway.tenancy.VirtualKeyFactory;
-import io.illg.gateway.tenancy.VirtualKeyRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -37,15 +37,22 @@ import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMoc
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * End-to-end test of data-plane virtual-key auth on {@code /v1/**} with enforcement turned on
- * ({@code require-virtual-key=true}): missing/invalid/revoked keys are rejected, a valid key is
- * accepted, the per-key model allow-list is enforced, and — the headline invariant #2 — one tenant's
- * cached answer is never served to another tenant.
+ * End-to-end test of data-plane API-key auth on {@code /v1/**} with enforcement turned on
+ * ({@code require-virtual-key=true}) and a REAL {@link io.illg.gateway.identity.IdentityResolver}
+ * (H2-backed, no Redis): missing/invalid/revoked keys are rejected, a key issued through
+ * {@link IdentityAdminService} is accepted, usage is recorded against its identity chain, the per-key
+ * model allow-list is enforced, and — the headline invariant #2 — one org's cached answer is never
+ * served to another org.
+ *
+ * <p>(Ported from the legacy {@code VirtualKeyAuthIntegrationTest} at the cutover. The legacy
+ * "revocation is instant" test relied on the legacy authenticator's in-process evict; the new path's
+ * instant revocation is the pub/sub invalidation proven in {@code IdentityFanOutTest} /
+ * {@code IdentityResolverTest} — without Redis, staleness is bounded by the resolver's L1 TTL.)
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "illg.auth.require-virtual-key=true")
 @ActiveProfiles("test")
-class VirtualKeyAuthIntegrationTest {
+class ApiKeyAuthIntegrationTest {
 
     @RegisterExtension
     static WireMockExtension provider = WireMockExtension.newInstance()
@@ -71,15 +78,13 @@ class VirtualKeyAuthIntegrationTest {
     @Autowired
     TestRestTemplate rest;
     @Autowired
-    TenantRepository tenants;
+    OrganizationRepository orgs;
     @Autowired
-    VirtualKeyRepository keys;
-    @Autowired
-    VirtualKeyFactory factory;
+    ApiKeyRepository apiKeys;
     @Autowired
     UsageEventRepository usageEvents;
     @Autowired
-    AdminService adminService;
+    IdentityAdminService admin;
 
     private String rawA;
     private String rawB;
@@ -87,25 +92,22 @@ class VirtualKeyAuthIntegrationTest {
     @BeforeEach
     void seed() {
         usageEvents.deleteAll();
-        keys.deleteAll();
-        tenants.deleteAll();
+        apiKeys.deleteAll();
+        orgs.deleteAll();
         provider.resetAll();
         provider.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(aResponse().withStatus(200)
                         .withHeader("Content-Type", "application/json").withBody(ANSWER)));
 
-        rawA = issueKey("Tenant A", List.of());   // unrestricted (all models)
-        rawB = issueKey("Tenant B", List.of());
+        rawA = issueKey("Org A", List.of());   // unrestricted (all models)
+        rawB = issueKey("Org B", List.of());
     }
 
-    /** Creates a tenant + a key with the given model allow-list; returns the raw key. */
-    private String issueKey(String tenantName, List<String> allowedModels) {
-        Tenant tenant = tenants.save(new Tenant(tenantName));
-        VirtualKeyFactory.GeneratedKey g = factory.newKey();
-        VirtualKey key = new VirtualKey(tenant.getId(), g.keyHash(), g.keyPrefix(), tenantName);
-        key.setAllowedModels(allowedModels);
-        keys.save(key);
-        return g.rawKey();
+    /** Creates an org + a key under it with the given model allow-list; returns the raw key. */
+    private String issueKey(String orgName, List<String> allowedModels) {
+        Organization org = admin.createOrganization(orgName, IdentityAdminService.LimitSpec.NONE);
+        return admin.issueKey(new KeySpec(orgName, null, null, org.getId(),
+                null, allowedModels, Map.of(), null)).rawKey();
     }
 
     private ResponseEntity<Map> chat(String rawKey, String model, String prompt) {
@@ -141,7 +143,7 @@ class VirtualKeyAuthIntegrationTest {
     }
 
     @Test
-    void recordsUsageForAuthenticatedRequest() throws InterruptedException {
+    void recordsUsageAgainstTheKeysIdentityChain() throws InterruptedException {
         assertThat(chat(rawA, "gpt-4o-mini", "hello there how are you today")
                 .getStatusCode()).isEqualTo(HttpStatus.OK);
 
@@ -156,29 +158,19 @@ class VirtualKeyAuthIntegrationTest {
         assertThat(recorded).as("a UsageEvent should be recorded").isNotNull();
         assertThat(recorded.getModel()).isEqualTo("gpt-4o-mini");
         assertThat(recorded.getTotalTokens()).isEqualTo(6);
+        assertThat(recorded.getApiKeyId()).isNotNull();          // attributed to the key…
+        assertThat(recorded.getOrgId()).isNotNull();             // …and its org (the chain columns)
         assertThat(recorded.isCacheHit()).isFalse();
     }
 
     @Test
-    void revocationThroughAdminServiceTakesEffectImmediately() {
-        // The key works...
-        assertThat(chat(rawA, "gpt-4o-mini", "hello there how are you today")
-                .getStatusCode()).isEqualTo(HttpStatus.OK);
-        // ...is revoked via the admin path (which evicts the auth cache)...
-        VirtualKey k = keys.findByKeyHash(factory.hash(rawA)).orElseThrow();
-        adminService.revokeKey(k.getId());
-        // ...and is rejected on the very next call, without waiting out the 30s lookup-cache TTL.
-        assertThat(chat(rawA, "gpt-4o-mini", "hello there how are you today")
-                .getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
-    }
-
-    @Test
     void rejectsRevokedKey() {
-        String raw = issueKey("Tenant R", List.of());
-        // revoke it directly, then use it — never authenticated before, so not cached
-        VirtualKey k = keys.findByKeyHash(factory.hash(raw)).orElseThrow();
-        k.setRevoked(true);
-        keys.save(k);
+        String raw = issueKey("Org R", List.of());
+        // Revoke through the service BEFORE first use — never authenticated, so no cached bundle.
+        io.illg.gateway.identity.ApiKey k = apiKeys.findAll().stream()
+                .filter(key -> key.getStatus() == KeyStatus.ACTIVE && "Org R".equals(key.getLabel()))
+                .findFirst().orElseThrow();
+        admin.revokeKey(k.getId());
 
         assertThat(chat(raw, "gpt-4o-mini", "hello there how are you today")
                 .getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
@@ -186,7 +178,7 @@ class VirtualKeyAuthIntegrationTest {
 
     @Test
     void enforcesPerKeyModelAllowList() {
-        String restricted = issueKey("Tenant Scoped", List.of("gpt-4o-mini"));
+        String restricted = issueKey("Org Scoped", List.of("gpt-4o-mini"));
         // allowed model → OK
         assertThat(chat(restricted, "gpt-4o-mini", "hello there how are you today")
                 .getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -196,19 +188,19 @@ class VirtualKeyAuthIntegrationTest {
     }
 
     @Test
-    void cacheIsIsolatedBetweenTenants() {
+    void cacheIsIsolatedBetweenOrgs() {
         String prompt = "what is the capital city of France please";
 
-        // Tenant A: first call is a MISS → provider call #1, then cached for A.
+        // Org A: first call is a MISS → provider call #1, then cached for A.
         ResponseEntity<Map> a1 = chat(rawA, "gpt-4o-mini", prompt);
         assertThat(a1.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(a1.getHeaders().getFirst("X-Cache")).isEqualTo("MISS");
 
-        // Tenant B, same prompt: must NOT see A's cached answer → MISS → provider call #2.
+        // Org B, same prompt: must NOT see A's cached answer → MISS → provider call #2.
         ResponseEntity<Map> b1 = chat(rawB, "gpt-4o-mini", prompt);
         assertThat(b1.getHeaders().getFirst("X-Cache")).isEqualTo("MISS");
 
-        // Tenant A again: served from A's cache → HIT, no new provider call.
+        // Org A again: served from A's cache → HIT, no new provider call.
         ResponseEntity<Map> a2 = chat(rawA, "gpt-4o-mini", prompt);
         assertThat(a2.getHeaders().getFirst("X-Cache")).startsWith("HIT");
 

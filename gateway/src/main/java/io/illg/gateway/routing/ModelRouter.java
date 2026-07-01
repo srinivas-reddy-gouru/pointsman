@@ -154,6 +154,8 @@ public class ModelRouter {
                 }
                 group = up;
             } catch (BudgetExceededException e) {
+                // Dormant in v0.1: its thrower (BudgetFilter / per-model budgets) was removed at the
+                // legacy cutover; the downgrade seam stays for the v0.2 rebuild (see docs/ROADMAP.md).
                 unavailable = e;
                 ResolvedGroup down = nextTier(group);
                 if (down != null) {

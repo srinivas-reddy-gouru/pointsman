@@ -30,7 +30,7 @@ import java.util.concurrent.TimeUnit;
  * ({@code key.getOrgId()/getAppId()/getUserId()}) — a flat fetch, no joins. It never reads the user row
  * to re-derive {@code org_id}/{@code app_id}. So a service-account key (only {@code app_id}/{@code org_id},
  * no user) goes through the identical path as a user key; the user level is simply {@link Limits#NONE}.
- * {@code AdminService} is responsible for chain consistency at write time.
+ * {@code IdentityAdminService} is responsible for chain consistency at write time.
  *
  * <h2>Parent status — fail closed</h2>
  * A bundle is {@code active} only if the key is usable AND every <em>present</em> parent is

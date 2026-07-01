@@ -116,7 +116,7 @@ class QuotaFilterTest {
 
     @Test
     void orderIsBetweenBudgetAndHealth() {
-        // BudgetFilter = 20, HealthFilter = 30. QuotaFilter must sit between them.
+        // HealthFilter = 30. QuotaFilter must run before it (order 20–30 band).
         int order = new QuotaFilter(registryWithLimit(0)).order();
         assertThat(order).isGreaterThan(20).isLessThan(30);
     }

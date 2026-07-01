@@ -5,8 +5,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import io.illg.gateway.api.dto.FeedbackRequest;
 import io.illg.gateway.routing.bandit.PolicyClient;
 import io.illg.gateway.routing.bandit.PolicyRewardRequest;
-import io.illg.gateway.tenancy.VirtualKeyAuthentication;
-import io.illg.gateway.tenancy.VirtualKeyPrincipal;
+import io.illg.gateway.identity.ApiKeyAuthentication;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -96,12 +95,15 @@ public class FeedbackController {
         return ResponseEntity.accepted().body(Map.of("accepted", true));
     }
 
+    /** Shared bucket id for anonymous callers (no key id on the bundle). */
+    private static final UUID ANON_KEY_ID = UUID.fromString("00000000-0000-0000-0000-0000000a0001");
+
     private UUID resolveKeyId() {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth instanceof VirtualKeyAuthentication vka) {
-            return vka.principal().keyId();
+        if (auth instanceof ApiKeyAuthentication aka && aka.identity().keyId() != null) {
+            return aka.identity().keyId();
         }
-        return VirtualKeyPrincipal.ANON_KEY_ID;
+        return ANON_KEY_ID;
     }
 
     private boolean tryAcquire(UUID keyId) {

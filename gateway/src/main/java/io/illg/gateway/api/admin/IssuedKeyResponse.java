@@ -1,8 +1,7 @@
 package io.illg.gateway.api.admin;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
-import io.illg.gateway.tenancy.BudgetReset;
-import io.illg.gateway.tenancy.VirtualKey;
+import io.illg.gateway.identity.ApiKey;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -21,22 +20,20 @@ public record IssuedKeyResponse(
         String label,
         @JsonProperty("allowed_models") List<String> allowedModels,
         @JsonProperty("budget_usd") BigDecimal budgetUsd,
-        @JsonProperty("budget_reset") BudgetReset budgetReset,
         @JsonProperty("rate_limit_rpm") Integer rateLimitRpm,
         @JsonProperty("rate_limit_tpm") Integer rateLimitTpm,
         @JsonProperty("expires_at") Instant expiresAt
 ) {
-    public static IssuedKeyResponse from(VirtualKey key, String rawKey) {
+    public static IssuedKeyResponse from(ApiKey key, String rawKey) {
         return new IssuedKeyResponse(
                 key.getId(),
                 rawKey,
                 key.getKeyPrefix(),
                 key.getLabel(),
                 key.getAllowedModels(),
-                key.getBudgetUsd(),
-                key.getBudgetReset(),
-                key.getRateLimitRpm(),
-                key.getRateLimitTpm(),
+                key.getMaxBudget(),
+                key.getRpmLimit(),
+                key.getTpmLimit(),
                 key.getExpiresAt());
     }
 }

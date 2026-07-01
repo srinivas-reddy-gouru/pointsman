@@ -17,7 +17,7 @@ public class RateLimitConfig {
     private static final Logger log = LoggerFactory.getLogger(RateLimitConfig.class);
 
     /**
-     * Default {@link BudgetOracle} until the durable-ledger adapter (over {@code LedgerSpendCounter}) binds
+     * Default {@link BudgetOracle} used only when the concrete {@code LedgerBudgetOracle} is absent
      * at the controller cutover, once {@code usage_events} carries org/app/user columns. It is
      * <b>fail-closed by construction</b>: with no way to validate the balance during a Redis outage, it
      * denies — {@link BudgetDimension} must never let spend run unbounded on an unknown balance. Replaced

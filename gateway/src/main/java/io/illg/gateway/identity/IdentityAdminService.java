@@ -8,8 +8,12 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import io.illg.gateway.tenancy.UsageEventRepository;
+
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -44,16 +48,18 @@ public class IdentityAdminService {
     private final UserRepository users;
     private final ApiKeyRepository apiKeys;
     private final ApiKeyFactory keyFactory;
+    private final UsageEventRepository usageEvents;
     private final IdentityInvalidator invalidator;   // null when illg.redis.enabled=false → TTL backstop only
 
     public IdentityAdminService(OrganizationRepository organizations, AppRepository apps,
                                 UserRepository users, ApiKeyRepository apiKeys, ApiKeyFactory keyFactory,
-                                Optional<IdentityInvalidator> invalidator) {
+                                UsageEventRepository usageEvents, Optional<IdentityInvalidator> invalidator) {
         this.organizations = organizations;
         this.apps = apps;
         this.users = users;
         this.apiKeys = apiKeys;
         this.keyFactory = keyFactory;
+        this.usageEvents = usageEvents;
         this.invalidator = invalidator.orElse(null);
     }
 
@@ -66,10 +72,10 @@ public class IdentityAdminService {
     /**
      * Everything needed to mint a key. Which parent id is set implies the key's shape (user- / app- / org-
      * level, or fully standalone when all are null); {@link #issueKey} validates + fills in the rest of the
-     * chain. {@code overrides} are optional per-key limits; {@code allowedModels}/{@code modelLimits} are
-     * the allow-list + per-model buckets.
+     * chain. {@code label} is operator-facing display metadata; {@code overrides} are optional per-key
+     * limits; {@code allowedModels}/{@code modelLimits} are the allow-list + per-model buckets.
      */
-    public record KeySpec(UUID userId, UUID appId, UUID orgId, LimitSpec overrides,
+    public record KeySpec(String label, UUID userId, UUID appId, UUID orgId, LimitSpec overrides,
                           List<String> allowedModels, Map<String, ModelLimit> modelLimits, Instant expiresAt) {
     }
 
@@ -89,6 +95,31 @@ public class IdentityAdminService {
         org.setConcurrencyLimit(l.concurrency());
         org.setBudgetWindow(l.budgetWindow());
         return organizations.save(org);
+    }
+
+    /** All organizations (the admin listing). */
+    @Transactional(readOnly = true)
+    public List<Organization> listOrganizations() {
+        return organizations.findAll();
+    }
+
+    /**
+     * Spend vs. budget for an org in the current calendar month (UTC) — a <b>reporting</b> sum over the
+     * usage ledger, deliberately calendar-aligned like the legacy summary. It makes no enforcement claim:
+     * the budget cap itself is enforced over the engine's configured tumbling window.
+     */
+    @Transactional(readOnly = true)
+    public UsageSummary usageSummary(UUID orgId) {
+        Organization org = requireOrg(orgId);
+        Instant monthStart = YearMonth.now(ZoneOffset.UTC).atDay(1).atStartOfDay().toInstant(ZoneOffset.UTC);
+        BigDecimal spent = usageEvents.sumCostByOrgIdSince(orgId, monthStart);
+        return new UsageSummary(orgId, org.getName(), spent, org.getMaxBudget(),
+                YearMonth.now(ZoneOffset.UTC).toString());   // e.g. "2026-07"
+    }
+
+    /** Calendar-month spend vs. budget for one org (see {@link #usageSummary}). */
+    public record UsageSummary(UUID orgId, String orgName, BigDecimal spentUsd, BigDecimal limitUsd,
+                               String period) {
     }
 
     /** Suspends an org: every key beneath it resolves inactive once the fan-out lands. Idempotent. */
@@ -274,6 +305,7 @@ public class IdentityAdminService {
 
         ApiKeyFactory.GeneratedKey gen = keyFactory.newKey();
         ApiKey key = new ApiKey(gen.keyHash(), gen.keyPrefix());
+        key.setLabel(spec.label());
         key.setUserId(userId);
         key.setAppId(appId);
         key.setOrgId(orgId);
@@ -287,6 +319,13 @@ public class IdentityAdminService {
         key.setExpiresAt(spec.expiresAt());
         apiKeys.save(key);
         return new IssuedKey(gen.rawKey(), key);
+    }
+
+    /** All keys under an org, any status (the admin listing). 404 for an unknown org. */
+    @Transactional(readOnly = true)
+    public List<ApiKey> listKeys(UUID orgId) {
+        requireOrg(orgId);
+        return apiKeys.findByOrgId(orgId);
     }
 
     /** Revokes a key — terminal (a revoked key can never be reactivated). Idempotent. */

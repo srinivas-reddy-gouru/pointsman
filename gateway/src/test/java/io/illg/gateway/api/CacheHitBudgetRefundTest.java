@@ -72,7 +72,6 @@ class CacheHitBudgetRefundTest {
         registry.add("illg.redis.cache.port", () -> REDIS.getMappedPort(6379));
         registry.add("illg.redis.counter.host", REDIS::getHost);
         registry.add("illg.redis.counter.port", () -> REDIS.getMappedPort(6379));
-        registry.add("illg.auth.identity-resolver-enabled", () -> "true");
         registry.add("illg.ratelimit.budget.price-per-1k-tokens", () -> "1.0");   // $1 / 1k tokens
     }
 

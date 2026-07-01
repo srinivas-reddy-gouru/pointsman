@@ -57,6 +57,10 @@ public class ApiKey {
     @Column(name = "key_prefix", updatable = false)
     private String keyPrefix;
 
+    /** Operator-facing display name ("prod-backend"); no engine surface. */
+    @Column
+    private String label;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private KeyStatus status = KeyStatus.ACTIVE;
@@ -127,6 +131,8 @@ public class ApiKey {
     public UUID getId() { return id; }
     public String getKeyHash() { return keyHash; }
     public String getKeyPrefix() { return keyPrefix; }
+    public String getLabel() { return label; }
+    public void setLabel(String label) { this.label = label; }
     public KeyStatus getStatus() { return status; }
     public void setStatus(KeyStatus status) { this.status = status; }
     public UUID getUserId() { return userId; }
