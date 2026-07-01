@@ -43,7 +43,8 @@ curl -X POST localhost:8080/v1/chat/completions \
 - [x] OpenAI-compatible `/v1/chat/completions` proxy (sync + SSE streaming)
 - [x] Multi-provider: OpenAI + Anthropic + Ollama with fallback + circuit breaking
 - [x] Two-tier semantic cache: exact (SHA-256) + semantic (vector KNN), contract-scoped & tenant-isolated, with hit verification and refresh-on-hit TTL — swappable in-process ⇄ Redis Stack + MiniLM backends (dependency-free by default)
-- [x] API keys on a 4-level identity chain with hard budget enforcement
+- [x] API keys on a 4-level identity chain with hard budget enforcement (four-dimension rate limiting: RPM / TPM / concurrency / budget, on Redis + Lua)
+  - Ops note: run the counter Redis with **AOF persistence** — it bounds budget-counter exposure to deliberate flushes; a data-loss event forgives at most one budget window (default 1 day) while the usage ledger keeps the durable record
 - [ ] Bandit policy service: Thompson Sampling + ε-greedy (Week 8)
 - [ ] Contextual bandit: LinUCB with prompt features (Week 9)
 - [ ] React dashboard: cost, cache hit rate, per-arm reward (Week 10)
