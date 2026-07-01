@@ -1,0 +1,141 @@
+package io.illg.gateway.identity;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.illg.gateway.identity.IdentityAdminService.IssuedKey;
+import io.illg.gateway.identity.IdentityAdminService.KeySpec;
+import io.illg.gateway.identity.IdentityAdminService.LimitSpec;
+import io.illg.gateway.tenancy.AdminException;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
+import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * {@link IdentityAdminService} on a <b>real Postgres</b> (the identity chain uses JSONB/array columns): the
+ * org→app→user→key CRUD, D3 chain integrity at write time, and — the point of the whole prerequisite — a
+ * freshly issued key resolving through {@link IdentityResolver} to the expected bundle.
+ */
+@DataJpaTest
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+@Testcontainers(disabledWithoutDocker = true)
+class IdentityAdminServiceTest {
+
+    @Container
+    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16");
+
+    @DynamicPropertySource
+    static void datasource(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+        registry.add("spring.datasource.username", POSTGRES::getUsername);
+        registry.add("spring.datasource.password", POSTGRES::getPassword);
+        registry.add("spring.datasource.driver-class-name", () -> "org.postgresql.Driver");
+        registry.add("spring.jpa.hibernate.ddl-auto", () -> "create-drop");
+        registry.add("spring.jpa.database-platform", () -> "org.hibernate.dialect.PostgreSQLDialect");
+        registry.add("spring.jpa.properties.hibernate.type.preferred_instant_jdbc_type",
+                () -> "TIMESTAMP_WITH_TIMEZONE");
+        registry.add("spring.flyway.enabled", () -> "false");
+    }
+
+    @Autowired OrganizationRepository orgs;
+    @Autowired AppRepository apps;
+    @Autowired UserRepository users;
+    @Autowired ApiKeyRepository apiKeys;
+
+    private final ApiKeyFactory keyFactory = new ApiKeyFactory();
+    private IdentityAdminService admin;
+
+    @BeforeEach
+    void setUp() {
+        admin = new IdentityAdminService(orgs, apps, users, apiKeys, keyFactory);
+    }
+
+    private IdentityResolver freshResolver() {
+        // A fresh resolver has a cold L1, so it reads the current DB row rather than a cached bundle.
+        return new IdentityResolver(apiKeys, orgs, apps, users, keyFactory,
+                Optional.empty(), new ObjectMapper(), 50_000L, 10L, 3L, 60L, 5L, 0.2);
+    }
+
+    @Test
+    void issuesAKeyDownTheChainAndResolvesItToABundle() {
+        Organization org = admin.createOrganization("acme", new LimitSpec(1000, 100_000, null, 10, null));
+        App app = admin.createApp(org.getId(), "web", LimitSpec.NONE);
+        User user = admin.createUser(org.getId(), app.getId(), "u@acme.com",
+                new LimitSpec(50, null, null, null, null));
+
+        IssuedKey issued = admin.issueKey(new KeySpec(user.getId(), null, null,
+                new LimitSpec(10, null, null, null, null), List.of("gpt-4o-mini"), Map.of(), null));
+
+        // D3: the key row carries the validated chain, copied from the user (org + app filled in).
+        ApiKey saved = apiKeys.findById(issued.key().getId()).orElseThrow();
+        assertThat(saved.getUserId()).isEqualTo(user.getId());
+        assertThat(saved.getAppId()).isEqualTo(app.getId());
+        assertThat(saved.getOrgId()).isEqualTo(org.getId());
+
+        // The resolver reads the same row → a bundle carrying every level's limits + the allow-list.
+        IdentityBundle bundle = freshResolver().resolve(issued.rawKey()).orElseThrow();
+        assertThat(bundle.active()).isTrue();
+        assertThat(bundle.orgId()).isEqualTo(org.getId());
+        assertThat(bundle.userId()).isEqualTo(user.getId());
+        assertThat(bundle.keyLimits().rpm()).isEqualTo(10);      // key override
+        assertThat(bundle.userLimits().rpm()).isEqualTo(50);     // user limit
+        assertThat(bundle.orgLimits().rpm()).isEqualTo(1000);    // org limit
+        assertThat(bundle.allowsModel("gpt-4o-mini")).isTrue();
+        assertThat(bundle.allowsModel("gpt-4")).isFalse();       // allow-list enforced
+    }
+
+    @Test
+    void rejectsAKeyWhoseOrgContradictsItsUsersOrg() {
+        Organization org1 = admin.createOrganization("org1", LimitSpec.NONE);
+        Organization org2 = admin.createOrganization("org2", LimitSpec.NONE);
+        User user = admin.createUser(org1.getId(), null, "u@org1", LimitSpec.NONE);
+
+        assertThatThrownBy(() -> admin.issueKey(new KeySpec(user.getId(), null, org2.getId(),
+                null, null, Map.of(), null)))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("Inconsistent identity chain");
+    }
+
+    @Test
+    void standaloneKeyHasAllNullParentsAndResolves() {
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null,
+                new LimitSpec(5, null, null, null, null), null, Map.of(), null));
+
+        ApiKey saved = apiKeys.findById(issued.key().getId()).orElseThrow();
+        assertThat(saved.getOrgId()).isNull();
+        assertThat(saved.getAppId()).isNull();
+        assertThat(saved.getUserId()).isNull();
+
+        IdentityBundle bundle = freshResolver().resolve(issued.rawKey()).orElseThrow();
+        assertThat(bundle.active()).isTrue();
+        assertThat(bundle.keyLimits().rpm()).isEqualTo(5);
+        assertThat(bundle.allowsModel("anything")).isTrue();     // no allow-list → all models
+    }
+
+    @Test
+    void revokedKeyIsNotUsable() {
+        Organization org = admin.createOrganization("acme", LimitSpec.NONE);
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, org.getId(), null, null, Map.of(), null));
+        assertThat(freshResolver().resolve(issued.rawKey()).orElseThrow().active()).isTrue();
+
+        admin.revokeKey(issued.key().getId());
+
+        assertThat(apiKeys.findById(issued.key().getId()).orElseThrow().getStatus()).isEqualTo(KeyStatus.REVOKED);
+        Optional<IdentityBundle> afterRevoke = freshResolver().resolve(issued.rawKey());
+        assertThat(afterRevoke.isEmpty() || !afterRevoke.get().active())
+                .as("revoked key must not be usable")
+                .isTrue();
+    }
+}
