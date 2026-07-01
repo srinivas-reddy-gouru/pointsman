@@ -29,9 +29,10 @@ spring:
 
   jpa:
     hibernate:
-      # update: creates/alters tables automatically — safe for development.
-      # Switch to validate + Flyway migrations before going to production.
-      ddl-auto: update
+      # validate: Hibernate checks the mappings against the Flyway-managed schema at boot and refuses
+      # to start on any disagreement. Flyway (V1 identity + V2 usage_events) owns the schema; Hibernate
+      # never mutates it. (The H2 test profile overrides to create-drop with Flyway off.)
+      ddl-auto: validate
     properties:
       hibernate:
         type:
@@ -41,11 +42,10 @@ spring:
           preferred_instant_jdbc_type: TIMESTAMP_WITH_TIMEZONE
     open-in-view: false
 
-  # Flyway migrations are authored (db/migration/V1__identity.sql) but NOT yet enabled. The
-  # greenfield cutover — flip to enabled:true + ddl-auto:validate + drop the legacy tenancy
-  # entities — lands with the rate-limiter cutover (plan step 5). Until then ddl-auto drives schema.
+  # Flyway owns the schema: V1__identity.sql (organizations/apps/users/api_keys/admin_accounts)
+  # + V2__usage_events.sql, validated by ddl-auto: validate above at every boot.
   flyway:
-    enabled: false
+    enabled: true
 
   ai:
     # Disable Spring AI's built-in retry — we use Resilience4j for all retry/circuit-breaker
