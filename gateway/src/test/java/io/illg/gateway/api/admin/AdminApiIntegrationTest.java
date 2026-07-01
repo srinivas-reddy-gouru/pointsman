@@ -1,9 +1,9 @@
 package io.illg.gateway.api.admin;
 
+import io.illg.gateway.tenancy.AdminAccount;
+import io.illg.gateway.tenancy.AdminAccountRepository;
 import io.illg.gateway.tenancy.Role;
 import io.illg.gateway.tenancy.TenantRepository;
-import io.illg.gateway.tenancy.User;
-import io.illg.gateway.tenancy.UserRepository;
 import io.illg.gateway.tenancy.VirtualKeyRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -40,7 +40,7 @@ class AdminApiIntegrationTest {
     TestRestTemplate rest;
 
     @Autowired
-    UserRepository users;
+    AdminAccountRepository users;
     @Autowired
     TenantRepository tenants;
     @Autowired
@@ -54,7 +54,7 @@ class AdminApiIntegrationTest {
         keys.deleteAll();
         tenants.deleteAll();
         users.deleteAll();
-        users.save(new User("admin", passwordEncoder.encode("pw"), Role.ADMIN));
+        users.save(new AdminAccount("admin", passwordEncoder.encode("pw"), Role.ADMIN));
     }
 
     private String url(String path) {
@@ -73,7 +73,7 @@ class AdminApiIntegrationTest {
 
     @Test
     void rejectsDisabledAdmin() {
-        User ghost = new User("ghost", passwordEncoder.encode("pw2"), Role.ADMIN);
+        AdminAccount ghost = new AdminAccount("ghost", passwordEncoder.encode("pw2"), Role.ADMIN);
         ghost.setEnabled(false);
         users.save(ghost);
         assertThat(rest.withBasicAuth("ghost", "pw2").getForEntity(url("/admin/tenants"), Map.class)

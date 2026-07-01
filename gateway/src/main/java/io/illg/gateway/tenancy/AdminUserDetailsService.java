@@ -7,7 +7,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Bridges the {@link User} table to Spring Security: given a login name, it returns a
+ * Bridges the {@link AdminAccount} table to Spring Security: given a login name, it returns a
  * {@link GatewayUserPrincipal} the framework's {@code DaoAuthenticationProvider} uses to verify
  * the bcrypt password and authorise the request.
  *
@@ -20,16 +20,16 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AdminUserDetailsService implements UserDetailsService {
 
-    private final UserRepository users;
+    private final AdminAccountRepository users;
 
-    public AdminUserDetailsService(UserRepository users) {
+    public AdminUserDetailsService(AdminAccountRepository users) {
         this.users = users;
     }
 
     @Override
     @Transactional(readOnly = true)
     public UserDetails loadUserByUsername(String username) {
-        User account = users.findByUsername(username)
+        AdminAccount account = users.findByUsername(username)
                 .orElseThrow(() -> new UsernameNotFoundException("No account: " + username));
         return GatewayUserPrincipal.from(account);
     }

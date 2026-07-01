@@ -14,12 +14,12 @@ import static org.mockito.Mockito.when;
 /** Unit tests for {@link AdminUserDetailsService} — the User → Spring Security adapter. */
 class AdminUserDetailsServiceTest {
 
-    private final UserRepository repo = mock(UserRepository.class);
+    private final AdminAccountRepository repo = mock(AdminAccountRepository.class);
     private final AdminUserDetailsService service = new AdminUserDetailsService(repo);
 
     @Test
     void mapsEnabledAdminToGatewayPrincipalWithRoleAuthority() {
-        User admin = new User("root", "$2a$hash", Role.ADMIN);
+        AdminAccount admin = new AdminAccount("root", "$2a$hash", Role.ADMIN);
         when(repo.findByUsername("root")).thenReturn(Optional.of(admin));
 
         UserDetails details = service.loadUserByUsername("root");
@@ -33,7 +33,7 @@ class AdminUserDetailsServiceTest {
 
     @Test
     void exposesNullTenantIdForGlobalAdmin() {
-        User admin = new User("root", "$2a$hash", Role.ADMIN);
+        AdminAccount admin = new AdminAccount("root", "$2a$hash", Role.ADMIN);
         when(repo.findByUsername("root")).thenReturn(Optional.of(admin));
 
         GatewayUserPrincipal principal = (GatewayUserPrincipal) service.loadUserByUsername("root");
@@ -45,7 +45,7 @@ class AdminUserDetailsServiceTest {
     @Test
     void exposesTenantIdForTenantAdmin() {
         java.util.UUID tenantId = java.util.UUID.randomUUID();
-        User ta = new User("alice", "$2a$hash", Role.TENANT_ADMIN, tenantId);
+        AdminAccount ta = new AdminAccount("alice", "$2a$hash", Role.TENANT_ADMIN, tenantId);
         when(repo.findByUsername("alice")).thenReturn(Optional.of(ta));
 
         GatewayUserPrincipal principal = (GatewayUserPrincipal) service.loadUserByUsername("alice");
@@ -57,7 +57,7 @@ class AdminUserDetailsServiceTest {
 
     @Test
     void marksDisabledAccountAsDisabled() {
-        User admin = new User("root", "$2a$hash", Role.ADMIN);
+        AdminAccount admin = new AdminAccount("root", "$2a$hash", Role.ADMIN);
         admin.setEnabled(false);
         when(repo.findByUsername("root")).thenReturn(Optional.of(admin));
 

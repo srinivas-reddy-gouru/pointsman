@@ -8,7 +8,10 @@ spring:
   config:
     import: "classpath:routing.yml"   # provider routing rules — edit without touching Java
 
-  # ── Redis excluded until Week 5 (semantic cache) ──────────────────────────
+  # ── Redis auto-config excluded by design ──────────────────────────────────
+  # The gateway wires explicit, two-instance Lettuce factories (cache + counter) in RedisConfig rather
+  # than the single auto-configured connection — the rate limiter needs Redis (counter instance) before
+  # the semantic cache does. The exclusions stay; the explicit beans replace them.
   autoconfigure:
     exclude:
       - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
@@ -29,7 +32,20 @@ spring:
       # update: creates/alters tables automatically — safe for development.
       # Switch to validate + Flyway migrations before going to production.
       ddl-auto: update
+    properties:
+      hibernate:
+        type:
+          # Map java.time.Instant → SQL TIMESTAMP WITH TIME ZONE (timestamptz) so the JPA entities
+          # agree with the hand-written V1 migration (TIMESTAMPTZ columns). Without this, Hibernate's
+          # default Instant DDL is `timestamp` (no tz) and ddl-auto: validate would fail at cutover.
+          preferred_instant_jdbc_type: TIMESTAMP_WITH_TIMEZONE
     open-in-view: false
+
+  # Flyway migrations are authored (db/migration/V1__identity.sql) but NOT yet enabled. The
+  # greenfield cutover — flip to enabled:true + ddl-auto:validate + drop the legacy tenancy
+  # entities — lands with the rate-limiter cutover (plan step 5). Until then ddl-auto drives schema.
+  flyway:
+    enabled: false
 
   ai:
     # Disable Spring AI's built-in retry — we use Resilience4j for all retry/circuit-breaker
@@ -85,6 +101,26 @@ illg:
       failure-rate-threshold: 50
       wait-duration-in-open-state: 10s
 
+  # ── Redis (explicit two-instance Lettuce; see RedisConfig) ──
+  # Both default to the same localhost:6379 — one Redis serves dev/single-node. Point the counter node
+  # at a second host for the F3 memory-isolation hardening (config only). enabled=false (test profile)
+  # means no Redis is required for the fast suite.
+  redis:
+    enabled: true
+    cache:
+      host: ${REDIS_CACHE_HOST:localhost}
+      port: ${REDIS_CACHE_PORT:6379}
+      password: ${REDIS_CACHE_PASSWORD:}
+    counter:
+      host: ${REDIS_COUNTER_HOST:localhost}
+      port: ${REDIS_COUNTER_PORT:6379}
+      password: ${REDIS_COUNTER_PASSWORD:}
+    pool:
+      max-active: 16
+      max-idle: 8
+      min-idle: 0
+      max-wait-ms: 100
+
   providers:
     openai-fallback-model: gpt-4o-mini
     anthropic-fallback-model: claude-haiku-4-5
@@ -134,6 +170,10 @@ illg:
     # with no key gets 401; when false it proceeds anonymously as the "_anon" tenant (handy for a local
     # no-auth trial — the test profile sets this false). A present-but-invalid key is ALWAYS 401.
     require-virtual-key: true
+    # Flag-gated auth cutover (default false). false → the legacy VirtualKeyAuthFilter stays active
+    # (unchanged). true → /v1/** auth switches to the new IdentityResolver-backed ApiKeyAuthFilter; this
+    # is flipped at the step-5 cutover together with the controller + rate-limiter switch. See SecurityConfig.
+    identity-resolver-enabled: false
     # How long an authenticated key lookup is cached (seconds). Bounds how long a revoked key keeps
     # working; expiry is always checked live. Lower = faster revocation, more DB reads.
     key-cache-ttl-seconds: 30

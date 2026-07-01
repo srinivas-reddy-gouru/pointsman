@@ -22,13 +22,13 @@ public class AdminService {
 
     private final TenantRepository tenants;
     private final VirtualKeyRepository keys;
-    private final UserRepository users;
+    private final AdminAccountRepository users;
     private final VirtualKeyFactory keyFactory;
     private final PasswordEncoder passwordEncoder;
     private final VirtualKeyAuthenticator authenticator;
     private final SpendCounter spendCounter;
 
-    public AdminService(TenantRepository tenants, VirtualKeyRepository keys, UserRepository users,
+    public AdminService(TenantRepository tenants, VirtualKeyRepository keys, AdminAccountRepository users,
                         VirtualKeyFactory keyFactory, PasswordEncoder passwordEncoder,
                         VirtualKeyAuthenticator authenticator, SpendCounter spendCounter) {
         this.tenants = tenants;
@@ -115,12 +115,12 @@ public class AdminService {
      *                 Must be non-null for {@link Role#TENANT_ADMIN} and {@link Role#VIEWER}.
      */
     @Transactional
-    public User createUser(String username, String rawPassword, Role role, UUID tenantId) {
+    public AdminAccount createUser(String username, String rawPassword, Role role, UUID tenantId) {
         if (users.existsByUsername(username)) {
             throw AdminException.conflict("An account named '" + username + "' already exists");
         }
         Role effectiveRole = role == null ? Role.ADMIN : role;
-        return users.save(new User(
+        return users.save(new AdminAccount(
                 username,
                 passwordEncoder.encode(rawPassword),
                 effectiveRole,
@@ -128,7 +128,7 @@ public class AdminService {
     }
 
     @Transactional(readOnly = true)
-    public List<User> listUsers() {
+    public List<AdminAccount> listUsers() {
         return users.findAll();
     }
 
@@ -151,8 +151,8 @@ public class AdminService {
      * serves both "enable/disable" and "reset password" without separate endpoints.
      */
     @Transactional
-    public User updateUser(UUID userId, Boolean enabled, String newRawPassword) {
-        User account = users.findById(userId)
+    public AdminAccount updateUser(UUID userId, Boolean enabled, String newRawPassword) {
+        AdminAccount account = users.findById(userId)
                 .orElseThrow(() -> AdminException.notFound("No account with id " + userId));
         if (enabled != null) {
             account.setEnabled(enabled);

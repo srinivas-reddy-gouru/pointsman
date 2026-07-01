@@ -2,6 +2,7 @@ package io.illg.gateway.api;
 
 import io.illg.gateway.exception.GatewayException;
 import io.illg.gateway.exception.KeyRateLimitException;
+import io.illg.gateway.ratelimit.RateLimitDeniedException;
 import io.illg.gateway.tenancy.AdminException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,6 +13,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Map;
@@ -61,6 +63,58 @@ public class GatewayExceptionHandler {
         return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                 .headers(headers)
                 .body(Map.of("error", Map.of("message", ex.getMessage(), "type", ex.getErrorType())));
+    }
+
+    /**
+     * Rate-limit denial (429) from the new multi-dimension gateway — carries the dimension + scope that
+     * fired and a per-dimension jittered {@code Retry-After} (so a synchronized client fleet doesn't retry
+     * in lockstep). Remaining-quota headers are a follow-up: the acquire scripts currently return
+     * allow/deny, not the remaining count, so emitting {@code X-RateLimit-Remaining-*} needs those to
+     * return the remainder first.
+     */
+    @ExceptionHandler(RateLimitDeniedException.class)
+    public ResponseEntity<Map<String, Object>> handleRateLimitDenied(RateLimitDeniedException ex) {
+        log.warn("Rate limit denied: dimension={} scope={}", ex.dimension(), ex.scope());
+        HttpHeaders headers = new HttpHeaders();
+        headers.set(HttpHeaders.RETRY_AFTER, Integer.toString(jitteredRetryAfter(ex.dimension())));   // bare header
+        headers.set("X-RateLimit-Dimension", ex.dimension());
+        if (ex.scope() != null) {
+            headers.set("X-RateLimit-Scope", ex.scope());
+        }
+        // Same remaining-quota headers as a success response (tightest-scope remaining; 0 for the metric that fired).
+        if (ex.rpmRemaining() >= 0 && ex.rpmRemaining() < Long.MAX_VALUE) {
+            headers.set("X-RateLimit-Remaining-Requests", Long.toString(ex.rpmRemaining()));
+        }
+        if (ex.tpmRemaining() >= 0 && ex.tpmRemaining() < Long.MAX_VALUE) {
+            headers.set("X-RateLimit-Remaining-Tokens", Long.toString(ex.tpmRemaining()));
+        }
+        String msg = "Rate limit exceeded on " + ex.dimension()
+                + (ex.scope() != null ? " (" + ex.scope() + " scope)" : "") + ".";
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .headers(headers)
+                .body(Map.of("error", Map.of("message", msg, "type", "rate_limit_error")));
+    }
+
+    /**
+     * A client that aborts an SSE stream mid-response trips a broken-pipe write, surfaced as
+     * {@link AsyncRequestNotUsableException}. The client is already gone — there is nothing to write and
+     * nothing to fix — so swallow it at DEBUG rather than letting it fall through to the generic 502
+     * handler (which then fails <em>again</em> trying to serialise an error body onto the dead
+     * {@code text/event-stream}). Returns {@code void} so no body is written to the closed connection.
+     */
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public void handleClientDisconnect(AsyncRequestNotUsableException ex) {
+        log.debug("Client disconnected mid-stream (async request no longer usable): {}", ex.getMessage());
+    }
+
+    /** Per-dimension base retry + 0..3s jitter, so a synchronized client fleet doesn't retry in lockstep. */
+    private static int jitteredRetryAfter(String dimension) {
+        int base = switch (dimension) {
+            case "concurrency" -> 1;    // clears as soon as an in-flight request finishes
+            case "budget" -> 30;        // spend windows are long → back off harder
+            default -> 5;               // rpm / tpm
+        };
+        return base + java.util.concurrent.ThreadLocalRandom.current().nextInt(0, 4);
     }
 
     /**

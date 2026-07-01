@@ -1,10 +1,14 @@
 package io.illg.gateway.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.illg.gateway.identity.ApiKeyAuthFilter;
+import io.illg.gateway.identity.IdentityBundle;
+import io.illg.gateway.identity.IdentityResolver;
 import io.illg.gateway.tenancy.AuthProperties;
 import io.illg.gateway.tenancy.VirtualKeyAuthFilter;
 import io.illg.gateway.tenancy.VirtualKeyAuthenticator;
 import io.illg.gateway.tenancy.VirtualKeyPrincipal;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -18,6 +22,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.web.filter.OncePerRequestFilter;
 
 @Configuration
 @EnableWebSecurity
@@ -27,18 +32,35 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http,
                                            VirtualKeyAuthenticator virtualKeyAuthenticator,
+                                           ObjectProvider<IdentityResolver> identityResolver,
                                            ObjectMapper objectMapper,
                                            AuthProperties authProperties,
-                                           @Value("${illg.auth.require-virtual-key:true}") boolean requireVirtualKey)
+                                           @Value("${illg.auth.require-virtual-key:true}") boolean requireVirtualKey,
+                                           @Value("${illg.auth.identity-resolver-enabled:false}") boolean useIdentityResolver)
             throws Exception {
 
         // Data-plane auth (/v1/**). Constructed here, not as a @Component, so it lives only inside the
-        // Spring Security chain (the SecurityContext it sets survives to the controller) and is not
-        // also auto-registered as a top-level servlet filter. The default principal is the shared
-        // "anonymous consumer" used for keyless traffic when require-virtual-key=false.
-        VirtualKeyPrincipal defaultPrincipal = VirtualKeyPrincipal.anon(authProperties.defaultKey());
-        VirtualKeyAuthFilter virtualKeyAuthFilter =
-                new VirtualKeyAuthFilter(virtualKeyAuthenticator, objectMapper, requireVirtualKey, defaultPrincipal);
+        // Spring Security chain (the SecurityContext it sets survives to the controller) and is not also
+        // auto-registered as a top-level servlet filter.
+        //
+        // FLAG-GATED CUTOVER — illg.auth.identity-resolver-enabled (default FALSE) selects the auth path:
+        //   false → the legacy VirtualKeyAuthFilter, UNCHANGED. The live controller still reads
+        //           VirtualKeyPrincipal and the 900+ tests stay green — nothing about the default path moves.
+        //   true  → the new ApiKeyAuthFilter (IdentityResolver bundle). Flipped at the step-5 cutover,
+        //           together with the controller + rate-limiter switch to ApiKeyAuthentication.
+        // IdentityResolver via ObjectProvider so the filterChain bean does not hard-require it: @WebMvcTest
+        // slices that @Import(SecurityConfig) but don't load the resolver @Component still build the chain
+        // (flag off → getObject() is never called). It's only resolved when the new path is enabled.
+        OncePerRequestFilter dataPlaneAuthFilter;
+        if (useIdentityResolver) {
+            dataPlaneAuthFilter = new ApiKeyAuthFilter(
+                    identityResolver.getObject(), objectMapper, requireVirtualKey,
+                    anonIdentity(authProperties.defaultKey()));
+        } else {
+            VirtualKeyPrincipal defaultPrincipal = VirtualKeyPrincipal.anon(authProperties.defaultKey());
+            dataPlaneAuthFilter = new VirtualKeyAuthFilter(
+                    virtualKeyAuthenticator, objectMapper, requireVirtualKey, defaultPrincipal);
+        }
 
         http
             .csrf(AbstractHttpConfigurer::disable)
@@ -46,7 +68,7 @@ public class SecurityConfig {
             // HTTP Basic for the control plane (/admin/**). The DaoAuthenticationProvider is
             // auto-wired from the AdminUserDetailsService + PasswordEncoder beans (bcrypt).
             .httpBasic(Customizer.withDefaults())
-            .addFilterBefore(virtualKeyAuthFilter, UsernamePasswordAuthenticationFilter.class)
+            .addFilterBefore(dataPlaneAuthFilter, UsernamePasswordAuthenticationFilter.class)
             .authorizeHttpRequests(auth -> auth
                 // Actuator health/info/prometheus — open (Prometheus scrapes these)
                 .requestMatchers("/actuator/health", "/actuator/info", "/actuator/prometheus").permitAll()
@@ -70,7 +92,21 @@ public class SecurityConfig {
     }
 
     /**
-     * Password hashing for control-plane {@link io.illg.gateway.tenancy.User} accounts.
+     * Builds the shared anonymous standalone identity for keyless {@code /v1/**} traffic when
+     * {@code require-virtual-key=false} (the new-filter equivalent of {@code VirtualKeyPrincipal.anon}):
+     * no parents (global scope only), active, with limits from the {@code default-key} config.
+     */
+    private static IdentityBundle anonIdentity(AuthProperties.DefaultKey config) {
+        IdentityBundle.Limits keyLimits = config == null ? IdentityBundle.Limits.NONE
+                : new IdentityBundle.Limits(config.rateLimitRpm(), config.rateLimitTpm(),
+                        config.budgetUsd(), null, config.budgetReset());
+        return new IdentityBundle(null, true, null, null, null, keyLimits,
+                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                null, config == null ? null : config.allowedModels());
+    }
+
+    /**
+     * Password hashing for control-plane {@link io.illg.gateway.tenancy.AdminAccount} accounts.
      *
      * <p>Bcrypt is used (not the fast SHA-256 applied to virtual keys) precisely because admin
      * passwords are human-chosen and therefore low-entropy: bcrypt's deliberate, salted slowness
