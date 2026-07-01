@@ -63,7 +63,7 @@ CREATE TABLE api_keys (
     id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     key_hash          TEXT NOT NULL UNIQUE,              -- SHA-256(raw key); raw is never stored
     key_prefix        TEXT,                              -- first 8 chars, for display/logs only
-    status            TEXT NOT NULL DEFAULT 'ACTIVE',    -- ACTIVE | REVOKED | EXPIRED
+    status            TEXT NOT NULL DEFAULT 'ACTIVE',    -- ACTIVE | SUSPENDED | REVOKED | EXPIRED
     user_id           UUID REFERENCES users(id) ON DELETE RESTRICT,
     app_id            UUID REFERENCES apps(id) ON DELETE RESTRICT,
     org_id            UUID REFERENCES organizations(id) ON DELETE RESTRICT,
