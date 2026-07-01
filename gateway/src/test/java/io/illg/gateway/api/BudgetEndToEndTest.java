@@ -27,6 +27,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -41,14 +42,24 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
 /**
- * The end-to-end proof that budget actually works — writable only now that the new-path usage <b>writer</b>
- * exists. A key with a ${@code 0.25} budget runs requests that record real spend; budget then denies once
- * cumulative spend crosses the cap <b>two ways</b>:
+ * The end-to-end budget proofs, over the real stack (Redis counter + async ledger writer + oracle):
  * <ul>
- *   <li>the live <b>Redis counter</b> (normal path) denies the request that would exceed the cap;</li>
- *   <li>the fail-closed <b>ledger oracle</b>, summing the exact {@code usage_events} rows the writer just
- *       created, denies an over-cap check and admits an under-cap one — the loop the writer closes.</li>
+ *   <li><b>Deny at cap, both ways</b> — the live Redis counter denies the request that would exceed the
+ *       cap, and the fail-closed ledger oracle, summing the exact {@code usage_events} rows the writer
+ *       created, makes the same over/under calls.</li>
+ *   <li><b>One budget counter per scope</b> — spend on model A and model B lands on the SAME counter, so
+ *       the cap is cumulative across models/request-types (not multiplied by them), and the counter's
+ *       verdicts agree with the ledger oracle's on the same spend history.</li>
+ *   <li><b>Per-model pricing</b> — a model with {@link io.illg.gateway.tenancy.PricingProperties} rates
+ *       bills input/output at those rates; the ledger row carries the per-model cost, not the flat
+ *       {@code price-per-1k-tokens} fallback.</li>
  * </ul>
+ *
+ * <p>Models are given explicit test rates below (which also puts them in the {@code ModelCatalog}, so the
+ * resolver passes them through EXACTLY — a fuzzy rewrite to a differently-priced catalog model would
+ * silently change every cost in these tests): {@code gpt-e2e-a}/{@code gpt-e2e-b} at $1/1k in+out → a
+ * 100-token (40 prompt / 60 completion) response costs $0.10; {@code gpt-4o} keeps its shipped
+ * application.yml rates (0.0025 / 0.01 per 1k → the same response costs $0.0007).
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
@@ -62,13 +73,9 @@ class BudgetEndToEndTest {
     static WireMockExtension openAiMock = WireMockExtension.newInstance()
             .options(wireMockConfig().dynamicPort()).build();
 
-    private static final UUID KEY_ID = UUID.fromString("33333333-3333-3333-3333-333333333333");
-
-    // Each provider response bills 100 tokens → $0.10 at $1.00 / 1k tokens.
-    private static final String OPENAI_CHAT_RESPONSE = """
-            {"id":"c1","object":"chat.completion","created":1700000000,"model":"gpt-4o-mini",
-             "choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],
-             "usage":{"prompt_tokens":40,"completion_tokens":60,"total_tokens":100}}""";
+    private static final UUID DENY_KEY = UUID.fromString("33333333-3333-3333-3333-333333333333");
+    private static final UUID CROSS_MODEL_KEY = UUID.fromString("44444444-4444-4444-4444-444444444444");
+    private static final UUID PRICED_KEY = UUID.fromString("55555555-5555-5555-5555-555555555555");
 
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry registry) {
@@ -78,7 +85,12 @@ class BudgetEndToEndTest {
         registry.add("illg.redis.counter.host", REDIS::getHost);
         registry.add("illg.redis.counter.port", () -> REDIS.getMappedPort(6379));
         registry.add("illg.auth.identity-resolver-enabled", () -> "true");
-        registry.add("illg.ratelimit.budget.price-per-1k-tokens", () -> "1.0");   // $1 / 1k tokens
+        registry.add("illg.ratelimit.budget.price-per-1k-tokens", () -> "1.0");   // flat fallback: $1 / 1k
+        // Test models at $1/1k input AND output → every 100-token stub response bills exactly $0.10.
+        registry.add("illg.pricing.models.gpt-e2e-a.input-per-1k", () -> "1.0");
+        registry.add("illg.pricing.models.gpt-e2e-a.output-per-1k", () -> "1.0");
+        registry.add("illg.pricing.models.gpt-e2e-b.input-per-1k", () -> "1.0");
+        registry.add("illg.pricing.models.gpt-e2e-b.output-per-1k", () -> "1.0");
         registry.add("spring.ai.openai.base-url", openAiMock::baseUrl);
         registry.add("spring.ai.anthropic.base-url", openAiMock::baseUrl);
     }
@@ -98,48 +110,107 @@ class BudgetEndToEndTest {
     @Test
     void budgetDeniesOverCapViaRedisCounterAndTheLedgerOracleSumsTheWriterRows() throws Exception {
         // A key with ONLY a $0.25 budget (rpm/tpm/concurrency unlimited → those dimensions pass trivially).
-        IdentityBundle bundle = new IdentityBundle(KEY_ID, true, null, null, null,
-                new IdentityBundle.Limits(null, null, new BigDecimal("0.25"), null, null),
-                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
-                Map.of(), List.of());
+        IdentityBundle bundle = keyBudget(DENY_KEY, "0.25");
         when(identityResolver.resolve(anyString())).thenReturn(Optional.of(bundle));
+        stubModel("gpt-e2e-a");
 
-        openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions")).willReturn(aResponse()
-                .withStatus(200).withHeader("Content-Type", "application/json").withBody(OPENAI_CHAT_RESPONSE)));
-
-        // Each request bills $0.10. With a $0.25 cap: the first two admit, the third would exceed → 429 budget.
-        assertThat(chat("req-1").getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(chat("req-2").getStatusCode()).isEqualTo(HttpStatus.OK);
-        ResponseEntity<String> third = chat("req-3");
+        // Each request bills $0.10. With a $0.25 cap: two admit, the third would exceed → 429 budget.
+        assertThat(chat("gpt-e2e-a", "req-1", 50).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(chat("gpt-e2e-a", "req-2", 50).getStatusCode()).isEqualTo(HttpStatus.OK);
+        ResponseEntity<String> third = chat("gpt-e2e-a", "req-3", 50);
         assertThat(third.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
         assertThat(third.getHeaders().getFirst("X-RateLimit-Dimension")).isEqualTo("budget");
 
         // The async writer recorded the two admitted requests' spend to the ledger ($0.10 each).
-        awaitApiKeySpend(new BigDecimal("0.20"));
+        awaitApiKeySpend(DENY_KEY, new BigDecimal("0.20"));
 
         // The fail-closed ledger oracle, summing THOSE rows, makes the correct over/under call.
         LedgerBudgetOracle oracle = new LedgerBudgetOracle(usageEvents, new RateLimitProperties());
-        assertThat(oracle.withinBudget(bundle, "gpt-4o-mini", new BigDecimal("0.10"))).isFalse();  // 0.20+0.10 > 0.25
-        assertThat(oracle.withinBudget(bundle, "gpt-4o-mini", new BigDecimal("0.01"))).isTrue();   // 0.20+0.01 < 0.25
+        assertThat(oracle.withinBudget(bundle, "gpt-e2e-a", new BigDecimal("0.10"))).isFalse();  // 0.20+0.10 > 0.25
+        assertThat(oracle.withinBudget(bundle, "gpt-e2e-a", new BigDecimal("0.01"))).isTrue();   // 0.20+0.01 < 0.25
     }
 
-    private ResponseEntity<String> chat(String content) {
+    @Test
+    void crossModelSpendDrawsDownOneBudgetCounterPerScope() throws Exception {
+        // Same $0.25 cap; the spend is split across TWO models. If the budget counter fragmented per
+        // (model, request-type), each fragment would sit at $0.10 and the third request would be admitted —
+        // the cap silently multiplied by the number of models. One counter per scope denies it.
+        IdentityBundle bundle = keyBudget(CROSS_MODEL_KEY, "0.25");
+        when(identityResolver.resolve(anyString())).thenReturn(Optional.of(bundle));
+        stubModel("gpt-e2e-a");
+
+        assertThat(chat("gpt-e2e-a", "cm-1", 50).getStatusCode()).isEqualTo(HttpStatus.OK);   // model A: $0.10
+        assertThat(chat("gpt-e2e-b", "cm-2", 50).getStatusCode()).isEqualTo(HttpStatus.OK);   // model B: $0.10
+        ResponseEntity<String> third = chat("gpt-e2e-b", "cm-3", 50);                         // model B again
+        assertThat(third.getStatusCode()).as("cross-model spend shares one cap").isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(third.getHeaders().getFirst("X-RateLimit-Dimension")).isEqualTo("budget");
+
+        // Counter ↔ ledger agreement on the SAME spend history (their disagreement was the bug): the ledger
+        // oracle also holds $0.20 TOTAL for the key — it denies the same next-$0.10 the counter just denied,
+        // and admits a small spend the counter would also admit.
+        awaitApiKeySpend(CROSS_MODEL_KEY, new BigDecimal("0.20"));
+        LedgerBudgetOracle oracle = new LedgerBudgetOracle(usageEvents, new RateLimitProperties());
+        assertThat(oracle.withinBudget(bundle, "gpt-e2e-b", new BigDecimal("0.10"))).isFalse();
+        assertThat(oracle.withinBudget(bundle, "gpt-e2e-b", new BigDecimal("0.01"))).isTrue();
+        // …and the live counter agrees with that under-cap verdict: a small request still admits.
+        assertThat(chat("gpt-e2e-a", "cm-4", 5).getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    void ledgerRowCarriesThePerModelCostNotTheFlatRate() throws Exception {
+        // gpt-4o has shipped rates (input 0.0025/1k, output 0.01/1k) → 40 prompt + 60 completion tokens
+        // bill (0.0025×40 + 0.01×60)/1000 = $0.0007 — not the flat fallback's $0.10 for the same tokens.
+        IdentityBundle bundle = keyBudget(PRICED_KEY, "5.00");
+        when(identityResolver.resolve(anyString())).thenReturn(Optional.of(bundle));
+        stubModel("gpt-4o");
+
+        assertThat(chat("gpt-4o", "priced-1", 50).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        awaitApiKeySpend(PRICED_KEY, new BigDecimal("0.0007"));
+        BigDecimal spent = usageEvents.sumCostByApiKeyIdSince(PRICED_KEY, Instant.EPOCH);
+        assertThat(spent).isEqualByComparingTo("0.0007");            // per-model input/output rates
+        assertThat(spent).isNotEqualByComparingTo("0.10");           // NOT the flat $1/1k fallback
+    }
+
+    // ── helpers ──────────────────────────────────────────────────────────────────
+
+    /** A standalone key (no org/app/user) whose only limit is a budget cap. */
+    private static IdentityBundle keyBudget(UUID keyId, String budget) {
+        return new IdentityBundle(keyId, true, null, null, null,
+                new IdentityBundle.Limits(null, null, new BigDecimal(budget), null, null),
+                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                Map.of(), List.of());
+    }
+
+    /** Stubs the provider to answer every call with a 100-token (40 prompt / 60 completion) response
+     *  attributed to {@code model}. (The gateway's response model is the ROUTED model, so requests must
+     *  use exact catalog names — see the class javadoc.) */
+    private void stubModel(String model) {
+        String body = """
+                {"id":"c1","object":"chat.completion","created":1700000000,"model":"%s",
+                 "choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],
+                 "usage":{"prompt_tokens":40,"completion_tokens":60,"total_tokens":100}}""".formatted(model);
+        openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions")).willReturn(aResponse()
+                .withStatus(200).withHeader("Content-Type", "application/json").withBody(body)));
+    }
+
+    private ResponseEntity<String> chat(String model, String content, int maxTokens) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth("budget-key");   // one key → one shared budget counter
+        headers.setBearerAuth("budget-key");
         // Unique content per request → a cache miss → the provider is actually called and spend recorded.
-        String body = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\",\"content\":\"" + content + "\"}],"
-                + "\"max_tokens\":50,\"stream\":false}";
+        String body = "{\"model\":\"" + model + "\",\"messages\":[{\"role\":\"user\",\"content\":\"" + content
+                + "\"}],\"max_tokens\":" + maxTokens + ",\"stream\":false}";
         return rest.exchange("http://localhost:" + port + "/v1/chat/completions",
                 HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
     }
 
     /** Polls until the async writer has recorded the expected cumulative spend for the key (or times out). */
-    private void awaitApiKeySpend(BigDecimal expected) throws InterruptedException {
+    private void awaitApiKeySpend(UUID keyId, BigDecimal expected) throws InterruptedException {
         long deadline = System.currentTimeMillis() + 5_000;
         BigDecimal spent = BigDecimal.ZERO;
         while (System.currentTimeMillis() < deadline) {
-            spent = usageEvents.sumCostByApiKeyIdSince(KEY_ID, java.time.Instant.EPOCH);
+            spent = usageEvents.sumCostByApiKeyIdSince(keyId, Instant.EPOCH);
             if (spent.compareTo(expected) == 0) {
                 return;
             }

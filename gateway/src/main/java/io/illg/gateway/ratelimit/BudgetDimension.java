@@ -21,6 +21,15 @@ import java.util.function.Function;
  * counter does not admit blindly — it validates against the durable ledger via {@link BudgetOracle} and
  * admits only if that says the scope is still under cap. If neither Redis nor the ledger is available, the
  * oracle returns {@code false} and the request is denied. Spend must never run unbounded.
+ *
+ * <h2>One counter per scope — no model/request-type partition</h2>
+ * RPM/TPM counters deliberately partition by {@code (scope, model, request_type)} (cost isolation between
+ * a cheap embeddings flood and the chat path). Budget must NOT: a cap is <b>cumulative spend for the
+ * scope per reset window</b>, so all of a scope's spend lands on ONE counter ({@link #SCOPE_TOTAL} in the
+ * model/type slots). Partitioned budget counters would multiply the effective cap by models × types and
+ * disagree with {@link BudgetOracle} (which sums the scope's total ledger spend). This is the mirror of
+ * the RPM/TPM metric-namespacing bug: there two metrics wrongly <em>shared</em> a key; here one budget
+ * wrongly <em>fragmented</em> across keys. Counter-key partitioning is where correctness lives.
  */
 @Component
 @ConditionalOnProperty(name = "illg.redis.enabled", havingValue = "true")
@@ -28,6 +37,9 @@ public class BudgetDimension {
 
     private static final Logger log = LoggerFactory.getLogger(BudgetDimension.class);
     private static final BigDecimal MICROS = new BigDecimal(1_000_000);
+
+    /** The model/request-type slot value for budget counter keys: one total counter per scope. */
+    static final String SCOPE_TOTAL = "-";
 
     /** A level's budget cap as micros, or null if unset. */
     static final Function<Limits, Long> BUDGET_MICROS =
@@ -46,9 +58,11 @@ public class BudgetDimension {
         this.oracle = oracle;
     }
 
+    /** {@code model} feeds only the ledger oracle on the fail-closed path; neither it nor
+     *  {@code requestType} partitions the budget counter (see class javadoc). */
     public BudgetReservation reserve(IdentityBundle bundle, String model, String requestType,
                                      BigDecimal estimatedCost) {
-        List<ScopeRule> scopes = limiter.scopesFor(bundle, "budget", model, requestType,
+        List<ScopeRule> scopes = limiter.scopesFor(bundle, "budget", SCOPE_TOTAL, SCOPE_TOTAL,
                 BUDGET_MICROS, props.getGlobalBudgetMicros(), props.getBudgetWindowMillis(),
                 strategies.get(FixedWindowStrategy.NAME));   // cumulative spend → fixed window
         try {

@@ -22,8 +22,16 @@ public class TokenEstimator {
     }
 
     public long estimate(ChatCompletionRequest request) {
-        long promptTokens = RequestProfile.of(request).estimatedTokens();   // counted from message content
-        long outputTokens = request.maxTokens() != null ? request.maxTokens() : defaultOutputTokens;
-        return promptTokens + outputTokens;
+        return promptEstimate(request) + outputEstimate(request);
+    }
+
+    /** The counted-prompt half of {@link #estimate} — needed separately for per-model input pricing. */
+    public long promptEstimate(ChatCompletionRequest request) {
+        return RequestProfile.of(request).estimatedTokens();   // counted from message content
+    }
+
+    /** The output half of {@link #estimate}: the caller's {@code max_tokens} cap, or the configured default. */
+    public long outputEstimate(ChatCompletionRequest request) {
+        return request.maxTokens() != null ? request.maxTokens() : defaultOutputTokens;
     }
 }
