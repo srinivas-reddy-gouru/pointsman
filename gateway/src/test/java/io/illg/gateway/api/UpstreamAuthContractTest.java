@@ -99,6 +99,8 @@ class UpstreamAuthContractTest {
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         assertThat(res.getBody()).contains("authentication_error");
         providerMock.verify(0, postRequestedFor(anyUrl()));   // rejected before any provider call
+        // Errors are exactly where a caller needs an id to quote — the filter's 401 carries it.
+        assertThat(res.getHeaders().getFirst("X-Request-ID")).isNotBlank();
     }
 
     // (b) — upstream 401: 502 provider_error, and the upstream body never leaks through
@@ -116,6 +118,13 @@ class UpstreamAuthContractTest {
                 .doesNotContain(LEAK_MARKER)
                 .doesNotContain("Incorrect API key")
                 .doesNotContain("platform.openai.com");
+        // Exception-handler errors carry the correlation id too — and a caller-supplied id echoes.
+        assertThat(res.getHeaders().getFirst("X-Request-ID")).isNotBlank();
+
+        HttpHeaders withId = jsonHeaders();
+        withId.set("X-Request-ID", "req-caller-supplied-42");
+        ResponseEntity<String> echoed = postChat(withId, "Testing the caller-supplied id echo path.");
+        assertThat(echoed.getHeaders().getFirst("X-Request-ID")).isEqualTo("req-caller-supplied-42");
     }
 
     // (c) + (d) — the chain advances past the first upstream 401; all-providers-401 is still 502

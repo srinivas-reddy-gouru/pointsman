@@ -167,6 +167,65 @@ class SseAbortConcurrencyReleaseTest {
         assertThat(elapsedMs).as("prompt release, far faster than eviction").isLessThan(4_000L);
     }
 
+    /**
+     * Same doFinally proof for the ON_ERROR signal: a provider failure mid-stream (broken chunk)
+     * must deliver the in-band error event, terminate without [DONE], and release the concurrency
+     * slot promptly. Reconcile-and-release is one doFinally block (reconcile precedes release), so
+     * a prompt ZCARD drop proves the whole block ran on ON_ERROR — the same evidence the abort test
+     * gives for CANCEL.
+     */
+    @Test
+    void midStreamProviderErrorSendsInBandErrorEventAndReleasesTheSlot() throws Exception {
+        openAiMock.resetAll();
+        openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(
+                aResponse().withStatus(200)
+                        .withHeader("Content-Type", "text/event-stream")
+                        .withBody("data: {\"id\":\"s1\",\"object\":\"chat.completion.chunk\","
+                                + "\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,"
+                                + "\"delta\":{\"role\":\"assistant\",\"content\":\"Hel\"},"
+                                + "\"finish_reason\":null}]}\n\ndata: nope\n\n")));
+
+        String body = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\","
+                + "\"content\":\"stream then break\"}],\"stream\":true}";
+
+        String response;
+        try (Socket socket = new Socket("localhost", port)) {
+            socket.setSoTimeout(10_000);
+            OutputStream out = socket.getOutputStream();
+            out.write(("POST /v1/chat/completions HTTP/1.1\r\n"
+                    + "Host: localhost:" + port + "\r\n"
+                    + "Authorization: Bearer test-key\r\n"
+                    + "Content-Type: application/json\r\n"
+                    + "Content-Length: " + body.getBytes(StandardCharsets.UTF_8).length + "\r\n"
+                    + "Connection: close\r\n"
+                    + "\r\n" + body).getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            response = readToEnd(socket.getInputStream());
+        }
+
+        // The in-band error contract held on a REAL socket: error event present, [DONE] absent.
+        assertThat(response).contains("\"error\"").doesNotContain("[DONE]");
+
+        // And the ON_ERROR terminal signal released the slot via doFinally, not eviction.
+        long elapsedMs = awaitZcardZero(4_000);
+        assertThat(zcard()).as("slot released promptly on ON_ERROR").isEqualTo(0L);
+        assertThat(elapsedMs).isLessThan(4_000L);
+    }
+
+    private String readToEnd(InputStream in) throws Exception {
+        ByteArrayOutputStream seen = new ByteArrayOutputStream();
+        byte[] buf = new byte[512];
+        try {
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                seen.write(buf, 0, n);
+            }
+        } catch (java.net.SocketTimeoutException endOfPatience) {
+            // connection stayed open past soTimeout — return what we have; assertions decide
+        }
+        return seen.toString(StandardCharsets.UTF_8);
+    }
+
     private void readUntilFirstDataChunk(InputStream in) throws Exception {
         ByteArrayOutputStream seen = new ByteArrayOutputStream();
         byte[] buf = new byte[512];
