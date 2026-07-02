@@ -11,6 +11,7 @@ import io.illg.gateway.routing.ModelResolver.Resolution;
 import io.illg.gateway.tenancy.PricingProperties;
 import io.illg.gateway.tenancy.PricingProperties.ModelRate;
 import org.junit.jupiter.api.Nested;
+import io.illg.gateway.registry.TestRegistries;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -68,7 +69,7 @@ class ModelResolverTest {
         return new ModelRate(new BigDecimal("0.001"), new BigDecimal("0.002"));
     }
 
-    private static final RouterStrategy RULES = new StaticRulesRouter(ROUTING);
+    private static final RouterStrategy RULES = TestRegistries.rulesRouter(ROUTING);
 
     /** Base resolver: no default tier, all optional rungs disabled. */
     private static ModelResolver resolver(String defaultTier) {
@@ -80,8 +81,8 @@ class ModelResolverTest {
     }
 
     private static ModelResolver resolver(String defaultTier, boolean commonPrefix, int minShared, boolean fuzzy) {
-        return new ModelResolver(new ModelAliasResolver(ALIASES),
-                new ModelCatalog(ROUTING, PRICING, ALIASES, new CatalogProperties(Map.of())),
+        return new ModelResolver(TestRegistries.aliasResolver(ALIASES),
+                TestRegistries.catalog(ROUTING, PRICING, ALIASES, new CatalogProperties(Map.of())),
                 RULES, defaultTier, commonPrefix, minShared, fuzzy);
     }
 

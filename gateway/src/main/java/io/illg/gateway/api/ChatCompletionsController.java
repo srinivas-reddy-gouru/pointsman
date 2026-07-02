@@ -30,7 +30,7 @@ import io.illg.gateway.routing.ModelResolver;
 import io.illg.gateway.routing.ModelRouter;
 import io.illg.gateway.routing.RequestProfile;
 import io.illg.gateway.routing.RoutingMode;
-import io.illg.gateway.tenancy.PricingProperties;
+import io.illg.gateway.registry.ModelRegistry;
 import io.illg.gateway.tenancy.UsageRecorder;
 import io.illg.gateway.streaming.StreamAccumulator;
 import io.illg.gateway.streaming.StreamingCacheReplayer;
@@ -105,7 +105,7 @@ public class ChatCompletionsController {
     // New rate-limit path — active only when the identity-resolver flag is on (ApiKeyAuthentication present).
     private final ObjectProvider<RateLimitGateway> rateLimitGateway;   // empty when Redis disabled
     private final TokenEstimator         tokenEstimator;
-    private final PricingProperties      pricing;            // per-model input/output rates
+    private final ModelRegistry          modelRegistry;      // per-model rates via the snapshot
     private final BigDecimal             pricePer1kTokens;   // flat fallback for models with no configured rate
 
     public ChatCompletionsController(ModelRouter router,
@@ -123,7 +123,7 @@ public class ChatCompletionsController {
                                      Optional<RewardReporter> rewardReporter,
                                      ObjectProvider<RateLimitGateway> rateLimitGateway,
                                      TokenEstimator tokenEstimator,
-                                     PricingProperties pricing,
+                                     ModelRegistry modelRegistry,
                                      @Value("${illg.ratelimit.budget.price-per-1k-tokens:0.0}") BigDecimal pricePer1kTokens) {
         this.router                = router;
         this.exceptionMapper       = exceptionMapper;
@@ -140,7 +140,7 @@ public class ChatCompletionsController {
         this.rewardReporter        = rewardReporter.orElse(null);
         this.rateLimitGateway      = rateLimitGateway;
         this.tokenEstimator        = tokenEstimator;
-        this.pricing               = pricing;
+        this.modelRegistry         = modelRegistry;
         this.pricePer1kTokens      = pricePer1kTokens;
     }
 
@@ -468,8 +468,8 @@ public class ChatCompletionsController {
      *  flat {@code price-per-1k-tokens} fallback over the total. A {@code 0} flat price yields {@code ZERO}
      *  for unlisted models (budget wired but not priced). */
     private BigDecimal costOf(String model, long promptTokens, long completionTokens) {
-        if (model != null && pricing.models().containsKey(model)) {
-            return pricing.cost(model, (int) promptTokens, (int) completionTokens);
+        if (model != null && modelRegistry.snapshot().isPriced(model)) {
+            return modelRegistry.snapshot().cost(model, (int) promptTokens, (int) completionTokens);
         }
         long totalTokens = promptTokens + completionTokens;
         if (pricePer1kTokens.signum() == 0 || totalTokens <= 0) {

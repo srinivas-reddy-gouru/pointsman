@@ -41,6 +41,8 @@ public class ModelRegistry {
     private static final Logger log = LoggerFactory.getLogger(ModelRegistry.class);
 
     private final AtomicReference<RegistrySnapshot> current = new AtomicReference<>();
+    private final java.util.concurrent.atomic.AtomicBoolean yamlSupersededWarned =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
     private final RegistryModelRepository models;
     private final RegistryVersionRepository versions;
     private final RegistrySeed seed;
@@ -121,6 +123,12 @@ public class ModelRegistry {
         log.info("Model registry snapshot swapped: version {} → {} ({} models, {} aliases, {} patterns)",
                 previous == null ? "none" : previous.version(), fresh.version(),
                 fresh.models().size(), fresh.aliases().size(), fresh.routingPatterns().size());
+        if (!fresh.isSeed() && seed.hasYamlModelConfig() && yamlSupersededWarned.compareAndSet(false, true)) {
+            // One-time: the yaml model config still exists but the DB registry is now authoritative.
+            log.warn("The DB model registry is authoritative (version {}) — yaml model/pricing/alias "
+                    + "config is SEED-ONLY from here (used only on cold boot when the registry is "
+                    + "unreachable or empty). Manage models via /admin/registry/models.", fresh.version());
+        }
     }
 
     /** Strict build: a bad row (regex, duplicate alias/model) fails the WHOLE reload → fail-static. */
@@ -150,7 +158,8 @@ public class ModelRegistry {
             if (row.getRoutingPatterns() != null) {
                 for (String p : row.getRoutingPatterns()) {
                     patterns.add(new RegistrySnapshot.RoutingPattern(
-                            Pattern.compile(p), row.getProviderName(), row.getModelId()));
+                            Pattern.compile(p, Pattern.CASE_INSENSITIVE),
+                            row.getProviderName(), row.getModelId()));
                 }
             }
         }

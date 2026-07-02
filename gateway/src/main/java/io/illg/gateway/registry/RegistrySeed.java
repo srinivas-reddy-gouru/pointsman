@@ -5,6 +5,8 @@ import io.illg.gateway.config.ModelAliasProperties;
 import io.illg.gateway.config.ProviderProperties;
 import io.illg.gateway.config.RoutingProperties;
 import io.illg.gateway.tenancy.PricingProperties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -27,6 +29,8 @@ import java.util.regex.Pattern;
  */
 @Component
 public class RegistrySeed {
+
+    private static final Logger log = LoggerFactory.getLogger(RegistrySeed.class);
 
     private final CatalogProperties catalog;
     private final PricingProperties pricing;
@@ -62,16 +66,24 @@ public class RegistrySeed {
                     rate != null ? rate.outputPer1k() : null,
                     meta != null ? meta.context() : null,
                     null,                                   // max_output has no yaml source
-                    Map.of(),
+                    capabilitiesOf(meta),                   // family/tier/modality/params ride capabilities
                     null,                                   // per-model fallback has no yaml source
                     null,
                     meta != null ? meta.tags() : List.of()));
         }
 
+        // Lenient like the old StaticRulesRouter boot: a bad yaml pattern is skipped with a WARN,
+        // never a cold-boot failure. (DB rows are the opposite — strict at write AND at build.)
         List<RegistrySnapshot.RoutingPattern> patterns = new ArrayList<>();
         for (RoutingProperties.RoutingRule rule : routing.rules()) {
             for (String p : rule.patterns()) {
-                patterns.add(new RegistrySnapshot.RoutingPattern(Pattern.compile(p), rule.provider(), null));
+                try {
+                    patterns.add(new RegistrySnapshot.RoutingPattern(
+                            Pattern.compile(p, Pattern.CASE_INSENSITIVE), rule.provider(), null));
+                } catch (java.util.regex.PatternSyntaxException bad) {
+                    log.warn("Ignoring invalid yaml routing pattern '{}' for provider '{}': {}",
+                            p, rule.provider(), bad.getMessage());
+                }
             }
         }
 
@@ -82,6 +94,28 @@ public class RegistrySeed {
 
         return new RegistrySnapshot(RegistrySnapshot.SEED_VERSION, models, aliases.aliases(),
                 patterns, providerFallbacks);
+    }
+
+    /**
+     * Catalog metadata that has no dedicated V6 column (family/tier/modality/params + the yaml's
+     * blended cost) rides the {@code capabilities} map — the same place a DB row would carry it.
+     */
+    private static Map<String, Object> capabilitiesOf(CatalogProperties.ModelMetadata meta) {
+        if (meta == null) {
+            return Map.of();
+        }
+        Map<String, Object> caps = new HashMap<>();
+        if (meta.family() != null)               caps.put("family", meta.family());
+        if (meta.tier() != null)                 caps.put("tier", meta.tier());
+        if (meta.costPer1k() != null)            caps.put("cost_per_1k", meta.costPer1k().toPlainString());
+        if (!meta.modality().isEmpty())          caps.put("modality", meta.modality());
+        if (!meta.params().isEmpty())            caps.put("params", meta.params());
+        return caps;
+    }
+
+    /** Whether the yaml carries model config a live DB registry supersedes (the one-time WARN). */
+    boolean hasYamlModelConfig() {
+        return !catalog.models().isEmpty() || !pricing.models().isEmpty() || !aliases.aliases().isEmpty();
     }
 
     /** The provider fallback map is yaml-sourced in BOTH snapshot build paths this phase. */

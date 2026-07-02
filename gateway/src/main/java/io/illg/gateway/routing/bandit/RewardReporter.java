@@ -1,7 +1,7 @@
 package io.illg.gateway.routing.bandit;
 
 import io.illg.gateway.api.dto.Usage;
-import io.illg.gateway.tenancy.PricingProperties;
+import io.illg.gateway.registry.ModelRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -29,14 +29,14 @@ public class RewardReporter {
     private final PolicyClient     policyClient;
     private final RewardComputer   rewardComputer;
     private final CostWindowBuffer costBuffer;
-    private final PricingProperties pricing;
+    private final ModelRegistry registry;
 
     public RewardReporter(PolicyClient policyClient, RewardComputer rewardComputer,
-                          CostWindowBuffer costBuffer, PricingProperties pricing) {
+                          CostWindowBuffer costBuffer, ModelRegistry registry) {
         this.policyClient   = policyClient;
         this.rewardComputer = rewardComputer;
         this.costBuffer     = costBuffer;
-        this.pricing        = pricing;
+        this.registry       = registry;
     }
 
     /**
@@ -54,7 +54,7 @@ public class RewardReporter {
         try {
             int prompt     = usage != null ? usage.promptTokens()     : 0;
             int completion = usage != null ? usage.completionTokens() : 0;
-            BigDecimal cost = pricing.cost(model, prompt, completion);
+            BigDecimal cost = registry.snapshot().cost(model, prompt, completion);
 
             // Feed the sliding-window buffer so cost normalisation warms up over time.
             costBuffer.record(cost.doubleValue());

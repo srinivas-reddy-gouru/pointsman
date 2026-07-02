@@ -1,0 +1,34 @@
+package io.illg.gateway.registry.admin;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/** Control-plane read shape for one model row. */
+public record RegistryModelResponse(
+        UUID id,
+        String providerName,
+        String modelId,
+        List<String> aliases,
+        BigDecimal inputPer1k,
+        BigDecimal outputPer1k,
+        Integer contextWindow,
+        Integer maxOutput,
+        Map<String, Object> capabilities,
+        String fallbackModel,
+        List<String> routingPatterns,
+        boolean enabled,
+        Instant deprecatedAt,
+        List<String> tags,
+        Instant createdAt,
+        Instant updatedAt) {
+
+    static RegistryModelResponse of(RegistryModel m) {
+        return new RegistryModelResponse(m.getId(), m.getProviderName(), m.getModelId(), m.getAliases(),
+                m.getInputPer1k(), m.getOutputPer1k(), m.getContextWindow(), m.getMaxOutput(),
+                m.getCapabilities(), m.getFallbackModel(), m.getRoutingPatterns(), m.isEnabled(),
+                m.getDeprecatedAt(), m.getTags(), m.getCreatedAt(), m.getUpdatedAt());
+    }
+}

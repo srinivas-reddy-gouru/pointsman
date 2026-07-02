@@ -82,4 +82,29 @@ public record RegistrySnapshot(
     public boolean isSeed() {
         return version == SEED_VERSION;
     }
+
+    /** Whether the registry knows a price for this model (either rate set — an explicit 0 counts). */
+    public boolean isPriced(String idOrAlias) {
+        ModelEntry e = entry(idOrAlias);
+        return e != null && (e.inputPer1k() != null || e.outputPer1k() != null);
+    }
+
+    /**
+     * USD cost of a call — the {@code PricingProperties.cost} math, now reading the snapshot:
+     * {@code (input×prompt + output×completion) / 1000}, scale 6 HALF_UP. Unknown or unpriced
+     * models cost zero (usage still recorded; no budget impact).
+     */
+    public BigDecimal cost(String idOrAlias, int promptTokens, int completionTokens) {
+        ModelEntry e = entry(idOrAlias);
+        if (e == null) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal input = nz(e.inputPer1k()).multiply(BigDecimal.valueOf(promptTokens));
+        BigDecimal output = nz(e.outputPer1k()).multiply(BigDecimal.valueOf(completionTokens));
+        return input.add(output).divide(BigDecimal.valueOf(1000), 6, java.math.RoundingMode.HALF_UP);
+    }
+
+    private static BigDecimal nz(BigDecimal value) {
+        return value == null ? BigDecimal.ZERO : value;
+    }
 }

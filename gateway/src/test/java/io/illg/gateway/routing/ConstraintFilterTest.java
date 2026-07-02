@@ -10,6 +10,7 @@ import io.illg.gateway.exception.ContextWindowExceededException;
 import io.illg.gateway.exception.ModelCapabilityException;
 import io.illg.gateway.routing.strategy.RouteCandidate;
 import io.illg.gateway.tenancy.PricingProperties;
+import io.illg.gateway.registry.TestRegistries;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -21,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /** Unit tests for {@link ConstraintFilter} — keep only candidates that can satisfy the input modality. */
 class ConstraintFilterTest {
 
-    private final ConstraintFilter filter = new ConstraintFilter(new ModelCatalog(
+    private final ConstraintFilter filter = new ConstraintFilter(TestRegistries.catalog(
             new RoutingProperties(List.of(), "openai", Map.of()),
             new PricingProperties(Map.of()),
             new ModelAliasProperties(Map.of()),
@@ -150,7 +151,7 @@ class ConstraintFilterTest {
     }
 
     private static ModelCatalog catalog(Map<String, CatalogProperties.ModelMetadata> models) {
-        return new ModelCatalog(
+        return TestRegistries.catalog(
                 new RoutingProperties(List.of(), "openai", Map.of()),
                 new PricingProperties(Map.of()),
                 new ModelAliasProperties(Map.of()),

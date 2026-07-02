@@ -23,6 +23,10 @@ public class AdminException extends RuntimeException {
         return new AdminException(HttpStatus.NOT_FOUND, "not_found_error", message);
     }
 
+    public static AdminException badRequest(String message) {
+        return new AdminException(HttpStatus.BAD_REQUEST, "invalid_request_error", message);
+    }
+
     public static AdminException conflict(String message) {
         return new AdminException(HttpStatus.CONFLICT, "conflict_error", message);
     }

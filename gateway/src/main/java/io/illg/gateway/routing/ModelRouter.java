@@ -9,7 +9,7 @@ import io.illg.gateway.api.dto.ChatChunk;
 import io.illg.gateway.api.dto.ChatCompletionRequest;
 import io.illg.gateway.api.dto.ChatCompletionResponse;
 import io.illg.gateway.api.dto.ChatMessage;
-import io.illg.gateway.config.ProviderProperties;
+import io.illg.gateway.registry.ModelRegistry;
 import io.illg.gateway.exception.BudgetExceededException;
 import io.illg.gateway.exception.ModelCapabilityException;
 import io.illg.gateway.exception.RateLimitException;
@@ -70,7 +70,7 @@ public class ModelRouter {
     private final RouterStrategy          routerStrategy;
     private final CircuitBreakerRegistry  cbRegistry;
     private final RetryRegistry           retryRegistry;
-    private final ProviderProperties      props;
+    private final ModelRegistry           modelRegistry;
     private final ModelAliasResolver      aliasResolver;
     private final CandidateResolver       candidateResolver;
     private final RoutingStrategyRegistry strategyRegistry;
@@ -84,7 +84,7 @@ public class ModelRouter {
                        RouterStrategy routerStrategy,
                        CircuitBreakerRegistry cbRegistry,
                        RetryRegistry retryRegistry,
-                       ProviderProperties props,
+                       ModelRegistry modelRegistry,
                        ModelAliasResolver aliasResolver,
                        CandidateResolver candidateResolver,
                        RoutingStrategyRegistry strategyRegistry,
@@ -97,7 +97,7 @@ public class ModelRouter {
         this.routerStrategy      = routerStrategy;
         this.cbRegistry          = cbRegistry;
         this.retryRegistry       = retryRegistry;
-        this.props               = props;
+        this.modelRegistry        = modelRegistry;
         this.aliasResolver       = aliasResolver;
         this.candidateResolver   = candidateResolver;
         this.strategyRegistry    = strategyRegistry;
@@ -405,9 +405,9 @@ public class ModelRouter {
     /** The configured fallback model for the given provider name; used by {@link #concreteRoute}. */
     private String getFallbackModelForProvider(String providerName) {
         return switch (providerName) {
-            case "anthropic" -> props.anthropicFallbackModel();
-            case "ollama"    -> props.ollamaFallbackModel();
-            default          -> props.openaiFallbackModel();
+            case "anthropic" -> modelRegistry.snapshot().providerFallbacks().get("anthropic");
+            case "ollama"    -> modelRegistry.snapshot().providerFallbacks().get("ollama");
+            default          -> modelRegistry.snapshot().providerFallbacks().get("openai");
         };
     }
 

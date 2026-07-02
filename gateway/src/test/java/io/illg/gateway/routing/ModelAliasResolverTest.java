@@ -1,6 +1,7 @@
 package io.illg.gateway.routing;
 
 import io.illg.gateway.config.ModelAliasProperties;
+import io.illg.gateway.registry.TestRegistries;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
@@ -17,7 +18,7 @@ class ModelAliasResolverTest {
 
     // ── Resolver with a small alias map ───────────────────────────────────────
 
-    private static final ModelAliasResolver RESOLVER = new ModelAliasResolver(
+    private static final ModelAliasResolver RESOLVER = TestRegistries.aliasResolver(
             new ModelAliasProperties(Map.of(
                     "claude-3-haiku-20240307",    "claude-haiku-4-5",
                     "claude-3-sonnet-20240229",   "claude-sonnet-4-5",
@@ -100,7 +101,7 @@ class ModelAliasResolverTest {
 
     @Test
     void emptyAliasMapAlwaysPassesThrough() {
-        var resolver = new ModelAliasResolver(new ModelAliasProperties(Map.of()));
+        var resolver = TestRegistries.aliasResolver(new ModelAliasProperties(Map.of()));
 
         assertThat(resolver.resolve("claude-3-haiku-20240307")).isEqualTo("claude-3-haiku-20240307");
         assertThat(resolver.resolve("gpt-4")).isEqualTo("gpt-4");
@@ -110,7 +111,7 @@ class ModelAliasResolverTest {
     @Test
     void nullAliasMapDefaultsToEmptyAndPassesThrough() {
         // ModelAliasProperties defensive copy: null → empty map
-        var resolver = new ModelAliasResolver(new ModelAliasProperties(null));
+        var resolver = TestRegistries.aliasResolver(new ModelAliasProperties(null));
 
         assertThat(resolver.resolve("claude-haiku")).isEqualTo("claude-haiku");
     }
@@ -120,7 +121,7 @@ class ModelAliasResolverTest {
     @Test
     void aliasIsNotChainedToAnotherAlias() {
         // If alias map has: A→B and B→C, resolving A gives B (not C)
-        var resolver = new ModelAliasResolver(new ModelAliasProperties(Map.of(
+        var resolver = TestRegistries.aliasResolver(new ModelAliasProperties(Map.of(
                 "model-a", "model-b",
                 "model-b", "model-c"
         )));
