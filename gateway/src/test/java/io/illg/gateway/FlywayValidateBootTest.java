@@ -75,13 +75,19 @@ class FlywayValidateBootTest {
     @Autowired
     IdentityResolver resolver;
 
+    @Autowired
+    io.illg.gateway.registry.admin.RegistryModelRepository registryModels;
+
+    @Autowired
+    io.illg.gateway.registry.admin.RegistryVersionRepository registryVersions;
+
     @Test
     void flywayMigratesAndValidateAcceptsAndTheSchemaServesTheIdentityPath() {
         // Flyway applied both baselines (the context booting at all means validate accepted them).
         List<String> applied = jdbc.queryForList(
                 "select version from flyway_schema_history where success order by installed_rank",
                 String.class);
-        assertThat(applied).containsExactly("1", "2", "3", "4", "5");
+        assertThat(applied).containsExactly("1", "2", "3", "4", "5", "6");
 
         // The migrated schema serves the real path: exotic column types round-trip.
         Organization org = admin.createOrganization("boot-proof",
@@ -106,6 +112,45 @@ class FlywayValidateBootTest {
                 "select count(*) from admin_audit_events where target_id = ? and action = 'org.create'",
                 Integer.class, org.getId().toString());
         assertThat(auditRows).isEqualTo(1);
+    }
+
+    @Test
+    void v6ModelRegistrySchemaRoundTripsItsExoticColumnTypes() {
+        // The registry's control-plane row exercises every V6 column type on the REAL migrated
+        // schema: JSONB capabilities, TEXT[] aliases/patterns/tags, NUMERIC(12,6) prices,
+        // TIMESTAMPTZ deprecation — if the entity and V6 disagree, validate already failed the boot.
+        var row = new io.illg.gateway.registry.admin.RegistryModel("openai", "gpt-boot-proof");
+        row.setAliases(List.of("gpt-boot-proof-latest", "boot-proof"));
+        row.setInputPer1k(new BigDecimal("0.000150"));
+        row.setOutputPer1k(new BigDecimal("0.000600"));
+        row.setContextWindow(128_000);
+        row.setMaxOutput(16_384);
+        row.setCapabilities(Map.of("vision", true, "tools", false));
+        row.setFallbackModel("gpt-4o-mini");
+        row.setRoutingPatterns(List.of("^gpt-boot.*$"));
+        row.setEnabled(true);
+        row.setDeprecatedAt(java.time.Instant.parse("2027-01-01T00:00:00Z"));
+        row.setTags(List.of("boot", "proof"));
+        registryModels.saveAndFlush(row);
+
+        var back = registryModels.findByProviderNameAndModelId("openai", "gpt-boot-proof").orElseThrow();
+        assertThat(back.getAliases()).containsExactly("gpt-boot-proof-latest", "boot-proof"); // TEXT[]
+        assertThat(back.getInputPer1k()).isEqualByComparingTo("0.000150");                    // NUMERIC(12,6)
+        assertThat(back.getOutputPer1k()).isEqualByComparingTo("0.000600");
+        assertThat(back.getCapabilities()).containsEntry("vision", true)                      // JSONB
+                                          .containsEntry("tools", false);
+        assertThat(back.getRoutingPatterns()).containsExactly("^gpt-boot.*$");
+        assertThat(back.getDeprecatedAt()).isEqualTo("2027-01-01T00:00:00Z");                 // TIMESTAMPTZ
+        assertThat(back.getTags()).containsExactly("boot", "proof");
+        assertThat(back.isEnabled()).isTrue();
+
+        // UNIQUE(provider_name, model_id) is live constraint-level truth on the migrated schema.
+        assertThatThrownBy(() -> registryModels.saveAndFlush(
+                new io.illg.gateway.registry.admin.RegistryModel("openai", "gpt-boot-proof")))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        // V6 seeded the single-row version counter at 0 — the not-yet-mutated baseline.
+        assertThat(registryVersions.currentVersion()).contains(0L);
     }
 
     @Test
