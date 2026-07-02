@@ -150,7 +150,7 @@ class CacheReplayBenchmarkTest {
                 new io.illg.gateway.cache.CacheContextClient("http://localhost:0", 50), new SimpleMeterRegistry());
         return new CacheService(props, extractor, fps, l1, l2,
                 new io.illg.gateway.cache.SingleFlight(60_000), tempPolicy, contextResolver,
-                new SimpleMeterRegistry(), true);
+                new SimpleMeterRegistry(), io.illg.gateway.cache.CacheHitSampler.disabled(), true);
     }
 
     private static CacheProperties props() {

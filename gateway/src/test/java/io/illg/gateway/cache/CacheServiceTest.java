@@ -64,7 +64,7 @@ class CacheServiceTest {
                 new CacheContextClient("http://localhost:0", 50), new SimpleMeterRegistry());
         this.registry = new SimpleMeterRegistry();
         return new CacheService(props, extractor, fps, l1, l2, new SingleFlight(60_000), tempPolicy,
-                contextResolver, registry, true);
+                contextResolver, registry, CacheHitSampler.disabled(), true);
     }
 
     private CacheService newService() {
@@ -86,7 +86,7 @@ class CacheServiceTest {
                 new CacheContextClient("http://localhost:0", 50), new SimpleMeterRegistry());
         return new CacheService(props, extractor, List.of(new TextFingerprinter()),
                 new ExactMatchCache(props, true), l2, new SingleFlight(60_000),
-                new TemperatureCachePolicy(env, props), ctx, new SimpleMeterRegistry(), true);
+                new TemperatureCachePolicy(env, props), ctx, new SimpleMeterRegistry(), CacheHitSampler.disabled(), true);
     }
 
     private static CacheProperties props(boolean enabled, boolean allowNondetSemantic) {

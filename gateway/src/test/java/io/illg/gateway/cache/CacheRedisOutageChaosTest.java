@@ -99,7 +99,7 @@ class CacheRedisOutageChaosTest {
         ContextResolver contextResolver = new ContextResolver(extractor, new ContextCachePolicy(new MockEnvironment()),
                 new CacheContextClient("http://localhost:0", 50), new SimpleMeterRegistry());
         return new CacheService(props, extractor, fps, l1, l2, new SingleFlight(60_000), tempPolicy,
-                contextResolver, new SimpleMeterRegistry(), true);
+                contextResolver, new SimpleMeterRegistry(), CacheHitSampler.disabled(), true);
     }
 
     private static CacheProperties props() {
