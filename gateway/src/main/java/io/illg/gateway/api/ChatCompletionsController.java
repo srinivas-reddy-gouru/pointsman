@@ -90,6 +90,7 @@ public class ChatCompletionsController {
     private static final long SSE_TIMEOUT_MS = 5 * 60 * 1_000L;
 
     private final ModelRouter            router;
+    private final io.illg.gateway.exception.ProviderExceptionMapper exceptionMapper;
     private final ModelResolver          modelResolver;
     private final RoutingProperties      routing;
     private final ObjectMapper           objectMapper;
@@ -108,6 +109,7 @@ public class ChatCompletionsController {
     private final BigDecimal             pricePer1kTokens;   // flat fallback for models with no configured rate
 
     public ChatCompletionsController(ModelRouter router,
+                                     io.illg.gateway.exception.ProviderExceptionMapper exceptionMapper,
                                      ModelResolver modelResolver,
                                      RoutingProperties routing,
                                      ObjectMapper objectMapper,
@@ -124,6 +126,7 @@ public class ChatCompletionsController {
                                      PricingProperties pricing,
                                      @Value("${illg.ratelimit.budget.price-per-1k-tokens:0.0}") BigDecimal pricePer1kTokens) {
         this.router                = router;
+        this.exceptionMapper       = exceptionMapper;
         this.modelResolver         = modelResolver;
         this.routing               = routing;
         this.objectMapper          = objectMapper;
@@ -573,7 +576,7 @@ public class ChatCompletionsController {
                                         .data(objectMapper.writeValueAsString(chunk)));
                             } catch (JsonProcessingException e) {
                                 log.error("JSON serialisation error during SSE stream", e);
-                                emitter.completeWithError(e);
+                                sendInBandErrorAndComplete(emitter, request, e);
                             } catch (IOException e) {
                                 log.debug("SSE write failed (client likely disconnected): {}",
                                         e.getMessage());
@@ -586,7 +589,7 @@ public class ChatCompletionsController {
                             restoreMdc(mdcSnapshot);
                             try {
                                 auditLogger.logError(request, "unknown", ex.getMessage());
-                                emitter.completeWithError(ex);
+                                sendInBandErrorAndComplete(emitter, request, ex);
                             } finally {
                                 MDC.clear();
                             }
@@ -620,6 +623,38 @@ public class ChatCompletionsController {
         emitter.onError(ex -> subscription.dispose());
 
         return emitter;
+    }
+
+    /**
+     * OpenAI's streaming contract on mid-stream failure: deliver one final in-band
+     * {@code data: {"error": {message, type, param, code}}} event, then complete the stream
+     * <em>normally</em> — {@code [DONE]} means success, so an errored stream must never send it.
+     * The in-band event is what lets SDKs raise a typed error instead of "connection dropped".
+     *
+     * <p>The throwable is typed exactly like the sync path: providers already {@code onErrorMap}
+     * to {@link GatewayException} with the real provider name, so the mapper here is only the
+     * fallback for raw throwables (serialisation failures, circuit-breaker rejections). The same
+     * sanitization applies — a mid-stream upstream-401 emits the fixed
+     * {@code provider_auth_misconfigured} message, never the raw provider body.
+     *
+     * <p>{@code completeWithError} remains only as the fallback when the error write itself throws
+     * (client already gone — the disconnect handler absorbs it).
+     */
+    private void sendInBandErrorAndComplete(SseEmitter emitter, ChatCompletionRequest request,
+                                            Throwable ex) {
+        io.illg.gateway.exception.GatewayException typed =
+                ex instanceof io.illg.gateway.exception.GatewayException ge
+                        ? ge
+                        : exceptionMapper.map("gateway", request.model(), ex);
+        try {
+            emitter.send(SseEmitter.event().data(objectMapper.writeValueAsString(
+                    ErrorEnvelope.of(typed.getMessage(), typed.getErrorType(), null, typed.getCode()))));
+            emitter.complete();   // error event delivered → clean termination, WITHOUT [DONE]
+        } catch (Exception writeFailed) {
+            log.debug("Could not write the in-band SSE error event (client likely gone): {}",
+                    writeFailed.getMessage());
+            emitter.completeWithError(ex);
+        }
     }
 
     /**
