@@ -2,6 +2,10 @@ package io.illg.gateway;
 
 import io.illg.gateway.cache.CacheThresholds;
 import io.illg.gateway.cache.Modality;
+import io.illg.gateway.tenancy.AdminAccount;
+import io.illg.gateway.tenancy.AdminAccountRepository;
+import io.illg.gateway.tenancy.Role;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -33,6 +37,20 @@ class GatewayApplicationTests {
     @Autowired
     TestRestTemplate restTemplate;
 
+    @Autowired
+    AdminAccountRepository adminAccounts;
+
+    @Autowired
+    org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
+
+    @BeforeEach
+    void seedAdmin() {
+        // /actuator/refresh, /actuator/env, and /internal/** are ADMIN-only since the hardening slice.
+        if (!adminAccounts.existsByUsername("ops")) {
+            adminAccounts.save(new AdminAccount("ops", passwordEncoder.encode("ops-pw"), Role.ADMIN));
+        }
+    }
+
     @Test
     void contextLoads() {
         // Spring context must start without errors
@@ -46,12 +64,16 @@ class GatewayApplicationTests {
     }
 
     @Test
-    void actuatorRefreshEndpointIsExposed() {
-        // Spring Cloud's POST /actuator/refresh must be reachable so the cache cosine threshold
-        // can be retuned at runtime without a restart (M1 hot-reload).
-        var response = restTemplate.postForEntity(
+    void actuatorRefreshEndpointIsExposedToAdminsOnly() {
+        // Spring Cloud's POST /actuator/refresh must be reachable (the cache-threshold hot-reload flow)
+        // — but only with admin credentials; unauthenticated it is 401 (env mutation surface).
+        var unauthenticated = restTemplate.postForEntity(
                 "http://localhost:" + port + "/actuator/refresh", null, String.class);
-        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(unauthenticated.getStatusCode().value()).isEqualTo(401);
+
+        var asAdmin = restTemplate.withBasicAuth("ops", "ops-pw").postForEntity(
+                "http://localhost:" + port + "/actuator/refresh", null, String.class);
+        assertThat(asAdmin.getStatusCode().is2xxSuccessful()).isTrue();
     }
 
     @Autowired
@@ -79,7 +101,7 @@ class GatewayApplicationTests {
     void threadInfoEndpointShowsVirtualThread() {
         // Must use a real HTTP call so the request is handled by a Tomcat virtual thread,
         // not the MockMvc test thread (which is always a platform thread).
-        var response = restTemplate.getForObject(
+        var response = restTemplate.withBasicAuth("ops", "ops-pw").getForObject(
                 "http://localhost:" + port + "/internal/thread-info", Map.class);
 
         assertThat(response).isNotNull();
