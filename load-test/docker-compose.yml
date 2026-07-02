@@ -1,0 +1,24 @@
+# Load-test infrastructure. The two gateway instances run as LOCAL JVMs (run-gateways.sh) so heap
+# and GC are directly observable; only the stateful deps and the fake provider live in Docker.
+services:
+  postgres:
+    image: postgres:16
+    ports: ["5434:5432"]                  # 5434: the dev stack owns 5433 — never soak into the dev DB
+    environment:
+      POSTGRES_DB: intelligent_gateway
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    tmpfs: [/var/lib/postgresql/data]     # throwaway — every run starts clean
+
+  redis:
+    # Redis STACK, not plain redis: the semantic cache's vector index needs RediSearch (the same
+    # posture as the dev stack). Plain redis:7 made every FT.* call fail — and worse, wedge.
+    image: redis/redis-stack-server:latest
+    ports: ["6380:6379"]           # 6380: the dev stack owns 6379
+
+  wiremock:
+    image: wiremock/wiremock:3.9.1
+    ports: ["8089:8080"]
+    volumes:
+      - ./wiremock:/home/wiremock:ro
+    command: ["--no-request-journal"]     # journaling ~80k requests would be its own memory soak
