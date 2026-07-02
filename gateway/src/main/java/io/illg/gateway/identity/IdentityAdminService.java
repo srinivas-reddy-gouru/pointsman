@@ -12,6 +12,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import io.illg.gateway.tenancy.UsageEventRepository;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
@@ -349,6 +350,55 @@ public class IdentityAdminService {
     public List<ApiKey> listKeys(UUID orgId) {
         requireOrg(orgId);
         return apiKeys.findByOrgId(orgId);
+    }
+
+    /**
+     * Rotates an ACTIVE key: atomically issues a <b>new</b> key copying the old key's full chain
+     * ({@code org/app/user}), limit overrides, {@code model_limits}, {@code allowed_models}, and
+     * {@code label}, and sets the old key's {@code expires_at = now + grace} — both keys work during the
+     * grace window, then the old one expires. The new raw key is returned <b>once</b> (the standard
+     * issuance contract). Only ACTIVE keys rotate: REVOKED (terminal) and SUSPENDED → 409, consistent
+     * with the status model.
+     *
+     * <p>Accepted precision: the old key's death at grace-end is TTL-bounded like all expiry — a bundle
+     * cached just before the deadline stays usable for up to the cache TTL (~L2 60s). The expiry-set
+     * itself is pushed immediately via the single-sha invalidation ({@code expires_at} is a cached field).
+     */
+    @Transactional
+    public IssuedKey rotateKey(UUID keyId, Duration grace) {
+        ApiKey old = requireKey(keyId);
+        if (old.getStatus() != KeyStatus.ACTIVE) {
+            throw AdminException.conflict("cannot rotate a " + old.getStatus() + " key");
+        }
+
+        ApiKeyFactory.GeneratedKey gen = keyFactory.newKey();
+        ApiKey fresh = new ApiKey(gen.keyHash(), gen.keyPrefix());
+        fresh.setLabel(old.getLabel());
+        fresh.setUserId(old.getUserId());
+        fresh.setAppId(old.getAppId());
+        fresh.setOrgId(old.getOrgId());
+        fresh.setRpmLimit(old.getRpmLimit());
+        fresh.setTpmLimit(old.getTpmLimit());
+        fresh.setMaxBudget(old.getMaxBudget());
+        fresh.setConcurrencyLimit(old.getConcurrencyLimit());
+        fresh.setAllowedModels(old.getAllowedModels());
+        fresh.setModelLimits(old.getModelLimits());
+        apiKeys.save(fresh);
+
+        Instant graceEnd = Instant.now().plus(grace);
+        old.setExpiresAt(graceEnd);
+        apiKeys.save(old);
+        invalidateAfterCommit(List.of(old.getKeyHash()));   // expires_at is a cached bundle field
+
+        // Both halves audited, linked via detail (the compliance story of a rotation is one unit).
+        auditor.record("key.issue", "API_KEY", fresh.getId(), detail("label", fresh.getLabel(),
+                "key_prefix", gen.keyPrefix(), "org_id", str(fresh.getOrgId()),
+                "app_id", str(fresh.getAppId()), "user_id", str(fresh.getUserId()),
+                "rotated_from", keyId.toString()));
+        auditor.record("key.rotate", "API_KEY", keyId, detail("label", old.getLabel(),
+                "rotated_to", fresh.getId().toString(), "grace_expires_at", graceEnd.toString()));
+
+        return new IssuedKey(gen.rawKey(), fresh);
     }
 
     /** Revokes a key — terminal (a revoked key can never be reactivated). Idempotent. */
