@@ -19,8 +19,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.env.MockEnvironment;
-import redis.clients.jedis.JedisPooled;
-import redis.clients.jedis.UnifiedJedis;
+
 
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -42,7 +41,8 @@ class CacheRedisOutageChaosTest {
     private static final CacheService.CacheControl DEFAULT = CacheService.CacheControl.DEFAULT;
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    private UnifiedJedis deadRedis;
+    private CacheRedisConnection deadRedis;
+    private io.lettuce.core.RedisClient deadClient;
 
     @BeforeEach
     void pointAtADownRedis() throws IOException {
@@ -50,7 +50,9 @@ class CacheRedisOutageChaosTest {
         try (ServerSocket s = new ServerSocket(0)) {
             closedPort = s.getLocalPort(); // free port, released as soon as this block exits → connections refused
         }
-        deadRedis = new JedisPooled("127.0.0.1", closedPort);
+        deadClient = io.lettuce.core.RedisClient.create(
+                io.lettuce.core.RedisURI.create("127.0.0.1", closedPort));
+        deadRedis = new CacheRedisConnection(deadClient, java.time.Duration.ofMillis(200), "", "");
     }
 
     @AfterEach
@@ -58,11 +60,14 @@ class CacheRedisOutageChaosTest {
         if (deadRedis != null) {
             deadRedis.close();
         }
+        if (deadClient != null) {
+            deadClient.shutdown();
+        }
     }
 
     @Test
     void redisDownAtStartupDoesNotPreventConstruction() {
-        // Before the fix this threw JedisConnectionException out of the constructor → gateway wouldn't boot.
+        // A down Redis at construction must not throw (lazy connect) → gateway boots degraded.
         assertThatCode(() -> new RedisVectorIndex(deadRedis)).doesNotThrowAnyException();
     }
 

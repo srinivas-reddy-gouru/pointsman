@@ -21,8 +21,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.util.StringUtils;
-import redis.clients.jedis.JedisPooled;
-import redis.clients.jedis.UnifiedJedis;
+import io.lettuce.core.RedisClient;
+import io.lettuce.core.RedisURI;
 
 import java.time.Duration;
 
@@ -33,7 +33,7 @@ import java.time.Duration;
  * <p>Two independent selectors under {@code illg.cache}:
  * <ul>
  *   <li>{@code vector-backend}: {@code memory} (default) → {@link InMemoryVectorIndex};
- *       {@code redis} → {@link RedisVectorIndex} over a {@link JedisPooled}.</li>
+ *       {@code redis} → {@link RedisVectorIndex} over the shared Lettuce connection.</li>
  *   <li>{@code embedder}: <b>unset/{@code auto} (default) = semantic-when-possible</b> — try
  *       {@link MiniLmTextEmbedder} (real semantic embeddings, all-MiniLM-L6-v2 ONNX) and fall back to
  *       {@link HashingTextEmbedder} (lexical, false-positive-prone) if the model can't load (no
@@ -72,14 +72,22 @@ public class CacheBackendConfig {
 
     @Bean
     @ConditionalOnProperty(name = "illg.cache.vector-backend", havingValue = "redis")
-    VectorIndex redisVectorIndex(UnifiedJedis cacheJedis) {
+    VectorIndex redisVectorIndex(CacheRedisConnection cacheRedis) {
         log.info("L2 vector backend: Redis RediSearch (illg.cache.vector-backend=redis)");
-        return new RedisVectorIndex(cacheJedis);
+        return new RedisVectorIndex(cacheRedis);
     }
 
     /**
-     * Dedicated Jedis client for the cache index. Separate from any Spring Data Redis template so
-     * the cache owns its connection lifecycle. Only created when the Redis backend is selected.
+     * ONE Lettuce connection for everything the L2 cache does — vector index (FT.*, native in
+     * lettuce-core 6.8+) and response bodies. Thread-safe, multiplexed, NO pool and NO checkout: the retired Jedis
+     * client's default pool (8 connections, INFINITE wait) parked request virtual threads en masse
+     * the moment Redis slowed, which is how the load-test soak melted the heap (docs/perf-baseline.md).
+     *
+     * <p>The connection carries a hard command timeout ({@code illg.cache.l2.op-timeout-ms},
+     * default 50ms): a slow Redis costs at most the budget and the caller's fail-open catch turns it
+     * into a MISS — the cache accelerates or steps aside; it never brakes. Config comes from
+     * {@code illg.redis.cache.*}, the same node the rest of the cache tier uses (the old client
+     * silently read {@code spring.data.redis.*} and pointed at the wrong Redis).
      *
      * <p>Eviction: RediSearch entries already carry per-key TTL. For overflow before TTL the right
      * lever is Redis's own {@code maxmemory} + {@code maxmemory-policy} (research consensus: TTL as
@@ -87,33 +95,30 @@ public class CacheBackendConfig {
      * for an LLM Q&A cache). When configured we apply them best-effort at startup; a managed Redis
      * that forbids {@code CONFIG SET} just logs a warning and keeps its server-side policy.
      */
-    @Bean(destroyMethod = "close")
+    @Bean(destroyMethod = "shutdown")
     @ConditionalOnProperty(name = "illg.cache.vector-backend", havingValue = "redis")
-    UnifiedJedis cacheJedis(@Value("${spring.data.redis.host:localhost}") String host,
-                            @Value("${spring.data.redis.port:6379}") int port,
-                            @Value("${illg.cache.redis-maxmemory:}") String maxMemory,
-                            @Value("${illg.cache.redis-maxmemory-policy:}") String maxMemoryPolicy) {
-        log.info("Cache Jedis client → {}:{}", host, port);
-        JedisPooled jedis = new JedisPooled(host, port);
-        applyEvictionConfig(jedis, maxMemory, maxMemoryPolicy);
-        return jedis;
+    RedisClient cacheRedisClient(io.illg.gateway.redis.RedisProperties redisProps) {
+        io.illg.gateway.redis.RedisProperties.Node node = redisProps.cache();
+        RedisURI.Builder uri = RedisURI.builder().withHost(node.host()).withPort(node.port());
+        if (StringUtils.hasText(node.password())) {
+            uri.withPassword(node.password().toCharArray());
+        }
+        log.info("Cache Redis client (Lettuce/lettucemod) → {}:{}", node.host(), node.port());
+        return RedisClient.create(uri.build());
     }
 
-    /** Apply {@code maxmemory}/{@code maxmemory-policy} when configured; never fatal (fail open). */
-    private void applyEvictionConfig(UnifiedJedis jedis, String maxMemory, String policy) {
-        try {
-            if (StringUtils.hasText(maxMemory)) {
-                jedis.configSet("maxmemory", maxMemory.trim());
-                log.info("Redis cache maxmemory set to {}", maxMemory.trim());
-            }
-            if (StringUtils.hasText(policy)) {
-                jedis.configSet("maxmemory-policy", policy.trim());
-                log.info("Redis cache maxmemory-policy set to {}", policy.trim());
-            }
-        } catch (RuntimeException e) {
-            log.warn("Could not apply Redis eviction config (a managed Redis may forbid CONFIG SET); "
-                    + "leaving the server's existing policy in place: {}", e.toString());
-        }
+    @Bean(destroyMethod = "close")
+    @ConditionalOnProperty(name = "illg.cache.vector-backend", havingValue = "redis")
+    CacheRedisConnection cacheRedisConnection(
+            RedisClient cacheRedisClient,
+            @Value("${illg.cache.l2.op-timeout-ms:50}") long opTimeoutMs,
+            @Value("${illg.cache.redis-maxmemory:}") String maxMemory,
+            @Value("${illg.cache.redis-maxmemory-policy:}") String maxMemoryPolicy) {
+        // Lazy holder: Lettuce's connect() is eager, but a dead Redis at boot must still boot the
+        // gateway DEGRADED (the Jedis-era invariant). The holder connects on first use; while down,
+        // ops throw into the cache's fail-open catches.
+        return new CacheRedisConnection(cacheRedisClient, Duration.ofMillis(opTimeoutMs),
+                maxMemory, maxMemoryPolicy);
     }
 
     // ── ResponseStore (L2 body store) ─────────────────────────────────────────────
@@ -130,9 +135,10 @@ public class CacheBackendConfig {
 
     @Bean
     @ConditionalOnProperty(name = "illg.cache.vector-backend", havingValue = "redis")
-    ResponseStore redisResponseStore(UnifiedJedis cacheJedis, ObjectMapper objectMapper) {
+    ResponseStore redisResponseStore(CacheRedisConnection cacheRedis,
+                                     ObjectMapper objectMapper) {
         log.info("L2 response store: Redis (shared with the vector index)");
-        return new RedisResponseStore(cacheJedis, objectMapper);
+        return new RedisResponseStore(cacheRedis, objectMapper);
     }
 
     // ── Text ContentEmbedder (L2 embedder) ────────────────────────────────────────

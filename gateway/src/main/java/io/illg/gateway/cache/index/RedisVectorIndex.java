@@ -3,21 +3,23 @@ package io.illg.gateway.cache.index;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.illg.gateway.cache.CacheKeys;
+import io.illg.gateway.cache.CacheRedisConnection;
+import io.lettuce.core.api.sync.RedisCommands;
+import io.lettuce.core.search.SearchReply;
+import io.lettuce.core.search.arguments.CreateArgs;
+import io.lettuce.core.search.arguments.FieldArgs;
+import io.lettuce.core.search.arguments.QueryDialects;
+import io.lettuce.core.search.arguments.SearchArgs;
+import io.lettuce.core.search.arguments.SortByArgs;
+import io.lettuce.core.search.arguments.TagFieldArgs;
+import io.lettuce.core.search.arguments.VectorFieldArgs;
+import io.lettuce.core.KeyScanCursor;
+import io.lettuce.core.RedisCommandExecutionException;
+import io.lettuce.core.RedisConnectionException;
+import io.lettuce.core.RedisException;
+import io.lettuce.core.ScanArgs;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import redis.clients.jedis.UnifiedJedis;
-import redis.clients.jedis.args.SortingOrder;
-import redis.clients.jedis.exceptions.JedisConnectionException;
-import redis.clients.jedis.exceptions.JedisDataException;
-import redis.clients.jedis.params.ScanParams;
-import redis.clients.jedis.resps.ScanResult;
-import redis.clients.jedis.search.FTCreateParams;
-import redis.clients.jedis.search.FTSearchParams;
-import redis.clients.jedis.search.IndexDataType;
-import redis.clients.jedis.search.SearchResult;
-import redis.clients.jedis.search.schemafields.SchemaField;
-import redis.clients.jedis.search.schemafields.TagField;
-import redis.clients.jedis.search.schemafields.VectorField;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -31,6 +33,15 @@ import java.util.Map;
 /**
  * Redis-backed {@link VectorIndex}: one RediSearch HNSW index over hashes, with KNN cosine search.
  * The production L2 backend — shared across gateway instances, unlike {@link InMemoryVectorIndex}.
+ *
+ * <h2>Client</h2>
+ * <p><b>Lettuce</b> (lettuce-core 6.8+ ships the RediSearch commands natively) on ONE shared, thread-safe, multiplexed
+ * connection — no pool, no per-request checkout. The previous Jedis client's default pool
+ * (8 connections, INFINITE checkout wait) wedged request virtual threads en masse the moment Redis
+ * slowed: every request parks on checkout, none ever times out, and the pile-up ends in heap
+ * exhaustion. Lettuce pipelines all commands on the connection and the connection carries a hard
+ * command timeout, so a slow Redis costs at most the budget — never a parked-forever thread
+ * (the cache accelerates or steps aside; it never brakes).
  *
  * <h2>Layout</h2>
  * <p>Every entry is a Redis hash at key {@code illgcache:{namespace}:{id}} with fields:
@@ -67,11 +78,15 @@ public class RedisVectorIndex implements VectorIndex {
     private static final String F_META = "meta";
     private static final String SCORE = "vec_score";
 
-    private final UnifiedJedis jedis;
+    private final CacheRedisConnection redis;
 
-    public RedisVectorIndex(UnifiedJedis jedis) {
-        this.jedis = jedis;
+    public RedisVectorIndex(CacheRedisConnection redis) {
+        this.redis = redis;
         ensureIndex();
+    }
+
+    private RedisCommands<String, byte[]> cmd() {
+        return redis.sync();
     }
 
     // ── Write ─────────────────────────────────────────────────────────────────────
@@ -79,16 +94,20 @@ public class RedisVectorIndex implements VectorIndex {
     @Override
     public void upsert(String namespace, String id, float[] vector,
                        Map<String, String> metadata, Duration ttl) {
-        byte[] key = key(namespace, id);
-        Map<byte[], byte[]> hash = new LinkedHashMap<>();
-        hash.put(utf8(F_VEC), toFloat32Bytes(vector));
-        hash.put(utf8(F_NS), utf8(nsTag(namespace)));
-        hash.put(utf8(F_META), utf8(writeMeta(metadata)));
+        String key = key(namespace, id);
+        Map<String, byte[]> hash = new LinkedHashMap<>();
+        hash.put(F_VEC, toFloat32Bytes(vector));
+        hash.put(F_NS, utf8(nsTag(namespace)));
+        hash.put(F_META, utf8(writeMeta(metadata)));
 
-        jedis.hset(key, hash);
+        cmd().hset(key, hash);
         long millis = ttl.toMillis();
         // PEXPIRE with <= 0 deletes the key immediately, which is the correct "already expired" result.
-        jedis.pexpire(key, Math.max(millis, 0));
+        if (millis > 0) {
+            cmd().pexpire(key, millis);
+        } else {
+            cmd().del(key);
+        }
     }
 
     // ── Read ────────────────────────────────────────────────────────────────────
@@ -100,24 +119,26 @@ public class RedisVectorIndex implements VectorIndex {
         }
         String q = "(@" + F_NS + ":{" + nsTag(namespace) + "})=>[KNN " + topK + " @" + F_VEC
                 + " $vec AS " + SCORE + "]";
-        FTSearchParams params = FTSearchParams.searchParams()
-                .addParam("vec", toFloat32Bytes(vector))
-                .sortBy(SCORE, SortingOrder.ASC)   // cosine distance ascending == similarity descending
+        SearchArgs<String, byte[]> args = SearchArgs.<String, byte[]>builder()
+                .param("vec", toFloat32Bytes(vector))
+                .sortBy(SortByArgs.<String>builder().attribute(SCORE).build())   // distance asc (default)
                 .limit(0, topK)
-                .returnFields(SCORE, F_META)
-                .dialect(2);
+                .returnField(SCORE)
+                .returnField(F_META)
+                .dialect(QueryDialects.DIALECT2)
+                .build();
 
-        SearchResult result;
+        SearchReply<String, byte[]> reply;
         try {
-            result = jedis.ftSearch(INDEX, q, params);
-        } catch (JedisDataException e) {
+            reply = cmd().ftSearch(INDEX, utf8(q), args);
+        } catch (RedisCommandExecutionException e) {
             log.debug("RediSearch query failed (treating as miss): {}", e.getMessage());
             return List.of();
         }
 
         List<VectorHit> hits = new ArrayList<>();
-        for (var doc : result.getDocuments()) {
-            String distStr = doc.getString(SCORE);
+        for (SearchReply.SearchResult<String, byte[]> doc : reply.getResults()) {
+            String distStr = str(doc.getFields().get(SCORE));
             if (distStr == null) {
                 continue;
             }
@@ -126,7 +147,7 @@ public class RedisVectorIndex implements VectorIndex {
                 continue; // RediSearch returns topK regardless of threshold; enforce it here
             }
             String id = stripKey(namespace, doc.getId());
-            hits.add(new VectorHit(id, similarity, readMeta(doc.getString(F_META))));
+            hits.add(new VectorHit(id, similarity, readMeta(str(doc.getFields().get(F_META)))));
         }
         // Already nearest-first from sortBy; keep that order after threshold filtering.
         return hits;
@@ -138,7 +159,7 @@ public class RedisVectorIndex implements VectorIndex {
     public void refreshTtl(String namespace, String id, Duration ttl) {
         long millis = ttl.toMillis();
         if (millis > 0) {
-            jedis.pexpire(key(namespace, id), millis); // no-op if the key is gone
+            cmd().pexpire(key(namespace, id), millis); // no-op if the key is gone
         }
     }
 
@@ -147,40 +168,41 @@ public class RedisVectorIndex implements VectorIndex {
     @Override
     public void deleteByPrefix(String namespacePrefix) {
         String pattern = PREFIX + namespacePrefix + "*";
-        ScanParams scan = new ScanParams().match(pattern).count(500);
-        String cursor = ScanParams.SCAN_POINTER_START;
-        do {
-            ScanResult<String> page = jedis.scan(cursor, scan);
-            List<String> keys = page.getResult();
+        KeyScanCursor<String> cursor = cmd().scan(ScanArgs.Builder.matches(pattern).limit(500));
+        while (true) {
+            List<String> keys = cursor.getKeys();
             if (!keys.isEmpty()) {
-                jedis.del(keys.toArray(new String[0]));
+                cmd().del(keys.toArray(new String[0]));
             }
-            cursor = page.getCursor();
-        } while (!ScanParams.SCAN_POINTER_START.equals(cursor));
+            if (cursor.isFinished()) {
+                break;
+            }
+            cursor = cmd().scan(cursor, ScanArgs.Builder.matches(pattern).limit(500));
+        }
     }
 
     // ── internals ───────────────────────────────────────────────────────────────
 
     /** Create the index if absent; idempotent across instances (the loser just sees "already exists"). */
     private void ensureIndex() {
-        FTCreateParams createParams = FTCreateParams.createParams()
-                .on(IndexDataType.HASH)
-                .prefix(PREFIX);
-        Map<String, Object> vecAttrs = new LinkedHashMap<>();
-        vecAttrs.put("TYPE", "FLOAT32");
-        vecAttrs.put("DIM", DIM);
-        vecAttrs.put("DISTANCE_METRIC", "COSINE");
-        List<SchemaField> schema = List.of(
-                TagField.of(F_NS),
-                VectorField.builder()
-                        .fieldName(F_VEC)
-                        .algorithm(VectorField.VectorAlgorithm.HNSW)
-                        .attributes(vecAttrs)
-                        .build());
         try {
-            jedis.ftCreate(INDEX, createParams, schema);
+            List<FieldArgs<String>> schema = List.of(
+                    TagFieldArgs.<String>builder().name(F_NS).build(),
+                    VectorFieldArgs.<String>builder()
+                            .name(F_VEC)
+                            .hnsw()
+                            .type(VectorFieldArgs.VectorType.FLOAT32)
+                            .dimensions(DIM)
+                            .distanceMetric(VectorFieldArgs.DistanceMetric.COSINE)
+                            .build());
+            cmd().ftCreate(INDEX,
+                    CreateArgs.<String, byte[]>builder()
+                            .on(CreateArgs.TargetType.HASH)
+                            .withPrefix(PREFIX)
+                            .build(),
+                    schema);
             log.info("Created RediSearch index {} (prefix={}, dim={})", INDEX, PREFIX, DIM);
-        } catch (JedisDataException e) {
+        } catch (RedisCommandExecutionException e) {
             String msg = e.getMessage() == null ? "" : e.getMessage().toLowerCase();
             if (msg.contains("already exists")) {
                 log.debug("RediSearch index {} already exists — reusing", INDEX);
@@ -194,17 +216,19 @@ public class RedisVectorIndex implements VectorIndex {
             } else {
                 throw e;
             }
-        } catch (JedisConnectionException e) {
+        } catch (RedisConnectionException | io.lettuce.core.RedisCommandTimeoutException e) {
             // Invariant: the cache must never break gateway availability. If Redis is unreachable at
             // startup, do NOT fail bean creation — start degraded. Every L2 op then fails open
             // (CacheService swallows the connection error → miss/no-op) until Redis returns.
             log.warn("Redis unreachable at startup — L2 semantic cache degraded to fail-open "
                     + "(index will be created on a later boot once Redis is reachable): {}", e.toString());
+        } catch (RedisException e) {
+            log.warn("RediSearch index bootstrap failed — L2 degraded to fail-open: {}", e.toString());
         }
     }
 
-    private static byte[] key(String namespace, String id) {
-        return utf8(PREFIX + namespace + ":" + id);
+    private static String key(String namespace, String id) {
+        return PREFIX + namespace + ":" + id;
     }
 
     /** Recover the caller's id from the full Redis key {@code illgcache:{namespace}:{id}}. */
@@ -244,6 +268,10 @@ public class RedisVectorIndex implements VectorIndex {
         } catch (Exception e) {
             return Map.of();
         }
+    }
+
+    private static String str(byte[] bytes) {
+        return bytes == null ? null : new String(bytes, StandardCharsets.UTF_8);
     }
 
     private static byte[] utf8(String s) {

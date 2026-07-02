@@ -16,8 +16,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import redis.clients.jedis.JedisPooled;
-import redis.clients.jedis.UnifiedJedis;
+import io.illg.gateway.cache.CacheRedisConnection;
 
 import java.time.Duration;
 import java.util.List;
@@ -41,36 +40,43 @@ class RedisResponseStoreTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Duration TTL = Duration.ofHours(1);
 
-    private static UnifiedJedis jedis;
+    private static io.lettuce.core.RedisClient client;
+    private static CacheRedisConnection redis;
 
     @BeforeAll
     static void connect() {
         String hostPort = System.getenv().getOrDefault("ILLG_TEST_REDIS", "localhost:6380");
         String[] hp = hostPort.split(":");
-        UnifiedJedis candidate = null;
         try {
-            candidate = new JedisPooled(hp[0], Integer.parseInt(hp[1]));
-            candidate.ping();
+            client = io.lettuce.core.RedisClient.create(
+                    io.lettuce.core.RedisURI.create(hp[0], Integer.parseInt(hp[1])));
+            CacheRedisConnection candidate =
+                    new CacheRedisConnection(client, java.time.Duration.ofSeconds(2), "", "");
+            candidate.sync().ping();
+            redis = candidate;
         } catch (Exception e) {
-            if (candidate != null) {
-                candidate.close();
+            if (client != null) {
+                client.shutdown();
             }
-            candidate = null;
+            client = null;
+            redis = null;
         }
-        jedis = candidate;
-        assumeTrue(jedis != null, "No Redis Stack reachable at ILLG_TEST_REDIS (default localhost:6380) — skipping");
+        assumeTrue(redis != null, "No Redis Stack reachable at ILLG_TEST_REDIS (default localhost:6380) — skipping");
     }
 
     @AfterAll
     static void disconnect() {
-        if (jedis != null) {
-            jedis.close();
+        if (redis != null) {
+            redis.close();
+        }
+        if (client != null) {
+            client.shutdown();
         }
     }
 
     @BeforeEach
     void flush() {
-        jedis.flushAll();
+        redis.sync().flushall();
     }
 
     private static ChatCompletionResponse response(String content) {
@@ -83,7 +89,7 @@ class RedisResponseStoreTest {
 
     @Test
     void roundTripsAResponse() {
-        var store = new RedisResponseStore(jedis, MAPPER);
+        var store = new RedisResponseStore(redis, MAPPER);
         store.put("id1", response("Paris."), TTL);
 
         Optional<ChatCompletionResponse> got = store.get("id1");
@@ -94,29 +100,29 @@ class RedisResponseStoreTest {
 
     @Test
     void missingIdIsEmpty() {
-        assertThat(new RedisResponseStore(jedis, MAPPER).get("nope")).isEmpty();
+        assertThat(new RedisResponseStore(redis, MAPPER).get("nope")).isEmpty();
     }
 
     @Test
     void writesAnExpiry() {
-        new RedisResponseStore(jedis, MAPPER).put("id1", response("Paris."), TTL);
-        assertThat(jedis.pttl(RedisResponseStore.PREFIX + "id1")).isGreaterThan(0L);
+        new RedisResponseStore(redis, MAPPER).put("id1", response("Paris."), TTL);
+        assertThat(redis.sync().pttl(RedisResponseStore.PREFIX + "id1")).isGreaterThan(0L);
     }
 
     @Test
     void refreshTtlExtendsTheExpiry() {
-        var store = new RedisResponseStore(jedis, MAPPER);
+        var store = new RedisResponseStore(redis, MAPPER);
         store.put("id1", response("Paris."), Duration.ofSeconds(30));
-        long before = jedis.pttl(RedisResponseStore.PREFIX + "id1");
+        long before = redis.sync().pttl(RedisResponseStore.PREFIX + "id1");
 
         store.refreshTtl("id1", Duration.ofHours(2));
 
-        assertThat(jedis.pttl(RedisResponseStore.PREFIX + "id1")).isGreaterThan(before);
+        assertThat(redis.sync().pttl(RedisResponseStore.PREFIX + "id1")).isGreaterThan(before);
     }
 
     @Test
     void clearRemovesEveryResponse() {
-        var store = new RedisResponseStore(jedis, MAPPER);
+        var store = new RedisResponseStore(redis, MAPPER);
         store.put("id1", response("a"), TTL);
         store.put("id2", response("b"), TTL);
 
@@ -136,7 +142,7 @@ class RedisResponseStoreTest {
         // Instance A writes the vector + body to Redis.
         SemanticCache instanceA = new SemanticCache(
                 List.<ContentEmbedder>of(new HashingTextEmbedder()),
-                new RedisVectorIndex(jedis), new RedisResponseStore(jedis, MAPPER),
+                new RedisVectorIndex(redis), new RedisResponseStore(redis, MAPPER),
                 new io.illg.gateway.cache.verify.AcceptingHitVerifier(),
                 new io.illg.gateway.cache.CacheThresholds(new org.springframework.mock.env.MockEnvironment(), props), true, props);
         instanceA.store(parts, "_anon", "scopeX", response("Paris."));
@@ -145,7 +151,7 @@ class RedisResponseStoreTest {
         // pointing at the same Redis. Before the fix it would find the vector but get a null body.
         SemanticCache instanceB = new SemanticCache(
                 List.<ContentEmbedder>of(new HashingTextEmbedder()),
-                new RedisVectorIndex(jedis), new RedisResponseStore(jedis, MAPPER),
+                new RedisVectorIndex(redis), new RedisResponseStore(redis, MAPPER),
                 new io.illg.gateway.cache.verify.AcceptingHitVerifier(),
                 new io.illg.gateway.cache.CacheThresholds(new org.springframework.mock.env.MockEnvironment(), props), true, props);
 
