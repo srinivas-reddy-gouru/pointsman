@@ -32,6 +32,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * return an {@link IdentityBundle} with that UUID as the keyId. This gives every test its own
  * rate-limit window in the controller's Caffeine cache, preventing cross-test bleed.
  */
+@org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability   // the intake gate (a Filter component in this slice) needs a MeterRegistry
 @WebMvcTest(FeedbackController.class)
 @Import(io.illg.gateway.config.SecurityConfig.class)
 class FeedbackControllerTest {

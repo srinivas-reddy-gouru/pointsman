@@ -24,6 +24,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *   <li>Thread state is {@code "RUNNABLE"} during the test execution.</li>
  * </ul>
  */
+@org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability   // the intake gate (a Filter component in this slice) needs a MeterRegistry
 @WebMvcTest(DiagnosticsController.class)
 @Import(io.illg.gateway.config.SecurityConfig.class)
 class DiagnosticsControllerTest {

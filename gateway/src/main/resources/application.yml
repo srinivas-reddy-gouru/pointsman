@@ -172,6 +172,14 @@ illg:
   registry:
     reconcile-interval-ms: 60000
 
+  # ── Intake backpressure (the global in-flight ceiling; see IntakeBackpressureFilter) ──
+  # Offered load beyond capacity is SHED as an immediate 503 (Retry-After: 1, code=overloaded)
+  # instead of accumulating in-flight virtual threads until the heap dies (the load-test autopsy).
+  # Sizing: max-in-flight × provider latency ≈ sustainable RPS per instance. Distinct from the
+  # per-key concurrency dimension — this is the process-protecting front door, before auth.
+  intake:
+    max-in-flight: 256
+
   # ── Guardrails (see docs/guardrails.md) ──
   # Plug-and-play request/response rule chain. Each rule is auto-discovered (implements Guardrail).
   # Per-rule: enabled (default true) + mode (enforce | monitor — monitor logs/flags but never blocks).
