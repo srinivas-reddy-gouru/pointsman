@@ -4,6 +4,7 @@ import io.illg.gateway.config.CatalogProperties;
 import io.illg.gateway.config.ModelAliasProperties;
 import io.illg.gateway.config.RoutingProperties;
 import io.illg.gateway.tenancy.PricingProperties;
+import io.illg.gateway.registry.TestRegistries;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -17,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** Unit tests for {@link ModelCatalog} — the known-model substrate built from groups, pricing, aliases, catalog. */
 class ModelCatalogTest {
 
-    private final ModelCatalog catalog = new ModelCatalog(
+    private final ModelCatalog catalog = TestRegistries.catalog(
             new RoutingProperties(List.of(), "openai", Map.of(
                     "chat-smart", new RoutingProperties.ModelGroup("priority", List.of(
                             new RoutingProperties.Candidate("openai", "gpt-4o-mini", 1),

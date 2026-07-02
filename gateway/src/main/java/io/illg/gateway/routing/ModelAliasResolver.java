@@ -1,6 +1,6 @@
 package io.illg.gateway.routing;
 
-import io.illg.gateway.config.ModelAliasProperties;
+import io.illg.gateway.registry.ModelRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -34,12 +34,12 @@ public class ModelAliasResolver {
 
     private static final Logger log = LoggerFactory.getLogger(ModelAliasResolver.class);
 
-    private final ModelAliasProperties props;
+    private final ModelRegistry registry;
 
-    public ModelAliasResolver(ModelAliasProperties props) {
-        this.props = props;
-        log.info("ModelAliasResolver loaded {} alias(es)", props.aliases().size());
-        props.aliases().forEach((k, v) -> log.debug("  alias: '{}' → '{}'", k, v));
+    public ModelAliasResolver(ModelRegistry registry) {
+        this.registry = registry;
+        log.info("ModelAliasResolver reads the registry snapshot ({} alias(es) at construction)",
+                registry.snapshot() == null ? 0 : registry.snapshot().aliases().size());
     }
 
     /**
@@ -55,7 +55,7 @@ public class ModelAliasResolver {
         if (requestedModel == null || requestedModel.isBlank()) {
             return requestedModel;
         }
-        String canonical = props.aliases().get(requestedModel);
+        String canonical = registry.snapshot().aliases().get(requestedModel);
         if (canonical != null) {
             log.debug("Resolved model alias: '{}' → '{}'", requestedModel, canonical);
             return canonical;

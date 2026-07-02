@@ -1,6 +1,7 @@
 package io.illg.gateway.routing;
 
 import io.illg.gateway.config.RoutingProperties;
+import io.illg.gateway.registry.TestRegistries;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -27,7 +28,7 @@ class StaticRulesRouterTest {
             "openai"
     );
 
-    private final StaticRulesRouter router = new StaticRulesRouter(STANDARD_PROPS);
+    private final StaticRulesRouter router = TestRegistries.rulesRouter(STANDARD_PROPS);
 
     // ── OpenAI model families ─────────────────────────────────────────────────
 
@@ -153,7 +154,7 @@ class StaticRulesRouterTest {
                 ),
                 "openai"
         );
-        var r = new StaticRulesRouter(props);
+        var r = TestRegistries.rulesRouter(props);
 
         assertThat(r.selectProvider("gpt-4o")).isEqualTo("winner");
     }
@@ -169,7 +170,7 @@ class StaticRulesRouterTest {
                 "openai"
         );
         // Constructor must not throw
-        var r = new StaticRulesRouter(props);
+        var r = TestRegistries.rulesRouter(props);
 
         // Valid pattern still resolves correctly
         assertThat(r.selectProvider("gpt-4o-mini")).isEqualTo("openai");
@@ -183,7 +184,7 @@ class StaticRulesRouterTest {
                 ),
                 "anthropic"
         );
-        var r = new StaticRulesRouter(props);
+        var r = TestRegistries.rulesRouter(props);
 
         assertThat(r.selectProvider("gpt-4o-mini")).isEqualTo("anthropic");
     }
@@ -193,7 +194,7 @@ class StaticRulesRouterTest {
     @Test
     void emptyRulesListAlwaysReturnsDefaultProvider() {
         var props = new RoutingProperties(List.of(), "anthropic");
-        var r     = new StaticRulesRouter(props);
+        var r     = TestRegistries.rulesRouter(props);
 
         assertThat(r.selectProvider("gpt-4o-mini")).isEqualTo("anthropic");
         assertThat(r.selectProvider("claude-haiku-4-5")).isEqualTo("anthropic");
@@ -209,7 +210,7 @@ class StaticRulesRouterTest {
                 List.of(new RoutingProperties.RoutingRule("openai", List.of("^gpt-"))),
                 "ollama"
         );
-        var r = new StaticRulesRouter(props);
+        var r = TestRegistries.rulesRouter(props);
 
         assertThat(r.selectProvider("claude-haiku-4-5")).isEqualTo("ollama");
         assertThat(r.selectProvider("llama3.2")).isEqualTo("ollama");

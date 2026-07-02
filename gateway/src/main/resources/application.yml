@@ -163,6 +163,16 @@ illg:
       username: ${ILLG_ADMIN_USERNAME:}
       password: ${ILLG_ADMIN_PASSWORD:}
 
+  # ── Dynamic model registry (docs/dynamic-model-registry-design.md) ──
+  # Models/pricing/aliases/routing-patterns are DB rows (V6) served from an in-memory snapshot and
+  # propagated via the registry.changed channel. The yaml model config (pricing, catalog, aliases,
+  # routing rules, provider fallbacks) is SEED-ONLY once the registry has rows.
+  # reconcile-interval-ms: the missed-message backstop — each instance compares the single
+  # registry_version row against its snapshot and reloads on mismatch (bounds staleness at one
+  # interval when a pub/sub message is lost). Redis-gated off with the rest.
+  registry:
+    reconcile-interval-ms: 60000
+
   # ── Guardrails (see docs/guardrails.md) ──
   # Plug-and-play request/response rule chain. Each rule is auto-discovered (implements Guardrail).
   # Per-rule: enabled (default true) + mode (enforce | monitor — monitor logs/flags but never blocks).

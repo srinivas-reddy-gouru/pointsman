@@ -1,13 +1,14 @@
 package io.illg.gateway.routing;
 
-import io.illg.gateway.config.CatalogProperties;
 import io.illg.gateway.config.CatalogProperties.ModelMetadata;
-import io.illg.gateway.config.ModelAliasProperties;
 import io.illg.gateway.config.RoutingProperties;
-import io.illg.gateway.tenancy.PricingProperties;
+import io.illg.gateway.registry.ModelRegistry;
+import io.illg.gateway.registry.RegistrySnapshot;
 import org.springframework.stereotype.Component;
 
+import java.math.BigDecimal;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -27,26 +28,61 @@ import java.util.Set;
  *       ({@link #longestKnownPrefix}).</li>
  * </ul>
  *
- * <p>Immutable after construction — safe under virtual threads.
+ * <p>Since the model registry, the substrate is the {@link RegistrySnapshot} (DB truth, or the yaml
+ * seed on cold boot) plus the yaml model GROUPS ({@link RoutingProperties} — groups are routing
+ * config and stay yaml this phase). The derived view (known-name set, longest-first model list,
+ * metadata) is cached per snapshot <em>instance</em> and rebuilt only when the registry swaps a new
+ * snapshot in — per-request cost stays one reference compare, no DB, no lock (the plane invariant).
  */
 @Component
 public class ModelCatalog {
 
-    private final Set<String> knownNames;
-    private final List<String> knownModelsByLengthDesc;
-    private final Map<String, ModelMetadata> metadataByModel;
+    private final ModelRegistry registry;
+    private final RoutingProperties routing;
+    private volatile CatalogView view;
 
-    public ModelCatalog(RoutingProperties routing, PricingProperties pricing,
-                        ModelAliasProperties aliases, CatalogProperties catalog) {
+    /** The precomputed view of ONE snapshot; racing rebuilds produce the same value, last write wins. */
+    private record CatalogView(RegistrySnapshot source, Set<String> knownNames,
+                               List<String> knownModelsByLengthDesc,
+                               Map<String, ModelMetadata> metadataByModel) { }
+
+    public ModelCatalog(ModelRegistry registry, RoutingProperties routing) {
+        this.registry = registry;
+        this.routing = routing;
+    }
+
+    private CatalogView view() {
+        RegistrySnapshot snap = registry.snapshot();
+        CatalogView v = view;
+        if (v == null || v.source() != snap) {
+            v = buildView(snap);
+            view = v;
+        }
+        return v;
+    }
+
+    private CatalogView buildView(RegistrySnapshot snap) {
         Set<String> names = new LinkedHashSet<>();
         Set<String> models = new LinkedHashSet<>();
+        Map<String, ModelMetadata> metadata = new HashMap<>();
 
-        this.metadataByModel = catalog == null || catalog.models() == null ? Map.of() : Map.copyOf(catalog.models());
-        metadataByModel.keySet().forEach(m -> {       // explicitly catalogued models are known models
-            names.add(m);
-            models.add(m);
-        });
-
+        if (snap != null) {
+            snap.models().forEach((id, entry) -> {
+                names.add(id);
+                models.add(id);
+                ModelMetadata meta = metadataOf(entry);
+                if (meta != null) {
+                    metadata.put(id, meta);
+                }
+            });
+            snap.aliases().forEach((from, to) -> {
+                names.add(from);                            // the deprecated id is recognised…
+                if (to != null) {
+                    names.add(to);
+                    models.add(to);                         // …and its canonical target is a real model
+                }
+            });
+        }
         if (routing != null && routing.groups() != null) {
             routing.groups().forEach((groupName, group) -> {
                 names.add(groupName);                       // a group name is itself a valid request target
@@ -60,46 +96,53 @@ public class ModelCatalog {
                 }
             });
         }
-        if (pricing != null && pricing.models() != null) {
-            pricing.models().keySet().forEach(m -> {
-                names.add(m);
-                models.add(m);
-            });
-        }
-        if (aliases != null && aliases.aliases() != null) {
-            aliases.aliases().forEach((from, to) -> {
-                names.add(from);                            // the deprecated id is recognised…
-                if (to != null) {
-                    names.add(to);
-                    models.add(to);                         // …and its canonical target is a real model
-                }
-            });
-        }
+        return new CatalogView(snap, Set.copyOf(names),
+                models.stream().sorted(Comparator.comparingInt(String::length).reversed()).toList(),
+                Map.copyOf(metadata));
+    }
 
-        this.knownNames = Set.copyOf(names);
-        this.knownModelsByLengthDesc = models.stream()
-                .sorted(Comparator.comparingInt(String::length).reversed())
-                .toList();
+    /**
+     * Reconstructs the yaml-era metadata view from a snapshot entry. Family/tier/modality/params and
+     * the blended cost ride {@code capabilities} (the seed packs them there; DB rows may set them the
+     * same way); entries with none of it — e.g. pricing-only models — stay uncatalogued, preserving
+     * the old "only explicit catalog entries are present" semantics.
+     */
+    @SuppressWarnings("unchecked")
+    private static ModelMetadata metadataOf(RegistrySnapshot.ModelEntry entry) {
+        Map<String, Object> caps = entry.capabilities();
+        String family = (String) caps.get("family");
+        String tier = (String) caps.get("tier");
+        List<String> modality = caps.get("modality") instanceof List<?> m ? (List<String>) m : List.of();
+        List<String> params = caps.get("params") instanceof List<?> pr ? (List<String>) pr : List.of();
+        BigDecimal costPer1k = caps.get("cost_per_1k") instanceof String c ? new BigDecimal(c) : null;
+        boolean catalogued = family != null || tier != null || costPer1k != null
+                || !modality.isEmpty() || !params.isEmpty()
+                || entry.contextWindow() != null || !entry.tags().isEmpty();
+        if (!catalogued) {
+            return null;
+        }
+        return new ModelMetadata(entry.provider(), family, tier, costPer1k, modality,
+                entry.contextWindow(), params, entry.tags());
     }
 
     /** Whether {@code name} is a recognised model id or group name (exact match). */
     public boolean isKnown(String name) {
-        return name != null && knownNames.contains(name);
+        return name != null && view().knownNames().contains(name);
     }
 
     /** Concrete model IDs only (no group names, no deprecated alias keys), sorted alphabetically. */
     public List<String> concreteModelIds() {
-        return knownModelsByLengthDesc.stream().sorted().toList();
+        return view().knownModelsByLengthDesc().stream().sorted().toList();
     }
 
     /** Full catalog metadata map — keyed by model ID; only models with explicit catalog entries are present. */
     public Map<String, ModelMetadata> catalogMetadata() {
-        return metadataByModel;
+        return view().metadataByModel();
     }
 
     /** The operator-supplied metadata for {@code model} (modality, tier, cost, …), or empty if uncatalogued. */
     public Optional<ModelMetadata> metadata(String model) {
-        return model == null ? Optional.empty() : Optional.ofNullable(metadataByModel.get(model));
+        return model == null ? Optional.empty() : Optional.ofNullable(view().metadataByModel().get(model));
     }
 
     /**
@@ -116,7 +159,7 @@ public class ModelCatalog {
         }
         String bestMatch = null;
         int bestDistance = maxDistance + 1;    // exclusive upper bound; anything ≤ maxDistance is a candidate
-        for (String known : knownModelsByLengthDesc) {   // longest first → more-specific model wins ties
+        for (String known : view().knownModelsByLengthDesc()) {   // longest first → more-specific model wins ties
             int d = levenshtein(model, known, maxDistance);
             if (d < bestDistance) {
                 bestDistance = d;
@@ -169,7 +212,7 @@ public class ModelCatalog {
         }
         String bestMatch = null;
         int bestShared = minSharedLength - 1;           // must strictly beat this to qualify
-        for (String known : knownModelsByLengthDesc) {  // longest first → more-specific model wins ties
+        for (String known : view().knownModelsByLengthDesc()) {  // longest first → more-specific model wins ties
             int shared = commonPrefixLength(model, known);
             if (shared > bestShared) {
                 bestShared = shared;
@@ -202,7 +245,7 @@ public class ModelCatalog {
         if (model == null) {
             return Optional.empty();
         }
-        for (String known : knownModelsByLengthDesc) {
+        for (String known : view().knownModelsByLengthDesc()) {
             if (model.length() > known.length() && model.startsWith(known) && versionBoundary(model, known.length())) {
                 return Optional.of(known);
             }

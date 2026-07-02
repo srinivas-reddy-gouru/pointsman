@@ -21,6 +21,7 @@ import io.illg.gateway.routing.strategy.RandomStrategy;
 import io.illg.gateway.routing.strategy.RoundRobinStrategy;
 import io.illg.gateway.routing.strategy.RoutingStrategyRegistry;
 import io.illg.gateway.routing.strategy.WeightedRandomStrategy;
+import io.illg.gateway.registry.TestRegistries;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.MDC;
@@ -60,7 +61,7 @@ class ModelRouterGroupTest {
     private final CircuitBreakerRegistry breakers = CircuitBreakerRegistry.ofDefaults();
 
     /** Catalog marks gpt-4o-mini text-only and claude-haiku-4-5 vision, to exercise the constraint filter. */
-    private final ConstraintFilter constraintFilter = new ConstraintFilter(new ModelCatalog(
+    private final ConstraintFilter constraintFilter = new ConstraintFilter(TestRegistries.catalog(
             new RoutingProperties(List.of(), "openai", Map.of()),
             new PricingProperties(Map.of()), new ModelAliasProperties(Map.of()),
             new CatalogProperties(Map.of(
@@ -70,7 +71,7 @@ class ModelRouterGroupTest {
                             "anthropic", "claude-haiku", "economy", null, List.of("text", "image"), 200000, List.of(), List.of())))));
 
     private static final ProviderProperties PROPS = new ProviderProperties("gpt-4o-mini", "claude-haiku-4-5", "llama3.2");
-    private static final ModelAliasResolver NO_OP_RESOLVER = new ModelAliasResolver(new ModelAliasProperties(Map.of()));
+    private static final ModelAliasResolver NO_OP_RESOLVER = TestRegistries.aliasResolver(new ModelAliasProperties(Map.of()));
     private static final RetryRegistry NO_WAIT_RETRY = RetryRegistry.of(RetryConfig.custom().maxAttempts(1).build());
     private static final RouterStrategy LEGACY = model -> "openai";   // unused on the group path
     private static final RoutingStrategyRegistry STRATEGY_REGISTRY = new RoutingStrategyRegistry(
@@ -98,7 +99,7 @@ class ModelRouterGroupTest {
         RouteFilterChain chain = new RouteFilterChain(
                 List.of(constraintFilter, new HealthFilter(breakers, NO_OP_COOLDOWN)), "");
         return new ModelRouter(List.of(openAiProvider, anthropicProvider), LEGACY,
-                breakers, NO_WAIT_RETRY, PROPS, NO_OP_RESOLVER,
+                breakers, NO_WAIT_RETRY, TestRegistries.ofProviders(PROPS), NO_OP_RESOLVER,
                 resolver, STRATEGY_REGISTRY, registry, chain, NO_OP_HEALTH, NO_OP_COOLDOWN, null);
     }
 
@@ -222,7 +223,7 @@ class ModelRouterGroupTest {
         RouteFilterChain chain = new RouteFilterChain(
                 List.of(constraintFilter, new HealthFilter(breakers, NO_OP_COOLDOWN)), "");
         ModelRouter router = new ModelRouter(List.of(openAiProvider, anthropicProvider), LEGACY,
-                breakers, NO_WAIT_RETRY, PROPS, NO_OP_RESOLVER, resolver, STRATEGY_REGISTRY, registry, chain,
+                breakers, NO_WAIT_RETRY, TestRegistries.ofProviders(PROPS), NO_OP_RESOLVER, resolver, STRATEGY_REGISTRY, registry, chain,
                 NO_OP_HEALTH, NO_OP_COOLDOWN, null);
 
         var resp = dummyResponse("claude-haiku-4-5");
