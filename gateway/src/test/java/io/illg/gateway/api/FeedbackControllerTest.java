@@ -38,6 +38,18 @@ class FeedbackControllerTest {
 
     @Autowired MockMvc mockMvc;
 
+    @Autowired FeedbackController controller;
+
+    /**
+     * Reward dispatch is async (bounded single writer in the controller). Draining after EVERY test
+     * means no reward thread can cross a test boundary and land on the next test's reset mock —
+     * the exact order-dependent flake this replaces (verifyNoInteractions seeing a stray late call).
+     */
+    @org.junit.jupiter.api.AfterEach
+    void drainRewards() {
+        controller.awaitRewards();
+    }
+
     @MockitoBean IdentityResolver identityResolver;
     @MockitoBean AuthProperties   authProperties;
     @MockitoBean PolicyClient     policyClient;
@@ -102,8 +114,7 @@ class FeedbackControllerTest {
                 .content(body(decisionId, 1)))
                .andExpect(status().isAccepted());
 
-        // give the virtual thread a moment before asserting
-        Thread.sleep(100);
+        controller.awaitRewards();   // deterministic drain, not a sleep
         verify(policyClient).reward(argThat(r ->
                 r.decisionId().equals(decisionId)
                 && r.reward() == 1.0
@@ -119,7 +130,7 @@ class FeedbackControllerTest {
                 .content(body(decisionId, -1)))
                .andExpect(status().isAccepted());
 
-        Thread.sleep(100);
+        controller.awaitRewards();   // deterministic drain, not a sleep
         verify(policyClient).reward(argThat(r ->
                 r.decisionId().equals(decisionId)
                 && r.reward() == 0.0

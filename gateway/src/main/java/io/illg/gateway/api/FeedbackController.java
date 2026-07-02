@@ -53,8 +53,46 @@ public class FeedbackController {
             .maximumSize(100_000)
             .build();
 
+    /**
+     * The reward dispatch runs off the response path on ONE bounded writer — the same discipline as
+     * the cache's async L2 store, replacing an untracked {@code Thread.ofVirtual().start()} per
+     * request. Bounded because unbounded fire-and-forget is exactly the pile-up class the load-test
+     * slice indicted; a full queue DROPS the reward, which the contract already tolerates (rewards
+     * are best-effort quality signals — the send itself swallows failures). Single writer also makes
+     * {@link #awaitRewards()} a deterministic test drain: previously a late reward thread could
+     * outlive its test and land on the next test's reset mock (the FeedbackControllerTest flake).
+     */
+    private final java.util.concurrent.ThreadPoolExecutor rewardExecutor =
+            new java.util.concurrent.ThreadPoolExecutor(1, 1,
+                    30, java.util.concurrent.TimeUnit.SECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(1_000),
+                    r -> {
+                        Thread t = new Thread(r, "feedback-reward");
+                        t.setDaemon(true);
+                        return t;
+                    },
+                    (r, executor) -> log.debug("[feedback] reward dropped — queue full (non-fatal)"));
+
     public FeedbackController(Optional<PolicyClient> policyClient) {
         this.policyClient = policyClient.orElse(null);
+    }
+
+    @jakarta.annotation.PreDestroy
+    void shutdownRewardExecutor() {
+        rewardExecutor.shutdown();
+    }
+
+    /** Test seam: blocks until every already-submitted reward has run (single writer → FIFO sentinel). */
+    void awaitRewards() {
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        rewardExecutor.execute(latch::countDown);
+        try {
+            if (!latch.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                throw new IllegalStateException("reward queue did not drain within 5s");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     @PostMapping("/feedback")
@@ -83,7 +121,7 @@ public class FeedbackController {
         double score     = req.rating() > 0 ? 1.0 : 0.0;
         String decisionId = req.decisionId();
 
-        Thread.ofVirtual().start(() -> {
+        rewardExecutor.execute(() -> {
             try {
                 policyClient.reward(new PolicyRewardRequest(decisionId, score, 0L, 0.0, score));
                 log.debug("[feedback] reward sent: decisionId={} score={}", decisionId, score);
