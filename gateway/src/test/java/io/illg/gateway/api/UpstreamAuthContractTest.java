@@ -1,0 +1,146 @@
+package io.illg.gateway.api;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+import java.util.List;
+import java.util.Map;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.anyUrl;
+import static com.github.tomakehurst.wiremock.client.WireMock.moreThanOrExactly;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
+import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Whose-fault discrimination for authentication failures — the upstream-401 misattribution contract:
+ *
+ * <ul>
+ *   <li><b>Client credential fails at the gateway</b> → 401 {@code authentication_error} (the auth
+ *       filter's verdict — unchanged).</li>
+ *   <li><b>Provider rejects the GATEWAY'S credential</b> (upstream 401) → client-facing <b>502</b>
+ *       {@code provider_error}, with <em>no fragment</em> of the upstream body (provider 401 bodies
+ *       embed a redacted fragment of the failing operator key).</li>
+ *   <li><b>The fallback chain advances</b> past an upstream 401 — each provider authenticates with
+ *       its own credential — and even all-providers-401 surfaces as 502, never 401.</li>
+ * </ul>
+ *
+ * WireMock stands in for all three providers; no network, no real keys.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@ActiveProfiles("test")
+class UpstreamAuthContractTest {
+
+    /** The redacted-key fragment a real OpenAI 401 body carries — must never reach a client. */
+    private static final String LEAK_MARKER = "sk-proj-****WXYZ";
+
+    private static final String UPSTREAM_401_BODY = """
+            {"error": {"message": "Incorrect API key provided: %s. You can find your API key at \
+            https://platform.openai.com/account/api-keys.", "type": "invalid_request_error", \
+            "param": null, "code": "invalid_api_key"}}""".formatted(LEAK_MARKER);
+
+    @RegisterExtension
+    static WireMockExtension providerMock = WireMockExtension.newInstance()
+            .options(wireMockConfig().dynamicPort())
+            .build();
+
+    @DynamicPropertySource
+    static void overrideProviderBaseUrls(DynamicPropertyRegistry registry) {
+        registry.add("spring.ai.openai.base-url",    providerMock::baseUrl);
+        registry.add("spring.ai.anthropic.base-url", providerMock::baseUrl);
+        registry.add("spring.ai.ollama.base-url",    providerMock::baseUrl);
+    }
+
+    @LocalServerPort
+    int port;
+
+    @Autowired
+    TestRestTemplate restTemplate;
+
+    private final ObjectMapper json = new ObjectMapper();
+
+    @BeforeEach
+    void stubEveryProviderRejectingTheGatewayCredential() {
+        providerMock.resetAll();
+        providerMock.stubFor(post(anyUrl()).willReturn(aResponse()
+                .withStatus(401)
+                .withHeader("Content-Type", "application/json")
+                .withBody(UPSTREAM_401_BODY)));
+    }
+
+    // (a) — client-side failure: the auth filter's 401 verdict is untouched by the remap
+    @Test
+    void aPresentButInvalidVirtualKeyIsStill401AuthenticationError() {
+        HttpHeaders headers = jsonHeaders();
+        headers.set(HttpHeaders.AUTHORIZATION, "Bearer sk-illg-definitely-not-a-real-key");
+
+        ResponseEntity<String> res = postChat(headers, "Testing the client-side auth verdict here.");
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(res.getBody()).contains("authentication_error");
+        providerMock.verify(0, postRequestedFor(anyUrl()));   // rejected before any provider call
+    }
+
+    // (b) — upstream 401: 502 provider_error, and the upstream body never leaks through
+    @Test
+    void anUpstream401SurfacesAs502ProviderErrorWithNoUpstreamFragment() throws Exception {
+        ResponseEntity<String> res = postChat(jsonHeaders(), "Testing the upstream credential rejection path.");
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
+        JsonNode error = json.readTree(res.getBody()).path("error");
+        assertThat(error.path("type").asText()).isEqualTo("provider_error");
+        assertThat(res.getBody())
+                .doesNotContain(LEAK_MARKER)
+                .doesNotContain("Incorrect API key")
+                .doesNotContain("platform.openai.com");
+    }
+
+    // (c) + (d) — the chain advances past the first upstream 401; all-providers-401 is still 502
+    @Test
+    void theFallbackChainAdvancesPastUpstream401AndAllProviders401IsStill502() {
+        ResponseEntity<String> res = postChat(jsonHeaders(), "Testing that the fallback chain advances.");
+
+        // (d): exhausting the chain on auth is a 502 to the client — never a 401.
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
+
+        // (c): each provider authenticates with its own credential, so one rejection must not stop
+        // the chain — all three providers were actually attempted.
+        providerMock.verify(moreThanOrExactly(1), postRequestedFor(urlPathEqualTo("/v1/chat/completions"))); // openai
+        providerMock.verify(moreThanOrExactly(1), postRequestedFor(urlPathEqualTo("/v1/messages")));          // anthropic
+        providerMock.verify(moreThanOrExactly(1), postRequestedFor(urlPathEqualTo("/api/chat")));             // ollama
+    }
+
+    private ResponseEntity<String> postChat(HttpHeaders headers, String content) {
+        Map<String, Object> body = Map.of(
+                "model", "gpt-4o-mini",
+                "messages", List.of(Map.of("role", "user", "content", content)));
+        return restTemplate.exchange("http://localhost:" + port + "/v1/chat/completions",
+                HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
+    }
+
+    private static HttpHeaders jsonHeaders() {
+        HttpHeaders h = new HttpHeaders();
+        h.setContentType(MediaType.APPLICATION_JSON);
+        return h;
+    }
+}

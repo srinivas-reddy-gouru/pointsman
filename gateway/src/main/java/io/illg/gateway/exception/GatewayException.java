@@ -16,7 +16,7 @@ package io.illg.gateway.exception;
  * <p><b>Hierarchy</b>
  * <pre>
  * GatewayException  (this class — abstract)
- *   ├── AuthenticationException       401  not-retryable  bad API key
+ *   ├── UpstreamAuthException         502  retryable      provider rejected the gateway's credential
  *   ├── RateLimitException            429  retryable      try next provider
  *   ├── ModelNotFoundException        404  retryable      other provider may have fallback model
  *   ├── ContextWindowExceededException 400  not-retryable  prompt too long — won't change
@@ -73,9 +73,10 @@ public abstract class GatewayException extends RuntimeException {
      * in the fallback chain after this error.
      *
      * <p>Retryable: rate-limit, provider down, timeout, bad-gateway, model-not-found
-     * (a different provider may offer the fallback model).
+     * (a different provider may offer the fallback model), upstream-auth (each provider
+     * authenticates with its own credential — see {@link UpstreamAuthException}).
      *
-     * <p>Non-retryable: bad request, context exceeded, content policy, auth failure
+     * <p>Non-retryable: bad request, context exceeded, content policy
      * (the same prompt will fail at every provider for the same reason).
      */
     public abstract boolean isRetryable();
