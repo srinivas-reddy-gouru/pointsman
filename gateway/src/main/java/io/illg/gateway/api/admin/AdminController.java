@@ -4,6 +4,7 @@ import io.illg.gateway.identity.IdentityAdminService;
 import io.illg.gateway.tenancy.AdminAccountService;
 import io.illg.gateway.tenancy.AdminAuditEventRepository;
 import jakarta.validation.Valid;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
@@ -19,6 +20,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -57,12 +59,15 @@ public class AdminController {
     private final IdentityAdminService identityAdmin;
     private final AdminAccountService accounts;
     private final AdminAuditEventRepository audits;
+    private final long defaultRotationGraceHours;
 
     public AdminController(IdentityAdminService identityAdmin, AdminAccountService accounts,
-                           AdminAuditEventRepository audits) {
+                           AdminAuditEventRepository audits,
+                           @Value("${illg.auth.rotation.default-grace-hours:24}") long defaultRotationGraceHours) {
         this.identityAdmin = identityAdmin;
         this.accounts = accounts;
         this.audits = audits;
+        this.defaultRotationGraceHours = defaultRotationGraceHours;
     }
 
     // ── Organizations ───────────────────────────────────────────────────────────
@@ -106,6 +111,25 @@ public class AdminController {
     @PreAuthorize("hasRole('ADMIN')")
     public void revokeKey(@PathVariable UUID keyId) {
         identityAdmin.revokeKey(keyId);
+    }
+
+    /**
+     * Rotates a key: issues a new key with the old key's exact chain/limits/models/label and puts the
+     * old key on a grace-window expiry (both work during the grace; then the old one dies). Returns the
+     * new raw key ONCE — the standard issuance contract. Scoped like issuance: ADMIN, or a TENANT_ADMIN
+     * rotating a key of their own org ({@code keyScope} resolves the key's org, since the URL has no
+     * org path variable to compare).
+     */
+    @PostMapping("/keys/{keyId}/rotate")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasRole('ADMIN') or "
+            + "(hasRole('TENANT_ADMIN') and @keyScope.ownedByPrincipalOrg(#keyId))")
+    public IssuedKeyResponse rotateKey(@PathVariable UUID keyId,
+                                       @RequestBody(required = false) RotateKeyRequest request) {
+        RotateKeyRequest body = request == null ? RotateKeyRequest.empty() : request;
+        long hours = body.graceHours() != null ? body.graceHours() : defaultRotationGraceHours;
+        IdentityAdminService.IssuedKey issued = identityAdmin.rotateKey(keyId, Duration.ofHours(hours));
+        return IssuedKeyResponse.from(issued.key(), issued.rawKey());
     }
 
     // ── Usage ─────────────────────────────────────────────────────────────────

@@ -237,6 +237,44 @@ class AdminApiIntegrationTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void rotationReturnsTheNewKeyOnceAndIsScopedLikeIssuance() {
+        // ADMIN creates an org, a key under it, and a TENANT_ADMIN for the org.
+        var orgResp = asAdmin().postForEntity(url("/admin/organizations"), Map.of("name", "Rotate Co"), Map.class);
+        String orgId = (String) orgResp.getBody().get("id");
+        var keyResp = asAdmin().postForEntity(url("/admin/organizations/" + orgId + "/keys"),
+                Map.of("label", "rotate-me"), Map.class);
+        String keyId = (String) keyResp.getBody().get("id");
+        asAdmin().postForEntity(url("/admin/users"),
+                Map.of("username", "ta-rot", "password", "pw", "role", "TENANT_ADMIN", "org_id", orgId),
+                Map.class);
+
+        // The org's own TENANT_ADMIN can rotate it — the response is the standard issuance contract.
+        var rotated = rest.withBasicAuth("ta-rot", "pw")
+                .postForEntity(url("/admin/keys/" + keyId + "/rotate"), Map.of("grace_hours", 1), Map.class);
+        assertThat(rotated.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat((String) rotated.getBody().get("key")).startsWith("sk-illg-");
+        assertThat(rotated.getBody().get("label")).isEqualTo("rotate-me");
+        String newKeyId = (String) rotated.getBody().get("id");
+        assertThat(newKeyId).isNotEqualTo(keyId);
+
+        // A TENANT_ADMIN of ANOTHER org is forbidden (the keyScope guard resolves the key's org).
+        asAdmin().postForEntity(url("/admin/users"),
+                Map.of("username", "ta-other-rot", "password", "pw",
+                        "role", "TENANT_ADMIN", "org_id", UUID.randomUUID().toString()),
+                Map.class);
+        var forbidden = rest.withBasicAuth("ta-other-rot", "pw")
+                .postForEntity(url("/admin/keys/" + newKeyId + "/rotate"), Map.of(), Map.class);
+        assertThat(forbidden.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+
+        // Rotating a non-ACTIVE key is 409, consistent with the status model.
+        asAdmin().exchange(url("/admin/keys/" + keyId), org.springframework.http.HttpMethod.DELETE,
+                null, Void.class);   // the OLD key: revoke it
+        var conflict = asAdmin().postForEntity(url("/admin/keys/" + keyId + "/rotate"), Map.of(), Map.class);
+        assertThat(conflict.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    }
+
+    @Test
     void usageSummaryIsOrgScoped() {
         var orgResp = asAdmin().postForEntity(url("/admin/organizations"),
                 Map.of("name", "Usage Co", "max_budget", 100), Map.class);

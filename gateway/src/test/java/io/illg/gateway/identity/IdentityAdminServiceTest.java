@@ -228,6 +228,87 @@ class IdentityAdminServiceTest {
         assertThat(recording.hashes).doesNotContain(unrelated.key().getKeyHash());
     }
 
+    // ── rotation ─────────────────────────────────────────────────────────────────
+
+    @Test
+    void rotationCopiesTheChainLimitsModelsAndLabelAndGracesTheOldKey() {
+        Organization org = admin.createOrganization("rot-org", LimitSpec.NONE);
+        App app = admin.createApp(org.getId(), "rot-app", LimitSpec.NONE);
+        User user = admin.createUser(null, app.getId(), "rot@x.com", LimitSpec.NONE);
+        IssuedKey old = admin.issueKey(new KeySpec("rot-key", user.getId(), null, null,
+                new LimitSpec(11, 2_000, new java.math.BigDecimal("3.50"), 2, null),
+                List.of("gpt-4o-mini"), Map.of("gpt-4o-mini", new ModelLimit(5, 500)), null));
+
+        IssuedKey fresh = admin.rotateKey(old.key().getId(), java.time.Duration.ofHours(1));
+
+        // The new key is a faithful copy: chain, limit overrides, models, label — but a NEW secret.
+        assertThat(fresh.rawKey()).isNotEqualTo(old.rawKey());
+        IdentityBundle bundle = freshResolver().resolve(fresh.rawKey()).orElseThrow();
+        assertThat(bundle.active()).isTrue();
+        assertThat(bundle.orgId()).isEqualTo(org.getId());
+        assertThat(bundle.appId()).isEqualTo(app.getId());
+        assertThat(bundle.userId()).isEqualTo(user.getId());
+        assertThat(bundle.keyLimits().rpm()).isEqualTo(11);
+        assertThat(bundle.keyLimits().tpm()).isEqualTo(2_000);
+        assertThat(bundle.keyLimits().budget()).isEqualByComparingTo("3.50");
+        assertThat(bundle.keyLimits().concurrency()).isEqualTo(2);
+        assertThat(bundle.allowedModels()).containsExactly("gpt-4o-mini");
+        assertThat(bundle.modelLimits()).containsEntry("gpt-4o-mini", new ModelLimit(5, 500));
+        assertThat(fresh.key().getLabel()).isEqualTo("rot-key");
+
+        // The old key still authenticates during the grace window (expiry set, not yet reached).
+        assertThat(freshResolver().resolve(old.rawKey()).orElseThrow().active()).isTrue();
+        java.time.Instant expiresAt = apiKeys.findById(old.key().getId()).orElseThrow().getExpiresAt();
+        assertThat(expiresAt).isAfter(java.time.Instant.now().plus(java.time.Duration.ofMinutes(55)));
+        assertThat(expiresAt).isBefore(java.time.Instant.now().plus(java.time.Duration.ofMinutes(65)));
+    }
+
+    @Test
+    void zeroGraceExpiresTheOldKeyImmediately() {
+        IssuedKey old = admin.issueKey(new KeySpec("zero-grace", null, null, null, null, null, Map.of(), null));
+        assertThat(freshResolver().resolve(old.rawKey()).orElseThrow().active()).isTrue();
+
+        admin.rotateKey(old.key().getId(), java.time.Duration.ZERO);
+
+        // grace = 0 → expires_at = now → inactive on the very next resolve (no sleeping needed).
+        assertThat(freshResolver().resolve(old.rawKey()).orElseThrow().active()).isFalse();
+    }
+
+    @Test
+    void onlyActiveKeysRotate() {
+        IssuedKey revoked = admin.issueKey(new KeySpec("r1", null, null, null, null, null, Map.of(), null));
+        admin.revokeKey(revoked.key().getId());
+        assertThatThrownBy(() -> admin.rotateKey(revoked.key().getId(), java.time.Duration.ofHours(1)))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("cannot rotate a REVOKED key");
+
+        IssuedKey suspended = admin.issueKey(new KeySpec("r2", null, null, null, null, null, Map.of(), null));
+        admin.suspendKey(suspended.key().getId());
+        assertThatThrownBy(() -> admin.rotateKey(suspended.key().getId(), java.time.Duration.ofHours(1)))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("cannot rotate a SUSPENDED key");
+    }
+
+    @Test
+    void rotationWritesTwoLinkedAuditRows() {
+        IssuedKey old = admin.issueKey(new KeySpec("audit-rot", null, null, null, null, null, Map.of(), null));
+        IssuedKey fresh = admin.rotateKey(old.key().getId(), java.time.Duration.ofHours(2));
+
+        TestTransaction.flagForCommit();
+        TestTransaction.end();
+
+        String oldId = old.key().getId().toString();
+        String newId = fresh.key().getId().toString();
+        var rows = auditEvents.findAll();
+        var issueRow = rows.stream().filter(e -> e.getAction().equals("key.issue")
+                && newId.equals(e.getTargetId())).findFirst().orElseThrow();
+        assertThat(issueRow.getDetail()).containsEntry("rotated_from", oldId);   // linked →
+        var rotateRow = rows.stream().filter(e -> e.getAction().equals("key.rotate")
+                && oldId.equals(e.getTargetId())).findFirst().orElseThrow();
+        assertThat(rotateRow.getDetail()).containsEntry("rotated_to", newId);    // ← linked
+        assertThat(rotateRow.getDetail()).containsKey("grace_expires_at");
+    }
+
     // ── audit trail ──────────────────────────────────────────────────────────────
 
     @Test
