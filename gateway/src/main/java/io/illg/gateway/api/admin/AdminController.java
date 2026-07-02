@@ -59,14 +59,16 @@ public class AdminController {
     private final IdentityAdminService identityAdmin;
     private final AdminAccountService accounts;
     private final AdminAuditEventRepository audits;
+    private final io.illg.gateway.identity.KeyScope keyScope;
     private final long defaultRotationGraceHours;
 
     public AdminController(IdentityAdminService identityAdmin, AdminAccountService accounts,
-                           AdminAuditEventRepository audits,
+                           AdminAuditEventRepository audits, io.illg.gateway.identity.KeyScope keyScope,
                            @Value("${illg.auth.rotation.default-grace-hours:24}") long defaultRotationGraceHours) {
         this.identityAdmin = identityAdmin;
         this.accounts = accounts;
         this.audits = audits;
+        this.keyScope = keyScope;
         this.defaultRotationGraceHours = defaultRotationGraceHours;
     }
 
@@ -118,14 +120,15 @@ public class AdminController {
      * old key on a grace-window expiry (both work during the grace; then the old one dies). Returns the
      * new raw key ONCE — the standard issuance contract. Scoped like issuance: ADMIN, or a TENANT_ADMIN
      * rotating a key of their own org ({@code keyScope} resolves the key's org, since the URL has no
-     * org path variable to compare).
+     * org path variable to compare) — a foreign-org key 404s exactly like a nonexistent one, so
+     * cross-tenant probing cannot confirm key existence.
      */
     @PostMapping("/keys/{keyId}/rotate")
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasRole('ADMIN') or "
-            + "(hasRole('TENANT_ADMIN') and @keyScope.ownedByPrincipalOrg(#keyId))")
+    @PreAuthorize("hasAnyRole('ADMIN', 'TENANT_ADMIN')")
     public IssuedKeyResponse rotateKey(@PathVariable UUID keyId,
                                        @RequestBody(required = false) RotateKeyRequest request) {
+        keyScope.requireVisibleToPrincipal(keyId);   // 404-not-403: foreign and missing keys look identical
         RotateKeyRequest body = request == null ? RotateKeyRequest.empty() : request;
         long hours = body.graceHours() != null ? body.graceHours() : defaultRotationGraceHours;
         IdentityAdminService.IssuedKey issued = identityAdmin.rotateKey(keyId, Duration.ofHours(hours));

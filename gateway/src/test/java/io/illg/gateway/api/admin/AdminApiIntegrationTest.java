@@ -258,14 +258,24 @@ class AdminApiIntegrationTest {
         String newKeyId = (String) rotated.getBody().get("id");
         assertThat(newKeyId).isNotEqualTo(keyId);
 
-        // A TENANT_ADMIN of ANOTHER org is forbidden (the keyScope guard resolves the key's org).
+        // A TENANT_ADMIN of ANOTHER org gets 404 — byte-identical in shape to a nonexistent key, so
+        // cross-tenant probing cannot confirm that a key id exists outside the caller's org.
         asAdmin().postForEntity(url("/admin/users"),
                 Map.of("username", "ta-other-rot", "password", "pw",
                         "role", "TENANT_ADMIN", "org_id", UUID.randomUUID().toString()),
                 Map.class);
-        var forbidden = rest.withBasicAuth("ta-other-rot", "pw")
-                .postForEntity(url("/admin/keys/" + newKeyId + "/rotate"), Map.of(), Map.class);
-        assertThat(forbidden.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        var otherTa = rest.withBasicAuth("ta-other-rot", "pw");
+        String missingId = UUID.randomUUID().toString();
+        var foreign = otherTa.postForEntity(url("/admin/keys/" + newKeyId + "/rotate"), Map.of(), Map.class);
+        var missing = otherTa.postForEntity(url("/admin/keys/" + missingId + "/rotate"), Map.of(), Map.class);
+        assertThat(foreign.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(missing.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        Map<String, Object> foreignErr = (Map<String, Object>) foreign.getBody().get("error");
+        Map<String, Object> missingErr = (Map<String, Object>) missing.getBody().get("error");
+        assertThat(foreignErr.get("type")).isEqualTo(missingErr.get("type"));   // not_found_error
+        // Identical message shape modulo the id the caller supplied — no distinguishing signal.
+        assertThat(foreignErr.get("message")).isEqualTo("unknown key " + newKeyId);
+        assertThat(missingErr.get("message")).isEqualTo("unknown key " + missingId);
 
         // Rotating a non-ACTIVE key is 409, consistent with the status model.
         asAdmin().exchange(url("/admin/keys/" + keyId), org.springframework.http.HttpMethod.DELETE,

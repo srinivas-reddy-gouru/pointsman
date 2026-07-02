@@ -30,8 +30,13 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p><b>Deliberately in-process and per-instance</b> (bounded Caffeine, no Redis — the H2 fast suite
  * and Redis-off deployments get it for free): with N gateway nodes an attacker gets N× the attempt
  * budget, which still bounds the aggregate rate; the counter is keyed by <b>username</b> so the lock
- * protects the account regardless of source IP (the trade-off: a spammer can lock out a known admin
- * username for one window — accepted for v0.1; the client IP is logged for diagnosis).
+ * protects the account regardless of source IP.
+ *
+ * <p><b>Accepted trade-off — lockout-as-DoS:</b> username keying means a spammer who knows an admin
+ * username can lock it out; the exposure is bounded to one window (15 min default) per node, and the
+ * alternative is worse: IP-only keying fails outright against distributed attempts (each source gets a
+ * fresh budget for the same account), which is the attack that actually matters. The client IP is
+ * logged for diagnosis, never used for keying.
  */
 @Component
 public class LoginThrottle {
