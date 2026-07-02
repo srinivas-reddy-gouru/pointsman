@@ -15,7 +15,8 @@ import static org.mockito.Mockito.when;
 class AdminUserDetailsServiceTest {
 
     private final AdminAccountRepository repo = mock(AdminAccountRepository.class);
-    private final AdminUserDetailsService service = new AdminUserDetailsService(repo);
+    private final AdminUserDetailsService service =
+            new AdminUserDetailsService(repo, new LoginThrottle(10, 15));
 
     @Test
     void mapsEnabledAdminToGatewayPrincipalWithRoleAuthority() {

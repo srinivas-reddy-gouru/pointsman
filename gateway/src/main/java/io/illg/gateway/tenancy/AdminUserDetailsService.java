@@ -1,5 +1,6 @@
 package io.illg.gateway.tenancy;
 
+import org.springframework.security.authentication.LockedException;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
@@ -21,14 +22,22 @@ import org.springframework.transaction.annotation.Transactional;
 public class AdminUserDetailsService implements UserDetailsService {
 
     private final AdminAccountRepository users;
+    private final LoginThrottle throttle;
 
-    public AdminUserDetailsService(AdminAccountRepository users) {
+    public AdminUserDetailsService(AdminAccountRepository users, LoginThrottle throttle) {
         this.users = users;
+        this.throttle = throttle;
     }
 
     @Override
     @Transactional(readOnly = true)
     public UserDetails loadUserByUsername(String username) {
+        // BEFORE the account lookup and before DaoAuthenticationProvider's bcrypt verification: a locked
+        // identity is rejected here, so brute-force attempts against it cost no password hashing at all
+        // (bcrypt's deliberate slowness would otherwise make unthrottled attempts a CPU-DoS vector).
+        if (throttle.isLocked(username)) {
+            throw new LockedException("Too many failed login attempts — try again later");
+        }
         AdminAccount account = users.findByUsername(username)
                 .orElseThrow(() -> new UsernameNotFoundException("No account: " + username));
         return GatewayUserPrincipal.from(account);
