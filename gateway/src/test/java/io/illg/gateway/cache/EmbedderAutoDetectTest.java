@@ -5,15 +5,20 @@ import io.illg.gateway.cache.embed.HashingTextEmbedder;
 import io.illg.gateway.cache.embed.MiniLmTextEmbedder;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.transformers.TransformersEmbeddingModel;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * The auto-detect policy behind the unset default ({@code CacheBackendConfig.autoDetect}) — proven
  * with a throwing loader, so the fast suite never touches the network or the ~90 MB model:
  * semantic-when-possible, lexical fallback that is loud and observable, and refusable via
- * {@code illg.cache.require-semantic}.
+ * {@code illg.cache.require-semantic}. The gauge tests drive the REAL readiness path (stub model,
+ * no network): semantic=1 requires a warmed embedder, so the gauge cannot lie during warm-up.
  */
 class EmbedderAutoDetectTest {
 
@@ -45,13 +50,34 @@ class EmbedderAutoDetectTest {
     }
 
     @Test
-    void theSemanticGaugeAnswersAmIRunningSemanticOrLexical() {
-        SimpleMeterRegistry semanticReg = new SimpleMeterRegistry();
-        CacheBackendConfig.registerSemanticGauge(semanticReg, true);
-        assertThat(semanticReg.get("gateway.cache.embedder.semantic").gauge().value()).isEqualTo(1.0);
+    void theGaugeReadsSemanticOnlyAfterTheModelProvesAnEmbed() {
+        TransformersEmbeddingModel model = mock(TransformersEmbeddingModel.class);
+        when(model.embed(anyString())).thenReturn(unitVector());
+        MiniLmTextEmbedder minilm = new MiniLmTextEmbedder(model);
 
-        SimpleMeterRegistry lexicalReg = new SimpleMeterRegistry();
-        CacheBackendConfig.registerSemanticGauge(lexicalReg, false);
-        assertThat(lexicalReg.get("gateway.cache.embedder.semantic").gauge().value()).isEqualTo(0.0);
+        SimpleMeterRegistry reg = new SimpleMeterRegistry();
+        CacheBackendConfig.registerSemanticGauge(reg, minilm);
+        assertThat(gaugeValue(reg)).isEqualTo(0.0);   // loaded-but-unproven must not read semantic
+
+        minilm.warmUp();
+        assertThat(gaugeValue(reg)).isEqualTo(1.0);   // flips only on a successful end-to-end embed
+    }
+
+    @Test
+    void theGaugeReadsLexicalForTheHashingEmbedder() {
+        SimpleMeterRegistry reg = new SimpleMeterRegistry();
+        CacheBackendConfig.registerSemanticGauge(reg, new HashingTextEmbedder());
+
+        assertThat(gaugeValue(reg)).isEqualTo(0.0);   // born ready, but lexical is never semantic=1
+    }
+
+    private static double gaugeValue(SimpleMeterRegistry reg) {
+        return reg.get("gateway.cache.embedder.semantic").gauge().value();
+    }
+
+    private static float[] unitVector() {
+        float[] v = new float[384];
+        v[0] = 1f;
+        return v;
     }
 }

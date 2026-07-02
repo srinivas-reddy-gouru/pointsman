@@ -146,7 +146,7 @@ public class CacheBackendConfig {
             @Value("${illg.cache.minilm.model-uri:}") String modelUri,
             @Value("${illg.cache.minilm.tokenizer-uri:}") String tokenizerUri) {
         ContentEmbedder embedder = autoDetect(() -> loadMiniLm(modelUri, tokenizerUri), requireSemantic);
-        registerSemanticGauge(metrics, embedder instanceof MiniLmTextEmbedder);
+        registerSemanticGauge(metrics, embedder);
         return embedder;
     }
 
@@ -159,7 +159,7 @@ public class CacheBackendConfig {
         // Explicitly chosen → no fallback: a MiniLM that can't load fails the boot with the
         // actionable message (falling back silently would resurrect the lexical false-hit default).
         ContentEmbedder embedder = loadMiniLm(modelUri, tokenizerUri);
-        registerSemanticGauge(metrics, true);
+        registerSemanticGauge(metrics, embedder);
         return embedder;
     }
 
@@ -176,8 +176,9 @@ public class CacheBackendConfig {
         } else {
             log.info("L2 text embedder: hashing (illg.cache.embedder=hashing)");
         }
-        registerSemanticGauge(metrics, false);
-        return new HashingTextEmbedder();
+        ContentEmbedder embedder = new HashingTextEmbedder();
+        registerSemanticGauge(metrics, embedder);
+        return embedder;
     }
 
     /**
@@ -222,12 +223,15 @@ public class CacheBackendConfig {
                 model.setTokenizerResource(tokenizerUri.trim());
             }
             model.afterPropertiesSet(); // downloads (once) + initialises ONNX runtime + DJL tokenizer
-            log.info("all-MiniLM-L6-v2 model ready — semantic matching ACTIVE "
+            MiniLmTextEmbedder embedder = new MiniLmTextEmbedder(model);
+            embedder.warmUp();          // readiness probe: loaded ≠ proven — one real embed flips ready()
+            log.info("all-MiniLM-L6-v2 model ready (probe passed) — semantic matching ACTIVE "
                     + "(gateway.cache.embedder.semantic=1)");
-            return new MiniLmTextEmbedder(model);
+            return embedder;
         } catch (Exception e) {
             throw new IllegalStateException(
-                    "MiniLM ONNX embedding model could not be loaded (first boot fetches model.onnx "
+                    "MiniLM ONNX embedding model could not be loaded or failed its readiness probe "
+                    + "(first boot fetches model.onnx "
                     + "~90 MB + tokenizer.json from the Spring AI GitHub repo into "
                     + "${java.io.tmpdir}/spring-ai-onnx-generative). Offline/air-gapped deployments: "
                     + "bake the artifacts into the image and set illg.cache.minilm.model-uri / "
@@ -235,11 +239,18 @@ public class CacheBackendConfig {
         }
     }
 
-    /** {@code gateway.cache.embedder.semantic}: 1 = MiniLM active, 0 = lexical hashing — a live query. */
-    static void registerSemanticGauge(io.micrometer.core.instrument.MeterRegistry metrics, boolean semantic) {
+    /**
+     * {@code gateway.cache.embedder.semantic}: 1 = MiniLM active <em>and warmed</em> (readiness probe
+     * passed), 0 = lexical hashing or a semantic model that hasn't proven an embed yet. Reading the
+     * embedder live means the gauge cannot claim semantic matching before it actually works.
+     */
+    static void registerSemanticGauge(io.micrometer.core.instrument.MeterRegistry metrics,
+                                      ContentEmbedder embedder) {
         io.micrometer.core.instrument.Gauge
-                .builder("gateway.cache.embedder.semantic", () -> semantic ? 1 : 0)
-                .description("1 = semantic MiniLM embedder active; 0 = lexical hashing (false-positive-prone)")
+                .builder("gateway.cache.embedder.semantic",
+                        () -> embedder instanceof MiniLmTextEmbedder m && m.ready() ? 1 : 0)
+                .description("1 = semantic MiniLM embedder active and warmed; "
+                        + "0 = lexical hashing (false-positive-prone) or model not yet warm")
                 .register(metrics);
     }
 

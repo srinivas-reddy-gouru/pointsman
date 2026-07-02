@@ -121,8 +121,11 @@ public class SemanticCache {
         for (ContentPart part : parts) {
             Modality m = part.modality();
             ContentEmbedder embedder = embedders.get(m);
-            if (embedder == null || !props.modalityEnabled(m)) {
-                return Optional.empty(); // can't match this part → whole request misses (gate)
+            if (embedder == null || !embedder.ready() || !props.modalityEnabled(m)) {
+                // No embedder, embedder still warming (ContentEmbedder#ready), or modality disabled →
+                // whole request MISSES. A warming semantic embedder must never be answered by lexical
+                // hits (would silently break require-semantic) and must never block the request.
+                return Optional.empty();
             }
             float[] vector = embedder.embed(part);
             String ns = namespace(tenantId, m, scope);
@@ -196,8 +199,8 @@ public class SemanticCache {
         for (ContentPart part : parts) {
             Modality m = part.modality();
             ContentEmbedder embedder = embedders.get(m);
-            if (embedder == null || !props.modalityEnabled(m)) {
-                continue; // nothing we can index for this modality yet
+            if (embedder == null || !embedder.ready() || !props.modalityEnabled(m)) {
+                continue; // nothing we can index for this modality yet (absent, warming, or disabled)
             }
             float[] vector = embedder.embed(part);
             Map<String, String> metadata = new HashMap<>();
