@@ -30,15 +30,29 @@ import java.time.Duration;
  * Wires the two swappable L2 seams — {@link VectorIndex} and the text {@link ContentEmbedder} —
  * from configuration, so the production backends drop in without touching {@code SemanticCache}.
  *
- * <p>Two independent selectors under {@code illg.cache}, each defaulting to the dependency-free
- * implementation so the default build and the whole test suite need no Redis and no model download:
+ * <p>Two independent selectors under {@code illg.cache}:
  * <ul>
  *   <li>{@code vector-backend}: {@code memory} (default) → {@link InMemoryVectorIndex};
  *       {@code redis} → {@link RedisVectorIndex} over a {@link JedisPooled}.</li>
- *   <li>{@code embedder}: {@code hashing} (default) → {@link HashingTextEmbedder};
- *       {@code minilm} → {@link MiniLmTextEmbedder} backed by a locally-run all-MiniLM-L6-v2 ONNX
- *       model (~90 MB, downloaded once at startup).</li>
+ *   <li>{@code embedder}: <b>unset/{@code auto} (default) = semantic-when-possible</b> — try
+ *       {@link MiniLmTextEmbedder} (real semantic embeddings, all-MiniLM-L6-v2 ONNX) and fall back to
+ *       {@link HashingTextEmbedder} (lexical, false-positive-prone) if the model can't load (no
+ *       network / missing artifact). The fallback is never silent: a prominent WARN plus the
+ *       {@code gateway.cache.embedder.semantic} gauge (1 = MiniLM, 0 = hashing) make "am I running
+ *       semantic or lexical?" a live query, not log archaeology. {@code illg.cache.require-semantic}
+ *       (default false) turns a load failure into a hard boot failure for deployments that would
+ *       rather not start than silently degrade. Explicit {@code minilm} / {@code hashing} force that
+ *       choice — no auto-detect, and a forced {@code minilm} that can't load always fails the boot.</li>
  * </ul>
+ *
+ * <h2>MiniLM model provisioning (measured from spring-ai-transformers 1.1.0)</h2>
+ * With no overrides, {@link TransformersEmbeddingModel} downloads TWO artifacts on first boot —
+ * {@code model.onnx} (~90 MB) and {@code tokenizer.json} from the Spring AI GitHub repo (raw
+ * githubusercontent) — into {@code ${java.io.tmpdir}/spring-ai-onnx-generative}, and reuses them from
+ * there. NOTE: tmpdir is not durable (OS cleanup ⇒ re-download on a later boot). For offline /
+ * deterministic deployments, bake the two files into the image and point
+ * {@code illg.cache.minilm.model-uri} / {@code illg.cache.minilm.tokenizer-uri} at
+ * {@code file:}/{@code classpath:} resources — local resources are used as-is, no network.
  * The two beans the defaults replace used to carry {@code @Component}; centralising creation here
  * makes the choice mutually exclusive and prevents two candidates from satisfying one injection point.
  */
@@ -124,20 +138,109 @@ public class CacheBackendConfig {
     // ── Text ContentEmbedder (L2 embedder) ────────────────────────────────────────
 
     @Bean
-    @ConditionalOnProperty(name = "illg.cache.embedder", havingValue = "hashing", matchIfMissing = true)
-    ContentEmbedder hashingTextEmbedder() {
-        log.info("L2 text embedder: hashing (illg.cache.embedder=hashing)");
-        return new HashingTextEmbedder();
+    @ConditionalOnProperty(name = "illg.cache.embedder", havingValue = "auto", matchIfMissing = true)
+    ContentEmbedder autoDetectedTextEmbedder(
+            org.springframework.core.env.Environment env,
+            io.micrometer.core.instrument.MeterRegistry metrics,
+            @Value("${illg.cache.require-semantic:false}") boolean requireSemantic,
+            @Value("${illg.cache.minilm.model-uri:}") String modelUri,
+            @Value("${illg.cache.minilm.tokenizer-uri:}") String tokenizerUri) {
+        ContentEmbedder embedder = autoDetect(() -> loadMiniLm(modelUri, tokenizerUri), requireSemantic);
+        registerSemanticGauge(metrics, embedder instanceof MiniLmTextEmbedder);
+        return embedder;
     }
 
     @Bean
     @ConditionalOnProperty(name = "illg.cache.embedder", havingValue = "minilm")
-    ContentEmbedder miniLmTextEmbedder() throws Exception {
-        log.info("L2 text embedder: all-MiniLM-L6-v2 ONNX (illg.cache.embedder=minilm) — loading model…");
-        TransformersEmbeddingModel model = new TransformersEmbeddingModel();
-        model.afterPropertiesSet(); // downloads (~90 MB once) + initialises ONNX runtime + tokenizer
-        log.info("all-MiniLM-L6-v2 model ready");
-        return new MiniLmTextEmbedder(model);
+    ContentEmbedder forcedMiniLmTextEmbedder(
+            io.micrometer.core.instrument.MeterRegistry metrics,
+            @Value("${illg.cache.minilm.model-uri:}") String modelUri,
+            @Value("${illg.cache.minilm.tokenizer-uri:}") String tokenizerUri) {
+        // Explicitly chosen → no fallback: a MiniLM that can't load fails the boot with the
+        // actionable message (falling back silently would resurrect the lexical false-hit default).
+        ContentEmbedder embedder = loadMiniLm(modelUri, tokenizerUri);
+        registerSemanticGauge(metrics, true);
+        return embedder;
+    }
+
+    @Bean
+    @ConditionalOnProperty(name = "illg.cache.embedder", havingValue = "hashing")
+    ContentEmbedder hashingTextEmbedder(org.springframework.core.env.Environment env,
+                                        io.micrometer.core.instrument.MeterRegistry metrics) {
+        if (java.util.Arrays.stream(env.getActiveProfiles()).noneMatch("test"::equals)) {
+            // The LiteLLM #18363 lesson applied to the cache: a degraded config must never be silent.
+            log.warn("Semantic cache is running on the LEXICAL hashing embedder "
+                    + "(illg.cache.embedder=hashing) — feature-hashing bag-of-words, false-positive-prone "
+                    + "on lexically-similar/semantically-different prompts. Unset the property (auto) or "
+                    + "set illg.cache.embedder=minilm for real semantic matching.");
+        } else {
+            log.info("L2 text embedder: hashing (illg.cache.embedder=hashing)");
+        }
+        registerSemanticGauge(metrics, false);
+        return new HashingTextEmbedder();
+    }
+
+    /**
+     * The auto-detect policy (default when {@code illg.cache.embedder} is unset): semantic when
+     * possible, lexical fallback that is loud and refusable. Package-private seam so the policy is
+     * unit-testable with a throwing loader — no network in the fast suite.
+     */
+    static ContentEmbedder autoDetect(java.util.function.Supplier<ContentEmbedder> miniLmLoader,
+                                      boolean requireSemantic) {
+        try {
+            return miniLmLoader.get();
+        } catch (RuntimeException loadFailure) {
+            if (requireSemantic) {
+                throw new IllegalStateException(
+                        "illg.cache.require-semantic=true and the MiniLM ONNX model could not be loaded — "
+                        + "refusing to start rather than silently degrade to the lexical embedder. "
+                        + "Pre-seed the model (bake model.onnx + tokenizer.json into the image and set "
+                        + "illg.cache.minilm.model-uri / tokenizer-uri to file:/classpath: resources) "
+                        + "or fix network access to the default GitHub source.", loadFailure);
+            }
+            log.warn("MiniLM ONNX model could not be loaded — FALLING BACK to the LEXICAL hashing "
+                    + "embedder (false-positive-prone on semantically-different prompts). The gauge "
+                    + "gateway.cache.embedder.semantic is 0 for this process. Pre-seed the model for "
+                    + "offline deployments (illg.cache.minilm.model-uri / tokenizer-uri → file:/classpath:) "
+                    + "or set illg.cache.require-semantic=true to refuse this degradation. Cause: {}",
+                    loadFailure.toString());
+            return new HashingTextEmbedder();
+        }
+    }
+
+    /** Loads MiniLM; throws an actionable IllegalStateException on any failure (network, artifact, init). */
+    private static ContentEmbedder loadMiniLm(String modelUri, String tokenizerUri) {
+        log.info("L2 text embedder: all-MiniLM-L6-v2 ONNX — loading (source: {}; cache: "
+                + "${java.io.tmpdir}/spring-ai-onnx-generative, ~90 MB downloaded once when remote)…",
+                StringUtils.hasText(modelUri) ? modelUri : "Spring AI default (GitHub raw)");
+        try {
+            TransformersEmbeddingModel model = new TransformersEmbeddingModel();
+            if (StringUtils.hasText(modelUri)) {
+                model.setModelResource(modelUri.trim());
+            }
+            if (StringUtils.hasText(tokenizerUri)) {
+                model.setTokenizerResource(tokenizerUri.trim());
+            }
+            model.afterPropertiesSet(); // downloads (once) + initialises ONNX runtime + DJL tokenizer
+            log.info("all-MiniLM-L6-v2 model ready — semantic matching ACTIVE "
+                    + "(gateway.cache.embedder.semantic=1)");
+            return new MiniLmTextEmbedder(model);
+        } catch (Exception e) {
+            throw new IllegalStateException(
+                    "MiniLM ONNX embedding model could not be loaded (first boot fetches model.onnx "
+                    + "~90 MB + tokenizer.json from the Spring AI GitHub repo into "
+                    + "${java.io.tmpdir}/spring-ai-onnx-generative). Offline/air-gapped deployments: "
+                    + "bake the artifacts into the image and set illg.cache.minilm.model-uri / "
+                    + "tokenizer-uri to file:/classpath: resources.", e);
+        }
+    }
+
+    /** {@code gateway.cache.embedder.semantic}: 1 = MiniLM active, 0 = lexical hashing — a live query. */
+    static void registerSemanticGauge(io.micrometer.core.instrument.MeterRegistry metrics, boolean semantic) {
+        io.micrometer.core.instrument.Gauge
+                .builder("gateway.cache.embedder.semantic", () -> semantic ? 1 : 0)
+                .description("1 = semantic MiniLM embedder active; 0 = lexical hashing (false-positive-prone)")
+                .register(metrics);
     }
 
     // ── HitVerifier (L2 false-positive guard) ─────────────────────────────────────

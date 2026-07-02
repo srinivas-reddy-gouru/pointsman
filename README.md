@@ -42,7 +42,8 @@ curl -X POST localhost:8080/v1/chat/completions \
 - [x] Monorepo scaffold
 - [x] OpenAI-compatible `/v1/chat/completions` proxy (sync + SSE streaming)
 - [x] Multi-provider: OpenAI + Anthropic + Ollama with fallback + circuit breaking
-- [x] Two-tier semantic cache: exact (SHA-256) + semantic (vector KNN), contract-scoped & tenant-isolated, with hit verification and refresh-on-hit TTL — swappable in-process ⇄ Redis Stack + MiniLM backends (dependency-free by default)
+- [x] Two-tier semantic cache: exact (SHA-256) + semantic (vector KNN), contract-scoped & tenant-isolated, with hit verification and refresh-on-hit TTL — swappable in-process ⇄ Redis Stack backends
+  - Embedder default is **semantic-when-possible**: MiniLM (all-MiniLM-L6-v2 ONNX) auto-loads at boot — first boot downloads `model.onnx` (~90 MB) + `tokenizer.json` from the Spring AI GitHub repo into `${java.io.tmpdir}/spring-ai-onnx-generative` (not durable across tmp cleanup). If the model can't load, the cache falls back to the lexical hashing embedder **loudly** (boot WARN + `gateway.cache.embedder.semantic` gauge = 0); set `illg.cache.require-semantic=true` to refuse the degradation and fail the boot instead. Offline/deterministic deployments: bake the two artifacts into the image and point `illg.cache.minilm.model-uri` / `illg.cache.minilm.tokenizer-uri` at `file:`/`classpath:` resources — used as-is, no network.
 - [x] API keys on a 4-level identity chain with hard budget enforcement (four-dimension rate limiting: RPM / TPM / concurrency / budget, on Redis + Lua)
   - Ops note: run the counter Redis with **AOF persistence** — it bounds budget-counter exposure to deliberate flushes; a data-loss event forgives at most one budget window (default 1 day) while the usage ledger keeps the durable record
 - [ ] Bandit policy service: Thompson Sampling + ε-greedy (Week 8)
