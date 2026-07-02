@@ -1,0 +1,58 @@
+package io.illg.gateway.cache.embed;
+
+import io.illg.gateway.cache.CacheProperties;
+import io.illg.gateway.cache.CacheThresholds;
+import io.illg.gateway.cache.SemanticCache;
+import io.illg.gateway.cache.index.InMemoryVectorIndex;
+import io.illg.gateway.cache.store.CaffeineResponseStore;
+import io.illg.gateway.cache.verify.AcceptingHitVerifier;
+import org.junit.jupiter.api.Test;
+import org.springframework.mock.env.MockEnvironment;
+
+import java.time.Duration;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The embedder-drift guard across the hashing↔MiniLM switch (including the auto-detect FALLBACK
+ * path): both embedders share dimension 384 (a deliberate drop-in), so the ONLY thing separating
+ * their L2 namespaces is the {@code id()} folded into {@link SemanticCache#embedderFingerprint()}.
+ * If the ids ever collided, a deployment that flips — or falls back — between embedders would serve
+ * vectors computed under the other: lexical vectors answering semantic queries, silently.
+ */
+class EmbedderFingerprintTest {
+
+    @Test
+    void hashingAndMiniLmProduceDisjointFingerprintsDespiteSharingTheDimension() {
+        HashingTextEmbedder hashing = new HashingTextEmbedder();
+        // The model is irrelevant to the identity contract (namespace/id/dimension are constants);
+        // null keeps this test free of the ~90 MB ONNX artifact, per the fast-suite constraint.
+        MiniLmTextEmbedder minilm = new MiniLmTextEmbedder(null);
+
+        // Same dimension — the whole point of the drop-in — so dimension alone CANNOT partition.
+        assertThat(hashing.dimension()).isEqualTo(384);
+        assertThat(minilm.dimension()).isEqualTo(384);
+        assertThat(hashing.namespace()).isEqualTo(minilm.namespace());   // both "text"
+
+        // The id is the partitioning signal.
+        assertThat(hashing.id()).isNotEqualTo(minilm.id());
+
+        // And it flows through the REAL fingerprint (namespace:id:dimension) the L2 scope folds in.
+        assertThat(fingerprintOf(hashing)).isNotEqualTo(fingerprintOf(minilm));
+        assertThat(fingerprintOf(hashing)).isEqualTo("text:hashing-text-v1:384");
+        assertThat(fingerprintOf(minilm)).isEqualTo("text:minilm-all-MiniLM-L6-v2:384");
+    }
+
+    private static String fingerprintOf(ContentEmbedder embedder) {
+        CacheProperties props = new CacheProperties(true, "exact", "v1", 20, false,
+                new CacheProperties.L1(10_000, 15),
+                new CacheProperties.L2(24, 0.85),
+                java.util.Map.of("text", new CacheProperties.ModalityConfig(true, 0.92, embedder.id(), false)),
+                java.util.Map.of());
+        return new SemanticCache(List.of(embedder), new InMemoryVectorIndex(),
+                new CaffeineResponseStore(10, Duration.ofMinutes(1)), new AcceptingHitVerifier(),
+                new CacheThresholds(new MockEnvironment(), props), true, props)
+                .embedderFingerprint();
+    }
+}
