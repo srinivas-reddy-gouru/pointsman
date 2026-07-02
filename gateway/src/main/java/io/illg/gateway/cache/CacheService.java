@@ -45,6 +45,7 @@ public class CacheService {
     private final TemperatureCachePolicy temperaturePolicy;
     private final ContextResolver contextResolver;
     private final MeterRegistry metrics;
+    private final CacheHitSampler hitSampler;
     private final boolean singleFlightEnabled;
 
     public CacheService(CacheProperties props,
@@ -56,6 +57,7 @@ public class CacheService {
                         TemperatureCachePolicy temperaturePolicy,
                         ContextResolver contextResolver,
                         MeterRegistry metrics,
+                        CacheHitSampler hitSampler,
                         @org.springframework.beans.factory.annotation.Value(
                                 "${illg.cache.single-flight.enabled:true}") boolean singleFlightEnabled) {
         this.props = props;
@@ -69,6 +71,7 @@ public class CacheService {
         this.temperaturePolicy = temperaturePolicy;
         this.contextResolver = contextResolver;
         this.metrics = metrics;
+        this.hitSampler = hitSampler;
         this.singleFlightEnabled = singleFlightEnabled;
     }
 
@@ -118,7 +121,9 @@ public class CacheService {
             if (l1Hit != null && servableForMaxTokens(l1Hit, request.maxTokens())) {
                 metrics.counter("gateway.cache.hits", "source", "HIT-L1").increment();
                 recordTokensSaved(l1Hit);
-                return CacheResult.l1(l1Hit);
+                CacheResult r = CacheResult.l1(l1Hit);
+                hitSampler.onHit(request, tenantId, r, key);   // similarity metric + FP-grading sample
+                return r;
             }
 
             // L2 — semantic (gated). The context mode decides WHAT is embedded (latest user turn vs a
@@ -139,6 +144,8 @@ public class CacheService {
                         metrics.counter("gateway.cache.warn_band_hits").increment();
                     }
                     recordTokensSaved(r.response());
+                    hitSampler.onHit(request, tenantId, r,
+                            contractScope(request, ctx.scopeKey()));   // similarity metric + FP sample
                     return r;
                 }
             }
