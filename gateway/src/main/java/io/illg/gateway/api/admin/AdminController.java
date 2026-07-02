@@ -2,7 +2,10 @@ package io.illg.gateway.api.admin;
 
 import io.illg.gateway.identity.IdentityAdminService;
 import io.illg.gateway.tenancy.AdminAccountService;
+import io.illg.gateway.tenancy.AdminAuditEventRepository;
 import jakarta.validation.Valid;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -16,6 +19,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -52,10 +56,13 @@ public class AdminController {
 
     private final IdentityAdminService identityAdmin;
     private final AdminAccountService accounts;
+    private final AdminAuditEventRepository audits;
 
-    public AdminController(IdentityAdminService identityAdmin, AdminAccountService accounts) {
+    public AdminController(IdentityAdminService identityAdmin, AdminAccountService accounts,
+                           AdminAuditEventRepository audits) {
         this.identityAdmin = identityAdmin;
         this.accounts = accounts;
+        this.audits = audits;
     }
 
     // ── Organizations ───────────────────────────────────────────────────────────
@@ -113,6 +120,23 @@ public class AdminController {
             + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #org)")
     public IdentityAdminService.UsageSummary getUsage(@RequestParam UUID org) {
         return identityAdmin.usageSummary(org);
+    }
+
+    // ── Audit trail ────────────────────────────────────────────────────────────
+
+    /**
+     * The control-plane audit trail, newest first. Optional filters: {@code target} (a target id) and
+     * {@code since} (ISO-8601 instant). Example: {@code GET /admin/audit?target=<uuid>&since=2026-07-01T00:00:00Z}.
+     */
+    @GetMapping("/audit")
+    @PreAuthorize("hasRole('ADMIN')")
+    public List<AuditEventResponse> audit(@RequestParam(required = false) String target,
+                                          @RequestParam(required = false)
+                                          @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant since,
+                                          @RequestParam(defaultValue = "0") int page,
+                                          @RequestParam(defaultValue = "50") int size) {
+        return audits.search(target, since, PageRequest.of(page, Math.min(size, 200)))
+                .map(AuditEventResponse::from).getContent();
     }
 
     // ── User accounts ──────────────────────────────────────────────────────────

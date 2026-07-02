@@ -70,6 +70,7 @@ class IdentityFanOutTest {
     @Autowired AppRepository apps;
     @Autowired UserRepository users;
     @Autowired io.illg.gateway.tenancy.UsageEventRepository usageEvents;
+    @Autowired io.illg.gateway.tenancy.AdminAuditEventRepository auditEvents;
 
     private final ApiKeyFactory keyFactory = new ApiKeyFactory();
     private final JsonMapper json = JsonMapper.builder().addModule(new ParameterNamesModule()).build();
@@ -86,6 +87,7 @@ class IdentityFanOutTest {
         redisFactory.start();
         authRedis = new AuthRedis(redisFactory);
         admin = new IdentityAdminService(orgs, apps, users, apiKeys, keyFactory, usageEvents,
+                new io.illg.gateway.tenancy.AdminAuditor(auditEvents),
                 Optional.of(new IdentityInvalidator(authRedis)));
     }
 

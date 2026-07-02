@@ -1,5 +1,6 @@
 package io.illg.gateway.identity;
 
+import io.illg.gateway.tenancy.AdminAuditor;
 import io.illg.gateway.tenancy.AdminException;
 import io.illg.gateway.tenancy.BudgetReset;
 import org.springframework.http.HttpStatus;
@@ -49,17 +50,20 @@ public class IdentityAdminService {
     private final ApiKeyRepository apiKeys;
     private final ApiKeyFactory keyFactory;
     private final UsageEventRepository usageEvents;
+    private final AdminAuditor auditor;
     private final IdentityInvalidator invalidator;   // null when illg.redis.enabled=false → TTL backstop only
 
     public IdentityAdminService(OrganizationRepository organizations, AppRepository apps,
                                 UserRepository users, ApiKeyRepository apiKeys, ApiKeyFactory keyFactory,
-                                UsageEventRepository usageEvents, Optional<IdentityInvalidator> invalidator) {
+                                UsageEventRepository usageEvents, AdminAuditor auditor,
+                                Optional<IdentityInvalidator> invalidator) {
         this.organizations = organizations;
         this.apps = apps;
         this.users = users;
         this.apiKeys = apiKeys;
         this.keyFactory = keyFactory;
         this.usageEvents = usageEvents;
+        this.auditor = auditor;
         this.invalidator = invalidator.orElse(null);
     }
 
@@ -94,7 +98,9 @@ public class IdentityAdminService {
         org.setMaxBudget(l.budget());
         org.setConcurrencyLimit(l.concurrency());
         org.setBudgetWindow(l.budgetWindow());
-        return organizations.save(org);
+        Organization saved = organizations.save(org);
+        auditor.record("org.create", "ORGANIZATION", saved.getId(), detail("name", name));
+        return saved;
     }
 
     /** All organizations (the admin listing). */
@@ -146,6 +152,7 @@ public class IdentityAdminService {
         org.setBudgetWindow(l.budgetWindow());
         organizations.save(org);
         invalidateAfterCommit(apiKeys.findKeyHashesByOrgId(orgId));
+        auditor.record("org.update_limits", "ORGANIZATION", orgId, limitsDetail(l));
         return org;
     }
 
@@ -157,6 +164,8 @@ public class IdentityAdminService {
         org.setStatus(target);
         organizations.save(org);
         invalidateAfterCommit(apiKeys.findKeyHashesByOrgId(orgId));
+        auditor.record(target == AccountStatus.SUSPENDED ? "org.suspend" : "org.reactivate",
+                "ORGANIZATION", orgId, detail("name", org.getName()));
     }
 
     // ── apps ───────────────────────────────────────────────────────────────────
@@ -171,7 +180,9 @@ public class IdentityAdminService {
         app.setMaxBudget(l.budget());
         app.setConcurrencyLimit(l.concurrency());
         app.setBudgetWindow(l.budgetWindow());
-        return apps.save(app);
+        App saved = apps.save(app);
+        auditor.record("app.create", "APP", saved.getId(), detail("name", name, "org_id", str(orgId)));
+        return saved;
     }
 
     /** Suspends an app: every key beneath it resolves inactive once the fan-out lands. Idempotent. */
@@ -198,6 +209,7 @@ public class IdentityAdminService {
         app.setBudgetWindow(l.budgetWindow());
         apps.save(app);
         invalidateAfterCommit(apiKeys.findKeyHashesByAppId(appId));
+        auditor.record("app.update_limits", "APP", appId, limitsDetail(l));
         return app;
     }
 
@@ -209,6 +221,8 @@ public class IdentityAdminService {
         app.setStatus(target);
         apps.save(app);
         invalidateAfterCommit(apiKeys.findKeyHashesByAppId(appId));
+        auditor.record(target == AccountStatus.SUSPENDED ? "app.suspend" : "app.reactivate",
+                "APP", appId, detail("name", app.getName()));
     }
 
     // ── users ──────────────────────────────────────────────────────────────────
@@ -232,7 +246,10 @@ public class IdentityAdminService {
         user.setMaxBudget(l.budget());
         user.setConcurrencyLimit(l.concurrency());
         user.setBudgetWindow(l.budgetWindow());
-        return users.save(user);
+        User saved = users.save(user);
+        auditor.record("user.create", "USER",
+                saved.getId(), detail("email", email, "org_id", str(orgId), "app_id", str(appId)));
+        return saved;
     }
 
     /** Suspends a user: every key beneath them resolves inactive once the fan-out lands. Idempotent. */
@@ -259,6 +276,7 @@ public class IdentityAdminService {
         user.setBudgetWindow(l.budgetWindow());
         users.save(user);
         invalidateAfterCommit(apiKeys.findKeyHashesByUserId(userId));
+        auditor.record("user.update_limits", "USER", userId, limitsDetail(l));
         return user;
     }
 
@@ -270,6 +288,8 @@ public class IdentityAdminService {
         user.setStatus(target);
         users.save(user);
         invalidateAfterCommit(apiKeys.findKeyHashesByUserId(userId));
+        auditor.record(target == AccountStatus.SUSPENDED ? "user.suspend" : "user.reactivate",
+                "USER", userId, detail("email", user.getEmail()));
     }
 
     // ── keys ───────────────────────────────────────────────────────────────────
@@ -318,6 +338,9 @@ public class IdentityAdminService {
         key.setModelLimits(spec.modelLimits());
         key.setExpiresAt(spec.expiresAt());
         apiKeys.save(key);
+        auditor.record("key.issue", "API_KEY", key.getId(), detail("label", spec.label(),
+                "key_prefix", gen.keyPrefix(), "org_id", str(orgId), "app_id", str(appId),
+                "user_id", str(userId)));
         return new IssuedKey(gen.rawKey(), key);
     }
 
@@ -338,6 +361,7 @@ public class IdentityAdminService {
         key.setStatus(KeyStatus.REVOKED);
         apiKeys.save(key);
         invalidateAfterCommit(List.of(key.getKeyHash()));
+        auditor.record("key.revoke", "API_KEY", keyId, detail("label", key.getLabel()));
     }
 
     /** Suspends a key — a reversible hold, unlike {@link #revokeKey}. Only an ACTIVE key can be suspended. */
@@ -353,6 +377,7 @@ public class IdentityAdminService {
         key.setStatus(KeyStatus.SUSPENDED);
         apiKeys.save(key);
         invalidateAfterCommit(List.of(key.getKeyHash()));
+        auditor.record("key.suspend", "API_KEY", keyId, detail("label", key.getLabel()));
     }
 
     /** Reactivates a suspended key. REVOKED/EXPIRED are terminal — reactivation is refused, so a kill
@@ -369,6 +394,7 @@ public class IdentityAdminService {
         key.setStatus(KeyStatus.ACTIVE);
         apiKeys.save(key);
         invalidateAfterCommit(List.of(key.getKeyHash()));
+        auditor.record("key.reactivate", "API_KEY", keyId, detail("label", key.getLabel()));
     }
 
     /** Replaces the key's limit overrides with {@code limits} ({@code null} field = inherit); invalidates it. */
@@ -383,6 +409,7 @@ public class IdentityAdminService {
         // (No budget-window column on the key — the window comes from a parent at enforcement time.)
         apiKeys.save(key);
         invalidateAfterCommit(List.of(key.getKeyHash()));
+        auditor.record("key.update_limits", "API_KEY", keyId, limitsDetail(l));
         return key;
     }
 
@@ -394,6 +421,8 @@ public class IdentityAdminService {
         key.setModelLimits(modelLimits);
         apiKeys.save(key);
         invalidateAfterCommit(List.of(key.getKeyHash()));
+        auditor.record("key.update_models", "API_KEY", keyId, detail("allowed_models", allowedModels,
+                "model_limits", modelLimits == null ? null : modelLimits.keySet().stream().sorted().toList()));
         return key;
     }
 
@@ -424,6 +453,26 @@ public class IdentityAdminService {
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────
+
+    /** Null-tolerant key/value detail map (Map.of rejects nulls; audit detail is sparse by nature). */
+    private static Map<String, Object> detail(Object... kv) {
+        Map<String, Object> m = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < kv.length; i += 2) {
+            if (kv[i + 1] != null) {
+                m.put((String) kv[i], kv[i + 1]);
+            }
+        }
+        return m;
+    }
+
+    private static Map<String, Object> limitsDetail(LimitSpec l) {
+        return detail("rpm", l.rpm(), "tpm", l.tpm(), "budget", l.budget(),
+                "concurrency", l.concurrency(), "budget_window", l.budgetWindow());
+    }
+
+    private static String str(UUID id) {
+        return id == null ? null : id.toString();
+    }
 
     private ApiKey requireKey(UUID id) {
         return apiKeys.findById(id).orElseThrow(() -> AdminException.notFound("unknown key " + id));

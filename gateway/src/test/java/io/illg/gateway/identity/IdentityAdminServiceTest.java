@@ -57,6 +57,7 @@ class IdentityAdminServiceTest {
     @Autowired UserRepository users;
     @Autowired ApiKeyRepository apiKeys;
     @Autowired io.illg.gateway.tenancy.UsageEventRepository usageEvents;
+    @Autowired io.illg.gateway.tenancy.AdminAuditEventRepository auditEvents;
 
     private final ApiKeyFactory keyFactory = new ApiKeyFactory();
     private IdentityAdminService admin;
@@ -84,7 +85,8 @@ class IdentityAdminServiceTest {
     @BeforeEach
     void setUp() {
         recording = new RecordingInvalidator();
-        admin = new IdentityAdminService(orgs, apps, users, apiKeys, keyFactory, usageEvents, Optional.of(recording));
+        admin = new IdentityAdminService(orgs, apps, users, apiKeys, keyFactory, usageEvents,
+                new io.illg.gateway.tenancy.AdminAuditor(auditEvents), Optional.of(recording));
     }
 
     private IdentityResolver freshResolver() {
@@ -224,6 +226,72 @@ class IdentityAdminServiceTest {
         assertThat(recording.hashes).containsExactlyInAnyOrder(
                 viaUser.key().getKeyHash(), viaOrg.key().getKeyHash());
         assertThat(recording.hashes).doesNotContain(unrelated.key().getKeyHash());
+    }
+
+    // ── audit trail ──────────────────────────────────────────────────────────────
+
+    @Test
+    void everyMutationTypeWritesTheExpectedAuditRow() {
+        Organization org = admin.createOrganization("audit-org", LimitSpec.NONE);
+        App app = admin.createApp(org.getId(), "audit-app", LimitSpec.NONE);
+        User user = admin.createUser(null, app.getId(), "audit@x.com", LimitSpec.NONE);
+        IssuedKey key = admin.issueKey(new KeySpec("audit-key", user.getId(), null, null,
+                null, null, Map.of(), null));
+        admin.suspendOrganization(org.getId());
+        admin.reactivateOrganization(org.getId());
+        admin.updateKeyLimits(key.key().getId(), new LimitSpec(9, null, null, null, null));
+        admin.revokeKey(key.key().getId());
+
+        TestTransaction.flagForCommit();
+        TestTransaction.end();
+
+        // Other committed tests share this container — scope every assertion to THIS test's ids.
+        String keyId = key.key().getId().toString();
+        String orgId = org.getId().toString();
+        var rows = auditEvents.findAll();
+        assertThat(rows.stream().filter(e -> keyId.equals(e.getTargetId()))
+                .map(io.illg.gateway.tenancy.AdminAuditEvent::getAction))
+                .contains("key.issue", "key.update_limits", "key.revoke");
+        assertThat(rows.stream().filter(e -> orgId.equals(e.getTargetId()))
+                .map(io.illg.gateway.tenancy.AdminAuditEvent::getAction))
+                .contains("org.create", "org.suspend", "org.reactivate");
+        assertThat(rows.stream().map(io.illg.gateway.tenancy.AdminAuditEvent::getAction))
+                .contains("app.create", "user.create");
+
+        var issueRow = rows.stream()
+                .filter(e -> e.getAction().equals("key.issue") && keyId.equals(e.getTargetId()))
+                .findFirst().orElseThrow();
+        assertThat(issueRow.getTargetType()).isEqualTo("API_KEY");
+        assertThat(issueRow.getActor()).isEqualTo("system");   // no SecurityContext in this test
+        assertThat(issueRow.getDetail()).containsEntry("label", "audit-key");
+        // One real transition = one row (a same-state call early-returns before the audit).
+        long suspendRows = rows.stream()
+                .filter(e -> e.getAction().equals("org.suspend") && orgId.equals(e.getTargetId())).count();
+        assertThat(suspendRows).isEqualTo(1);
+    }
+
+    @Test
+    void aRolledBackMutationLeavesNoAuditRow() {
+        // The audit write joins the mutation's transaction (deliberately the OPPOSITE of the
+        // invalidator's after-commit timing): commit ⇒ both, rollback ⇒ neither.
+        Organization org = admin.createOrganization("rollback-org", LimitSpec.NONE);
+        admin.suspendOrganization(org.getId());
+        String orgId = org.getId().toString();
+
+        // In-transaction the rows are visible…
+        assertThat(auditEvents.findAll())
+                .filteredOn(e -> orgId.equals(e.getTargetId()))
+                .extracting(io.illg.gateway.tenancy.AdminAuditEvent::getAction)
+                .contains("org.create", "org.suspend");
+
+        // …then the transaction ROLLS BACK (TestTransaction.end() without flagForCommit).
+        TestTransaction.end();
+        TestTransaction.start();
+
+        assertThat(auditEvents.findAll())
+                .filteredOn(e -> orgId.equals(e.getTargetId()))
+                .as("a rolled-back mutation must leave no audit evidence")
+                .isEmpty();
     }
 
     @Test
