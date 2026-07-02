@@ -198,6 +198,8 @@ illg:
   #             model can't load — loudly: boot WARN + gauge gateway.cache.embedder.semantic=0.
   #           | minilm  → forced; a load failure fails the boot (actionable error)
   #           | hashing → forced lexical (false-positive-prone; boot WARN outside a test profile)
+  #             gauge=1 requires a passed readiness probe (one real embed); a warming/unproven
+  #             model means L2 lookups MISS — never lexical hits, never blocking.
   #   require-semantic: true → auto-detect load failure becomes a hard boot failure (regulated
   #             deployments that would rather not start than silently degrade). Default false.
   #   minilm.model-uri / minilm.tokenizer-uri: pre-provisioned artifacts for offline images

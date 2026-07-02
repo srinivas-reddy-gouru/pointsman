@@ -36,4 +36,16 @@ public interface ContentEmbedder {
      * incompatible ones (embedding-model drift — the #1 semantic-cache pitfall; see audit A-10).
      */
     String id();
+
+    /**
+     * Whether this embedder is warmed and safe to serve: its model is loaded <em>and</em> has produced
+     * one successful embedding. Everything embed-driven gates on this — a not-ready embedder means the
+     * L2 semantic cache MISSES (never a lexical-fallback hit, never a block, never a wait) and the
+     * {@code gateway.cache.embedder.semantic} gauge reads 0, so neither the cache nor the gauge can
+     * claim semantic matching before it actually works. Embedders with nothing to load (hashing) are
+     * born ready via this default.
+     */
+    default boolean ready() {
+        return true;
+    }
 }
