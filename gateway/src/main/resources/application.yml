@@ -172,6 +172,9 @@ illg:
     # Per-request X-Guardrails header (skip list / "none"). Off by default because it BYPASSES safety
     # controls - only enable behind auth / a trusted network, where the caller is trusted to set it.
     allow-request-override: false
+    # Durable guardrail evidence (guardrail_events): fraction of decisions recorded. Blocks are rare
+    # and high-value → default records every one; sample down for high-volume monitor flags/redactions.
+    audit-sample-rate: 1.0
     rules:
       # ── input ──
       allowed-models:      { enabled: true, mode: enforce, models: [] }          # empty = allow all models
@@ -205,6 +208,11 @@ illg:
     embedder: auto                     # auto (MiniLM, loud hashing fallback) | minilm | hashing
     model-key: exact                    # exact | family
     version: v1                         # key salt — bump to invalidate everything
+    # False-positive observability: this fraction of cache hits is durably sampled to
+    # cache_hit_samples for offline grading (scores/ids only — content stays out unless
+    # debug-sample-content is explicitly flipped on for a debugging window).
+    debug-sample-rate: 0.02
+    debug-sample-content: false
     min-prompt-chars: 20
     allow-nondeterministic-semantic: false   # legacy flag; superseded by temperature-mode (true ⇒ full)
 
