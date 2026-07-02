@@ -10,6 +10,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.hamcrest.Matchers.*;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -38,14 +39,20 @@ class DiagnosticsControllerTest {
     AuthProperties authProperties;
 
     @Test
-    void threadInfoReturns200() throws Exception {
+    void threadInfoRequiresAdmin() throws Exception {
         mockMvc.perform(get("/internal/thread-info"))
+               .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void threadInfoReturns200() throws Exception {
+        mockMvc.perform(get("/internal/thread-info").with(user("ops").roles("ADMIN")))
                .andExpect(status().isOk());
     }
 
     @Test
     void threadInfoResponseContainsAllRequiredFields() throws Exception {
-        mockMvc.perform(get("/internal/thread-info"))
+        mockMvc.perform(get("/internal/thread-info").with(user("ops").roles("ADMIN")))
                .andExpect(status().isOk())
                .andExpect(jsonPath("$.name").exists())
                .andExpect(jsonPath("$.isVirtual").exists())
@@ -55,28 +62,28 @@ class DiagnosticsControllerTest {
 
     @Test
     void threadInfoStateIsRunnable() throws Exception {
-        mockMvc.perform(get("/internal/thread-info"))
+        mockMvc.perform(get("/internal/thread-info").with(user("ops").roles("ADMIN")))
                .andExpect(status().isOk())
                .andExpect(jsonPath("$.state").value("RUNNABLE"));
     }
 
     @Test
     void threadInfoResponseIsJson() throws Exception {
-        mockMvc.perform(get("/internal/thread-info"))
+        mockMvc.perform(get("/internal/thread-info").with(user("ops").roles("ADMIN")))
                .andExpect(status().isOk())
                .andExpect(content().contentTypeCompatibleWith("application/json"));
     }
 
     @Test
     void threadInfoThreadIdIsPositive() throws Exception {
-        mockMvc.perform(get("/internal/thread-info"))
+        mockMvc.perform(get("/internal/thread-info").with(user("ops").roles("ADMIN")))
                .andExpect(status().isOk())
                .andExpect(jsonPath("$.threadId").value(greaterThan(0)));
     }
 
     @Test
     void threadInfoNameIsNotBlank() throws Exception {
-        mockMvc.perform(get("/internal/thread-info"))
+        mockMvc.perform(get("/internal/thread-info").with(user("ops").roles("ADMIN")))
                .andExpect(status().isOk())
                .andExpect(jsonPath("$.name").value(not(emptyString())));
     }

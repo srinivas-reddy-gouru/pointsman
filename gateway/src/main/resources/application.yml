@@ -80,10 +80,10 @@ management:
     env:
       post:
         enabled: true   # allow POST /actuator/env to set illg.cache.modalities.*.threshold live
-  metrics:
-    export:
-      prometheus:
-        enabled: true
+  prometheus:
+    metrics:
+      export:
+        enabled: true   # Boot 3 property name (management.metrics.export.* was the Boot 2 spelling)
 
 logging:
   pattern:
