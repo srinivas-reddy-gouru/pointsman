@@ -12,7 +12,7 @@ public class ModelAccessDeniedException extends GatewayException {
     public ModelAccessDeniedException(String model) {
         super(
             "This API key is not permitted to use model '" + model + "'",
-            null, model, 403, "permission_error", null);
+            null, model, 403, "permission_error", ErrorCodes.MODEL_ACCESS_DENIED, null);
     }
 
     /** A scope denial is the same at every provider — never retried. */

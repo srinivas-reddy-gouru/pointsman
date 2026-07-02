@@ -27,10 +27,16 @@ import java.util.Map;
  * {
  *   "error": {
  *     "message": "...",
- *     "type":    "rate_limit_error"
+ *     "type":    "rate_limit_error",
+ *     "param":   null,
+ *     "code":    "rate_limit_exceeded"
  *   }
  * }
  * </pre>
+ *
+ * <p>All four fields are always present ({@code param}/{@code code} as JSON {@code null} when
+ * inapplicable) — see {@link ErrorEnvelope}. {@code code} strings come from the one registry,
+ * {@link io.illg.gateway.exception.ErrorCodes}.
  *
  * <h2>Exception routing</h2>
  * <ol>
@@ -75,7 +81,8 @@ public class GatewayExceptionHandler {
                 + (ex.scope() != null ? " (" + ex.scope() + " scope)" : "") + ".";
         return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                 .headers(headers)
-                .body(Map.of("error", Map.of("message", msg, "type", "rate_limit_error")));
+                .body(ErrorEnvelope.of(msg, "rate_limit_error", null,
+                        io.illg.gateway.exception.ErrorCodes.RATE_LIMIT_EXCEEDED));
     }
 
     /**
@@ -118,7 +125,9 @@ public class GatewayExceptionHandler {
         return errorResponse(
                 HttpStatus.resolve(ex.getHttpStatus()),
                 ex.getMessage(),
-                ex.getErrorType());
+                ex.getErrorType(),
+                null,
+                ex.getCode());   // each typed exception declares its own (ErrorCodes), possibly null
     }
 
     // ── Control-plane (admin API) errors ───────────────────────────────────────
@@ -131,22 +140,23 @@ public class GatewayExceptionHandler {
     @ExceptionHandler(AdminException.class)
     public ResponseEntity<Map<String, Object>> handleAdmin(AdminException ex) {
         log.warn("Admin API error [{}]: {}", ex.getStatus().value(), ex.getMessage());
-        return errorResponse(ex.getStatus(), ex.getMessage(), ex.getType());
+        return errorResponse(ex.getStatus(), ex.getMessage(), ex.getType(), null, null);
     }
 
     // ── Request validation ─────────────────────────────────────────────────────
 
-    /** Validation failures on the request DTO — 400 Bad Request. */
+    /**
+     * Validation failures on the request DTO — 400 Bad Request. The offending field rides in
+     * {@code param} (the OpenAI contract for validation errors), not concatenated into the message.
+     */
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Map<String, Object>> handleValidation(MethodArgumentNotValidException ex) {
-        String firstMessage = ex.getBindingResult()
-                .getFieldErrors()
-                .stream()
-                .map(fe -> fe.getField() + ": " + fe.getDefaultMessage())
-                .findFirst()
-                .orElse("invalid request");
+        var firstError = ex.getBindingResult().getFieldErrors().stream().findFirst().orElse(null);
+        String message = firstError != null && firstError.getDefaultMessage() != null
+                ? firstError.getDefaultMessage() : "invalid request";
+        String param   = firstError != null ? firstError.getField() : null;
 
-        return errorResponse(HttpStatus.BAD_REQUEST, firstMessage, "invalid_request_error");
+        return errorResponse(HttpStatus.BAD_REQUEST, message, "invalid_request_error", param, null);
     }
 
     // ── HTTP status exceptions (e.g. 404 from controllers) ────────────────────
@@ -161,7 +171,7 @@ public class GatewayExceptionHandler {
         HttpStatus status = HttpStatus.resolve(ex.getStatusCode().value());
         if (status == null) status = HttpStatus.INTERNAL_SERVER_ERROR;
         String type = status.is4xxClientError() ? "invalid_request_error" : "provider_error";
-        return errorResponse(status, ex.getReason() != null ? ex.getReason() : ex.getMessage(), type);
+        return errorResponse(status, ex.getReason() != null ? ex.getReason() : ex.getMessage(), type, null, null);
     }
 
     // ── Spring Security exceptions ──────────────────────────────────────────────
@@ -174,7 +184,7 @@ public class GatewayExceptionHandler {
      */
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<Map<String, Object>> handleAccessDenied(AccessDeniedException ex) {
-        return errorResponse(HttpStatus.FORBIDDEN, "Access denied", "permission_error");
+        return errorResponse(HttpStatus.FORBIDDEN, "Access denied", "permission_error", null, null);
     }
 
     // ── Catch-all ──────────────────────────────────────────────────────────────
@@ -195,7 +205,8 @@ public class GatewayExceptionHandler {
     public ResponseEntity<Map<String, Object>> handleUnknownPath(
             org.springframework.web.servlet.resource.NoResourceFoundException ex) {
         log.debug("Unknown path: /{}", ex.getResourcePath());
-        return errorResponse(HttpStatus.NOT_FOUND, "Unknown path: /" + ex.getResourcePath(), "not_found_error");
+        return errorResponse(HttpStatus.NOT_FOUND, "Unknown path: /" + ex.getResourcePath(),
+                "not_found_error", null, io.illg.gateway.exception.ErrorCodes.NOT_FOUND);
     }
 
     @ExceptionHandler(Exception.class)
@@ -203,15 +214,15 @@ public class GatewayExceptionHandler {
         log.error("Unexpected gateway exception — provider layer should have mapped this", ex);
         return errorResponse(HttpStatus.BAD_GATEWAY,
                 "The upstream provider returned an error: " + ex.getMessage(),
-                "provider_error");
+                "provider_error", null, null);
     }
 
     // ── Helper ────────────────────────────────────────────────────────────────
 
     private static ResponseEntity<Map<String, Object>> errorResponse(
-            HttpStatus status, String message, String type) {
+            HttpStatus status, String message, String type, String param, String code) {
         if (status == null) status = HttpStatus.BAD_GATEWAY;
         return ResponseEntity.status(status)
-                .body(Map.of("error", Map.of("message", message, "type", type)));
+                .body(ErrorEnvelope.of(message, type, param, code));
     }
 }

@@ -16,7 +16,7 @@ public class GuardrailViolationException extends GatewayException {
 
     public GuardrailViolationException(String guardrailName, String message) {
         super("Request rejected by gateway guardrail [" + guardrailName + "]: " + message,
-                null, null, 400, "invalid_request_error", null);
+                null, null, 400, "invalid_request_error", io.illg.gateway.exception.ErrorCodes.GUARDRAIL_VIOLATION, null);
         this.guardrailName = guardrailName;
     }
 

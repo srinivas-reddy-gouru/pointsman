@@ -254,10 +254,10 @@ class ModelRouterTest {
                 .thenThrow(new RateLimitException("anthropic", PROPS.anthropicFallbackModel(), null));
         when(ollamaProvider.complete(ollamaReq)).thenThrow(lastError);
 
+        // The last TYPED failure is rethrown as-is (not flattened into a generic wrapper), so the
+        // client's envelope keeps the real status/type/code — here a 429 rate_limit_error.
         assertThatThrownBy(() -> router.complete(openAiReq))
-                .isInstanceOf(RuntimeException.class)
-                .hasMessageContaining("All routing candidates exhausted")
-                .hasCause(lastError); // the last failure is not swallowed
+                .isSameAs(lastError);
 
         // Every provider in the chain was genuinely attempted.
         verify(openAiProvider).complete(openAiReq);
