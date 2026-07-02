@@ -12,7 +12,7 @@ public class ModelNotFoundException extends GatewayException {
     public ModelNotFoundException(String provider, String model, Throwable cause) {
         super(
             "Model '" + model + "' not found at provider '" + provider + "'",
-            provider, model, 404, "not_found_error", cause);
+            provider, model, 404, "not_found_error", ErrorCodes.MODEL_NOT_FOUND, cause);
     }
 
     /** Retryable — a different provider may offer the substituted fallback model. */

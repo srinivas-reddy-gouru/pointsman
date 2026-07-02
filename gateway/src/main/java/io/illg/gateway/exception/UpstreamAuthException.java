@@ -26,7 +26,7 @@ public class UpstreamAuthException extends GatewayException {
     public UpstreamAuthException(String provider, String model, Throwable cause) {
         super("Provider '" + provider + "' rejected the gateway's credentials — this is a gateway "
                         + "configuration issue, not a problem with your API key.",
-                provider, model, 502, "provider_error", cause);
+                provider, model, 502, "provider_error", ErrorCodes.PROVIDER_AUTH_MISCONFIGURED, cause);
     }
 
     /** Advance the chain: the next candidate authenticates with a different (its own) credential. */

@@ -17,7 +17,7 @@ public class ProviderTimeoutException extends GatewayException {
     public ProviderTimeoutException(String provider, String model, Throwable cause) {
         super(
             "Request to provider '" + provider + "' timed out for model '" + model + "'",
-            provider, model, 408, "timeout_error", cause);
+            provider, model, 408, "timeout_error", ErrorCodes.PROVIDER_TIMEOUT, cause);
     }
 
     @Override

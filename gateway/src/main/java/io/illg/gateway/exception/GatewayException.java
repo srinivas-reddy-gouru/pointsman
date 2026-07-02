@@ -47,6 +47,13 @@ public abstract class GatewayException extends RuntimeException {
      */
     private final String errorType;
 
+    /**
+     * Machine-readable sub-classification for the envelope's {@code code} field — one of
+     * {@link ErrorCodes}, or {@code null} when no sub-classification applies (the field is still
+     * emitted as JSON {@code null}, matching the OpenAI/LiteLLM four-field shape).
+     */
+    private final String code;
+
     protected GatewayException(
             String message,
             String provider,
@@ -54,11 +61,23 @@ public abstract class GatewayException extends RuntimeException {
             int httpStatus,
             String errorType,
             Throwable cause) {
+        this(message, provider, model, httpStatus, errorType, null, cause);
+    }
+
+    protected GatewayException(
+            String message,
+            String provider,
+            String model,
+            int httpStatus,
+            String errorType,
+            String code,
+            Throwable cause) {
         super(message, cause);
         this.provider   = provider;
         this.model      = model;
         this.httpStatus = httpStatus;
         this.errorType  = errorType;
+        this.code       = code;
     }
 
     // ── Accessors ──────────────────────────────────────────────────────────────
@@ -67,6 +86,7 @@ public abstract class GatewayException extends RuntimeException {
     public String getModel()     { return model;       }
     public int    getHttpStatus(){ return httpStatus;  }
     public String getErrorType() { return errorType;   }
+    public String getCode()      { return code;        }
 
     /**
      * Whether the {@link io.illg.gateway.routing.ModelRouter} should attempt the next provider

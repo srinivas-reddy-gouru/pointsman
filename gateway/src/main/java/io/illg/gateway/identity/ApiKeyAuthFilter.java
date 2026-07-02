@@ -74,6 +74,7 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
         if (rawKey == null) {
             if (requireKey) {
                 writeError(response, HttpStatus.UNAUTHORIZED, "authentication_error",
+                        io.illg.gateway.exception.ErrorCodes.INVALID_API_KEY,
                         "Missing API key. Provide a key as 'Authorization: Bearer sk-illg-...'.");
                 return;
             }
@@ -90,18 +91,20 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
             // Identity store (Postgres/Redis) unavailable → 503, NOT 401. The load-bearing distinction:
             // a DB outage must degrade to "retry later", never "your key is invalid".
             log.warn("Identity resolution failed (infra) — returning 503: {}", infraDown.toString());
-            writeError(response, HttpStatus.SERVICE_UNAVAILABLE, "service_unavailable",
+            writeError(response, HttpStatus.SERVICE_UNAVAILABLE, "service_unavailable", null,
                     "Authentication is temporarily unavailable. Please retry shortly.");
             return;
         }
 
         if (resolved.isEmpty()) {                       // unknown key (present but not found)
-            writeError(response, HttpStatus.UNAUTHORIZED, "authentication_error", "Invalid API key.");
+            writeError(response, HttpStatus.UNAUTHORIZED, "authentication_error",
+                    io.illg.gateway.exception.ErrorCodes.INVALID_API_KEY, "Invalid API key.");
             return;
         }
         IdentityBundle identity = resolved.get();
         if (!identity.active()) {                       // revoked / expired / suspended-or-missing parent
             writeError(response, HttpStatus.UNAUTHORIZED, "authentication_error",
+                    io.illg.gateway.exception.ErrorCodes.INVALID_API_KEY,
                     "Revoked, expired, or suspended API key.");
             return;
         }
@@ -138,11 +141,11 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
         return token.isEmpty() ? null : token;
     }
 
-    private void writeError(HttpServletResponse response, HttpStatus status, String type, String message)
-            throws IOException {
+    private void writeError(HttpServletResponse response, HttpStatus status, String type, String code,
+                            String message) throws IOException {
         response.setStatus(status.value());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         objectMapper.writeValue(response.getWriter(),
-                Map.of("error", Map.of("message", message, "type", type)));
+                io.illg.gateway.api.ErrorEnvelope.of(message, type, null, code));
     }
 }

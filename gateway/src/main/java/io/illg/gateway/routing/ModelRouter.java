@@ -244,6 +244,12 @@ public class ModelRouter {
                 deploymentRegistry.finished(candidate.id(), millisSince(startNanos), success);
             }
         }
+        if (lastException instanceof io.illg.gateway.exception.GatewayException ge) {
+            // Preserve the typed contract: the client gets the last candidate's real status/type/code
+            // (429 rate_limit_error, 502 provider_auth_misconfigured, ...) instead of everything
+            // flattening into the generic 502 wrapper below.
+            throw ge;
+        }
         throw new RuntimeException("All routing candidates exhausted. Last error: "
                 + (lastException != null ? lastException.getMessage() : "unknown"), lastException);
     }

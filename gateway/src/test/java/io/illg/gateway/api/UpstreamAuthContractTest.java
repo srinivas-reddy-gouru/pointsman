@@ -109,6 +109,9 @@ class UpstreamAuthContractTest {
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
         JsonNode error = json.readTree(res.getBody()).path("error");
         assertThat(error.path("type").asText()).isEqualTo("provider_error");
+        assertThat(error.path("code").asText()).isEqualTo("provider_auth_misconfigured");
+        assertThat(error.has("param")).isTrue();          // four-field shape: present…
+        assertThat(error.get("param").isNull()).isTrue(); // …but null when inapplicable
         assertThat(res.getBody())
                 .doesNotContain(LEAK_MARKER)
                 .doesNotContain("Incorrect API key")
