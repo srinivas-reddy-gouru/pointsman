@@ -81,7 +81,7 @@ class FlywayValidateBootTest {
         List<String> applied = jdbc.queryForList(
                 "select version from flyway_schema_history where success order by installed_rank",
                 String.class);
-        assertThat(applied).containsExactly("1", "2");
+        assertThat(applied).containsExactly("1", "2", "3");
 
         // The migrated schema serves the real path: exotic column types round-trip.
         Organization org = admin.createOrganization("boot-proof",
@@ -100,6 +100,12 @@ class FlywayValidateBootTest {
         assertThat(bundle.modelLimits()).containsEntry("gpt-4o-mini", new ModelLimit(80, 20_000)); // JSONB
         assertThat(issued.key().getLabel()).isEqualTo("boot-key");
         assertThat(issued.key().getCreatedAt()).isNotNull();                        // TIMESTAMPTZ
+
+        // V3: the audited mutation above landed rows on the Flyway-created admin_audit_events (JSONB detail).
+        Integer auditRows = jdbc.queryForObject(
+                "select count(*) from admin_audit_events where target_id = ? and action = 'org.create'",
+                Integer.class, org.getId().toString());
+        assertThat(auditRows).isEqualTo(1);
     }
 
     @Test

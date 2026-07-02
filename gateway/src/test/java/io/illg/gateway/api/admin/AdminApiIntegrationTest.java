@@ -49,10 +49,13 @@ class AdminApiIntegrationTest {
     ApiKeyRepository keys;
     @Autowired
     PasswordEncoder passwordEncoder;
+    @Autowired
+    io.illg.gateway.tenancy.AdminAuditEventRepository audits;
 
     @BeforeEach
     void seedAdmin() {
         // Isolate each test: no leftover rows, exactly one known admin to authenticate as.
+        audits.deleteAll();
         keys.deleteAll();
         orgs.deleteAll();
         users.deleteAll();
@@ -130,6 +133,20 @@ class AdminApiIntegrationTest {
         List<Map<String, Object>> allUsers = admin.getForEntity(url("/admin/users"), List.class).getBody();
         assertThat(allUsers).extracting(u -> u.get("username")).contains("admin", "alice");
         assertThat(allUsers).allSatisfy(u -> assertThat(u).doesNotContainKey("password_hash"));
+
+        // 6. Every mutation above left an audit row attributed to the authenticated admin, and the
+        //    trail is readable (ADMIN-only) with target filtering.
+        List<Map<String, Object>> keyTrail =
+                admin.getForEntity(url("/admin/audit?target=" + keyId), List.class).getBody();
+        assertThat(keyTrail).extracting(e -> e.get("action"))
+                .containsExactly("key.revoke", "key.issue");             // newest first
+        assertThat(keyTrail).allSatisfy(e -> assertThat(e.get("actor")).isEqualTo("admin"));
+
+        List<Map<String, Object>> fullTrail = admin.getForEntity(url("/admin/audit"), List.class).getBody();
+        assertThat(fullTrail).extracting(e -> e.get("action"))
+                .contains("org.create", "key.issue", "key.revoke", "account.create");
+        assertThat(rest.getForEntity(url("/admin/audit"), Map.class).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);                     // trail itself is ADMIN-only
     }
 
     @Test

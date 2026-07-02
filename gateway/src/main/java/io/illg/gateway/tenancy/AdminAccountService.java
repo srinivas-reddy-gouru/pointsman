@@ -4,7 +4,9 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -18,10 +20,13 @@ public class AdminAccountService {
 
     private final AdminAccountRepository users;
     private final PasswordEncoder passwordEncoder;
+    private final AdminAuditor auditor;
 
-    public AdminAccountService(AdminAccountRepository users, PasswordEncoder passwordEncoder) {
+    public AdminAccountService(AdminAccountRepository users, PasswordEncoder passwordEncoder,
+                               AdminAuditor auditor) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
+        this.auditor = auditor;
     }
 
     /**
@@ -36,11 +41,19 @@ public class AdminAccountService {
             throw AdminException.conflict("An account named '" + username + "' already exists");
         }
         Role effectiveRole = role == null ? Role.ADMIN : role;
-        return users.save(new AdminAccount(
+        AdminAccount saved = users.save(new AdminAccount(
                 username,
                 passwordEncoder.encode(rawPassword),
                 effectiveRole,
                 orgId));
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("username", username);
+        detail.put("role", effectiveRole.name());
+        if (orgId != null) {
+            detail.put("org_id", orgId.toString());
+        }
+        auditor.record("account.create", "ADMIN_ACCOUNT", saved.getId(), detail);
+        return saved;
     }
 
     @Transactional(readOnly = true)
@@ -59,9 +72,18 @@ public class AdminAccountService {
         if (enabled != null) {
             account.setEnabled(enabled);
         }
-        if (newRawPassword != null && !newRawPassword.isBlank()) {
+        boolean passwordChanged = newRawPassword != null && !newRawPassword.isBlank();
+        if (passwordChanged) {
             account.setPasswordHash(passwordEncoder.encode(newRawPassword));
         }
-        return users.save(account);
+        AdminAccount saved = users.save(account);
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("username", saved.getUsername());
+        if (enabled != null) {
+            detail.put("enabled", enabled);
+        }
+        detail.put("password_changed", passwordChanged);
+        auditor.record("account.update", "ADMIN_ACCOUNT", userId, detail);
+        return saved;
     }
 }
