@@ -1,0 +1,85 @@
+package io.illg.gateway.registry;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/**
+ * The DATA-PLANE view of the model registry: one immutable value built from a single control-plane
+ * read (Postgres) or the yaml seed, swapped whole into {@link ModelRegistry}. The request hot path
+ * reads ONLY this — never the registry tables — which is the plane-separation invariant that keeps a
+ * future physical control-plane split cheap.
+ *
+ * <p>Plain values only (no JPA types), defensively copied, safe to share across virtual threads.
+ *
+ * @param version           the {@code registry_version} this snapshot was built from; {@code -1}
+ *                          marks the yaml SEED (pre-registry — DB unreachable or table empty), so
+ *                          the {@code gateway.registry.version} gauge can't confuse "serving yaml"
+ *                          with "converged at version 0"
+ * @param models            canonical model id → entry (enabled rows only; disabled models are
+ *                          invisible to the data plane by construction)
+ * @param aliases           alias → canonical model id
+ * @param routingPatterns   compiled patterns in declaration order; DB-row patterns name their model,
+ *                          yaml-rule patterns name only a provider ({@code modelId} null)
+ * @param providerFallbacks provider name → its substitute model for the fallback chain. Phase 1
+ *                          sources this from yaml in BOTH build paths (a per-provider setting has no
+ *                          home in the {@code models} table; Phase 2's providers table takes it over)
+ */
+public record RegistrySnapshot(
+        long version,
+        Map<String, ModelEntry> models,
+        Map<String, String> aliases,
+        List<RoutingPattern> routingPatterns,
+        Map<String, String> providerFallbacks) {
+
+    /** Marks a yaml-seeded snapshot (DB unreachable or registry empty). */
+    public static final long SEED_VERSION = -1L;
+
+    public RegistrySnapshot {
+        models = Map.copyOf(models);
+        aliases = Map.copyOf(aliases);
+        routingPatterns = List.copyOf(routingPatterns);
+        providerFallbacks = Map.copyOf(providerFallbacks);
+    }
+
+    /** Everything the data plane needs to know about one model — a plain value, no JPA. */
+    public record ModelEntry(
+            String provider,
+            String modelId,
+            BigDecimal inputPer1k,
+            BigDecimal outputPer1k,
+            Integer contextWindow,
+            Integer maxOutput,
+            Map<String, Object> capabilities,
+            String fallbackModel,
+            Instant deprecatedAt,
+            List<String> tags) {
+
+        public ModelEntry {
+            capabilities = capabilities == null ? Map.of() : Map.copyOf(capabilities);
+            tags = tags == null ? List.of() : List.copyOf(tags);
+        }
+    }
+
+    /** One compiled routing pattern; {@code modelId} is null for yaml provider-level rules. */
+    public record RoutingPattern(Pattern pattern, String provider, String modelId) { }
+
+    /** Canonicalises an id-or-alias: alias → its model id; unknown ids pass through unchanged. */
+    public String resolve(String idOrAlias) {
+        if (idOrAlias == null) {
+            return null;
+        }
+        return aliases.getOrDefault(idOrAlias, idOrAlias);
+    }
+
+    /** The entry for an id-or-alias, or null when the registry doesn't know the model. */
+    public ModelEntry entry(String idOrAlias) {
+        return models.get(resolve(idOrAlias));
+    }
+
+    public boolean isSeed() {
+        return version == SEED_VERSION;
+    }
+}
