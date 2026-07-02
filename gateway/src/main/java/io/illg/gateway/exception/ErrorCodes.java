@@ -28,6 +28,8 @@ public final class ErrorCodes {
     public static final String PROVIDER_TIMEOUT            = "provider_timeout";
     public static final String PROVIDER_UNAVAILABLE        = "provider_unavailable";
     public static final String MODEL_ACCESS_DENIED         = "model_access_denied";
+    /** The gateway's global intake ceiling shed this request before any work was done. */
+    public static final String OVERLOADED                  = "overloaded";
 
     private ErrorCodes() { }
 }
