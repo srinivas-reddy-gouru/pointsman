@@ -116,6 +116,19 @@ class ActuatorAndInternalSecurityTest {
                 .isEqualTo(HttpStatus.OK);
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void unknownPathsAre404NotFoundNot502ProviderError() {
+        // Route-scanning bots and typo'd URLs must not count as provider errors in the alerting signal.
+        // (/v1/** is permitAll, so the request reaches routing and misses — the pre-fix behavior was a
+        // 502 provider_error from the catch-all swallowing NoResourceFoundException.)
+        var resp = rest.getForEntity(url("/v1/definitely-not-a-real-endpoint"), Map.class);
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        Map<String, Object> error = (Map<String, Object>) resp.getBody().get("error");
+        assertThat(error.get("type")).isEqualTo("not_found_error");
+        assertThat(error.get("type")).isNotEqualTo("provider_error");
+    }
+
     private static HttpEntity<Map<String, String>> envBody(String name, String value) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);

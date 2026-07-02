@@ -15,6 +15,10 @@ import java.util.Map;
  *
  * <p>The actor is the authenticated admin's username from the {@link SecurityContextHolder};
  * {@code "system"} when none is present (startup seeding, tests).
+ *
+ * <p><b>Accepted scope — mutations only:</b> a denied action (403 from {@code @PreAuthorize}, a 409
+ * status-model rejection, a failed login) leaves no row; the trail answers "who changed what", not
+ * "who tried". Auditing denied admin actions is a recorded v0.2 item (docs/ROADMAP.md).
  */
 @Component
 public class AdminAuditor {

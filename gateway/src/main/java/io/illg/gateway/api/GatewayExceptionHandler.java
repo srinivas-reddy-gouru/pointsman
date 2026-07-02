@@ -186,6 +186,18 @@ public class GatewayExceptionHandler {
      * In practice this should rarely fire — every provider call is wrapped by
      * {@link io.illg.gateway.exception.ProviderExceptionMapper}.
      */
+    /**
+     * Unknown paths are a plain 404 {@code not_found_error} — NOT the 502 {@code provider_error}
+     * catch-all below. This matters beyond cosmetics: route-scanning bots and typo'd URLs were being
+     * counted as provider errors, polluting the error-rate signal alerting is built on.
+     */
+    @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
+    public ResponseEntity<Map<String, Object>> handleUnknownPath(
+            org.springframework.web.servlet.resource.NoResourceFoundException ex) {
+        log.debug("Unknown path: /{}", ex.getResourcePath());
+        return errorResponse(HttpStatus.NOT_FOUND, "Unknown path: /" + ex.getResourcePath(), "not_found_error");
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleGeneric(Exception ex) {
         log.error("Unexpected gateway exception — provider layer should have mapped this", ex);
