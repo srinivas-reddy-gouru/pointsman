@@ -36,11 +36,13 @@ class GatewayExceptionHandlerTest {
     }
 
     @Test
-    void authenticationExceptionMapsTo401WithAuthenticationErrorType() {
-        var response = handler.handleGatewayException(new AuthenticationException(PROVIDER, MODEL, null));
+    void upstreamAuthExceptionMapsTo502WithProviderErrorType() {
+        // Upstream 401 = the OPERATOR'S provider key failed, not the client's virtual key — the
+        // envelope must not claim authentication_error (client auth is the auth filter's 401).
+        var response = handler.handleGatewayException(new UpstreamAuthException(PROVIDER, MODEL, null));
 
-        assertStatus(response, HttpStatus.UNAUTHORIZED);
-        assertErrorType(response, "authentication_error");
+        assertStatus(response, HttpStatus.BAD_GATEWAY);
+        assertErrorType(response, "provider_error");
     }
 
     @Test

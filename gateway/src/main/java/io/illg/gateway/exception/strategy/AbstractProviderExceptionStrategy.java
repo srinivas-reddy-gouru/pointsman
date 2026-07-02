@@ -178,7 +178,7 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
     private GatewayException mapByStatus(
             int status, String body, String provider, String model, Throwable raw) {
         return switch (status) {
-            case 401, 403 -> new AuthenticationException(provider, model, raw);
+            case 401, 403 -> upstreamAuthRejected(provider, model, raw, Integer.toString(status), body);
             case 404      -> new ModelNotFoundException(provider, model, raw);
             case 408, 504 -> new ProviderTimeoutException(provider, model, raw);
             case 422      -> new InvalidRequestException(provider, model, raw);
@@ -231,7 +231,7 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
         }
         if (lower.contains("unauthorized") || lower.contains("invalid api key")
                 || lower.contains("authentication")) {
-            return new AuthenticationException(provider, model, raw);
+            return upstreamAuthRejected(provider, model, raw, "keyword-match", text);
         }
         if (lower.contains("not found") || lower.contains("model_not_found")
                 || lower.contains("not_found_error")) {
@@ -251,6 +251,21 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
         log.warn("[{}] no specific mapping found; defaulting to BadGatewayException. text={}",
                 provider, abbreviate(text));
         return new BadGatewayException(provider, model, raw);
+    }
+
+    /**
+     * Upstream 401/403: the provider rejected the <em>gateway's</em> credential — an operator-side
+     * configuration problem, never the client's. This is the one place the raw upstream detail is
+     * preserved, server-side at ERROR (the page-someone line): provider 401 bodies embed fragments
+     * of the failing operator key, so the client-facing {@link UpstreamAuthException} message is
+     * fixed and sanitized instead of echoing the cause.
+     */
+    private static GatewayException upstreamAuthRejected(
+            String provider, String model, Throwable raw, String upstreamStatus, String detail) {
+        log.error("[{}] provider rejected the gateway's credentials (upstream {}) — OPERATOR ACTION "
+                        + "REQUIRED: check this provider's API key/permissions. Upstream detail: {}",
+                provider, upstreamStatus, abbreviate(detail));
+        return new UpstreamAuthException(provider, model, raw);
     }
 
     // ── Shared utilities (accessible to subclasses) ───────────────────────────

@@ -18,27 +18,34 @@ class GatewayExceptionTest {
     private static final String   MODEL    = "gpt-4o-mini";
     private static final Throwable CAUSE   = new RuntimeException("upstream error");
 
-    // ── AuthenticationException — 401, not retryable ──────────────────────────
+    // ── UpstreamAuthException — 502 provider_error, retryable, sanitized ──────
 
     @Test
-    void authenticationException_http401_notRetryable() {
-        var ex = new AuthenticationException(PROVIDER, MODEL, CAUSE);
+    void upstreamAuthException_http502ProviderError_chainAdvancing() {
+        var ex = new UpstreamAuthException(PROVIDER, MODEL, CAUSE);
 
         assertThat(ex.getProvider()).isEqualTo(PROVIDER);
         assertThat(ex.getModel()).isEqualTo(MODEL);
-        assertThat(ex.getHttpStatus()).isEqualTo(401);
-        assertThat(ex.getErrorType()).isEqualTo("authentication_error");
-        assertThat(ex.isRetryable()).isFalse();
+        // The failed credential is the OPERATOR'S provider key, not the client's virtual key:
+        // 502 provider_error, never 401 (which would send SDKs into terminal auth handling).
+        assertThat(ex.getHttpStatus()).isEqualTo(502);
+        assertThat(ex.getErrorType()).isEqualTo("provider_error");
+        // Each provider authenticates with its own credential — the chain advances.
+        assertThat(ex.isRetryable()).isTrue();
         assertThat(ex.getCause()).isSameAs(CAUSE);
-        assertThat(ex.getMessage()).contains(PROVIDER);
+        assertThat(ex.getMessage()).contains(PROVIDER).contains("gateway configuration issue");
     }
 
     @Test
-    void authenticationException_nullCause_usesDefaultMessage() {
-        var ex = new AuthenticationException(PROVIDER, MODEL, null);
+    void upstreamAuthException_messageIsSanitized_neverEchoesTheUpstreamBody() {
+        // Provider 401 bodies carry fragments of the failing (operator's) key — the client-facing
+        // message must be fixed, not concatenated from the cause.
+        var ex = new UpstreamAuthException(PROVIDER, MODEL, CAUSE);
+        assertThat(ex.getMessage()).doesNotContain(CAUSE.getMessage());
 
-        assertThat(ex.getMessage()).contains("invalid or missing API key");
-        assertThat(ex.getCause()).isNull();
+        var noCause = new UpstreamAuthException(PROVIDER, MODEL, null);
+        assertThat(noCause.getMessage()).isEqualTo(ex.getMessage());
+        assertThat(noCause.getCause()).isNull();
     }
 
     // ── RateLimitException — 429, retryable ───────────────────────────────────
@@ -185,7 +192,7 @@ class GatewayExceptionTest {
         assertThat(new ProviderTimeoutException(PROVIDER, MODEL, null).isRetryable()).isTrue();
 
         // Non-retryable
-        assertThat(new AuthenticationException(PROVIDER, MODEL, null).isRetryable()).isFalse();
+        assertThat(new UpstreamAuthException(PROVIDER, MODEL, null).isRetryable()).isTrue();
         assertThat(new ContextWindowExceededException(PROVIDER, MODEL, null).isRetryable()).isFalse();
         assertThat(new ContentPolicyException(PROVIDER, MODEL, null).isRetryable()).isFalse();
         assertThat(new InvalidRequestException(PROVIDER, MODEL, null).isRetryable()).isFalse();
