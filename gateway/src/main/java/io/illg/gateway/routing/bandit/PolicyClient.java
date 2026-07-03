@@ -105,21 +105,19 @@ public class PolicyClient {
     }
 
     /**
-     * Sends a reward update to the policy service (fire-and-forget, best-effort).
-     * Callers should invoke this from an {@code @Async} context so it's off the hot path.
+     * Sends one reward update, PROPAGATING failure — the bounded retry in {@code RewardReporter}
+     * owns the retry/drop decision (WP3 1d), so this must not swallow. The circuit breaker still
+     * wraps the call: a definitively-down learner fails fast, letting the reward queue drain by
+     * counted drops instead of waiting out timeouts item by item.
      */
-    public void reward(PolicyRewardRequest request) {
-        try {
-            circuitBreaker.executeRunnable(() ->
-                    webClient.post()
-                            .uri("/policy/reward")
-                            .bodyValue(request)
-                            .retrieve()
-                            .toBodilessEntity()
-                            .timeout(timeout.multipliedBy(4))  // reward has more time than decide
-                            .block());
-        } catch (Exception e) {
-            log.debug("PolicyClient.reward failed (non-fatal): {}", e.getMessage());
-        }
+    public void rewardOrThrow(PolicyRewardRequest request) {
+        circuitBreaker.executeRunnable(() ->
+                webClient.post()
+                        .uri("/policy/reward")
+                        .bodyValue(request)
+                        .retrieve()
+                        .toBodilessEntity()
+                        .timeout(timeout.multipliedBy(4))
+                        .block());
     }
 }

@@ -2,7 +2,7 @@ package io.illg.gateway.api;
 
 import io.illg.gateway.identity.IdentityBundle;
 import io.illg.gateway.identity.IdentityResolver;
-import io.illg.gateway.routing.bandit.PolicyClient;
+import io.illg.gateway.routing.bandit.RewardReporter;
 import io.illg.gateway.tenancy.AuthProperties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -41,19 +41,9 @@ class FeedbackControllerTest {
 
     @Autowired FeedbackController controller;
 
-    /**
-     * Reward dispatch is async (bounded single writer in the controller). Draining after EVERY test
-     * means no reward thread can cross a test boundary and land on the next test's reset mock —
-     * the exact order-dependent flake this replaces (verifyNoInteractions seeing a stray late call).
-     */
-    @org.junit.jupiter.api.AfterEach
-    void drainRewards() {
-        controller.awaitRewards();
-    }
-
     @MockitoBean IdentityResolver identityResolver;
     @MockitoBean AuthProperties   authProperties;
-    @MockitoBean PolicyClient     policyClient;
+    @MockitoBean RewardReporter   rewardReporter;
 
     @BeforeEach
     void setupAuth() {
@@ -115,11 +105,9 @@ class FeedbackControllerTest {
                 .content(body(decisionId, 1)))
                .andExpect(status().isAccepted());
 
-        controller.awaitRewards();   // deterministic drain, not a sleep
-        verify(policyClient).reward(argThat(r ->
-                r.decisionId().equals(decisionId)
-                && r.reward() == 1.0
-                && r.qualityScore() == 1.0));
+        // WP3 1d: dispatch is synchronous ENQUEUE into the reporter's bounded queue — the
+        // controller's contract is "hand the score to the reporter", verified directly.
+        verify(rewardReporter).reportFeedback(decisionId, 1.0);
     }
 
     @Test
@@ -131,11 +119,7 @@ class FeedbackControllerTest {
                 .content(body(decisionId, -1)))
                .andExpect(status().isAccepted());
 
-        controller.awaitRewards();   // deterministic drain, not a sleep
-        verify(policyClient).reward(argThat(r ->
-                r.decisionId().equals(decisionId)
-                && r.reward() == 0.0
-                && r.qualityScore() == 0.0));
+        verify(rewardReporter).reportFeedback(decisionId, 0.0);
     }
 
     // ── input validation ──────────────────────────────────────────────────────
@@ -238,16 +222,16 @@ class FeedbackControllerTest {
                .andExpect(status().isAccepted());
     }
 
-    // ── guard: bad input never reaches PolicyClient ────────────────────────────
+    // ── guard: bad input never reaches the reward queue ───────────────────────
 
     @Test
-    void invalidRatingDoesNotCallPolicyClient() throws Exception {
+    void invalidRatingDoesNotReachTheRewardQueue() throws Exception {
         mockMvc.perform(post("/v1/feedback")
                 .header("Authorization", "Bearer " + freshToken())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body("dec-006", 0)))
                .andExpect(status().isBadRequest());
 
-        verifyNoInteractions(policyClient);
+        verifyNoInteractions(rewardReporter);
     }
 }

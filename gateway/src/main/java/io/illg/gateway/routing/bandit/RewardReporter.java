@@ -1,91 +1,289 @@
 package io.illg.gateway.routing.bandit;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import io.github.resilience4j.core.IntervalFunction;
+import io.github.resilience4j.retry.Retry;
+import io.github.resilience4j.retry.RetryConfig;
 import io.illg.gateway.api.dto.Usage;
 import io.illg.gateway.registry.ModelRegistry;
+import io.illg.gateway.routing.RoutingOutcome;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.scheduling.annotation.Async;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.time.Duration;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Fires the reward update to the policy service after each provider response.
+ * Bounded reward dispatch (WP3 1d) — the same bounded-writer discipline as the cache's async
+ * store, the usage-ledger writer, and the intake gate, applied to the reward path.
  *
- * <p>Called from {@link io.illg.gateway.api.ChatCompletionsController} via
- * {@link #reportAsync} — the {@code @Async} annotation ensures it runs off the hot path.
- * Any failure is caught and logged; a reward miss never propagates to the caller.
+ * <p>Rewards flow through a BOUNDED queue consumed by one virtual thread that delivers to the
+ * policy service with BOUNDED retries (Resilience4j exponential backoff; the client's circuit
+ * breaker underneath makes a definitively-down learner fail fast, so the queue drains by counted
+ * drops instead of clogging). Everything is bounded, everything observable:
  *
- * <p>This bean only exists when {@code illg.bandit.enabled=true} — if the bandit is
- * disabled, the controller's {@code Optional<RewardReporter>} is empty and nothing is called.
+ * <ul>
+ *   <li><b>Overflow drops the NEWEST</b> (the offered reward), counted by provenance. Reasoning:
+ *       Beta posterior updates COMMUTE — α/β are order-independent sums, so a reward's information
+ *       does not decay on queue-lifetime timescales and "freshest first" buys nothing; keeping
+ *       already-admitted work honors the same admission semantics as the intake gate (shed at the
+ *       door, never evict admitted work); and a failed {@code offer} is non-blocking on the
+ *       request path, where drop-oldest would race the consumer.</li>
+ *   <li><b>Retries exhausted</b> drops with its own reason tag; a reward is never retried
+ *       unboundedly and never blocks the queue behind it beyond its backoff budget.</li>
+ *   <li><b>Graceful shutdown</b> drains best-effort within a deadline, then counts the remainder
+ *       as {@code reason=shutdown} — shutdown cannot hang on a dead learner.</li>
+ * </ul>
+ *
+ * <h2>Feedback correlation (resolves the 1b TODO)</h2>
+ * Bandit decision ids are gateway-minted since 1b, so the learner cannot correlate a bare
+ * {@code decision_id}. This class keeps a bounded, TTL'd memory of recent decisions
+ * (decisionId → sampling key + served arm + provenance); {@link #reportFeedback} looks the id up
+ * and enqueues a SELF-DESCRIBING quality reward — late feedback correlates for the memory window
+ * (default 15 min, vs the learner's old 30s pending-TTL). Unknown/expired ids are counted
+ * ({@code gateway.bandit.feedback.uncorrelated}) and dropped — observable, never silent.
+ *
+ * <p>This bean only exists when {@code illg.bandit.enabled=true}; callers hold it as
+ * {@code Optional<RewardReporter>}.
  */
 @Service
 @ConditionalOnProperty(name = "illg.bandit.enabled", havingValue = "true")
-public class RewardReporter {
+public class RewardReporter implements SmartLifecycle {
 
     private static final Logger log = LoggerFactory.getLogger(RewardReporter.class);
+
+    /** One queued reward: a request outcome (usage-based) or a feedback score (quality-based). */
+    private record PendingReward(String decisionId, String tenant, String taskType, String arm,
+                                 String provenance, long latencyMs, String model, Usage usage,
+                                 String finishReason, Double feedbackScore) {
+        boolean isFeedback() {
+            return feedbackScore != null;
+        }
+    }
+
+    /** What {@link #reportFeedback} needs to self-describe a late quality reward. */
+    private record CorrelationMemo(String samplingKey, String armId, String provenance) { }
 
     private final PolicyClient     policyClient;
     private final RewardComputer   rewardComputer;
     private final CostWindowBuffer costBuffer;
-    private final ModelRegistry registry;
+    private final ModelRegistry    registry;
+
+    private final ArrayBlockingQueue<PendingReward> queue;
+    private final Cache<String, CorrelationMemo> recentDecisions;
+    private final Retry retry;
+    private final long drainTimeoutMs;
+
+    private final Thread consumer;
+    private volatile boolean running = true;
+    private final AtomicBoolean delivering = new AtomicBoolean(false);
+    private final AtomicLong enqueued = new AtomicLong();
+    private final AtomicLong settled  = new AtomicLong();
+
+    private final Counter delivered;
+    private final Counter uncorrelatedFeedback;
+    private final MeterRegistry meters;
 
     public RewardReporter(PolicyClient policyClient, RewardComputer rewardComputer,
-                          CostWindowBuffer costBuffer, ModelRegistry registry) {
+                          CostWindowBuffer costBuffer, ModelRegistry registry,
+                          MeterRegistry meters,
+                          @Value("${illg.bandit.reward-queue-size:1000}") int queueSize,
+                          @Value("${illg.bandit.reward-retry-attempts:3}") int retryAttempts,
+                          @Value("${illg.bandit.reward-retry-backoff-ms:250}") long retryBackoffMs,
+                          @Value("${illg.bandit.reward-drain-timeout-ms:5000}") long drainTimeoutMs,
+                          @Value("${illg.bandit.decision-memory-ttl-min:15}") long memoryTtlMin,
+                          @Value("${illg.bandit.decision-memory-max:50000}") long memoryMax) {
         this.policyClient   = policyClient;
         this.rewardComputer = rewardComputer;
         this.costBuffer     = costBuffer;
         this.registry       = registry;
+        this.meters         = meters;
+        this.queue          = new ArrayBlockingQueue<>(queueSize);
+        this.drainTimeoutMs = drainTimeoutMs;
+        this.recentDecisions = Caffeine.newBuilder()
+                .maximumSize(memoryMax)
+                .expireAfterWrite(Duration.ofMinutes(memoryTtlMin))
+                .build();
+        this.retry = Retry.of("policy-reward", RetryConfig.custom()
+                .maxAttempts(retryAttempts)
+                .intervalFunction(IntervalFunction.ofExponentialBackoff(retryBackoffMs, 2.0))
+                .build());
+
+        this.delivered = Counter.builder("gateway.bandit.rewards.delivered")
+                .description("Rewards successfully delivered to the policy service")
+                .register(meters);
+        this.uncorrelatedFeedback = Counter.builder("gateway.bandit.feedback.uncorrelated")
+                .description("Feedback whose decision id was unknown/expired — dropped, counted")
+                .register(meters);
+        Gauge.builder("gateway.bandit.rewards.queue.depth", queue::size)
+                .description("Rewards waiting for dispatch (bounded)")
+                .register(meters);
+
+        this.consumer = Thread.ofVirtual().name("reward-dispatch").start(this::consumeLoop);
     }
 
+    // ── Producers (request path: enqueue-only, never blocks, never throws) ───
+
     /**
-     * Computes and sends the reward for a bandit decision, SELF-DESCRIBINGLY (WP3 1b): the wire
-     * carries (tenant, taskType, arm) split off the outcome's sampling key, so the learner
-     * attributes the reward to the arm that actually served with no pending-decision lookup.
-     *
-     * @param outcome      the request's routing outcome — gateway-minted decisionId, the arm that
-     *                     SERVED (router re-records on fallback), and the sampling key
-     * @param latencyMs    wall-clock milliseconds from bandit selection to response ready
-     * @param model        the concrete model that served the request (for cost lookup)
-     * @param usage        token counts; may be null for providers that don't return them
-     * @param finishReason the response's {@code finish_reason} field
+     * Enqueues the reward for a bandit-served request and remembers the decision for late
+     * feedback correlation. Bounded: on a full queue the reward is dropped and counted.
      */
-    @Async
-    public void reportAsync(io.illg.gateway.routing.RoutingOutcome outcome, long latencyMs,
+    public void reportAsync(RoutingOutcome outcome, long latencyMs,
                             String model, Usage usage, String finishReason) {
         String key = outcome.samplingKey();
-        // Keys are "{tenant}:{taskType}"; tenant ids (UUIDs / "_anon") never contain ':' but the
-        // arm ids do — split on the LAST colon.
         int cut = key == null ? -1 : key.lastIndexOf(':');
         String tenant = cut > 0 ? key.substring(0, cut) : null;
         String taskType = cut > 0 ? key.substring(cut + 1) : null;
-        reportAsync(outcome.decisionId(), latencyMs, model, usage, finishReason,
-                tenant, taskType, outcome.armId(), outcome.provenance());
+
+        recentDecisions.put(outcome.decisionId(),
+                new CorrelationMemo(key, outcome.armId(), outcome.provenance()));
+
+        offer(new PendingReward(outcome.decisionId(), tenant, taskType, outcome.armId(),
+                outcome.provenance(), latencyMs, model, usage, finishReason, null));
     }
 
-    private void reportAsync(String decisionId, long latencyMs,
-                             String model, Usage usage, String finishReason,
-                             String tenant, String taskType, String arm, String provenance) {
+    /**
+     * Correlates late feedback to a remembered decision and enqueues a self-describing quality
+     * reward. Returns false (and counts) when the decision id is unknown or expired.
+     */
+    public boolean reportFeedback(String decisionId, double score) {
+        CorrelationMemo memo = recentDecisions.getIfPresent(decisionId);
+        if (memo == null) {
+            uncorrelatedFeedback.increment();
+            log.debug("[feedback] uncorrelated decisionId={} (unknown or older than the memory TTL)",
+                    decisionId);
+            return false;
+        }
+        String key = memo.samplingKey();
+        int cut = key == null ? -1 : key.lastIndexOf(':');
+        offer(new PendingReward(decisionId,
+                cut > 0 ? key.substring(0, cut) : null,
+                cut > 0 ? key.substring(cut + 1) : null,
+                memo.armId(), memo.provenance(), 0L, null, null, null, score));
+        return true;
+    }
+
+    private void offer(PendingReward reward) {
+        if (!running || !queue.offer(reward)) {
+            dropped(running ? "overflow" : "shutdown", reward.provenance()).increment();
+            return;
+        }
+        enqueued.incrementAndGet();
+    }
+
+    private Counter dropped(String reason, String provenance) {
+        return Counter.builder("gateway.bandit.rewards.dropped")
+                .tag("reason", reason)
+                .tag("provenance", provenance == null ? "none" : provenance)
+                .description("Rewards dropped instead of delivered — bounded everything, observable always")
+                .register(meters);
+    }
+
+    // ── Consumer: one virtual thread, bounded retries per item ───────────────
+
+    private void consumeLoop() {
+        while (running || !queue.isEmpty()) {
+            try {
+                PendingReward pending = queue.poll(200, TimeUnit.MILLISECONDS);
+                if (pending == null) {
+                    continue;
+                }
+                delivering.set(true);
+                try {
+                    deliverWithRetry(pending);
+                } finally {
+                    delivering.set(false);
+                    settled.incrementAndGet();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        // Whatever remains after the drain deadline is dropped, visibly.
+        PendingReward remainder;
+        while ((remainder = queue.poll()) != null) {
+            dropped("shutdown", remainder.provenance()).increment();
+            settled.incrementAndGet();
+        }
+    }
+
+    private void deliverWithRetry(PendingReward p) {
         try {
-            int prompt     = usage != null ? usage.promptTokens()     : 0;
-            int completion = usage != null ? usage.completionTokens() : 0;
-            BigDecimal cost = registry.snapshot().cost(model, prompt, completion);
-
-            // Feed the sliding-window buffer so cost normalisation warms up over time.
-            costBuffer.record(cost.doubleValue());
-
-            double reward = rewardComputer.compute(latencyMs, cost.doubleValue(), finishReason);
-
-            policyClient.reward(new PolicyRewardRequest(
-                    decisionId, reward, latencyMs, cost.doubleValue(), null,
-                    tenant, taskType, arm, provenance));
-
-            log.debug("[bandit] reward sent: decisionId={} reward={:.3f} latency={}ms cost=${:.6f}",
-                    decisionId, reward, latencyMs, cost);
-
+            retry.executeRunnable(() -> policyClient.rewardOrThrow(buildRequest(p)));
+            delivered.increment();
         } catch (Exception e) {
-            log.debug("[bandit] reward reporting failed (non-fatal): {}", e.getMessage());
+            dropped("retries_exhausted", p.provenance()).increment();
+            log.debug("[bandit] reward dropped after bounded retries: decisionId={} ({})",
+                    p.decisionId(), e.getMessage());
+        }
+    }
+
+    private PolicyRewardRequest buildRequest(PendingReward p) {
+        if (p.isFeedback()) {
+            return new PolicyRewardRequest(p.decisionId(), p.feedbackScore(), 0L, 0.0,
+                    p.feedbackScore(), p.tenant(), p.taskType(), p.arm(), p.provenance());
+        }
+        int prompt     = p.usage() != null ? p.usage().promptTokens()     : 0;
+        int completion = p.usage() != null ? p.usage().completionTokens() : 0;
+        BigDecimal cost = registry.snapshot().cost(p.model(), prompt, completion);
+        costBuffer.record(cost.doubleValue());
+        double reward = rewardComputer.compute(p.latencyMs(), cost.doubleValue(), p.finishReason());
+        return new PolicyRewardRequest(p.decisionId(), reward, p.latencyMs(), cost.doubleValue(),
+                null, p.tenant(), p.taskType(), p.arm(), p.provenance());
+    }
+
+    // ── Lifecycle: graceful, bounded drain ────────────────────────────────────
+
+    @Override
+    public void stop() {
+        running = false;   // new offers now drop as reason=shutdown
+        long deadline = System.currentTimeMillis() + drainTimeoutMs;
+        while ((!queue.isEmpty() || delivering.get()) && System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        consumer.interrupt();   // cuts an in-backoff retry; the loop counts the remainder
+        try {
+            consumer.join(1_000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running;
+    }
+
+    @Override
+    public void start() {
+        // The consumer starts in the constructor; nothing to do here.
+    }
+
+    // ── Test seam (the awaitRewards pattern, generalized) ─────────────────────
+
+    /** Deterministic drain for tests: waits until every ACCEPTED reward is delivered or dropped. */
+    public void awaitIdle(Duration timeout) {
+        long deadline = System.currentTimeMillis() + timeout.toMillis();
+        while (settled.get() < enqueued.get() && System.currentTimeMillis() < deadline) {
+            Thread.onSpinWait();
         }
     }
 }

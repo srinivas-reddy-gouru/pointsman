@@ -25,7 +25,9 @@ class RewardReporterProvenanceTest {
             policyClient,
             new RewardComputer(2000, new CostWindowBuffer()),
             new CostWindowBuffer(),
-            TestRegistries.ofPricing(new PricingProperties(Map.of())));
+            TestRegistries.ofPricing(new PricingProperties(Map.of())),
+            new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
+            100, 3, 1, 1_000, 15, 1_000);
 
     @Test
     void uniformPriorRewardCarriesItsProvenanceAndTheServedArm() {
@@ -34,9 +36,10 @@ class RewardReporterProvenanceTest {
                 "tenant-42:code", BanditStrategy.PROVENANCE_UNIFORM_PRIOR);
 
         reporter.reportAsync(outcome, 120L, "claude-haiku-4-5", new Usage(10, 5, 15), "stop");
+        reporter.awaitIdle(java.time.Duration.ofSeconds(5));   // 1d: delivery rides the bounded queue
 
         ArgumentCaptor<PolicyRewardRequest> sent = ArgumentCaptor.forClass(PolicyRewardRequest.class);
-        verify(policyClient).reward(sent.capture());
+        verify(policyClient).rewardOrThrow(sent.capture());
         PolicyRewardRequest wire = sent.getValue();
         assertThat(wire.decisionId()).isEqualTo("gw-d-7");
         assertThat(wire.tenant()).isEqualTo("tenant-42");
@@ -52,9 +55,10 @@ class RewardReporterProvenanceTest {
                 "tenant-42:chat", BanditStrategy.PROVENANCE_POSTERIOR);
 
         reporter.reportAsync(outcome, 80L, "gpt-4o-mini", new Usage(10, 5, 15), "stop");
+        reporter.awaitIdle(java.time.Duration.ofSeconds(5));
 
         ArgumentCaptor<PolicyRewardRequest> sent = ArgumentCaptor.forClass(PolicyRewardRequest.class);
-        verify(policyClient).reward(sent.capture());
+        verify(policyClient).rewardOrThrow(sent.capture());
         assertThat(sent.getValue().decisionProvenance()).isEqualTo("posterior");
     }
 }
