@@ -1,11 +1,11 @@
 package io.illg.gateway.routing.bandit;
 
 import io.illg.gateway.api.dto.ChatMessage;
+import io.illg.gateway.routing.RoutingOutcome;
 import io.illg.gateway.routing.strategy.RouteCandidate;
 import io.illg.gateway.routing.strategy.RoutingContext;
 import io.illg.gateway.routing.strategy.RoutingDecision;
 import io.illg.gateway.routing.strategy.WeightedRandomStrategy;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -29,11 +29,6 @@ class BanditStrategyTest {
     private static final RoutingContext CTX = RoutingContext.of("chat-smart", "tenant-1",
             List.of(new ChatMessage("user", "Hello, how are you?")));
 
-    @BeforeEach
-    void clearThreadLocal() {
-        BanditStrategy.clearDecisionId();
-    }
-
     // ── Happy path ────────────────────────────────────────────────────────────
 
     @Test
@@ -50,15 +45,19 @@ class BanditStrategyTest {
     }
 
     @Test
-    void storesDecisionIdInThreadLocal() {
+    void policyDecisionYieldsARewardCorrelatableOutcome() {
         PolicyDecideResponse response = new PolicyDecideResponse(
                 "decision-xyz", B.id(), java.util.Map.of(A.id(), 0.4, B.id(), 0.6), true);
         when(policyClient.decide(any())).thenReturn(Optional.of(response));
 
-        strategy.select(CTX, List.of(A, B));
+        RoutingOutcome outcome = RoutingOutcome.from(strategy.select(CTX, List.of(A, B)), 42L);
 
-        assertThat(BanditStrategy.currentDecisionId()).isEqualTo("decision-xyz");
-        assertThat(BanditStrategy.callStartMs()).isNotNull();
+        // Same property the ThreadLocal used to carry, now on the explicit object the
+        // controller reads: the policy's decision_id reaches reward reporting.
+        assertThat(outcome.decisionId()).isEqualTo("decision-xyz");
+        assertThat(outcome.callStartMs()).isEqualTo(42L);
+        assertThat(outcome.armId()).isEqualTo(B.id());
+        assertThat(outcome.strategy()).isEqualTo(BanditStrategy.NAME);
     }
 
     @Test
@@ -76,8 +75,9 @@ class BanditStrategyTest {
 
         // Falls back to weighted-random — candidate is one of A or B.
         assertThat(List.of(A, B)).contains(decision.candidate());
-        // ThreadLocal is NOT set on fallback — so there's nothing to reward.
-        assertThat(BanditStrategy.currentDecisionId()).isNull();
+        // The fallback's outcome carries NO decisionId — so there's nothing to reward.
+        // (Same property the null ThreadLocal used to express.)
+        assertThat(RoutingOutcome.from(decision, 1L).decisionId()).isNull();
     }
 
     @Test
@@ -87,7 +87,7 @@ class BanditStrategyTest {
         RoutingDecision decision = strategy.select(CTX, List.of(A, B));
 
         assertThat(List.of(A, B)).contains(decision.candidate());
-        assertThat(BanditStrategy.currentDecisionId()).isNull();
+        assertThat(RoutingOutcome.from(decision, 1L).decisionId()).isNull();
     }
 
     @Test
@@ -98,24 +98,12 @@ class BanditStrategyTest {
 
         RoutingDecision decision = strategy.select(CTX, List.of(A, B));
 
-        // Falls back to weighted-random for the unknown choice
+        // Falls back to weighted-random for the unknown choice — but the decision is still the
+        // BANDIT's (policy issued the id), so it stays reward-correlatable: today's behavior,
+        // pinned. (Whether it SHOULD reward the substituted arm is a 1c question, not 1a's.)
         assertThat(List.of(A, B)).contains(decision.candidate());
-    }
-
-    // ── ThreadLocal lifecycle ─────────────────────────────────────────────────
-
-    @Test
-    void clearDecisionIdRemovesThreadLocalState() {
-        PolicyDecideResponse response = new PolicyDecideResponse(
-                "decision-1", A.id(), java.util.Map.of(), false);
-        when(policyClient.decide(any())).thenReturn(Optional.of(response));
-
-        strategy.select(CTX, List.of(A, B));
-        assertThat(BanditStrategy.currentDecisionId()).isNotNull();
-
-        BanditStrategy.clearDecisionId();
-        assertThat(BanditStrategy.currentDecisionId()).isNull();
-        assertThat(BanditStrategy.callStartMs()).isNull();
+        assertThat(decision.strategy()).isEqualTo(BanditStrategy.NAME);
+        assertThat(RoutingOutcome.from(decision, 1L).decisionId()).isEqualTo("decision-bad");
     }
 
     // ── Task type classification is forwarded ─────────────────────────────────

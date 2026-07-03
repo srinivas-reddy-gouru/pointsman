@@ -134,7 +134,18 @@ public class ModelRouter {
      * <p>HTTP request headers are forwarded for {@code when:} SpEL conditional routing.
      */
     public ChatCompletionResponse complete(ChatCompletionRequest request, Map<String, String> requestHeaders) {
-        return routeAcrossTiers(request, requestHeaders, group -> completeViaGroup(request, group));
+        return complete(request, requestHeaders, new RoutingOutcome.Capture());
+    }
+
+    /**
+     * Non-streaming entry point that also reports WHICH decision served the request: the router
+     * records a {@link RoutingOutcome} into {@code outcome} at decision time, and the controller
+     * reads decisionId/callStartMs off it for reward correlation — the explicit replacement for
+     * the ThreadLocal side-channel {@code BanditStrategy} used to carry.
+     */
+    public ChatCompletionResponse complete(ChatCompletionRequest request, Map<String, String> requestHeaders,
+                                           RoutingOutcome.Capture outcome) {
+        return routeAcrossTiers(request, requestHeaders, group -> completeViaGroup(request, group, outcome));
     }
 
     /** Overload for callers that don't have headers (e.g. tests, internal use). */
@@ -190,7 +201,13 @@ public class ModelRouter {
      * Streaming entry point. Headers are forwarded for {@code when:} evaluation.
      */
     public Flux<ChatChunk> stream(ChatCompletionRequest request, Map<String, String> requestHeaders) {
-        return routeAcrossTiers(request, requestHeaders, group -> streamViaGroup(request, group));
+        return stream(request, requestHeaders, new RoutingOutcome.Capture());
+    }
+
+    /** Streaming twin of the outcome-capturing entry point (see the non-streaming overload). */
+    public Flux<ChatChunk> stream(ChatCompletionRequest request, Map<String, String> requestHeaders,
+                                  RoutingOutcome.Capture outcome) {
+        return routeAcrossTiers(request, requestHeaders, group -> streamViaGroup(request, group, outcome));
     }
 
     /** Overload for callers without headers. */
@@ -205,11 +222,13 @@ public class ModelRouter {
      * router executes it and falls back through the remaining candidates (in configured order) on a
      * retryable failure — the same error taxonomy as the legacy path ({@code isRetryable()}).
      */
-    private ChatCompletionResponse completeViaGroup(ChatCompletionRequest request, ResolvedGroup group) {
+    private ChatCompletionResponse completeViaGroup(ChatCompletionRequest request, ResolvedGroup group,
+                                                    RoutingOutcome.Capture outcome) {
         // The pluggable filter chain narrows the candidates (constraint → budget → health → …) before selection.
         List<RouteCandidate> candidates =
                 filterChain.apply(group.candidates(), new RouteContext(request, request.model()));
         RoutingDecision decision = decide(request, group, candidates);
+        outcome.record(RoutingOutcome.from(decision, System.currentTimeMillis()));
         log.info("[group '{}'] strategy={} chose {} (decisionId={})",
                 request.model(), decision.strategy(), decision.candidate().id(), decision.decisionId());
 
@@ -267,10 +286,12 @@ public class ModelRouter {
     }
 
     /** Streaming group route: pick one candidate via the strategy and stream from it (no mid-stream fallback). */
-    private Flux<ChatChunk> streamViaGroup(ChatCompletionRequest request, ResolvedGroup group) {
+    private Flux<ChatChunk> streamViaGroup(ChatCompletionRequest request, ResolvedGroup group,
+                                           RoutingOutcome.Capture outcome) {
         List<RouteCandidate> candidates =
                 filterChain.apply(group.candidates(), new RouteContext(request, request.model()));
         RoutingDecision decision = decide(request, group, candidates);
+        outcome.record(RoutingOutcome.from(decision, System.currentTimeMillis()));
         RouteCandidate candidate = decision.candidate();
         LlmProvider provider = providerByName(candidate.providerName());
         if (provider == null) {

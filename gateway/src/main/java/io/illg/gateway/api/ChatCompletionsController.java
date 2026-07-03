@@ -50,7 +50,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.Disposable;
 
 import java.io.IOException;
-import io.illg.gateway.routing.bandit.BanditStrategy;
+import io.illg.gateway.routing.RoutingOutcome;
 import io.illg.gateway.routing.bandit.RewardReporter;
 
 import java.util.Locale;
@@ -242,6 +242,11 @@ public class ChatCompletionsController {
         final ChatCompletionRequest req = guardrailService.applyInput(request, tenantId, gOverride);
         CacheService.CacheControl cc = CacheService.CacheControl.parse(cacheControlHeader);
 
+        // The request's routing↔reward correlation carrier: the router records the RoutingOutcome
+        // at decision time; reward reporting reads decisionId/callStartMs off it after the response.
+        // Explicit and request-owned — the replacement for BanditStrategy's ThreadLocal side-channel.
+        final RoutingOutcome.Capture routing = new RoutingOutcome.Capture();
+
         if (req.isStreaming()) {
             log.debug("streaming request model={}", req.model());
             servletResponse.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache");
@@ -252,12 +257,12 @@ public class ChatCompletionsController {
             if (guardrailService.requiresStreamBuffering(gOverride)) {
                 log.debug("enforcing output guardrail active → buffer-and-replay this stream");
                 ChatCompletionResponse full = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
-                        servletResponse, gOverride, allHeaders);
-                String bufferedDecisionId = BanditStrategy.currentDecisionId();
-                Long bufferedStartMs      = BanditStrategy.callStartMs();
-                BanditStrategy.clearDecisionId();
+                        servletResponse, gOverride, allHeaders, routing);
+                RoutingOutcome buffered = routing.get();
                 auditLogger.logResponse(req, full, 0);
-                reportReward(bufferedDecisionId, bufferedStartMs, full, wasCacheHit(servletResponse));
+                reportReward(buffered != null ? buffered.decisionId() : null,
+                        buffered != null ? buffered.callStartMs() : null,
+                        full, wasCacheHit(servletResponse));
                 // synchronous exit (buffered replay) → reconcile + release + record now
                 reconcileAndRelease(lease, bundle, full, wasCacheHit(servletResponse));
                 return streamReplayer.replay(full);
@@ -273,9 +278,9 @@ public class ChatCompletionsController {
                     return streamReplayer.replay(cached.response());
                 }
                 servletResponse.setHeader("X-Cache", "MISS");
-                return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, lease, bundle, allHeaders);
+                return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, lease, bundle, allHeaders, routing);
             }
-            return buildSseEmitter(req, null, null, null, null, lease, bundle, allHeaders);
+            return buildSseEmitter(req, null, null, null, null, lease, bundle, allHeaders, routing);
         }
 
         log.debug("sync request model={}", req.model());
@@ -283,13 +288,13 @@ public class ChatCompletionsController {
         boolean reconciled = false;
         try {
             ChatCompletionResponse response = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
-                    servletResponse, gOverride, allHeaders);
+                    servletResponse, gOverride, allHeaders, routing);
             long elapsed = System.currentTimeMillis() - start;
-            String syncDecisionId = BanditStrategy.currentDecisionId();
-            Long   syncStartMs    = BanditStrategy.callStartMs();
-            BanditStrategy.clearDecisionId();
+            RoutingOutcome outcome = routing.get();
             auditLogger.logResponse(req, response, elapsed);
-            reportReward(syncDecisionId, syncStartMs, response, wasCacheHit(servletResponse));
+            reportReward(outcome != null ? outcome.decisionId() : null,
+                    outcome != null ? outcome.callStartMs() : null,
+                    response, wasCacheHit(servletResponse));
             boolean hit = wasCacheHit(servletResponse);       // a cache hit drew no provider tokens/cost
             BigDecimal cost = hit ? BigDecimal.ZERO : costOf(response);   // computed ONCE — counter = ledger
             if (lease != null) {
@@ -370,16 +375,20 @@ public class ChatCompletionsController {
                                                    ContextMode ctxMode,
                                                    jakarta.servlet.http.HttpServletResponse servletResponse,
                                                    GuardrailOverride gOverride,
-                                                   Map<String, String> requestHeaders) {
+                                                   Map<String, String> requestHeaders,
+                                                   RoutingOutcome.Capture routing) {
         CacheResult cached = cacheService.lookup(req, tenantId, cc, tempMode, ctxMode);
         if (cached.hit()) {
             setCacheHeaders(servletResponse, cached);
             return guardrailService.applyOutput(cached.response(), req, tenantId, gOverride);
         }
         servletResponse.setHeader("X-Cache", "MISS");
+        // Under single-flight coalescing only the LEADER runs this supplier — followers share the
+        // leader's response and their capture stays empty (no decision was made for them, so no
+        // reward), the same semantics the ThreadLocal had, now by explicit construction.
         return cacheService.computeWithSingleFlight(req, tenantId, cc, tempMode, ctxMode,
                 () -> guardrailService.applyOutput(
-                        router.complete(req, requestHeaders), req, tenantId, gOverride));
+                        router.complete(req, requestHeaders, routing), req, tenantId, gOverride));
     }
 
     private static void setCacheHeaders(jakarta.servlet.http.HttpServletResponse servletResponse, CacheResult cached) {
@@ -531,7 +540,8 @@ public class ChatCompletionsController {
     private SseEmitter buildSseEmitter(ChatCompletionRequest request, String tenantId,
                                        CacheService.CacheControl cc, TemperatureMode tempMode,
                                        ContextMode ctxMode,
-                                       RateLimitLease lease, IdentityBundle bundle, Map<String, String> requestHeaders) {
+                                       RateLimitLease lease, IdentityBundle bundle, Map<String, String> requestHeaders,
+                                       RoutingOutcome.Capture routing) {
         SseEmitter emitter       = new SseEmitter(SSE_TIMEOUT_MS);
         AtomicLong startMs       = new AtomicLong(System.currentTimeMillis());
         AtomicInteger chunkCount = new AtomicInteger(0);
@@ -541,16 +551,17 @@ public class ChatCompletionsController {
 
         auditLogger.logStreamStart(request);
 
-        // BanditStrategy.select() fires synchronously inside router.stream() (during Flux construction,
-        // before any subscription).  We capture the decision_id here — after the routing decision is
-        // made but before the actual HTTP call to the provider starts — so the onComplete callback can
-        // report the reward even though it runs on a different thread.
+        // The routing decision fires synchronously inside router.stream() (during Flux construction,
+        // before any subscription), recording the RoutingOutcome into the request's capture. Read it
+        // here — after the decision, before the provider call starts — into locals the onComplete
+        // callback closes over: the explicit object crosses the reactive thread hop by value, which
+        // is exactly what the old ThreadLocal could not do safely.
         reactor.core.publisher.Flux<io.illg.gateway.api.dto.ChatChunk> streamFlux =
-                router.stream(request, requestHeaders);
-        final String streamDecisionId = BanditStrategy.currentDecisionId();
-        final long   streamBanditStart = BanditStrategy.callStartMs() != null
-                ? BanditStrategy.callStartMs() : startMs.get();
-        BanditStrategy.clearDecisionId();
+                router.stream(request, requestHeaders, routing);
+        final RoutingOutcome streamOutcome = routing.get();
+        final String streamDecisionId = streamOutcome != null ? streamOutcome.decisionId() : null;
+        final long   streamBanditStart = streamDecisionId != null
+                ? streamOutcome.callStartMs() : startMs.get();
 
         Disposable subscription = streamFlux
                 .doFinally(signalType -> {

@@ -19,16 +19,19 @@ import java.util.Optional;
  * (Thompson Sampling in Week 8, LinUCB in Week 9).
  *
  * <h2>Reward correlation</h2>
- * The {@code decision_id} returned by the policy service is stored in {@link #DECISION_ID}
- * (a per-virtual-thread {@link ThreadLocal}) immediately after selection.  The
- * {@link io.illg.gateway.api.ChatCompletionsController} reads it after the response comes
- * back and passes it to {@link RewardReporter#reportAsync} — satisfying build-plan
- * invariant #6 (decision IDs must correlate rewards).
+ * The {@code decision_id} returned by the policy service rides the {@link RoutingDecision} this
+ * strategy returns; {@code ModelRouter} derives a {@code RoutingOutcome} from it at decision time
+ * and records it into the request's {@code RoutingOutcome.Capture}, which the
+ * {@link io.illg.gateway.api.ChatCompletionsController} holds for the request's lifetime and reads
+ * when it calls {@link RewardReporter#reportAsync} — satisfying build-plan invariant #6 (decision
+ * IDs must correlate rewards). The correlation is an explicit object threaded through the call
+ * chain: no per-thread state, nothing to clear, nothing to leak across requests.
  *
  * <h2>Fallback</h2>
- * Any failure in the policy service call (timeout, CB open, bad response body) silently
- * falls through to {@link WeightedRandomStrategy}.  In that case {@link #DECISION_ID} is
- * left null, so the controller skips reward reporting — clean, no spurious updates.
+ * Any failure in the policy service call (timeout, CB open, bad response body) silently falls
+ * through to {@link WeightedRandomStrategy}. The fallback's decision carries the fallback's own
+ * strategy name, so its locally-generated id maps to a null {@code RoutingOutcome.decisionId()}
+ * and the controller skips reward reporting — clean, no spurious updates.
  *
  * <h2>Configuration</h2>
  * <pre>
@@ -42,14 +45,6 @@ public class BanditStrategy implements RoutingStrategy {
     public static final String NAME = "bandit";
 
     private static final Logger log = LoggerFactory.getLogger(BanditStrategy.class);
-
-    /**
-     * The {@code decision_id} for the currently-executing virtual thread's bandit selection.
-     * Set in {@link #select} and read by the controller after the response is assembled.
-     * Cleared by {@link #clearDecisionId()} to avoid stale values on thread reuse.
-     */
-    static final ThreadLocal<String> DECISION_ID    = new ThreadLocal<>();
-    static final ThreadLocal<Long>   CALL_START_MS  = new ThreadLocal<>();
 
     private final PolicyClient           policyClient;
     private final WeightedRandomStrategy fallback;
@@ -84,7 +79,10 @@ public class BanditStrategy implements RoutingStrategy {
 
             Optional<PolicyDecideResponse> resp = policyClient.decide(req);
             if (resp.isEmpty()) {
-                // Policy service unreachable — fall back silently (no ThreadLocal set → no reward).
+                // Policy service unreachable — fall back silently (the fallback's decision maps to a
+                // null RoutingOutcome.decisionId → no reward reported).
+                // TODO(WP3 slice 1c): make this fallback LOUD and attributed (metric + outcome
+                // strategy field consumed downstream). Behavior deliberately unchanged in 1a.
                 return fallback.select(context, candidates);
             }
 
@@ -100,10 +98,6 @@ public class BanditStrategy implements RoutingStrategy {
                         return fallback.select(context, candidates).candidate();
                     });
 
-            // Store correlation ids for the controller to pick up after the response.
-            DECISION_ID.set(decision.decisionId());
-            CALL_START_MS.set(System.currentTimeMillis());
-
             log.debug("[bandit] tenant={} task={} chose={} explore={} decisionId={}",
                     context.tenantId(), taskType, chosen.id(), decision.exploration(),
                     decision.decisionId());
@@ -114,23 +108,5 @@ public class BanditStrategy implements RoutingStrategy {
             log.warn("[bandit] unexpected error in select — falling back: {}", e.getMessage());
             return fallback.select(context, candidates);
         }
-    }
-
-    // ── Thread-local accessors used by ChatCompletionsController ─────────────
-
-    /** The {@code decision_id} set by the last bandit selection on this virtual thread, or null. */
-    public static String currentDecisionId() {
-        return DECISION_ID.get();
-    }
-
-    /** Wall-clock start time (ms) of the bandit selection, for latency computation. */
-    public static Long callStartMs() {
-        return CALL_START_MS.get();
-    }
-
-    /** Must be called after the controller reads the ThreadLocals to prevent stale values. */
-    public static void clearDecisionId() {
-        DECISION_ID.remove();
-        CALL_START_MS.remove();
     }
 }

@@ -1,0 +1,66 @@
+package io.illg.gateway.routing;
+
+import io.illg.gateway.routing.bandit.BanditStrategy;
+import io.illg.gateway.routing.strategy.RoutingDecision;
+
+/**
+ * The EXPLICIT routing↔reward correlation carrier — what two static ThreadLocals in
+ * {@code BanditStrategy} used to smuggle to the controller ({@code DECISION_ID},
+ * {@code CALL_START_MS}), now a value that rides the call chain. One is derived from every
+ * {@link RoutingDecision} at selection time and travels to the controller inside a per-request
+ * {@link Capture}; reward reporting reads {@link #decisionId()}/{@link #callStartMs()} off it.
+ * No per-thread state, no set/clear discipline, nothing to leak across requests on thread reuse
+ * or across async hops (single-flight suppliers, {@code @Async} reward dispatch, reactive
+ * subscriptions).
+ *
+ * <h2>Reward eligibility</h2>
+ * {@link #decisionId()} is non-null <b>only</b> when the decision was made by the bandit with a
+ * policy-service-issued id — exactly the condition under which the old ThreadLocal was set. Static
+ * strategies (and the bandit's internal fallback) produce decisions whose locally-generated ids
+ * must never reach {@code /policy/reward}, so they map to a null {@code decisionId} here and the
+ * controller skips reporting, byte-identical to the old null-ThreadLocal behavior.
+ *
+ * @param decisionId the policy service's {@code decision_id} for reward correlation
+ *                   (build-plan invariant #6), or null when no reward should be reported
+ * @param callStartMs wall-clock time the routing decision was made — the latency measurement start
+ * @param armId       the selected candidate/arm identity (deployment id)
+ * @param strategy    which strategy made the decision (bandit vs fallback vs static) — wired now,
+ *                    consumed by slice 1c's fallback attribution
+ */
+public record RoutingOutcome(String decisionId, long callStartMs, String armId, String strategy) {
+
+    /**
+     * Derives the outcome from a strategy's decision. The bandit is the only strategy whose
+     * {@code decisionId} is policy-issued and reward-correlatable; every other strategy's id is a
+     * local UUID (uniform request-path plumbing, see {@link RoutingDecision}) and maps to null.
+     */
+    public static RoutingOutcome from(RoutingDecision decision, long callStartMs) {
+        boolean rewardCorrelatable = BanditStrategy.NAME.equals(decision.strategy());
+        return new RoutingOutcome(
+                rewardCorrelatable ? decision.decisionId() : null,
+                callStartMs,
+                decision.candidate() != null ? decision.candidate().id() : null,
+                decision.strategy());
+    }
+
+    /**
+     * A per-request cell the controller creates and threads down to {@link ModelRouter}; the router
+     * records the outcome at decision time, the controller reads it after the call returns. Request
+     * lifetime, explicitly owned — never static, never thread-bound. Last write wins, mirroring the
+     * old ThreadLocal's overwrite semantics when routing crosses tiers (escalate/downgrade re-decides).
+     */
+    public static final class Capture {
+
+        private volatile RoutingOutcome value;
+
+        /** Records the outcome of the (latest) routing decision for this request. */
+        public void record(RoutingOutcome outcome) {
+            this.value = outcome;
+        }
+
+        /** The outcome of this request's routing decision, or null if no decision was made. */
+        public RoutingOutcome get() {
+            return value;
+        }
+    }
+}
