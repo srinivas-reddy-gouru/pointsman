@@ -8,7 +8,12 @@ spring:
   # In-memory H2 instead of Postgres. The JPA starter is on the classpath and ddl-auto opens a
   # connection at startup, so without this the context fails wherever Postgres isn't running (CI).
   datasource:
-    url: jdbc:h2:mem:illg;DB_CLOSE_DELAY=-1;MODE=PostgreSQL
+    # UNIQUE PER CONTEXT (${random.uuid}): a fixed shared name let any later context boot wipe an
+    # earlier context's tables (create-drop on the same H2), killing DB-touching tests depending
+    # on suite order — bit DecisionLogIntegrationTest, DynamicProviderOnboardingTest, and (on
+    # CI's different ordering) AdminLoginThrottleIntegrationTest. Per-context names end the
+    # whole failure class; contexts never legitimately shared data across boots anyway.
+    url: jdbc:h2:mem:illg-${random.uuid};DB_CLOSE_DELAY=-1;MODE=PostgreSQL
     driver-class-name: org.h2.Driver
     username: sa
     password: ""
