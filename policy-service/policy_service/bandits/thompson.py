@@ -14,9 +14,18 @@ class ThompsonSampler:
       - Sample θ_i ~ Beta(α_i, β_i) for each candidate arm
       - Choose arm with highest θ_i (exploration emerges from posterior uncertainty)
 
-    Update rule: success → α += reward, failure → β += (1 - reward)
-    With a binary reward this is exact Bernoulli TS. With continuous rewards [0,1]
-    it approximates the Bayesian update and works well in practice.
+    Update rule (R1.1 — Agrawal–Goyal binarization): for a continuous reward r ∈ [0,1],
+    draw a Bernoulli pseudo-reward b ~ Bernoulli(r) and update α += 1 (b=1) or β += 1 (b=0).
+    The posterior is then an EXACT Bayesian update under the Bernoulli likelihood, with
+    integer-count α/β and the Agrawal–Goyal (2012) regret guarantees intact.
+
+    Why not the fractional rule (α += r, β += 1−r) this replaced: both rules grow α+β by
+    exactly 1 per reward with an unbiased mean, but the fractional rule adds a DETERMINISTIC
+    increment where the Bernoulli model assumes a random one — the posterior ends up tighter
+    than the evidence warrants, and Thompson sampling explores through posterior width, so it
+    silently under-explores. See docs/bandit-routing-research.md §R1.1. The binarization draw
+    uses this sampler's own seeded RNG (deterministic in tests; one draw per reward, on the
+    learner, off the hot path).
     """
 
     def __init__(self, arms: list[str], seed: int | None = None) -> None:
@@ -49,9 +58,12 @@ class ThompsonSampler:
         return chosen, probabilities, is_exploration
 
     def update(self, arm: str, reward: float) -> None:
+        """Binarized Bernoulli update (R1.1): b ~ Bernoulli(reward), then α+=1 or β+=1."""
         self._ensure_arm(arm)
-        self._alpha[arm] += reward
-        self._beta[arm] += 1.0 - reward
+        if self._rng.random() < reward:
+            self._alpha[arm] += 1.0
+        else:
+            self._beta[arm] += 1.0
         self._pulls[arm] += 1
 
     def posterior_means(self) -> dict[str, float]:

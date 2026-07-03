@@ -1,7 +1,9 @@
 """LinUCB contextual bandit sampler (Disjoint model, Li et al. 2010).
 
 Each arm k maintains independent ridge-regression parameters:
-  A_k : D×D positive-definite matrix (init: identity)
+  A_k : D×D positive-definite matrix (init: identity ⇒ RIDGE λ = 1 — documented per R1.4:
+        keeps A invertible from the first update and shrinks weights sensibly for features
+        in ~[0,1]; previously implicit, now stated)
   b_k : D-vector                      (init: zeros)
 
 Arm selection at request time (feature vector x):
@@ -13,8 +15,12 @@ Parameter update after reward r:
   A_k += x x^T
   b_k += r x
 
-The alpha parameter (default 0.5) controls exploration.  Higher alpha widens the
-confidence interval and makes the bandit explore more; lower alpha exploits earlier.
+The alpha parameter controls exploration (env ``LINUCB_ALPHA``, default 0.5 — a conventional
+starting point for d≈5 with rewards in [0,1]; higher widens the confidence bonus). Decaying
+schedules are an R5 topic. Numerics (R1.4): selection recomputes via ``np.linalg.solve`` per
+decision — LU factorisation, A⁻¹ never materialised; at d=5 the cost is trivial and
+Sherman–Morrison incremental inverses would add drift risk for no gain, so recompute is the
+deliberate verdict. See docs/bandit-routing-research.md §R1.4.
 """
 from __future__ import annotations
 
@@ -23,15 +29,31 @@ import random
 import numpy as np
 from numpy.typing import NDArray
 
-# ── Feature contract (must stay in sync with BanditStrategy.java) ─────────────
+# ── Feature contract (v2, R1.4) ───────────────────────────────────────────────
+# Callers of /policy/decide send RAW values (log_prompt_length = ln(est. tokens)); the
+# registry normalises at vector build. Since WP3 1b the gateway samples in-process and no
+# longer calls /decide — this contract serves external/debug callers of the endpoint.
 FEATURE_NAMES: list[str] = [
-    "log_prompt_length",  # ln(estimated token count); roughly 1.6 to 11
+    # ln(estimated token count), NORMALISED to ~[0,1] at vector build by dividing by
+    # LOG_PROMPT_NORM (clamped at 1). Raw range ~1.6–11 swamped the one-hot dimensions in the
+    # UCB bonus √(xᵀA⁻¹x) and was relatively under-regularised by λ=1 — the one outright-broken
+    # feature R1.4 found. Persisted A/b from the raw era are reset (feature schema v2).
+    "log_prompt_length",
+    # Task-type one-hots: MUTUALLY EXCLUSIVE (classify() yields exactly one), so they sum to 1
+    # and an intercept already lives in their span — no missing-bias defect (R1.4 audit).
     "is_code",            # 1 if task_type == code
     "is_summarize",       # 1 if task_type == summarize
     "is_extract",         # 1 if task_type == extract
     "is_chat",            # 1 if task_type == chat (catch-all)
 ]
 D: int = len(FEATURE_NAMES)
+
+# ln(128_000) — a 128k context window's worth of tokens maps to 1.0; larger clamps to 1.
+LOG_PROMPT_NORM: float = 11.7599
+# Bump when the feature semantics/scaling change: persisted A/b accumulated under an older
+# schema are silently-misweighted garbage against new vectors, so the registry resets
+# linucb_state on mismatch (WARN; low-stakes — off the 1b serving path, relearns live).
+FEATURE_SCHEMA_VERSION: int = 2
 
 
 class LinUCBSampler:
@@ -42,9 +64,13 @@ class LinUCBSampler:
         arms: list[str],
         d: int = D,
         alpha: float = 0.5,
+        seed: int | None = None,
     ) -> None:
         self._d = d
         self._alpha = alpha
+        # Cold-start tiebreak RNG — instance-owned and seedable (R1.4: was module-level
+        # random.choice, unseeded — nondeterministic in tests for no reason).
+        self._rng = random.Random(seed)
         self._A: dict[str, NDArray[np.float64]] = {}
         self._b: dict[str, NDArray[np.float64]] = {}
         for arm in arms:
@@ -96,7 +122,7 @@ class LinUCBSampler:
         # going to the first arm in the list.
         score_values = list(ucb_scores.values())
         if max(score_values) - min(score_values) < 1e-10:
-            chosen = random.choice(candidates)
+            chosen = self._rng.choice(candidates)
             is_exploration = False  # no UCB divergence → not meaningful to call it exploration
         else:
             chosen = max(candidates, key=lambda a: ucb_scores[a])

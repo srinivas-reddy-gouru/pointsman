@@ -9,6 +9,12 @@ The registry is the single source of truth the gateway polls via ``GET /policy/p
 every update bumps a monotonic ``version`` and persists through :class:`BanditStore`'s
 ``arm_state`` table, so posteriors survive restarts and the version regressing after a
 restart is benign (state reloads from SQLite).
+
+R1.2 persisted-state decision: rows accumulated under the pre-R1 FRACTIONAL update rule
+(alpha += r) are reinterpreted IN PLACE — they carry a valid posterior mean, their excess
+tightness washes out as binarized integer counts accrue on top, and a reset would discard
+real learning. Old rows may hold non-integer alpha/beta forever; that is expected and
+harmless (pseudo-counts either way). The 1c ``uniform_pulls`` receipts are untouched.
 """
 from __future__ import annotations
 

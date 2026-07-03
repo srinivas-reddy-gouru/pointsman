@@ -51,6 +51,12 @@ class BanditStore:
             with contextlib.suppress(sqlite3.OperationalError):
                 conn.execute("ALTER TABLE arm_state ADD COLUMN uniform_pulls INTEGER NOT NULL DEFAULT 0")
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS schema_meta (
+                    key   TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+            """)
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS linucb_state (
                     arm_key    TEXT NOT NULL,
                     model      TEXT NOT NULL,
@@ -75,6 +81,22 @@ class BanditStore:
             ):
                 result.setdefault(arm_key, {})[model] = (alpha, beta, int(pulls), int(uniform_pulls))
         return result
+
+    def get_meta(self, key: str) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM schema_meta WHERE key = ?", (key,)).fetchone()
+            return row[0] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)", (key, value)
+            )
+
+    def clear_linucb(self) -> None:
+        """R1.4 feature-schema reset: discard LinUCB state only (Thompson arm_state untouched)."""
+        with self._connect() as conn:
+            conn.execute("DELETE FROM linucb_state")
 
     def save_arm(
         self, arm_key: str, model: str, alpha: float, beta: float, pulls: int,

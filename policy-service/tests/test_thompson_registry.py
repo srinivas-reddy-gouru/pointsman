@@ -14,13 +14,14 @@ def registry(tmp_path) -> ThompsonRegistry:
 
 def test_self_describing_update_moves_the_named_arms_posterior(tmp_path) -> None:
     r = registry(tmp_path)
+    # r=1.0 / r=0.0 make the R1.1 binarized draw deterministic (b~Bernoulli(r)).
     r.update("tenant-1", "code", "openai:gpt-4o-mini", reward=1.0)
-    r.update("tenant-1", "code", "openai:gpt-4o-mini", reward=0.25)
+    r.update("tenant-1", "code", "openai:gpt-4o-mini", reward=0.0)
 
     doc = r.parameters_doc()
     arm = doc["keys"]["tenant-1:code"]["arms"]["openai:gpt-4o-mini"]
-    # Beta(1,1) prior + rewards 1.0 and 0.25: α = 1+1.0+0.25, β = 1+0.0+0.75
-    assert arm == {"alpha": 2.25, "beta": 1.75}
+    # Beta(1,1) prior + one success + one failure → integer counts (exact conjugacy).
+    assert arm == {"alpha": 2.0, "beta": 2.0}
     assert doc["sampler"] == "thompson"
 
 
@@ -92,7 +93,7 @@ def test_reward_endpoint_passes_provenance_through(tmp_path, monkeypatch) -> Non
 
 def test_parameters_endpoint_publishes_the_document(tmp_path, monkeypatch) -> None:
     thompson = registry(tmp_path)
-    thompson.update("t1", "code", "arm-a", 0.5)
+    thompson.update("t1", "code", "arm-a", 1.0)   # deterministic binarized success
     monkeypatch.setattr(main, "thompson_registry", thompson)
     client = TestClient(main.app)
 
@@ -100,4 +101,4 @@ def test_parameters_endpoint_publishes_the_document(tmp_path, monkeypatch) -> No
 
     assert doc["sampler"] == "thompson"
     assert doc["version"] >= 1
-    assert doc["keys"]["t1:code"]["arms"]["arm-a"] == {"alpha": 1.5, "beta": 1.5}
+    assert doc["keys"]["t1:code"]["arms"]["arm-a"] == {"alpha": 2.0, "beta": 1.0}

@@ -7,7 +7,7 @@ import time
 import numpy as np
 from numpy.typing import NDArray
 
-from .linucb import D, LinUCBSampler
+from .linucb import FEATURE_SCHEMA_VERSION, LOG_PROMPT_NORM, D, LinUCBSampler
 from .store import BanditStore
 
 logger = logging.getLogger(__name__)
@@ -50,6 +50,21 @@ class BanditRegistry:
         return f"{tenant}:{task_type}"
 
     def _load_persisted(self) -> None:
+        # R1.4: A/b accumulated under an older feature schema (raw log_prompt_length scale)
+        # would be silently misweighted against normalised vectors — reset instead. Low-stakes:
+        # LinUCB is off the 1b serving path (behind /decide only) and relearns from live rewards.
+        stored_schema = self._store.get_meta("linucb_feature_schema")
+        if stored_schema != str(FEATURE_SCHEMA_VERSION):
+            existing = self._store.load_linucb_all()
+            if existing:
+                logger.warning(
+                    "LinUCB state RESET: feature schema %s -> %s (log_prompt_length normalised "
+                    "to [0,1], R1.4). %d arm_key(s) discarded; off the serving path, relearns "
+                    "from live rewards. Thompson arm_state is untouched.",
+                    stored_schema, FEATURE_SCHEMA_VERSION, len(existing),
+                )
+                self._store.clear_linucb()
+            self._store.set_meta("linucb_feature_schema", str(FEATURE_SCHEMA_VERSION))
         state = self._store.load_linucb_all()
         for arm_key, arms in state.items():
             sampler = LinUCBSampler(arms=[], d=self._d, alpha=self._alpha)
@@ -74,8 +89,10 @@ class BanditRegistry:
             context = {}
 
         x = np.zeros(self._d, dtype=np.float64)
-        # log_prompt_length — default 5.5 ≈ ln(245) tokens if not provided
-        x[0] = float(context.get("log_prompt_length", 5.5))
+        # log_prompt_length — callers send RAW ln(tokens) (default 5.5 ≈ ln(245)); normalised
+        # here to ~[0,1] (R1.4 scale fix) so it cannot swamp the one-hot dimensions.
+        raw_log_len = float(context.get("log_prompt_length", 5.5))
+        x[0] = min(1.0, raw_log_len / LOG_PROMPT_NORM)
         # Task-type one-hot: prefer gateway-computed values, fall back to task_type arg
         x[1] = float(context.get("is_code",      1.0 if task_type == "code"      else 0.0))
         x[2] = float(context.get("is_summarize", 1.0 if task_type == "summarize" else 0.0))
