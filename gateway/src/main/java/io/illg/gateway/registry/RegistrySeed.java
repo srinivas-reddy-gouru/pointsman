@@ -123,7 +123,7 @@ public class RegistrySeed {
         Map<String, RegistrySnapshot.ProviderEntry> providers = new HashMap<>();
         for (String name : new String[] {"openai", "anthropic", "ollama"}) {
             providers.put(name, new RegistrySnapshot.ProviderEntry(
-                    name, name, null, Map.of(), Map.of(), null, true, true));
+                    name, name, null, Map.of(), Map.of(), null, true, null, true));
         }
         return providers;
     }
