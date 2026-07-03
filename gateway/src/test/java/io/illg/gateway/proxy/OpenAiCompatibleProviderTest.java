@@ -114,6 +114,52 @@ class OpenAiCompatibleProviderTest {
         assertThat(provider.supports(null)).isFalse();
     }
 
+    // ── Observation parity (the audit after the retry find) ──────────────────
+
+    /**
+     * Dynamic ChatModels must observe through the SAME ObservationRegistry the autoconfigured code
+     * beans use — the builder default is NOOP, which would silently blind every gen_ai dashboard to
+     * row-backed provider traffic. Proven end to end: a capturing handler on a real registry sees
+     * the chat observation for a call served by a row-built client.
+     */
+    @Test
+    void dynamicChatModelsObserveThroughTheSharedObservationRegistry() {
+        List<String> observed = new java.util.concurrent.CopyOnWriteArrayList<>();
+        io.micrometer.observation.ObservationRegistry obs =
+                io.micrometer.observation.ObservationRegistry.create();
+        obs.observationConfig().observationHandler(
+                new io.micrometer.observation.ObservationHandler<io.micrometer.observation.Observation.Context>() {
+                    @Override
+                    public boolean supportsContext(io.micrometer.observation.Observation.Context context) {
+                        return true;
+                    }
+
+                    @Override
+                    public void onStart(io.micrometer.observation.Observation.Context context) {
+                        observed.add(context.getName());
+                    }
+                });
+        DynamicChatModelCache observingCache = new DynamicChatModelCache(
+                new SimpleMeterRegistry(), obs, java.util.Optional.empty());
+        try {
+            RegistrySnapshot.ProviderEntry row = new RegistrySnapshot.ProviderEntry(
+                    "obs-vendor", "openai_compatible", baseUrl,
+                    Map.of(), Map.of(), 10_000, true, "env:HOME", true);
+            when(registry.snapshot()).thenReturn(
+                    snapshotWith(row, modelBoundTo("stub-model", "obs-vendor")));
+            OpenAiCompatibleProvider observingProvider = new OpenAiCompatibleProvider(
+                    "obs-vendor", registry, observingCache, new ProviderExceptionMapper(List.of()));
+
+            observingProvider.complete(request("stub-model"));
+
+            assertThat(observed)
+                    .as("the row-built ChatModel must emit Spring AI's chat observation")
+                    .anyMatch(name -> name.startsWith("gen_ai"));
+        } finally {
+            observingCache.shutdown();
+        }
+    }
+
     // ── The failure contract: typed, loud, chain-advancing ───────────────────
 
     @Test

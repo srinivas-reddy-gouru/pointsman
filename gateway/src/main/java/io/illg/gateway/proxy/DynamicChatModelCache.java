@@ -79,7 +79,29 @@ public class DynamicChatModelCache {
             },
             new ThreadPoolExecutor.CallerRunsPolicy());   // never drop a close — run it inline if full
 
+    private final io.micrometer.observation.ObservationRegistry observations;
+    private final java.util.Optional<org.springframework.ai.chat.observation.ChatModelObservationConvention>
+            observationConvention;
+
+    /** Test convenience: metrics only, no observations (NOOP) — prod uses the autowired ctor. */
     public DynamicChatModelCache(MeterRegistry metrics) {
+        this(metrics, io.micrometer.observation.ObservationRegistry.NOOP, java.util.Optional.empty());
+    }
+
+    /**
+     * The PARITY ctor (Spring uses this one): dynamic ChatModels observe through the same
+     * {@code ObservationRegistry} the autoconfigured code beans use, so row-backed providers emit
+     * the same {@code gen_ai.*} token/latency observations — the audit after the retry find showed
+     * the builder default is {@code NOOP}, which would have silently blinded every dashboard to
+     * dynamic-provider traffic.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public DynamicChatModelCache(MeterRegistry metrics,
+            io.micrometer.observation.ObservationRegistry observations,
+            java.util.Optional<org.springframework.ai.chat.observation.ChatModelObservationConvention>
+                    observationConvention) {
+        this.observations = observations;
+        this.observationConvention = observationConvention;
         this.evictions = metrics.counter("gateway.dynamic.chatmodel.evictions");
         Gauge.builder("gateway.dynamic.chatmodel.cached", entries::size)
                 .description("live dynamically-built ChatModels (one per provider row version)")
@@ -218,9 +240,13 @@ public class DynamicChatModelCache {
 
         log.info("Built ChatModel for dynamic provider '{}' (base_url={}, fingerprint={})",
                 provider.name(), provider.baseUrl(), fingerprint.substring(0, 8));
-        return new Entry(fingerprint,
-                OpenAiChatModel.builder().openAiApi(api).retryTemplate(NO_INNER_RETRY).build(),
-                jdkClient, connectionProvider, quirks);
+        OpenAiChatModel chatModel = OpenAiChatModel.builder()
+                .openAiApi(api)
+                .retryTemplate(NO_INNER_RETRY)
+                .observationRegistry(observations)
+                .build();
+        observationConvention.ifPresent(chatModel::setObservationConvention);
+        return new Entry(fingerprint, chatModel, jdkClient, connectionProvider, quirks);
     }
 
     /**
