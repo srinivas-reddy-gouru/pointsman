@@ -5,6 +5,7 @@ import io.illg.gateway.config.ModelAliasProperties;
 import io.illg.gateway.config.ProviderProperties;
 import io.illg.gateway.config.RoutingProperties;
 import io.illg.gateway.registry.admin.RegistryModelRepository;
+import io.illg.gateway.registry.admin.RegistryProviderRepository;
 import io.illg.gateway.registry.admin.RegistryVersionRepository;
 import io.illg.gateway.routing.ModelAliasResolver;
 import io.illg.gateway.routing.ModelCatalog;
@@ -33,9 +34,10 @@ public final class TestRegistries {
                                        ModelAliasProperties aliases, RoutingProperties routing,
                                        ProviderProperties providers) {
         RegistryModelRepository models = mock(RegistryModelRepository.class);
+        RegistryProviderRepository providerRepo = mock(RegistryProviderRepository.class);
         RegistryVersionRepository versions = mock(RegistryVersionRepository.class);
         when(models.findAllByEnabledTrue()).thenThrow(new RuntimeException("test registry: no DB"));
-        ModelRegistry registry = new ModelRegistry(models, versions,
+        ModelRegistry registry = new ModelRegistry(models, providerRepo, versions,
                 new RegistrySeed(
                         catalog != null ? catalog : new CatalogProperties(Map.of()),
                         pricing != null ? pricing : new PricingProperties(Map.of()),

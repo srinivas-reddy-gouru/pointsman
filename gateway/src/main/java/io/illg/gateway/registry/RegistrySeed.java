@@ -93,7 +93,7 @@ public class RegistrySeed {
         putIfPresent(providerFallbacks, "ollama", providers.ollamaFallbackModel());
 
         return new RegistrySnapshot(RegistrySnapshot.SEED_VERSION, models, aliases.aliases(),
-                patterns, providerFallbacks);
+                patterns, providerFallbacks, seedProviders());
     }
 
     /**
@@ -116,6 +116,16 @@ public class RegistrySeed {
     /** Whether the yaml carries model config a live DB registry supersedes (the one-time WARN). */
     boolean hasYamlModelConfig() {
         return !catalog.models().isEmpty() || !pricing.models().isEmpty() || !aliases.aliases().isEmpty();
+    }
+
+    /** The seed's provider entries: the three code adapters, enabled, config owned by their beans. */
+    static Map<String, RegistrySnapshot.ProviderEntry> seedProviders() {
+        Map<String, RegistrySnapshot.ProviderEntry> providers = new HashMap<>();
+        for (String name : new String[] {"openai", "anthropic", "ollama"}) {
+            providers.put(name, new RegistrySnapshot.ProviderEntry(
+                    name, name, null, Map.of(), Map.of(), null, true, true));
+        }
+        return providers;
     }
 
     /** The provider fallback map is yaml-sourced in BOTH snapshot build paths this phase. */

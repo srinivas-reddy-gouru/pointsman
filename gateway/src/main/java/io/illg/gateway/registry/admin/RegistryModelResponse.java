@@ -25,10 +25,14 @@ public record RegistryModelResponse(
         Instant createdAt,
         Instant updatedAt) {
 
-    static RegistryModelResponse of(RegistryModel m) {
-        return new RegistryModelResponse(m.getId(), m.getProviderName(), m.getModelId(), m.getAliases(),
+    static RegistryModelResponse of(RegistryModel m, String providerName) {
+        return new RegistryModelResponse(m.getId(), providerName, m.getModelId(), m.getAliases(),
                 m.getInputPer1k(), m.getOutputPer1k(), m.getContextWindow(), m.getMaxOutput(),
                 m.getCapabilities(), m.getFallbackModel(), m.getRoutingPatterns(), m.isEnabled(),
                 m.getDeprecatedAt(), m.getTags(), m.getCreatedAt(), m.getUpdatedAt());
+    }
+
+    static RegistryModelResponse of(RegistryModel m, java.util.Map<java.util.UUID, String> providerNames) {
+        return of(m, providerNames.get(m.getProviderId()));
     }
 }

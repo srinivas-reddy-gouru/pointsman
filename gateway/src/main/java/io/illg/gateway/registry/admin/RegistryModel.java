@@ -29,7 +29,7 @@ import java.util.UUID;
  * {@code TEXT[]} aliases/routing_patterns/tags, {@code NUMERIC(12,6)} prices, TIMESTAMPTZ instants.
  */
 @Entity
-@Table(name = "models", uniqueConstraints = @UniqueConstraint(columnNames = {"provider_name", "model_id"}))
+@Table(name = "models", uniqueConstraints = @UniqueConstraint(columnNames = {"provider_id", "model_id"}))
 public class RegistryModel {
 
     @Id
@@ -37,8 +37,14 @@ public class RegistryModel {
     @Column(nullable = false, updatable = false)
     private UUID id;
 
-    @Column(name = "provider_name", nullable = false)
-    private String providerName;
+    /**
+     * FK to {@code providers.id} (V7; {@code ON DELETE RESTRICT} lives in the migration). A plain
+     * UUID column, no JPA association — the identity-tables discipline. Phase 1's
+     * {@code provider_name} string was migrated to this FK by V7 with bindings preserved
+     * (ProvidersMigrationBindingTest).
+     */
+    @Column(name = "provider_id", nullable = false)
+    private UUID providerId;
 
     @Column(name = "model_id", nullable = false)
     private String modelId;
@@ -91,13 +97,13 @@ public class RegistryModel {
 
     protected RegistryModel() { }   // JPA
 
-    public RegistryModel(String providerName, String modelId) {
-        this.providerName = providerName;
+    public RegistryModel(UUID providerId, String modelId) {
+        this.providerId = providerId;
         this.modelId = modelId;
     }
 
     public UUID getId()                        { return id; }
-    public String getProviderName()            { return providerName; }
+    public UUID getProviderId()                { return providerId; }
     public String getModelId()                 { return modelId; }
     public List<String> getAliases()           { return aliases; }
     public BigDecimal getInputPer1k()          { return inputPer1k; }
@@ -113,7 +119,7 @@ public class RegistryModel {
     public Instant getCreatedAt()              { return createdAt; }
     public Instant getUpdatedAt()              { return updatedAt; }
 
-    public void setProviderName(String providerName)   { this.providerName = providerName; }
+    public void setProviderId(UUID providerId)         { this.providerId = providerId; }
     public void setModelId(String modelId)             { this.modelId = modelId; }
     public void setAliases(List<String> aliases)       { this.aliases = aliases; }
     public void setInputPer1k(BigDecimal inputPer1k)   { this.inputPer1k = inputPer1k; }

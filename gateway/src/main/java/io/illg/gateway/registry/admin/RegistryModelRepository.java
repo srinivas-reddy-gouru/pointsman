@@ -13,7 +13,7 @@ import java.util.UUID;
  */
 public interface RegistryModelRepository extends JpaRepository<RegistryModel, UUID> {
 
-    Optional<RegistryModel> findByProviderNameAndModelId(String providerName, String modelId);
+    Optional<RegistryModel> findByProviderIdAndModelId(java.util.UUID providerId, String modelId);
 
     /** The reload read: disabled rows are invisible to the data plane by construction. */
     List<RegistryModel> findAllByEnabledTrue();
