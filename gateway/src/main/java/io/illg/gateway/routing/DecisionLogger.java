@@ -141,15 +141,20 @@ public class DecisionLogger implements SmartLifecycle {
         String taskType = cut > 0 ? samplingKey.substring(cut + 1) : null;
 
         boolean posterior = BanditStrategy.PROVENANCE_POSTERIOR.equals(provenance);
+        // Floor picks (R4) and uniform-prior picks are both uniform draws → propensity EXACTLY
+        // 1/n; posterior draws log NULL propensity + the snapshot for offline reconstruction.
+        // Floor rows still log the REAL snapshot when one exists — useful OPE context (the
+        // mixture note in §R4), even though the pick ignored it.
+        boolean snapshotAvailable = params != null && params.hasKey(samplingKey);
         Map<String, Beta> snapshot = new LinkedHashMap<>();
         for (RouteCandidate c : candidates) {
-            snapshot.put(c.id(), posterior ? params.betaFor(samplingKey, c.id()) : Beta.UNIFORM);
+            snapshot.put(c.id(), snapshotAvailable ? params.betaFor(samplingKey, c.id()) : Beta.UNIFORM);
         }
         offer(new Op.Insert(entry(decisionId, tenant, taskType, BanditStrategy.NAME, provenance,
                 chosen.id(), candidates, "{\"sampling_key\":" + json(samplingKey) + "}",
                 posterior ? null : 1.0 / candidates.size(),
                 json(snapshot),
-                posterior && params != null ? params.version() : null)));
+                snapshotAvailable ? params.version() : null)));
     }
 
     /** Fills the reward columns + the R3 per-component breakdown (join by decisionId). */

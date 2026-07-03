@@ -13,6 +13,7 @@ import io.illg.gateway.registry.TestRegistries;
 import io.illg.gateway.routing.bandit.BanditParameters;
 import io.illg.gateway.routing.bandit.BanditParametersRegistry;
 import io.illg.gateway.routing.bandit.BanditStrategy;
+import io.illg.gateway.routing.bandit.ExplorationProperties;
 import io.illg.gateway.routing.bandit.PolicyClient;
 import io.illg.gateway.routing.bandit.ThompsonSampling.Beta;
 import io.illg.gateway.routing.strategy.PriorityStrategy;
@@ -78,7 +79,8 @@ class BanditOutcomeCorrelationTest {
 
         RoutingStrategyRegistry strategies = new RoutingStrategyRegistry(
                 List.of(new PriorityStrategy(), new WeightedRandomStrategy(),
-                        new BanditStrategy(paramsRegistry, new WeightedRandomStrategy(), meters, null)),
+                        new BanditStrategy(paramsRegistry, new WeightedRandomStrategy(), meters, null,
+                                new ExplorationProperties(0.0, null))),
                 "priority");
         return new ModelRouter(List.of(openAiProvider, anthropicProvider), model -> "openai",
                 CircuitBreakerRegistry.ofDefaults(),

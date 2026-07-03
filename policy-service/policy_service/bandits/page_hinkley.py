@@ -1,0 +1,29 @@
+"""Page–Hinkley change-point detector (R4 Technique 4, docs/bandit-routing-research.md §R4).
+
+One-sided, DOWNWARD shifts only — a degrading arm is the actionable direction. Fed the RAW
+reward values (pre-binarization: less noise than the Bernoulli draws). Standard formulation:
+track the cumulative deviation of observations below the running mean minus a tolerance δ;
+alarm when it exceeds λ. In-memory state (resets on learner restart — an acceptable property
+for an optional backstop, documented). Off by default: false positives reset real learning.
+"""
+from __future__ import annotations
+
+
+class PageHinkley:
+    """Alarm when the reward stream's mean has dropped by more than δ, with threshold λ."""
+
+    def __init__(self, delta: float = 0.02, lam: float = 5.0) -> None:
+        self._delta = delta
+        self._lambda = lam
+        self._count = 0
+        self._mean = 0.0
+        self._cumulative = 0.0   # Σ (mean_i − x_i − δ): grows when observations run BELOW the mean
+        self._minimum = 0.0
+
+    def observe(self, x: float) -> bool:
+        """Feed one raw reward; True = change detected (caller resets the posterior AND this)."""
+        self._count += 1
+        self._mean += (x - self._mean) / self._count
+        self._cumulative += self._mean - x - self._delta
+        self._minimum = min(self._minimum, self._cumulative)
+        return (self._cumulative - self._minimum) > self._lambda

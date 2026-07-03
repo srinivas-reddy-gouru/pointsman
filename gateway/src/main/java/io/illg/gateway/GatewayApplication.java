@@ -22,6 +22,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @EnableAsync
 @EnableScheduling
 @EnableConfigurationProperties({io.illg.gateway.routing.bandit.RewardProperties.class,
+        io.illg.gateway.routing.bandit.ExplorationProperties.class,
         ProviderProperties.class, RoutingProperties.class,
         ModelAliasProperties.class, CacheProperties.class,
         BlockedPatternProperties.class, PiiProperties.class, ResponsePiiProperties.class,

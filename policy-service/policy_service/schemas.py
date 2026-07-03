@@ -52,6 +52,9 @@ class ParametersResponse(BaseModel):
     version: int
     sampler: str
     keys: dict[str, KeyPosteriors]
+    # R4: change-point detections since learner start (monitoring; additive — the gateway
+    # tolerates unknown fields and ignores this one).
+    change_points: int = 0
 
 
 class HealthResponse(BaseModel):

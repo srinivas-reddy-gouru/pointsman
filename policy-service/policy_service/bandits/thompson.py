@@ -28,7 +28,19 @@ class ThompsonSampler:
     learner, off the hot path).
     """
 
-    def __init__(self, arms: list[str], seed: int | None = None) -> None:
+    def __init__(
+        self,
+        arms: list[str],
+        seed: int | None = None,
+        gamma: float = 1.0,
+        cap: float | None = None,
+    ) -> None:
+        # R4 non-stationarity knobs (docs/bandit-routing-research.md §R4). Sampler DEFAULTS are
+        # γ=1.0 / no cap — pure R1 behavior, so the R1 integer-count discriminating proof stays
+        # exactly true at this level; the registry passes the service defaults (γ=0.999, cap=1000)
+        # when constructing per-key samplers.
+        self._gamma = gamma
+        self._cap = cap
         self._rng = default_rng(seed)
         # Initialize Beta(1,1) — uniform prior for all arms (cold-start safe)
         self._alpha: dict[str, float] = {arm: 1.0 for arm in arms}
@@ -58,12 +70,24 @@ class ThompsonSampler:
         return chosen, probabilities, is_exploration
 
     def update(self, arm: str, reward: float) -> None:
-        """Binarized Bernoulli update (R1.1): b ~ Bernoulli(reward), then α+=1 or β+=1."""
+        """Binarized Bernoulli update (R1.1) with R4 forgetting and bounded confidence:
+
+        α ← γ·α + b,  β ← γ·β + (1−b)   (b ~ Bernoulli(reward))
+
+        then, if α+β exceeds the cap, both rescale proportionally to sum to the cap —
+        preserving the mean, bounding the confidence, keeping exploration alive forever.
+        Effective memory ≈ 1/(1−γ) observations. γ=1.0 (this class's default) is exact R1.
+        """
         self._ensure_arm(arm)
-        if self._rng.random() < reward:
-            self._alpha[arm] += 1.0
-        else:
-            self._beta[arm] += 1.0
+        b = 1.0 if self._rng.random() < reward else 0.0
+        self._alpha[arm] = self._gamma * self._alpha[arm] + b
+        self._beta[arm] = self._gamma * self._beta[arm] + (1.0 - b)
+        if self._cap is not None:
+            total = self._alpha[arm] + self._beta[arm]
+            if total > self._cap:
+                scale = self._cap / total
+                self._alpha[arm] *= scale
+                self._beta[arm] *= scale
         self._pulls[arm] += 1
 
     def posterior_means(self) -> dict[str, float]:

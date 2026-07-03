@@ -62,21 +62,27 @@ public class BanditStrategy implements RoutingStrategy {
     /** Decision provenance values — wired through metrics, logs, and the reward payload. */
     public static final String PROVENANCE_POSTERIOR = "posterior";
     public static final String PROVENANCE_UNIFORM_PRIOR = "uniform_prior";
+    /** R4: an exploration-floor pick — deliberately uniform-random, propensity exactly 1/n. */
+    public static final String PROVENANCE_EXPLORATION_FLOOR = "exploration_floor";
 
     private final BanditParametersRegistry parameters;
     private final WeightedRandomStrategy fallback;
     private final io.illg.gateway.routing.DecisionLogger decisionLogger;
+    private final ExplorationProperties exploration;
     private final Counter posteriorDecisions;
     private final Counter uniformPriorDecisions;
+    private final Counter floorDecisions;
     /** Global-blindness latch: no snapshot at all while decisions are being made. WARN once. */
     private final java.util.concurrent.atomic.AtomicBoolean servingBlind =
             new java.util.concurrent.atomic.AtomicBoolean(false);
 
     public BanditStrategy(BanditParametersRegistry parameters, WeightedRandomStrategy fallback,
-                          MeterRegistry meters, io.illg.gateway.routing.DecisionLogger decisionLogger) {
+                          MeterRegistry meters, io.illg.gateway.routing.DecisionLogger decisionLogger,
+                          ExplorationProperties exploration) {
         this.parameters = parameters;
         this.fallback = fallback;
         this.decisionLogger = decisionLogger;
+        this.exploration = exploration;
         this.posteriorDecisions = Counter.builder("gateway.bandit.decisions")
                 .tag("provenance", PROVENANCE_POSTERIOR)
                 .description("Bandit decisions sampled from published posteriors")
@@ -85,6 +91,11 @@ public class BanditStrategy implements RoutingStrategy {
                 .tag("provenance", PROVENANCE_UNIFORM_PRIOR)
                 .description("Bandit decisions sampled from uniform Beta(1,1) priors — cold start "
                         + "or blind learner; alert when this dominates")
+                .register(meters);
+        this.floorDecisions = Counter.builder("gateway.bandit.decisions")
+                .tag("provenance", PROVENANCE_EXPLORATION_FLOOR)
+                .description("R4 exploration-floor picks (uniform-random backstop) — this rate IS "
+                        + "the floor-activation monitoring signal")
                 .register(meters);
     }
 
@@ -121,12 +132,33 @@ public class BanditStrategy implements RoutingStrategy {
                         + "sampling from published posteriors again", params.version());
             }
 
+            // R4 exploration floor: with probability ε, a UNIFORM-RANDOM pick instead of the
+            // Thompson draw — the backstop guaranteeing no arm is ever permanently abandoned.
+            // A coin flip AROUND the sampler (never inside it: the parity-tested math is
+            // untouched); distinct provenance, propensity exactly 1/n in the decision log.
+            RouteCandidate chosen;
+            String tenant = context.tenantId();
+            if (exploration != null
+                    && ThreadLocalRandom.current().nextDouble() < exploration.floorFor(tenant)) {
+                chosen = candidates.get(ThreadLocalRandom.current().nextInt(candidates.size()));
+                floorDecisions.increment();
+                String decisionId = UUID.randomUUID().toString();
+                if (decisionLogger != null) {
+                    decisionLogger.logBandit(decisionId, samplingKey, candidates, chosen,
+                            PROVENANCE_EXPLORATION_FLOOR, params);
+                }
+                log.debug("[bandit] key={} chose={} provenance={} decisionId={}",
+                        samplingKey, chosen.id(), PROVENANCE_EXPLORATION_FLOOR, decisionId);
+                return new RoutingDecision(chosen, decisionId, NAME, samplingKey,
+                        PROVENANCE_EXPLORATION_FLOOR);
+            }
+
             List<String> armIds = candidates.stream().map(RouteCandidate::id).toList();
             ThompsonSampling.Selection selection = ThompsonSampling.select(
                     ThreadLocalRandom.current(), armIds,
                     arm -> params == null ? Beta.UNIFORM : params.betaFor(samplingKey, arm));
 
-            RouteCandidate chosen = candidates.stream()
+            chosen = candidates.stream()
                     .filter(c -> c.id().equals(selection.armId()))
                     .findFirst()
                     .orElseThrow();   // the sampler only ever selects FROM the candidate list

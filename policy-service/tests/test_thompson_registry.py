@@ -1,11 +1,21 @@
 """ThompsonRegistry + the WP3 1b endpoints: self-describing rewards and published parameters."""
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from policy_service import main
 from policy_service.bandits.store import BanditStore
 from policy_service.bandits.thompson_registry import ThompsonRegistry
+
+
+@pytest.fixture(autouse=True)
+def _pin_r1_semantics(monkeypatch):
+    # These tests verify REGISTRY PLUMBING (self-describing routing, persistence, provenance) —
+    # not R4 forgetting. Pin γ=1 / effectively-no-cap so exact-count assertions test pure R1
+    # semantics; R4's decay/cap/change-point have their own dedicated proofs in test_r4_nonstationarity.
+    monkeypatch.setenv("BANDIT_DECAY_GAMMA", "1.0")
+    monkeypatch.setenv("BANDIT_POSTERIOR_CAP", "1000000")
 
 
 def registry(tmp_path) -> ThompsonRegistry:

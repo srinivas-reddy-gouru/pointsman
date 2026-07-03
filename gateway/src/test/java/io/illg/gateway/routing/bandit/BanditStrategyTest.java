@@ -33,7 +33,8 @@ class BanditStrategyTest {
     private final BanditParametersRegistry parameters =
             new BanditParametersRegistry(mock(PolicyClient.class), meters);
     private final BanditStrategy strategy =
-            new BanditStrategy(parameters, new WeightedRandomStrategy(), meters, null);
+            new BanditStrategy(parameters, new WeightedRandomStrategy(), meters, null,
+            new ExplorationProperties(0.0, null));
 
     private double decisions(String provenance) {
         return meters.counter("gateway.bandit.decisions", "provenance", provenance).count();
@@ -115,7 +116,8 @@ class BanditStrategyTest {
     void unexpectedInternalErrorFallsBackToWeightedRandom() {
         BanditParametersRegistry broken = mock(BanditParametersRegistry.class);
         when(broken.current()).thenThrow(new IllegalStateException("boom"));
-        BanditStrategy failing = new BanditStrategy(broken, new WeightedRandomStrategy(), meters, null);
+        BanditStrategy failing = new BanditStrategy(broken, new WeightedRandomStrategy(), meters, null,
+                new ExplorationProperties(0.0, null));
 
         RoutingDecision decision = failing.select(CTX, List.of(A, B));
 
@@ -128,6 +130,56 @@ class BanditStrategyTest {
     @Test
     void strategyNameIsBandit() {
         assertThat(strategy.name()).isEqualTo("bandit");
+    }
+
+    // ── R4: the exploration floor — the never-abandon backstop ───────────────
+
+    @Test
+    void aVeryConfidentBadArmIsStillSelectedAtApproximatelyTheFloorRate() {
+        // Posterior says B is hopeless — without the floor, B effectively never samples.
+        parameters.swap(new BanditParameters(1, Map.of(
+                "tenant-1:chat", Map.of(A.id(), new Beta(999, 1), B.id(), new Beta(1, 999))),
+                System.currentTimeMillis()));
+        BanditStrategy floored = new BanditStrategy(parameters, new WeightedRandomStrategy(),
+                meters, null, new ExplorationProperties(0.2, null));   // test-high ε for tight stats
+
+        int n = 4000;
+        int bPicks = 0;
+        int floorPicks = 0;
+        for (int i = 0; i < n; i++) {
+            RoutingDecision d = floored.select(CTX, List.of(A, B));
+            if (d.candidate().equals(B)) {
+                bPicks++;
+            }
+            if (BanditStrategy.PROVENANCE_EXPLORATION_FLOOR.equals(d.provenance())) {
+                floorPicks++;
+            }
+        }
+        // B is chosen ≈ ε/n_arms = 0.10 of the time (±4σ ≈ ±0.02): the backstop guarantees it.
+        assertThat(bPicks / (double) n).isBetween(0.06, 0.14);
+        // The floor fires ≈ ε of the time, each pick attributed with its own provenance.
+        assertThat(floorPicks / (double) n).isBetween(0.15, 0.25);
+        assertThat(meters.counter("gateway.bandit.decisions",
+                "provenance", "exploration_floor").count()).isEqualTo(floorPicks);
+    }
+
+    @Test
+    void floorZeroNeverFiresAndPerTenantOverrideApplies() {
+        parameters.swap(new BanditParameters(1, Map.of(
+                "tenant-1:chat", Map.of(A.id(), new Beta(999, 1), B.id(), new Beta(1, 999))),
+                System.currentTimeMillis()));
+        // Default 0 but tenant-1 overridden to certainty: EVERY pick is a floor pick.
+        BanditStrategy tenantFloored = new BanditStrategy(parameters, new WeightedRandomStrategy(),
+                meters, null, new ExplorationProperties(0.0, Map.of("tenant-1", 1.0)));
+        RoutingDecision d = tenantFloored.select(CTX, List.of(A, B));
+        assertThat(d.provenance()).isEqualTo(BanditStrategy.PROVENANCE_EXPLORATION_FLOOR);
+        assertThat(RoutingOutcome.from(d, 1L).decisionId()).isNotNull();   // rewards still flow
+
+        // And the pinned-off strategy (ε=0) never produces a floor pick (20 posterior draws).
+        for (int i = 0; i < 20; i++) {
+            assertThat(strategy.select(CTX, List.of(A, B)).provenance())
+                    .isNotEqualTo(BanditStrategy.PROVENANCE_EXPLORATION_FLOOR);
+        }
     }
 
     // ── 1c: state-change-loud, never per-request ─────────────────────────────

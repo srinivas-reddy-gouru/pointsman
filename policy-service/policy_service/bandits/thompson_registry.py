@@ -18,13 +18,31 @@ harmless (pseudo-counts either way). The 1c ``uniform_pulls`` receipts are untou
 """
 from __future__ import annotations
 
+import json
 import logging
+import os
 import threading
 
+from .page_hinkley import PageHinkley
 from .store import BanditStore
 from .thompson import ThompsonSampler
 
 logger = logging.getLogger(__name__)
+
+
+def _tenant_config() -> dict[str, dict[str, object]]:
+    """R4 per-tenant overrides: a JSON env map (the learner has no yaml surface; a DB/API-backed
+    surface rides the governance work). Example:
+    ``BANDIT_TENANT_CONFIG='{"tenant-x": {"gamma": 0.99, "cap": 500, "changepoint": true}}'``"""
+    raw = os.environ.get("BANDIT_TENANT_CONFIG", "")
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except json.JSONDecodeError:
+        logger.warning("BANDIT_TENANT_CONFIG is not valid JSON — ignoring per-tenant overrides")
+        return {}
 
 
 class ThompsonRegistry:
@@ -36,7 +54,37 @@ class ThompsonRegistry:
         self._samplers: dict[str, ThompsonSampler] = {}
         self._uniform_pulls: dict[tuple[str, str], int] = {}
         self._version = 0
+        # ── R4 non-stationarity config (research defaults; per-tenant JSON overrides) ──
+        self._gamma_default = float(os.environ.get("BANDIT_DECAY_GAMMA", "0.999"))
+        self._cap_default = float(os.environ.get("BANDIT_POSTERIOR_CAP", "1000"))
+        self._changepoint_default = os.environ.get("BANDIT_CHANGEPOINT_ENABLED", "false").lower() == "true"
+        self._ph_delta = float(os.environ.get("BANDIT_CHANGEPOINT_DELTA", "0.02"))
+        self._ph_lambda = float(os.environ.get("BANDIT_CHANGEPOINT_LAMBDA", "5.0"))
+        self._tenants = _tenant_config()
+        self._detectors: dict[tuple[str, str], PageHinkley] = {}
+        self._change_points = 0
         self._load_persisted()
+
+    # ── R4 config resolution (key = "{tenant}:{task_type}") ──────────────────
+
+    def _tenant_of(self, key: str) -> str:
+        cut = key.rfind(":")
+        return key[:cut] if cut > 0 else key
+
+    def _gamma_for(self, key: str) -> float:
+        override = self._tenants.get(self._tenant_of(key), {}).get("gamma")
+        return float(override) if override is not None else self._gamma_default  # type: ignore[arg-type]
+
+    def _cap_for(self, key: str) -> float:
+        override = self._tenants.get(self._tenant_of(key), {}).get("cap")
+        return float(override) if override is not None else self._cap_default  # type: ignore[arg-type]
+
+    def _changepoint_for(self, key: str) -> bool:
+        override = self._tenants.get(self._tenant_of(key), {}).get("changepoint")
+        return bool(override) if override is not None else self._changepoint_default
+
+    def _new_sampler(self, key: str) -> ThompsonSampler:
+        return ThompsonSampler(arms=[], gamma=self._gamma_for(key), cap=self._cap_for(key))
 
     @staticmethod
     def _key(tenant: str, task_type: str) -> str:
@@ -44,7 +92,7 @@ class ThompsonRegistry:
 
     def _load_persisted(self) -> None:
         for arm_key, arms in self._store.load_all().items():
-            sampler = ThompsonSampler(arms=[])
+            sampler = self._new_sampler(arm_key)
             for model, (alpha, beta, pulls, uniform_pulls) in arms.items():
                 sampler._ensure_arm(model)
                 sampler._alpha[model] = alpha
@@ -71,7 +119,23 @@ class ThompsonRegistry:
         """
         key = self._key(tenant, task_type)
         with self._lock:
-            sampler = self._samplers.setdefault(key, ThompsonSampler(arms=[]))
+            sampler = self._samplers.get(key)
+            if sampler is None:
+                sampler = self._samplers.setdefault(key, self._new_sampler(key))
+            # R4 change-point (config-gated OFF): Page-Hinkley on the RAW reward stream,
+            # one-sided downward. Detection resets the ARM to the prior for a fast re-learn.
+            if self._changepoint_for(key):
+                detector = self._detectors.setdefault((key, arm),
+                        PageHinkley(self._ph_delta, self._ph_lambda))
+                if detector.observe(reward):
+                    sampler._ensure_arm(arm)
+                    sampler._alpha[arm] = 1.0
+                    sampler._beta[arm] = 1.0
+                    self._detectors[(key, arm)] = PageHinkley(self._ph_delta, self._ph_lambda)
+                    self._change_points += 1
+                    logger.warning(
+                        "CHANGE-POINT detected: key=%s arm=%s — posterior RESET to the prior "
+                        "(a provider may have changed; Page-Hinkley downward shift)", key, arm)
             sampler.update(arm, reward)
             if provenance == "uniform_prior":
                 self._uniform_pulls[(key, arm)] = self._uniform_pulls.get((key, arm), 0) + 1
@@ -93,4 +157,5 @@ class ThompsonRegistry:
                 }
                 for key, sampler in self._samplers.items()
             }
-            return {"version": self._version, "sampler": "thompson", "keys": keys}
+            return {"version": self._version, "sampler": "thompson", "keys": keys,
+                    "change_points": self._change_points}

@@ -250,7 +250,19 @@ public class RewardReporter implements SmartLifecycle {
 
     private void deliverWithRetry(PendingReward p) {
         try {
-            retry.executeRunnable(() -> policyClient.rewardOrThrow(buildRequest(p)));
+            PolicyRewardRequest request = buildRequest(p);
+            // R4 monitoring: the per-arm reward stream as a live metric — a dashboard computes
+            // windowed rate-change over it (the "this arm is drifting" proxy). Arm cardinality is
+            // bounded by the candidate catalog. Recorded at computed-reward time, delivery-independent.
+            if (p.arm() != null) {
+                io.micrometer.core.instrument.DistributionSummary
+                        .builder("gateway.bandit.reward.observed")
+                        .tag("arm", p.arm())
+                        .description("Composed rewards per arm — windowed rate change is the drift proxy")
+                        .register(meters)
+                        .record(request.reward());
+            }
+            retry.executeRunnable(() -> policyClient.rewardOrThrow(request));
             delivered.increment();
         } catch (Exception e) {
             dropped("retries_exhausted", p.provenance()).increment();

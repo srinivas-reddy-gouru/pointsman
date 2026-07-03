@@ -106,6 +106,31 @@ class DecisionLogWriterTest {
     }
 
     @Test
+    void floorRowsLogExactlyOneOverNPropensityWithTheRealSnapshot() {
+        var captured = new java.util.concurrent.atomic.AtomicReference<DecisionLogEntry>();
+        doAnswer(inv -> {
+            captured.set(inv.getArgument(0));
+            return inv.getArgument(0);
+        }).when(repository).save(any());
+        logger();
+
+        var params = new io.illg.gateway.routing.bandit.BanditParameters(9, java.util.Map.of(
+                "t:chat", java.util.Map.of(
+                        CANDIDATES.get(0).id(), new io.illg.gateway.routing.bandit.ThompsonSampling.Beta(50, 5),
+                        CANDIDATES.get(1).id(), new io.illg.gateway.routing.bandit.ThompsonSampling.Beta(5, 50))),
+                System.currentTimeMillis());
+        logger.logBandit("d-floor", "t:chat", CANDIDATES, CANDIDATES.get(1),
+                io.illg.gateway.routing.bandit.BanditStrategy.PROVENANCE_EXPLORATION_FLOOR, params);
+        logger.awaitIdle(Duration.ofSeconds(5));
+
+        // R4: a floor pick is a uniform draw — propensity EXACTLY 1/n for OPE…
+        assertThat(captured.get().propensity()).isEqualTo(0.5);
+        // …and the REAL posterior snapshot is logged as context (the §R4 mixture note).
+        assertThat(captured.get().posteriors()).contains("50.0");
+        assertThat(captured.get().paramsVersion()).isEqualTo(9L);
+    }
+
+    @Test
     void stochasticPropensitiesAreValidDistributions() {
         // R2 acceptance (2), asserted as the DISTRIBUTION property, not just per-row values:
         // over the candidate set, the rule's propensities must sum to 1 where stochastic.
