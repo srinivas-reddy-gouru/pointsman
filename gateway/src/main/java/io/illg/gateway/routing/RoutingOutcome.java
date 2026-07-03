@@ -30,9 +30,12 @@ import io.illg.gateway.routing.strategy.RoutingDecision;
  *                    consumed by slice 1c's fallback attribution
  * @param samplingKey the learner key ({@code "{tenant}:{taskType}"}) the bandit sampled under —
  *                    rides to the reward so it can self-describe; null for static strategies
+ * @param provenance  how the bandit decided ({@code posterior} vs {@code uniform_prior}, WP3 1c) —
+ *                    carried onto the reward wire so the learner knows each reward's origin and
+ *                    can weight or exclude blind-period data later without a schema change
  */
 public record RoutingOutcome(String decisionId, long callStartMs, String armId, String strategy,
-                             String samplingKey) {
+                             String samplingKey, String provenance) {
 
     /**
      * Derives the outcome from a strategy's decision. The bandit is the only strategy whose
@@ -46,12 +49,13 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
                 callStartMs,
                 decision.candidate() != null ? decision.candidate().id() : null,
                 decision.strategy(),
-                decision.samplingKey());
+                decision.samplingKey(),
+                decision.provenance());
     }
 
     /** The same decision with the arm that ACTUALLY served — used when fallback re-routed. */
     public RoutingOutcome withArm(String servedArmId) {
-        return new RoutingOutcome(decisionId, callStartMs, servedArmId, strategy, samplingKey);
+        return new RoutingOutcome(decisionId, callStartMs, servedArmId, strategy, samplingKey, provenance);
     }
 
     /**

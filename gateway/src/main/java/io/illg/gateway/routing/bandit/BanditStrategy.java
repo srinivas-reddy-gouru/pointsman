@@ -31,13 +31,15 @@ import java.util.concurrent.ThreadLocalRandom;
  * structural, with no server-side pending-decision map to go stale (invariant #6, upheld without
  * invariant #7's fragility).
  *
- * <h2>Cold start / stale parameters</h2>
- * A key or arm the learner has not published — including "the learner has never been up" —
- * samples from Beta(1,1), the SAME uniform prior the Python sampler applies to unseen arms.
- * That path bumps {@code gateway.bandit.default_priors.decisions}; the strategy name stays
- * {@code bandit} (it IS Thompson sampling, under flat priors).
- * TODO(WP3 slice 1c): make the default-priors/parameters-absent condition loud and attributed —
- * the counter is the quiet seam 1c amplifies. Behavior deliberately unchanged in 1b.
+ * <h2>Decision provenance (WP3 1c — loud, attributed fallback)</h2>
+ * Every decision is attributed: {@code provenance=posterior} when sampled from published
+ * posteriors for the key; {@code provenance=uniform_prior} when flat Beta(1,1) applied (no
+ * snapshot, or key unpublished). The attribution rides the decision → outcome → reward wire and
+ * tags {@code gateway.bandit.decisions{provenance=…}}, so degraded routing never masquerades as
+ * learned routing on any surface. GLOBAL blindness (no snapshot at all — learner never fetched)
+ * additionally WARNs once on entering and INFOs once on recovering: state-change-loud, never
+ * per-request. A single unpublished KEY with a healthy snapshot is normal cold-start for a new
+ * tenant/task — counted and attributed, deliberately not WARNed.
  *
  * <h2>Fallback</h2>
  * Only an unexpected internal error falls through to {@link WeightedRandomStrategy} (whose
@@ -57,17 +59,30 @@ public class BanditStrategy implements RoutingStrategy {
 
     private static final Logger log = LoggerFactory.getLogger(BanditStrategy.class);
 
+    /** Decision provenance values — wired through metrics, logs, and the reward payload. */
+    public static final String PROVENANCE_POSTERIOR = "posterior";
+    public static final String PROVENANCE_UNIFORM_PRIOR = "uniform_prior";
+
     private final BanditParametersRegistry parameters;
     private final WeightedRandomStrategy fallback;
-    private final Counter defaultPriorsDecisions;
+    private final Counter posteriorDecisions;
+    private final Counter uniformPriorDecisions;
+    /** Global-blindness latch: no snapshot at all while decisions are being made. WARN once. */
+    private final java.util.concurrent.atomic.AtomicBoolean servingBlind =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     public BanditStrategy(BanditParametersRegistry parameters, WeightedRandomStrategy fallback,
                           MeterRegistry meters) {
         this.parameters = parameters;
         this.fallback = fallback;
-        this.defaultPriorsDecisions = Counter.builder("gateway.bandit.default_priors.decisions")
-                .description("Bandit decisions sampled from uniform Beta(1,1) priors because the "
-                        + "learner has not published parameters for the key (cold start or learner down)")
+        this.posteriorDecisions = Counter.builder("gateway.bandit.decisions")
+                .tag("provenance", PROVENANCE_POSTERIOR)
+                .description("Bandit decisions sampled from published posteriors")
+                .register(meters);
+        this.uniformPriorDecisions = Counter.builder("gateway.bandit.decisions")
+                .tag("provenance", PROVENANCE_UNIFORM_PRIOR)
+                .description("Bandit decisions sampled from uniform Beta(1,1) priors — cold start "
+                        + "or blind learner; alert when this dominates")
                 .register(meters);
     }
 
@@ -82,8 +97,26 @@ public class BanditStrategy implements RoutingStrategy {
             String taskType = TaskTypeClassifier.classify(context.messages());
             String samplingKey = context.tenantId() + ":" + taskType;
             BanditParameters params = parameters.current();
-            if (params == null || !params.hasKey(samplingKey)) {
-                defaultPriorsDecisions.increment();
+
+            // Provenance: a decision is "posterior" only when the learner has published this key.
+            // (A known key with a new arm still counts as posterior — exploring a fresh arm inside
+            // a learned key is normal Thompson behavior, not degraded routing.)
+            boolean posterior = params != null && params.hasKey(samplingKey);
+            String provenance = posterior ? PROVENANCE_POSTERIOR : PROVENANCE_UNIFORM_PRIOR;
+            (posterior ? posteriorDecisions : uniformPriorDecisions).increment();
+
+            // State-change-loud, never per-request: entering GLOBAL blindness (no snapshot at all)
+            // WARNs once; the first posterior-capable decision after recovery INFOs once. A single
+            // unpublished key under a healthy snapshot is expected cold-start — counted, not warned.
+            if (params == null) {
+                if (servingBlind.compareAndSet(false, true)) {
+                    log.warn("[bandit] decisions are now UNIFORM-RANDOM: no parameters have ever "
+                            + "been fetched (learner down or cold). Serving continues; learned "
+                            + "routing is OFF until parameters arrive. First blind key: {}", samplingKey);
+                }
+            } else if (servingBlind.compareAndSet(true, false)) {
+                log.info("[bandit] recovered from blind serving: parameters version {} now held — "
+                        + "sampling from published posteriors again", params.version());
             }
 
             List<String> armIds = candidates.stream().map(RouteCandidate::id).toList();
@@ -97,11 +130,11 @@ public class BanditStrategy implements RoutingStrategy {
                     .orElseThrow();   // the sampler only ever selects FROM the candidate list
 
             String decisionId = UUID.randomUUID().toString();
-            log.debug("[bandit] key={} chose={} explore={} paramsVersion={} decisionId={}",
-                    samplingKey, chosen.id(), selection.exploration(),
+            log.debug("[bandit] key={} chose={} explore={} provenance={} paramsVersion={} decisionId={}",
+                    samplingKey, chosen.id(), selection.exploration(), provenance,
                     params == null ? -1 : params.version(), decisionId);
 
-            return new RoutingDecision(chosen, decisionId, NAME, samplingKey);
+            return new RoutingDecision(chosen, decisionId, NAME, samplingKey, provenance);
 
         } catch (Exception e) {
             log.warn("[bandit] unexpected error in select — falling back: {}", e.getMessage());

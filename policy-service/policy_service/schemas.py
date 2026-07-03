@@ -32,6 +32,10 @@ class RewardRequest(BaseModel):
     tenant: str | None = None
     task_type: str | None = None
     arm: str | None = None
+    # WP3 1c — how the gateway decided: "posterior" (learned) vs "uniform_prior" (blind/cold).
+    # Persisted per arm so blind-period data stays distinguishable/excludable later; today the
+    # posterior update is identical for both (see thompson_registry for the reasoning).
+    decision_provenance: str | None = None
 
 
 class ArmPosterior(BaseModel):

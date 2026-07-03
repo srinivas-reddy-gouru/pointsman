@@ -78,7 +78,8 @@ class BanditColdStartTest {
         }
 
         // Every one of those was a bandit decision on the uniform cold-start prior…
-        assertThat(meters.get("gateway.bandit.default_priors.decisions").counter().count())
+        assertThat(meters.get("gateway.bandit.decisions")
+                .tag("provenance", "uniform_prior").counter().count())
                 .isGreaterThanOrEqualTo(10.0);
         // …and no parameters were ever held.
         assertThat(meters.get("gateway.bandit.params.version").gauge().value()).isEqualTo(-1.0);

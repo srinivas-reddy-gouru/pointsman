@@ -35,8 +35,8 @@ class BanditStrategyTest {
     private final BanditStrategy strategy =
             new BanditStrategy(parameters, new WeightedRandomStrategy(), meters);
 
-    private double defaultPriorsCount() {
-        return meters.counter("gateway.bandit.default_priors.decisions").count();
+    private double decisions(String provenance) {
+        return meters.counter("gateway.bandit.decisions", "provenance", provenance).count();
     }
 
     // ── In-process sampling under published parameters ────────────────────────
@@ -54,8 +54,10 @@ class BanditStrategyTest {
             assertThat(decision.strategy()).isEqualTo(BanditStrategy.NAME);
             assertThat(decision.decisionId()).isNotNull();          // gateway-minted
             assertThat(decision.samplingKey()).isEqualTo("tenant-1:chat");
+            assertThat(decision.provenance()).isEqualTo(BanditStrategy.PROVENANCE_POSTERIOR);
         }
-        assertThat(defaultPriorsCount()).isZero();                  // published key -> not a default
+        assertThat(decisions("posterior")).isEqualTo(20.0);
+        assertThat(decisions("uniform_prior")).isZero();
     }
 
     @Test
@@ -80,7 +82,10 @@ class BanditStrategyTest {
         // learning bootstraps from them (Beta(1,1) is the learner\u2019s own cold-start prior).
         assertThat(RoutingOutcome.from(decision, 1L).decisionId()).isNotNull();
         assertThat(decision.samplingKey()).isEqualTo("tenant-1:chat");
-        assertThat(defaultPriorsCount()).isEqualTo(1.0);   // the quiet seam 1c makes loud
+        // 1c: attributed, tagged, distinguishable — degraded never masquerades as learned.
+        assertThat(decision.provenance()).isEqualTo(BanditStrategy.PROVENANCE_UNIFORM_PRIOR);
+        assertThat(decisions("uniform_prior")).isEqualTo(1.0);
+        assertThat(decisions("posterior")).isZero();
     }
 
     @Test
@@ -88,9 +93,10 @@ class BanditStrategyTest {
         parameters.swap(new BanditParameters(3, Map.of(
                 "OTHER-tenant:chat", Map.of(A.id(), new Beta(5, 5))), System.currentTimeMillis()));
 
-        strategy.select(CTX, List.of(A, B));
+        RoutingDecision decision = strategy.select(CTX, List.of(A, B));
 
-        assertThat(defaultPriorsCount()).isEqualTo(1.0);
+        assertThat(decision.provenance()).isEqualTo(BanditStrategy.PROVENANCE_UNIFORM_PRIOR);
+        assertThat(decisions("uniform_prior")).isEqualTo(1.0);
     }
 
     @Test
@@ -122,5 +128,53 @@ class BanditStrategyTest {
     @Test
     void strategyNameIsBandit() {
         assertThat(strategy.name()).isEqualTo("bandit");
+    }
+
+    // ── 1c: state-change-loud, never per-request ─────────────────────────────
+
+    @Test
+    void blindServingWarnsOnceOnEntryAndInfosOnceOnRecovery() {
+        ch.qos.logback.classic.Logger banditLog =
+                (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(BanditStrategy.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> captured =
+                new ch.qos.logback.core.read.ListAppender<>();
+        captured.start();
+        banditLog.addAppender(captured);
+        try {
+            // Three blind decisions (no snapshot at all) → exactly ONE WARN, not three.
+            strategy.select(CTX, List.of(A, B));
+            strategy.select(CTX, List.of(A, B));
+            strategy.select(CTX, List.of(A, B));
+            long warns = captured.list.stream()
+                    .filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN
+                            && e.getFormattedMessage().contains("UNIFORM-RANDOM"))
+                    .count();
+            assertThat(warns).isEqualTo(1);
+
+            // Parameters arrive → first posterior-capable decision INFOs recovery, once.
+            parameters.swap(new BanditParameters(9, Map.of(
+                    "tenant-1:chat", Map.of(A.id(), new Beta(9, 1), B.id(), new Beta(1, 9))),
+                    System.currentTimeMillis()));
+            strategy.select(CTX, List.of(A, B));
+            strategy.select(CTX, List.of(A, B));
+            long infos = captured.list.stream()
+                    .filter(e -> e.getLevel() == ch.qos.logback.classic.Level.INFO
+                            && e.getFormattedMessage().contains("recovered from blind serving"))
+                    .count();
+            assertThat(infos).isEqualTo(1);
+
+            // A single unpublished KEY under a healthy snapshot is normal cold-start for a new
+            // tenant — attributed and counted, deliberately NOT a new WARN.
+            RoutingContext newTenant = RoutingContext.of("chat-smart", "brand-new-tenant",
+                    List.of(new ChatMessage("user", "Hello, how are you?")));
+            RoutingDecision coldKey = strategy.select(newTenant, List.of(A, B));
+            assertThat(coldKey.provenance()).isEqualTo(BanditStrategy.PROVENANCE_UNIFORM_PRIOR);
+            long warnsAfter = captured.list.stream()
+                    .filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN)
+                    .count();
+            assertThat(warnsAfter).isEqualTo(1);   // still just the one from global blindness
+        } finally {
+            banditLog.detachAppender(captured);
+        }
     }
 }

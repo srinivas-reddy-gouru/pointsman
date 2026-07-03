@@ -28,6 +28,7 @@ class ThompsonRegistry:
         self._store = store
         self._lock = threading.Lock()
         self._samplers: dict[str, ThompsonSampler] = {}
+        self._uniform_pulls: dict[tuple[str, str], int] = {}
         self._version = 0
         self._load_persisted()
 
@@ -38,24 +39,40 @@ class ThompsonRegistry:
     def _load_persisted(self) -> None:
         for arm_key, arms in self._store.load_all().items():
             sampler = ThompsonSampler(arms=[])
-            for model, (alpha, beta, pulls) in arms.items():
+            for model, (alpha, beta, pulls, uniform_pulls) in arms.items():
                 sampler._ensure_arm(model)
                 sampler._alpha[model] = alpha
                 sampler._beta[model] = beta
                 sampler._pulls[model] = pulls
+                self._uniform_pulls[(arm_key, model)] = uniform_pulls
             self._samplers[arm_key] = sampler
             self._version += 1
             logger.info("Loaded Thompson state: key=%s arms=%s", arm_key, list(arms.keys()))
 
-    def update(self, tenant: str, task_type: str, arm: str, reward: float) -> None:
-        """Self-describing reward: attribute ``reward`` to ``arm`` under the key's posterior."""
+    def update(
+        self, tenant: str, task_type: str, arm: str, reward: float,
+        provenance: str | None = None,
+    ) -> None:
+        """Self-describing reward: attribute ``reward`` to ``arm`` under the key's posterior.
+
+        WP3 1c provenance decision: the POSTERIOR UPDATE IS IDENTICAL for "posterior" and
+        "uniform_prior" rewards — a Beta update conditions on (arm pulled, reward observed), and
+        its validity does not depend on WHY the arm was pulled; uniform pulls are the least
+        selection-biased evidence there is, and cold-start needs them to learn at all. What we
+        must NOT lose is the ability to tell blind-period data apart later: ``uniform_pulls`` is
+        persisted per arm, so a future policy (down-weighting, exclusion, decay) can be applied
+        retroactively-informed without a schema change.
+        """
         key = self._key(tenant, task_type)
         with self._lock:
             sampler = self._samplers.setdefault(key, ThompsonSampler(arms=[]))
             sampler.update(arm, reward)
+            if provenance == "uniform_prior":
+                self._uniform_pulls[(key, arm)] = self._uniform_pulls.get((key, arm), 0) + 1
             self._version += 1
             self._store.save_arm(
-                key, arm, sampler._alpha[arm], sampler._beta[arm], sampler._pulls[arm]
+                key, arm, sampler._alpha[arm], sampler._beta[arm], sampler._pulls[arm],
+                self._uniform_pulls.get((key, arm), 0),
             )
 
     def parameters_doc(self) -> dict[str, object]:

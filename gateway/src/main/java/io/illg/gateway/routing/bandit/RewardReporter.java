@@ -61,12 +61,12 @@ public class RewardReporter {
         String tenant = cut > 0 ? key.substring(0, cut) : null;
         String taskType = cut > 0 ? key.substring(cut + 1) : null;
         reportAsync(outcome.decisionId(), latencyMs, model, usage, finishReason,
-                tenant, taskType, outcome.armId());
+                tenant, taskType, outcome.armId(), outcome.provenance());
     }
 
     private void reportAsync(String decisionId, long latencyMs,
                              String model, Usage usage, String finishReason,
-                             String tenant, String taskType, String arm) {
+                             String tenant, String taskType, String arm, String provenance) {
         try {
             int prompt     = usage != null ? usage.promptTokens()     : 0;
             int completion = usage != null ? usage.completionTokens() : 0;
@@ -79,7 +79,7 @@ public class RewardReporter {
 
             policyClient.reward(new PolicyRewardRequest(
                     decisionId, reward, latencyMs, cost.doubleValue(), null,
-                    tenant, taskType, arm));
+                    tenant, taskType, arm, provenance));
 
             log.debug("[bandit] reward sent: decisionId={} reward={:.3f} latency={}ms cost=${:.6f}",
                     decisionId, reward, latencyMs, cost);

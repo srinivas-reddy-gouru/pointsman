@@ -13,11 +13,15 @@ public record PolicyRewardRequest(
         // names the (tenant, taskType, arm) it belongs to; no server-side pending map involved.
         String tenant,
         @JsonProperty("task_type") String taskType,
-        String arm
+        String arm,
+        // WP3 1c — the reward's ORIGIN: "posterior" (learned decision) vs "uniform_prior"
+        // (blind/cold decision). Recorded by the learner so blind-period data stays
+        // distinguishable/excludable forever, even though today it updates the same way.
+        @JsonProperty("decision_provenance") String decisionProvenance
 ) {
     /** Legacy shape (decision_id-correlated; the feedback path still uses it — see TODO(1d)). */
     public PolicyRewardRequest(String decisionId, double reward, long latencyMs,
                                double costUsd, Double qualityScore) {
-        this(decisionId, reward, latencyMs, costUsd, qualityScore, null, null, null);
+        this(decisionId, reward, latencyMs, costUsd, qualityScore, null, null, null, null);
     }
 }

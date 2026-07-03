@@ -147,7 +147,9 @@ class BanditKillPythonTest {
                 wm.verify(WireMock.moreThanOrExactly(1), postRequestedFor(urlPathEqualTo("/policy/reward"))
                         .withRequestBody(WireMock.containing("\"tenant\":\"_anon\""))
                         .withRequestBody(WireMock.containing("\"task_type\":\"chat\""))
-                        .withRequestBody(WireMock.containing("\"arm\":\"" + OPENAI_ARM + "\""))));
+                        .withRequestBody(WireMock.containing("\"arm\":\"" + OPENAI_ARM + "\""))
+                        // 1c: the learner knows each reward's ORIGIN — these were learned decisions.
+                        .withRequestBody(WireMock.containing("\"decision_provenance\":\"posterior\""))));
     }
 
     @Test

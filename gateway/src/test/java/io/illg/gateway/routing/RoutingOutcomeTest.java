@@ -19,7 +19,7 @@ class RoutingOutcomeTest {
 
     @Test
     void aBanditDecisionCarriesItsIdAndSamplingKeyThroughToTheOutcome() {
-        RoutingDecision decision = new RoutingDecision(ARM, "gw-d-42", BanditStrategy.NAME, "t1:chat");
+        RoutingDecision decision = new RoutingDecision(ARM, "gw-d-42", BanditStrategy.NAME, "t1:chat", BanditStrategy.PROVENANCE_POSTERIOR);
 
         RoutingOutcome outcome = RoutingOutcome.from(decision, 1234L);
 
@@ -28,12 +28,13 @@ class RoutingOutcomeTest {
         assertThat(outcome.armId()).isEqualTo(ARM.id());
         assertThat(outcome.strategy()).isEqualTo(BanditStrategy.NAME);
         assertThat(outcome.samplingKey()).isEqualTo("t1:chat");
+        assertThat(outcome.provenance()).isEqualTo(BanditStrategy.PROVENANCE_POSTERIOR);
     }
 
     @Test
     void withArmRetargetsOnlyTheArm() {
         RoutingOutcome decided = new RoutingOutcome("d-1", 5L, "openai:gpt-4o-mini",
-                BanditStrategy.NAME, "t1:chat");
+                BanditStrategy.NAME, "t1:chat", BanditStrategy.PROVENANCE_UNIFORM_PRIOR);
 
         RoutingOutcome served = decided.withArm("anthropic:claude-haiku-4-5");
 
@@ -42,6 +43,7 @@ class RoutingOutcomeTest {
         assertThat(served.samplingKey()).isEqualTo("t1:chat");
         assertThat(served.callStartMs()).isEqualTo(5L);
         assertThat(served.armId()).isEqualTo("anthropic:claude-haiku-4-5");
+        assertThat(served.provenance()).isEqualTo(BanditStrategy.PROVENANCE_UNIFORM_PRIOR);
     }
 
     @Test
@@ -63,8 +65,8 @@ class RoutingOutcomeTest {
         RoutingOutcome.Capture capture = new RoutingOutcome.Capture();
         assertThat(capture.get()).isNull();                     // no decision yet → nothing to reward
 
-        RoutingOutcome first = new RoutingOutcome("d-1", 1L, ARM.id(), BanditStrategy.NAME, "t:chat");
-        RoutingOutcome second = new RoutingOutcome("d-2", 2L, ARM.id(), BanditStrategy.NAME, "t:chat");
+        RoutingOutcome first = new RoutingOutcome("d-1", 1L, ARM.id(), BanditStrategy.NAME, "t:chat", null);
+        RoutingOutcome second = new RoutingOutcome("d-2", 2L, ARM.id(), BanditStrategy.NAME, "t:chat", null);
         capture.record(first);
         capture.record(second);
 

@@ -7,6 +7,7 @@ Both tables coexist so a rollback to Thompson is possible without data loss.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import sqlite3
@@ -35,15 +36,20 @@ class BanditStore:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS arm_state (
-                    arm_key    TEXT NOT NULL,
-                    model      TEXT NOT NULL,
-                    alpha      REAL NOT NULL DEFAULT 1.0,
-                    beta       REAL NOT NULL DEFAULT 1.0,
-                    pulls      INTEGER NOT NULL DEFAULT 0,
-                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    arm_key       TEXT NOT NULL,
+                    model         TEXT NOT NULL,
+                    alpha         REAL NOT NULL DEFAULT 1.0,
+                    beta          REAL NOT NULL DEFAULT 1.0,
+                    pulls         INTEGER NOT NULL DEFAULT 0,
+                    uniform_pulls INTEGER NOT NULL DEFAULT 0,
+                    updated_at    TEXT DEFAULT CURRENT_TIMESTAMP,
                     PRIMARY KEY (arm_key, model)
                 )
             """)
+            # Additive column for DBs created before WP3 1c (sqlite has no IF NOT EXISTS here;
+            # the ALTER failing means the column is already there).
+            with contextlib.suppress(sqlite3.OperationalError):
+                conn.execute("ALTER TABLE arm_state ADD COLUMN uniform_pulls INTEGER NOT NULL DEFAULT 0")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS linucb_state (
                     arm_key    TEXT NOT NULL,
@@ -59,25 +65,27 @@ class BanditStore:
 
     # ── Thompson Sampling persistence ─────────────────────────────────────────
 
-    def load_all(self) -> dict[str, dict[str, tuple[float, float, int]]]:
-        """Returns {arm_key: {model: (alpha, beta, pulls)}}."""
-        result: dict[str, dict[str, tuple[float, float, int]]] = {}
+    def load_all(self) -> dict[str, dict[str, tuple[float, float, int, int]]]:
+        """Returns {arm_key: {model: (alpha, beta, pulls, uniform_pulls)}}."""
+        result: dict[str, dict[str, tuple[float, float, int, int]]] = {}
         with self._connect() as conn:
-            for arm_key, model, alpha, beta, pulls in conn.execute(
-                "SELECT arm_key, model, alpha, beta, pulls FROM arm_state ORDER BY arm_key, model"
+            for arm_key, model, alpha, beta, pulls, uniform_pulls in conn.execute(
+                "SELECT arm_key, model, alpha, beta, pulls, uniform_pulls"
+                " FROM arm_state ORDER BY arm_key, model"
             ):
-                result.setdefault(arm_key, {})[model] = (alpha, beta, int(pulls))
+                result.setdefault(arm_key, {})[model] = (alpha, beta, int(pulls), int(uniform_pulls))
         return result
 
     def save_arm(
-        self, arm_key: str, model: str, alpha: float, beta: float, pulls: int
+        self, arm_key: str, model: str, alpha: float, beta: float, pulls: int,
+        uniform_pulls: int = 0,
     ) -> None:
         with self._connect() as conn:
             conn.execute(
                 """INSERT OR REPLACE INTO arm_state
-                       (arm_key, model, alpha, beta, pulls, updated_at)
-                   VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)""",
-                (arm_key, model, alpha, beta, pulls),
+                       (arm_key, model, alpha, beta, pulls, uniform_pulls, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)""",
+                (arm_key, model, alpha, beta, pulls, uniform_pulls),
             )
 
     # ── LinUCB persistence ────────────────────────────────────────────────────

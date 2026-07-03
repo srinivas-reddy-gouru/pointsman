@@ -59,6 +59,37 @@ def test_reward_endpoint_routes_self_describing_to_thompson(tmp_path, monkeypatc
     assert arms["openai:gpt-4o-mini"] == {"alpha": 2.0, "beta": 1.0}
 
 
+def test_provenance_is_recorded_and_survives_restart_without_changing_the_math(tmp_path) -> None:
+    db = str(tmp_path / "t.db")
+    r1 = ThompsonRegistry(BanditStore(db))
+    r1.update("t", "chat", "arm-x", 1.0, provenance="uniform_prior")
+    r1.update("t", "chat", "arm-x", 1.0, provenance="uniform_prior")
+    r1.update("t", "chat", "arm-x", 1.0, provenance="posterior")
+
+    # The posterior update is IDENTICAL regardless of provenance (three reward=1.0 updates)…
+    arm = r1.parameters_doc()["keys"]["t:chat"]["arms"]["arm-x"]
+    assert arm == {"alpha": 4.0, "beta": 1.0}
+
+    # …but the blind-period share is recorded per arm and survives a restart, so a future
+    # policy can down-weight/exclude it without a schema change.
+    store2 = BanditStore(db)
+    assert store2.load_all()["t:chat"]["arm-x"] == (4.0, 1.0, 3, 2)
+
+
+def test_reward_endpoint_passes_provenance_through(tmp_path, monkeypatch) -> None:
+    thompson = registry(tmp_path)
+    monkeypatch.setattr(main, "thompson_registry", thompson)
+    client = TestClient(main.app)
+
+    client.post("/policy/reward", json={
+        "decision_id": "gw-1", "reward": 1.0, "latency_ms": 10, "cost_usd": 0.0,
+        "tenant": "t9", "task_type": "chat", "arm": "a1",
+        "decision_provenance": "uniform_prior",
+    })
+
+    assert thompson._uniform_pulls[("t9:chat", "a1")] == 1
+
+
 def test_parameters_endpoint_publishes_the_document(tmp_path, monkeypatch) -> None:
     thompson = registry(tmp_path)
     thompson.update("t1", "code", "arm-a", 0.5)
