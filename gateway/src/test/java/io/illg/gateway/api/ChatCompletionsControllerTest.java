@@ -59,6 +59,28 @@ class ChatCompletionsControllerTest {
     @Autowired
     TestRestTemplate restTemplate;
 
+    @Autowired
+    io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry circuitBreakers;
+
+    @Autowired
+    io.illg.gateway.routing.CooldownCache cooldownCache;
+
+    /**
+     * CACHE-OFF-SLICE FIND (a real one): the 429/500 fallback tests in this class trip the
+     * OpenAI circuit breaker and put providers on 429-cooldown. Two sibling tests
+     * (nonStreamingReturnsOpenAiShape, claudeTypoModelFallsBack...) were passing ONLY because
+     * the then-silently-on cache served their identical "Hello" prompts from L1 — masking that
+     * the real path was 503-ing on the tripped breaker + cooldown. With the test profile now
+     * cache-off, every test here exercises the REAL path; this reset makes each test
+     * deterministic regardless of sibling order.
+     */
+    @org.junit.jupiter.api.BeforeEach
+    void resetProviderHealthState() {
+        circuitBreakers.getAllCircuitBreakers().forEach(
+                io.github.resilience4j.circuitbreaker.CircuitBreaker::reset);
+        cooldownCache.clearAll();
+    }
+
     // ── Canned OpenAI responses ────────────────────────────────────────────────
 
     private static final String OPENAI_CHAT_RESPONSE = """
@@ -472,21 +494,14 @@ class ChatCompletionsControllerTest {
      * the intra-provider retry call returns 200.
      */
     @Test
-    void claudeTypoModelFallsBackToSameProviderFallbackModel() {
-        // First call (with the typo model in the body) → 404
+    void claudeTypoModelResolvesByPrefixToTheKnownModel() {
+        // CACHE-OFF-SLICE FIND (the deepest of the three): this test used to script the LEGACY
+        // choreography — typo sent upstream, provider 404s, gateway retries intra-provider with
+        // the fallback model. That path no longer exists: the ModelResolver now fixes the typo
+        // PRE-FLIGHT ('claude-haiku-4-5-6' → 'claude-haiku-4-5' by PREFIX, X-Resolved-Model
+        // header) — strictly better product behavior. The old test kept passing via silent
+        // cache hits while validating a dead code path. This asserts TODAY'S contract.
         openAiMock.stubFor(post(urlEqualTo("/v1/messages"))
-                .inScenario("claude-typo-fallback")
-                .whenScenarioStateIs(Scenario.STARTED)
-                .willReturn(aResponse()
-                        .withStatus(404)
-                        .withHeader("Content-Type", "application/json")
-                        .withBody(ANTHROPIC_404_RESPONSE))
-                .willSetStateTo("retry-ready"));
-
-        // Second call (intra-provider retry with claude-haiku-4-5) → 200
-        openAiMock.stubFor(post(urlEqualTo("/v1/messages"))
-                .inScenario("claude-typo-fallback")
-                .whenScenarioStateIs("retry-ready")
                 .willReturn(aResponse()
                         .withStatus(200)
                         .withHeader("Content-Type", "application/json")
@@ -502,6 +517,12 @@ class ChatCompletionsControllerTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody()).containsKey("choices");
+        // The rewrite is announced to the caller…
+        assertThat(response.getHeaders().getFirst("X-Resolved-Model"))
+                .contains("claude-haiku-4-5").contains("prefix");
+        // …and exactly ONE upstream call went out, carrying the RESOLVED model, not the typo.
+        openAiMock.verify(1, postRequestedFor(urlEqualTo("/v1/messages"))
+                .withRequestBody(matchingJsonPath("$.model", equalTo("claude-haiku-4-5"))));
     }
 
     /**

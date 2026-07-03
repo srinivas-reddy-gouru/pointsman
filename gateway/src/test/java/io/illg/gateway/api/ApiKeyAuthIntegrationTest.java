@@ -41,8 +41,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * ({@code require-virtual-key=true}) and a REAL {@link io.illg.gateway.identity.IdentityResolver}
  * (H2-backed, no Redis): missing/invalid/revoked keys are rejected, a key issued through
  * {@link IdentityAdminService} is accepted, usage is recorded against its identity chain, the per-key
- * model allow-list is enforced, and — the headline invariant #2 — one org's cached answer is never
- * served to another org.
+ * model allow-list is enforced. (The invariant-#2 cache-isolation proof lives in
+ * {@code CacheTenantIsolationTest} — a cache test, opted into cache-on explicitly.)
  *
  * <p>(Ported from the legacy {@code VirtualKeyAuthIntegrationTest} at the cutover. The legacy
  * "revocation is instant" test relied on the legacy authenticator's in-process evict; the new path's
@@ -187,24 +187,7 @@ class ApiKeyAuthIntegrationTest {
                 .getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
     }
 
-    @Test
-    void cacheIsIsolatedBetweenOrgs() {
-        String prompt = "what is the capital city of France please";
-
-        // Org A: first call is a MISS → provider call #1, then cached for A.
-        ResponseEntity<Map> a1 = chat(rawA, "gpt-4o-mini", prompt);
-        assertThat(a1.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(a1.getHeaders().getFirst("X-Cache")).isEqualTo("MISS");
-
-        // Org B, same prompt: must NOT see A's cached answer → MISS → provider call #2.
-        ResponseEntity<Map> b1 = chat(rawB, "gpt-4o-mini", prompt);
-        assertThat(b1.getHeaders().getFirst("X-Cache")).isEqualTo("MISS");
-
-        // Org A again: served from A's cache → HIT, no new provider call.
-        ResponseEntity<Map> a2 = chat(rawA, "gpt-4o-mini", prompt);
-        assertThat(a2.getHeaders().getFirst("X-Cache")).startsWith("HIT");
-
-        // Exactly two provider calls total proves B never hit A's cache.
-        provider.verify(exactly(2), postRequestedFor(urlEqualTo("/v1/chat/completions")));
-    }
+    // The invariant-#2 cache-isolation test moved to CacheTenantIsolationTest (cache-off
+    // slice): it is genuinely ABOUT the cache, so it opts in with @WithSemanticCache; this
+    // class stays cache-off and its auth tests exercise the real request path.
 }

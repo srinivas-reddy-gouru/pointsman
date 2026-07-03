@@ -44,7 +44,14 @@ illg:
   redis:
     enabled: false
   cache:
-    # Pin the dependency-free backends so tests never need a Redis container or the MiniLM model,
-    # regardless of what the app's application.yml selects for local/production runs.
+    # OFF by default in the fast suite: a silently-on cache serves identical prompts from L1 and
+    # BYPASSES the path under test (routing, rate-limit admit, provider call, reconcile, bandit
+    # decision) — the test passes while testing the cache instead of what it claims. Tests that
+    # are genuinely ABOUT the cache opt in with @WithSemanticCache (one line, see
+    # io.illg.gateway.cache.WithSemanticCache). Production/default behavior is untouched — the
+    # base application.yml keeps the cache ON.
+    enabled: false
+    # Pin the dependency-free backends so opted-in tests never need a Redis container or the
+    # MiniLM model, regardless of what the app's application.yml selects for local/production.
     vector-backend: memory   # InMemoryVectorIndex — no Redis
     embedder: hashing        # HashingTextEmbedder — no model download

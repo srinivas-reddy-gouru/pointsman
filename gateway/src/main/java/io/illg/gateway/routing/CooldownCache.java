@@ -82,6 +82,12 @@ public class CooldownCache {
      * Returns {@code true} if {@code providerName} is currently cooling down after a 429.
      * A {@code false} answer means the provider is ready to receive traffic again.
      */
+    /** Test seam: clears all LOCAL cooldowns (tests run Redis-off, so this is total there).
+     *  Deterministic state reset between tests that deliberately trip 429 cooldowns. */
+    public void clearAll() {
+        localExpiry.clear();
+    }
+
     public boolean isOnCooldown(String providerName) {
         if (redis != null) {
             try {

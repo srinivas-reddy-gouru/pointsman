@@ -64,6 +64,15 @@ import static org.mockito.Mockito.when;
         replace = org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase.Replace.NONE)
 class DynamicProviderOnboardingTest {
 
+    @org.springframework.test.context.DynamicPropertySource
+    static void ownDatabase(org.springframework.test.context.DynamicPropertyRegistry registry) {
+        // Own H2: the profile's shared named H2 is wiped by any later context boot (create-drop
+        // on a shared name) — DB-touching tests bring their own database. Surfaced when the
+        // cache-off flip reshuffled the suite's context-boot order.
+        registry.add("spring.datasource.url",
+                () -> "jdbc:h2:mem:onboarding-test;DB_CLOSE_DELAY=-1;MODE=PostgreSQL");
+    }
+
     @Autowired RegistryProviderRepository providerRepo;
     @Autowired RegistryModelRepository modelRepo;
     @Autowired RegistryVersionRepository versions;
