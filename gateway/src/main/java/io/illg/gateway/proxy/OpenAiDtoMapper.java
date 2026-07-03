@@ -6,6 +6,7 @@ import io.illg.gateway.api.dto.ChatChunk;
 import io.illg.gateway.api.dto.ChatCompletionRequest;
 import io.illg.gateway.api.dto.ChatCompletionResponse;
 import io.illg.gateway.api.dto.ChatMessage;
+import io.illg.gateway.registry.QuirkSet;
 import io.illg.gateway.api.dto.Usage;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;

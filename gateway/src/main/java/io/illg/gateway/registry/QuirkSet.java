@@ -1,4 +1,4 @@
-package io.illg.gateway.proxy;
+package io.illg.gateway.registry;
 
 import java.util.List;
 import java.util.Locale;
@@ -17,8 +17,12 @@ import java.util.Map;
  *
  * <p>Fingerprint note: the raw quirks map is already part of the ChatModel cache fingerprint, so
  * editing a quirk on a row rebuilds the client and re-parses this set.
+ *
+ * <p>Lives in the registry package because it is ROW-CONTRACT vocabulary shared by both planes:
+ * the admin plane parses at write time (an invalid quirk never reaches a row), the adapter parses
+ * at build time (defense in depth for rows written before a quirk was removed).
  */
-record QuirkSet(
+public record QuirkSet(
         MaxTokensField maxTokensField,
         StreamUsage streamUsage,
         ReasoningField reasoningField,
@@ -27,23 +31,23 @@ record QuirkSet(
         ErrorGrammar errorGrammar) {
 
     /** Where the request's output-token limit goes on the wire. */
-    enum MaxTokensField { MAX_TOKENS, MAX_COMPLETION_TOKENS }
+    public enum MaxTokensField { MAX_TOKENS, MAX_COMPLETION_TOKENS }
 
     /** Whether the provider wants {@code stream_options:{"include_usage":true}} on streams. */
-    enum StreamUsage { NONE, STREAM_OPTIONS }
+    public enum StreamUsage { NONE, STREAM_OPTIONS }
 
     /** Whether the provider returns {@code reasoning_content} alongside the answer (the R1-style reasoning dialect). */
-    enum ReasoningField { NONE, REASONING_CONTENT }
+    public enum ReasoningField { NONE, REASONING_CONTENT }
 
     /** How system messages are conveyed to the provider. */
-    enum SystemRole { SYSTEM, DEVELOPER, PREPEND_USER }
+    public enum SystemRole { SYSTEM, DEVELOPER, PREPEND_USER }
 
     /** Which error dialect the provider speaks. */
-    enum ErrorGrammar { OPENAI, GOOGLE }
+    public enum ErrorGrammar { OPENAI, GOOGLE }
 
     /** Providers that reject temperatures outside their supported range get them clamped. */
-    record TemperatureClamp(double min, double max) {
-        TemperatureClamp {
+    public record TemperatureClamp(double min, double max) {
+        public TemperatureClamp {
             if (min > max) {
                 throw new IllegalStateException("temperatureClamp [" + min + ", " + max
                         + "] has min > max");
@@ -52,14 +56,14 @@ record QuirkSet(
     }
 
     /** The no-quirks behavior — byte-identical to the code-backed OpenAI adapter. */
-    static final QuirkSet DEFAULTS = new QuirkSet(MaxTokensField.MAX_TOKENS, StreamUsage.NONE,
+    public static final QuirkSet DEFAULTS = new QuirkSet(MaxTokensField.MAX_TOKENS, StreamUsage.NONE,
             ReasoningField.NONE, SystemRole.SYSTEM, null, ErrorGrammar.OPENAI);
 
     /**
      * Parses a providers-row {@code quirks} JSONB map. Unknown keys and unknown values REFUSE —
      * the closed-set contract — with an actionable message naming the allowed values.
      */
-    static QuirkSet parse(Map<String, Object> quirks) {
+    public static QuirkSet parse(Map<String, Object> quirks) {
         if (quirks == null || quirks.isEmpty()) {
             return DEFAULTS;
         }

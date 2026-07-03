@@ -1,4 +1,4 @@
-package io.illg.gateway.proxy;
+package io.illg.gateway.registry;
 
 import org.junit.jupiter.api.Test;
 
