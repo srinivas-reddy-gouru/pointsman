@@ -110,17 +110,33 @@ public final class Phase2ChurnScenario {
                     CHURN_EVERY_SEC, CHURN_EVERY_SEC, TimeUnit.SECONDS);
         }
         Thread.sleep(Duration.ofMinutes(SOAK_MIN));
-        soakTicker.shutdownNow();
         churnTicker.shutdownNow();
+        soakTicker.shutdownNow();
         SoakScenario.quiesceInFlight();
         poller.shutdownNow();
 
+        // The exactness window CLOSES here: total2xx + drained ledger + floors are read before the
+        // rebuild probe below, so the probe's requests can never pollute the measured population
+        // (run 2 failed exactness on exactly that — probe rows inside the window).
         long total2xx = SoakScenario.statusCounts.entrySet().stream()
                 .filter(e -> e.getKey() >= 200 && e.getKey() < 300)
                 .mapToLong(e -> e.getValue().get()).sum();
         SoakScenario.DrainResult drain = SoakScenario.drainUsageEvents();
         long endFloorA = SoakScenario.settledPostGcHeap(GATEWAY_A);
         long endFloorB = SoakScenario.settledPostGcHeap(GATEWAY_B);
+
+        if (churning) {
+            // The last churn can land at (or after) the moment load stops, leaving the swept entry
+            // legitimately unrebuilt (cached=0 — run 1 proved exactly this). Fire a few dyn
+            // requests so the FINAL meter read asserts what matters: after N sweep cycles the
+            // rebuild path still works and exactly ONE live ChatModel remains. Out-of-band n:
+            // dyn-routed (n%100 < DYN_PCT) with prompt seeds no soak request used — cache MISSes.
+            Thread.sleep(2_000);   // let a shutdown-raced final PUT publish + sweep settle
+            for (int i = 0; i < 4; i++) {
+                fireMixed(9_000_000L + i, false);
+            }
+            SoakScenario.quiesceInFlight();
+        }
         Map<String, Double> evictionsAtEnd = dynMeters();
 
         report(churning, soakStart, total2xx, drain, baseline,
@@ -262,14 +278,25 @@ public final class Phase2ChurnScenario {
         return out;
     }
 
+    /** Same 3-attempt patience as {@code SoakScenario.get} — a JIT-cold gateway right after boot
+     *  can exceed a single 15s window on this rig (run 4 died on exactly that). */
     static JsonNode getJson(String url, String auth) throws Exception {
-        HttpResponse<String> res = HTTP.send(HttpRequest.newBuilder(URI.create(url))
-                .timeout(Duration.ofSeconds(15))
-                .header("Authorization", auth).GET().build(), HttpResponse.BodyHandlers.ofString());
-        if (res.statusCode() != 200) {
-            throw new IllegalStateException("GET " + url + " → " + res.statusCode() + ": " + res.body());
+        Exception last = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try {
+                HttpResponse<String> res = HTTP.send(HttpRequest.newBuilder(URI.create(url))
+                        .timeout(Duration.ofSeconds(20))
+                        .header("Authorization", auth).GET().build(), HttpResponse.BodyHandlers.ofString());
+                if (res.statusCode() != 200) {
+                    throw new IllegalStateException("GET " + url + " → " + res.statusCode() + ": " + res.body());
+                }
+                return JSON.readTree(res.body());
+            } catch (Exception e) {
+                last = e;
+                Thread.sleep(2_000);
+            }
         }
-        return JSON.readTree(res.body());
+        throw last;
     }
 
     // ── report ──
@@ -290,8 +317,9 @@ public final class Phase2ChurnScenario {
         boolean exact = drain.converged() && rowsDelta == total2xx
                 && costDelta.compareTo(expectedCost) == 0
                 && budgetDelta == expectedCost.movePointRight(6).longValueExact();
-        // The churning verdict: every cycle evicted on BOTH instances, and exactly one live
-        // ChatModel remains — churn without accumulation.
+        // The churning verdict: every cycle evicted on BOTH instances, the cache NEVER holds more
+        // than one generation, and after the post-churn rebuild probe exactly one live ChatModel
+        // remains per instance — churn without accumulation, rebuild still healthy after N cycles.
         boolean evictionClean = !churning
                 || (cycles >= 1 && evictionsA >= cycles - 1 && evictionsB >= cycles - 1
                     && m1.get("A.cached") == 1.0 && m1.get("B.cached") == 1.0);
