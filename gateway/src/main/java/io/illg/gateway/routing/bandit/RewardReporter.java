@@ -319,8 +319,12 @@ public class RewardReporter implements SmartLifecycle {
             decisionLogger.recordReward(p.decisionId(), breakdown.reward(), p.latencyMs(),
                     cost.doubleValue(), breakdown.components());
         }
+        // R5: ship raw ln(prompt tokens) so the learner can update LinTS state (provider-truth
+        // tokens; the decision-time-estimate delta is documented in §R5).
+        Double logPromptLength = prompt > 0 ? Math.log(prompt) : null;
         return new PolicyRewardRequest(p.decisionId(), breakdown.reward(), p.latencyMs(),
-                cost.doubleValue(), null, p.tenant(), p.taskType(), p.arm(), p.provenance());
+                cost.doubleValue(), null, p.tenant(), p.taskType(), p.arm(), p.provenance(),
+                logPromptLength);
     }
 
     // ── Lifecycle: graceful, bounded drain ────────────────────────────────────

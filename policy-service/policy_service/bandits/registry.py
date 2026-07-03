@@ -7,7 +7,7 @@ import time
 import numpy as np
 from numpy.typing import NDArray
 
-from .linucb import FEATURE_SCHEMA_VERSION, LOG_PROMPT_NORM, D, LinUCBSampler
+from .linucb import FEATURE_SCHEMA_VERSION, D, LinUCBSampler, build_feature_vector
 from .store import BanditStore
 
 logger = logging.getLogger(__name__)
@@ -85,20 +85,7 @@ class BanditRegistry:
         Falls back to task_type inference and a default prompt length when the
         gateway sends no context (e.g. older gateway versions).
         """
-        if context is None:
-            context = {}
-
-        x = np.zeros(self._d, dtype=np.float64)
-        # log_prompt_length — callers send RAW ln(tokens) (default 5.5 ≈ ln(245)); normalised
-        # here to ~[0,1] (R1.4 scale fix) so it cannot swamp the one-hot dimensions.
-        raw_log_len = float(context.get("log_prompt_length", 5.5))
-        x[0] = min(1.0, raw_log_len / LOG_PROMPT_NORM)
-        # Task-type one-hot: prefer gateway-computed values, fall back to task_type arg
-        x[1] = float(context.get("is_code",      1.0 if task_type == "code"      else 0.0))
-        x[2] = float(context.get("is_summarize", 1.0 if task_type == "summarize" else 0.0))
-        x[3] = float(context.get("is_extract",   1.0 if task_type == "extract"   else 0.0))
-        x[4] = float(context.get("is_chat",      1.0 if task_type == "chat"      else 0.0))
-        return x
+        return build_feature_vector(context, task_type, self._d)
 
     def _persist_sampler(
         self, arm_key: str, sampler: LinUCBSampler, model: str

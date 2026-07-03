@@ -51,6 +51,17 @@ class BanditStore:
             with contextlib.suppress(sqlite3.OperationalError):
                 conn.execute("ALTER TABLE arm_state ADD COLUMN uniform_pulls INTEGER NOT NULL DEFAULT 0")
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS lints_state (
+                    arm_key    TEXT NOT NULL,
+                    model      TEXT NOT NULL,
+                    d          INTEGER NOT NULL,
+                    a_matrix   TEXT NOT NULL,
+                    b_vector   TEXT NOT NULL,
+                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (arm_key, model)
+                )
+            """)
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS schema_meta (
                     key   TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -92,6 +103,29 @@ class BanditStore:
             conn.execute(
                 "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)", (key, value)
             )
+
+    def save_lints_arm(
+        self, arm_key: str, model: str,
+        A: NDArray[np.float64], b: NDArray[np.float64],  # noqa: N803 — math notation
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT OR REPLACE INTO lints_state
+                       (arm_key, model, d, a_matrix, b_vector, updated_at)
+                   VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)""",
+                (arm_key, model, A.shape[0], json.dumps(A.tolist()), json.dumps(b.tolist())),
+            )
+
+    def load_lints_all(self) -> dict[str, dict[str, tuple[NDArray[np.float64], NDArray[np.float64]]]]:
+        """Returns {arm_key: {model: (A, b)}} for the LinTS state (R5)."""
+        result: dict[str, dict[str, tuple[NDArray[np.float64], NDArray[np.float64]]]] = {}
+        with self._connect() as conn:
+            for arm_key, model, a_json, b_json in conn.execute(
+                "SELECT arm_key, model, a_matrix, b_vector FROM lints_state ORDER BY arm_key, model"
+            ):
+                result.setdefault(arm_key, {})[model] = (
+                    np.array(json.loads(a_json)), np.array(json.loads(b_json)))
+        return result
 
     def clear_linucb(self) -> None:
         """R1.4 feature-schema reset: discard LinUCB state only (Thompson arm_state untouched)."""

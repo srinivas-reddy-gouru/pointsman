@@ -157,6 +157,28 @@ public class DecisionLogger implements SmartLifecycle {
                 snapshotAvailable ? params.version() : null)));
     }
 
+    /**
+     * Logs a LinTS decision (R5): propensity NULL for posterior provenance (reconstructable
+     * offline from the θ̂/chol snapshot, the R2 Thompson pattern), 1/n for prior-only cold
+     * start; the snapshot JSON self-describes its sampler type in the posteriors column.
+     */
+    public void logLints(String decisionId, String samplingKey, List<RouteCandidate> candidates,
+                         RouteCandidate chosen, String provenance, Map<String, Object> snapshot,
+                         Long paramsVersion) {
+        if (sampledOut()) {
+            return;
+        }
+        int cut = samplingKey == null ? -1 : samplingKey.lastIndexOf(':');
+        boolean posterior = BanditStrategy.PROVENANCE_POSTERIOR.equals(provenance);
+        offer(new Op.Insert(entry(decisionId,
+                cut > 0 ? samplingKey.substring(0, cut) : null,
+                cut > 0 ? samplingKey.substring(cut + 1) : null,
+                "lints", provenance, chosen.id(), candidates,
+                "{\"sampling_key\":" + json(samplingKey) + "}",
+                posterior ? null : 1.0 / candidates.size(),
+                json(snapshot), paramsVersion)));
+    }
+
     /** Fills the reward columns + the R3 per-component breakdown (join by decisionId). */
     public void recordReward(String decisionId, double reward, long latencyMs, double costUsd,
                              Map<String, Double> components) {

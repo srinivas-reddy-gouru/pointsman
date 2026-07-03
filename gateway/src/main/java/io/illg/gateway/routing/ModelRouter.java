@@ -91,6 +91,9 @@ public class ModelRouter {
     /** R2 propensity log (nullable in unit fixtures): non-bandit decisions log here; the bandit
      *  logs its own (it alone holds the exact posterior snapshot it sampled from). */
     private final DecisionLogger decisionLogger;
+    /** R5 bandit-as-advisor (nullable in unit fixtures): posterior-derived weights for flagged
+     *  weighted-random groups, fail-static to the operator's weights. */
+    private final io.illg.gateway.routing.bandit.LearnedWeightsAdvisor learnedWeightsAdvisor;
 
     /** Row-backed providers (registry Phase 2); optional so the ctor (and its many tests) is untouched. */
     private volatile DynamicProviderSource dynamicProviders;
@@ -108,7 +111,11 @@ public class ModelRouter {
                        ProviderHealthRegistry healthRegistry,
                        CooldownCache cooldownCache,
                        SemanticGroupRouter semanticGroupRouter,
-                       DecisionLogger decisionLogger) {
+                       DecisionLogger decisionLogger,
+                       // Bandit-gated bean (illg.bandit.enabled) — @Nullable so bandit-off
+                       // contexts wire the router with the advisor simply absent (fail-static).
+                       @org.springframework.lang.Nullable
+                       io.illg.gateway.routing.bandit.LearnedWeightsAdvisor learnedWeightsAdvisor) {
         this.providers           = providers;
         this.routerStrategy      = routerStrategy;
         this.cbRegistry          = cbRegistry;
@@ -123,6 +130,7 @@ public class ModelRouter {
         this.cooldownCache       = cooldownCache;
         this.semanticGroupRouter = semanticGroupRouter;
         this.decisionLogger = decisionLogger;
+        this.learnedWeightsAdvisor = learnedWeightsAdvisor;
         log.info("ModelRouter initialised with providers: {} | legacy strategy: {} | strategy ladder: {}",
                 providers.stream().map(LlmProvider::name).toList(),
                 routerStrategy.getClass().getSimpleName(),
@@ -232,7 +240,10 @@ public class ModelRouter {
         // The pluggable filter chain narrows the candidates (constraint → budget → health → …) before selection.
         List<RouteCandidate> candidates =
                 filterChain.apply(group.candidates(), new RouteContext(request, request.model()));
-        RoutingDecision decision = decide(request, group, candidates);
+        Advised advised = advise(group, request, candidates);
+        candidates = advised.candidates();
+        RoutingDecision decision = withAdvisedProvenance(
+                decide(request, group, candidates), advised);
         RoutingOutcome decided = RoutingOutcome.from(decision, System.currentTimeMillis(),
                 candidates.stream().map(RouteCandidate::id).toList());
         outcome.record(decided);
@@ -304,7 +315,10 @@ public class ModelRouter {
                                            RoutingOutcome.Capture outcome) {
         List<RouteCandidate> candidates =
                 filterChain.apply(group.candidates(), new RouteContext(request, request.model()));
-        RoutingDecision decision = decide(request, group, candidates);
+        Advised advised = advise(group, request, candidates);
+        candidates = advised.candidates();
+        RoutingDecision decision = withAdvisedProvenance(
+                decide(request, group, candidates), advised);
         outcome.record(RoutingOutcome.from(decision, System.currentTimeMillis(),
                 candidates.stream().map(RouteCandidate::id).toList()));
         logDecision(decision, candidates);
@@ -332,11 +346,41 @@ public class ModelRouter {
                         candidate.id(), millisSince(startNanos.get()), signal == SignalType.ON_COMPLETE));
     }
 
+    /** R5 bandit-as-advisor: the effective candidates + the provenance of how they were chosen. */
+    private record Advised(List<RouteCandidate> candidates, String provenance) { }
+
+    /**
+     * For a flagged weighted-random group, substitute posterior-derived weights (or fall back to
+     * the operator's static weights — the degradation ladder). Unflagged groups pass through
+     * untouched with null provenance: NO existing group's behavior changes (R5 acceptance 7).
+     */
+    private Advised advise(ResolvedGroup group, ChatCompletionRequest request,
+                           List<RouteCandidate> candidates) {
+        if (learnedWeightsAdvisor == null || !group.learnedWeights()
+                || !io.illg.gateway.routing.strategy.WeightedRandomStrategy.NAME.equals(group.strategyName())) {
+            return new Advised(candidates, null);
+        }
+        String samplingKey = currentTenant() + ":"
+                + io.illg.gateway.routing.bandit.TaskTypeClassifier.classify(request.messages());
+        return learnedWeightsAdvisor.learnedCandidates(samplingKey, candidates)
+                .map(learned -> new Advised(learned, "learned_weights"))
+                .orElseGet(() -> new Advised(candidates, "static_weights"));
+    }
+
+    private static RoutingDecision withAdvisedProvenance(RoutingDecision decision, Advised advised) {
+        if (advised.provenance() == null) {
+            return decision;
+        }
+        return new RoutingDecision(decision.candidate(), decision.decisionId(),
+                decision.strategy(), decision.samplingKey(), advised.provenance());
+    }
+
     /** R2: log non-bandit decisions (the bandit logs its own, with its exact posterior snapshot). */
     private void logDecision(RoutingDecision decision, List<RouteCandidate> candidates) {
         if (decisionLogger != null
-                && !io.illg.gateway.routing.bandit.BanditStrategy.NAME.equals(decision.strategy())) {
-            decisionLogger.logStatic(decision, candidates);
+                && !io.illg.gateway.routing.bandit.BanditStrategy.NAME.equals(decision.strategy())
+                && !io.illg.gateway.routing.bandit.LinTSStrategy.NAME.equals(decision.strategy())) {
+            decisionLogger.logStatic(decision, candidates);   // learning strategies log their own
         }
     }
 

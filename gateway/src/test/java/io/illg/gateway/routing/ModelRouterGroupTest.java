@@ -100,7 +100,7 @@ class ModelRouterGroupTest {
                 List.of(constraintFilter, new HealthFilter(breakers, NO_OP_COOLDOWN)), "");
         return new ModelRouter(List.of(openAiProvider, anthropicProvider), LEGACY,
                 breakers, NO_WAIT_RETRY, TestRegistries.ofProviders(PROPS), NO_OP_RESOLVER,
-                resolver, STRATEGY_REGISTRY, registry, chain, NO_OP_HEALTH, NO_OP_COOLDOWN, null, null);
+                resolver, STRATEGY_REGISTRY, registry, chain, NO_OP_HEALTH, NO_OP_COOLDOWN, null, null, null);
     }
 
     @Test
@@ -224,7 +224,7 @@ class ModelRouterGroupTest {
                 List.of(constraintFilter, new HealthFilter(breakers, NO_OP_COOLDOWN)), "");
         ModelRouter router = new ModelRouter(List.of(openAiProvider, anthropicProvider), LEGACY,
                 breakers, NO_WAIT_RETRY, TestRegistries.ofProviders(PROPS), NO_OP_RESOLVER, resolver, STRATEGY_REGISTRY, registry, chain,
-                NO_OP_HEALTH, NO_OP_COOLDOWN, null, null);
+                NO_OP_HEALTH, NO_OP_COOLDOWN, null, null, null);
 
         var resp = dummyResponse("claude-haiku-4-5");
         when(anthropicProvider.complete(any())).thenReturn(resp);

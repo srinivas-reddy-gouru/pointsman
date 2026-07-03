@@ -23,6 +23,8 @@ import logging
 import os
 import threading
 
+from .lints import LinTSSampler
+from .linucb import build_feature_vector
 from .page_hinkley import PageHinkley
 from .store import BanditStore
 from .thompson import ThompsonSampler
@@ -63,7 +65,22 @@ class ThompsonRegistry:
         self._tenants = _tenant_config()
         self._detectors: dict[tuple[str, str], PageHinkley] = {}
         self._change_points = 0
+        # R5: LinTS state per key, learned from self-describing rewards that carry
+        # log_prompt_length (x is buildable); published as lints_keys for gateway-side sampling.
+        self._lints: dict[str, LinTSSampler] = {}
+        self._lints_v = float(os.environ.get("BANDIT_LINTS_V", "0.5"))
         self._load_persisted()
+        self._load_lints_persisted()
+
+    def _load_lints_persisted(self) -> None:
+        for arm_key, arms in self._store.load_lints_all().items():
+            sampler = LinTSSampler()
+            for model, (a_matrix, b_vector) in arms.items():
+                sampler._ensure_arm(model)
+                sampler._A[model] = a_matrix
+                sampler._b[model] = b_vector
+            self._lints[arm_key] = sampler
+            logger.info("Loaded LinTS state: key=%s arms=%s", arm_key, list(arms.keys()))
 
     # ── R4 config resolution (key = "{tenant}:{task_type}") ──────────────────
 
@@ -106,6 +123,7 @@ class ThompsonRegistry:
     def update(
         self, tenant: str, task_type: str, arm: str, reward: float,
         provenance: str | None = None,
+        log_prompt_length: float | None = None,
     ) -> None:
         """Self-describing reward: attribute ``reward`` to ``arm`` under the key's posterior.
 
@@ -137,6 +155,14 @@ class ThompsonRegistry:
                         "CHANGE-POINT detected: key=%s arm=%s — posterior RESET to the prior "
                         "(a provider may have changed; Page-Hinkley downward shift)", key, arm)
             sampler.update(arm, reward)
+            # R5: LinTS state learns from the same reward when the context is buildable.
+            # (Delta documented in §R5: the learner trains on provider-reported prompt tokens,
+            # the gateway samples with its decision-time estimate — both normalised+clamped.)
+            if log_prompt_length is not None:
+                x = build_feature_vector({"log_prompt_length": log_prompt_length}, task_type)
+                lints = self._lints.setdefault(key, LinTSSampler())
+                lints.update(arm, x, reward)
+                self._store.save_lints_arm(key, arm, lints._A[arm], lints._b[arm])
             if provenance == "uniform_prior":
                 self._uniform_pulls[(key, arm)] = self._uniform_pulls.get((key, arm), 0) + 1
             self._version += 1
@@ -157,5 +183,16 @@ class ThompsonRegistry:
                 }
                 for key, sampler in self._samplers.items()
             }
+            lints_keys = {
+                key: {
+                    "arms": {
+                        arm: {"theta": theta, "chol": chol}
+                        for arm in sampler.arms()
+                        for theta, chol in [sampler.publish_state(arm)]
+                    }
+                }
+                for key, sampler in self._lints.items()
+            }
             return {"version": self._version, "sampler": "thompson", "keys": keys,
-                    "change_points": self._change_points}
+                    "change_points": self._change_points,
+                    "lints_keys": lints_keys}

@@ -90,7 +90,22 @@ public class PolicyClient {
                 arms.arms().forEach((arm, b) -> byArm.put(arm, new ThompsonSampling.Beta(b.alpha(), b.beta())));
                 keys.put(key, Map.copyOf(byArm));
             });
-            return Optional.of(new BanditParameters(doc.version(), Map.copyOf(keys), System.currentTimeMillis()));
+            Map<String, Map<String, LinTSSampling.Arm>> lints = new HashMap<>();
+            if (doc.lintsKeys() != null) {
+                doc.lintsKeys().forEach((key, arms) -> {
+                    Map<String, LinTSSampling.Arm> byArm = new HashMap<>();
+                    arms.arms().forEach((arm, a) -> {
+                        double[] theta = a.theta().stream().mapToDouble(Double::doubleValue).toArray();
+                        double[][] chol = a.chol().stream()
+                                .map(row -> row.stream().mapToDouble(Double::doubleValue).toArray())
+                                .toArray(double[][]::new);
+                        byArm.put(arm, new LinTSSampling.Arm(theta, chol));
+                    });
+                    lints.put(key, Map.copyOf(byArm));
+                });
+            }
+            return Optional.of(new BanditParameters(doc.version(), Map.copyOf(keys),
+                    System.currentTimeMillis(), Map.copyOf(lints)));
         } catch (Exception e) {
             log.debug("PolicyClient.fetchParameters failed (registry stays on last snapshot): {}",
                     e.getMessage());
@@ -99,9 +114,13 @@ public class PolicyClient {
     }
 
     /** Wire shape of GET /policy/parameters. */
-    record ParametersDoc(long version, String sampler, Map<String, KeyArms> keys) {
+    record ParametersDoc(long version, String sampler, Map<String, KeyArms> keys,
+                         @com.fasterxml.jackson.annotation.JsonProperty("lints_keys")
+                         Map<String, LinTSKeyDto> lintsKeys) {
         record KeyArms(Map<String, BetaDto> arms) { }
         record BetaDto(double alpha, double beta) { }
+        record LinTSKeyDto(Map<String, LinTSArmDto> arms) { }
+        record LinTSArmDto(java.util.List<Double> theta, java.util.List<java.util.List<Double>> chol) { }
     }
 
     /**

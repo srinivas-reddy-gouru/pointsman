@@ -90,7 +90,7 @@ class BanditOutcomeCorrelationTest {
                 resolver, strategies, new DeploymentRegistry(),
                 new RouteFilterChain(List.of(), ""),
                 new ProviderHealthRegistry(new RoutingProperties(List.of(), "openai")),
-                new CooldownCache(Optional.empty(), 5), null, null);
+                new CooldownCache(Optional.empty(), 5), null, null, null);
     }
 
     private static BanditParameters favoring(String winner, String loser) {

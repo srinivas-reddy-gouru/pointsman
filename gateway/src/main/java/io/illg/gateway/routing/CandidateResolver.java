@@ -51,8 +51,14 @@ public class CandidateResolver {
             List<RouteCandidate> candidates,
             String strategyName,
             String downgradeTo,
-            String description
-    ) {}
+            String description,
+            boolean learnedWeights   // R5: bandit-as-advisor flag, rides from the group config
+    ) {
+        public ResolvedGroup(String name, List<RouteCandidate> candidates, String strategyName,
+                             String downgradeTo, String description) {
+            this(name, candidates, strategyName, downgradeTo, description, false);
+        }
+    }
 
     /**
      * Returns the model group for {@code requestedModel} without evaluating any {@code when:} condition.
@@ -122,6 +128,6 @@ public class CandidateResolver {
                 .map(c -> RouteCandidate.of(c.provider(), c.model(), c.weight() == null ? 1 : c.weight()))
                 .toList();
         return Optional.of(new ResolvedGroup(requestedModel, candidates, group.strategy(),
-                group.downgradeTo(), group.description()));
+                group.downgradeTo(), group.description(), group.learnedWeightsEnabled()));
     }
 }

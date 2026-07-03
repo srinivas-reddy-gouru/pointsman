@@ -1,0 +1,119 @@
+package io.illg.gateway.routing.bandit;
+
+import io.illg.gateway.routing.strategy.RouteCandidate;
+import io.illg.gateway.routing.strategy.RoutingContext;
+import io.illg.gateway.routing.strategy.RoutingDecision;
+import io.illg.gateway.routing.strategy.RoutingStrategy;
+import io.illg.gateway.routing.strategy.WeightedRandomStrategy;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+
+/**
+ * Linear Thompson Sampling as a configurable strategy (R5 Deliverable 1) — OPT-IN via
+ * {@code strategy: lints} on a group; no existing group is affected. Contextual (the d=5
+ * feature vector) and stochastic (samples θ̃ ~ N(θ̂, v²A⁻¹) gateway-side from the published
+ * θ̂/chol state — the 1b SPOF-removal preserved: no per-request learner call, parity-gated by
+ * {@code LinTSSamplingParityTest}).
+ *
+ * <p>Provenance follows the 1c vocabulary: {@code posterior} when the key has published LinTS
+ * state, {@code uniform_prior} when sampling the cold-start prior (θ̂=0, L=I — the learner's own
+ * prior, one math). Decision-time θ̂/chol snapshots log to the decision_log (propensity NULL,
+ * offline-reconstructable — the R2 pattern). Rewards flow self-describingly like every bandit
+ * decision, carrying ln(prompt tokens) so the learner updates LinTS state (§R5 delta note:
+ * decision-time estimate here vs provider-truth tokens there, both normalized).
+ */
+@Component
+@ConditionalOnProperty(name = "illg.bandit.enabled", havingValue = "true")
+public class LinTSStrategy implements RoutingStrategy {
+
+    public static final String NAME = "lints";
+
+    private static final Logger log = LoggerFactory.getLogger(LinTSStrategy.class);
+
+    private final BanditParametersRegistry parameters;
+    private final WeightedRandomStrategy fallback;
+    private final io.illg.gateway.routing.DecisionLogger decisionLogger;
+    private final double v;
+    private final Counter posteriorDecisions;
+    private final Counter uniformPriorDecisions;
+
+    public LinTSStrategy(BanditParametersRegistry parameters, WeightedRandomStrategy fallback,
+                         MeterRegistry meters, io.illg.gateway.routing.DecisionLogger decisionLogger,
+                         @Value("${illg.bandit.lints.v:0.5}") double v) {
+        this.parameters = parameters;
+        this.fallback = fallback;
+        this.decisionLogger = decisionLogger;
+        this.v = v;
+        this.posteriorDecisions = Counter.builder("gateway.lints.decisions")
+                .tag("provenance", BanditStrategy.PROVENANCE_POSTERIOR)
+                .description("LinTS decisions sampled from published state").register(meters);
+        this.uniformPriorDecisions = Counter.builder("gateway.lints.decisions")
+                .tag("provenance", BanditStrategy.PROVENANCE_UNIFORM_PRIOR)
+                .description("LinTS decisions sampled from the cold-start prior").register(meters);
+    }
+
+    @Override
+    public String name() {
+        return NAME;
+    }
+
+    @Override
+    public RoutingDecision select(RoutingContext context, List<RouteCandidate> candidates) {
+        try {
+            String taskType = TaskTypeClassifier.classify(context.messages());
+            String samplingKey = context.tenantId() + ":" + taskType;
+            BanditParameters params = parameters.current();
+            Map<String, LinTSSampling.Arm> published =
+                    params == null ? Map.of() : params.lintsFor(samplingKey);
+
+            boolean posterior = !published.isEmpty();
+            String provenance = posterior
+                    ? BanditStrategy.PROVENANCE_POSTERIOR
+                    : BanditStrategy.PROVENANCE_UNIFORM_PRIOR;
+            (posterior ? posteriorDecisions : uniformPriorDecisions).increment();
+
+            // The decision-time context: the gateway's token ESTIMATE (§R5 documented delta).
+            int tokens = TaskTypeClassifier.estimateTokens(context.messages());
+            double[] x = LinTSFeatures.vector(taskType, Math.log(Math.max(1, tokens)));
+
+            List<String> armIds = candidates.stream().map(RouteCandidate::id).toList();
+            String chosenId = LinTSSampling.select(ThreadLocalRandom.current(), armIds, published, x, v);
+            RouteCandidate chosen = candidates.stream()
+                    .filter(c -> c.id().equals(chosenId))
+                    .findFirst()
+                    .orElseThrow();
+
+            String decisionId = UUID.randomUUID().toString();
+            if (decisionLogger != null) {
+                Map<String, Object> snapshot = new LinkedHashMap<>();
+                snapshot.put("sampler", NAME);
+                snapshot.put("v", v);
+                for (RouteCandidate c : candidates) {
+                    LinTSSampling.Arm arm = published.get(c.id());
+                    snapshot.put(c.id(), arm == null ? "prior"
+                            : Map.of("theta", arm.theta(), "chol", arm.chol()));
+                }
+                decisionLogger.logLints(decisionId, samplingKey, candidates, chosen, provenance,
+                        snapshot, params == null ? null : params.version());
+            }
+            log.debug("[lints] key={} chose={} provenance={} decisionId={}",
+                    samplingKey, chosen.id(), provenance, decisionId);
+            return new RoutingDecision(chosen, decisionId, NAME, samplingKey, provenance);
+
+        } catch (Exception e) {
+            log.warn("[lints] unexpected error in select — falling back: {}", e.getMessage());
+            return fallback.select(context, candidates);
+        }
+    }
+}

@@ -128,7 +128,7 @@ class ModelRouterTest {
                 EMPTY_CHAIN,
                 NO_OP_HEALTH,
                 NO_OP_COOLDOWN,
-                null, null);    // no semantic group router in unit tests
+                null, null, null);    // no semantic group router / decision log / advisor in unit tests
     }
 
     @BeforeEach

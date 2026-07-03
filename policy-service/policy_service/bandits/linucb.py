@@ -56,6 +56,27 @@ LOG_PROMPT_NORM: float = 11.7599
 FEATURE_SCHEMA_VERSION: int = 2
 
 
+def build_feature_vector(
+    context: dict[str, float] | None,
+    task_type: str,
+    d: int = D,
+) -> NDArray[np.float64]:
+    """The d=5 feature contract, one build for LinUCB and LinTS (R5): raw ln(tokens) from the
+    caller, NORMALISED here (R1.4), plus the mutually-exclusive task one-hots. The JVM's
+    LinTSFeatures mirrors this exactly — lockstep-tested by the LinTS parity fixture, whose
+    contexts are RAW so each side runs its own build."""
+    if context is None:
+        context = {}
+    x = np.zeros(d, dtype=np.float64)
+    raw_log_len = float(context.get("log_prompt_length", 5.5))
+    x[0] = min(1.0, raw_log_len / LOG_PROMPT_NORM)
+    x[1] = float(context.get("is_code",      1.0 if task_type == "code"      else 0.0))
+    x[2] = float(context.get("is_summarize", 1.0 if task_type == "summarize" else 0.0))
+    x[3] = float(context.get("is_extract",   1.0 if task_type == "extract"   else 0.0))
+    x[4] = float(context.get("is_chat",      1.0 if task_type == "chat"      else 0.0))
+    return x
+
+
 class LinUCBSampler:
     """Disjoint LinUCB: one linear model (A, b) per arm, shared feature space."""
 

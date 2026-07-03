@@ -94,21 +94,34 @@ public record RoutingProperties(
             List<Candidate> candidates,
             String downgradeTo,
             String when,
-            String description
+            String description,
+            /* R5: bandit-as-advisor — a weighted-random group opts into policy-derived weights
+             * (posterior means) with a confidence gate and fail-static degradation to the
+             * operator's static weights. Off (null/false) = exactly pre-R5 behavior. */
+            Boolean learnedWeights
     ) {
-        /** Marks the canonical constructor for binding, since the convenience constructor below adds a second. */
+        /** Marks the canonical constructor for binding, since the convenience constructors below add more. */
         @ConstructorBinding
         public ModelGroup {
         }
 
+        public ModelGroup(String strategy, List<Candidate> candidates, String downgradeTo,
+                          String when, String description) {
+            this(strategy, candidates, downgradeTo, when, description, null);
+        }
+
         /** Convenience for tests / simple groups with no tier-downgrade chain or conditional/semantic fields. */
         public ModelGroup(String strategy, List<Candidate> candidates) {
-            this(strategy, candidates, null, null, null);
+            this(strategy, candidates, null, null, null, null);
         }
 
         /** Convenience for tests / configs with a downgrade-to chain but no when/description. */
         public ModelGroup(String strategy, List<Candidate> candidates, String downgradeTo) {
-            this(strategy, candidates, downgradeTo, null, null);
+            this(strategy, candidates, downgradeTo, null, null, null);
+        }
+
+        public boolean learnedWeightsEnabled() {
+            return Boolean.TRUE.equals(learnedWeights);
         }
     }
 

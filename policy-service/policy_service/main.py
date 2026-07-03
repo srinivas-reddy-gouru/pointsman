@@ -131,7 +131,8 @@ async def reward(req: RewardRequest) -> dict[str, bool]:
         if thompson_registry is None:
             raise HTTPException(status_code=503, detail="Thompson registry not initialized")
         thompson_registry.update(req.tenant, req.task_type, req.arm, req.reward,
-                                 provenance=req.decision_provenance)
+                                 provenance=req.decision_provenance,
+                                 log_prompt_length=req.log_prompt_length)
         logger.debug(
             "reward(self-describing): key=%s:%s arm=%s reward=%.3f",
             req.tenant, req.task_type, req.arm, req.reward,

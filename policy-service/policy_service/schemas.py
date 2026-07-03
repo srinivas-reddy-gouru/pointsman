@@ -36,6 +36,9 @@ class RewardRequest(BaseModel):
     # Persisted per arm so blind-period data stays distinguishable/excludable later; today the
     # posterior update is identical for both (see thompson_registry for the reasoning).
     decision_provenance: str | None = None
+    # R5: raw ln(prompt tokens) so the learner can build the LinTS feature vector for this
+    # reward (normalised learner-side; absent → LinTS state simply doesn't update).
+    log_prompt_length: float | None = None
 
 
 class ArmPosterior(BaseModel):
@@ -47,11 +50,22 @@ class KeyPosteriors(BaseModel):
     arms: dict[str, ArmPosterior]
 
 
+class LinTSArm(BaseModel):
+    theta: list[float]
+    chol: list[list[float]]
+
+
+class LinTSKey(BaseModel):
+    arms: dict[str, LinTSArm]
+
+
 class ParametersResponse(BaseModel):
     """The published bandit parameters the gateway polls and snapshots (WP3 1b)."""
     version: int
     sampler: str
     keys: dict[str, KeyPosteriors]
+    # R5: gateway-side LinTS samples from these (theta + chol(A_inv) per arm) — additive.
+    lints_keys: dict[str, LinTSKey] = {}
     # R4: change-point detections since learner start (monitoring; additive — the gateway
     # tolerates unknown fields and ignores this one).
     change_points: int = 0

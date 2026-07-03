@@ -52,7 +52,9 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
     /** Preferred shape: carries the decision-time candidate set for R3's relative-cost component. */
     public static RoutingOutcome from(RoutingDecision decision, long callStartMs,
                                       java.util.List<String> candidateArms) {
-        boolean rewardCorrelatable = BanditStrategy.NAME.equals(decision.strategy());
+        // Learning strategies mint reward-correlatable ids: Thompson (1b) and LinTS (R5).
+        boolean rewardCorrelatable = BanditStrategy.NAME.equals(decision.strategy())
+                || io.illg.gateway.routing.bandit.LinTSStrategy.NAME.equals(decision.strategy());
         return new RoutingOutcome(
                 rewardCorrelatable ? decision.decisionId() : null,
                 callStartMs,
