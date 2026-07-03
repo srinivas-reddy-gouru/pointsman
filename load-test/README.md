@@ -37,6 +37,17 @@ counter-exactness; raise for cache-hit soaks, which changes the cost arithmetic 
 - The registry runs as **DB truth** (the setup phase POSTs the model through
   `/admin/registry/models`), so the soak exercises the snapshot path, not the yaml seed.
 
+## Overhead benchmark (gateway-only latency)
+
+Isolates the gateway's own added latency against a ZERO-delay stub — direct-vs-through percentile
+deltas, flag-realistic (auth/budgets/cache/rate-limits ON). See `docs/benchmarks.md` for
+methodology and recorded runs.
+
+```bash
+RPS=50 WARMUP_SEC=60 MEASURE_MIN=5 JAVA_HOME=$(/usr/libexec/java_home -v 21) \
+  mvn -q compile exec:java -Dexec.mainClass=io.illg.loadtest.OverheadScenario
+```
+
 ## Scenarios 2–6 (built on demand, in this priority order)
 
 2. **Burst at the limit** — exact admission at/over RPM under concurrency; 429 `Retry-After` +

@@ -1,0 +1,19 @@
+{
+  "request": { "method": "POST", "urlPath": "/instant/v1/chat/completions" },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": {
+      "id": "chatcmpl-bench",
+      "object": "chat.completion",
+      "created": 1700000000,
+      "model": "bench-model",
+      "choices": [{
+        "index": 0,
+        "message": { "role": "assistant", "content": "Instant answer for the overhead benchmark." },
+        "finish_reason": "stop"
+      }],
+      "usage": { "prompt_tokens": 25, "completion_tokens": 50, "total_tokens": 75 }
+    }
+  }
+}
