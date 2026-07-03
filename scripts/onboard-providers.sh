@@ -12,7 +12,7 @@
 set -euo pipefail
 GATEWAY_URL=${GATEWAY_URL:-http://localhost:8080}
 AUTH_HEADER="Authorization: ${ILLG_ADMIN_AUTH:?export ILLG_ADMIN_AUTH='Bearer <admin token>'}"
-API="$GATEWAY_URL/internal/registry"
+API="$GATEWAY_URL/admin/registry"
 
 # create <name> <json-payload> → provider id
 create_provider() {
