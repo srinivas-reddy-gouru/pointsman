@@ -34,6 +34,15 @@ illg:
     # Existing /v1 tests send no key and must keep working as the "_anon" tenant. Auth-specific tests
     # opt back into enforcement with @SpringBootTest(properties = "illg.auth.require-virtual-key=true").
     require-virtual-key: false
+  # No Redis in the fast suite — the explicit Lettuce factories (RedisConfig) and the pub/sub
+  # listeners (IdentityInvalidationListener, RegistryChangedListener) are guarded off, so a full
+  # @SpringBootTest context boots with ZERO external Redis. This line MUST live here: `classpath:`
+  # resolves application-test.yml to the FIRST match only, so this test-classpath copy shadows the
+  # one in main/resources entirely — a value omitted here silently falls through to the base
+  # application.yml (illg.redis.enabled: true), which is exactly the CI break this fixes.
+  # Redis-backed correctness tests opt in via Testcontainers + their own LettuceConnectionFactory.
+  redis:
+    enabled: false
   cache:
     # Pin the dependency-free backends so tests never need a Redis container or the MiniLM model,
     # regardless of what the app's application.yml selects for local/production runs.
