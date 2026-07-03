@@ -6,13 +6,15 @@ import io.illg.gateway.api.dto.ChatCompletionResponse;
 import io.illg.gateway.exception.GatewayException;
 import io.illg.gateway.exception.ProviderExceptionMapper;
 import io.illg.gateway.exception.ProviderUnavailableException;
+import io.illg.gateway.exception.strategy.GoogleErrorGrammarStrategy;
+import io.illg.gateway.routing.ModelRouter;
 import io.illg.gateway.registry.ModelRegistry;
 import io.illg.gateway.registry.RegistrySnapshot;
 import io.illg.gateway.routing.LlmProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.ai.chat.model.ChatResponse;
-import org.springframework.ai.openai.OpenAiChatModel;
 import reactor.core.publisher.Flux;
 
 import java.time.Instant;
@@ -34,6 +36,9 @@ import java.time.Instant;
 public class OpenAiCompatibleProvider implements LlmProvider {
 
     private static final Logger log = LoggerFactory.getLogger(OpenAiCompatibleProvider.class);
+
+    /** Quirk-selected (errorGrammar: google) — never name-selected; stateless, shared. */
+    private static final GoogleErrorGrammarStrategy GOOGLE_GRAMMAR = new GoogleErrorGrammarStrategy();
 
     private final String providerName;
     private final ModelRegistry registry;
@@ -70,13 +75,21 @@ public class OpenAiCompatibleProvider implements LlmProvider {
     @Override
     public ChatCompletionResponse complete(ChatCompletionRequest req) {
         log.debug("dynamic sync call provider={} model={}", providerName, req.model());
+        DynamicChatModelCache.Entry entry = resolveEntry();
+        QuirkSet quirks = entry.quirks();
         try {
-            ChatResponse aiResponse = chatModel().call(OpenAiDtoMapper.buildPrompt(req));
-            return OpenAiDtoMapper.mapResponse(aiResponse, req.model());
+            ChatResponse aiResponse = entry.chatModel()
+                    .call(OpenAiDtoMapper.buildPrompt(req, quirks, false));
+            // Sync reasoning is wire-captured (Spring AI 1.1.0 only maps it for streams); attach
+            // only when the quirk AND the opt-in agree — otherwise the capture is discarded.
+            String reasoning = attachReasoning(quirks) ? ReasoningWireCapture.take() : null;
+            return OpenAiDtoMapper.mapResponse(aiResponse, req.model(), reasoning);
         } catch (GatewayException ge) {
             throw ge;
         } catch (Exception ex) {
-            throw exceptionMapper.map(providerName, req.model(), ex);
+            throw mapError(quirks, req.model(), ex);
+        } finally {
+            ReasoningWireCapture.clear();
         }
     }
 
@@ -85,26 +98,31 @@ public class OpenAiCompatibleProvider implements LlmProvider {
         log.debug("dynamic stream call provider={} model={}", providerName, req.model());
         String chunkId = OpenAiDtoMapper.generateId();
         long created = Instant.now().getEpochSecond();
-        OpenAiChatModel model;
+        DynamicChatModelCache.Entry entry;
         try {
-            model = chatModel();
+            entry = resolveEntry();
         } catch (GatewayException ge) {
             return Flux.error(ge);
         }
-        return model.stream(OpenAiDtoMapper.buildPrompt(req))
-                .map(aiChunk -> OpenAiDtoMapper.mapChunk(aiChunk, req.model(), chunkId, created))
+        QuirkSet quirks = entry.quirks();
+        // Resolved HERE, on the request thread, where MDC is populated — the mapping lambdas
+        // below run on netty threads and must capture the decision, not re-read MDC.
+        boolean attachReasoning = attachReasoning(quirks);
+        return entry.chatModel().stream(OpenAiDtoMapper.buildPrompt(req, quirks, true))
+                .map(aiChunk -> OpenAiDtoMapper.mapChunk(aiChunk, req.model(), chunkId, created,
+                        attachReasoning))
                 .onErrorMap(ex -> !(ex instanceof GatewayException),
-                        ex -> exceptionMapper.map(providerName, req.model(), ex))
+                        ex -> mapError(quirks, req.model(), ex))
                 .doOnError(ex -> log.error("dynamic streaming error provider={} model={}",
                         providerName, req.model(), ex));
     }
 
     /**
-     * The current row's ChatModel — rebuilt by the cache on any row change. A missing/disabled row
-     * or a failed build (unresolvable credential) surfaces as provider-unavailable: typed, loud,
-     * chain-advancing — never a silent null-key call upstream.
+     * The current row's cache entry (ChatModel + quirks) — rebuilt by the cache on any row change.
+     * A missing/disabled row or a failed build (unresolvable credential, unknown quirk) surfaces as
+     * provider-unavailable: typed, loud, chain-advancing — never a silent null-key call upstream.
      */
-    private OpenAiChatModel chatModel() {
+    private DynamicChatModelCache.Entry resolveEntry() {
         RegistrySnapshot snap = registry.snapshot();
         RegistrySnapshot.ProviderEntry entry = snap == null ? null : snap.providers().get(providerName);
         if (entry == null || !entry.enabled()) {
@@ -113,10 +131,28 @@ public class OpenAiCompatibleProvider implements LlmProvider {
                             + " in the registry snapshot"));
         }
         try {
-            return chatModels.chatModelFor(entry);
+            return chatModels.ensureEntry(entry);
         } catch (IllegalStateException buildFailure) {
-            // Unresolvable credential / cache bound — provider-unhealthy, feeds the commit-4 probe.
+            // Unresolvable credential / unknown quirk / cache bound — provider-unhealthy,
+            // feeds the commit-4 probe.
             throw new ProviderUnavailableException(providerName, null, buildFailure);
         }
+    }
+
+    /**
+     * The reasoningField policy, resolved: the provider sends {@code reasoning_content} (quirk)
+     * AND this request opted in ({@code X-Include-Reasoning: true} riding MDC). Default: DROP —
+     * strict OpenAI compliance.
+     */
+    private static boolean attachReasoning(QuirkSet quirks) {
+        return quirks.reasoningField() == QuirkSet.ReasoningField.REASONING_CONTENT
+                && "true".equalsIgnoreCase(MDC.get(ModelRouter.INCLUDE_REASONING));
+    }
+
+    /** errorGrammar quirk → dialect strategy; the default is today's generic mapping, unchanged. */
+    private GatewayException mapError(QuirkSet quirks, String model, Throwable ex) {
+        return quirks.errorGrammar() == QuirkSet.ErrorGrammar.GOOGLE
+                ? GOOGLE_GRAMMAR.map(providerName, model, ex)
+                : exceptionMapper.map(providerName, model, ex);
     }
 }

@@ -158,6 +158,7 @@ public class ChatCompletionsController {
             @RequestHeader(value = "X-Cache-Context-Mode", required = false) String contextModeHeader,
             @RequestHeader(value = "X-Guardrails", required = false) String guardrailsHeader,
             @RequestHeader(value = "X-Routing-Mode", required = false) String routingModeHeader,
+            @RequestHeader(value = "X-Include-Reasoning", required = false) String includeReasoningHeader,
             @RequestHeader Map<String, String> allHeaders,
             jakarta.servlet.http.HttpServletResponse servletResponse) {
 
@@ -188,6 +189,12 @@ public class ChatCompletionsController {
         }
 
         auditLogger.logRequest(request);
+
+        if ("true".equalsIgnoreCase(includeReasoningHeader)) {
+            // Reasoning pass-through opt-in (providers with the reasoningField quirk) — rides MDC
+            // like PREFERRED_PROVIDER; RequestCorrelationFilter clears it with the rest.
+            MDC.put(ModelRouter.INCLUDE_REASONING, "true");
+        }
 
         // Per-request overrides (null → configured defaults): how temperature > 0 is cached, and how
         // multi-turn conversation context is embedded/scoped.

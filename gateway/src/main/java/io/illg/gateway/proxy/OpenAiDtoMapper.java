@@ -32,20 +32,46 @@ final class OpenAiDtoMapper {
     private OpenAiDtoMapper() { }
 
     static Prompt buildPrompt(ChatCompletionRequest req) {
-        List<Message> messages = req.messages().stream()
+        return buildPrompt(req, QuirkSet.DEFAULTS, false);
+    }
+
+    /**
+     * Quirk-aware prompt construction. With {@link QuirkSet#DEFAULTS} this is byte-identical to the
+     * code-backed OpenAI adapter's behavior; each quirk changes exactly one thing:
+     * {@code temperatureClamp} clamps, {@code systemRole:prepend_user} folds system messages into
+     * the first user turn, {@code maxTokensField} picks which wire field carries the limit, and
+     * {@code streamUsage:stream_options} requests usage on streams. ({@code systemRole:developer}
+     * is wire-level — applied by the cache-owned HTTP client, not here.)
+     */
+    static Prompt buildPrompt(ChatCompletionRequest req, QuirkSet quirks, boolean streaming) {
+        List<ChatMessage> source = quirks.systemRole() == QuirkSet.SystemRole.PREPEND_USER
+                ? QuirkTransforms.foldSystemIntoFirstUser(req.messages())
+                : req.messages();
+        List<Message> messages = source.stream()
                 .map(OpenAiDtoMapper::toAiMessage)
                 .toList();
 
         OpenAiChatOptions.Builder optBuilder = OpenAiChatOptions.builder()
                 .model(req.model());
-        if (req.temperature() != null) {
-            optBuilder.temperature(req.temperature());
+        Double temperature = QuirkTransforms.clampTemperature(req.temperature(), quirks.temperatureClamp());
+        if (temperature != null) {
+            optBuilder.temperature(temperature);
         }
         if (req.maxTokens() != null) {
-            optBuilder.maxTokens(req.maxTokens());
+            if (quirks.maxTokensField() == QuirkSet.MaxTokensField.MAX_COMPLETION_TOKENS) {
+                optBuilder.maxCompletionTokens(req.maxTokens());
+            } else {
+                optBuilder.maxTokens(req.maxTokens());
+            }
         }
 
-        return new Prompt(messages, optBuilder.build());
+        OpenAiChatOptions options = optBuilder.build();
+        if (streaming && quirks.streamUsage() == QuirkSet.StreamUsage.STREAM_OPTIONS) {
+            // The Builder has no streamOptions method in 1.1.0 — only the setter on the built object.
+            options.setStreamOptions(
+                    org.springframework.ai.openai.api.OpenAiApi.ChatCompletionRequest.StreamOptions.INCLUDE_USAGE);
+        }
+        return new Prompt(messages, options);
     }
 
     static Message toAiMessage(ChatMessage msg) {
@@ -57,6 +83,15 @@ final class OpenAiDtoMapper {
     }
 
     static ChatCompletionResponse mapResponse(ChatResponse aiResponse, String model) {
+        return mapResponse(aiResponse, model, null);
+    }
+
+    /**
+     * {@code reasoning} is the already-resolved pass-through value (the adapter combines the
+     * reasoningField quirk, the client's opt-in, and the wire capture) — null means DROP, the
+     * strict-compliance default.
+     */
+    static ChatCompletionResponse mapResponse(ChatResponse aiResponse, String model, String reasoning) {
         Generation generation = aiResponse.getResult();
 
         String content = Optional.ofNullable(generation)
@@ -66,7 +101,8 @@ final class OpenAiDtoMapper {
 
         String finishReason = extractFinishReason(generation);
 
-        var choice = new ChatChoice(0, new ChatMessage("assistant", content), finishReason);
+        var choice = new ChatChoice(0,
+                new ChatMessage("assistant", content, List.of(), reasoning), finishReason);
 
         Usage usage = null;
         if (aiResponse.getMetadata() != null && aiResponse.getMetadata().getUsage() != null) {
@@ -82,6 +118,12 @@ final class OpenAiDtoMapper {
     }
 
     static ChatChunk mapChunk(ChatResponse aiChunk, String model, String id, long created) {
+        return mapChunk(aiChunk, model, id, created, false);
+    }
+
+    /** Streaming twin of the reasoning policy — R1-style reasoning DELTAS attach only on opt-in. */
+    static ChatChunk mapChunk(ChatResponse aiChunk, String model, String id, long created,
+                              boolean includeReasoning) {
         Generation result = aiChunk.getResult();
 
         String content = Optional.ofNullable(result)
@@ -90,8 +132,9 @@ final class OpenAiDtoMapper {
                 .orElse(null);
 
         String finishReason = extractFinishReason(result);
+        String reasoning = includeReasoning ? QuirkTransforms.reasoningOf(result) : null;
 
-        var delta  = new ChatMessage("assistant", content);
+        var delta  = new ChatMessage("assistant", content, List.of(), reasoning);
         var choice = new ChatChoiceDelta(0, delta, finishReason);
 
         return new ChatChunk(id, "chat.completion.chunk", created, model, List.of(choice));
