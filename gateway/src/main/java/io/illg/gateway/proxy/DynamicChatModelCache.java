@@ -197,7 +197,14 @@ public class DynamicChatModelCache {
         Duration timeout = Duration.ofMillis(provider.timeoutMs() != null ? provider.timeoutMs() : 60_000);
 
         // Sync path: OUR JDK HttpClient (AutoCloseable — the assertable release handle).
-        HttpClient jdkClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+        // Pinned to HTTP/1.1: the JDK default (HTTP_2 with h2c upgrade on plain http) dies with
+        // RST_STREAM against Jetty-based stacks (found live against WireMock: every call failed
+        // and the router silently failed over to the code provider). The OpenAI-compatible
+        // ecosystem is HTTP/1.1-universal; negotiate-up is not worth a silent-fallback failure.
+        HttpClient jdkClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofSeconds(10))
+                .build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(jdkClient);
         requestFactory.setReadTimeout(timeout);
 
