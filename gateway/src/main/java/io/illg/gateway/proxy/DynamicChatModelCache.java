@@ -1,5 +1,6 @@
 package io.illg.gateway.proxy;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.illg.gateway.registry.RegistrySnapshot;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
@@ -9,13 +10,19 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.api.OpenAiApi;
+import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.http.client.reactive.ClientHttpRequestDecorator;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.stereotype.Component;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.reactive.function.client.ClientRequest;
+import org.springframework.web.reactive.function.client.ExchangeFilterFunction;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Mono;
 import reactor.netty.resources.ConnectionProvider;
 
 import java.net.http.HttpClient;
@@ -83,10 +90,19 @@ public class DynamicChatModelCache {
      * unchanged, rebuilt (and the old one closed) the moment it differs.
      */
     public OpenAiChatModel chatModelFor(RegistrySnapshot.ProviderEntry provider) {
+        return ensureEntry(provider).chatModel();
+    }
+
+    /**
+     * The live cache entry for this provider row — ChatModel plus its parsed {@link QuirkSet} —
+     * built (and the predecessor closed) when the row's fingerprint changed. Package-private: the
+     * generic adapter reads both; everyone else goes through {@link #chatModelFor}.
+     */
+    Entry ensureEntry(RegistrySnapshot.ProviderEntry provider) {
         String fingerprint = fingerprintOf(provider);
         Entry current = entries.get(provider.name());
         if (current != null && current.fingerprint.equals(fingerprint)) {
-            return current.chatModel;
+            return current;
         }
         // Build/replace under the map's per-key lock; construction is pure object wiring (no IO).
         Entry fresh = entries.compute(provider.name(), (name, existing) -> {
@@ -104,7 +120,7 @@ public class DynamicChatModelCache {
             }
             return built;
         });
-        return fresh.chatModel;
+        return fresh;
     }
 
     /**
@@ -136,7 +152,13 @@ public class DynamicChatModelCache {
 
     // ── construction ──────────────────────────────────────────────────────────
 
+    /** Shared parser for the developer-role wire rewrite — plain Jackson, no Spring config needed. */
+    private static final ObjectMapper WIRE_MAPPER = new ObjectMapper();
+
     private Entry build(RegistrySnapshot.ProviderEntry provider, String fingerprint) {
+        // Quirks parse FIRST: a row with an unknown quirk key/value must refuse before any
+        // infrastructure is built (closed-set contract — same failure surface as a bad credential).
+        QuirkSet quirks = QuirkSet.parse(provider.quirks());
         String apiKey = resolveCredential(provider);
         Duration timeout = Duration.ofMillis(provider.timeoutMs() != null ? provider.timeoutMs() : 60_000);
 
@@ -156,20 +178,66 @@ public class DynamicChatModelCache {
         MultiValueMap<String, String> headers = new LinkedMultiValueMap<>();
         provider.extraHeaders().forEach((k, v) -> headers.add(k, String.valueOf(v)));
 
+        RestClient.Builder restBuilder = RestClient.builder().requestFactory(requestFactory);
+        WebClient.Builder webBuilder = WebClient.builder()
+                .clientConnector(new ReactorClientHttpConnector(nettyClient));
+        if (quirks.reasoningField() == QuirkSet.ReasoningField.REASONING_CONTENT) {
+            // Sync-path reasoning lives only on the wire (Spring AI 1.1.0 attaches it to metadata
+            // for streaming only) — buffer + lift it; the adapter decides drop vs pass-through.
+            restBuilder.requestInterceptor((request, body, execution) ->
+                    ReasoningWireCapture.capture(execution.execute(request, body), WIRE_MAPPER));
+        }
+        if (quirks.systemRole() == QuirkSet.SystemRole.DEVELOPER) {
+            // The one WIRE-level quirk: Spring AI's Role enum has no DEVELOPER and hardcodes
+            // SystemMessage → "system", so the rename happens on the outbound body — sync
+            // interceptor + streaming filter, both delegating to the same pure transform.
+            restBuilder.requestInterceptor((request, body, execution) -> execution.execute(request,
+                    QuirkTransforms.renameSystemRolesTo(body, "developer", WIRE_MAPPER)));
+            webBuilder.filter(developerRenameFilter());
+        }
+
         OpenAiApi api = OpenAiApi.builder()
                 .baseUrl(provider.baseUrl())
                 .apiKey(apiKey)
                 .headers(headers)
-                .restClientBuilder(RestClient.builder().requestFactory(requestFactory))
-                .webClientBuilder(WebClient.builder()
-                        .clientConnector(new ReactorClientHttpConnector(nettyClient)))
+                .restClientBuilder(restBuilder)
+                .webClientBuilder(webBuilder)
                 .build();
 
         log.info("Built ChatModel for dynamic provider '{}' (base_url={}, fingerprint={})",
                 provider.name(), provider.baseUrl(), fingerprint.substring(0, 8));
         return new Entry(fingerprint,
                 OpenAiChatModel.builder().openAiApi(api).build(),
-                jdkClient, connectionProvider);
+                jdkClient, connectionProvider, quirks);
+    }
+
+    /**
+     * Streaming twin of the developer-role request interceptor: buffers the outbound body (chat
+     * requests are small), applies the same rename, forwards. Content-Length is re-set to the
+     * transformed size before the headers commit.
+     */
+    private static ExchangeFilterFunction developerRenameFilter() {
+        return (request, next) -> next.exchange(ClientRequest.from(request)
+                .body((outputMessage, context) -> request.body().insert(
+                        new ClientHttpRequestDecorator(outputMessage) {
+                            @Override
+                            public Mono<Void> writeWith(
+                                    org.reactivestreams.Publisher<? extends DataBuffer> body) {
+                                return DataBufferUtils.join(body).flatMap(joined -> {
+                                    byte[] bytes = new byte[joined.readableByteCount()];
+                                    joined.read(bytes);
+                                    DataBufferUtils.release(joined);
+                                    byte[] renamed = QuirkTransforms.renameSystemRolesTo(
+                                            bytes, "developer", WIRE_MAPPER);
+                                    if (getHeaders().getContentLength() >= 0) {
+                                        getHeaders().setContentLength(renamed.length);
+                                    }
+                                    return super.writeWith(Mono.just(
+                                            bufferFactory().wrap(renamed)));
+                                });
+                            }
+                        }, context))
+                .build());
     }
 
     /** {@code env:NAME} → the value, or an actionable failure — NEVER a silent null-key client. */
@@ -209,9 +277,9 @@ public class DynamicChatModelCache {
         closer.execute(entry::close);
     }
 
-    /** One cached ChatModel + the TWO closeable handles this cache owns on its behalf. */
+    /** One cached ChatModel, its parsed quirks, + the TWO closeable handles this cache owns. */
     record Entry(String fingerprint, OpenAiChatModel chatModel,
-                 HttpClient jdkClient, ConnectionProvider connectionProvider) {
+                 HttpClient jdkClient, ConnectionProvider connectionProvider, QuirkSet quirks) {
 
         void close() {
             try {

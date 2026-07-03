@@ -66,6 +66,15 @@ public class ModelRouter {
     /** MDC key carrying the resolver's inferred provider family — a soft preference within a tier. */
     public static final String PREFERRED_PROVIDER = "illg-preferred-provider";
 
+    /**
+     * MDC key carrying the client's {@code X-Include-Reasoning: true} opt-in (the Portkey-style
+     * strict-compliance escape hatch): providers with the {@code reasoningField} quirk pass
+     * {@code reasoning_content} through to the client ONLY when this is set. Rides MDC like
+     * {@link #PREFERRED_PROVIDER} — request-scoped, cleared by RequestCorrelationFilter, and
+     * snapshot-propagated across the streaming pipeline (invariant #3).
+     */
+    public static final String INCLUDE_REASONING = "illg-include-reasoning";
+
     private final List<LlmProvider>       providers;
     private final RouterStrategy          routerStrategy;
     private final CircuitBreakerRegistry  cbRegistry;

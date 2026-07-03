@@ -30,7 +30,8 @@ import java.util.List;
  * <p>The field names follow the OpenAI wire convention so any OpenAI-compatible client works unmodified.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
-public record ChatMessage(String role, String content, @JsonIgnore List<ContentPart> contentParts) {
+public record ChatMessage(String role, String content, @JsonIgnore List<ContentPart> contentParts,
+                          @JsonProperty("reasoning_content") String reasoningContent) {
 
     public ChatMessage {
         contentParts = contentParts == null ? List.of() : List.copyOf(contentParts);
@@ -38,7 +39,12 @@ public record ChatMessage(String role, String content, @JsonIgnore List<ContentP
 
     /** Backward-compatible text-only message — the form the gateway builds internally. */
     public ChatMessage(String role, String content) {
-        this(role, content, List.of());
+        this(role, content, List.of(), null);
+    }
+
+    /** Pre-reasoning shape — every existing caller; {@code reasoning_content} stays absent. */
+    public ChatMessage(String role, String content, List<ContentPart> contentParts) {
+        this(role, content, contentParts, null);
     }
 
     /**
