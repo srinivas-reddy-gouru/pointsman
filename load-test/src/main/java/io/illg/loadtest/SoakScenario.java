@@ -193,6 +193,9 @@ public final class SoakScenario {
         while (inFlight.get() > 0 && System.currentTimeMillis() < deadline) Thread.sleep(200);
     }
 
+    /** Idempotent setup entry the sibling scenarios reuse. */
+    static void ensureSetup() throws Exception { setUpIdentityAndRegistry(); }
+
     // ── setup (HTTP-only, exactly what an operator would do) ──
     static void setUpIdentityAndRegistry() throws Exception {
         String auth = "Basic " + Base64.getEncoder().encodeToString(
