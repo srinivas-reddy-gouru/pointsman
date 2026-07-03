@@ -12,7 +12,7 @@ public class RateLimitException extends GatewayException {
     public RateLimitException(String provider, String model, Throwable cause) {
         super(
             "Rate limit exceeded for provider '" + provider + "' model '" + model + "'",
-            provider, model, 429, "rate_limit_error", cause);
+            provider, model, 429, "rate_limit_error", ErrorCodes.RATE_LIMIT_EXCEEDED, cause);
     }
 
     @Override

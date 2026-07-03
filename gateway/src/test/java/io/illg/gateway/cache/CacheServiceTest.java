@@ -64,7 +64,8 @@ class CacheServiceTest {
                 new CacheContextClient("http://localhost:0", 50), new SimpleMeterRegistry());
         this.registry = new SimpleMeterRegistry();
         return new CacheService(props, extractor, fps, l1, l2, new SingleFlight(60_000), tempPolicy,
-                contextResolver, registry, true);
+                contextResolver, registry, CacheHitSampler.disabled(),
+                io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry.ofDefaults(), true, 100);
     }
 
     private CacheService newService() {
@@ -86,7 +87,8 @@ class CacheServiceTest {
                 new CacheContextClient("http://localhost:0", 50), new SimpleMeterRegistry());
         return new CacheService(props, extractor, List.of(new TextFingerprinter()),
                 new ExactMatchCache(props, true), l2, new SingleFlight(60_000),
-                new TemperatureCachePolicy(env, props), ctx, new SimpleMeterRegistry(), true);
+                new TemperatureCachePolicy(env, props), ctx, new SimpleMeterRegistry(), CacheHitSampler.disabled(),
+                io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry.ofDefaults(), true, 100);
     }
 
     private static CacheProperties props(boolean enabled, boolean allowNondetSemantic) {
@@ -134,6 +136,7 @@ class CacheServiceTest {
         CacheService svc = newService();
         ChatCompletionRequest r = req(LONG_PROMPT);
         svc.store(r, resp("Paris."), "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         CacheResult hit = svc.lookup(r, "_anon", DEFAULT);
 
@@ -155,6 +158,7 @@ class CacheServiceTest {
     void punctuationVariantHitsL2() {
         CacheService svc = newService();
         svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         // Different exact string (no '?') → L1 misses; same tokens → L2 cosine ~1.0 ≥ 0.92.
         CacheResult hit = svc.lookup(req(PARAPHRASE_PUNCT), "_anon", DEFAULT);
@@ -170,6 +174,7 @@ class CacheServiceTest {
     void unrelatedPromptDoesNotHitL2() {
         CacheService svc = newService();
         svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         CacheResult miss = svc.lookup(req("Explain the rules of cricket in detail"), "_anon", DEFAULT);
         assertThat(miss.hit()).isFalse();
@@ -190,6 +195,7 @@ class CacheServiceTest {
         CacheService svc = newService();
         // Same question, but the system prompt asked for a short answer first…
         svc.store(reqSys("You are concise. One sentence.", LONG_PROMPT), resp("Paris."), "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         // …now the caller wants an elaborate answer. Different contract → must NOT serve the short one.
         CacheResult miss = svc.lookup(reqSys("Give an exhaustive, detailed answer.", LONG_PROMPT), "_anon", DEFAULT);
@@ -200,6 +206,7 @@ class CacheServiceTest {
     void sameSystemPromptStillAllowsParaphraseHit() {
         CacheService svc = newService();
         svc.store(reqSys("You are concise.", LONG_PROMPT), resp("Paris."), "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         // Identical system prompt + paraphrased question (no '?') → same scope → L2 still hits.
         CacheResult hit = svc.lookup(reqSys("You are concise.", PARAPHRASE_PUNCT), "_anon", DEFAULT);
@@ -211,6 +218,7 @@ class CacheServiceTest {
     void changedModelForcesMiss() {
         CacheService svc = newService();
         svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT); // model gpt-4o-mini
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         ChatCompletionRequest otherModel = new ChatCompletionRequest("gpt-4o",
                 List.of(new ChatMessage("user", PARAPHRASE_PUNCT)), 256, null, false);
@@ -221,6 +229,7 @@ class CacheServiceTest {
     void completeAnswerIsReusedForALargerMaxTokensButNotForATinierCap() {
         CacheService svc = newService();
         svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT); // complete, ~8 completion tokens
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         // Larger cap → the complete short answer fits under it → reused (the finish-reason-aware win).
         ChatCompletionRequest larger = new ChatCompletionRequest("gpt-4o-mini",
@@ -239,6 +248,7 @@ class CacheServiceTest {
         ChatCompletionRequest capped = new ChatCompletionRequest("gpt-4o-mini",
                 List.of(new ChatMessage("user", LONG_PROMPT)), 100, null, false);
         svc.store(capped, respTruncated("A partial, cut-off answer that hit the cap…", 100), "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         // A larger cap wants the full (untruncated) answer → must NOT be served the truncated one.
         ChatCompletionRequest more = new ChatCompletionRequest("gpt-4o-mini",
@@ -255,6 +265,7 @@ class CacheServiceTest {
     void differentTenantNeverHits() {
         CacheService svc = newService();
         svc.store(req(LONG_PROMPT), resp("Paris."), "tenantA", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         // Same request, different tenant → both L1 (tenant-prefixed key) and L2 (tenant namespace) miss.
         CacheResult exact      = svc.lookup(req(LONG_PROMPT), "tenantB", DEFAULT);
@@ -271,6 +282,7 @@ class CacheServiceTest {
         CacheService svc = newService();
         ChatCompletionRequest r = req(LONG_PROMPT);
         svc.store(r, resp("Paris."), "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         // no-cache: ignore the cached entry on read...
         assertThat(svc.lookup(r, "_anon", CacheService.CacheControl.NO_CACHE).hit()).isFalse();
@@ -284,6 +296,7 @@ class CacheServiceTest {
         ChatCompletionRequest r = req(LONG_PROMPT);
 
         svc.store(r, resp("Paris."), "_anon", CacheService.CacheControl.NO_STORE);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         assertThat(svc.lookup(r, "_anon", DEFAULT).hit()).isFalse();
     }
@@ -295,6 +308,7 @@ class CacheServiceTest {
         CacheService svc = newService();
         ChatCompletionRequest hot = req(LONG_PROMPT, 0.7);
         svc.store(hot, resp("Paris."), "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         // Identical hot request still hits L1 (an exact retry should return the same sample).
         assertThat(svc.lookup(hot, "_anon", DEFAULT).source()).isEqualTo("HIT-L1");
@@ -306,6 +320,7 @@ class CacheServiceTest {
     void highTemperatureSemanticAllowedWhenConfigured() {
         CacheService svc = newService(props(true, true), new InMemoryVectorIndex());
         svc.store(req(LONG_PROMPT, 0.7), resp("Paris."), "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         CacheResult hit = svc.lookup(req(PARAPHRASE_PUNCT, 0.7), "_anon", DEFAULT);
         assertThat(hit.source()).isEqualTo("HIT-L2");
@@ -318,6 +333,7 @@ class CacheServiceTest {
         CacheService svc = newService();
         ChatCompletionRequest shortReq = req("hi there");          // "user: hi there" < 20 chars
         svc.store(shortReq, resp("hello"), "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         assertThat(svc.lookup(shortReq, "_anon", DEFAULT).source()).isEqualTo("HIT-L1");
         assertThat(svc.lookup(req("hi there!"), "_anon", DEFAULT).hit()).isFalse(); // L1 miss, L2 skipped
@@ -333,6 +349,7 @@ class CacheServiceTest {
                 "id", "chat.completion", 1L, "gpt-4o-mini", List.of(), null);
 
         svc.store(r, empty, "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         assertThat(svc.lookup(r, "_anon", DEFAULT).hit()).isFalse();
     }
@@ -342,6 +359,7 @@ class CacheServiceTest {
         CacheService svc = newService();
         ChatCompletionRequest r = req(LONG_PROMPT);
         svc.store(r, resp("   "), "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
         assertThat(svc.lookup(r, "_anon", DEFAULT).hit()).isFalse();
     }
 
@@ -352,6 +370,7 @@ class CacheServiceTest {
         CacheService svc = newService(props(false, false), new InMemoryVectorIndex());
         ChatCompletionRequest r = req(LONG_PROMPT);
         svc.store(r, resp("Paris."), "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
         assertThat(svc.lookup(r, "_anon", DEFAULT).hit()).isFalse();
     }
 
@@ -363,6 +382,7 @@ class CacheServiceTest {
     void invalidateAllClearsBothLayers() {
         CacheService svc = newService();
         svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
         assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).hit()).isTrue();
 
         svc.invalidateAll();
@@ -375,6 +395,7 @@ class CacheServiceTest {
     void invalidateTenantClearsThatTenant() {
         CacheService svc = newService();
         svc.store(req(LONG_PROMPT), resp("Paris."), "tenantA", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         svc.invalidateTenant("tenantA");
 
@@ -386,6 +407,7 @@ class CacheServiceTest {
     void cacheHitRecordsTokensSaved() {
         CacheService svc = newService();
         svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT); // usage = (prompt 10, completion 8)
+        svc.awaitStores();   // drain the async L2 writer before asserting
         assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).source()).isEqualTo("HIT-L1");
 
         assertThat(registry.counter("gateway.cache.tokens_saved", "kind", "completion").count()).isEqualTo(8.0);
@@ -399,6 +421,7 @@ class CacheServiceTest {
         ChatCompletionRequest warm = new ChatCompletionRequest(
                 "gpt-4o-mini", List.of(new ChatMessage("user", LONG_PROMPT)), 256, 0.2, false);
         svc.store(warm, resp("Paris."), "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         // Different temperature = different sampling = different expected output → distinct key → miss.
         // (temp > 0 is also non-deterministic, so L2 is skipped for it — both paths must miss.)
@@ -416,6 +439,7 @@ class CacheServiceTest {
         ChatCompletionRequest warm = new ChatCompletionRequest(
                 "gpt-4o-mini", List.of(new ChatMessage("user", LONG_PROMPT)), 256, 0.9, false);
         svc.store(warm, resp("Paris."), "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         // FULL caches temp>0 in L2 too, so a paraphrase at the same temperature hits semantically.
         ChatCompletionRequest paraphrase = new ChatCompletionRequest(
@@ -430,6 +454,7 @@ class CacheServiceTest {
                 "gpt-4o-mini", List.of(new ChatMessage("user", LONG_PROMPT)), 256, 0.9, false);
         // store under a FULL override so L2 is populated despite the conservative global default
         svc.store(warm, resp("Paris."), "_anon", DEFAULT, TemperatureMode.FULL);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         ChatCompletionRequest paraphrase = new ChatCompletionRequest(
                 "gpt-4o-mini", List.of(new ChatMessage("user", PARAPHRASE_PUNCT)), 256, 0.9, false);
@@ -451,6 +476,7 @@ class CacheServiceTest {
         ChatCompletionRequest turn3 = new ChatCompletionRequest("gpt-4o-mini",
                 List.of(ctxUser, ctxAsst, new ChatMessage("user", LONG_PROMPT)), 256, null, false);
         svc.store(turn3, resp("Paris."), "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         // Turn 4: the previous answer is appended and the SAME question is asked again. The history
         // overlaps ~80%, but the grown prefix puts it in a different L2 scope → must NOT serve "Paris.".
@@ -470,6 +496,7 @@ class CacheServiceTest {
         ChatCompletionRequest first = new ChatCompletionRequest("gpt-4o-mini",
                 List.of(ctxUser, ctxAsst, new ChatMessage("user", LONG_PROMPT)), 256, null, false);
         svc.store(first, resp("Paris."), "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         // Identical prior conversation + a paraphrase of the final question → same scope, high
         // last-turn similarity → a correct semantic hit.
@@ -488,6 +515,7 @@ class CacheServiceTest {
                 new ChatMessage("assistant", "Germany is a great choice."),
                 new ChatMessage("user", followUp)), 256, null, false);
         svc.store(aboutGermany, resp("Berlin."), "_anon", DEFAULT);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         // Same final words, different prior context → different scope → must not return "Berlin.".
         ChatCompletionRequest aboutFrance = new ChatCompletionRequest("gpt-4o-mini", List.of(
@@ -508,6 +536,7 @@ class CacheServiceTest {
                 new ChatMessage("user", followUp)), 256, null, false);
         // store under a LAST_TURN per-request override → only the final turn is embedded, no prefix scope
         svc.store(germany, resp("Berlin."), "_anon", DEFAULT, null, ContextMode.LAST_TURN);
+        svc.awaitStores();   // drain the async L2 writer before asserting
 
         ChatCompletionRequest france = new ChatCompletionRequest("gpt-4o-mini", List.of(
                 new ChatMessage("user", "I am planning a long trip to France"),
@@ -532,6 +561,7 @@ class CacheServiceTest {
         }, index, store);
 
         hashing.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT);
+        hashing.awaitStores();   // drain the async L2 writer before asserting
 
         // Sanity: the original embedder still hits L2 on a paraphrase.
         assertThat(hashing.lookup(req(PARAPHRASE_PUNCT), "_anon", DEFAULT).source()).isEqualTo("HIT-L2");

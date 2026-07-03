@@ -1,0 +1,226 @@
+package io.illg.gateway.registry;
+
+import io.illg.gateway.registry.admin.RegistryModel;
+import io.illg.gateway.registry.admin.RegistryModelRepository;
+import io.illg.gateway.registry.admin.RegistryProvider;
+import io.illg.gateway.registry.admin.RegistryProviderRepository;
+import io.illg.gateway.registry.admin.RegistryVersionRepository;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.annotation.PostConstruct;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
+
+/**
+ * The data plane's ONLY window onto the model registry: an {@link AtomicReference} to the current
+ * immutable {@link RegistrySnapshot}. {@link #snapshot()} is a pure memory read — no DB, no lock —
+ * safe on every request under virtual threads. {@link #reload()} (boot, and each {@code
+ * registry.changed} pub/sub message) reads Postgres ONCE, builds a fresh snapshot, and swaps it in
+ * atomically.
+ *
+ * <h2>Fail-static</h2>
+ * A reload that fails for ANY reason — database down, a row that no longer compiles (bad regex),
+ * duplicate alias — keeps the last good snapshot and logs at ERROR. The hot path never goes down,
+ * and the reference is never nulled, because stale-but-serving beats down. (Bad rows are the control
+ * plane's job to prevent at write time; this is the defense when they slip through.)
+ *
+ * <h2>Cold boot</h2>
+ * If the very first load fails (DB unreachable) or the registry has no enabled rows, the gateway
+ * seeds from the yaml {@code *Properties} via {@link RegistrySeed} with a loud WARN — it always
+ * serves something — and heals to DB truth on the first successful reload that finds rows.
+ */
+@Component
+public class ModelRegistry {
+
+    private static final Logger log = LoggerFactory.getLogger(ModelRegistry.class);
+
+    private final AtomicReference<RegistrySnapshot> current = new AtomicReference<>();
+    private final java.util.List<Runnable> swapListeners =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final java.util.concurrent.atomic.AtomicBoolean yamlSupersededWarned =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final RegistryModelRepository models;
+    private final RegistryProviderRepository providers;
+    private final RegistryVersionRepository versions;
+    private final RegistrySeed seed;
+
+    public ModelRegistry(RegistryModelRepository models, RegistryProviderRepository providers,
+                         RegistryVersionRepository versions, RegistrySeed seed, MeterRegistry metrics) {
+        this.models = models;
+        this.providers = providers;
+        this.versions = versions;
+        this.seed = seed;
+        // Convergence as a dashboard fact: every instance exports the version it is serving.
+        // -1 = yaml seed; -2 = not yet initialised (visible only during boot).
+        Gauge.builder("gateway.registry.version", () -> {
+                    RegistrySnapshot snap = current.get();
+                    return snap == null ? -2 : snap.version();
+                })
+                .description("registry_version this instance's snapshot was built from (-1 = yaml seed)")
+                .register(metrics);
+    }
+
+    /** The data-plane read: the current immutable snapshot. Pure memory — never a DB call. */
+    public RegistrySnapshot snapshot() {
+        return current.get();
+    }
+
+    /**
+     * Runs after every snapshot change (seed set or reload swap). Listener failures are contained —
+     * the swap itself already happened and must not be undone by an observer.
+     */
+    public void addSwapListener(Runnable listener) {
+        swapListeners.add(listener);
+    }
+
+    private void notifySwapListeners() {
+        for (Runnable listener : swapListeners) {
+            try {
+                listener.run();
+            } catch (RuntimeException e) {
+                log.warn("registry swap listener failed (ignored): {}", e.toString());
+            }
+        }
+    }
+
+    @PostConstruct
+    public void initialLoad() {
+        try {
+            reload();
+        } catch (RuntimeException firstLoadFailed) {
+            // reload() only throws before ANY snapshot exists (fail-static covers every later call).
+            log.warn("Model registry unavailable on first load — SEEDING the data plane from yaml "
+                    + "(*Properties). The gateway serves the yaml catalog until a reload succeeds. "
+                    + "Cause: {}", firstLoadFailed.toString());
+            current.set(seed.build());
+            notifySwapListeners();
+        }
+    }
+
+    /**
+     * One control-plane read → one atomic swap. Synchronized so overlapping pub/sub bursts can't
+     * interleave their builds; the hot path ({@link #snapshot()}) is untouched by the lock.
+     *
+     * @throws RuntimeException only when no snapshot exists yet (first boot) — the caller seeds.
+     *                          Once any snapshot is live, failures keep it and log at ERROR.
+     */
+    public synchronized void reload() {
+        RegistrySnapshot fresh;
+        try {
+            List<RegistryModel> rows = models.findAllByEnabledTrue();
+            if (rows.isEmpty()) {
+                if (current.get() == null || current.get().isSeed()) {
+                    log.warn("Model registry has no enabled rows — the data plane stays on the yaml "
+                            + "seed (gateway.registry.version = -1). Add models via the registry "
+                            + "admin API to take over from yaml.");
+                    if (current.compareAndSet(null, seed.build())) {
+                        notifySwapListeners();
+                    }
+                } else {
+                    // Rows existed before and are gone now: keep serving the last good snapshot —
+                    // an accidental registry wipe must not un-route every model in flight.
+                    log.error("Model registry reload found ZERO enabled rows (was version {}) — "
+                            + "keeping the last good snapshot. If emptying the registry was "
+                            + "intentional, restart to fall back to the yaml seed.",
+                            current.get().version());
+                }
+                return;
+            }
+            long version = versions.currentVersion().orElse(0L);
+            fresh = build(rows, providers.findAll(), version);
+        } catch (RuntimeException reloadFailed) {
+            RegistrySnapshot last = current.get();
+            if (last == null) {
+                throw reloadFailed;   // cold boot: nothing to stay static on — caller seeds from yaml
+            }
+            log.error("Model registry reload FAILED — keeping the last good snapshot (version {}). "
+                    + "The hot path is unaffected; fix the registry and republish. Cause:",
+                    last.version(), reloadFailed);
+            return;
+        }
+        RegistrySnapshot previous = current.getAndSet(fresh);
+        notifySwapListeners();
+        log.info("Model registry snapshot swapped: version {} → {} ({} models, {} aliases, {} patterns)",
+                previous == null ? "none" : previous.version(), fresh.version(),
+                fresh.models().size(), fresh.aliases().size(), fresh.routingPatterns().size());
+        if (!fresh.isSeed() && seed.hasYamlModelConfig() && yamlSupersededWarned.compareAndSet(false, true)) {
+            // One-time: the yaml model config still exists but the DB registry is now authoritative.
+            log.warn("The DB model registry is authoritative (version {}) — yaml model/pricing/alias "
+                    + "config is SEED-ONLY from here (used only on cold boot when the registry is "
+                    + "unreachable or empty). Manage models via /admin/registry/models.", fresh.version());
+        }
+    }
+
+    /** Strict build: a bad row (regex, duplicate alias/model, dangling FK) fails the reload → fail-static. */
+    private RegistrySnapshot build(List<RegistryModel> rows, List<RegistryProvider> providerRows,
+                                   long version) {
+        Map<java.util.UUID, RegistryProvider> providersById = new HashMap<>();
+        Map<String, RegistrySnapshot.ProviderEntry> providerEntries = new HashMap<>();
+        for (RegistryProvider p : providerRows) {
+            providersById.put(p.getId(), p);
+            providerEntries.put(p.getName(), new RegistrySnapshot.ProviderEntry(
+                    p.getName(), p.getAdapterType(), p.getBaseUrl(), p.getQuirks(), p.getExtraHeaders(),
+                    p.getTimeoutMs(), p.isEnabled(), p.getCredentialRef(),
+                    credentialResolves(p.getCredentialRef())));
+        }
+
+        Map<String, RegistrySnapshot.ModelEntry> byId = new HashMap<>();
+        Map<String, String> aliasMap = new HashMap<>();
+        List<RegistrySnapshot.RoutingPattern> patterns = new ArrayList<>();
+
+        for (RegistryModel row : rows) {
+            RegistryProvider provider = providersById.get(row.getProviderId());
+            if (provider == null) {
+                // The V7 FK makes this impossible in Postgres; strict anyway (H2 create-drop has no FK).
+                throw new IllegalStateException("model '" + row.getModelId()
+                        + "' references provider id " + row.getProviderId() + " with no providers row");
+            }
+            RegistrySnapshot.ModelEntry entry = new RegistrySnapshot.ModelEntry(
+                    provider.getName(), row.getModelId(), row.getInputPer1k(), row.getOutputPer1k(),
+                    row.getContextWindow(), row.getMaxOutput(), row.getCapabilities(),
+                    row.getFallbackModel(), row.getDeprecatedAt(), row.getTags());
+            if (byId.put(row.getModelId(), entry) != null) {
+                throw new IllegalStateException("duplicate model_id across providers: '"
+                        + row.getModelId() + "' — the registry requires globally unique model ids");
+            }
+            if (row.getAliases() != null) {
+                for (String alias : row.getAliases()) {
+                    String clash = aliasMap.put(alias, row.getModelId());
+                    if (clash != null && !clash.equals(row.getModelId())) {
+                        throw new IllegalStateException("alias '" + alias + "' maps to both '"
+                                + clash + "' and '" + row.getModelId() + "'");
+                    }
+                }
+            }
+            if (row.getRoutingPatterns() != null) {
+                for (String p : row.getRoutingPatterns()) {
+                    patterns.add(new RegistrySnapshot.RoutingPattern(
+                            Pattern.compile(p, Pattern.CASE_INSENSITIVE),
+                            provider.getName(), row.getModelId()));
+                }
+            }
+        }
+        return new RegistrySnapshot(version, byId, aliasMap, patterns, seed.providerFallbacks(),
+                providerEntries);
+    }
+
+    /** Whether an {@code env:NAME} credential reference resolves RIGHT NOW — presence only, never the value. */
+    private static boolean credentialResolves(String credentialRef) {
+        if (credentialRef == null || credentialRef.isBlank()) {
+            return true;   // code-backed adapters own their credentials; nothing to check here
+        }
+        if (credentialRef.startsWith("env:")) {
+            String value = System.getenv(credentialRef.substring(4));
+            return value != null && !value.isBlank();
+        }
+        return false;      // unknown scheme = unresolvable (commit 4 validation rejects at write)
+    }
+}

@@ -4,6 +4,7 @@ import io.illg.gateway.exception.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.MethodArgumentNotValidException;
 
 import java.util.Map;
 
@@ -36,11 +37,13 @@ class GatewayExceptionHandlerTest {
     }
 
     @Test
-    void authenticationExceptionMapsTo401WithAuthenticationErrorType() {
-        var response = handler.handleGatewayException(new AuthenticationException(PROVIDER, MODEL, null));
+    void upstreamAuthExceptionMapsTo502WithProviderErrorType() {
+        // Upstream 401 = the OPERATOR'S provider key failed, not the client's virtual key — the
+        // envelope must not claim authentication_error (client auth is the auth filter's 401).
+        var response = handler.handleGatewayException(new UpstreamAuthException(PROVIDER, MODEL, null));
 
-        assertStatus(response, HttpStatus.UNAUTHORIZED);
-        assertErrorType(response, "authentication_error");
+        assertStatus(response, HttpStatus.BAD_GATEWAY);
+        assertErrorType(response, "provider_error");
     }
 
     @Test
@@ -104,17 +107,56 @@ class GatewayExceptionHandlerTest {
     // ── Error envelope shape ──────────────────────────────────────────────────
 
     @Test
-    void responseBodyHasOpenAiCompatibleErrorEnvelope() {
+    void responseBodyHasTheFullFourFieldOpenAiEnvelope() {
         var response = handler.handleGatewayException(new RateLimitException(PROVIDER, MODEL, null));
         var body     = response.getBody();
 
         assertThat(body).isNotNull().containsKey("error");
 
-        @SuppressWarnings("unchecked")
-        var errorMap = (Map<String, String>) body.get("error");
+        var errorMap = errorMap(response);
 
-        assertThat(errorMap).containsKey("message").containsKey("type");
-        assertThat(errorMap.get("message")).isNotBlank();
+        // All four fields are ALWAYS present (param/code as null when inapplicable) — the
+        // OpenAI/LiteLLM shape that SDK retry/classification layers key off.
+        assertThat(errorMap.keySet()).containsExactlyInAnyOrder("message", "type", "param", "code");
+        assertThat(errorMap.get("message")).asString().isNotBlank();
+        assertThat(errorMap.get("param")).isNull();                          // present but null
+        assertThat(errorMap.get("code")).isEqualTo("rate_limit_exceeded");   // machine-readable
+    }
+
+    @Test
+    void typedExceptionsCarryTheirRegistryCode() {
+        assertThat(errorMap(handler.handleGatewayException(
+                new ContextWindowExceededException(PROVIDER, MODEL, null))).get("code"))
+                .isEqualTo("context_length_exceeded");
+        assertThat(errorMap(handler.handleGatewayException(
+                new UpstreamAuthException(PROVIDER, MODEL, null))).get("code"))
+                .isEqualTo("provider_auth_misconfigured");
+        assertThat(errorMap(handler.handleGatewayException(
+                new ModelNotFoundException(PROVIDER, MODEL, null))).get("code"))
+                .isEqualTo("model_not_found");
+        // No sub-classification → code present but null, never absent.
+        var invalid = errorMap(handler.handleGatewayException(
+                new InvalidRequestException(PROVIDER, MODEL, null)));
+        assertThat(invalid).containsKey("code");
+        assertThat(invalid.get("code")).isNull();
+    }
+
+    @Test
+    void validationFailurePutsTheOffendingFieldInParam() {
+        var binding = new org.springframework.validation.BeanPropertyBindingResult(
+                new Object(), "chatCompletionRequest");
+        binding.addError(new org.springframework.validation.FieldError(
+                "chatCompletionRequest", "messages", "messages must not be empty"));
+        var ex = new MethodArgumentNotValidException(
+                org.mockito.Mockito.mock(org.springframework.core.MethodParameter.class), binding);
+
+        var response = handler.handleValidation(ex);
+        var errorMap = errorMap(response);
+
+        assertStatus(response, HttpStatus.BAD_REQUEST);
+        assertThat(errorMap.get("param")).isEqualTo("messages");            // the OpenAI contract
+        assertThat(errorMap.get("message")).isEqualTo("messages must not be empty"); // clean, no concat
+        assertThat(errorMap.get("type")).isEqualTo("invalid_request_error");
     }
 
     @Test
@@ -122,10 +164,7 @@ class GatewayExceptionHandlerTest {
         var ex       = new RateLimitException(PROVIDER, MODEL, null);
         var response = handler.handleGatewayException(ex);
 
-        @SuppressWarnings("unchecked")
-        var errorMap = (Map<String, String>) response.getBody().get("error");
-
-        assertThat(errorMap.get("message")).isEqualTo(ex.getMessage());
+        assertThat(errorMap(response).get("message")).isEqualTo(ex.getMessage());
     }
 
     // ── Catch-all handler ─────────────────────────────────────────────────────
@@ -142,10 +181,7 @@ class GatewayExceptionHandlerTest {
     void genericExceptionMessageContainsCauseText() {
         var response = handler.handleGeneric(new RuntimeException("database crashed"));
 
-        @SuppressWarnings("unchecked")
-        var errorMap = (Map<String, String>) response.getBody().get("error");
-
-        assertThat(errorMap.get("message")).contains("database crashed");
+        assertThat(errorMap(response).get("message").toString()).contains("database crashed");
     }
 
     @Test
@@ -161,9 +197,12 @@ class GatewayExceptionHandlerTest {
         assertThat(response.getStatusCode()).isEqualTo(expected);
     }
 
-    @SuppressWarnings("unchecked")
     private static void assertErrorType(ResponseEntity<Map<String, Object>> response, String expectedType) {
-        var errorMap = (Map<String, String>) response.getBody().get("error");
-        assertThat(errorMap.get("type")).isEqualTo(expectedType);
+        assertThat(errorMap(response).get("type")).isEqualTo(expectedType);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> errorMap(ResponseEntity<Map<String, Object>> response) {
+        return (Map<String, Object>) response.getBody().get("error");
     }
 }

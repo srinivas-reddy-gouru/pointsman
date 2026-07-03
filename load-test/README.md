@@ -1,0 +1,75 @@
+# Load-test harness
+
+A standalone Java virtual-thread harness (own pom — **never part of the gateway build or its test
+suite**) that drives the gateway **over HTTP only**: no test hooks in production code. Produces the
+relative performance baselines recorded in [`docs/perf-baseline.md`](../docs/perf-baseline.md).
+
+> **What this baseline is NOT:** a clean bill against slow leaks. A 13–28-minute soak on static
+> providers sets the *reference line*. The real slow-leak hunt is the **Phase 2 diff run** — an
+> hour-plus soak with the runtime-built provider adapters in the path (the code that can actually
+> leak, the LiteLLM disease) — compared against these numbers.
+
+## Run scenario 1 (steady-state soak)
+
+```bash
+cd load-test
+docker compose up -d          # postgres :5434, redis :6380, wiremock :8089 (dev stack keeps :5433/:6379)
+./run-gateways.sh             # builds the gateway jar, launches 2 local JVMs (:8080/:8081)
+JAVA_HOME=$(/usr/libexec/java_home -v 21) mvn -q compile exec:java   # 2min warmup + 13min soak @ 100 RPS
+./stop-gateways.sh && docker compose down
+```
+
+Knobs (env): `RPS` (100), `WARMUP_MIN` (2), `SOAK_MIN` (13), `REPEAT_PCT` (0 — keep 0 for
+counter-exactness; raise for cache-hit soaks, which changes the cost arithmetic by design).
+
+## What scenario 1 measures and asserts
+
+- **Latency** p50/p99/p99.9 from an **open-loop** fixed-arrival-rate generator (ticks fire on
+  schedule regardless of backlog — no coordinated omission), warmup discarded, HdrHistogram.
+- **Heap verdict = the post-GC floor**, not the raw slope: `jcmd GC.run` at warmup end and soak
+  end; a rising settled trough is a leak, a rising sawtooth over a flat trough is just allocation
+  churn. The raw prometheus series (heap/GC/Hikari, 15 s cadence) lands in `out/prom-series.csv`.
+- **Counter exactness, drained first**: the usage ledger write is async and TPM/budget reconcile is
+  post-response, so the harness stops load, polls `usage_events` until the count is stable for 10 s
+  (timeout 120 s → loud FAIL — non-convergence would be a real dropped-write bug), then asserts
+  `rows == 2xx count` and `sum(cost_usd) == 2xx × $0.000035` **exactly** (the WireMock stub pins
+  25 in / 50 out tokens at $0.0002/$0.0006 per 1k).
+- The registry runs as **DB truth** (the setup phase POSTs the model through
+  `/admin/registry/models`), so the soak exercises the snapshot path, not the yaml seed.
+
+## Scenarios 2–6 (built on demand, in this priority order)
+
+2. **Burst at the limit** — exact admission at/over RPM under concurrency; 429 `Retry-After` +
+   remaining-header coherence, asserted on a quiesced final window.
+3. **Streaming + aborts** — concurrent SSE with mid-stream socket aborts (generalizes
+   `SseAbortConcurrencyReleaseTest`); ZCARD stays bounded; TPM reconciles to tokens actually sent.
+4. **Revocation under load** — revoke a hot key mid-soak; time-to-401 on BOTH instances
+   (pub/sub-fast, not TTL).
+5. **Registry change under load** — price flip mid-soak; zero request errors through the swap.
+   **The assertion is the swap seam, not eventual consistency**: an in-flight request keeps the
+   snapshot it started with (the AtomicReference contract), so every request prices at **exactly
+   one** rate — old or new, never a blend, never null — and the old/new ledger split lines up with
+   the swap timing. "All requests after the change use the new price" is the WRONG assertion: it
+   would flag correctly-old-priced in-flight requests.
+6. **Redis blip** — pause/kill Redis mid-soak: RPM/TPM fail open, budget fails closed via the
+   ledger oracle, auth keeps serving via L1+Postgres, clean recovery on return.
+
+## Scenario 7 — intake backpressure (built)
+
+The stability proof: drive one gateway far past its intake ceiling and assert offered-load-over-
+capacity **sheds** rather than **collapses**.
+
+```bash
+cd load-test
+docker compose up -d
+INTAKE_MAX=32 ./run-gateways.sh          # a deliberately small ceiling on :8080
+JAVA_HOME=$(/usr/libexec/java_home -v 21) mvn -q compile \
+    exec:java -Dexec.mainClass=io.illg.loadtest.BackpressureScenario
+./stop-gateways.sh && docker compose down
+```
+
+Asserts three things (all must hold): a large fraction of offers return **503** with `Retry-After`
+and the shed is **fast** (a refused request costs ~nothing); the **post-GC heap floor is flat**
+across the overload (no latent growth from queued in-flight work — the collapse signature the fix
+removes); and **admitted-request p99 stays in the same band** as an unloaded baseline (backpressure
+protects the admitted, it doesn't smear everyone). Appends the result to `docs/perf-baseline.md`.

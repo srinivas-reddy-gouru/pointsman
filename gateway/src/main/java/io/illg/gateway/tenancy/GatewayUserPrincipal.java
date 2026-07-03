@@ -13,15 +13,15 @@ import java.util.UUID;
  * control-plane login.
  *
  * <p>Unlike Spring Security's built-in {@code User} class, this exposes the gateway-specific
- * {@link #getTenantId()} and {@link #getRole()} fields so that {@code @PreAuthorize} SpEL
+ * {@link #getOrgId()} and {@link #getRole()} fields so that {@code @PreAuthorize} SpEL
  * expressions on {@code /admin/**} endpoints can reference them directly:
  *
  * <pre>
  * {@code @PreAuthorize("hasRole('ADMIN') or "
- *     + "(hasRole('TENANT_ADMIN') and authentication.principal.tenantId == #tenantId)")}
+ *     + "(hasRole('TENANT_ADMIN') and authentication.principal.orgId == #orgId)")}
  * </pre>
  *
- * <p>{@code tenantId} is {@code null} for global {@link Role#ADMIN} accounts (no tenant scope);
+ * <p>{@code orgId} is {@code null} for global {@link Role#ADMIN} accounts (no org scope);
  * non-null for {@link Role#TENANT_ADMIN} and {@link Role#VIEWER}.
  */
 public final class GatewayUserPrincipal implements UserDetails {
@@ -29,34 +29,34 @@ public final class GatewayUserPrincipal implements UserDetails {
     private final String username;
     private final String passwordHash;
     private final Role role;
-    private final UUID tenantId;
+    private final UUID orgId;
     private final boolean enabled;
 
     private GatewayUserPrincipal(String username, String passwordHash, Role role,
-                                  UUID tenantId, boolean enabled) {
+                                  UUID orgId, boolean enabled) {
         this.username = username;
         this.passwordHash = passwordHash;
         this.role = role;
-        this.tenantId = tenantId;
+        this.orgId = orgId;
         this.enabled = enabled;
     }
 
-    /** Builds a principal from a persisted {@link User} account. */
-    public static GatewayUserPrincipal from(User account) {
+    /** Builds a principal from a persisted {@link AdminAccount}. */
+    public static GatewayUserPrincipal from(AdminAccount account) {
         return new GatewayUserPrincipal(
                 account.getUsername(),
                 account.getPasswordHash(),
                 account.getRole(),
-                account.getTenantId(),
+                account.getOrgId(),
                 account.isEnabled());
     }
 
     /**
-     * The tenant this principal is scoped to. {@code null} for global {@link Role#ADMIN} accounts.
-     * Exposed for SpEL: {@code authentication.principal.tenantId}.
+     * The org this principal is scoped to. {@code null} for global {@link Role#ADMIN} accounts.
+     * Exposed for SpEL: {@code authentication.principal.orgId}.
      */
-    public UUID getTenantId() {
-        return tenantId;
+    public UUID getOrgId() {
+        return orgId;
     }
 
     /** The raw {@link Role} enum value. Exposed for SpEL: {@code authentication.principal.role}. */

@@ -13,18 +13,15 @@ import io.illg.gateway.config.CatalogProperties;
 import io.illg.gateway.config.ModelAliasProperties;
 import io.illg.gateway.config.ProviderProperties;
 import io.illg.gateway.config.RoutingProperties;
-import io.illg.gateway.exception.BudgetExceededException;
 import io.illg.gateway.exception.ContextWindowExceededException;
 import io.illg.gateway.exception.RateLimitException;
-import io.illg.gateway.tenancy.BudgetProperties;
-import io.illg.gateway.tenancy.ModelBudgetChecker;
 import io.illg.gateway.tenancy.PricingProperties;
-import io.illg.gateway.tenancy.SpendCounter;
 import io.illg.gateway.routing.strategy.PriorityStrategy;
 import io.illg.gateway.routing.strategy.RandomStrategy;
 import io.illg.gateway.routing.strategy.RoundRobinStrategy;
 import io.illg.gateway.routing.strategy.RoutingStrategyRegistry;
 import io.illg.gateway.routing.strategy.WeightedRandomStrategy;
+import io.illg.gateway.registry.TestRegistries;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.MDC;
@@ -64,7 +61,7 @@ class ModelRouterGroupTest {
     private final CircuitBreakerRegistry breakers = CircuitBreakerRegistry.ofDefaults();
 
     /** Catalog marks gpt-4o-mini text-only and claude-haiku-4-5 vision, to exercise the constraint filter. */
-    private final ConstraintFilter constraintFilter = new ConstraintFilter(new ModelCatalog(
+    private final ConstraintFilter constraintFilter = new ConstraintFilter(TestRegistries.catalog(
             new RoutingProperties(List.of(), "openai", Map.of()),
             new PricingProperties(Map.of()), new ModelAliasProperties(Map.of()),
             new CatalogProperties(Map.of(
@@ -74,7 +71,7 @@ class ModelRouterGroupTest {
                             "anthropic", "claude-haiku", "economy", null, List.of("text", "image"), 200000, List.of(), List.of())))));
 
     private static final ProviderProperties PROPS = new ProviderProperties("gpt-4o-mini", "claude-haiku-4-5", "llama3.2");
-    private static final ModelAliasResolver NO_OP_RESOLVER = new ModelAliasResolver(new ModelAliasProperties(Map.of()));
+    private static final ModelAliasResolver NO_OP_RESOLVER = TestRegistries.aliasResolver(new ModelAliasProperties(Map.of()));
     private static final RetryRegistry NO_WAIT_RETRY = RetryRegistry.of(RetryConfig.custom().maxAttempts(1).build());
     private static final RouterStrategy LEGACY = model -> "openai";   // unused on the group path
     private static final RoutingStrategyRegistry STRATEGY_REGISTRY = new RoutingStrategyRegistry(
@@ -90,16 +87,8 @@ class ModelRouterGroupTest {
     private static final io.illg.gateway.routing.CooldownCache NO_OP_COOLDOWN =
             new io.illg.gateway.routing.CooldownCache(java.util.Optional.empty(), 5);
 
-    /** No per-model budgets → budget-aware filtering is a no-op. */
-    private static final ModelBudgetChecker NO_BUDGETS =
-            new ModelBudgetChecker(mock(SpendCounter.class), new BudgetProperties(null, Map.of()));
-
-    private ModelRouter groupRouter(String strategy) {
-        return groupRouter(strategy, NO_BUDGETS);
-    }
-
     /** Builds a router whose {@code chat-smart} group has the given strategy + two candidates. */
-    private ModelRouter groupRouter(String strategy, ModelBudgetChecker budgetChecker) {
+    private ModelRouter groupRouter(String strategy) {
         RoutingProperties.ModelGroup group = new RoutingProperties.ModelGroup(strategy, List.of(
                 new RoutingProperties.Candidate("openai", "gpt-4o-mini", 1),
                 new RoutingProperties.Candidate("anthropic", "claude-haiku-4-5", 1)));
@@ -108,10 +97,9 @@ class ModelRouterGroupTest {
         when(openAiProvider.name()).thenReturn("openai");
         when(anthropicProvider.name()).thenReturn("anthropic");
         RouteFilterChain chain = new RouteFilterChain(
-                List.of(constraintFilter, new BudgetFilter(budgetChecker),
-                        new HealthFilter(breakers, NO_OP_COOLDOWN)), "");
+                List.of(constraintFilter, new HealthFilter(breakers, NO_OP_COOLDOWN)), "");
         return new ModelRouter(List.of(openAiProvider, anthropicProvider), LEGACY,
-                breakers, NO_WAIT_RETRY, PROPS, NO_OP_RESOLVER,
+                breakers, NO_WAIT_RETRY, TestRegistries.ofProviders(PROPS), NO_OP_RESOLVER,
                 resolver, STRATEGY_REGISTRY, registry, chain, NO_OP_HEALTH, NO_OP_COOLDOWN, null);
     }
 
@@ -182,35 +170,6 @@ class ModelRouterGroupTest {
     }
 
     @Test
-    void budgetAwareRerouteSkipsExhaustedCandidate() {
-        // gpt-4o-mini is over its per-model budget → priority's first pick is filtered out → routes to claude.
-        ModelBudgetChecker checker = mock(ModelBudgetChecker.class);
-        when(checker.anyModelBudgetsConfigured()).thenReturn(true);
-        when(checker.isWithinBudget("gpt-4o-mini")).thenReturn(false);
-        when(checker.isWithinBudget("claude-haiku-4-5")).thenReturn(true);
-        ModelRouter router = groupRouter("priority", checker);
-
-        var resp = dummyResponse("claude-haiku-4-5");
-        when(anthropicProvider.complete(request("claude-haiku-4-5"))).thenReturn(resp);
-
-        assertThat(router.complete(request("chat-smart"))).isSameAs(resp);
-        verify(openAiProvider, never()).complete(any());   // the exhausted candidate is never tried
-    }
-
-    @Test
-    void allCandidatesOverBudgetThrows402() {
-        ModelBudgetChecker checker = mock(ModelBudgetChecker.class);
-        when(checker.anyModelBudgetsConfigured()).thenReturn(true);
-        when(checker.isWithinBudget(any())).thenReturn(false);   // everything exhausted
-        ModelRouter router = groupRouter("priority", checker);
-
-        assertThatThrownBy(() -> router.complete(request("chat-smart")))
-                .isInstanceOf(BudgetExceededException.class);
-        verify(openAiProvider, never()).complete(any());
-        verify(anthropicProvider, never()).complete(any());
-    }
-
-    @Test
     void aCandidateWhoseBreakerIsOpenIsFilteredOut() {
         ModelRouter router = groupRouter("priority");          // priority → openai would be first…
         breakers.circuitBreaker("openai").transitionToOpenState();   // …but openai is cooling down
@@ -248,40 +207,6 @@ class ModelRouterGroupTest {
         verify(anthropicProvider).complete(any());
     }
 
-    /** A router with two tiers: frontier (gpt-4o-mini) downgrades to balanced (claude-haiku-4-5). */
-    private ModelRouter tieredRouter(ModelBudgetChecker checker) {
-        when(openAiProvider.name()).thenReturn("openai");
-        when(anthropicProvider.name()).thenReturn("anthropic");
-        var frontier = new RoutingProperties.ModelGroup("priority",
-                List.of(new RoutingProperties.Candidate("openai", "gpt-4o-mini", 1)), "balanced");
-        var balanced = new RoutingProperties.ModelGroup("priority",
-                List.of(new RoutingProperties.Candidate("anthropic", "claude-haiku-4-5", 1)));
-        CandidateResolver resolver = new CandidateResolver(new RoutingProperties(List.of(), "openai",
-                Map.of("frontier", frontier, "balanced", balanced)), NO_OP_WHEN);
-        RouteFilterChain chain = new RouteFilterChain(
-                List.of(constraintFilter, new BudgetFilter(checker),
-                        new HealthFilter(breakers, NO_OP_COOLDOWN)), "");
-        return new ModelRouter(List.of(openAiProvider, anthropicProvider), LEGACY,
-                breakers, NO_WAIT_RETRY, PROPS, NO_OP_RESOLVER, resolver, STRATEGY_REGISTRY, registry, chain,
-                NO_OP_HEALTH, NO_OP_COOLDOWN, null);
-    }
-
-    @Test
-    void exhaustedTierDowngradesToTheNextTier() {
-        // frontier's only model is over budget → no affordable candidate → downgrade to balanced, which serves.
-        ModelBudgetChecker checker = mock(ModelBudgetChecker.class);
-        when(checker.anyModelBudgetsConfigured()).thenReturn(true);
-        when(checker.isWithinBudget("gpt-4o-mini")).thenReturn(false);
-        when(checker.isWithinBudget("claude-haiku-4-5")).thenReturn(true);
-        ModelRouter router = tieredRouter(checker);
-        var resp = dummyResponse("claude-haiku-4-5");
-        when(anthropicProvider.complete(request("claude-haiku-4-5"))).thenReturn(resp);
-
-        assertThat(router.complete(request("frontier"))).isSameAs(resp);
-        verify(openAiProvider, never()).complete(any());          // frontier tier was unavailable
-        verify(anthropicProvider).complete(request("claude-haiku-4-5"));
-    }
-
     @Test
     void capabilityGapEscalatesUpToAMoreCapableTier() {
         when(openAiProvider.name()).thenReturn("openai");
@@ -296,10 +221,9 @@ class ModelRouterGroupTest {
         CandidateResolver resolver = new CandidateResolver(new RoutingProperties(List.of(), "openai",
                 Map.of("economy", economy, "balanced", balanced)), NO_OP_WHEN);
         RouteFilterChain chain = new RouteFilterChain(
-                List.of(constraintFilter, new BudgetFilter(NO_BUDGETS),
-                        new HealthFilter(breakers, NO_OP_COOLDOWN)), "");
+                List.of(constraintFilter, new HealthFilter(breakers, NO_OP_COOLDOWN)), "");
         ModelRouter router = new ModelRouter(List.of(openAiProvider, anthropicProvider), LEGACY,
-                breakers, NO_WAIT_RETRY, PROPS, NO_OP_RESOLVER, resolver, STRATEGY_REGISTRY, registry, chain,
+                breakers, NO_WAIT_RETRY, TestRegistries.ofProviders(PROPS), NO_OP_RESOLVER, resolver, STRATEGY_REGISTRY, registry, chain,
                 NO_OP_HEALTH, NO_OP_COOLDOWN, null);
 
         var resp = dummyResponse("claude-haiku-4-5");
@@ -308,20 +232,6 @@ class ModelRouterGroupTest {
         assertThat(router.complete(imageRequest("economy"))).isSameAs(resp);
         verify(openAiProvider, never()).complete(any());          // text-only tier escalated past
         verify(anthropicProvider).complete(any());
-    }
-
-    @Test
-    void allTiersExhaustedPropagatesTheLastTiersReason() {
-        // every tier over budget → 402 propagates only after the whole chain is exhausted.
-        ModelBudgetChecker checker = mock(ModelBudgetChecker.class);
-        when(checker.anyModelBudgetsConfigured()).thenReturn(true);
-        when(checker.isWithinBudget(any())).thenReturn(false);
-        ModelRouter router = tieredRouter(checker);
-
-        assertThatThrownBy(() -> router.complete(request("frontier")))
-                .isInstanceOf(BudgetExceededException.class);
-        verify(openAiProvider, never()).complete(any());
-        verify(anthropicProvider, never()).complete(any());
     }
 
     @Test

@@ -25,7 +25,7 @@ import java.util.List;
  * <p>The {@code bootstrap} block seeds the first admin (see {@link BootstrapAdminSeeder}). The
  * {@code default-key} block defines the limits applied to <em>keyless</em> traffic when
  * {@code require-virtual-key=false}: rather than special-casing "no identity", the gateway treats every
- * unauthenticated request as one shared {@link VirtualKeyPrincipal#anon default key} (the Kong
+ * unauthenticated request as one shared anonymous {@code IdentityBundle} (the Kong
  * anonymous-consumer pattern), so all the per-key machinery — budget, rate limits, model allow-list,
  * and usage recording — applies uniformly.
  */

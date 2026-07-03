@@ -30,11 +30,11 @@ public class BootstrapAdminSeeder implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(BootstrapAdminSeeder.class);
 
-    private final UserRepository users;
+    private final AdminAccountRepository users;
     private final PasswordEncoder passwordEncoder;
     private final AuthProperties.Bootstrap bootstrap;
 
-    public BootstrapAdminSeeder(UserRepository users,
+    public BootstrapAdminSeeder(AdminAccountRepository users,
                                 PasswordEncoder passwordEncoder,
                                 AuthProperties authProperties) {
         this.users = users;
@@ -63,10 +63,10 @@ public class BootstrapAdminSeeder implements ApplicationRunner {
                 log.debug("Bootstrap admin '{}' already exists, skipping", bootstrap.username());
                 return;
             }
-            User admin = new User(
+            AdminAccount admin = new AdminAccount(
                     bootstrap.username(),
                     passwordEncoder.encode(bootstrap.password()),
-                    Role.ADMIN);   // global ADMIN — tenantId is null
+                    Role.ADMIN);   // global ADMIN — orgId is null
             users.save(admin);
             log.info("Seeded bootstrap admin account '{}' (role ADMIN). "
                     + "Change its password after first login.", admin.getUsername());

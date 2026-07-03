@@ -36,12 +36,15 @@ public class GuardrailService {
     private final MeterRegistry metrics;
 
     private final boolean allowRequestOverride;
+    private final GuardrailAuditor auditor;
 
     public GuardrailService(List<Guardrail> guardrails,
                             MeterRegistry metrics,
+                            GuardrailAuditor auditor,
                             @Value("${illg.guardrails.enabled:true}") boolean enabled,
                             @Value("${illg.guardrails.allow-request-override:false}") boolean allowRequestOverride) {
         this.metrics = metrics;
+        this.auditor = auditor;
         this.enabled = enabled;
         this.allowRequestOverride = allowRequestOverride;
         this.inputChain = sortedFor(guardrails, Stage.INPUT);
@@ -124,13 +127,14 @@ public class GuardrailService {
             metrics.counter("gateway.guardrail.evaluations", "name", g.name(), "stage", "input").increment();
             switch (decision) {
                 case GuardrailDecision.Allow ignored -> { }
-                case GuardrailDecision.Block block -> enforceOrFlag(g, block, "input");
+                case GuardrailDecision.Block block -> enforceOrFlag(g, block, "input", tenantId);
                 case GuardrailDecision.Redact redact -> {
                     if (g.mode() == GuardrailMode.ENFORCE && redact.request() != null) {
                         metrics.counter("gateway.guardrail.redactions", "name", g.name(), "stage", "input").increment();
+                        auditor.record(tenantId, g.name(), "input", "redact", g.mode(), java.util.Map.of());
                         current = redact.request();
                     } else {
-                        flag(g, "input");
+                        flag(g, "input", tenantId);
                     }
                 }
             }
@@ -168,13 +172,14 @@ public class GuardrailService {
             metrics.counter("gateway.guardrail.evaluations", "name", g.name(), "stage", "output").increment();
             switch (decision) {
                 case GuardrailDecision.Allow ignored -> { }
-                case GuardrailDecision.Block block -> enforceOrFlag(g, block, "output");
+                case GuardrailDecision.Block block -> enforceOrFlag(g, block, "output", tenantId);
                 case GuardrailDecision.Redact redact -> {
                     if (g.mode() == GuardrailMode.ENFORCE && redact.response() != null) {
                         metrics.counter("gateway.guardrail.redactions", "name", g.name(), "stage", "output").increment();
                         current = redact.response();
+                        auditor.record(tenantId, g.name(), "output", "redact", g.mode(), java.util.Map.of());
                     } else {
-                        flag(g, "output");
+                        flag(g, "output", tenantId);
                     }
                 }
             }
@@ -182,18 +187,23 @@ public class GuardrailService {
         return current;
     }
 
-    private void enforceOrFlag(Guardrail g, GuardrailDecision.Block block, String stage) {
+    private void enforceOrFlag(Guardrail g, GuardrailDecision.Block block, String stage, String tenantId) {
         if (g.mode() == GuardrailMode.ENFORCE) {
             metrics.counter("gateway.guardrail.blocks", "name", g.name(), "stage", stage).increment();
             log.warn("guardrail [{}] blocked {}: {}", g.name(), stage, block.message());
+            // Durable evidence BEFORE the throw — the block itself must appear in the trail. The
+            // Block message/code are content-safe by contract (never the offending content).
+            auditor.record(tenantId, g.name(), stage, "block", g.mode(),
+                    java.util.Map.of("code", block.code(), "message", block.message()));
             throw new GuardrailViolationException(g.name(), block.message());
         }
         log.warn("guardrail [{}] would block {} (monitor): {}", g.name(), stage, block.message());
-        flag(g, stage);
+        flag(g, stage, tenantId);
     }
 
-    private void flag(Guardrail g, String stage) {
+    private void flag(Guardrail g, String stage, String tenantId) {
         metrics.counter("gateway.guardrail.flags", "name", g.name(), "stage", stage, "mode", "monitor").increment();
+        auditor.record(tenantId, g.name(), stage, "flag", g.mode(), java.util.Map.of());
     }
 
     private GuardrailDecision safeInspect(Guardrail g, GuardrailContext ctx) {

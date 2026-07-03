@@ -108,6 +108,9 @@ public class SemanticGroupRouter {
         if (prompt == null || prompt.isBlank()) {
             return Optional.empty();
         }
+        if (!embedder.ready()) {
+            return Optional.empty(); // embedder still warming (ContentEmbedder#ready) — no semantic match
+        }
         float[] queryVector;
         try {
             queryVector = embedder.embed(new ContentPart.TextPart(prompt));

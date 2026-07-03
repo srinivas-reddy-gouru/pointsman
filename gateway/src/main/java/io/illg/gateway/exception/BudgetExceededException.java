@@ -20,11 +20,11 @@ public class BudgetExceededException extends GatewayException {
             "Budget of $" + budgetUsd.toPlainString() + " reached for this " + scope
                 + " (spent $" + spentUsd.toPlainString() + "). Requests are paused until the budget "
                 + "resets or is raised.",
-            null, null, 402, "budget_exceeded", null);
+            null, null, 402, "budget_exceeded", ErrorCodes.BUDGET_EXCEEDED, null);
     }
 
     private BudgetExceededException(String message) {
-        super(message, null, null, 402, "budget_exceeded", null);
+        super(message, null, null, 402, "budget_exceeded", ErrorCodes.BUDGET_EXCEEDED, null);
     }
 
     /** Raised when every candidate in a model group has reached its per-model budget (nothing to reroute to). */

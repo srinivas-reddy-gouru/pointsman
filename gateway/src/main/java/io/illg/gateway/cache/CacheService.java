@@ -45,6 +45,10 @@ public class CacheService {
     private final TemperatureCachePolicy temperaturePolicy;
     private final ContextResolver contextResolver;
     private final MeterRegistry metrics;
+    private final CacheHitSampler hitSampler;
+    private final io.github.resilience4j.circuitbreaker.CircuitBreaker l2Breaker;
+    private final java.util.concurrent.ThreadPoolExecutor l2StoreExecutor;
+    private final io.micrometer.core.instrument.Counter storeDropped;
     private final boolean singleFlightEnabled;
 
     public CacheService(CacheProperties props,
@@ -56,8 +60,12 @@ public class CacheService {
                         TemperatureCachePolicy temperaturePolicy,
                         ContextResolver contextResolver,
                         MeterRegistry metrics,
+                        CacheHitSampler hitSampler,
+                        io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry breakers,
                         @org.springframework.beans.factory.annotation.Value(
-                                "${illg.cache.single-flight.enabled:true}") boolean singleFlightEnabled) {
+                                "${illg.cache.single-flight.enabled:true}") boolean singleFlightEnabled,
+                        @org.springframework.beans.factory.annotation.Value(
+                                "${illg.cache.l2.async-store-queue:1000}") int asyncStoreQueue) {
         this.props = props;
         this.extractor = extractor;
         for (Fingerprinter f : fingerprinterBeans) {
@@ -69,7 +77,81 @@ public class CacheService {
         this.temperaturePolicy = temperaturePolicy;
         this.contextResolver = contextResolver;
         this.metrics = metrics;
+        this.hitSampler = hitSampler;
         this.singleFlightEnabled = singleFlightEnabled;
+        // L2 armor #1 — the breaker: consecutive L2 failures/timeouts OPEN it and L2 is skipped
+        // entirely (lookup → miss, store → drop) for the cooldown, so a sick Redis costs ~zero per
+        // request instead of one op-timeout per request. Half-open probes recover it.
+        this.l2Breaker = breakers.circuitBreaker("semanticCacheL2",
+                io.github.resilience4j.circuitbreaker.CircuitBreakerConfig.custom()
+                        .slidingWindowSize(20)
+                        .minimumNumberOfCalls(10)
+                        .failureRateThreshold(50)
+                        .waitDurationInOpenState(java.time.Duration.ofSeconds(5))
+                        .build());
+        // L2 armor #2 — the async writer: the response path never pays for the L2 store. One writer
+        // thread + a bounded queue; overflow DROPS the write (a lost cache entry, never a slow or
+        // blocked response) and counts it.
+        this.storeDropped = metrics.counter("gateway.cache.store.dropped");
+        this.l2StoreExecutor = new java.util.concurrent.ThreadPoolExecutor(1, 1,
+                30, java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<>(Math.max(asyncStoreQueue, 1)),
+                r -> {
+                    Thread t = new Thread(r, "cache-l2-store");
+                    t.setDaemon(true);
+                    return t;
+                },
+                (r, executor) -> storeDropped.increment());
+    }
+
+    @jakarta.annotation.PreDestroy
+    void shutdownStoreExecutor() {
+        l2StoreExecutor.shutdown();
+    }
+
+    /**
+     * Test seam: blocks until every already-submitted async L2 store has run (single writer thread →
+     * FIFO → a sentinel task marks the drain). Production code never calls this — the whole point of
+     * the async writer is that the response path never waits.
+     */
+    void awaitStores() {
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        l2StoreExecutor.execute(latch::countDown);
+        try {
+            if (!latch.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                throw new IllegalStateException("async L2 store queue did not drain within 5s");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Runs one L2 operation under the breaker with a latency timer. Breaker open → the fallback
+     * (miss / no-op) with zero Redis contact; failures feed the breaker AND rethrow into the
+     * caller's fail-open catch. The op itself is already bounded by the connection's command
+     * timeout, so "slow" converts to "failed" at the budget and never parks a thread.
+     */
+    private <T> T l2Guarded(String op, java.util.function.Supplier<T> call, T fallback) {
+        if (!l2Breaker.tryAcquirePermission()) {
+            metrics.counter("gateway.cache.l2.skipped", "op", op).increment();
+            return fallback;
+        }
+        long start = System.nanoTime();
+        try {
+            T result = call.get();
+            long elapsed = System.nanoTime() - start;
+            l2Breaker.onSuccess(elapsed, java.util.concurrent.TimeUnit.NANOSECONDS);
+            metrics.timer("gateway.cache.l2.op", "op", op)
+                    .record(elapsed, java.util.concurrent.TimeUnit.NANOSECONDS);
+            return result;
+        } catch (RuntimeException e) {
+            long elapsed = System.nanoTime() - start;
+            l2Breaker.onError(elapsed, java.util.concurrent.TimeUnit.NANOSECONDS, e);
+            metrics.timer("gateway.cache.l2.op", "op", op)
+                    .record(elapsed, java.util.concurrent.TimeUnit.NANOSECONDS);
+            throw e;
+        }
     }
 
     // ── Read path ─────────────────────────────────────────────────────────────────
@@ -118,7 +200,9 @@ public class CacheService {
             if (l1Hit != null && servableForMaxTokens(l1Hit, request.maxTokens())) {
                 metrics.counter("gateway.cache.hits", "source", "HIT-L1").increment();
                 recordTokensSaved(l1Hit);
-                return CacheResult.l1(l1Hit);
+                CacheResult r = CacheResult.l1(l1Hit);
+                hitSampler.onHit(request, tenantId, r, key);   // similarity metric + FP-grading sample
+                return r;
             }
 
             // L2 — semantic (gated). The context mode decides WHAT is embedded (latest user turn vs a
@@ -129,8 +213,10 @@ public class CacheService {
             ContextResolver.ResolvedContext ctx = contextResolver.resolve(request, contextOverride);
             List<ContentPart> queryParts = ctx.embedParts();
             if (l2Eligible(request, queryParts, mode)) {
-                Optional<CacheResult> l2Hit = l2.lookup(
-                        queryParts, tenantId, contractScope(request, ctx.scopeKey()), props.l2TtlFor(modelKey(request)));
+                Optional<CacheResult> l2Hit = l2Guarded("lookup",
+                        () -> l2.lookup(queryParts, tenantId, contractScope(request, ctx.scopeKey()),
+                                props.l2TtlFor(modelKey(request))),
+                        Optional.empty());
                 if (l2Hit.isPresent() && servableForMaxTokens(l2Hit.get().response(), request.maxTokens())) {
                     CacheResult r = l2Hit.get();
                     metrics.counter("gateway.cache.hits", "source", "HIT-L2").increment();
@@ -139,6 +225,8 @@ public class CacheService {
                         metrics.counter("gateway.cache.warn_band_hits").increment();
                     }
                     recordTokensSaved(r.response());
+                    hitSampler.onHit(request, tenantId, r,
+                            contractScope(request, ctx.scopeKey()));   // similarity metric + FP sample
                     return r;
                 }
             }
@@ -194,8 +282,21 @@ public class CacheService {
             ContextResolver.ResolvedContext ctx = contextResolver.resolve(request, contextOverride);
             List<ContentPart> queryParts = ctx.embedParts();
             if (l2Eligible(request, queryParts, mode)) {
-                l2.store(queryParts, tenantId, contractScope(request, ctx.scopeKey()),
-                        props.l2TtlFor(modelKey(request)), response);
+                String scope = contractScope(request, ctx.scopeKey());
+                java.time.Duration ttl = props.l2TtlFor(modelKey(request));
+                // Fire-and-forget: the response path never waits on Redis. Failures inside the task
+                // feed the breaker and are swallowed (a lost cache write, nothing more).
+                l2StoreExecutor.execute(() -> {
+                    try {
+                        l2Guarded("store", () -> {
+                            l2.store(queryParts, tenantId, scope, ttl, response);
+                            return null;
+                        }, null);
+                    } catch (RuntimeException e) {
+                        metrics.counter("gateway.cache.errors", "stage", "store").increment();
+                        log.debug("async cache store failed (ignored): {}", e.toString());
+                    }
+                });
             }
         } catch (RuntimeException e) {
             metrics.counter("gateway.cache.errors", "stage", "store").increment();

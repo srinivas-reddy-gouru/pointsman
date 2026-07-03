@@ -14,12 +14,13 @@ import static org.mockito.Mockito.when;
 /** Unit tests for {@link AdminUserDetailsService} — the User → Spring Security adapter. */
 class AdminUserDetailsServiceTest {
 
-    private final UserRepository repo = mock(UserRepository.class);
-    private final AdminUserDetailsService service = new AdminUserDetailsService(repo);
+    private final AdminAccountRepository repo = mock(AdminAccountRepository.class);
+    private final AdminUserDetailsService service =
+            new AdminUserDetailsService(repo, new LoginThrottle(10, 15));
 
     @Test
     void mapsEnabledAdminToGatewayPrincipalWithRoleAuthority() {
-        User admin = new User("root", "$2a$hash", Role.ADMIN);
+        AdminAccount admin = new AdminAccount("root", "$2a$hash", Role.ADMIN);
         when(repo.findByUsername("root")).thenReturn(Optional.of(admin));
 
         UserDetails details = service.loadUserByUsername("root");
@@ -32,32 +33,32 @@ class AdminUserDetailsServiceTest {
     }
 
     @Test
-    void exposesNullTenantIdForGlobalAdmin() {
-        User admin = new User("root", "$2a$hash", Role.ADMIN);
+    void exposesNullOrgIdForGlobalAdmin() {
+        AdminAccount admin = new AdminAccount("root", "$2a$hash", Role.ADMIN);
         when(repo.findByUsername("root")).thenReturn(Optional.of(admin));
 
         GatewayUserPrincipal principal = (GatewayUserPrincipal) service.loadUserByUsername("root");
 
-        assertThat(principal.getTenantId()).isNull();
+        assertThat(principal.getOrgId()).isNull();
         assertThat(principal.getRole()).isEqualTo(Role.ADMIN);
     }
 
     @Test
-    void exposesTenantIdForTenantAdmin() {
-        java.util.UUID tenantId = java.util.UUID.randomUUID();
-        User ta = new User("alice", "$2a$hash", Role.TENANT_ADMIN, tenantId);
+    void exposesOrgIdForTenantAdmin() {
+        java.util.UUID orgId = java.util.UUID.randomUUID();
+        AdminAccount ta = new AdminAccount("alice", "$2a$hash", Role.TENANT_ADMIN, orgId);
         when(repo.findByUsername("alice")).thenReturn(Optional.of(ta));
 
         GatewayUserPrincipal principal = (GatewayUserPrincipal) service.loadUserByUsername("alice");
 
-        assertThat(principal.getTenantId()).isEqualTo(tenantId);
+        assertThat(principal.getOrgId()).isEqualTo(orgId);
         assertThat(principal.getRole()).isEqualTo(Role.TENANT_ADMIN);
         assertThat(principal.getAuthorities()).extracting("authority").contains("ROLE_TENANT_ADMIN");
     }
 
     @Test
     void marksDisabledAccountAsDisabled() {
-        User admin = new User("root", "$2a$hash", Role.ADMIN);
+        AdminAccount admin = new AdminAccount("root", "$2a$hash", Role.ADMIN);
         admin.setEnabled(false);
         when(repo.findByUsername("root")).thenReturn(Optional.of(admin));
 

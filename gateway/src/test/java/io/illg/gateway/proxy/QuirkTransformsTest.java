@@ -1,0 +1,121 @@
+package io.illg.gateway.proxy;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.illg.gateway.api.dto.ChatMessage;
+import io.illg.gateway.registry.QuirkSet;
+import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.model.Generation;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Each quirk transform in isolation — pure functions, no HTTP, no Spring context. The wire-level
+ * composition (what actually leaves the gateway) is proven separately in {@link QuirkWireTest}.
+ */
+class QuirkTransformsTest {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    // ── temperatureClamp ──────────────────────────────────────────────────────
+
+    @Test
+    void clampPullsOutOfRangeTemperaturesToTheNearestBound() {
+        var clamp = new QuirkSet.TemperatureClamp(0.0, 1.0);
+        assertThat(QuirkTransforms.clampTemperature(1.7, clamp)).isEqualTo(1.0);
+        assertThat(QuirkTransforms.clampTemperature(-0.3, clamp)).isEqualTo(0.0);
+        assertThat(QuirkTransforms.clampTemperature(0.4, clamp)).isEqualTo(0.4);   // in range: untouched
+        assertThat(QuirkTransforms.clampTemperature(null, clamp)).isNull();        // provider default
+        assertThat(QuirkTransforms.clampTemperature(1.7, null)).isEqualTo(1.7);    // no clamp quirk
+    }
+
+    // ── systemRole: prepend_user ──────────────────────────────────────────────
+
+    @Test
+    void foldMergesSystemTextIntoTheFirstUserMessage() {
+        List<ChatMessage> folded = QuirkTransforms.foldSystemIntoFirstUser(List.of(
+                new ChatMessage("system", "You are terse."),
+                new ChatMessage("user", "Hi"),
+                new ChatMessage("assistant", "Hello"),
+                new ChatMessage("user", "Bye")));
+
+        assertThat(folded).extracting(ChatMessage::role)
+                .containsExactly("user", "assistant", "user");   // no system role remains
+        assertThat(folded.get(0).content()).isEqualTo("You are terse.\n\nHi");
+        assertThat(folded.get(2).content()).isEqualTo("Bye");    // later turns untouched
+    }
+
+    @Test
+    void foldJoinsMultipleSystemMessagesAndHandlesTheNoUserCase() {
+        List<ChatMessage> folded = QuirkTransforms.foldSystemIntoFirstUser(List.of(
+                new ChatMessage("system", "Rule one."),
+                new ChatMessage("system", "Rule two.")));
+
+        assertThat(folded).hasSize(1);
+        assertThat(folded.get(0).role()).isEqualTo("user");      // system text becomes the user turn
+        assertThat(folded.get(0).content()).isEqualTo("Rule one.\n\nRule two.");
+    }
+
+    @Test
+    void foldLeavesSystemFreeConversationsUntouched() {
+        List<ChatMessage> messages = List.of(new ChatMessage("user", "Hi"));
+        assertThat(QuirkTransforms.foldSystemIntoFirstUser(messages)).isSameAs(messages);
+    }
+
+    // ── systemRole: developer (wire rename) ───────────────────────────────────
+
+    @Test
+    void renameTouchesOnlyMessageRolesAndNothingElse() throws Exception {
+        byte[] body = """
+                {"model":"m","messages":[{"role":"system","content":"be brief"},
+                {"role":"user","content":"a system of equations"}],"temperature":0.7}"""
+                .getBytes(StandardCharsets.UTF_8);
+
+        JsonNode out = JSON.readTree(QuirkTransforms.renameSystemRolesTo(body, "developer", JSON));
+
+        assertThat(out.at("/messages/0/role").asText()).isEqualTo("developer");
+        assertThat(out.at("/messages/1/role").asText()).isEqualTo("user");
+        // CONTENT mentioning "system" is untouched — the rename is structural, not textual.
+        assertThat(out.at("/messages/1/content").asText()).isEqualTo("a system of equations");
+        assertThat(out.at("/messages/0/content").asText()).isEqualTo("be brief");
+        assertThat(out.get("temperature").asDouble()).isEqualTo(0.7);
+    }
+
+    @Test
+    void renameWithoutSystemMessagesReturnsTheOriginalBytesUntouched() {
+        byte[] body = "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"
+                .getBytes(StandardCharsets.UTF_8);
+        assertThat(QuirkTransforms.renameSystemRolesTo(body, "developer", JSON)).isSameAs(body);
+    }
+
+    @Test
+    void renameForwardsUnparseableBodiesRatherThanCorruptingThem() {
+        byte[] garbage = "not json".getBytes(StandardCharsets.UTF_8);
+        assertThat(QuirkTransforms.renameSystemRolesTo(garbage, "developer", JSON)).isSameAs(garbage);
+    }
+
+    // ── reasoningField (response read) ────────────────────────────────────────
+
+    @Test
+    void reasoningOfReadsTheSpringAiMetadataKeyAndToleratesAbsence() {
+        Generation withReasoning = new Generation(assistant("answer",
+                Map.of(QuirkTransforms.REASONING_METADATA_KEY, "chain of thought")));
+        Generation without = new Generation(assistant("answer", Map.of()));
+        Generation empty = new Generation(assistant("answer",
+                Map.of(QuirkTransforms.REASONING_METADATA_KEY, "")));
+
+        assertThat(QuirkTransforms.reasoningOf(withReasoning)).isEqualTo("chain of thought");
+        assertThat(QuirkTransforms.reasoningOf(without)).isNull();
+        assertThat(QuirkTransforms.reasoningOf(empty)).isNull();
+        assertThat(QuirkTransforms.reasoningOf(null)).isNull();
+    }
+
+    private static AssistantMessage assistant(String text, Map<String, Object> metadata) {
+        return AssistantMessage.builder().content(text).properties(metadata).build();
+    }
+}

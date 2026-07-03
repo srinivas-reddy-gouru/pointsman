@@ -1,0 +1,151 @@
+package io.illg.gateway.identity;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.illg.gateway.observability.RequestCorrelationFilter;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.security.core.context.SecurityContext;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.web.filter.OncePerRequestFilter;
+
+import java.io.IOException;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * Authenticates data-plane ({@code /v1/**}) requests with an API key. It resolves the identity bundle
+ * <b>exactly once</b> via {@link IdentityResolver} and attaches it to the {@code SecurityContext} as
+ * {@link ApiKeyAuthentication}, so the rate limiter and controller downstream read limits/scopes off the
+ * authentication without re-resolving.
+ *
+ * <h2>Three-way outcome mapping (availability-critical)</h2>
+ * <ul>
+ *   <li><b>resolver throws</b> (Postgres/Redis infra down) → <b>503</b>, never 401. A DB outage must not
+ *       tell every <em>valid</em> customer their key is invalid — this distinction is the whole point.</li>
+ *   <li><b>resolver returns empty</b> (unknown key) → <b>401</b>.</li>
+ *   <li><b>resolver returns an inactive bundle</b> (revoked / expired / suspended parent) → <b>401</b>.</li>
+ * </ul>
+ *
+ * <h2>No credential vs bad credential</h2>
+ * A <em>present but invalid</em> key is ALWAYS 401 — never silently anonymous. A <em>missing</em> key
+ * depends on {@code require-virtual-key}: {@code true} → 401; {@code false} → the shared anonymous
+ * standalone identity (the no-auth local/self-host trial keeps working), matching the legacy semantics.
+ *
+ * <p>Registered unconditionally in {@code SecurityConfig} (the only data-plane auth since the cutover);
+ * {@link #shouldNotFilter} restricts it to {@code /v1/**}.
+ */
+public class ApiKeyAuthFilter extends OncePerRequestFilter {
+
+    private static final Logger log = LoggerFactory.getLogger(ApiKeyAuthFilter.class);
+    private static final String BEARER_PREFIX = "Bearer ";
+
+    private final IdentityResolver resolver;
+    private final ObjectMapper objectMapper;
+    private final boolean requireKey;
+    private final IdentityBundle anonymousIdentity;   // used only when requireKey == false
+
+    public ApiKeyAuthFilter(IdentityResolver resolver, ObjectMapper objectMapper,
+                            boolean requireKey, IdentityBundle anonymousIdentity) {
+        this.resolver = resolver;
+        this.objectMapper = objectMapper;
+        this.requireKey = requireKey;
+        this.anonymousIdentity = anonymousIdentity;
+    }
+
+    @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        return !request.getRequestURI().startsWith("/v1/");
+    }
+
+    @Override
+    protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
+                                    FilterChain filterChain) throws ServletException, IOException {
+        String rawKey = extractBearer(request.getHeader(HttpHeaders.AUTHORIZATION));
+
+        // ── No credential ────────────────────────────────────────────────────────
+        if (rawKey == null) {
+            if (requireKey) {
+                writeError(response, HttpStatus.UNAUTHORIZED, "authentication_error",
+                        io.illg.gateway.exception.ErrorCodes.INVALID_API_KEY,
+                        "Missing API key. Provide a key as 'Authorization: Bearer sk-illg-...'.");
+                return;
+            }
+            // No-auth mode: keyless traffic runs as the shared anonymous standalone identity.
+            authenticateAs(anonymousIdentity, request, response, filterChain);
+            return;
+        }
+
+        // ── Present credential — resolve ONCE ────────────────────────────────────
+        Optional<IdentityBundle> resolved;
+        try {
+            resolved = resolver.resolve(rawKey);
+        } catch (RuntimeException infraDown) {
+            // Identity store (Postgres/Redis) unavailable → 503, NOT 401. The load-bearing distinction:
+            // a DB outage must degrade to "retry later", never "your key is invalid".
+            log.warn("Identity resolution failed (infra) — returning 503: {}", infraDown.toString());
+            writeError(response, HttpStatus.SERVICE_UNAVAILABLE, "service_unavailable", null,
+                    "Authentication is temporarily unavailable. Please retry shortly.");
+            return;
+        }
+
+        if (resolved.isEmpty()) {                       // unknown key (present but not found)
+            writeError(response, HttpStatus.UNAUTHORIZED, "authentication_error",
+                    io.illg.gateway.exception.ErrorCodes.INVALID_API_KEY, "Invalid API key.");
+            return;
+        }
+        IdentityBundle identity = resolved.get();
+        if (!identity.active()) {                       // revoked / expired / suspended-or-missing parent
+            writeError(response, HttpStatus.UNAUTHORIZED, "authentication_error",
+                    io.illg.gateway.exception.ErrorCodes.INVALID_API_KEY,
+                    "Revoked, expired, or suspended API key.");
+            return;
+        }
+        authenticateAs(identity, request, response, filterChain);
+    }
+
+    /** Attaches the identity to the SecurityContext + the cache namespace to the MDC, then continues. */
+    private void authenticateAs(IdentityBundle identity, HttpServletRequest request,
+                                HttpServletResponse response, FilterChain filterChain)
+            throws ServletException, IOException {
+        MDC.put(RequestCorrelationFilter.MDC_TENANT_ID, namespace(identity));   // cache scope (invariant #2)
+        SecurityContext context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(new ApiKeyAuthentication(identity));
+        SecurityContextHolder.setContext(context);
+        filterChain.doFilter(request, response);
+    }
+
+    /** Cache namespace = org id (C3), falling back to key id, then {@code "_anon"} for anonymous traffic. */
+    private static String namespace(IdentityBundle id) {
+        if (id != null && id.orgId() != null) {
+            return id.orgId().toString();
+        }
+        if (id != null && id.keyId() != null) {
+            return id.keyId().toString();
+        }
+        return "_anon";
+    }
+
+    private static String extractBearer(String header) {
+        if (header == null || !header.startsWith(BEARER_PREFIX)) {
+            return null;
+        }
+        String token = header.substring(BEARER_PREFIX.length()).trim();
+        return token.isEmpty() ? null : token;
+    }
+
+    private void writeError(HttpServletResponse response, HttpStatus status, String type, String code,
+                            String message) throws IOException {
+        response.setStatus(status.value());
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        objectMapper.writeValue(response.getWriter(),
+                io.illg.gateway.api.ErrorEnvelope.of(message, type, null, code));
+    }
+}

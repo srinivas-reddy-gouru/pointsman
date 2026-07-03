@@ -1,69 +1,70 @@
 package io.illg.gateway.cache.store;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.illg.gateway.api.dto.ChatCompletionResponse;
+import io.illg.gateway.cache.CacheRedisConnection;
+import io.lettuce.core.api.sync.RedisCommands;
+import io.lettuce.core.KeyScanCursor;
+import io.lettuce.core.ScanArgs;
+import io.lettuce.core.SetArgs;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import redis.clients.jedis.UnifiedJedis;
-import redis.clients.jedis.params.ScanParams;
-import redis.clients.jedis.params.SetParams;
-import redis.clients.jedis.resps.ScanResult;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 
 /**
- * Redis-backed {@link ResponseStore}: the response body as JSON at {@code illgcache:resp:{id}} with
- * a native key TTL, sharing the {@link redis.clients.jedis.UnifiedJedis} connection with
- * {@link io.illg.gateway.cache.index.RedisVectorIndex}. Because both vectors and bodies now live in
- * the same shared Redis, a hit produced by one gateway instance is fully serveable by any other —
- * closing the multi-instance correctness gap.
+ * Redis-backed {@link ResponseStore}: response bodies as JSON strings under {@value #PREFIX} keys
+ * with a native key TTL, sharing the ONE Lettuce connection with the vector index —
+ * multiplexed and command-timeout-bounded, never pooled, never parked (see
+ * {@link io.illg.gateway.cache.index.RedisVectorIndex} for why Jedis was retired).
  */
 public class RedisResponseStore implements ResponseStore {
 
     private static final Logger log = LoggerFactory.getLogger(RedisResponseStore.class);
+    static final String PREFIX = "illgresp:";
 
-    /** Plain key (not a search index) — looked up by id, never queried. */
-    static final String PREFIX = "illgcache:resp:";
+    private final CacheRedisConnection redis;
+    private final ObjectMapper objectMapper;
 
-    private final UnifiedJedis jedis;
-    private final ObjectMapper json;
+    public RedisResponseStore(CacheRedisConnection redis, ObjectMapper objectMapper) {
+        this.redis = redis;
+        this.objectMapper = objectMapper;
+    }
 
-    public RedisResponseStore(UnifiedJedis jedis, ObjectMapper json) {
-        this.jedis = jedis;
-        this.json = json;
+    private RedisCommands<String, byte[]> cmd() {
+        return redis.sync();
     }
 
     @Override
     public void put(String id, ChatCompletionResponse response, Duration ttl) {
-        String body;
+        byte[] body;
         try {
-            body = json.writeValueAsString(response);
-        } catch (JsonProcessingException e) {
-            // Unserialisable response — skip the L2 body write (CacheService still fails open).
-            throw new IllegalStateException("response serialisation failed", e);
+            body = objectMapper.writeValueAsBytes(response);
+        } catch (Exception e) {
+            log.debug("response serialisation failed — not caching {}: {}", id, e.toString());
+            return;
         }
         long millis = ttl.toMillis();
         if (millis > 0) {
-            jedis.set(PREFIX + id, body, SetParams.setParams().px(millis)); // atomic write + expiry
+            cmd().set(PREFIX + id, body, SetArgs.Builder.px(millis)); // atomic write + expiry
         } else {
-            jedis.set(PREFIX + id, body);
+            cmd().set(PREFIX + id, body);
         }
     }
 
     @Override
     public Optional<ChatCompletionResponse> get(String id) {
-        String body = jedis.get(PREFIX + id);
+        byte[] body = cmd().get(PREFIX + id);
         if (body == null) {
-            return Optional.empty(); // absent or expired → miss
+            return Optional.empty();
         }
         try {
-            return Optional.of(json.readValue(body, ChatCompletionResponse.class));
-        } catch (JsonProcessingException e) {
-            // Corrupt or stale-format entry: treat as a miss rather than failing the lookup.
-            log.debug("response store entry for {} is undeserialisable (treating as miss): {}", id, e.toString());
+            return Optional.of(objectMapper.readValue(body, ChatCompletionResponse.class));
+        } catch (Exception e) {
+            log.debug("cached response {} unreadable — treating as miss: {}", id, e.toString());
             return Optional.empty();
         }
     }
@@ -72,21 +73,22 @@ public class RedisResponseStore implements ResponseStore {
     public void refreshTtl(String id, Duration ttl) {
         long millis = ttl.toMillis();
         if (millis > 0) {
-            jedis.pexpire(PREFIX + id, millis); // no-op if the key is gone
+            cmd().pexpire(PREFIX + id, millis); // no-op if the key is gone
         }
     }
 
-    @Override
+    /** Test/ops helper: remove every stored response (SCAN-based, safe on shared instances). */
     public void clear() {
-        ScanParams scan = new ScanParams().match(PREFIX + "*").count(500);
-        String cursor = ScanParams.SCAN_POINTER_START;
-        do {
-            ScanResult<String> page = jedis.scan(cursor, scan);
-            List<String> keys = page.getResult();
+        KeyScanCursor<String> cursor = cmd().scan(ScanArgs.Builder.matches(PREFIX + "*").limit(500));
+        while (true) {
+            List<String> keys = cursor.getKeys();
             if (!keys.isEmpty()) {
-                jedis.del(keys.toArray(new String[0]));
+                cmd().del(keys.toArray(new String[0]));
             }
-            cursor = page.getCursor();
-        } while (!ScanParams.SCAN_POINTER_START.equals(cursor));
+            if (cursor.isFinished()) {
+                break;
+            }
+            cursor = cmd().scan(cursor, ScanArgs.Builder.matches(PREFIX + "*").limit(500));
+        }
     }
 }

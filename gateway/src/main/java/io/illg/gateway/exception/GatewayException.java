@@ -16,7 +16,7 @@ package io.illg.gateway.exception;
  * <p><b>Hierarchy</b>
  * <pre>
  * GatewayException  (this class — abstract)
- *   ├── AuthenticationException       401  not-retryable  bad API key
+ *   ├── UpstreamAuthException         502  retryable      provider rejected the gateway's credential
  *   ├── RateLimitException            429  retryable      try next provider
  *   ├── ModelNotFoundException        404  retryable      other provider may have fallback model
  *   ├── ContextWindowExceededException 400  not-retryable  prompt too long — won't change
@@ -47,6 +47,13 @@ public abstract class GatewayException extends RuntimeException {
      */
     private final String errorType;
 
+    /**
+     * Machine-readable sub-classification for the envelope's {@code code} field — one of
+     * {@link ErrorCodes}, or {@code null} when no sub-classification applies (the field is still
+     * emitted as JSON {@code null}, matching the OpenAI/LiteLLM four-field shape).
+     */
+    private final String code;
+
     protected GatewayException(
             String message,
             String provider,
@@ -54,11 +61,23 @@ public abstract class GatewayException extends RuntimeException {
             int httpStatus,
             String errorType,
             Throwable cause) {
+        this(message, provider, model, httpStatus, errorType, null, cause);
+    }
+
+    protected GatewayException(
+            String message,
+            String provider,
+            String model,
+            int httpStatus,
+            String errorType,
+            String code,
+            Throwable cause) {
         super(message, cause);
         this.provider   = provider;
         this.model      = model;
         this.httpStatus = httpStatus;
         this.errorType  = errorType;
+        this.code       = code;
     }
 
     // ── Accessors ──────────────────────────────────────────────────────────────
@@ -67,15 +86,17 @@ public abstract class GatewayException extends RuntimeException {
     public String getModel()     { return model;       }
     public int    getHttpStatus(){ return httpStatus;  }
     public String getErrorType() { return errorType;   }
+    public String getCode()      { return code;        }
 
     /**
      * Whether the {@link io.illg.gateway.routing.ModelRouter} should attempt the next provider
      * in the fallback chain after this error.
      *
      * <p>Retryable: rate-limit, provider down, timeout, bad-gateway, model-not-found
-     * (a different provider may offer the fallback model).
+     * (a different provider may offer the fallback model), upstream-auth (each provider
+     * authenticates with its own credential — see {@link UpstreamAuthException}).
      *
-     * <p>Non-retryable: bad request, context exceeded, content policy, auth failure
+     * <p>Non-retryable: bad request, context exceeded, content policy
      * (the same prompt will fail at every provider for the same reason).
      */
     public abstract boolean isRetryable();

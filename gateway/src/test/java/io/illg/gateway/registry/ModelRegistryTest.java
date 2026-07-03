@@ -1,0 +1,204 @@
+package io.illg.gateway.registry;
+
+import io.illg.gateway.config.CatalogProperties;
+import io.illg.gateway.config.ModelAliasProperties;
+import io.illg.gateway.config.ProviderProperties;
+import io.illg.gateway.config.RoutingProperties;
+import io.illg.gateway.registry.admin.RegistryModel;
+import io.illg.gateway.registry.admin.RegistryProvider;
+import io.illg.gateway.registry.admin.RegistryProviderRepository;
+import io.illg.gateway.registry.admin.TestIds;
+import io.illg.gateway.registry.admin.RegistryModelRepository;
+import io.illg.gateway.registry.admin.RegistryVersionRepository;
+import io.illg.gateway.tenancy.PricingProperties;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * The load-bearing correctness property of the registry's data plane: {@code snapshot()} is pure
+ * memory, and NOTHING that goes wrong during a reload — database down, a row that no longer builds,
+ * an accidental registry wipe — may take it down or null it. Stale-but-serving beats down.
+ *
+ * <p>Deterministic: repositories are stubs; the yaml seed comes from hand-built properties records.
+ */
+class ModelRegistryTest {
+
+    private static final java.util.UUID OPENAI_ID = java.util.UUID.randomUUID();
+
+    private final RegistryModelRepository models = mock(RegistryModelRepository.class);
+    private final RegistryProviderRepository providerRepo = mock(RegistryProviderRepository.class);
+    private final RegistryVersionRepository versions = mock(RegistryVersionRepository.class);
+    private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
+    private ModelRegistry registry;
+
+    @BeforeEach
+    void wire() {
+        when(providerRepo.findAll()).thenReturn(List.of(
+                TestIds.provider(OPENAI_ID, "openai", "openai")));
+        registry = new ModelRegistry(models, providerRepo, versions, yamlSeed(), metrics);
+    }
+
+    // ── The healthy path ──────────────────────────────────────────────────────
+
+    @Test
+    void reloadBuildsTheDataPlaneViewFromEnabledRows() {
+        when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow()));
+        when(versions.currentVersion()).thenReturn(Optional.of(7L));
+
+        registry.initialLoad();
+        RegistrySnapshot snap = registry.snapshot();
+
+        assertThat(snap.version()).isEqualTo(7L);
+        assertThat(snap.isSeed()).isFalse();
+        assertThat(snap.entry("gpt-db").inputPer1k()).isEqualByComparingTo("0.000150");
+        assertThat(snap.resolve("db-alias")).isEqualTo("gpt-db");         // alias → canonical
+        assertThat(snap.entry("db-alias").provider()).isEqualTo("openai");
+        assertThat(snap.routingPatterns()).hasSize(1);
+        assertThat(snap.routingPatterns().get(0).pattern().matcher("gpt-db-mini").matches()).isTrue();
+        assertThat(snap.routingPatterns().get(0).modelId()).isEqualTo("gpt-db");
+        assertThat(snap.providerFallbacks()).containsEntry("openai", "gpt-4o-mini"); // yaml-sourced (Phase 1)
+        assertThat(gauge()).isEqualTo(7.0);
+    }
+
+    // ── Fail-static: reload failures NEVER touch the serving snapshot ─────────
+
+    @Test
+    void aThrowingReloadKeepsTheLastGoodSnapshot() {
+        when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow()));
+        when(versions.currentVersion()).thenReturn(Optional.of(7L));
+        registry.initialLoad();
+        RegistrySnapshot good = registry.snapshot();
+
+        when(models.findAllByEnabledTrue()).thenThrow(new RuntimeException("db down"));
+        registry.reload();                                    // must not throw, must not swap
+
+        assertThat(registry.snapshot()).isSameAs(good);       // the EXACT prior snapshot, not a rebuild
+        assertThat(gauge()).isEqualTo(7.0);
+    }
+
+    @Test
+    void aRowThatNoLongerBuildsKeepsTheLastGoodSnapshot() {
+        when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow()));
+        when(versions.currentVersion()).thenReturn(Optional.of(7L));
+        registry.initialLoad();
+        RegistrySnapshot good = registry.snapshot();
+
+        RegistryModel broken = dbRow();
+        broken.setModelId("gpt-broken");
+        broken.setAliases(null);
+        broken.setRoutingPatterns(List.of("(["));             // invalid regex → strict build throws
+        when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow(), broken));
+        registry.reload();
+
+        assertThat(registry.snapshot()).isSameAs(good);
+    }
+
+    @Test
+    void aDuplicateAliasAcrossRowsKeepsTheLastGoodSnapshot() {
+        when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow()));
+        when(versions.currentVersion()).thenReturn(Optional.of(7L));
+        registry.initialLoad();
+        RegistrySnapshot good = registry.snapshot();
+
+        RegistryModel clash = dbRow();
+        clash.setModelId("gpt-other");
+        clash.setRoutingPatterns(null);
+        clash.setAliases(List.of("db-alias"));                // same alias, different model
+        when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow(), clash));
+        registry.reload();
+
+        assertThat(registry.snapshot()).isSameAs(good);
+    }
+
+    @Test
+    void anAccidentalRegistryWipeKeepsTheLastGoodSnapshot() {
+        when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow()));
+        when(versions.currentVersion()).thenReturn(Optional.of(7L));
+        registry.initialLoad();
+        RegistrySnapshot good = registry.snapshot();
+
+        when(models.findAllByEnabledTrue()).thenReturn(List.of());   // all rows gone
+        registry.reload();
+
+        assertThat(registry.snapshot()).isSameAs(good);       // an empty registry must not un-route traffic
+    }
+
+    // ── Cold boot: the gateway always serves SOMETHING ────────────────────────
+
+    @Test
+    void dbDownAtColdBootSeedsFromYamlThenHealsOnTheFirstGoodReload() {
+        when(models.findAllByEnabledTrue()).thenThrow(new RuntimeException("db unreachable"));
+        registry.initialLoad();
+
+        RegistrySnapshot seeded = registry.snapshot();
+        assertThat(seeded.isSeed()).isTrue();
+        assertThat(gauge()).isEqualTo(-1.0);                  // "serving yaml" is a dashboard fact
+        assertThat(seeded.entry("gpt-seed").inputPer1k()).isEqualByComparingTo("0.000150");
+        assertThat(seeded.resolve("seed-alias")).isEqualTo("gpt-seed");
+        assertThat(seeded.routingPatterns().get(0).provider()).isEqualTo("ollama");
+        assertThat(seeded.routingPatterns().get(0).modelId()).isNull();   // yaml rules are provider-level
+        assertThat(seeded.providerFallbacks()).containsEntry("anthropic", "claude-haiku-4-5");
+
+        org.mockito.Mockito.reset(models);                    // DB comes back
+        when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow()));
+        when(versions.currentVersion()).thenReturn(Optional.of(3L));
+        registry.reload();
+
+        assertThat(registry.snapshot().isSeed()).isFalse();   // healed to DB truth
+        assertThat(registry.snapshot().version()).isEqualTo(3L);
+        assertThat(gauge()).isEqualTo(3.0);
+    }
+
+    @Test
+    void anEmptyRegistryTableAtColdBootSeedsFromYamlAndStaysSeededWhileEmpty() {
+        when(models.findAllByEnabledTrue()).thenReturn(List.of());
+        registry.initialLoad();
+        assertThat(registry.snapshot().isSeed()).isTrue();
+
+        registry.reload();                                    // still empty → still the seed, no flap
+        assertThat(registry.snapshot().isSeed()).isTrue();
+        assertThat(gauge()).isEqualTo(-1.0);
+    }
+
+    // ── Fixtures ──────────────────────────────────────────────────────────────
+
+    private double gauge() {
+        return metrics.get("gateway.registry.version").gauge().value();
+    }
+
+    /** One healthy control-plane row: priced, aliased, patterned. */
+    private static RegistryModel dbRow() {
+        RegistryModel row = new RegistryModel(OPENAI_ID, "gpt-db");
+        row.setAliases(List.of("db-alias"));
+        row.setInputPer1k(new BigDecimal("0.000150"));
+        row.setOutputPer1k(new BigDecimal("0.000600"));
+        row.setContextWindow(128_000);
+        row.setEnabled(true);
+        row.setRoutingPatterns(List.of("^gpt-db.*$"));
+        return row;
+    }
+
+    private static RegistrySeed yamlSeed() {
+        var catalog = new CatalogProperties(Map.of("gpt-seed",
+                new CatalogProperties.ModelMetadata("openai", "gpt", "value",
+                        new BigDecimal("0.0002"), List.of("text"), 128_000, List.of(), List.of("seed"))));
+        var pricing = new PricingProperties(Map.of("gpt-seed",
+                new PricingProperties.ModelRate(new BigDecimal("0.000150"), new BigDecimal("0.000600"))));
+        var aliases = new ModelAliasProperties(Map.of("seed-alias", "gpt-seed"));
+        var routing = new RoutingProperties(
+                List.of(new RoutingProperties.RoutingRule("ollama", List.of("^llama.*"))),
+                "openai", Map.of(), null, null, null, false, Map.of());
+        var providers = new ProviderProperties("gpt-4o-mini", "claude-haiku-4-5", "llama3.2");
+        return new RegistrySeed(catalog, pricing, aliases, routing, providers);
+    }
+}

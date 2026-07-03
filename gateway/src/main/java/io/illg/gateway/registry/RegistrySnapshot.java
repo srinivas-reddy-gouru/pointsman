@@ -1,0 +1,138 @@
+package io.illg.gateway.registry;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/**
+ * The DATA-PLANE view of the model registry: one immutable value built from a single control-plane
+ * read (Postgres) or the yaml seed, swapped whole into {@link ModelRegistry}. The request hot path
+ * reads ONLY this — never the registry tables — which is the plane-separation invariant that keeps a
+ * future physical control-plane split cheap.
+ *
+ * <p>Plain values only (no JPA types), defensively copied, safe to share across virtual threads.
+ *
+ * @param version           the {@code registry_version} this snapshot was built from; {@code -1}
+ *                          marks the yaml SEED (pre-registry — DB unreachable or table empty), so
+ *                          the {@code gateway.registry.version} gauge can't confuse "serving yaml"
+ *                          with "converged at version 0"
+ * @param models            canonical model id → entry (enabled rows only; disabled models are
+ *                          invisible to the data plane by construction)
+ * @param aliases           alias → canonical model id
+ * @param routingPatterns   compiled patterns in declaration order; DB-row patterns name their model,
+ *                          yaml-rule patterns name only a provider ({@code modelId} null)
+ * @param providerFallbacks provider name → its substitute model for the fallback chain (still
+ *                          yaml-sourced this phase; a dedicated column is a Phase 2+ follow-up)
+ * @param providers         provider name → entry (Phase 2): adapter type, base_url, quirks, and
+ *                          credential PRESENCE — the snapshot never carries a secret, only whether
+ *                          the referenced env var resolved at build time
+ */
+public record RegistrySnapshot(
+        long version,
+        Map<String, ModelEntry> models,
+        Map<String, String> aliases,
+        List<RoutingPattern> routingPatterns,
+        Map<String, String> providerFallbacks,
+        Map<String, ProviderEntry> providers) {
+
+    /** Marks a yaml-seeded snapshot (DB unreachable or registry empty). */
+    public static final long SEED_VERSION = -1L;
+
+    public RegistrySnapshot {
+        models = Map.copyOf(models);
+        aliases = Map.copyOf(aliases);
+        routingPatterns = List.copyOf(routingPatterns);
+        providerFallbacks = Map.copyOf(providerFallbacks);
+        providers = Map.copyOf(providers);
+    }
+
+    /**
+     * Everything the data plane needs to know about one provider — a plain value, no JPA, and
+     * NEVER the credential itself: {@code credentialRef} is the POINTER (e.g. {@code env:NAME} — not
+     * a secret), and {@code credentialPresent} records whether that ref
+     * resolved when the snapshot was built, so routing/health can reason about it without a secret
+     * ever entering the snapshot.
+     */
+    public record ProviderEntry(
+            String name,
+            String adapterType,
+            String baseUrl,
+            Map<String, Object> quirks,
+            Map<String, Object> extraHeaders,
+            Integer timeoutMs,
+            boolean enabled,
+            String credentialRef,
+            boolean credentialPresent) {
+
+        public ProviderEntry {
+            quirks = quirks == null ? Map.of() : Map.copyOf(quirks);
+            extraHeaders = extraHeaders == null ? Map.of() : Map.copyOf(extraHeaders);
+        }
+    }
+
+    /** Everything the data plane needs to know about one model — a plain value, no JPA. */
+    public record ModelEntry(
+            String provider,
+            String modelId,
+            BigDecimal inputPer1k,
+            BigDecimal outputPer1k,
+            Integer contextWindow,
+            Integer maxOutput,
+            Map<String, Object> capabilities,
+            String fallbackModel,
+            Instant deprecatedAt,
+            List<String> tags) {
+
+        public ModelEntry {
+            capabilities = capabilities == null ? Map.of() : Map.copyOf(capabilities);
+            tags = tags == null ? List.of() : List.copyOf(tags);
+        }
+    }
+
+    /** One compiled routing pattern; {@code modelId} is null for yaml provider-level rules. */
+    public record RoutingPattern(Pattern pattern, String provider, String modelId) { }
+
+    /** Canonicalises an id-or-alias: alias → its model id; unknown ids pass through unchanged. */
+    public String resolve(String idOrAlias) {
+        if (idOrAlias == null) {
+            return null;
+        }
+        return aliases.getOrDefault(idOrAlias, idOrAlias);
+    }
+
+    /** The entry for an id-or-alias, or null when the registry doesn't know the model. */
+    public ModelEntry entry(String idOrAlias) {
+        return models.get(resolve(idOrAlias));
+    }
+
+    public boolean isSeed() {
+        return version == SEED_VERSION;
+    }
+
+    /** Whether the registry knows a price for this model (either rate set — an explicit 0 counts). */
+    public boolean isPriced(String idOrAlias) {
+        ModelEntry e = entry(idOrAlias);
+        return e != null && (e.inputPer1k() != null || e.outputPer1k() != null);
+    }
+
+    /**
+     * USD cost of a call — the {@code PricingProperties.cost} math, now reading the snapshot:
+     * {@code (input×prompt + output×completion) / 1000}, scale 6 HALF_UP. Unknown or unpriced
+     * models cost zero (usage still recorded; no budget impact).
+     */
+    public BigDecimal cost(String idOrAlias, int promptTokens, int completionTokens) {
+        ModelEntry e = entry(idOrAlias);
+        if (e == null) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal input = nz(e.inputPer1k()).multiply(BigDecimal.valueOf(promptTokens));
+        BigDecimal output = nz(e.outputPer1k()).multiply(BigDecimal.valueOf(completionTokens));
+        return input.add(output).divide(BigDecimal.valueOf(1000), 6, java.math.RoundingMode.HALF_UP);
+    }
+
+    private static BigDecimal nz(BigDecimal value) {
+        return value == null ? BigDecimal.ZERO : value;
+    }
+}

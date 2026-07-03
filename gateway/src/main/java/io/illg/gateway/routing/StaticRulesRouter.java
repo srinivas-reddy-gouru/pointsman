@@ -55,22 +55,17 @@ public class StaticRulesRouter implements RouterStrategy {
 
     private static final Logger log = LoggerFactory.getLogger(StaticRulesRouter.class);
 
-    /** Immutable after construction — safe for concurrent use under virtual threads. */
-    private final List<CompiledRule> compiledRules;
+    /** Patterns come pre-compiled off the registry snapshot; the default provider stays yaml config. */
+    private final io.illg.gateway.registry.ModelRegistry registry;
     private final String defaultProvider;
 
-    public StaticRulesRouter(RoutingProperties props) {
+    public StaticRulesRouter(io.illg.gateway.registry.ModelRegistry registry, RoutingProperties props) {
+        this.registry = registry;
         this.defaultProvider = props.defaultProvider();
-        this.compiledRules = props.rules().stream()
-                .flatMap(rule -> rule.patterns().stream()
-                        .map(pattern -> compileRule(rule.provider(), pattern)))
-                .filter(r -> r != null)
-                .toList();
-
-        log.info("StaticRulesRouter loaded {} compiled rule(s); default-provider={}",
-                compiledRules.size(), defaultProvider);
-        compiledRules.forEach(r ->
-                log.debug("  rule: pattern='{}' → provider='{}'", r.pattern(), r.provider()));
+        log.info("StaticRulesRouter reads the registry snapshot ({} pattern(s) at construction); "
+                + "default-provider={}",
+                registry.snapshot() == null ? 0 : registry.snapshot().routingPatterns().size(),
+                defaultProvider);
     }
 
     // ── RouterStrategy ─────────────────────────────────────────────────────────
@@ -87,9 +82,9 @@ public class StaticRulesRouter implements RouterStrategy {
             return defaultProvider;
         }
 
-        return compiledRules.stream()
+        return registry.snapshot().routingPatterns().stream()
                 .filter(r -> r.pattern().matcher(model).find())
-                .map(CompiledRule::provider)
+                .map(io.illg.gateway.registry.RegistrySnapshot.RoutingPattern::provider)
                 .findFirst()
                 .orElseGet(() -> {
                     log.debug("No routing rule matched model='{}'; using default '{}'",
@@ -100,24 +95,4 @@ public class StaticRulesRouter implements RouterStrategy {
 
     // ── Internal ───────────────────────────────────────────────────────────────
 
-    /**
-     * Compile a single pattern string. Returns {@code null} (and logs a warning)
-     * if the pattern is invalid — a bad regex should not crash the gateway.
-     */
-    private static CompiledRule compileRule(String provider, String patternStr) {
-        try {
-            // CASE_INSENSITIVE so YAML authors don't need to worry about casing
-            Pattern pattern = Pattern.compile(patternStr, Pattern.CASE_INSENSITIVE);
-            return new CompiledRule(pattern, provider);
-        } catch (PatternSyntaxException e) {
-            log.warn("Invalid routing pattern '{}' for provider '{}' — skipping: {}",
-                    patternStr, provider, e.getMessage());
-            return null;
-        }
-    }
-
-    /** Immutable pair: compiled regex + the provider name it maps to. */
-    private record CompiledRule(Pattern pattern, String provider) {
-        // Pattern is not serialisable but this record is never serialised
-    }
 }

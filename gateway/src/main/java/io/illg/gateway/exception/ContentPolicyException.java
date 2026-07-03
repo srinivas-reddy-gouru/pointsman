@@ -12,7 +12,7 @@ public class ContentPolicyException extends GatewayException {
     public ContentPolicyException(String provider, String model, Throwable cause) {
         super(
             "Request rejected by content policy at provider '" + provider + "'",
-            provider, model, 400, "content_policy_violation", cause);
+            provider, model, 400, "content_policy_violation", ErrorCodes.CONTENT_POLICY_VIOLATION, cause);
     }
 
     @Override

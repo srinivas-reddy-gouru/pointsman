@@ -9,7 +9,7 @@ import io.illg.gateway.api.dto.ChatChunk;
 import io.illg.gateway.api.dto.ChatCompletionRequest;
 import io.illg.gateway.api.dto.ChatCompletionResponse;
 import io.illg.gateway.api.dto.ChatMessage;
-import io.illg.gateway.config.ProviderProperties;
+import io.illg.gateway.registry.ModelRegistry;
 import io.illg.gateway.exception.BudgetExceededException;
 import io.illg.gateway.exception.ModelCapabilityException;
 import io.illg.gateway.exception.RateLimitException;
@@ -66,11 +66,20 @@ public class ModelRouter {
     /** MDC key carrying the resolver's inferred provider family — a soft preference within a tier. */
     public static final String PREFERRED_PROVIDER = "illg-preferred-provider";
 
+    /**
+     * MDC key carrying the client's {@code X-Include-Reasoning: true} opt-in (the Portkey-style
+     * strict-compliance escape hatch): providers with the {@code reasoningField} quirk pass
+     * {@code reasoning_content} through to the client ONLY when this is set. Rides MDC like
+     * {@link #PREFERRED_PROVIDER} — request-scoped, cleared by RequestCorrelationFilter, and
+     * snapshot-propagated across the streaming pipeline (invariant #3).
+     */
+    public static final String INCLUDE_REASONING = "illg-include-reasoning";
+
     private final List<LlmProvider>       providers;
     private final RouterStrategy          routerStrategy;
     private final CircuitBreakerRegistry  cbRegistry;
     private final RetryRegistry           retryRegistry;
-    private final ProviderProperties      props;
+    private final ModelRegistry           modelRegistry;
     private final ModelAliasResolver      aliasResolver;
     private final CandidateResolver       candidateResolver;
     private final RoutingStrategyRegistry strategyRegistry;
@@ -80,11 +89,14 @@ public class ModelRouter {
     private final CooldownCache           cooldownCache;
     private final SemanticGroupRouter     semanticGroupRouter;   // null when no groups have descriptions
 
+    /** Row-backed providers (registry Phase 2); optional so the ctor (and its many tests) is untouched. */
+    private volatile DynamicProviderSource dynamicProviders;
+
     public ModelRouter(List<LlmProvider> providers,
                        RouterStrategy routerStrategy,
                        CircuitBreakerRegistry cbRegistry,
                        RetryRegistry retryRegistry,
-                       ProviderProperties props,
+                       ModelRegistry modelRegistry,
                        ModelAliasResolver aliasResolver,
                        CandidateResolver candidateResolver,
                        RoutingStrategyRegistry strategyRegistry,
@@ -97,7 +109,7 @@ public class ModelRouter {
         this.routerStrategy      = routerStrategy;
         this.cbRegistry          = cbRegistry;
         this.retryRegistry       = retryRegistry;
-        this.props               = props;
+        this.modelRegistry        = modelRegistry;
         this.aliasResolver       = aliasResolver;
         this.candidateResolver   = candidateResolver;
         this.strategyRegistry    = strategyRegistry;
@@ -154,6 +166,8 @@ public class ModelRouter {
                 }
                 group = up;
             } catch (BudgetExceededException e) {
+                // Dormant in v0.1: its thrower (BudgetFilter / per-model budgets) was removed at the
+                // legacy cutover; the downgrade seam stays for the v0.2 rebuild (see docs/ROADMAP.md).
                 unavailable = e;
                 ResolvedGroup down = nextTier(group);
                 if (down != null) {
@@ -242,6 +256,12 @@ public class ModelRouter {
                 deploymentRegistry.finished(candidate.id(), millisSince(startNanos), success);
             }
         }
+        if (lastException instanceof io.illg.gateway.exception.GatewayException ge) {
+            // Preserve the typed contract: the client gets the last candidate's real status/type/code
+            // (429 rate_limit_error, 502 provider_auth_misconfigured, ...) instead of everything
+            // flattening into the generic 502 wrapper below.
+            throw ge;
+        }
         throw new RuntimeException("All routing candidates exhausted. Last error: "
                 + (lastException != null ? lastException.getMessage() : "unknown"), lastException);
     }
@@ -289,7 +309,18 @@ public class ModelRouter {
     }
 
     private LlmProvider providerByName(String name) {
-        return providers.stream().filter(p -> p.name().equals(name)).findFirst().orElse(null);
+        LlmProvider bean = providers.stream().filter(p -> p.name().equals(name)).findFirst().orElse(null);
+        if (bean != null) {
+            return bean;
+        }
+        // No code bean carries the name → a providers ROW may (registry Phase 2, openai_compatible).
+        DynamicProviderSource source = dynamicProviders;
+        return source == null ? null : source.forName(name).orElse(null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setDynamicProviderSource(DynamicProviderSource source) {
+        this.dynamicProviders = source;
     }
 
     /** The tenant for the current request from the MDC ({@code "_anon"} when auth is disabled). */
@@ -326,14 +357,13 @@ public class ModelRouter {
      */
     LlmProvider selectPrimary(String model) {
         String providerName = routerStrategy.selectProvider(model);
-        return providers.stream()
-                .filter(p -> p.name().equals(providerName))
-                .findFirst()
-                .orElseGet(() -> {
-                    log.warn("RouterStrategy selected provider='{}' for model='{}' but no bean found; "
-                            + "defaulting to '{}'", providerName, model, providers.getFirst().name());
-                    return providers.getFirst();
-                });
+        LlmProvider resolved = providerByName(providerName);   // code beans first, then provider ROWS
+        if (resolved != null) {
+            return resolved;
+        }
+        log.warn("RouterStrategy selected provider='{}' for model='{}' but no bean or provider row "
+                + "found; defaulting to '{}'", providerName, model, providers.getFirst().name());
+        return providers.getFirst();
     }
 
     /**
@@ -397,9 +427,9 @@ public class ModelRouter {
     /** The configured fallback model for the given provider name; used by {@link #concreteRoute}. */
     private String getFallbackModelForProvider(String providerName) {
         return switch (providerName) {
-            case "anthropic" -> props.anthropicFallbackModel();
-            case "ollama"    -> props.ollamaFallbackModel();
-            default          -> props.openaiFallbackModel();
+            case "anthropic" -> modelRegistry.snapshot().providerFallbacks().get("anthropic");
+            case "ollama"    -> modelRegistry.snapshot().providerFallbacks().get("ollama");
+            default          -> modelRegistry.snapshot().providerFallbacks().get("openai");
         };
     }
 

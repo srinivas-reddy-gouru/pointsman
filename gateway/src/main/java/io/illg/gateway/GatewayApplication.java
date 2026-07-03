@@ -11,20 +11,21 @@ import io.illg.gateway.guardrail.rules.PiiProperties;
 import io.illg.gateway.guardrail.rules.ResponseBlockedPatternProperties;
 import io.illg.gateway.guardrail.rules.ResponsePiiProperties;
 import io.illg.gateway.tenancy.AuthProperties;
-import io.illg.gateway.tenancy.BudgetProperties;
 import io.illg.gateway.tenancy.PricingProperties;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.scheduling.annotation.EnableAsync;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 @SpringBootApplication
 @EnableAsync
+@EnableScheduling
 @EnableConfigurationProperties({ProviderProperties.class, RoutingProperties.class,
         ModelAliasProperties.class, CacheProperties.class,
         BlockedPatternProperties.class, PiiProperties.class, ResponsePiiProperties.class,
         AllowedModelsProperties.class, ResponseBlockedPatternProperties.class,
-        AuthProperties.class, PricingProperties.class, BudgetProperties.class,
+        AuthProperties.class, PricingProperties.class,
         CatalogProperties.class})
 public class GatewayApplication {
 

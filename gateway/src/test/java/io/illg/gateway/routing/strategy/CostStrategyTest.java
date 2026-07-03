@@ -1,6 +1,7 @@
 package io.illg.gateway.routing.strategy;
 
 import io.illg.gateway.tenancy.PricingProperties;
+import io.illg.gateway.registry.TestRegistries;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
@@ -17,7 +18,7 @@ class CostStrategyTest {
                     new BigDecimal("0.00015"), new BigDecimal("0.0006")),
             "claude-haiku-4-5", new PricingProperties.ModelRate(      // blended $/1k = 0.0048
                     new BigDecimal("0.0008"), new BigDecimal("0.004"))));
-    private final CostStrategy strategy = new CostStrategy(pricing);
+    private final CostStrategy strategy = TestRegistries.costStrategy(pricing);
 
     private static final RouteCandidate GPT = RouteCandidate.of("openai", "gpt-4o-mini");
     private static final RouteCandidate CLAUDE = RouteCandidate.of("anthropic", "claude-haiku-4-5");

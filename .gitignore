@@ -47,3 +47,6 @@ grafana_data/
 # Logs
 *.log
 logs/
+load-test/out/
+load-test/.gateway-pids
+load-test/target/

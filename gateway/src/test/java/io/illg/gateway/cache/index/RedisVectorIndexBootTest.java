@@ -1,10 +1,10 @@
 package io.illg.gateway.cache.index;
 
+import io.illg.gateway.cache.CacheRedisConnection;
+import io.lettuce.core.RedisCommandExecutionException;
+import io.lettuce.core.RedisConnectionException;
+import io.lettuce.core.api.sync.RedisCommands;
 import org.junit.jupiter.api.Test;
-import redis.clients.jedis.UnifiedJedis;
-import redis.clients.jedis.exceptions.JedisConnectionException;
-import redis.clients.jedis.exceptions.JedisDataException;
-import redis.clients.jedis.search.FTCreateParams;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -15,36 +15,41 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * Boot-time degradation (audit A-1). {@link RedisVectorIndex} creates its RediSearch index in the
- * constructor; a Redis that is reachable but <em>lacks the RediSearch module</em> (so {@code FT.CREATE}
- * is unknown), or that is unreachable, must NOT crash bean creation — the cache invariant is to start
+ * Boot-time degradation contract: a Redis that lacks the RediSearch module (FT.CREATE is unknown),
+ * or that is unreachable, must NOT crash bean creation — the cache invariant is to start
  * degraded / fail-open, never to take the gateway down. Pure Mockito, no real Redis.
  */
 class RedisVectorIndexBootTest {
 
-    private static UnifiedJedis jedisThrowing(RuntimeException onCreate) {
-        UnifiedJedis jedis = mock(UnifiedJedis.class);
-        when(jedis.ftCreate(anyString(), any(FTCreateParams.class), anyList())).thenThrow(onCreate);
-        return jedis;
+    @SuppressWarnings("unchecked")
+    private static CacheRedisConnection redisThrowing(RuntimeException onCreate) {
+        RedisCommands<String, byte[]> commands = mock(RedisCommands.class);
+        when(commands.ftCreate(anyString(), any(), anyList())).thenThrow(onCreate);
+        CacheRedisConnection holder = mock(CacheRedisConnection.class);
+        when(holder.sync()).thenReturn(commands);
+        return holder;
     }
 
     @Test
     void redisWithoutRediSearchModuleStartsDegradedInsteadOfCrashingBoot() {
-        UnifiedJedis jedis = jedisThrowing(
-                new JedisDataException("ERR unknown command 'FT.CREATE', with args beginning with: ..."));
-        assertThatCode(() -> new RedisVectorIndex(jedis)).doesNotThrowAnyException();
+        CacheRedisConnection redis = redisThrowing(new RedisCommandExecutionException(
+                "ERR unknown command 'FT.CREATE', with args beginning with: ..."));
+        assertThatCode(() -> new RedisVectorIndex(redis)).doesNotThrowAnyException();
     }
 
     @Test
     void redisUnreachableAtStartupStartsDegradedInsteadOfCrashingBoot() {
-        UnifiedJedis jedis = jedisThrowing(new JedisConnectionException("Failed connecting to host"));
-        assertThatCode(() -> new RedisVectorIndex(jedis)).doesNotThrowAnyException();
+        CacheRedisConnection redis = redisThrowing(
+                new RedisConnectionException("Unable to connect to 127.0.0.1"));
+        assertThatCode(() -> new RedisVectorIndex(redis)).doesNotThrowAnyException();
     }
 
     @Test
     void aGenuineDataErrorStillPropagates() {
         // Not a missing-module / outage signal → must NOT be swallowed (don't mask real misconfig).
-        UnifiedJedis jedis = jedisThrowing(new JedisDataException("ERR something genuinely wrong"));
-        assertThatThrownBy(() -> new RedisVectorIndex(jedis)).isInstanceOf(JedisDataException.class);
+        CacheRedisConnection redis = redisThrowing(
+                new RedisCommandExecutionException("ERR something genuinely wrong"));
+        assertThatThrownBy(() -> new RedisVectorIndex(redis))
+                .isInstanceOf(RedisCommandExecutionException.class);
     }
 }

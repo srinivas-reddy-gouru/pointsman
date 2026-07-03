@@ -18,6 +18,7 @@ import io.illg.gateway.routing.strategy.RoundRobinStrategy;
 import io.illg.gateway.routing.strategy.RoutingStrategyRegistry;
 import io.illg.gateway.routing.strategy.WeightedRandomStrategy;
 import org.junit.jupiter.api.BeforeEach;
+import io.illg.gateway.registry.TestRegistries;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -62,11 +63,11 @@ class ModelRouterTest {
 
     /** No-op resolver — tests that don't exercise alias logic use this. */
     private static final ModelAliasResolver NO_OP_RESOLVER =
-            new ModelAliasResolver(new ModelAliasProperties(Map.of()));
+            TestRegistries.aliasResolver(new ModelAliasProperties(Map.of()));
 
     /** Resolver with a couple of known aliases for alias-specific tests. */
     private static final ModelAliasResolver ALIAS_RESOLVER =
-            new ModelAliasResolver(new ModelAliasProperties(Map.of(
+            TestRegistries.aliasResolver(new ModelAliasProperties(Map.of(
                     "claude-3-haiku-20240307", "claude-haiku-4-5",
                     "gpt-4",                  "gpt-4o"
             )));
@@ -75,7 +76,7 @@ class ModelRouterTest {
      * Real StaticRulesRouter built from in-memory properties — tests the full
      * YAML → compiled-pattern → provider-name pipeline.
      */
-    private static final RouterStrategy ROUTER_STRATEGY = new StaticRulesRouter(
+    private static final RouterStrategy ROUTER_STRATEGY = TestRegistries.rulesRouter(
             new RoutingProperties(
                     List.of(
                             new RoutingProperties.RoutingRule("openai",    List.of("^gpt-", "^o[13]-", "^chatgpt-")),
@@ -119,7 +120,7 @@ class ModelRouterTest {
                 ROUTER_STRATEGY,
                 CircuitBreakerRegistry.ofDefaults(),
                 NO_WAIT_RETRY,
-                PROPS,
+                TestRegistries.ofProviders(PROPS),
                 aliasResolver,
                 NO_GROUPS,
                 STRATEGY_REGISTRY,
@@ -254,10 +255,10 @@ class ModelRouterTest {
                 .thenThrow(new RateLimitException("anthropic", PROPS.anthropicFallbackModel(), null));
         when(ollamaProvider.complete(ollamaReq)).thenThrow(lastError);
 
+        // The last TYPED failure is rethrown as-is (not flattened into a generic wrapper), so the
+        // client's envelope keeps the real status/type/code — here a 429 rate_limit_error.
         assertThatThrownBy(() -> router.complete(openAiReq))
-                .isInstanceOf(RuntimeException.class)
-                .hasMessageContaining("All routing candidates exhausted")
-                .hasCause(lastError); // the last failure is not swallowed
+                .isSameAs(lastError);
 
         // Every provider in the chain was genuinely attempted.
         verify(openAiProvider).complete(openAiReq);

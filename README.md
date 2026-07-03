@@ -42,8 +42,10 @@ curl -X POST localhost:8080/v1/chat/completions \
 - [x] Monorepo scaffold
 - [x] OpenAI-compatible `/v1/chat/completions` proxy (sync + SSE streaming)
 - [x] Multi-provider: OpenAI + Anthropic + Ollama with fallback + circuit breaking
-- [x] Two-tier semantic cache: exact (SHA-256) + semantic (vector KNN), contract-scoped & tenant-isolated, with hit verification and refresh-on-hit TTL — swappable in-process ⇄ Redis Stack + MiniLM backends (dependency-free by default)
-- [ ] Per-tenant virtual keys with hard budget enforcement (Week 7)
+- [x] Two-tier semantic cache: exact (SHA-256) + semantic (vector KNN), contract-scoped & tenant-isolated, with hit verification and refresh-on-hit TTL — swappable in-process ⇄ Redis Stack backends
+  - Embedder default is **semantic-when-possible**: MiniLM (all-MiniLM-L6-v2 ONNX) auto-loads at boot — first boot downloads `model.onnx` (~90 MB) + `tokenizer.json` from the Spring AI GitHub repo into `${java.io.tmpdir}/spring-ai-onnx-generative` (not durable across tmp cleanup). If the model can't load, the cache falls back to the lexical hashing embedder **loudly** (boot WARN + `gateway.cache.embedder.semantic` gauge = 0); set `illg.cache.require-semantic=true` to refuse the degradation and fail the boot instead. The gauge reads 1 only after the model passes a readiness probe (one real embed) — until then L2 lookups miss rather than serve lexical hits. Offline/deterministic deployments: bake the two artifacts into the image and point `illg.cache.minilm.model-uri` / `illg.cache.minilm.tokenizer-uri` at `file:`/`classpath:` resources — used as-is, no network.
+- [x] API keys on a 4-level identity chain with hard budget enforcement (four-dimension rate limiting: RPM / TPM / concurrency / budget, on Redis + Lua)
+  - Ops note: run the counter Redis with **AOF persistence** — it bounds budget-counter exposure to deliberate flushes; a data-loss event forgives at most one budget window (default 1 day) while the usage ledger keeps the durable record
 - [ ] Bandit policy service: Thompson Sampling + ε-greedy (Week 8)
 - [ ] Contextual bandit: LinUCB with prompt features (Week 9)
 - [ ] React dashboard: cost, cache hit rate, per-arm reward (Week 10)
@@ -67,7 +69,7 @@ Client (OpenAI SDK)
     │ POST /v1/chat/completions
     ▼
 Gateway (Spring Boot 3.5 / Java 21 / Virtual Threads)
-    ├── VirtualKeyAuthFilter → tenant context
+    ├── ApiKeyAuthFilter → identity chain (org → app → user → key)
     ├── SemanticCacheService → L1 exact + L2 semantic (Redis Stack)
     ├── AdaptiveRouter → PolicyClient (50ms timeout + circuit breaker)
     │                        │

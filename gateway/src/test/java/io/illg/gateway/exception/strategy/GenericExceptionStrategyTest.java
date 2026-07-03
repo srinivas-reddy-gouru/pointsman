@@ -122,15 +122,15 @@ class GenericExceptionStrategyTest {
     // ── Step 5: HTTP status from Spring exception chain ───────────────────────
 
     @Test
-    void http401MapsToAuthenticationException() {
+    void http401MapsToUpstreamAuthException() {
         var ex = httpClientError(HttpStatus.UNAUTHORIZED, "");
-        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(AuthenticationException.class);
+        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(UpstreamAuthException.class);
     }
 
     @Test
-    void http403MapsToAuthenticationException() {
+    void http403MapsToUpstreamAuthException() {
         var ex = httpClientError(HttpStatus.FORBIDDEN, "");
-        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(AuthenticationException.class);
+        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(UpstreamAuthException.class);
     }
 
     @Test
@@ -273,11 +273,11 @@ class GenericExceptionStrategyTest {
     }
 
     @Test
-    void springAiStyle401MessageMapsToAuthenticationException() {
+    void springAiStyle401MessageMapsToUpstreamAuthException() {
         var ex = new RuntimeException(
                 "401 - {\"error\":{\"message\":\"Invalid API key\"}}");
 
-        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(AuthenticationException.class);
+        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(UpstreamAuthException.class);
     }
 
     @Test
@@ -338,9 +338,9 @@ class GenericExceptionStrategyTest {
     }
 
     @Test
-    void status401InMessageMapsToAuthenticationException() {
+    void status401InMessageMapsToUpstreamAuthException() {
         var ex = new RuntimeException("HTTP 401 Unauthorized");
-        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(AuthenticationException.class);
+        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(UpstreamAuthException.class);
     }
 
     @Test
@@ -388,21 +388,21 @@ class GenericExceptionStrategyTest {
     }
 
     @Test
-    void unauthorizedKeywordMapsToAuthenticationException() {
+    void unauthorizedKeywordMapsToUpstreamAuthException() {
         assertThat(strategy.map(PROVIDER, MODEL, new RuntimeException("unauthorized: bad credentials")))
-                .isInstanceOf(AuthenticationException.class);
+                .isInstanceOf(UpstreamAuthException.class);
     }
 
     @Test
-    void invalidApiKeyKeywordMapsToAuthenticationException() {
+    void invalidApiKeyKeywordMapsToUpstreamAuthException() {
         assertThat(strategy.map(PROVIDER, MODEL, new RuntimeException("invalid api key provided")))
-                .isInstanceOf(AuthenticationException.class);
+                .isInstanceOf(UpstreamAuthException.class);
     }
 
     @Test
-    void authenticationKeywordMapsToAuthenticationException() {
+    void authenticationKeywordMapsToUpstreamAuthException() {
         assertThat(strategy.map(PROVIDER, MODEL, new RuntimeException("authentication failed")))
-                .isInstanceOf(AuthenticationException.class);
+                .isInstanceOf(UpstreamAuthException.class);
     }
 
     @Test

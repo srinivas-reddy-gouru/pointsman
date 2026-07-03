@@ -1,7 +1,7 @@
 package io.illg.gateway.api;
 
 import io.illg.gateway.exception.GatewayException;
-import io.illg.gateway.exception.KeyRateLimitException;
+import io.illg.gateway.ratelimit.RateLimitDeniedException;
 import io.illg.gateway.tenancy.AdminException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,6 +12,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Map;
@@ -26,10 +27,16 @@ import java.util.Map;
  * {
  *   "error": {
  *     "message": "...",
- *     "type":    "rate_limit_error"
+ *     "type":    "rate_limit_error",
+ *     "param":   null,
+ *     "code":    "rate_limit_exceeded"
  *   }
  * }
  * </pre>
+ *
+ * <p>All four fields are always present ({@code param}/{@code code} as JSON {@code null} when
+ * inapplicable) — see {@link ErrorEnvelope}. {@code code} strings come from the one registry,
+ * {@link io.illg.gateway.exception.ErrorCodes}.
  *
  * <h2>Exception routing</h2>
  * <ol>
@@ -48,19 +55,56 @@ public class GatewayExceptionHandler {
     // ── Typed provider exceptions ──────────────────────────────────────────────
 
     /**
-     * Key rate-limit (429) — specific handler so we can attach {@code Retry-After: 60}.
-     * Spring prefers the most specific {@code @ExceptionHandler}, so this runs before the
-     * generic {@link GatewayException} handler below.
+     * Rate-limit denial (429) from the new multi-dimension gateway — carries the dimension + scope that
+     * fired and a per-dimension jittered {@code Retry-After} (so a synchronized client fleet doesn't retry
+     * in lockstep). Remaining-quota headers are a follow-up: the acquire scripts currently return
+     * allow/deny, not the remaining count, so emitting {@code X-RateLimit-Remaining-*} needs those to
+     * return the remainder first.
      */
-    @ExceptionHandler(KeyRateLimitException.class)
-    public ResponseEntity<Map<String, Object>> handleKeyRateLimit(KeyRateLimitException ex) {
-        log.warn("Key rate limit exceeded: {}", ex.getMessage());
+    @ExceptionHandler(RateLimitDeniedException.class)
+    public ResponseEntity<Map<String, Object>> handleRateLimitDenied(RateLimitDeniedException ex) {
+        log.warn("Rate limit denied: dimension={} scope={}", ex.dimension(), ex.scope());
         HttpHeaders headers = new HttpHeaders();
-        headers.set(HttpHeaders.RETRY_AFTER, "60");
-        headers.set("X-RateLimit-Limit", "see key configuration");
+        headers.set(HttpHeaders.RETRY_AFTER, Integer.toString(jitteredRetryAfter(ex.dimension())));   // bare header
+        headers.set("X-RateLimit-Dimension", ex.dimension());
+        if (ex.scope() != null) {
+            headers.set("X-RateLimit-Scope", ex.scope());
+        }
+        // Same remaining-quota headers as a success response (tightest-scope remaining; 0 for the metric that fired).
+        if (ex.rpmRemaining() >= 0 && ex.rpmRemaining() < Long.MAX_VALUE) {
+            headers.set("X-RateLimit-Remaining-Requests", Long.toString(ex.rpmRemaining()));
+        }
+        if (ex.tpmRemaining() >= 0 && ex.tpmRemaining() < Long.MAX_VALUE) {
+            headers.set("X-RateLimit-Remaining-Tokens", Long.toString(ex.tpmRemaining()));
+        }
+        String msg = "Rate limit exceeded on " + ex.dimension()
+                + (ex.scope() != null ? " (" + ex.scope() + " scope)" : "") + ".";
         return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                 .headers(headers)
-                .body(Map.of("error", Map.of("message", ex.getMessage(), "type", ex.getErrorType())));
+                .body(ErrorEnvelope.of(msg, "rate_limit_error", null,
+                        io.illg.gateway.exception.ErrorCodes.RATE_LIMIT_EXCEEDED));
+    }
+
+    /**
+     * A client that aborts an SSE stream mid-response trips a broken-pipe write, surfaced as
+     * {@link AsyncRequestNotUsableException}. The client is already gone — there is nothing to write and
+     * nothing to fix — so swallow it at DEBUG rather than letting it fall through to the generic 502
+     * handler (which then fails <em>again</em> trying to serialise an error body onto the dead
+     * {@code text/event-stream}). Returns {@code void} so no body is written to the closed connection.
+     */
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public void handleClientDisconnect(AsyncRequestNotUsableException ex) {
+        log.debug("Client disconnected mid-stream (async request no longer usable): {}", ex.getMessage());
+    }
+
+    /** Per-dimension base retry + 0..3s jitter, so a synchronized client fleet doesn't retry in lockstep. */
+    private static int jitteredRetryAfter(String dimension) {
+        int base = switch (dimension) {
+            case "concurrency" -> 1;    // clears as soon as an in-flight request finishes
+            case "budget" -> 30;        // spend windows are long → back off harder
+            default -> 5;               // rpm / tpm
+        };
+        return base + java.util.concurrent.ThreadLocalRandom.current().nextInt(0, 4);
     }
 
     /**
@@ -81,7 +125,9 @@ public class GatewayExceptionHandler {
         return errorResponse(
                 HttpStatus.resolve(ex.getHttpStatus()),
                 ex.getMessage(),
-                ex.getErrorType());
+                ex.getErrorType(),
+                null,
+                ex.getCode());   // each typed exception declares its own (ErrorCodes), possibly null
     }
 
     // ── Control-plane (admin API) errors ───────────────────────────────────────
@@ -94,22 +140,23 @@ public class GatewayExceptionHandler {
     @ExceptionHandler(AdminException.class)
     public ResponseEntity<Map<String, Object>> handleAdmin(AdminException ex) {
         log.warn("Admin API error [{}]: {}", ex.getStatus().value(), ex.getMessage());
-        return errorResponse(ex.getStatus(), ex.getMessage(), ex.getType());
+        return errorResponse(ex.getStatus(), ex.getMessage(), ex.getType(), null, null);
     }
 
     // ── Request validation ─────────────────────────────────────────────────────
 
-    /** Validation failures on the request DTO — 400 Bad Request. */
+    /**
+     * Validation failures on the request DTO — 400 Bad Request. The offending field rides in
+     * {@code param} (the OpenAI contract for validation errors), not concatenated into the message.
+     */
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Map<String, Object>> handleValidation(MethodArgumentNotValidException ex) {
-        String firstMessage = ex.getBindingResult()
-                .getFieldErrors()
-                .stream()
-                .map(fe -> fe.getField() + ": " + fe.getDefaultMessage())
-                .findFirst()
-                .orElse("invalid request");
+        var firstError = ex.getBindingResult().getFieldErrors().stream().findFirst().orElse(null);
+        String message = firstError != null && firstError.getDefaultMessage() != null
+                ? firstError.getDefaultMessage() : "invalid request";
+        String param   = firstError != null ? firstError.getField() : null;
 
-        return errorResponse(HttpStatus.BAD_REQUEST, firstMessage, "invalid_request_error");
+        return errorResponse(HttpStatus.BAD_REQUEST, message, "invalid_request_error", param, null);
     }
 
     // ── HTTP status exceptions (e.g. 404 from controllers) ────────────────────
@@ -124,7 +171,7 @@ public class GatewayExceptionHandler {
         HttpStatus status = HttpStatus.resolve(ex.getStatusCode().value());
         if (status == null) status = HttpStatus.INTERNAL_SERVER_ERROR;
         String type = status.is4xxClientError() ? "invalid_request_error" : "provider_error";
-        return errorResponse(status, ex.getReason() != null ? ex.getReason() : ex.getMessage(), type);
+        return errorResponse(status, ex.getReason() != null ? ex.getReason() : ex.getMessage(), type, null, null);
     }
 
     // ── Spring Security exceptions ──────────────────────────────────────────────
@@ -137,7 +184,7 @@ public class GatewayExceptionHandler {
      */
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<Map<String, Object>> handleAccessDenied(AccessDeniedException ex) {
-        return errorResponse(HttpStatus.FORBIDDEN, "Access denied", "permission_error");
+        return errorResponse(HttpStatus.FORBIDDEN, "Access denied", "permission_error", null, null);
     }
 
     // ── Catch-all ──────────────────────────────────────────────────────────────
@@ -149,20 +196,33 @@ public class GatewayExceptionHandler {
      * In practice this should rarely fire — every provider call is wrapped by
      * {@link io.illg.gateway.exception.ProviderExceptionMapper}.
      */
+    /**
+     * Unknown paths are a plain 404 {@code not_found_error} — NOT the 502 {@code provider_error}
+     * catch-all below. This matters beyond cosmetics: route-scanning bots and typo'd URLs were being
+     * counted as provider errors, polluting the error-rate signal alerting is built on.
+     */
+    @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
+    public ResponseEntity<Map<String, Object>> handleUnknownPath(
+            org.springframework.web.servlet.resource.NoResourceFoundException ex) {
+        log.debug("Unknown path: /{}", ex.getResourcePath());
+        return errorResponse(HttpStatus.NOT_FOUND, "Unknown path: /" + ex.getResourcePath(),
+                "not_found_error", null, io.illg.gateway.exception.ErrorCodes.NOT_FOUND);
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleGeneric(Exception ex) {
         log.error("Unexpected gateway exception — provider layer should have mapped this", ex);
         return errorResponse(HttpStatus.BAD_GATEWAY,
                 "The upstream provider returned an error: " + ex.getMessage(),
-                "provider_error");
+                "provider_error", null, null);
     }
 
     // ── Helper ────────────────────────────────────────────────────────────────
 
     private static ResponseEntity<Map<String, Object>> errorResponse(
-            HttpStatus status, String message, String type) {
+            HttpStatus status, String message, String type, String param, String code) {
         if (status == null) status = HttpStatus.BAD_GATEWAY;
         return ResponseEntity.status(status)
-                .body(Map.of("error", Map.of("message", message, "type", type)));
+                .body(ErrorEnvelope.of(message, type, param, code));
     }
 }

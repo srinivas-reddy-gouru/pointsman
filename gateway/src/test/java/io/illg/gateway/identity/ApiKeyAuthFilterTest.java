@@ -1,0 +1,165 @@
+package io.illg.gateway.identity;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.mock.web.MockFilterChain;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/**
+ * Direct unit tests of {@link ApiKeyAuthFilter}'s outcome mapping — no Spring context, a mocked
+ * {@link IdentityResolver}. Covers the three-way mapping (503 vs 401 distinction), no-credential vs
+ * bad-credential handling, single-resolve-per-request, and what is attached to the SecurityContext.
+ */
+class ApiKeyAuthFilterTest {
+
+    private final IdentityResolver resolver = mock(IdentityResolver.class);
+    private final ObjectMapper json = new ObjectMapper();
+
+    @AfterEach
+    void clearContext() {
+        SecurityContextHolder.clearContext();
+    }
+
+    private ApiKeyAuthFilter filter(boolean requireKey, IdentityBundle anon) {
+        return new ApiKeyAuthFilter(resolver, json, requireKey, anon);
+    }
+
+    private MockHttpServletResponse run(ApiKeyAuthFilter filter, String bearer, MockFilterChain chain)
+            throws Exception {
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/v1/chat/completions");
+        if (bearer != null) {
+            req.addHeader("Authorization", "Bearer " + bearer);
+        }
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        filter.doFilter(req, res, chain);
+        return res;
+    }
+
+    // ── Three-way mapping (the availability-critical part) ──────────────────────
+
+    @Test
+    void resolverThrowsMapsTo503NotUnauthorized() throws Exception {
+        when(resolver.resolve(any())).thenThrow(new DataAccessResourceFailureException("Postgres down"));
+        MockFilterChain chain = new MockFilterChain();
+
+        MockHttpServletResponse res = run(filter(true, null), "sk-illg-key", chain);
+
+        assertThat(res.getStatus()).isEqualTo(503);            // infra down → 503, genuinely NOT 401
+        assertThat(res.getContentAsString()).contains("service_unavailable");
+        assertThat(chain.getRequest()).isNull();               // request did not proceed
+    }
+
+    @Test
+    void resolverEmptyMapsTo401() throws Exception {
+        when(resolver.resolve(any())).thenReturn(Optional.empty());
+        MockFilterChain chain = new MockFilterChain();
+
+        MockHttpServletResponse res = run(filter(true, null), "sk-illg-key", chain);
+
+        assertThat(res.getStatus()).isEqualTo(401);
+        assertThat(res.getContentAsString()).contains("authentication_error");
+        assertThat(chain.getRequest()).isNull();
+    }
+
+    @Test
+    void inactiveBundleMapsTo401() throws Exception {
+        when(resolver.resolve(any())).thenReturn(Optional.of(bundle(false)));
+        MockFilterChain chain = new MockFilterChain();
+
+        MockHttpServletResponse res = run(filter(true, null), "sk-illg-key", chain);
+
+        assertThat(res.getStatus()).isEqualTo(401);
+        assertThat(chain.getRequest()).isNull();
+    }
+
+    // ── Attach + single resolve ─────────────────────────────────────────────────
+
+    @Test
+    void activeBundleProceedsAndAttachesApiKeyAuthentication() throws Exception {
+        IdentityBundle active = bundle(true);
+        when(resolver.resolve(any())).thenReturn(Optional.of(active));
+        MockFilterChain chain = new MockFilterChain();
+
+        run(filter(true, null), "sk-illg-key", chain);
+
+        assertThat(chain.getRequest()).isNotNull();            // proceeded
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        assertThat(auth).isInstanceOf(ApiKeyAuthentication.class);
+        // The SAME bundle is attached — downstream reads it, never re-resolves.
+        assertThat(((ApiKeyAuthentication) auth).identity()).isSameAs(active);
+    }
+
+    @Test
+    void resolvesExactlyOncePerRequest() throws Exception {
+        when(resolver.resolve(any())).thenReturn(Optional.of(bundle(true)));
+        run(filter(true, null), "sk-illg-key", new MockFilterChain());
+        verify(resolver, times(1)).resolve(any());
+    }
+
+    // ── No credential vs bad credential ─────────────────────────────────────────
+
+    @Test
+    void missingKeyWithRequireTrueIs401AndNeverResolves() throws Exception {
+        MockFilterChain chain = new MockFilterChain();
+
+        MockHttpServletResponse res = run(filter(true, null), null, chain);
+
+        assertThat(res.getStatus()).isEqualTo(401);
+        assertThat(chain.getRequest()).isNull();
+        verifyNoInteractions(resolver);
+    }
+
+    @Test
+    void missingKeyWithRequireFalseFallsThroughToAnon() throws Exception {
+        IdentityBundle anon = anonBundle();
+        MockFilterChain chain = new MockFilterChain();
+
+        run(filter(false, anon), null, chain);
+
+        assertThat(chain.getRequest()).isNotNull();            // proceeded anonymously
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        assertThat(((ApiKeyAuthentication) auth).identity()).isSameAs(anon);
+        verifyNoInteractions(resolver);                        // anon path does not resolve
+    }
+
+    @Test
+    void presentButInvalidKeyIsAlways401NeverSilentlyAnon() throws Exception {
+        // require=false with an anon available, but a PRESENT invalid key must still 401 — never anon.
+        when(resolver.resolve(any())).thenReturn(Optional.empty());
+        MockFilterChain chain = new MockFilterChain();
+
+        MockHttpServletResponse res = run(filter(false, anonBundle()), "sk-illg-bad", chain);
+
+        assertThat(res.getStatus()).isEqualTo(401);
+        assertThat(chain.getRequest()).isNull();
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+    }
+
+    private static IdentityBundle bundle(boolean active) {
+        return new IdentityBundle(UUID.randomUUID(), active, null, null, null,
+                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                IdentityBundle.Limits.NONE, null, null);
+    }
+
+    private static IdentityBundle anonBundle() {
+        return new IdentityBundle(null, true, null, null, null,
+                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                IdentityBundle.Limits.NONE, null, null);
+    }
+}

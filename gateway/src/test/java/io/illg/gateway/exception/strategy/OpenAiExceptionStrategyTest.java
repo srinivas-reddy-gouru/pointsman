@@ -102,7 +102,7 @@ class OpenAiExceptionStrategyTest {
     void http401FallsThroughToGenericAuthenticationMapping() {
         var ex = httpClientError(HttpStatus.UNAUTHORIZED, "");
 
-        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(AuthenticationException.class);
+        assertThat(strategy.map(PROVIDER, MODEL, ex)).isInstanceOf(UpstreamAuthException.class);
     }
 
     @Test

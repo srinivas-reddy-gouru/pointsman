@@ -27,7 +27,7 @@ class GuardrailServiceTest {
 
     private GuardrailService service(boolean enabled, boolean allowOverride, Guardrail... guardrails) {
         registry = new SimpleMeterRegistry();
-        return new GuardrailService(List.of(guardrails), registry, enabled, allowOverride);
+        return new GuardrailService(List.of(guardrails), registry, GuardrailAuditor.disabled(), enabled, allowOverride);
     }
 
     private static ChatCompletionRequest req() {

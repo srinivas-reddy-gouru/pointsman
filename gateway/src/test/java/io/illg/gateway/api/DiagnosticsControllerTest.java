@@ -1,7 +1,7 @@
 package io.illg.gateway.api;
 
+import io.illg.gateway.identity.IdentityResolver;
 import io.illg.gateway.tenancy.AuthProperties;
-import io.illg.gateway.tenancy.VirtualKeyAuthenticator;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -10,6 +10,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.hamcrest.Matchers.*;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -23,6 +24,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *   <li>Thread state is {@code "RUNNABLE"} during the test execution.</li>
  * </ul>
  */
+@org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability   // the intake gate (a Filter component in this slice) needs a MeterRegistry
 @WebMvcTest(DiagnosticsController.class)
 @Import(io.illg.gateway.config.SecurityConfig.class)
 class DiagnosticsControllerTest {
@@ -30,22 +32,28 @@ class DiagnosticsControllerTest {
     @Autowired
     MockMvc mockMvc;
 
-    // SecurityConfig's filter chain depends on the data-plane authenticator + AuthProperties; the slice
+    // SecurityConfig's filter chain depends on the IdentityResolver + AuthProperties; the slice
     // doesn't load those beans, so supply mocks. /internal/** is skipped by the filter anyway.
     @MockitoBean
-    VirtualKeyAuthenticator virtualKeyAuthenticator;
+    IdentityResolver identityResolver;
     @MockitoBean
     AuthProperties authProperties;
 
     @Test
-    void threadInfoReturns200() throws Exception {
+    void threadInfoRequiresAdmin() throws Exception {
         mockMvc.perform(get("/internal/thread-info"))
+               .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void threadInfoReturns200() throws Exception {
+        mockMvc.perform(get("/internal/thread-info").with(user("ops").roles("ADMIN")))
                .andExpect(status().isOk());
     }
 
     @Test
     void threadInfoResponseContainsAllRequiredFields() throws Exception {
-        mockMvc.perform(get("/internal/thread-info"))
+        mockMvc.perform(get("/internal/thread-info").with(user("ops").roles("ADMIN")))
                .andExpect(status().isOk())
                .andExpect(jsonPath("$.name").exists())
                .andExpect(jsonPath("$.isVirtual").exists())
@@ -55,28 +63,28 @@ class DiagnosticsControllerTest {
 
     @Test
     void threadInfoStateIsRunnable() throws Exception {
-        mockMvc.perform(get("/internal/thread-info"))
+        mockMvc.perform(get("/internal/thread-info").with(user("ops").roles("ADMIN")))
                .andExpect(status().isOk())
                .andExpect(jsonPath("$.state").value("RUNNABLE"));
     }
 
     @Test
     void threadInfoResponseIsJson() throws Exception {
-        mockMvc.perform(get("/internal/thread-info"))
+        mockMvc.perform(get("/internal/thread-info").with(user("ops").roles("ADMIN")))
                .andExpect(status().isOk())
                .andExpect(content().contentTypeCompatibleWith("application/json"));
     }
 
     @Test
     void threadInfoThreadIdIsPositive() throws Exception {
-        mockMvc.perform(get("/internal/thread-info"))
+        mockMvc.perform(get("/internal/thread-info").with(user("ops").roles("ADMIN")))
                .andExpect(status().isOk())
                .andExpect(jsonPath("$.threadId").value(greaterThan(0)));
     }
 
     @Test
     void threadInfoNameIsNotBlank() throws Exception {
-        mockMvc.perform(get("/internal/thread-info"))
+        mockMvc.perform(get("/internal/thread-info").with(user("ops").roles("ADMIN")))
                .andExpect(status().isOk())
                .andExpect(jsonPath("$.name").value(not(emptyString())));
     }

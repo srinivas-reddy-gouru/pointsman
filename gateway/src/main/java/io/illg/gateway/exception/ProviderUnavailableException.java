@@ -18,7 +18,7 @@ public class ProviderUnavailableException extends GatewayException {
         super(
             "Provider '" + provider + "' is currently unavailable" +
                 (cause != null && cause.getMessage() != null ? ": " + cause.getMessage() : ""),
-            provider, model, 503, "provider_unavailable", cause);
+            provider, model, 503, "provider_unavailable", ErrorCodes.PROVIDER_UNAVAILABLE, cause);
     }
 
     @Override

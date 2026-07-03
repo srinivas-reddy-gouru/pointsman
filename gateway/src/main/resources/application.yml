@@ -8,13 +8,15 @@ spring:
   config:
     import: "classpath:routing.yml"   # provider routing rules — edit without touching Java
 
-  # ── Redis excluded until Week 5 (semantic cache) ──────────────────────────
+  # ── Redis auto-config excluded by design ──────────────────────────────────
+  # The gateway wires explicit, two-instance Lettuce factories (cache + counter) in RedisConfig rather
+  # than the single auto-configured connection — the rate limiter needs Redis (counter instance) before
+  # the semantic cache does. The exclusions stay; the explicit beans replace them.
   autoconfigure:
     exclude:
       - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
       - org.springframework.boot.autoconfigure.data.redis.RedisReactiveAutoConfiguration
       - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
-      - org.springframework.ai.vectorstore.redis.autoconfigure.RedisVectorStoreAutoConfiguration
 
   datasource:
     url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5433}/${POSTGRES_DB:intelligent_gateway}
@@ -26,10 +28,23 @@ spring:
 
   jpa:
     hibernate:
-      # update: creates/alters tables automatically — safe for development.
-      # Switch to validate + Flyway migrations before going to production.
-      ddl-auto: update
+      # validate: Hibernate checks the mappings against the Flyway-managed schema at boot and refuses
+      # to start on any disagreement. Flyway (V1 identity + V2 usage_events) owns the schema; Hibernate
+      # never mutates it. (The H2 test profile overrides to create-drop with Flyway off.)
+      ddl-auto: validate
+    properties:
+      hibernate:
+        type:
+          # Map java.time.Instant → SQL TIMESTAMP WITH TIME ZONE (timestamptz) so the JPA entities
+          # agree with the hand-written V1 migration (TIMESTAMPTZ columns). Without this, Hibernate's
+          # default Instant DDL is `timestamp` (no tz) and ddl-auto: validate would fail at cutover.
+          preferred_instant_jdbc_type: TIMESTAMP_WITH_TIMEZONE
     open-in-view: false
+
+  # Flyway owns the schema: V1__identity.sql (organizations/apps/users/api_keys/admin_accounts)
+  # + V2__usage_events.sql, validated by ddl-auto: validate above at every boot.
+  flyway:
+    enabled: true
 
   ai:
     # Disable Spring AI's built-in retry — we use Resilience4j for all retry/circuit-breaker
@@ -64,10 +79,10 @@ management:
     env:
       post:
         enabled: true   # allow POST /actuator/env to set illg.cache.modalities.*.threshold live
-  metrics:
-    export:
-      prometheus:
-        enabled: true
+  prometheus:
+    metrics:
+      export:
+        enabled: true   # Boot 3 property name (management.metrics.export.* was the Boot 2 spelling)
 
 logging:
   pattern:
@@ -85,6 +100,26 @@ illg:
       failure-rate-threshold: 50
       wait-duration-in-open-state: 10s
 
+  # ── Redis (explicit two-instance Lettuce; see RedisConfig) ──
+  # Both default to the same localhost:6379 — one Redis serves dev/single-node. Point the counter node
+  # at a second host for the F3 memory-isolation hardening (config only). enabled=false (test profile)
+  # means no Redis is required for the fast suite.
+  redis:
+    enabled: true
+    cache:
+      host: ${REDIS_CACHE_HOST:localhost}
+      port: ${REDIS_CACHE_PORT:6379}
+      password: ${REDIS_CACHE_PASSWORD:}
+    counter:
+      host: ${REDIS_COUNTER_HOST:localhost}
+      port: ${REDIS_COUNTER_PORT:6379}
+      password: ${REDIS_COUNTER_PASSWORD:}
+    pool:
+      max-active: 16
+      max-idle: 8
+      min-idle: 0
+      max-wait-ms: 100
+
   providers:
     openai-fallback-model: gpt-4o-mini
     anthropic-fallback-model: claude-haiku-4-5
@@ -101,42 +136,14 @@ illg:
       claude-haiku-4-5:  { input-per-1k: 0.001,   output-per-1k: 0.005 }
       claude-sonnet-4-6: { input-per-1k: 0.003,   output-per-1k: 0.015 }
 
-  # ── Budgets (identity-free; work WITHOUT auth) ──
-  # Plan spend across LLMs with no keys: an instance-wide cap and per-model caps. Enforced before any
-  # provider call (402 when reached). These compose with per-key/tenant budgets (auth) — every budget
-  # that applies must pass. Absent = no cap. Needs the usage ledger (Postgres). reset: DAILY|WEEKLY|MONTHLY.
-  budgets:
-    # Where spend is counted (the SpendCounter backend):
-    #   ledger (default) → query the usage ledger directly on every check. Exact, no cache, one query
-    #                      per check. Correct for a single instance; needs no Redis.
-    #   redis            → a shared atomic counter (INCRBYFLOAT per request, window-keyed). Fast AND
-    #                      exact AND correct across instances — the multi-instance answer. Uses
-    #                      spring.data.redis.* and falls back to the ledger if Redis is unreachable.
-    counter-backend: ledger
-    redis:
-      # TTL applied when a Redis counter key is seeded. Only has to outlive the longest budget window
-      # (monthly) so an active key never expires mid-window; its job is to evict abandoned keys after a
-      # window rolls over. Default 40 days.
-      key-ttl-seconds: 3456000
-    # How long a tenant's budget *config* (the cap amount) is cached — i.e. how quickly an admin's
-    # change to a tenant budget takes effect. This caches the cap, not spend, so it never causes overspend.
-    tenant-config-ttl-seconds: 30
-  #   instance: { amount-usd: 200, reset: MONTHLY }   # whole-gateway monthly cap
-  #   models:
-  #     gpt-5.5:  { amount-usd: 50,  reset: MONTHLY }
-  #     opus-4.8: { amount-usd: 100 }                  # reset defaults to MONTHLY
-
   # ── Auth & virtual keys (Week 4) ──
   # Control-plane admins are real accounts in the `users` table (bcrypt). Virtual keys authenticate
   # /v1/** data-plane traffic and carry per-key scope (allowed models + budget). See docs (Week 4).
   auth:
-    # Require a valid virtual key on every /v1/** request. Default true (secure). When true a request
+    # Require a valid API key on every /v1/** request. Default true (secure). When true a request
     # with no key gets 401; when false it proceeds anonymously as the "_anon" tenant (handy for a local
     # no-auth trial — the test profile sets this false). A present-but-invalid key is ALWAYS 401.
     require-virtual-key: true
-    # How long an authenticated key lookup is cached (seconds). Bounds how long a revoked key keeps
-    # working; expiry is always checked live. Lower = faster revocation, more DB reads.
-    key-cache-ttl-seconds: 30
     # The shared "default key" used for keyless traffic when require-virtual-key=false (the Kong
     # anonymous-consumer pattern): every unauthenticated request acts as this one identity, so budgets,
     # rate limits, model allow-list, and usage recording all apply through the normal per-key path.
@@ -155,6 +162,24 @@ illg:
       username: ${ILLG_ADMIN_USERNAME:}
       password: ${ILLG_ADMIN_PASSWORD:}
 
+  # ── Dynamic model registry (docs/dynamic-model-registry-design.md) ──
+  # Models/pricing/aliases/routing-patterns are DB rows (V6) served from an in-memory snapshot and
+  # propagated via the registry.changed channel. The yaml model config (pricing, catalog, aliases,
+  # routing rules, provider fallbacks) is SEED-ONLY once the registry has rows.
+  # reconcile-interval-ms: the missed-message backstop — each instance compares the single
+  # registry_version row against its snapshot and reloads on mismatch (bounds staleness at one
+  # interval when a pub/sub message is lost). Redis-gated off with the rest.
+  registry:
+    reconcile-interval-ms: 60000
+
+  # ── Intake backpressure (the global in-flight ceiling; see IntakeBackpressureFilter) ──
+  # Offered load beyond capacity is SHED as an immediate 503 (Retry-After: 1, code=overloaded)
+  # instead of accumulating in-flight virtual threads until the heap dies (the load-test autopsy).
+  # Sizing: max-in-flight × provider latency ≈ sustainable RPS per instance. Distinct from the
+  # per-key concurrency dimension — this is the process-protecting front door, before auth.
+  intake:
+    max-in-flight: 256
+
   # ── Guardrails (see docs/guardrails.md) ──
   # Plug-and-play request/response rule chain. Each rule is auto-discovered (implements Guardrail).
   # Per-rule: enabled (default true) + mode (enforce | monitor — monitor logs/flags but never blocks).
@@ -164,6 +189,9 @@ illg:
     # Per-request X-Guardrails header (skip list / "none"). Off by default because it BYPASSES safety
     # controls - only enable behind auth / a trusted network, where the caller is trusted to set it.
     allow-request-override: false
+    # Durable guardrail evidence (guardrail_events): fraction of decisions recorded. Blocks are rare
+    # and high-value → default records every one; sample down for high-volume monitor flags/redactions.
+    audit-sample-rate: 1.0
     rules:
       # ── input ──
       allowed-models:      { enabled: true, mode: enforce, models: [] }          # empty = allow all models
@@ -179,17 +207,31 @@ illg:
       response-pii:             { enabled: false, mode: monitor, types: [EMAIL, SSN, CREDIT_CARD] }
 
   # ── Two-tier semantic cache (see docs/semantic-cache.md) ──
-  # L2 backend and text embedder are swappable behind the VectorIndex / ContentEmbedder
-  # seams. Defaults are dependency-free (in-process index + hashing embedder): no Redis,
-  # no model download. Flip the two selectors below to the production backends:
-  #   vector-backend: redis   → RedisVectorIndex (RediSearch HNSW; uses spring.data.redis.*)
-  #   embedder:       minilm  → all-MiniLM-L6-v2 ONNX (downloads ~90 MB on first boot)
+  # L2 backend and text embedder are swappable behind the VectorIndex / ContentEmbedder seams.
+  #   vector-backend: memory (default) | redis → RedisVectorIndex (RediSearch HNSW)
+  #   embedder: unset/auto (DEFAULT) → try MiniLM (semantic, all-MiniLM-L6-v2 ONNX; first boot
+  #             downloads ~90 MB from the Spring AI GitHub repo into
+  #             ${java.io.tmpdir}/spring-ai-onnx-generative), FALL BACK to lexical hashing if the
+  #             model can't load — loudly: boot WARN + gauge gateway.cache.embedder.semantic=0.
+  #           | minilm  → forced; a load failure fails the boot (actionable error)
+  #           | hashing → forced lexical (false-positive-prone; boot WARN outside a test profile)
+  #             gauge=1 requires a passed readiness probe (one real embed); a warming/unproven
+  #             model means L2 lookups MISS — never lexical hits, never blocking.
+  #   require-semantic: true → auto-detect load failure becomes a hard boot failure (regulated
+  #             deployments that would rather not start than silently degrade). Default false.
+  #   minilm.model-uri / minilm.tokenizer-uri: pre-provisioned artifacts for offline images
+  #             (file:/classpath: resources are used as-is — no network).
   cache:
     enabled: true
     vector-backend: redis              # memory | redis  (L2 vector store)
-    embedder: minilm                   # hashing | minilm (L2 text embedder; both 384-d)
+    embedder: auto                     # auto (MiniLM, loud hashing fallback) | minilm | hashing
     model-key: exact                    # exact | family
     version: v1                         # key salt — bump to invalidate everything
+    # False-positive observability: this fraction of cache hits is durably sampled to
+    # cache_hit_samples for offline grading (scores/ids only — content stays out unless
+    # debug-sample-content is explicitly flipped on for a debugging window).
+    debug-sample-rate: 0.02
+    debug-sample-content: false
     min-prompt-chars: 20
     allow-nondeterministic-semantic: false   # legacy flag; superseded by temperature-mode (true ⇒ full)
 
