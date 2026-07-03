@@ -59,9 +59,24 @@ public final class Phase2ChurnScenario {
     static final int CHURN_EVERY_SEC = Integer.parseInt(env("CHURN_EVERY_SEC", "150"));
     static final String WIREMOCK_URL = env("WIREMOCK_URL", "http://localhost:8089");
 
+    /**
+     * The wire-observable marker that ONLY the row-backed provider's stub returns
+     * ({@code /dyn/v1/chat/completions}). The code-openai fallback hits a different mapping with
+     * different content, so a dyn-slice response carrying this marker PROVES the row provider served
+     * it — the HTTP/2 substitution was invisible only because both paths returned identical content.
+     */
+    static final String DYN_MARKER = "DYNROW-SERVED";
+
     static volatile String providerId;
     static volatile String adminAuth;
     static final AtomicLong churnCycles = new AtomicLong();
+    // Recorded-window tallies for the dyn slice: how many dyn-load requests, and how many of their
+    // responses actually carried the row-provider marker (vs a silent fallback to code-openai).
+    static final AtomicLong dynSent = new AtomicLong();
+    static final AtomicLong dynMarker = new AtomicLong();
+    // End-state rebuild probe (post-churn): how many probe requests, and how many were row-served.
+    static final AtomicLong endProbeTotal = new AtomicLong();
+    static final AtomicLong endProbeMarker = new AtomicLong();
 
     public static void main(String[] args) throws Exception {
         boolean churning = CHURN_EVERY_SEC > 0;
@@ -127,13 +142,16 @@ public final class Phase2ChurnScenario {
 
         if (churning) {
             // The last churn can land at (or after) the moment load stops, leaving the swept entry
-            // legitimately unrebuilt (cached=0 — run 1 proved exactly this). Fire a few dyn
-            // requests so the FINAL meter read asserts what matters: after N sweep cycles the
-            // rebuild path still works and exactly ONE live ChatModel remains. Out-of-band n:
-            // dyn-routed (n%100 < DYN_PCT) with prompt seeds no soak request used — cache MISSes.
+            // legitimately unrebuilt (cached=0 — run 1 proved exactly this). The end probe fires a
+            // few dyn requests so the FINAL state asserts what matters after N sweep cycles: the
+            // rebuild path still works, exactly ONE live ChatModel remains, AND the rebuilt client
+            // still serves via the ROW provider (marker present) — not a fallback. Content-asserted.
             Thread.sleep(2_000);   // let a shutdown-raced final PUT publish + sweep settle
             for (int i = 0; i < 4; i++) {
-                fireMixed(9_000_000L + i, false);
+                endProbeTotal.incrementAndGet();
+                if (probeDynCarriesMarker(9_000_000L + i)) {
+                    endProbeMarker.incrementAndGet();
+                }
             }
             SoakScenario.quiesceInFlight();
         }
@@ -163,6 +181,7 @@ public final class Phase2ChurnScenario {
                 .build();
         SoakScenario.inFlight.incrementAndGet();
         long start = System.nanoTime();
+        boolean dyn = "dyn-load".equals(model);
         try {
             HttpResponse<String> res = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
             long micros = (System.nanoTime() - start) / 1_000;
@@ -174,11 +193,37 @@ public final class Phase2ChurnScenario {
                 SoakScenario.statusCounts.computeIfAbsent(res.statusCode(), k -> new AtomicLong()).incrementAndGet();
                 String xCache = res.headers().firstValue("X-Cache").orElse("(absent)");
                 SoakScenario.cacheHeaderCounts.computeIfAbsent(xCache, k -> new AtomicLong()).incrementAndGet();
+                if (dyn && res.statusCode() == 200) {
+                    dynSent.incrementAndGet();
+                    if (res.body().contains(DYN_MARKER)) {
+                        dynMarker.incrementAndGet();   // proven row-served, not a silent fallback
+                    }
+                }
             }
         } catch (Exception e) {
             if (record) SoakScenario.statusCounts.computeIfAbsent(-1, k -> new AtomicLong()).incrementAndGet();
         } finally {
             SoakScenario.inFlight.decrementAndGet();
+        }
+    }
+
+    /** Fires one dyn-load request and returns whether the response carried the row-provider marker. */
+    static boolean probeDynCarriesMarker(long n) {
+        try {
+            HttpResponse<String> res = HTTP.send(HttpRequest.newBuilder(
+                            URI.create(GATEWAY_A + "/v1/chat/completions"))
+                    .timeout(Duration.ofSeconds(30))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", "Bearer " + SoakScenario.apiKey)
+                    .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of(
+                            "model", "dyn-load",
+                            "messages", List.of(Map.of("role", "user", "content",
+                                    SoakScenario.randomPrompt(n)))))))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            return res.statusCode() == 200 && res.body().contains(DYN_MARKER);
+        } catch (Exception e) {
+            log("end-probe request failed: " + e);
+            return false;
         }
     }
 
@@ -221,18 +266,23 @@ public final class Phase2ChurnScenario {
                         "model", "dyn-load",
                         "messages", List.of(Map.of("role", "user", "content", "smoke"))))))
                 .build(), HttpResponse.BodyHandlers.ofString());
-        if (smoke.statusCode() != 200) {
-            throw new IllegalStateException("dyn-load smoke request failed: " + smoke.statusCode()
-                    + " " + smoke.body());
+        // Content-asserted, like the overhead-benchmark smoke fix: a 200 alone is not proof — the
+        // code-openai fallback also returns 200. Only the marker proves the ROW provider served.
+        if (smoke.statusCode() != 200 || !smoke.body().contains(DYN_MARKER)) {
+            throw new IllegalStateException("dyn-load smoke did not come from the row provider — "
+                    + "status " + smoke.statusCode() + " (marker present: "
+                    + smoke.body().contains(DYN_MARKER) + "); body: " + smoke.body());
         }
-        log("dyn-stub row live (id=%s) — smoke 200 through the row-built client".formatted(providerId));
+        log("dyn-stub row live (id=%s) — smoke 200 WITH row-provider marker".formatted(providerId));
     }
 
     static Map<String, Object> providerBody(int timeoutMs) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("name", "dyn-stub");
         body.put("adapter_type", "openai_compatible");
-        body.put("base_url", WIREMOCK_URL);
+        // The /dyn prefix routes the row provider to its OWN marked stub (chat-completions-dyn.json)
+        // — distinguishable on the wire from the code-openai path, so fallback can't hide.
+        body.put("base_url", WIREMOCK_URL + "/dyn");
         body.put("credential_ref", "env:HOME");   // always set in the gateway's environment
         body.put("quirks", Map.of("reasoningField", "reasoning_content"));
         body.put("extra_headers", Map.of());
@@ -323,7 +373,13 @@ public final class Phase2ChurnScenario {
         boolean evictionClean = !churning
                 || (cycles >= 1 && evictionsA >= cycles - 1 && evictionsB >= cycles - 1
                     && m1.get("A.cached") == 1.0 && m1.get("B.cached") == 1.0);
-        boolean pass = exact && evictionClean;
+        // The NEW criterion (closes the HTTP/2 caveat): the dyn slice was genuinely served by the
+        // ROW provider, proven by marker count — ≥99% of dyn responses carried the marker across the
+        // whole window, and every end-probe request was row-served. A shortfall means fallback is
+        // still happening → a real routing problem, not a rig artifact.
+        long ds = dynSent.get(), dm = dynMarker.get(), ep = endProbeTotal.get(), em = endProbeMarker.get();
+        boolean dynServedByRow = ds > 0 && dm >= ds * 99 / 100 && (!churning || em == ep);
+        boolean pass = exact && evictionClean && dynServedByRow;
 
         String label = churning ? "churning (row update every " + CHURN_EVERY_SEC + "s)" : "static";
         log("──────────── PHASE 2 %s RESULT ────────────".formatted(label));
@@ -338,7 +394,10 @@ public final class Phase2ChurnScenario {
                 cycles, evictionsA, evictionsB, m1.get("A.cached"), m1.get("B.cached")));
         log("exactness: rows %d/%d · cost %s/%s · budget %dµ$".formatted(
                 rowsDelta, total2xx, costDelta.toPlainString(), expectedCost.toPlainString(), budgetDelta));
-        log("VERDICT: " + (pass ? "PASS" : "FAIL"));
+        log("dyn-served-by-row: %d/%d marker responses on the dyn slice (%.1f%%) · end-probe %d/%d row-served".formatted(
+                dm, ds, ds == 0 ? 0.0 : 100.0 * dm / ds, em, ep));
+        log("VERDICT: " + (pass ? "PASS" : "FAIL")
+                + (dynServedByRow ? "" : "  ← DYN SLICE NOT ROW-SERVED (fallback still happening)"));
 
         String sha = "";
         try {
@@ -359,6 +418,7 @@ public final class Phase2ChurnScenario {
         | post-GC heap floor A | %s → %s (Δ %s) |
         | post-GC heap floor B | %s → %s (Δ %s) |
         | evictions Δ / live ChatModels | A %.0f/%.0f · B %.0f/%.0f (cycles %d) |
+        | dyn slice row-served (marker) | %d/%d responses (%.1f%%) · end-probe %d/%d |
         | counter exactness (Δ) | usage_events %d/%d · cost %s vs %s · budget %d µ$ |
         | verdict | **%s** |
         """.formatted(
@@ -370,9 +430,10 @@ public final class Phase2ChurnScenario {
                 h.getValueAtPercentile(99.9) / 1000.0, h.getMaxValue() / 1000.0,
                 mb(wfA), mb(efA), mb(efA - wfA), mb(wfB), mb(efB), mb(efB - wfB),
                 evictionsA, m1.get("A.cached"), evictionsB, m1.get("B.cached"), cycles,
+                dm, ds, ds == 0 ? 0.0 : 100.0 * dm / ds, em, ep,
                 rowsDelta, total2xx, costDelta.toPlainString(), expectedCost.toPlainString(), budgetDelta,
                 pass ? "PASS" : "FAIL");
-        Files.writeString(SoakScenario.BASELINE_MD, md, StandardOpenOption.APPEND);
+        Files.writeString(SoakScenario.BASELINE_MD, md, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         log("appended to " + SoakScenario.BASELINE_MD);
         System.exit(pass ? 0 : 1);
     }
