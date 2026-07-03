@@ -89,6 +89,9 @@ public class ModelRouter {
     private final CooldownCache           cooldownCache;
     private final SemanticGroupRouter     semanticGroupRouter;   // null when no groups have descriptions
 
+    /** Row-backed providers (registry Phase 2); optional so the ctor (and its many tests) is untouched. */
+    private volatile DynamicProviderSource dynamicProviders;
+
     public ModelRouter(List<LlmProvider> providers,
                        RouterStrategy routerStrategy,
                        CircuitBreakerRegistry cbRegistry,
@@ -306,7 +309,18 @@ public class ModelRouter {
     }
 
     private LlmProvider providerByName(String name) {
-        return providers.stream().filter(p -> p.name().equals(name)).findFirst().orElse(null);
+        LlmProvider bean = providers.stream().filter(p -> p.name().equals(name)).findFirst().orElse(null);
+        if (bean != null) {
+            return bean;
+        }
+        // No code bean carries the name → a providers ROW may (registry Phase 2, openai_compatible).
+        DynamicProviderSource source = dynamicProviders;
+        return source == null ? null : source.forName(name).orElse(null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setDynamicProviderSource(DynamicProviderSource source) {
+        this.dynamicProviders = source;
     }
 
     /** The tenant for the current request from the MDC ({@code "_anon"} when auth is disabled). */
@@ -343,14 +357,13 @@ public class ModelRouter {
      */
     LlmProvider selectPrimary(String model) {
         String providerName = routerStrategy.selectProvider(model);
-        return providers.stream()
-                .filter(p -> p.name().equals(providerName))
-                .findFirst()
-                .orElseGet(() -> {
-                    log.warn("RouterStrategy selected provider='{}' for model='{}' but no bean found; "
-                            + "defaulting to '{}'", providerName, model, providers.getFirst().name());
-                    return providers.getFirst();
-                });
+        LlmProvider resolved = providerByName(providerName);   // code beans first, then provider ROWS
+        if (resolved != null) {
+            return resolved;
+        }
+        log.warn("RouterStrategy selected provider='{}' for model='{}' but no bean or provider row "
+                + "found; defaulting to '{}'", providerName, model, providers.getFirst().name());
+        return providers.getFirst();
     }
 
     /**

@@ -3,6 +3,7 @@ package io.illg.gateway.proxy;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.illg.gateway.api.dto.ChatMessage;
+import io.illg.gateway.registry.QuirkSet;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.Generation;

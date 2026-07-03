@@ -9,6 +9,7 @@ import io.illg.gateway.exception.ProviderUnavailableException;
 import io.illg.gateway.exception.strategy.GoogleErrorGrammarStrategy;
 import io.illg.gateway.routing.ModelRouter;
 import io.illg.gateway.registry.ModelRegistry;
+import io.illg.gateway.registry.QuirkSet;
 import io.illg.gateway.registry.RegistrySnapshot;
 import io.illg.gateway.routing.LlmProvider;
 import org.slf4j.Logger;

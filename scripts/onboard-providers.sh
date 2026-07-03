@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Onboard the four launch vendors — DeepSeek, Grok (x.ai), Groq, Gemini (OpenAI-compat) — as
+# providers ROWS (registry Phase 2): no code, no deploy. Each vendor is a POST with a base_url,
+# an env credential REFERENCE (the secret itself stays in your environment), and its quirk flags.
+#
+# Flow per vendor: create DISABLED → bind a model → 1-token probe → enable (PUT). The probe is
+# advisory — if you know better than it, enable anyway (force-enable is just… enable).
+#
+# Requires: the gateway up, an ADMIN session/token in ILLG_ADMIN_AUTH (e.g. "Bearer <token>"),
+# and the vendor API keys exported: DEEPSEEK_API_KEY, XAI_API_KEY, GROQ_API_KEY, GEMINI_API_KEY.
+
+set -euo pipefail
+GATEWAY_URL=${GATEWAY_URL:-http://localhost:8080}
+AUTH_HEADER="Authorization: ${ILLG_ADMIN_AUTH:?export ILLG_ADMIN_AUTH='Bearer <admin token>'}"
+API="$GATEWAY_URL/internal/registry"
+
+# create <name> <json-payload> → provider id
+create_provider() {
+  curl -sf -X POST "$API/providers" -H "$AUTH_HEADER" -H "Content-Type: application/json" \
+    -d "$2" | tee /dev/stderr | jq -r .id
+}
+
+create_model() {
+  curl -sf -X POST "$API/models" -H "$AUTH_HEADER" -H "Content-Type: application/json" \
+    -d "$1" | jq -r .id > /dev/null
+}
+
+probe_then_enable() { # id name payload
+  echo "probing $2 ..."
+  curl -sf -X POST "$API/providers/$1/probe" -H "$AUTH_HEADER" | jq '{name, probe_status, probe_at}'
+  echo "enabling $2 ..."
+  curl -sf -X PUT "$API/providers/$1" -H "$AUTH_HEADER" -H "Content-Type: application/json" \
+    -d "$3" | jq '{name, enabled, credential_resolves}'
+}
+
+# ── DeepSeek — R1-style reasoning dialect: reasoning_content dropped by default,
+#    passed through per-request via X-Include-Reasoning: true ─────────────────────
+DEEPSEEK=$(create_provider deepseek '{
+  "name": "deepseek", "adapter_type": "openai_compatible",
+  "base_url": "https://api.deepseek.com",
+  "credential_ref": "env:DEEPSEEK_API_KEY",
+  "quirks": {"reasoningField": "reasoning_content"},
+  "timeout_ms": 60000, "enabled": false}')
+create_model '{"providerName":"deepseek","modelId":"deepseek-chat","inputPer1k":0.00027,"outputPer1k":0.0011,"routingPatterns":["^deepseek-"],"enabled":true}'
+create_model '{"providerName":"deepseek","modelId":"deepseek-reasoner","inputPer1k":0.00055,"outputPer1k":0.00219,"enabled":true}'
+probe_then_enable "$DEEPSEEK" deepseek '{
+  "name": "deepseek", "adapter_type": "openai_compatible",
+  "base_url": "https://api.deepseek.com", "credential_ref": "env:DEEPSEEK_API_KEY",
+  "quirks": {"reasoningField": "reasoning_content"}, "timeout_ms": 60000, "enabled": true}'
+
+# ── Grok (x.ai) — clean OpenAI-compat, no quirks needed ──────────────────────────
+GROK=$(create_provider grok '{
+  "name": "grok", "adapter_type": "openai_compatible",
+  "base_url": "https://api.x.ai/v1",
+  "credential_ref": "env:XAI_API_KEY",
+  "quirks": {}, "timeout_ms": 60000, "enabled": false}')
+create_model '{"providerName":"grok","modelId":"grok-3","inputPer1k":0.003,"outputPer1k":0.015,"routingPatterns":["^grok-"],"enabled":true}'
+probe_then_enable "$GROK" grok '{
+  "name": "grok", "adapter_type": "openai_compatible",
+  "base_url": "https://api.x.ai/v1", "credential_ref": "env:XAI_API_KEY",
+  "quirks": {}, "timeout_ms": 60000, "enabled": true}'
+
+# ── Groq — wants stream_options for usage on streams ─────────────────────────────
+GROQ=$(create_provider groq '{
+  "name": "groq", "adapter_type": "openai_compatible",
+  "base_url": "https://api.groq.com/openai/v1",
+  "credential_ref": "env:GROQ_API_KEY",
+  "quirks": {"streamUsage": "stream_options"},
+  "timeout_ms": 30000, "enabled": false}')
+create_model '{"providerName":"groq","modelId":"llama-3.3-70b-versatile","inputPer1k":0.00059,"outputPer1k":0.00079,"routingPatterns":["^llama-3\\.3"],"enabled":true}'
+probe_then_enable "$GROQ" groq '{
+  "name": "groq", "adapter_type": "openai_compatible",
+  "base_url": "https://api.groq.com/openai/v1", "credential_ref": "env:GROQ_API_KEY",
+  "quirks": {"streamUsage": "stream_options"}, "timeout_ms": 30000, "enabled": true}'
+
+# ── Gemini (OpenAI-compat endpoint) — google error grammar + max_completion_tokens ─
+GEMINI=$(create_provider gemini-compat '{
+  "name": "gemini-compat", "adapter_type": "openai_compatible",
+  "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+  "credential_ref": "env:GEMINI_API_KEY",
+  "quirks": {"errorGrammar": "google", "maxTokensField": "max_completion_tokens"},
+  "timeout_ms": 60000, "enabled": false}')
+create_model '{"providerName":"gemini-compat","modelId":"gemini-2.0-flash","inputPer1k":0.0001,"outputPer1k":0.0004,"routingPatterns":["^gemini-"],"enabled":true}'
+probe_then_enable "$GEMINI" gemini-compat '{
+  "name": "gemini-compat", "adapter_type": "openai_compatible",
+  "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+  "credential_ref": "env:GEMINI_API_KEY",
+  "quirks": {"errorGrammar": "google", "maxTokensField": "max_completion_tokens"},
+  "timeout_ms": 60000, "enabled": true}'
+
+echo "Done. Four vendors onboarded as rows: deepseek, grok, groq, gemini-compat."
+echo "Try: curl $GATEWAY_URL/v1/chat/completions -d '{\"model\":\"deepseek-chat\", ...}'"

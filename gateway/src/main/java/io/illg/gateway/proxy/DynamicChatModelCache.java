@@ -1,6 +1,7 @@
 package io.illg.gateway.proxy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.illg.gateway.registry.QuirkSet;
 import io.illg.gateway.registry.RegistrySnapshot;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
@@ -144,7 +145,7 @@ public class DynamicChatModelCache {
     }
 
     @PreDestroy
-    void shutdown() {
+    public void shutdown() {
         entries.forEach((name, entry) -> entry.close());
         entries.clear();
         closer.shutdown();
@@ -154,6 +155,17 @@ public class DynamicChatModelCache {
 
     /** Shared parser for the developer-role wire rewrite — plain Jackson, no Spring config needed. */
     private static final ObjectMapper WIRE_MAPPER = new ObjectMapper();
+
+    /**
+     * ONE attempt — the same decision application.yml makes for the code-backed beans
+     * ({@code spring.ai.retry.max-attempts: 1}): the gateway's Resilience4j layer + fallback chain
+     * own ALL retry policy. Spring AI's default template (10 attempts, exponential backoff to
+     * minutes) does not apply to hand-built ChatModels, so without this a failing row-backed
+     * provider would stall chain-advance for minutes — the exact double-retry bug the yaml comment
+     * warns about, reintroduced through the back door.
+     */
+    private static final org.springframework.retry.support.RetryTemplate NO_INNER_RETRY =
+            org.springframework.retry.support.RetryTemplate.builder().maxAttempts(1).build();
 
     private Entry build(RegistrySnapshot.ProviderEntry provider, String fingerprint) {
         // Quirks parse FIRST: a row with an unknown quirk key/value must refuse before any
@@ -207,7 +219,7 @@ public class DynamicChatModelCache {
         log.info("Built ChatModel for dynamic provider '{}' (base_url={}, fingerprint={})",
                 provider.name(), provider.baseUrl(), fingerprint.substring(0, 8));
         return new Entry(fingerprint,
-                OpenAiChatModel.builder().openAiApi(api).build(),
+                OpenAiChatModel.builder().openAiApi(api).retryTemplate(NO_INNER_RETRY).build(),
                 jdkClient, connectionProvider, quirks);
     }
 
@@ -278,7 +290,7 @@ public class DynamicChatModelCache {
     }
 
     /** One cached ChatModel, its parsed quirks, + the TWO closeable handles this cache owns. */
-    record Entry(String fingerprint, OpenAiChatModel chatModel,
+    public record Entry(String fingerprint, OpenAiChatModel chatModel,
                  HttpClient jdkClient, ConnectionProvider connectionProvider, QuirkSet quirks) {
 
         void close() {
@@ -297,9 +309,9 @@ public class DynamicChatModelCache {
         }
     }
 
-    // ── test seams (package-private) ──────────────────────────────────────────
+    // ── observability seams (tests + cross-package propagation proofs) ───────
 
-    Entry entryFor(String providerName) {
+    public Entry entryFor(String providerName) {
         return entries.get(providerName);
     }
 

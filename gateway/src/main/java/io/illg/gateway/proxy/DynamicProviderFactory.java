@@ -3,6 +3,7 @@ package io.illg.gateway.proxy;
 import io.illg.gateway.exception.ProviderExceptionMapper;
 import io.illg.gateway.registry.ModelRegistry;
 import io.illg.gateway.registry.RegistrySnapshot;
+import io.illg.gateway.routing.DynamicProviderSource;
 import io.illg.gateway.routing.LlmProvider;
 import org.springframework.stereotype.Component;
 
@@ -17,7 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * so a removed/disabled/changed provider's HTTP pool is closed promptly, not on next traffic.
  */
 @Component
-public class DynamicProviderFactory {
+public class DynamicProviderFactory implements DynamicProviderSource {
 
     static final String OPENAI_COMPATIBLE = "openai_compatible";
 
@@ -35,6 +36,7 @@ public class DynamicProviderFactory {
     }
 
     /** The dynamic adapter for {@code name}, if the snapshot declares it openai_compatible. */
+    @Override
     public Optional<LlmProvider> forName(String name) {
         RegistrySnapshot snap = registry.snapshot();
         RegistrySnapshot.ProviderEntry entry = snap == null ? null

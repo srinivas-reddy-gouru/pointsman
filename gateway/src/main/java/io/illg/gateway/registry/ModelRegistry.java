@@ -92,7 +92,7 @@ public class ModelRegistry {
     }
 
     @PostConstruct
-    void initialLoad() {
+    public void initialLoad() {
         try {
             reload();
         } catch (RuntimeException firstLoadFailed) {

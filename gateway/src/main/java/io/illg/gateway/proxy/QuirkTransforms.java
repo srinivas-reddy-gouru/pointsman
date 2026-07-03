@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.illg.gateway.api.dto.ChatMessage;
+import io.illg.gateway.registry.QuirkSet;
 import org.springframework.ai.chat.model.Generation;
 
 import java.util.ArrayList;

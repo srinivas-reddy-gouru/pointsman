@@ -31,12 +31,14 @@ class NoVendorBranchingTest {
 
     /** The dynamic-adapter surface: every class that serves row-parameterized providers. */
     private static final List<String> DYNAMIC_ADAPTER_SOURCES = List.of(
-            "OpenAiCompatibleProvider.java",
-            "DynamicChatModelCache.java",
-            "DynamicProviderFactory.java",
-            "QuirkSet.java",
-            "QuirkTransforms.java",
-            "OpenAiDtoMapper.java");
+            "proxy/OpenAiCompatibleProvider.java",
+            "proxy/DynamicChatModelCache.java",
+            "proxy/DynamicProviderFactory.java",
+            "proxy/QuirkTransforms.java",
+            "proxy/OpenAiDtoMapper.java",
+            "proxy/ProviderProbe.java",
+            "proxy/ReasoningWireCapture.java",
+            "registry/QuirkSet.java");
 
     /**
      * Vendor names that must never appear — includes the four about to be onboarded as rows and
@@ -49,11 +51,11 @@ class NoVendorBranchingTest {
 
     @Test
     void theDynamicAdapterSourcesContainNoVendorName() throws IOException {
-        Path proxyDir = Path.of("src/main/java/io/illg/gateway/proxy");
-        assertThat(proxyDir).as("test must run from the gateway module root").isDirectory();
+        Path base = Path.of("src/main/java/io/illg/gateway");
+        assertThat(base).as("test must run from the gateway module root").isDirectory();
 
         for (String file : DYNAMIC_ADAPTER_SOURCES) {
-            String source = Files.readString(proxyDir.resolve(file)).toLowerCase(Locale.ROOT);
+            String source = Files.readString(base.resolve(file)).toLowerCase(Locale.ROOT);
             for (String vendor : VENDOR_NAMES) {
                 assertThat(source)
                         .as("%s must not mention vendor '%s' — a vendor difference is a quirk flag "
