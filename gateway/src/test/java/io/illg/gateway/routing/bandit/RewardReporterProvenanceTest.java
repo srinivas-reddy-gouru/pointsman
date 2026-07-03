@@ -23,10 +23,11 @@ class RewardReporterProvenanceTest {
     private final PolicyClient policyClient = mock(PolicyClient.class);
     private final RewardReporter reporter = new RewardReporter(
             policyClient,
-            new RewardComputer(2000, new CostWindowBuffer()),
-            new CostWindowBuffer(),
+            new RewardComputer(new RewardProperties(2000L, 1.0, null, null, null)),
             TestRegistries.ofPricing(new PricingProperties(Map.of())),
             null,   // DecisionLogger (R2) — null-guarded in unit fixtures
+            new RewardProperties(2000L, 1.0, null, null, null),
+            java.util.Optional.empty(),
             new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
             100, 3, 1, 1_000, 15, 1_000);
 
@@ -34,7 +35,7 @@ class RewardReporterProvenanceTest {
     void uniformPriorRewardCarriesItsProvenanceAndTheServedArm() {
         RoutingOutcome outcome = new RoutingOutcome("gw-d-7", System.currentTimeMillis(),
                 "anthropic:claude-haiku-4-5", BanditStrategy.NAME,
-                "tenant-42:code", BanditStrategy.PROVENANCE_UNIFORM_PRIOR);
+                "tenant-42:code", BanditStrategy.PROVENANCE_UNIFORM_PRIOR, null);
 
         reporter.reportAsync(outcome, 120L, "claude-haiku-4-5", new Usage(10, 5, 15), "stop");
         reporter.awaitIdle(java.time.Duration.ofSeconds(5));   // 1d: delivery rides the bounded queue
@@ -53,7 +54,7 @@ class RewardReporterProvenanceTest {
     void posteriorRewardIsDistinguishableOnTheSameWire() {
         RoutingOutcome outcome = new RoutingOutcome("gw-d-8", System.currentTimeMillis(),
                 "openai:gpt-4o-mini", BanditStrategy.NAME,
-                "tenant-42:chat", BanditStrategy.PROVENANCE_POSTERIOR);
+                "tenant-42:chat", BanditStrategy.PROVENANCE_POSTERIOR, null);
 
         reporter.reportAsync(outcome, 80L, "gpt-4o-mini", new Usage(10, 5, 15), "stop");
         reporter.awaitIdle(java.time.Duration.ofSeconds(5));

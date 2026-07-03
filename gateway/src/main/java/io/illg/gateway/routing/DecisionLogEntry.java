@@ -72,6 +72,10 @@ public class DecisionLogEntry {
     @Column(name = "reward_at")
     private Instant rewardAt;
 
+    /** JSON per-component breakdown (R3): WHY the reward was what it was. */
+    @Column(name = "reward_components")
+    private String rewardComponents;
+
     protected DecisionLogEntry() { }
 
     public DecisionLogEntry(String decisionId, Instant ts, String tenant, String taskType,
@@ -104,4 +108,5 @@ public class DecisionLogEntry {
     public Long latencyMs() { return latencyMs; }
     public Double costUsd() { return costUsd; }
     public Double feedbackScore() { return feedbackScore; }
+    public String rewardComponents() { return rewardComponents; }
 }

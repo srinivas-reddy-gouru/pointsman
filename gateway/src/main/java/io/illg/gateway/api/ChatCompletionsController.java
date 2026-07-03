@@ -256,8 +256,14 @@ public class ChatCompletionsController {
             // buffer the full (guarded) response and replay it as SSE instead of streaming live.
             if (guardrailService.requiresStreamBuffering(gOverride)) {
                 log.debug("enforcing output guardrail active → buffer-and-replay this stream");
-                ChatCompletionResponse full = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
-                        servletResponse, gOverride, allHeaders, routing);
+                ChatCompletionResponse full;
+                try {
+                    full = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
+                            servletResponse, gOverride, allHeaders, routing);
+                } catch (RuntimeException e) {
+                    reportFailureReward(routing.get());   // R3 error_penalty — the arm learns it failed
+                    throw e;
+                }
                 auditLogger.logResponse(req, full, 0);
                 reportReward(routing.get(), full, wasCacheHit(servletResponse));
                 // synchronous exit (buffered replay) → reconcile + release + record now
@@ -284,8 +290,14 @@ public class ChatCompletionsController {
         long start = System.currentTimeMillis();
         boolean reconciled = false;
         try {
-            ChatCompletionResponse response = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
-                    servletResponse, gOverride, allHeaders, routing);
+            ChatCompletionResponse response;
+            try {
+                response = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
+                        servletResponse, gOverride, allHeaders, routing);
+            } catch (RuntimeException e) {
+                reportFailureReward(routing.get());   // R3 error_penalty — the arm learns it failed
+                throw e;
+            }
             long elapsed = System.currentTimeMillis() - start;
             auditLogger.logResponse(req, response, elapsed);
             reportReward(routing.get(), response, wasCacheHit(servletResponse));
@@ -398,6 +410,13 @@ public class ChatCompletionsController {
      * no bandit decision was made (decisionId null), or the response was a cache hit (the bandit
      * never selected a provider for a cache hit, so startMs would be null too).
      */
+    /** R3 error_penalty: report the FLOOR reward for a failed request's bandit decision. */
+    private void reportFailureReward(RoutingOutcome outcome) {
+        if (rewardReporter != null && outcome != null) {
+            rewardReporter.reportFailure(outcome);
+        }
+    }
+
     private void reportReward(RoutingOutcome outcome,
                                ChatCompletionResponse response, boolean cacheHit) {
         if (outcome == null) {
@@ -592,6 +611,7 @@ public class ChatCompletionsController {
                         ex -> {
                             restoreMdc(mdcSnapshot);
                             try {
+                                reportFailureReward(streamOutcome);   // R3: mid-stream provider failure
                                 auditLogger.logError(request, "unknown", ex.getMessage());
                                 sendInBandErrorAndComplete(emitter, request, ex);
                             } finally {

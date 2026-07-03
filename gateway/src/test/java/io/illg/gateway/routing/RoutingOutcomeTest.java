@@ -34,7 +34,8 @@ class RoutingOutcomeTest {
     @Test
     void withArmRetargetsOnlyTheArm() {
         RoutingOutcome decided = new RoutingOutcome("d-1", 5L, "openai:gpt-4o-mini",
-                BanditStrategy.NAME, "t1:chat", BanditStrategy.PROVENANCE_UNIFORM_PRIOR);
+                BanditStrategy.NAME, "t1:chat", BanditStrategy.PROVENANCE_UNIFORM_PRIOR,
+                java.util.List.of("openai:gpt-4o-mini", "anthropic:claude-haiku-4-5"));
 
         RoutingOutcome served = decided.withArm("anthropic:claude-haiku-4-5");
 
@@ -44,6 +45,7 @@ class RoutingOutcomeTest {
         assertThat(served.callStartMs()).isEqualTo(5L);
         assertThat(served.armId()).isEqualTo("anthropic:claude-haiku-4-5");
         assertThat(served.provenance()).isEqualTo(BanditStrategy.PROVENANCE_UNIFORM_PRIOR);
+        assertThat(served.candidateArms()).containsExactly("openai:gpt-4o-mini", "anthropic:claude-haiku-4-5");
     }
 
     @Test
@@ -65,8 +67,8 @@ class RoutingOutcomeTest {
         RoutingOutcome.Capture capture = new RoutingOutcome.Capture();
         assertThat(capture.get()).isNull();                     // no decision yet → nothing to reward
 
-        RoutingOutcome first = new RoutingOutcome("d-1", 1L, ARM.id(), BanditStrategy.NAME, "t:chat", null);
-        RoutingOutcome second = new RoutingOutcome("d-2", 2L, ARM.id(), BanditStrategy.NAME, "t:chat", null);
+        RoutingOutcome first = new RoutingOutcome("d-1", 1L, ARM.id(), BanditStrategy.NAME, "t:chat", null, null);
+        RoutingOutcome second = new RoutingOutcome("d-2", 2L, ARM.id(), BanditStrategy.NAME, "t:chat", null, null);
         capture.record(first);
         capture.record(second);
 

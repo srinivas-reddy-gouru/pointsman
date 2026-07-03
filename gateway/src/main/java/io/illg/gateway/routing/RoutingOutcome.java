@@ -33,9 +33,12 @@ import io.illg.gateway.routing.strategy.RoutingDecision;
  * @param provenance  how the bandit decided ({@code posterior} vs {@code uniform_prior}, WP3 1c) —
  *                    carried onto the reward wire so the learner knows each reward's origin and
  *                    can weight or exclude blind-period data later without a schema change
+ * @param candidateArms the candidate arm ids at decision time — R3's cost component normalizes
+ *                    the served arm's cost against THESE alternatives' hypothetical costs
  */
 public record RoutingOutcome(String decisionId, long callStartMs, String armId, String strategy,
-                             String samplingKey, String provenance) {
+                             String samplingKey, String provenance,
+                             java.util.List<String> candidateArms) {
 
     /**
      * Derives the outcome from a strategy's decision. The bandit is the only strategy whose
@@ -43,6 +46,12 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
      * local UUID (uniform request-path plumbing, see {@link RoutingDecision}) and maps to null.
      */
     public static RoutingOutcome from(RoutingDecision decision, long callStartMs) {
+        return from(decision, callStartMs, null);
+    }
+
+    /** Preferred shape: carries the decision-time candidate set for R3's relative-cost component. */
+    public static RoutingOutcome from(RoutingDecision decision, long callStartMs,
+                                      java.util.List<String> candidateArms) {
         boolean rewardCorrelatable = BanditStrategy.NAME.equals(decision.strategy());
         return new RoutingOutcome(
                 rewardCorrelatable ? decision.decisionId() : null,
@@ -50,12 +59,14 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
                 decision.candidate() != null ? decision.candidate().id() : null,
                 decision.strategy(),
                 decision.samplingKey(),
-                decision.provenance());
+                decision.provenance(),
+                candidateArms);
     }
 
     /** The same decision with the arm that ACTUALLY served — used when fallback re-routed. */
     public RoutingOutcome withArm(String servedArmId) {
-        return new RoutingOutcome(decisionId, callStartMs, servedArmId, strategy, samplingKey, provenance);
+        return new RoutingOutcome(decisionId, callStartMs, servedArmId, strategy, samplingKey,
+                provenance, candidateArms);
     }
 
     /**

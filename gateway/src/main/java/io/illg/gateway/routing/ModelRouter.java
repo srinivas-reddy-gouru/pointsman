@@ -233,7 +233,8 @@ public class ModelRouter {
         List<RouteCandidate> candidates =
                 filterChain.apply(group.candidates(), new RouteContext(request, request.model()));
         RoutingDecision decision = decide(request, group, candidates);
-        RoutingOutcome decided = RoutingOutcome.from(decision, System.currentTimeMillis());
+        RoutingOutcome decided = RoutingOutcome.from(decision, System.currentTimeMillis(),
+                candidates.stream().map(RouteCandidate::id).toList());
         outcome.record(decided);
         logDecision(decision, candidates);
         log.info("[group '{}'] strategy={} chose {} (decisionId={})",
@@ -304,7 +305,8 @@ public class ModelRouter {
         List<RouteCandidate> candidates =
                 filterChain.apply(group.candidates(), new RouteContext(request, request.model()));
         RoutingDecision decision = decide(request, group, candidates);
-        outcome.record(RoutingOutcome.from(decision, System.currentTimeMillis()));
+        outcome.record(RoutingOutcome.from(decision, System.currentTimeMillis(),
+                candidates.stream().map(RouteCandidate::id).toList()));
         logDecision(decision, candidates);
         RouteCandidate candidate = decision.candidate();
         LlmProvider provider = providerByName(candidate.providerName());

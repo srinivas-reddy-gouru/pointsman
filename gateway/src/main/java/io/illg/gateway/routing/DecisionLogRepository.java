@@ -16,10 +16,11 @@ public interface DecisionLogRepository extends JpaRepository<DecisionLogEntry, L
     @Modifying
     @Transactional
     @Query("UPDATE DecisionLogEntry d SET d.reward = :reward, d.latencyMs = :latencyMs, "
-            + "d.costUsd = :costUsd, d.rewardAt = :at WHERE d.decisionId = :decisionId")
+            + "d.costUsd = :costUsd, d.rewardComponents = :components, d.rewardAt = :at "
+            + "WHERE d.decisionId = :decisionId")
     int updateReward(@Param("decisionId") String decisionId, @Param("reward") double reward,
                      @Param("latencyMs") long latencyMs, @Param("costUsd") double costUsd,
-                     @Param("at") Instant at);
+                     @Param("components") String components, @Param("at") Instant at);
 
     @Modifying
     @Transactional

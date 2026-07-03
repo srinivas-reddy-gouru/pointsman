@@ -61,7 +61,8 @@ public class DecisionLogger implements SmartLifecycle {
 
     private sealed interface Op {
         record Insert(DecisionLogEntry entry) implements Op { }
-        record RewardUpdate(String decisionId, double reward, long latencyMs, double costUsd) implements Op { }
+        record RewardUpdate(String decisionId, double reward, long latencyMs, double costUsd,
+                            String componentsJson) implements Op { }
         record FeedbackUpdate(String decisionId, double score) implements Op { }
     }
 
@@ -151,9 +152,10 @@ public class DecisionLogger implements SmartLifecycle {
                 posterior && params != null ? params.version() : null)));
     }
 
-    /** Fills the reward columns when the reward flows through the 1d path (join by decisionId). */
-    public void recordReward(String decisionId, double reward, long latencyMs, double costUsd) {
-        offer(new Op.RewardUpdate(decisionId, reward, latencyMs, costUsd));
+    /** Fills the reward columns + the R3 per-component breakdown (join by decisionId). */
+    public void recordReward(String decisionId, double reward, long latencyMs, double costUsd,
+                             Map<String, Double> components) {
+        offer(new Op.RewardUpdate(decisionId, reward, latencyMs, costUsd, json(components)));
     }
 
     /** Fills the feedback column for a correlated late-feedback quality reward. */
@@ -218,7 +220,8 @@ public class DecisionLogger implements SmartLifecycle {
                             written.increment();
                         }
                         case Op.RewardUpdate r -> repository.updateReward(
-                                r.decisionId(), r.reward(), r.latencyMs(), r.costUsd(), Instant.now());
+                                r.decisionId(), r.reward(), r.latencyMs(), r.costUsd(),
+                                r.componentsJson(), Instant.now());
                         case Op.FeedbackUpdate f -> repository.updateFeedback(
                                 f.decisionId(), f.score(), Instant.now());
                     }

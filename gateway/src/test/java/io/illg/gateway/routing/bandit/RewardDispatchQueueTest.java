@@ -40,10 +40,11 @@ class RewardDispatchQueueTest {
     private RewardReporter reporter(int retryAttempts, long backoffMs, long drainTimeoutMs) {
         reporter = new RewardReporter(
                 policyClient,
-                new RewardComputer(2000, new CostWindowBuffer()),
-                new CostWindowBuffer(),
+                new RewardComputer(new RewardProperties(2000L, 1.0, null, null, null)),
                 TestRegistries.ofPricing(new PricingProperties(Map.of())),
             null,   // DecisionLogger (R2) — null-guarded in unit fixtures
+                new RewardProperties(2000L, 1.0, null, null, null),
+                java.util.Optional.empty(),   // no JudgeScorer — the hook stays dormant
                 meters,
                 CAPACITY, retryAttempts, backoffMs, drainTimeoutMs, 15, 1_000);
         return reporter;
@@ -58,7 +59,7 @@ class RewardDispatchQueueTest {
 
     private static RoutingOutcome outcome(String decisionId) {
         return new RoutingOutcome(decisionId, System.currentTimeMillis(), "openai:gpt-4o-mini",
-                BanditStrategy.NAME, "t1:chat", BanditStrategy.PROVENANCE_POSTERIOR);
+                BanditStrategy.NAME, "t1:chat", BanditStrategy.PROVENANCE_POSTERIOR, null);
     }
 
     private double droppedCount(String reason) {

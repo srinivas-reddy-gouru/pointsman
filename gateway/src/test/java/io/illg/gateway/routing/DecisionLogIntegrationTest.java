@@ -136,7 +136,8 @@ class DecisionLogIntegrationTest {
         assertThat(wr.propensity()).isIn(0.75, 0.25);
         assertThat(wr.action()).isIn("openai:gpt-4o-mini", "anthropic:claude-haiku-4-5");
 
-        // ── acceptance (5): the reward joins the posterior row via the 1d path ──
+        // ── R2 acceptance (5) + R3 acceptance (6)(7): the reward joins the row via the 1d
+        // path, in [0,1] (feeding R1's binarization unchanged), WITH the per-component breakdown ──
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
             DecisionLogEntry rewarded = decisionLog.findAll().stream()
                     .filter(r -> "posterior".equals(r.provenance()) && r.reward() != null)
@@ -144,6 +145,37 @@ class DecisionLogIntegrationTest {
             assertThat(rewarded.reward()).isBetween(0.0, 1.0);
             assertThat(rewarded.latencyMs()).isNotNull();
             assertThat(rewarded.costUsd()).isNotNull();
+            assertThat(rewarded.rewardComponents())
+                    .as("R3: WHY the reward was what it was, per component")
+                    .contains("\"latency\"").contains("\"length\"").contains("\"cost\"");
+        });
+    }
+
+    @Test
+    void aFailedRequestRewardsTheFloorWithErrorPenaltyInTheLog() {
+        // Provider dies for BOTH candidates → the request errors → R3's error_penalty flows:
+        // pre-R3 an errored request produced NO reward and the bandit never learned.
+        wm.stubFor(get(urlPathEqualTo("/policy/parameters")).willReturn(okJson(PARAMETERS_DOC)));
+        wm.stubFor(post(urlPathEqualTo("/policy/reward")).willReturn(okJson("{\"accepted\":true}")));
+        wm.stubFor(post(urlPathEqualTo("/v1/chat/completions"))
+                .willReturn(com.github.tomakehurst.wiremock.client.WireMock.aResponse().withStatus(500)));
+        wm.stubFor(post(urlPathEqualTo("/v1/messages"))
+                .willReturn(com.github.tomakehurst.wiremock.client.WireMock.aResponse().withStatus(500)));
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        var resp = rest.postForEntity("http://localhost:" + port + "/v1/chat/completions",
+                new HttpEntity<>("""
+                        {"model":"chat-bandit","messages":[{"role":"user","content":"doomed %d"}]}"""
+                        .formatted(SEQ.incrementAndGet()), headers), String.class);
+        assertThat(resp.getStatusCode().is2xxSuccessful()).isFalse();   // the request genuinely failed
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            DecisionLogEntry failed = decisionLog.findAll().stream()
+                    .filter(r -> r.rewardComponents() != null
+                            && r.rewardComponents().contains("error_penalty"))
+                    .findFirst().orElseThrow();
+            assertThat(failed.reward()).isEqualTo(0.0);   // the floor, despite instant latency
         });
     }
 }

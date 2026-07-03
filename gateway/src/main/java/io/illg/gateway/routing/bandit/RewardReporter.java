@@ -67,7 +67,8 @@ public class RewardReporter implements SmartLifecycle {
     /** One queued reward: a request outcome (usage-based) or a feedback score (quality-based). */
     private record PendingReward(String decisionId, String tenant, String taskType, String arm,
                                  String provenance, long latencyMs, String model, Usage usage,
-                                 String finishReason, Double feedbackScore) {
+                                 String finishReason, Double feedbackScore,
+                                 java.util.List<String> candidateArms, boolean failed) {
         boolean isFeedback() {
             return feedbackScore != null;
         }
@@ -78,9 +79,10 @@ public class RewardReporter implements SmartLifecycle {
 
     private final PolicyClient     policyClient;
     private final RewardComputer   rewardComputer;
-    private final CostWindowBuffer costBuffer;
     private final ModelRegistry    registry;
     private final io.illg.gateway.routing.DecisionLogger decisionLogger;
+    private final RewardProperties rewardProps;
+    private final java.util.Optional<JudgeScorer> judgeScorer;
 
     private final ArrayBlockingQueue<PendingReward> queue;
     private final Cache<String, CorrelationMemo> recentDecisions;
@@ -98,8 +100,10 @@ public class RewardReporter implements SmartLifecycle {
     private final MeterRegistry meters;
 
     public RewardReporter(PolicyClient policyClient, RewardComputer rewardComputer,
-                          CostWindowBuffer costBuffer, ModelRegistry registry,
+                          ModelRegistry registry,
                           io.illg.gateway.routing.DecisionLogger decisionLogger,
+                          RewardProperties rewardProps,
+                          java.util.Optional<JudgeScorer> judgeScorer,
                           MeterRegistry meters,
                           @Value("${illg.bandit.reward-queue-size:1000}") int queueSize,
                           @Value("${illg.bandit.reward-retry-attempts:3}") int retryAttempts,
@@ -109,9 +113,10 @@ public class RewardReporter implements SmartLifecycle {
                           @Value("${illg.bandit.decision-memory-max:50000}") long memoryMax) {
         this.policyClient   = policyClient;
         this.rewardComputer = rewardComputer;
-        this.costBuffer     = costBuffer;
         this.registry       = registry;
         this.decisionLogger = decisionLogger;
+        this.rewardProps    = rewardProps;
+        this.judgeScorer    = judgeScorer;
         this.meters         = meters;
         this.queue          = new ArrayBlockingQueue<>(queueSize);
         this.drainTimeoutMs = drainTimeoutMs;
@@ -154,7 +159,27 @@ public class RewardReporter implements SmartLifecycle {
                 new CorrelationMemo(key, outcome.armId(), outcome.provenance()));
 
         offer(new PendingReward(outcome.decisionId(), tenant, taskType, outcome.armId(),
-                outcome.provenance(), latencyMs, model, usage, finishReason, null));
+                outcome.provenance(), latencyMs, model, usage, finishReason, null,
+                outcome.candidateArms(), false));
+    }
+
+    /**
+     * R3 error_penalty: a FAILED request (provider 5xx/timeout/exhausted chain) rewards the
+     * floor — pre-R3, errored requests produced no reward and the bandit never learned an arm
+     * was failing. Called by the controller on the failure paths; the floor override in
+     * {@link RewardComputer} makes a fast error unable to score well on latency.
+     */
+    public void reportFailure(RoutingOutcome outcome) {
+        if (outcome == null || outcome.decisionId() == null) {
+            return;   // no bandit decision → nothing to learn from
+        }
+        String key = outcome.samplingKey();
+        int cut = key == null ? -1 : key.lastIndexOf(':');
+        offer(new PendingReward(outcome.decisionId(),
+                cut > 0 ? key.substring(0, cut) : null,
+                cut > 0 ? key.substring(cut + 1) : null,
+                outcome.armId(), outcome.provenance(), 0L, null, null, null, null,
+                null, true));
     }
 
     /**
@@ -174,7 +199,7 @@ public class RewardReporter implements SmartLifecycle {
         offer(new PendingReward(decisionId,
                 cut > 0 ? key.substring(0, cut) : null,
                 cut > 0 ? key.substring(cut + 1) : null,
-                memo.armId(), memo.provenance(), 0L, null, null, null, score));
+                memo.armId(), memo.provenance(), 0L, null, null, null, score, null, false));
         return true;
     }
 
@@ -244,16 +269,46 @@ public class RewardReporter implements SmartLifecycle {
             return new PolicyRewardRequest(p.decisionId(), p.feedbackScore(), 0L, 0.0,
                     p.feedbackScore(), p.tenant(), p.taskType(), p.arm(), p.provenance());
         }
+        if (p.failed()) {
+            RewardComputer.RewardBreakdown floor = rewardComputer.compute(
+                    RewardComputer.RewardSignals.failure(), p.tenant());
+            if (decisionLogger != null) {
+                decisionLogger.recordReward(p.decisionId(), floor.reward(), 0L, 0.0, floor.components());
+            }
+            return new PolicyRewardRequest(p.decisionId(), floor.reward(), 0L, 0.0,
+                    null, p.tenant(), p.taskType(), p.arm(), p.provenance());
+        }
         int prompt     = p.usage() != null ? p.usage().promptTokens()     : 0;
         int completion = p.usage() != null ? p.usage().completionTokens() : 0;
         BigDecimal cost = registry.snapshot().cost(p.model(), prompt, completion);
-        costBuffer.record(cost.doubleValue());
-        double reward = rewardComputer.compute(p.latencyMs(), cost.doubleValue(), p.finishReason());
-        if (decisionLogger != null) {
-            decisionLogger.recordReward(p.decisionId(), reward, p.latencyMs(), cost.doubleValue());
+        // R3 relative cost: the candidate set's hypothetical costs at THIS request's token counts.
+        java.util.List<Double> candidateCosts = null;
+        if (p.candidateArms() != null && p.candidateArms().size() >= 2) {
+            candidateCosts = p.candidateArms().stream()
+                    .map(arm -> arm.contains(":") ? arm.substring(arm.indexOf(':') + 1) : arm)
+                    .map(m -> registry.snapshot().cost(m, prompt, completion).doubleValue())
+                    .toList();
         }
-        return new PolicyRewardRequest(p.decisionId(), reward, p.latencyMs(), cost.doubleValue(),
-                null, p.tenant(), p.taskType(), p.arm(), p.provenance());
+        // R3 Layer-4 hook: the judge fires only when a scorer bean exists, the tenant/operator
+        // enabled it, AND the unbiased sampling gate admits this request (it costs a model call —
+        // never on every request). Runs HERE on the reward consumer thread, off every hot path.
+        Double judgeScore = null;
+        if (judgeScorer.isPresent() && rewardProps.judge().enabled()
+                && java.util.concurrent.ThreadLocalRandom.current().nextDouble() < rewardProps.judge().sampleRate()) {
+            judgeScore = judgeScorer.get().score(p.model(), p.taskType()).orElse(null);
+        }
+        RewardComputer.RewardBreakdown breakdown = rewardComputer.compute(
+                new RewardComputer.RewardSignals(false, p.latencyMs(), p.finishReason(),
+                        p.usage() != null ? p.usage().promptTokens() : null,
+                        p.usage() != null ? p.usage().completionTokens() : null,
+                        cost.doubleValue(), candidateCosts, null, judgeScore),
+                p.tenant());
+        if (decisionLogger != null) {
+            decisionLogger.recordReward(p.decisionId(), breakdown.reward(), p.latencyMs(),
+                    cost.doubleValue(), breakdown.components());
+        }
+        return new PolicyRewardRequest(p.decisionId(), breakdown.reward(), p.latencyMs(),
+                cost.doubleValue(), null, p.tenant(), p.taskType(), p.arm(), p.provenance());
     }
 
     // ── Lifecycle: graceful, bounded drain ────────────────────────────────────
