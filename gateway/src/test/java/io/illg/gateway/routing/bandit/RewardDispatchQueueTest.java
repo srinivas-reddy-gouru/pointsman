@@ -43,6 +43,7 @@ class RewardDispatchQueueTest {
                 new RewardComputer(2000, new CostWindowBuffer()),
                 new CostWindowBuffer(),
                 TestRegistries.ofPricing(new PricingProperties(Map.of())),
+            null,   // DecisionLogger (R2) — null-guarded in unit fixtures
                 meters,
                 CAPACITY, retryAttempts, backoffMs, drainTimeoutMs, 15, 1_000);
         return reporter;

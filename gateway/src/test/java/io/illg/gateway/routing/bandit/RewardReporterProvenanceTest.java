@@ -26,6 +26,7 @@ class RewardReporterProvenanceTest {
             new RewardComputer(2000, new CostWindowBuffer()),
             new CostWindowBuffer(),
             TestRegistries.ofPricing(new PricingProperties(Map.of())),
+            null,   // DecisionLogger (R2) — null-guarded in unit fixtures
             new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
             100, 3, 1, 1_000, 15, 1_000);
 

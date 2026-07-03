@@ -78,7 +78,7 @@ class BanditOutcomeCorrelationTest {
 
         RoutingStrategyRegistry strategies = new RoutingStrategyRegistry(
                 List.of(new PriorityStrategy(), new WeightedRandomStrategy(),
-                        new BanditStrategy(paramsRegistry, new WeightedRandomStrategy(), meters)),
+                        new BanditStrategy(paramsRegistry, new WeightedRandomStrategy(), meters, null)),
                 "priority");
         return new ModelRouter(List.of(openAiProvider, anthropicProvider), model -> "openai",
                 CircuitBreakerRegistry.ofDefaults(),
@@ -88,7 +88,7 @@ class BanditOutcomeCorrelationTest {
                 resolver, strategies, new DeploymentRegistry(),
                 new RouteFilterChain(List.of(), ""),
                 new ProviderHealthRegistry(new RoutingProperties(List.of(), "openai")),
-                new CooldownCache(Optional.empty(), 5), null);
+                new CooldownCache(Optional.empty(), 5), null, null);
     }
 
     private static BanditParameters favoring(String winner, String loser) {

@@ -1,0 +1,35 @@
+package io.illg.gateway.routing;
+
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.Optional;
+
+public interface DecisionLogRepository extends JpaRepository<DecisionLogEntry, Long> {
+
+    Optional<DecisionLogEntry> findByDecisionId(String decisionId);
+
+    @Modifying
+    @Transactional
+    @Query("UPDATE DecisionLogEntry d SET d.reward = :reward, d.latencyMs = :latencyMs, "
+            + "d.costUsd = :costUsd, d.rewardAt = :at WHERE d.decisionId = :decisionId")
+    int updateReward(@Param("decisionId") String decisionId, @Param("reward") double reward,
+                     @Param("latencyMs") long latencyMs, @Param("costUsd") double costUsd,
+                     @Param("at") Instant at);
+
+    @Modifying
+    @Transactional
+    @Query("UPDATE DecisionLogEntry d SET d.feedbackScore = :score, d.rewardAt = :at "
+            + "WHERE d.decisionId = :decisionId")
+    int updateFeedback(@Param("decisionId") String decisionId, @Param("score") double score,
+                       @Param("at") Instant at);
+
+    @Modifying
+    @Transactional
+    @Query("DELETE FROM DecisionLogEntry d WHERE d.ts < :cutoff")
+    int deleteOlderThan(@Param("cutoff") Instant cutoff);
+}

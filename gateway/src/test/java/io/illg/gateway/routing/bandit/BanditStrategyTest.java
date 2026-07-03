@@ -33,7 +33,7 @@ class BanditStrategyTest {
     private final BanditParametersRegistry parameters =
             new BanditParametersRegistry(mock(PolicyClient.class), meters);
     private final BanditStrategy strategy =
-            new BanditStrategy(parameters, new WeightedRandomStrategy(), meters);
+            new BanditStrategy(parameters, new WeightedRandomStrategy(), meters, null);
 
     private double decisions(String provenance) {
         return meters.counter("gateway.bandit.decisions", "provenance", provenance).count();
@@ -115,7 +115,7 @@ class BanditStrategyTest {
     void unexpectedInternalErrorFallsBackToWeightedRandom() {
         BanditParametersRegistry broken = mock(BanditParametersRegistry.class);
         when(broken.current()).thenThrow(new IllegalStateException("boom"));
-        BanditStrategy failing = new BanditStrategy(broken, new WeightedRandomStrategy(), meters);
+        BanditStrategy failing = new BanditStrategy(broken, new WeightedRandomStrategy(), meters, null);
 
         RoutingDecision decision = failing.select(CTX, List.of(A, B));
 

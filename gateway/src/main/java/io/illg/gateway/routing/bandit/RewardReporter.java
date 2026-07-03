@@ -80,6 +80,7 @@ public class RewardReporter implements SmartLifecycle {
     private final RewardComputer   rewardComputer;
     private final CostWindowBuffer costBuffer;
     private final ModelRegistry    registry;
+    private final io.illg.gateway.routing.DecisionLogger decisionLogger;
 
     private final ArrayBlockingQueue<PendingReward> queue;
     private final Cache<String, CorrelationMemo> recentDecisions;
@@ -98,6 +99,7 @@ public class RewardReporter implements SmartLifecycle {
 
     public RewardReporter(PolicyClient policyClient, RewardComputer rewardComputer,
                           CostWindowBuffer costBuffer, ModelRegistry registry,
+                          io.illg.gateway.routing.DecisionLogger decisionLogger,
                           MeterRegistry meters,
                           @Value("${illg.bandit.reward-queue-size:1000}") int queueSize,
                           @Value("${illg.bandit.reward-retry-attempts:3}") int retryAttempts,
@@ -109,6 +111,7 @@ public class RewardReporter implements SmartLifecycle {
         this.rewardComputer = rewardComputer;
         this.costBuffer     = costBuffer;
         this.registry       = registry;
+        this.decisionLogger = decisionLogger;
         this.meters         = meters;
         this.queue          = new ArrayBlockingQueue<>(queueSize);
         this.drainTimeoutMs = drainTimeoutMs;
@@ -233,6 +236,11 @@ public class RewardReporter implements SmartLifecycle {
 
     private PolicyRewardRequest buildRequest(PendingReward p) {
         if (p.isFeedback()) {
+            // R2: the observed feedback joins the decision log regardless of learner delivery —
+            // OPE cares about the reward that HAPPENED, not whether the learner received it.
+            if (decisionLogger != null) {
+                decisionLogger.recordFeedback(p.decisionId(), p.feedbackScore());
+            }
             return new PolicyRewardRequest(p.decisionId(), p.feedbackScore(), 0L, 0.0,
                     p.feedbackScore(), p.tenant(), p.taskType(), p.arm(), p.provenance());
         }
@@ -241,6 +249,9 @@ public class RewardReporter implements SmartLifecycle {
         BigDecimal cost = registry.snapshot().cost(p.model(), prompt, completion);
         costBuffer.record(cost.doubleValue());
         double reward = rewardComputer.compute(p.latencyMs(), cost.doubleValue(), p.finishReason());
+        if (decisionLogger != null) {
+            decisionLogger.recordReward(p.decisionId(), reward, p.latencyMs(), cost.doubleValue());
+        }
         return new PolicyRewardRequest(p.decisionId(), reward, p.latencyMs(), cost.doubleValue(),
                 null, p.tenant(), p.taskType(), p.arm(), p.provenance());
     }

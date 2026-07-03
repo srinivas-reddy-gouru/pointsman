@@ -88,6 +88,9 @@ public class ModelRouter {
     private final ProviderHealthRegistry  healthRegistry;
     private final CooldownCache           cooldownCache;
     private final SemanticGroupRouter     semanticGroupRouter;   // null when no groups have descriptions
+    /** R2 propensity log (nullable in unit fixtures): non-bandit decisions log here; the bandit
+     *  logs its own (it alone holds the exact posterior snapshot it sampled from). */
+    private final DecisionLogger decisionLogger;
 
     /** Row-backed providers (registry Phase 2); optional so the ctor (and its many tests) is untouched. */
     private volatile DynamicProviderSource dynamicProviders;
@@ -104,7 +107,8 @@ public class ModelRouter {
                        RouteFilterChain filterChain,
                        ProviderHealthRegistry healthRegistry,
                        CooldownCache cooldownCache,
-                       SemanticGroupRouter semanticGroupRouter) {
+                       SemanticGroupRouter semanticGroupRouter,
+                       DecisionLogger decisionLogger) {
         this.providers           = providers;
         this.routerStrategy      = routerStrategy;
         this.cbRegistry          = cbRegistry;
@@ -118,6 +122,7 @@ public class ModelRouter {
         this.healthRegistry      = healthRegistry;
         this.cooldownCache       = cooldownCache;
         this.semanticGroupRouter = semanticGroupRouter;
+        this.decisionLogger = decisionLogger;
         log.info("ModelRouter initialised with providers: {} | legacy strategy: {} | strategy ladder: {}",
                 providers.stream().map(LlmProvider::name).toList(),
                 routerStrategy.getClass().getSimpleName(),
@@ -230,6 +235,7 @@ public class ModelRouter {
         RoutingDecision decision = decide(request, group, candidates);
         RoutingOutcome decided = RoutingOutcome.from(decision, System.currentTimeMillis());
         outcome.record(decided);
+        logDecision(decision, candidates);
         log.info("[group '{}'] strategy={} chose {} (decisionId={})",
                 request.model(), decision.strategy(), decision.candidate().id(), decision.decisionId());
 
@@ -299,6 +305,7 @@ public class ModelRouter {
                 filterChain.apply(group.candidates(), new RouteContext(request, request.model()));
         RoutingDecision decision = decide(request, group, candidates);
         outcome.record(RoutingOutcome.from(decision, System.currentTimeMillis()));
+        logDecision(decision, candidates);
         RouteCandidate candidate = decision.candidate();
         LlmProvider provider = providerByName(candidate.providerName());
         if (provider == null) {
@@ -321,6 +328,14 @@ public class ModelRouter {
                 })
                 .doFinally(signal -> deploymentRegistry.finished(
                         candidate.id(), millisSince(startNanos.get()), signal == SignalType.ON_COMPLETE));
+    }
+
+    /** R2: log non-bandit decisions (the bandit logs its own, with its exact posterior snapshot). */
+    private void logDecision(RoutingDecision decision, List<RouteCandidate> candidates) {
+        if (decisionLogger != null
+                && !io.illg.gateway.routing.bandit.BanditStrategy.NAME.equals(decision.strategy())) {
+            decisionLogger.logStatic(decision, candidates);
+        }
     }
 
     /** Elapsed wall-clock milliseconds since a {@code System.nanoTime()} mark. */

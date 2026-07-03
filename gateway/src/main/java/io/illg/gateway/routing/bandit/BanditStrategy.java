@@ -65,6 +65,7 @@ public class BanditStrategy implements RoutingStrategy {
 
     private final BanditParametersRegistry parameters;
     private final WeightedRandomStrategy fallback;
+    private final io.illg.gateway.routing.DecisionLogger decisionLogger;
     private final Counter posteriorDecisions;
     private final Counter uniformPriorDecisions;
     /** Global-blindness latch: no snapshot at all while decisions are being made. WARN once. */
@@ -72,9 +73,10 @@ public class BanditStrategy implements RoutingStrategy {
             new java.util.concurrent.atomic.AtomicBoolean(false);
 
     public BanditStrategy(BanditParametersRegistry parameters, WeightedRandomStrategy fallback,
-                          MeterRegistry meters) {
+                          MeterRegistry meters, io.illg.gateway.routing.DecisionLogger decisionLogger) {
         this.parameters = parameters;
         this.fallback = fallback;
+        this.decisionLogger = decisionLogger;
         this.posteriorDecisions = Counter.builder("gateway.bandit.decisions")
                 .tag("provenance", PROVENANCE_POSTERIOR)
                 .description("Bandit decisions sampled from published posteriors")
@@ -130,6 +132,11 @@ public class BanditStrategy implements RoutingStrategy {
                     .orElseThrow();   // the sampler only ever selects FROM the candidate list
 
             String decisionId = UUID.randomUUID().toString();
+            // R2 propensity log: pass the EXACT snapshot this decision sampled from (race-free —
+            // never a re-read that a background poll could have swapped in between).
+            if (decisionLogger != null) {
+                decisionLogger.logBandit(decisionId, samplingKey, candidates, chosen, provenance, params);
+            }
             log.debug("[bandit] key={} chose={} explore={} provenance={} paramsVersion={} decisionId={}",
                     samplingKey, chosen.id(), selection.exploration(), provenance,
                     params == null ? -1 : params.version(), decisionId);
