@@ -16,13 +16,15 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * {@code /internal/registry/providers} — a NEW PROVIDER IS AN API CALL, not a deploy (design §9).
+ * {@code /admin/registry/providers} — a NEW PROVIDER IS AN API CALL, not a deploy (design §9).
+ * Lives beside {@code /admin/registry/models}: one registry control plane, one prefix, one
+ * security matcher.
  * ADMIN-gated like the rest of {@code /internal}. The typical onboarding flow:
  * create (disabled) → {@code POST /{id}/probe} → enable via PUT — see
  * {@code scripts/onboard-providers.sh} for the four launch vendors.
  */
 @RestController
-@RequestMapping("/internal/registry/providers")
+@RequestMapping("/admin/registry/providers")
 public class RegistryProviderAdminController {
 
     private final RegistryProviderAdminService service;
