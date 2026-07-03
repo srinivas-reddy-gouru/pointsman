@@ -53,3 +53,23 @@ counter-exactness; raise for cache-hit soaks, which changes the cost arithmetic 
    would flag correctly-old-priced in-flight requests.
 6. **Redis blip** — pause/kill Redis mid-soak: RPM/TPM fail open, budget fails closed via the
    ledger oracle, auth keeps serving via L1+Postgres, clean recovery on return.
+
+## Scenario 7 — intake backpressure (built)
+
+The stability proof: drive one gateway far past its intake ceiling and assert offered-load-over-
+capacity **sheds** rather than **collapses**.
+
+```bash
+cd load-test
+docker compose up -d
+INTAKE_MAX=32 ./run-gateways.sh          # a deliberately small ceiling on :8080
+JAVA_HOME=$(/usr/libexec/java_home -v 21) mvn -q compile \
+    exec:java -Dexec.mainClass=io.illg.loadtest.BackpressureScenario
+./stop-gateways.sh && docker compose down
+```
+
+Asserts three things (all must hold): a large fraction of offers return **503** with `Retry-After`
+and the shed is **fast** (a refused request costs ~nothing); the **post-GC heap floor is flat**
+across the overload (no latent growth from queued in-flight work — the collapse signature the fix
+removes); and **admitted-request p99 stays in the same band** as an unloaded baseline (backpressure
+protects the admitted, it doesn't smear everyone). Appends the result to `docs/perf-baseline.md`.

@@ -20,6 +20,7 @@ COMMON_ENV=(
   ILLG_ADMIN_USERNAME=loadadmin
   ILLG_ADMIN_PASSWORD=loadpass123
   ILLG_CACHE_EMBEDDER=hashing          # determinism: no model download, no network
+  ILLG_INTAKE_MAX_IN_FLIGHT=${INTAKE_MAX:-256}   # scenario 7 drives a small ceiling to force sheds
 )
 
 mkdir -p out
