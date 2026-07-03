@@ -228,7 +228,8 @@ public class ModelRouter {
         List<RouteCandidate> candidates =
                 filterChain.apply(group.candidates(), new RouteContext(request, request.model()));
         RoutingDecision decision = decide(request, group, candidates);
-        outcome.record(RoutingOutcome.from(decision, System.currentTimeMillis()));
+        RoutingOutcome decided = RoutingOutcome.from(decision, System.currentTimeMillis());
+        outcome.record(decided);
         log.info("[group '{}'] strategy={} chose {} (decisionId={})",
                 request.model(), decision.strategy(), decision.candidate().id(), decision.decisionId());
 
@@ -254,6 +255,12 @@ public class ModelRouter {
                 if (response.usage() != null) {
                     healthRegistry.recordOutbound(candidate.providerName(),
                             response.usage().promptTokens(), response.usage().completionTokens());
+                }
+                // Reward-attribution invariant: the reward must land on the arm that ACTUALLY
+                // served. If the chain advanced past the sampler's choice, re-record the outcome
+                // with the serving arm (same decisionId/key — it is still this request's decision).
+                if (!candidate.id().equals(decided.armId())) {
+                    outcome.record(decided.withArm(candidate.id()));
                 }
                 return response;
             } catch (io.illg.gateway.exception.GatewayException ge) {

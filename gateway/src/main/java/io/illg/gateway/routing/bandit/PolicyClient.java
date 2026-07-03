@@ -10,19 +10,21 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 
 import java.time.Duration;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 
 /**
- * HTTP client for the Python policy service ({@code POST /policy/decide} and
- * {@code POST /policy/reward}).
+ * HTTP client for the Python policy service ({@code GET /policy/parameters} and
+ * {@code POST /policy/reward}) — since WP3 1b the service is a background learner, never a
+ * per-request dependency.
  *
  * <p>A Resilience4j {@link CircuitBreaker} wraps every call:
  * <ul>
  *   <li>Opens after 50 % failure rate over the last 5 calls.</li>
  *   <li>Stays open for 10 seconds, then enters half-open to probe 3 calls.</li>
  * </ul>
- * When the breaker is open (or a call times out) the caller receives
- * {@link Optional#empty()} and falls back to {@code weighted-random}.
+ * The breaker guards the reward path; parameter polls are plain best-effort fetches.
  *
  * <p>All calls use {@link WebClient#block()} under virtual threads — virtual threads
  * park efficiently during the await so there is no platform-thread starvation.
@@ -66,26 +68,40 @@ public class PolicyClient {
     }
 
     /**
-     * Asks the policy service to pick an arm.
-     *
-     * @return the decision, or {@link Optional#empty()} on timeout / CB open
+     * Fetches the published bandit parameters (WP3 1b). Background-poll budget (2s), no circuit
+     * breaker — a failed poll is an expected, counted condition handled by the registry's
+     * fail-static semantics, not a fault to trip on. The per-request decide() call this client
+     * used to make — and its 50ms hot-path budget — no longer exist: sampling is in-process.
      */
-    public Optional<PolicyDecideResponse> decide(PolicyDecideRequest request) {
+    public Optional<BanditParameters> fetchParameters() {
         try {
-            PolicyDecideResponse response = circuitBreaker.executeCallable(() ->
-                    webClient.post()
-                            .uri("/policy/decide")
-                            .bodyValue(request)
-                            .retrieve()
-                            .bodyToMono(PolicyDecideResponse.class)
-                            .timeout(timeout)
-                            .block());
-            return Optional.ofNullable(response);
+            ParametersDoc doc = webClient.get()
+                    .uri("/policy/parameters")
+                    .retrieve()
+                    .bodyToMono(ParametersDoc.class)
+                    .timeout(Duration.ofSeconds(2))
+                    .block();
+            if (doc == null) {
+                return Optional.empty();
+            }
+            Map<String, Map<String, ThompsonSampling.Beta>> keys = new HashMap<>();
+            doc.keys().forEach((key, arms) -> {
+                Map<String, ThompsonSampling.Beta> byArm = new HashMap<>();
+                arms.arms().forEach((arm, b) -> byArm.put(arm, new ThompsonSampling.Beta(b.alpha(), b.beta())));
+                keys.put(key, Map.copyOf(byArm));
+            });
+            return Optional.of(new BanditParameters(doc.version(), Map.copyOf(keys), System.currentTimeMillis()));
         } catch (Exception e) {
-            log.warn("PolicyClient.decide failed (falling back to weighted-random): {}",
+            log.debug("PolicyClient.fetchParameters failed (registry stays on last snapshot): {}",
                     e.getMessage());
             return Optional.empty();
         }
+    }
+
+    /** Wire shape of GET /policy/parameters. */
+    record ParametersDoc(long version, String sampler, Map<String, KeyArms> keys) {
+        record KeyArms(Map<String, BetaDto> arms) { }
+        record BetaDto(double alpha, double beta) { }
     }
 
     /**

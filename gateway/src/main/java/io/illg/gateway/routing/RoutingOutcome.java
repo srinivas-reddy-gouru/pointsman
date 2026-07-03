@@ -14,20 +14,25 @@ import io.illg.gateway.routing.strategy.RoutingDecision;
  * subscriptions).
  *
  * <h2>Reward eligibility</h2>
- * {@link #decisionId()} is non-null <b>only</b> when the decision was made by the bandit with a
- * policy-service-issued id — exactly the condition under which the old ThreadLocal was set. Static
+ * {@link #decisionId()} is non-null <b>only</b> when the decision was made by the bandit (id is
+ * gateway-minted since WP3 1b's in-process sampling). Static
  * strategies (and the bandit's internal fallback) produce decisions whose locally-generated ids
  * must never reach {@code /policy/reward}, so they map to a null {@code decisionId} here and the
  * controller skips reporting, byte-identical to the old null-ThreadLocal behavior.
  *
- * @param decisionId the policy service's {@code decision_id} for reward correlation
+ * @param decisionId the (gateway-minted, since WP3 1b) decision id for reward correlation
  *                   (build-plan invariant #6), or null when no reward should be reported
  * @param callStartMs wall-clock time the routing decision was made — the latency measurement start
- * @param armId       the selected candidate/arm identity (deployment id)
+ * @param armId       the arm the request ACTUALLY USED — the sampler's choice, re-recorded by the
+ *                    router if a fallback candidate ended up serving (wrong-arm attribution is a
+ *                    tested invariant: rewards land on the arm that served, always)
  * @param strategy    which strategy made the decision (bandit vs fallback vs static) — wired now,
  *                    consumed by slice 1c's fallback attribution
+ * @param samplingKey the learner key ({@code "{tenant}:{taskType}"}) the bandit sampled under —
+ *                    rides to the reward so it can self-describe; null for static strategies
  */
-public record RoutingOutcome(String decisionId, long callStartMs, String armId, String strategy) {
+public record RoutingOutcome(String decisionId, long callStartMs, String armId, String strategy,
+                             String samplingKey) {
 
     /**
      * Derives the outcome from a strategy's decision. The bandit is the only strategy whose
@@ -40,7 +45,13 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
                 rewardCorrelatable ? decision.decisionId() : null,
                 callStartMs,
                 decision.candidate() != null ? decision.candidate().id() : null,
-                decision.strategy());
+                decision.strategy(),
+                decision.samplingKey());
+    }
+
+    /** The same decision with the arm that ACTUALLY served — used when fallback re-routed. */
+    public RoutingOutcome withArm(String servedArmId) {
+        return new RoutingOutcome(decisionId, callStartMs, servedArmId, strategy, samplingKey);
     }
 
     /**

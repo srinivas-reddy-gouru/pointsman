@@ -8,16 +8,20 @@ import io.illg.gateway.api.dto.Usage;
 import io.illg.gateway.config.ModelAliasProperties;
 import io.illg.gateway.config.ProviderProperties;
 import io.illg.gateway.config.RoutingProperties;
+import io.illg.gateway.exception.RateLimitException;
 import io.illg.gateway.registry.TestRegistries;
+import io.illg.gateway.routing.bandit.BanditParameters;
+import io.illg.gateway.routing.bandit.BanditParametersRegistry;
 import io.illg.gateway.routing.bandit.BanditStrategy;
 import io.illg.gateway.routing.bandit.PolicyClient;
-import io.illg.gateway.routing.bandit.PolicyDecideResponse;
+import io.illg.gateway.routing.bandit.ThompsonSampling.Beta;
 import io.illg.gateway.routing.strategy.PriorityStrategy;
 import io.illg.gateway.routing.strategy.RoutingStrategyRegistry;
 import io.illg.gateway.routing.strategy.WeightedRandomStrategy;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.retry.RetryConfig;
 import io.github.resilience4j.retry.RetryRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -36,38 +40,34 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * THE test this slice exists for: routing↔reward correlation survives thread reuse — provably.
- *
- * <p>The old mechanism (two static ThreadLocals in {@code BanditStrategy}, set at selection, read
- * by the controller, cleared by hand) leaked across requests if a clear was ever missed: request B
- * running on request A's thread would read A's {@code decision_id} and report A's reward again
- * with B's latency. This test runs consecutive requests <b>on one explicitly-created virtual
- * thread</b> — the exact reuse scenario — and proves each request's {@link RoutingOutcome.Capture}
- * carries only its own decision:
+ * The two correlation properties WP3 1a/1b exist for, proven at the router seam:
  *
  * <ol>
- *   <li>request 1 (policy up, d-1) → outcome d-1;</li>
- *   <li>request 2, same thread (policy DOWN → silent fallback) → outcome carries <b>no</b>
- *       decisionId — under the ThreadLocal mechanism with a missed clear, THIS is where d-1
- *       would have leaked and produced a spurious duplicate reward;</li>
- *   <li>request 3, same thread (policy up, d-2) → outcome d-2, not d-1 — no carry-over in
- *       either direction.</li>
+ *   <li><b>No cross-request outcome sharing under thread reuse</b> (1a): consecutive requests on
+ *       ONE virtual thread each get their own {@link RoutingOutcome} with a freshly-minted
+ *       decisionId — nothing carries over, nothing to clear.</li>
+ *   <li><b>Reward attributes to the arm that ACTUALLY SERVED</b> (1b, the invariant): the
+ *       self-describing outcome names the serving arm even when the chain advanced past the
+ *       sampler\u2019s choice, and on the uniform-prior (learner-down) path. Wrong-arm attribution —
+ *       the 1a "choice-not-in-candidates" concern — is structurally impossible: the in-process
+ *       sampler only selects from the candidate list, and the router re-records on fallback.</li>
  * </ol>
- *
- * There is nothing left to clear: the capture is created per request and dies with it.
  */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 class BanditOutcomeCorrelationTest {
 
+    private static final String ARM_A = "openai:gpt-4o-mini";
+    private static final String ARM_B = "anthropic:claude-haiku-4-5";
+
     @Mock io.illg.gateway.routing.LlmProvider openAiProvider;
     @Mock io.illg.gateway.routing.LlmProvider anthropicProvider;
 
-    private final PolicyClient policyClient = mock(PolicyClient.class);
+    private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
+    private final BanditParametersRegistry parameters =
+            new BanditParametersRegistry(mock(PolicyClient.class), meters);
 
-    private ModelRouter banditRouter() {
-        // A chat-bandit group whose strategy is the REAL BanditStrategy over a mocked PolicyClient —
-        // the same shape ModelRouterGroupTest uses, with the bandit in the strategy ladder.
+    private ModelRouter banditRouter(BanditParametersRegistry paramsRegistry) {
         RoutingProperties.ModelGroup group = new RoutingProperties.ModelGroup("bandit", List.of(
                 new RoutingProperties.Candidate("openai", "gpt-4o-mini", 1),
                 new RoutingProperties.Candidate("anthropic", "claude-haiku-4-5", 1)));
@@ -75,12 +75,10 @@ class BanditOutcomeCorrelationTest {
         CandidateResolver resolver = new CandidateResolver(routing, new WhenExpressionEvaluator());
         when(openAiProvider.name()).thenReturn("openai");
         when(anthropicProvider.name()).thenReturn("anthropic");
-        when(openAiProvider.complete(any())).thenReturn(response("gpt-4o-mini"));
-        when(anthropicProvider.complete(any())).thenReturn(response("claude-haiku-4-5"));
 
         RoutingStrategyRegistry strategies = new RoutingStrategyRegistry(
                 List.of(new PriorityStrategy(), new WeightedRandomStrategy(),
-                        new BanditStrategy(policyClient, new WeightedRandomStrategy())),
+                        new BanditStrategy(paramsRegistry, new WeightedRandomStrategy(), meters)),
                 "priority");
         return new ModelRouter(List.of(openAiProvider, anthropicProvider), model -> "openai",
                 CircuitBreakerRegistry.ofDefaults(),
@@ -93,55 +91,101 @@ class BanditOutcomeCorrelationTest {
                 new CooldownCache(Optional.empty(), 5), null);
     }
 
+    private static BanditParameters favoring(String winner, String loser) {
+        return new BanditParameters(1, Map.of(
+                // Router-level tenant is "_anon" (no auth context in this fixture) and these
+                // prompts classify as "chat".
+                "_anon:chat", Map.of(winner, new Beta(999, 1), loser, new Beta(1, 999))),
+                System.currentTimeMillis());
+    }
+
     @Test
     void consecutiveRequestsOnTheSameVirtualThreadNeverShareAnOutcome() throws Exception {
-        ModelRouter router = banditRouter();
-
-        // Policy service scripted per call: d-1 → DOWN → d-2 (the stale-leak gauntlet).
-        when(policyClient.decide(any()))
-                .thenReturn(Optional.of(new PolicyDecideResponse("d-1", "openai:gpt-4o-mini", Map.of(), false)))
-                .thenReturn(Optional.empty())
-                .thenReturn(Optional.of(new PolicyDecideResponse("d-2", "openai:gpt-4o-mini", Map.of(), false)));
+        parameters.swap(favoring(ARM_A, ARM_B));
+        ModelRouter router = banditRouter(parameters);
+        when(openAiProvider.complete(any())).thenReturn(response("gpt-4o-mini"));
+        when(anthropicProvider.complete(any())).thenReturn(response("claude-haiku-4-5"));
 
         AtomicReference<RoutingOutcome> first  = new AtomicReference<>();
         AtomicReference<RoutingOutcome> second = new AtomicReference<>();
         AtomicReference<RoutingOutcome> third  = new AtomicReference<>();
 
-        // ONE virtual thread serves all three requests back to back — the exact thread-reuse
-        // scenario under which a missed ThreadLocal clear leaked the previous request's decision.
+        // ONE virtual thread serves three requests back to back — the thread-reuse scenario the
+        // deleted ThreadLocals leaked under. Explicit per-request captures cannot cross.
         Thread requestThread = Thread.ofVirtual().name("reused-request-thread").start(() -> {
-            first.set(serveOneRequest(router));    // policy up   → d-1
-            second.set(serveOneRequest(router));   // policy DOWN → fallback, nothing to reward
-            third.set(serveOneRequest(router));    // policy up   → d-2
+            first.set(serveOneRequest(router));
+            second.set(serveOneRequest(router));
+            third.set(serveOneRequest(router));
         });
         requestThread.join();
 
-        // Request 1: its own decision, reward-correlatable.
-        assertThat(first.get()).isNotNull();
-        assertThat(first.get().decisionId()).isEqualTo("d-1");
-        assertThat(first.get().strategy()).isEqualTo(BanditStrategy.NAME);
-
-        // Request 2: fell back — and provably did NOT inherit d-1 from the thread. Under the old
-        // mechanism, a missed clear made exactly this request re-report d-1 with its own latency.
-        assertThat(second.get()).isNotNull();
-        assertThat(second.get().decisionId())
-                .as("a fallback-served request must carry NO decisionId — d-1 leaking here is the stale-ThreadLocal bug")
-                .isNull();
-        assertThat(second.get().strategy()).isEqualTo("weighted-random");   // wired for 1c attribution
-
-        // Request 3: its own fresh decision — no residue in either direction.
-        assertThat(third.get().decisionId()).isEqualTo("d-2");
-
-        // Each request produced its own carrier: no shared object, no shared thread state.
-        assertThat(first.get()).isNotSameAs(second.get()).isNotSameAs(third.get());
+        assertThat(first.get().decisionId()).isNotNull();
+        assertThat(second.get().decisionId()).isNotNull();
+        assertThat(third.get().decisionId()).isNotNull();
+        // Gateway-minted per decision: all distinct — a stale-carrier bug would duplicate one.
+        assertThat(List.of(first.get().decisionId(), second.get().decisionId(), third.get().decisionId()))
+                .doesNotHaveDuplicates();
+        assertThat(first.get().samplingKey()).isEqualTo("_anon:chat");
     }
 
-    /** One request's lifecycle exactly as the controller drives it: fresh capture → route → read. */
+    @Test
+    void fallbackDecisionStillCarriesNoRewardableId() throws Exception {
+        BanditParametersRegistry broken = mock(BanditParametersRegistry.class);
+        when(broken.current()).thenThrow(new IllegalStateException("boom"));
+        ModelRouter router = banditRouter(broken);
+        when(openAiProvider.complete(any())).thenReturn(response("gpt-4o-mini"));
+        when(anthropicProvider.complete(any())).thenReturn(response("claude-haiku-4-5"));
+
+        RoutingOutcome outcome = serveOneRequest(router);
+
+        // The 1a fallback seam, unchanged by 1b: weighted-random serves, nothing to reward.
+        assertThat(outcome.strategy()).isEqualTo("weighted-random");
+        assertThat(outcome.decisionId()).isNull();
+    }
+
+    // ── The reward-attribution invariant (1b) ─────────────────────────────────
+
+    @Test
+    void rewardAttributesToTheArmThatActuallyServedWhenTheChainAdvances() {
+        parameters.swap(favoring(ARM_A, ARM_B));                      // sampler will choose A…
+        ModelRouter router = banditRouter(parameters);
+        when(openAiProvider.complete(any()))                          // …but A fails retryably…
+                .thenThrow(new RateLimitException("openai", "gpt-4o-mini", null));
+        when(anthropicProvider.complete(any())).thenReturn(response("claude-haiku-4-5"));
+
+        RoutingOutcome outcome = serveOneRequest(router);             // …and B serves.
+
+        assertThat(outcome.decisionId()).isNotNull();                 // still this decision\u2019s reward
+        assertThat(outcome.samplingKey()).isEqualTo("_anon:chat");
+        assertThat(outcome.armId())
+                .as("the reward must land on the arm that SERVED, not the sampler\u2019s pick")
+                .isEqualTo(ARM_B);
+    }
+
+    @Test
+    void uniformPriorDecisionRewardsTheArmThatServed() {
+        // Learner down / nothing published: current() == null → Beta(1,1) sampling — and the
+        // reward STILL self-describes with the served arm + key (the user-specified invariant:
+        // never a policy-issued id, never a stale-snapshot arm, on this path too).
+        ModelRouter router = banditRouter(parameters);                // no swap: snapshot null
+        when(openAiProvider.complete(any())).thenReturn(response("gpt-4o-mini"));
+        when(anthropicProvider.complete(any())).thenReturn(response("claude-haiku-4-5"));
+
+        RoutingOutcome outcome = serveOneRequest(router);
+
+        assertThat(outcome.decisionId()).isNotNull();                 // bootstrap learning
+        assertThat(outcome.samplingKey()).isEqualTo("_anon:chat");
+        assertThat(outcome.strategy()).isEqualTo(BanditStrategy.NAME);
+        // The outcome\u2019s arm IS the arm whose provider returned the response:
+        assertThat(outcome.armId()).isIn(ARM_A, ARM_B);
+    }
+
+    /** One request\u2019s lifecycle exactly as the controller drives it: fresh capture → route → read. */
     private static RoutingOutcome serveOneRequest(ModelRouter router) {
-        RoutingOutcome.Capture capture = new RoutingOutcome.Capture();   // per-request, controller-owned
+        RoutingOutcome.Capture capture = new RoutingOutcome.Capture();
         router.complete(new ChatCompletionRequest("chat-bandit",
                 List.of(new ChatMessage("user", "Hello")), null, null, false), Map.of(), capture);
-        return capture.get();                                            // what reportReward reads
+        return capture.get();
     }
 
     private static ChatCompletionResponse response(String model) {

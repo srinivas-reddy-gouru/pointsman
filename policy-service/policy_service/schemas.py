@@ -26,6 +26,28 @@ class RewardRequest(BaseModel):
     latency_ms: int
     cost_usd: float
     quality_score: float | None = None  # thumbs-up/down or LLM-as-judge; None = default 0.5
+    # WP3 1b — SELF-DESCRIBING rewards (gateway samples in-process, decision_id is
+    # gateway-minted): all three present → the Thompson posterior for (tenant, task_type)
+    # updates arm directly, no _pending lookup. Absent → legacy LinUCB /decide correlation.
+    tenant: str | None = None
+    task_type: str | None = None
+    arm: str | None = None
+
+
+class ArmPosterior(BaseModel):
+    alpha: float
+    beta: float
+
+
+class KeyPosteriors(BaseModel):
+    arms: dict[str, ArmPosterior]
+
+
+class ParametersResponse(BaseModel):
+    """The published bandit parameters the gateway polls and snapshots (WP3 1b)."""
+    version: int
+    sampler: str
+    keys: dict[str, KeyPosteriors]
 
 
 class HealthResponse(BaseModel):

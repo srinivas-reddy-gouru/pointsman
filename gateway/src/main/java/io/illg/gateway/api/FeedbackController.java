@@ -123,6 +123,10 @@ public class FeedbackController {
 
         rewardExecutor.execute(() -> {
             try {
+                // TODO(WP3 1d): feedback rewards are legacy-shaped (decision_id only). Since 1b the
+                // gateway mints decision ids, so the learner cannot correlate these without a
+                // decisionId→(key,arm) memory — 1d's reward pipeline carries that mapping. (Even
+                // pre-1b, the learner's 30s pending-TTL dropped most minutes-later feedback.)
                 policyClient.reward(new PolicyRewardRequest(decisionId, score, 0L, 0.0, score));
                 log.debug("[feedback] reward sent: decisionId={} score={}", decisionId, score);
             } catch (Exception e) {

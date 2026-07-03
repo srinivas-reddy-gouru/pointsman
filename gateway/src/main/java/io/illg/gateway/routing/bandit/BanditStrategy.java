@@ -1,41 +1,52 @@
 package io.illg.gateway.routing.bandit;
 
+import io.illg.gateway.routing.bandit.ThompsonSampling.Beta;
 import io.illg.gateway.routing.strategy.RouteCandidate;
 import io.illg.gateway.routing.strategy.RoutingContext;
 import io.illg.gateway.routing.strategy.RoutingDecision;
 import io.illg.gateway.routing.strategy.RoutingStrategy;
 import io.illg.gateway.routing.strategy.WeightedRandomStrategy;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * Bandit-based routing strategy that delegates arm selection to the Python policy service
- * (Thompson Sampling in Week 8, LinUCB in Week 9).
+ * Bandit routing with IN-PROCESS Thompson sampling (WP3 1b): the arm is drawn from the
+ * locally-held posterior snapshot ({@link BanditParametersRegistry}) — <b>no network call on the
+ * hot path</b>. The Python policy service is the background learner: it receives self-describing
+ * rewards, updates the posteriors, and republishes; killing it stalls learning, never routing.
  *
  * <h2>Reward correlation</h2>
- * The {@code decision_id} returned by the policy service rides the {@link RoutingDecision} this
- * strategy returns; {@code ModelRouter} derives a {@code RoutingOutcome} from it at decision time
- * and records it into the request's {@code RoutingOutcome.Capture}, which the
- * {@link io.illg.gateway.api.ChatCompletionsController} holds for the request's lifetime and reads
- * when it calls {@link RewardReporter#reportAsync} — satisfying build-plan invariant #6 (decision
- * IDs must correlate rewards). The correlation is an explicit object threaded through the call
- * chain: no per-thread state, nothing to clear, nothing to leak across requests.
+ * The decision id is GATEWAY-MINTED (there is no remote decide call to issue one). It rides the
+ * {@link RoutingDecision} together with the sampling key ({@code "{tenant}:{taskType}"}); the
+ * router derives the request's {@code RoutingOutcome} from them, and the reward reports
+ * (decisionId, key, arm) SELF-DESCRIBINGLY — attribution to the arm that actually served is
+ * structural, with no server-side pending-decision map to go stale (invariant #6, upheld without
+ * invariant #7's fragility).
+ *
+ * <h2>Cold start / stale parameters</h2>
+ * A key or arm the learner has not published — including "the learner has never been up" —
+ * samples from Beta(1,1), the SAME uniform prior the Python sampler applies to unseen arms.
+ * That path bumps {@code gateway.bandit.default_priors.decisions}; the strategy name stays
+ * {@code bandit} (it IS Thompson sampling, under flat priors).
+ * TODO(WP3 slice 1c): make the default-priors/parameters-absent condition loud and attributed —
+ * the counter is the quiet seam 1c amplifies. Behavior deliberately unchanged in 1b.
  *
  * <h2>Fallback</h2>
- * Any failure in the policy service call (timeout, CB open, bad response body) silently falls
- * through to {@link WeightedRandomStrategy}. The fallback's decision carries the fallback's own
- * strategy name, so its locally-generated id maps to a null {@code RoutingOutcome.decisionId()}
- * and the controller skips reward reporting — clean, no spurious updates.
+ * Only an unexpected internal error falls through to {@link WeightedRandomStrategy} (whose
+ * decision maps to a null {@code RoutingOutcome.decisionId} → no reward), preserving the 1a seam.
  *
  * <h2>Configuration</h2>
  * <pre>
- * illg.bandit.enabled: true   # must be set to register this strategy bean
+ * illg.bandit.enabled: true          # registers this strategy + the parameter poll
+ * illg.bandit.params-poll-ms: 10000  # background parameter refresh cadence
  * </pre>
  */
 @Component
@@ -46,12 +57,18 @@ public class BanditStrategy implements RoutingStrategy {
 
     private static final Logger log = LoggerFactory.getLogger(BanditStrategy.class);
 
-    private final PolicyClient           policyClient;
+    private final BanditParametersRegistry parameters;
     private final WeightedRandomStrategy fallback;
+    private final Counter defaultPriorsDecisions;
 
-    public BanditStrategy(PolicyClient policyClient, WeightedRandomStrategy fallback) {
-        this.policyClient = policyClient;
-        this.fallback     = fallback;
+    public BanditStrategy(BanditParametersRegistry parameters, WeightedRandomStrategy fallback,
+                          MeterRegistry meters) {
+        this.parameters = parameters;
+        this.fallback = fallback;
+        this.defaultPriorsDecisions = Counter.builder("gateway.bandit.default_priors.decisions")
+                .description("Bandit decisions sampled from uniform Beta(1,1) priors because the "
+                        + "learner has not published parameters for the key (cold start or learner down)")
+                .register(meters);
     }
 
     @Override
@@ -62,47 +79,29 @@ public class BanditStrategy implements RoutingStrategy {
     @Override
     public RoutingDecision select(RoutingContext context, List<RouteCandidate> candidates) {
         try {
-            List<String> candidateIds = candidates.stream().map(RouteCandidate::id).toList();
             String taskType = TaskTypeClassifier.classify(context.messages());
-
-            int tokens = TaskTypeClassifier.estimateTokens(context.messages());
-            Map<String, Double> featureMap = Map.of(
-                    "log_prompt_length", Math.log(tokens),
-                    "is_code",      "code".equals(taskType)      ? 1.0 : 0.0,
-                    "is_summarize", "summarize".equals(taskType) ? 1.0 : 0.0,
-                    "is_extract",   "extract".equals(taskType)   ? 1.0 : 0.0,
-                    "is_chat",      "chat".equals(taskType)      ? 1.0 : 0.0
-            );
-
-            PolicyDecideRequest req = new PolicyDecideRequest(
-                    context.tenantId(), taskType, candidateIds, featureMap);
-
-            Optional<PolicyDecideResponse> resp = policyClient.decide(req);
-            if (resp.isEmpty()) {
-                // Policy service unreachable — fall back silently (the fallback's decision maps to a
-                // null RoutingOutcome.decisionId → no reward reported).
-                // TODO(WP3 slice 1c): make this fallback LOUD and attributed (metric + outcome
-                // strategy field consumed downstream). Behavior deliberately unchanged in 1a.
-                return fallback.select(context, candidates);
+            String samplingKey = context.tenantId() + ":" + taskType;
+            BanditParameters params = parameters.current();
+            if (params == null || !params.hasKey(samplingKey)) {
+                defaultPriorsDecisions.increment();
             }
 
-            PolicyDecideResponse decision = resp.get();
-            String chosenId = decision.choice();
+            List<String> armIds = candidates.stream().map(RouteCandidate::id).toList();
+            ThompsonSampling.Selection selection = ThompsonSampling.select(
+                    ThreadLocalRandom.current(), armIds,
+                    arm -> params == null ? Beta.UNIFORM : params.betaFor(samplingKey, arm));
 
             RouteCandidate chosen = candidates.stream()
-                    .filter(c -> c.id().equals(chosenId))
+                    .filter(c -> c.id().equals(selection.armId()))
                     .findFirst()
-                    .orElseGet(() -> {
-                        log.warn("[bandit] policy choice '{}' not in candidate list {}; using fallback",
-                                chosenId, candidateIds);
-                        return fallback.select(context, candidates).candidate();
-                    });
+                    .orElseThrow();   // the sampler only ever selects FROM the candidate list
 
-            log.debug("[bandit] tenant={} task={} chose={} explore={} decisionId={}",
-                    context.tenantId(), taskType, chosen.id(), decision.exploration(),
-                    decision.decisionId());
+            String decisionId = UUID.randomUUID().toString();
+            log.debug("[bandit] key={} chose={} explore={} paramsVersion={} decisionId={}",
+                    samplingKey, chosen.id(), selection.exploration(),
+                    params == null ? -1 : params.version(), decisionId);
 
-            return new RoutingDecision(chosen, decision.decisionId(), NAME);
+            return new RoutingDecision(chosen, decisionId, NAME, samplingKey);
 
         } catch (Exception e) {
             log.warn("[bandit] unexpected error in select — falling back: {}", e.getMessage());

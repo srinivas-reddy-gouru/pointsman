@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 
 from .bandits.registry import BanditRegistry
+from .bandits.thompson_registry import ThompsonRegistry
 from .context import ContextDepsMissing
 from .context import process as process_context
 from .schemas import (
@@ -19,18 +20,22 @@ from .schemas import (
     DecideRequest,
     DecideResponse,
     HealthResponse,
+    ParametersResponse,
     RewardRequest,
 )
 
 logger = logging.getLogger(__name__)
 
 bandit_registry: BanditRegistry | None = None
+thompson_registry: ThompsonRegistry | None = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     global bandit_registry
     bandit_registry = BanditRegistry()
+    global thompson_registry
+    thompson_registry = ThompsonRegistry(bandit_registry._store)
 
     # Warn immediately if running multi-worker: BanditRegistry._pending is
     # process-local, so rewards routed to a different worker than the one that
@@ -109,8 +114,29 @@ async def decide(req: DecideRequest) -> DecideResponse:
     return response
 
 
+@app.get("/policy/parameters", response_model=ParametersResponse)
+async def parameters() -> ParametersResponse:
+    """WP3 1b: the gateway polls this and samples IN-PROCESS — /policy/decide is no longer
+    on the gateway's hot path. This service is the background learner publishing its state."""
+    if thompson_registry is None:
+        raise HTTPException(status_code=503, detail="Thompson registry not initialized")
+    return ParametersResponse.model_validate(thompson_registry.parameters_doc())
+
+
 @app.post("/policy/reward", status_code=202)
 async def reward(req: RewardRequest) -> dict[str, bool]:
+    # WP3 1b self-describing path: the gateway decided in-process and names the arm that
+    # actually served — attribution is structural, no _pending correlation to go stale.
+    if req.tenant is not None and req.task_type is not None and req.arm is not None:
+        if thompson_registry is None:
+            raise HTTPException(status_code=503, detail="Thompson registry not initialized")
+        thompson_registry.update(req.tenant, req.task_type, req.arm, req.reward)
+        logger.debug(
+            "reward(self-describing): key=%s:%s arm=%s reward=%.3f",
+            req.tenant, req.task_type, req.arm, req.reward,
+        )
+        return {"accepted": True}
+
     if bandit_registry is None:
         raise HTTPException(status_code=503, detail="Bandit registry not initialized")
 

@@ -1,0 +1,72 @@
+"""ThompsonRegistry + the WP3 1b endpoints: self-describing rewards and published parameters."""
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from policy_service import main
+from policy_service.bandits.store import BanditStore
+from policy_service.bandits.thompson_registry import ThompsonRegistry
+
+
+def registry(tmp_path) -> ThompsonRegistry:
+    return ThompsonRegistry(BanditStore(str(tmp_path / "t.db")))
+
+
+def test_self_describing_update_moves_the_named_arms_posterior(tmp_path) -> None:
+    r = registry(tmp_path)
+    r.update("tenant-1", "code", "openai:gpt-4o-mini", reward=1.0)
+    r.update("tenant-1", "code", "openai:gpt-4o-mini", reward=0.25)
+
+    doc = r.parameters_doc()
+    arm = doc["keys"]["tenant-1:code"]["arms"]["openai:gpt-4o-mini"]
+    # Beta(1,1) prior + rewards 1.0 and 0.25: α = 1+1.0+0.25, β = 1+0.0+0.75
+    assert arm == {"alpha": 2.25, "beta": 1.75}
+    assert doc["sampler"] == "thompson"
+
+
+def test_every_update_bumps_the_version_monotonically(tmp_path) -> None:
+    r = registry(tmp_path)
+    v0 = r.parameters_doc()["version"]
+    r.update("t", "chat", "a", 0.5)
+    v1 = r.parameters_doc()["version"]
+    r.update("t", "chat", "b", 0.5)
+    v2 = r.parameters_doc()["version"]
+    assert v0 < v1 < v2
+
+
+def test_posteriors_survive_a_restart_via_the_store(tmp_path) -> None:
+    db = str(tmp_path / "t.db")
+    r1 = ThompsonRegistry(BanditStore(db))
+    r1.update("t", "code", "arm-x", 1.0)
+
+    r2 = ThompsonRegistry(BanditStore(db))   # fresh instance, same SQLite file
+    arm = r2.parameters_doc()["keys"]["t:code"]["arms"]["arm-x"]
+    assert arm == {"alpha": 2.0, "beta": 1.0}
+
+
+def test_reward_endpoint_routes_self_describing_to_thompson(tmp_path, monkeypatch) -> None:
+    thompson = registry(tmp_path)
+    monkeypatch.setattr(main, "thompson_registry", thompson)
+    client = TestClient(main.app)
+
+    resp = client.post("/policy/reward", json={
+        "decision_id": "gw-minted-1", "reward": 1.0, "latency_ms": 120, "cost_usd": 0.0003,
+        "tenant": "tenant-9", "task_type": "chat", "arm": "openai:gpt-4o-mini",
+    })
+
+    assert resp.status_code == 202
+    arms = thompson.parameters_doc()["keys"]["tenant-9:chat"]["arms"]
+    assert arms["openai:gpt-4o-mini"] == {"alpha": 2.0, "beta": 1.0}
+
+
+def test_parameters_endpoint_publishes_the_document(tmp_path, monkeypatch) -> None:
+    thompson = registry(tmp_path)
+    thompson.update("t1", "code", "arm-a", 0.5)
+    monkeypatch.setattr(main, "thompson_registry", thompson)
+    client = TestClient(main.app)
+
+    doc = client.get("/policy/parameters").json()
+
+    assert doc["sampler"] == "thompson"
+    assert doc["version"] >= 1
+    assert doc["keys"]["t1:code"]["arms"]["arm-a"] == {"alpha": 1.5, "beta": 1.5}

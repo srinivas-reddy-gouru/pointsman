@@ -258,11 +258,8 @@ public class ChatCompletionsController {
                 log.debug("enforcing output guardrail active → buffer-and-replay this stream");
                 ChatCompletionResponse full = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
                         servletResponse, gOverride, allHeaders, routing);
-                RoutingOutcome buffered = routing.get();
                 auditLogger.logResponse(req, full, 0);
-                reportReward(buffered != null ? buffered.decisionId() : null,
-                        buffered != null ? buffered.callStartMs() : null,
-                        full, wasCacheHit(servletResponse));
+                reportReward(routing.get(), full, wasCacheHit(servletResponse));
                 // synchronous exit (buffered replay) → reconcile + release + record now
                 reconcileAndRelease(lease, bundle, full, wasCacheHit(servletResponse));
                 return streamReplayer.replay(full);
@@ -290,11 +287,8 @@ public class ChatCompletionsController {
             ChatCompletionResponse response = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
                     servletResponse, gOverride, allHeaders, routing);
             long elapsed = System.currentTimeMillis() - start;
-            RoutingOutcome outcome = routing.get();
             auditLogger.logResponse(req, response, elapsed);
-            reportReward(outcome != null ? outcome.decisionId() : null,
-                    outcome != null ? outcome.callStartMs() : null,
-                    response, wasCacheHit(servletResponse));
+            reportReward(routing.get(), response, wasCacheHit(servletResponse));
             boolean hit = wasCacheHit(servletResponse);       // a cache hit drew no provider tokens/cost
             BigDecimal cost = hit ? BigDecimal.ZERO : costOf(response);   // computed ONCE — counter = ledger
             if (lease != null) {
@@ -404,34 +398,27 @@ public class ChatCompletionsController {
      * no bandit decision was made (decisionId null), or the response was a cache hit (the bandit
      * never selected a provider for a cache hit, so startMs would be null too).
      */
-    private void reportReward(String decisionId, Long banditStartMs,
+    private void reportReward(RoutingOutcome outcome,
                                ChatCompletionResponse response, boolean cacheHit) {
-        if (rewardReporter == null || decisionId == null || cacheHit || response == null) {
+        if (outcome == null) {
             return;
         }
-        long latencyMs = banditStartMs != null
-                ? System.currentTimeMillis() - banditStartMs
-                : 0L;
-        String finishReason = (response.choices() != null && !response.choices().isEmpty())
-                ? response.choices().get(0).finishReason()
-                : null;
-        rewardReporter.reportAsync(decisionId, latencyMs, response.model(),
-                response.usage(), finishReason);
+        reportReward(outcome, System.currentTimeMillis() - outcome.callStartMs(), response, cacheHit);
     }
 
     /**
      * Overload that accepts a pre-computed latency (streaming path where elapsed is already known).
      */
-    private void reportReward(String decisionId, long latencyMs,
+    private void reportReward(RoutingOutcome outcome, long latencyMs,
                                ChatCompletionResponse response, boolean cacheHit) {
-        if (rewardReporter == null || decisionId == null || cacheHit || response == null) {
+        if (rewardReporter == null || outcome == null || outcome.decisionId() == null
+                || cacheHit || response == null) {
             return;
         }
-        String finishReason = (response.choices() != null && !response.choices().isEmpty())
-                ? response.choices().get(0).finishReason()
-                : null;
-        rewardReporter.reportAsync(decisionId, latencyMs, response.model(),
-                response.usage(), finishReason);
+        rewardReporter.reportAsync(outcome, latencyMs, response.model(), response.usage(),
+                (response.choices() != null && !response.choices().isEmpty())
+                        ? response.choices().get(0).finishReason()
+                        : null);
     }
 
     /** Whether the response was served from the semantic cache, read back from the {@code X-Cache} header. */
@@ -559,8 +546,7 @@ public class ChatCompletionsController {
         reactor.core.publisher.Flux<io.illg.gateway.api.dto.ChatChunk> streamFlux =
                 router.stream(request, requestHeaders, routing);
         final RoutingOutcome streamOutcome = routing.get();
-        final String streamDecisionId = streamOutcome != null ? streamOutcome.decisionId() : null;
-        final long   streamBanditStart = streamDecisionId != null
+        final long streamBanditStart = streamOutcome != null && streamOutcome.decisionId() != null
                 ? streamOutcome.callStartMs() : startMs.get();
 
         Disposable subscription = streamFlux
@@ -625,7 +611,7 @@ public class ChatCompletionsController {
                                     cacheService.store(request, assembled, tenantId, cc, tempMode, ctxMode);
                                     // Bandit reward: use full stream duration as the latency signal.
                                     long banditLatency = System.currentTimeMillis() - streamBanditStart;
-                                    reportReward(streamDecisionId, banditLatency, assembled, false);
+                                    reportReward(streamOutcome, banditLatency, assembled, false);
                                 }
                             } catch (IOException e) {
                                 log.debug("Could not send [DONE] marker: {}", e.getMessage());

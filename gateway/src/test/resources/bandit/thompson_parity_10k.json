@@ -1,0 +1,31 @@
+{
+  "_provenance": {
+    "generated_from_commit": "b0a4f64",
+    "generated_at": "2026-07-03T16:15:21.750048+00:00",
+    "generator": "policy-service/tests/gen_thompson_parity_fixture.py",
+    "regenerate_when": "the Python ThompsonSampler or numpy changes",
+    "command": "cd policy-service && uv run python tests/gen_thompson_parity_fixture.py",
+    "numpy_version": "2.4.6"
+  },
+  "posteriors": {
+    "openai:gpt-4o-mini": {
+      "alpha": 20.0,
+      "beta": 10.0
+    },
+    "anthropic:claude-haiku-4-5": {
+      "alpha": 10.0,
+      "beta": 20.0
+    },
+    "ollama:llama3.2": {
+      "alpha": 2.0,
+      "beta": 2.0
+    }
+  },
+  "draws": 10000,
+  "seed": 42,
+  "counts": {
+    "openai:gpt-4o-mini": 7349,
+    "anthropic:claude-haiku-4-5": 26,
+    "ollama:llama3.2": 2625
+  }
+}
