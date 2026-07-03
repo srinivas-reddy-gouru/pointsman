@@ -2,6 +2,8 @@ package io.illg.gateway.registry;
 
 import io.illg.gateway.registry.admin.RegistryModel;
 import io.illg.gateway.registry.admin.RegistryModelRepository;
+import io.illg.gateway.registry.admin.RegistryProvider;
+import io.illg.gateway.registry.admin.RegistryProviderRepository;
 import io.illg.gateway.registry.admin.RegistryVersionRepository;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -44,12 +46,14 @@ public class ModelRegistry {
     private final java.util.concurrent.atomic.AtomicBoolean yamlSupersededWarned =
             new java.util.concurrent.atomic.AtomicBoolean(false);
     private final RegistryModelRepository models;
+    private final RegistryProviderRepository providers;
     private final RegistryVersionRepository versions;
     private final RegistrySeed seed;
 
-    public ModelRegistry(RegistryModelRepository models, RegistryVersionRepository versions,
-                         RegistrySeed seed, MeterRegistry metrics) {
+    public ModelRegistry(RegistryModelRepository models, RegistryProviderRepository providers,
+                         RegistryVersionRepository versions, RegistrySeed seed, MeterRegistry metrics) {
         this.models = models;
+        this.providers = providers;
         this.versions = versions;
         this.seed = seed;
         // Convergence as a dashboard fact: every instance exports the version it is serving.
@@ -108,7 +112,7 @@ public class ModelRegistry {
                 return;
             }
             long version = versions.currentVersion().orElse(0L);
-            fresh = build(rows, version);
+            fresh = build(rows, providers.findAll(), version);
         } catch (RuntimeException reloadFailed) {
             RegistrySnapshot last = current.get();
             if (last == null) {
@@ -131,15 +135,31 @@ public class ModelRegistry {
         }
     }
 
-    /** Strict build: a bad row (regex, duplicate alias/model) fails the WHOLE reload → fail-static. */
-    private RegistrySnapshot build(List<RegistryModel> rows, long version) {
+    /** Strict build: a bad row (regex, duplicate alias/model, dangling FK) fails the reload → fail-static. */
+    private RegistrySnapshot build(List<RegistryModel> rows, List<RegistryProvider> providerRows,
+                                   long version) {
+        Map<java.util.UUID, RegistryProvider> providersById = new HashMap<>();
+        Map<String, RegistrySnapshot.ProviderEntry> providerEntries = new HashMap<>();
+        for (RegistryProvider p : providerRows) {
+            providersById.put(p.getId(), p);
+            providerEntries.put(p.getName(), new RegistrySnapshot.ProviderEntry(
+                    p.getName(), p.getAdapterType(), p.getBaseUrl(), p.getQuirks(), p.getExtraHeaders(),
+                    p.getTimeoutMs(), p.isEnabled(), credentialResolves(p.getCredentialRef())));
+        }
+
         Map<String, RegistrySnapshot.ModelEntry> byId = new HashMap<>();
         Map<String, String> aliasMap = new HashMap<>();
         List<RegistrySnapshot.RoutingPattern> patterns = new ArrayList<>();
 
         for (RegistryModel row : rows) {
+            RegistryProvider provider = providersById.get(row.getProviderId());
+            if (provider == null) {
+                // The V7 FK makes this impossible in Postgres; strict anyway (H2 create-drop has no FK).
+                throw new IllegalStateException("model '" + row.getModelId()
+                        + "' references provider id " + row.getProviderId() + " with no providers row");
+            }
             RegistrySnapshot.ModelEntry entry = new RegistrySnapshot.ModelEntry(
-                    row.getProviderName(), row.getModelId(), row.getInputPer1k(), row.getOutputPer1k(),
+                    provider.getName(), row.getModelId(), row.getInputPer1k(), row.getOutputPer1k(),
                     row.getContextWindow(), row.getMaxOutput(), row.getCapabilities(),
                     row.getFallbackModel(), row.getDeprecatedAt(), row.getTags());
             if (byId.put(row.getModelId(), entry) != null) {
@@ -159,10 +179,23 @@ public class ModelRegistry {
                 for (String p : row.getRoutingPatterns()) {
                     patterns.add(new RegistrySnapshot.RoutingPattern(
                             Pattern.compile(p, Pattern.CASE_INSENSITIVE),
-                            row.getProviderName(), row.getModelId()));
+                            provider.getName(), row.getModelId()));
                 }
             }
         }
-        return new RegistrySnapshot(version, byId, aliasMap, patterns, seed.providerFallbacks());
+        return new RegistrySnapshot(version, byId, aliasMap, patterns, seed.providerFallbacks(),
+                providerEntries);
+    }
+
+    /** Whether an {@code env:NAME} credential reference resolves RIGHT NOW — presence only, never the value. */
+    private static boolean credentialResolves(String credentialRef) {
+        if (credentialRef == null || credentialRef.isBlank()) {
+            return true;   // code-backed adapters own their credentials; nothing to check here
+        }
+        if (credentialRef.startsWith("env:")) {
+            String value = System.getenv(credentialRef.substring(4));
+            return value != null && !value.isBlank();
+        }
+        return false;      // unknown scheme = unresolvable (commit 4 validation rejects at write)
     }
 }

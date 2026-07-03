@@ -73,6 +73,7 @@ class RegistryPropagationTest {
     }
 
     @Autowired RegistryModelRepository models;
+    @Autowired io.illg.gateway.registry.admin.RegistryProviderRepository providerRepo;
     @Autowired RegistryVersionRepository versions;
     @Autowired PlatformTransactionManager txManager;
     @Autowired JdbcTemplate jdbc;
@@ -110,7 +111,9 @@ class RegistryPropagationTest {
     void aCommittedPriceChangeReachesEveryInstanceAndARolledBackOnePublishesNothing() throws Exception {
         // ── The registry starts serving: one enabled, priced model at version 1 ──
         tx.executeWithoutResult(s -> {
-            RegistryModel row = new RegistryModel("openai", "gpt-live");
+            var openai = providerRepo.save(
+                    new io.illg.gateway.registry.admin.RegistryProvider("openai", "openai"));
+            RegistryModel row = new RegistryModel(openai.getId(), "gpt-live");
             row.setInputPer1k(new BigDecimal("0.000150"));
             row.setOutputPer1k(new BigDecimal("0.000600"));
             row.setEnabled(true);
@@ -119,8 +122,8 @@ class RegistryPropagationTest {
         });
 
         // Two "gateway processes": own snapshot references, same Postgres, both subscribed.
-        ModelRegistry registryA = new ModelRegistry(models, versions, yamlSeed(), new SimpleMeterRegistry());
-        ModelRegistry registryB = new ModelRegistry(models, versions, yamlSeed(), new SimpleMeterRegistry());
+        ModelRegistry registryA = new ModelRegistry(models, providerRepo, versions, yamlSeed(), new SimpleMeterRegistry());
+        ModelRegistry registryB = new ModelRegistry(models, providerRepo, versions, yamlSeed(), new SimpleMeterRegistry());
         registryA.initialLoad();
         registryB.initialLoad();
         assertThat(priceOn(registryB)).isEqualByComparingTo("0.000150");   // B serves price P
@@ -138,7 +141,7 @@ class RegistryPropagationTest {
 
         // ── The centerpiece: control-plane write on A's path → B reflects P' , no restart, no TTL ──
         tx.executeWithoutResult(s -> {
-            RegistryModel row = models.findByProviderNameAndModelId("openai", "gpt-live").orElseThrow();
+            RegistryModel row = models.findAll().stream().filter(m -> m.getModelId().equals("gpt-live")).findFirst().orElseThrow();
             row.setInputPer1k(new BigDecimal("0.000999"));                 // price P'
             models.save(row);
             versions.bump();
@@ -158,7 +161,7 @@ class RegistryPropagationTest {
 
         // ── After-commit discipline: a rolled-back write publishes NOTHING and moves NO instance ──
         tx.executeWithoutResult(s -> {
-            RegistryModel row = models.findByProviderNameAndModelId("openai", "gpt-live").orElseThrow();
+            RegistryModel row = models.findAll().stream().filter(m -> m.getModelId().equals("gpt-live")).findFirst().orElseThrow();
             row.setInputPer1k(new BigDecimal("0.000111"));
             models.save(row);
             versions.bump();
@@ -170,7 +173,7 @@ class RegistryPropagationTest {
         assertThat(published.get()).as("rolled-back write must publish nothing").isEqualTo(1);
         assertThat(priceOn(registryB)).isEqualByComparingTo("0.000999");   // B unmoved
         assertThat(registryB.snapshot().version()).isEqualTo(2L);
-        assertThat(models.findByProviderNameAndModelId("openai", "gpt-live").orElseThrow()
+        assertThat(models.findAll().stream().filter(m -> m.getModelId().equals("gpt-live")).findFirst().orElseThrow()
                 .getInputPer1k()).isEqualByComparingTo("0.000999");        // and the DB rolled back
     }
 

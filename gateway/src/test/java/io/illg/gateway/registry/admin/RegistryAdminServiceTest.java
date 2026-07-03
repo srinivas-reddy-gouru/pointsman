@@ -10,7 +10,6 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -33,12 +32,22 @@ class RegistryAdminServiceTest {
 
     private final RegistryModelRepository models = mock(RegistryModelRepository.class);
     private final RegistryVersionRepository versions = mock(RegistryVersionRepository.class);
+    private static final java.util.UUID OPENAI_ID = java.util.UUID.randomUUID();
+
+    private final RegistryProviderRepository providerRepo = mock(RegistryProviderRepository.class);
     private final AdminAuditor auditor = mock(AdminAuditor.class);
     private final RegistryChangePublisher publisher = mock(RegistryChangePublisher.class);
 
     private final RegistryAdminService service = new RegistryAdminService(
-            models, versions, auditor, Optional.of(publisher),
-            Set.of("openai", "anthropic", "ollama"), true /* budget enforcement on */);
+            models, providerRepo, versions, auditor, Optional.of(publisher),
+            true /* budget enforcement on */);
+
+    {
+        // The three code providers exist as rows (V7 backfill); the service resolves name→row.
+        when(providerRepo.findByName("openai")).thenReturn(Optional.of(
+                TestIds.provider(OPENAI_ID, "openai", "openai")));
+        when(providerRepo.findByName("grok")).thenReturn(Optional.empty());
+    }
 
     // ── The six rejections ─────────────────────────────────────────────────────
 
@@ -53,7 +62,7 @@ class RegistryAdminServiceTest {
     void rejectsAnUnknownProviderName() {
         assertThatThrownBy(() -> service.create(req(b -> b.provider = "grok")))
                 .isInstanceOf(AdminException.class).hasMessageContaining("unknown provider_name")
-                .hasMessageContaining("Phase 2");   // dynamic providers are explicitly later
+                .hasMessageContaining("register the provider first");   // dynamic providers are explicitly later
         verify(models, never()).save(any());
     }
 
@@ -75,7 +84,7 @@ class RegistryAdminServiceTest {
 
     @Test
     void rejectsADuplicateAlias() {
-        RegistryModel other = new RegistryModel("openai", "gpt-existing");
+        RegistryModel other = new RegistryModel(OPENAI_ID, "gpt-existing");
         other.setAliases(List.of("fast-model"));
         when(models.findAll()).thenReturn(List.of(other));
 

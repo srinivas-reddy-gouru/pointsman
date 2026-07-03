@@ -1,6 +1,5 @@
 package io.illg.gateway.registry.admin;
 
-import io.illg.gateway.routing.LlmProvider;
 import io.illg.gateway.registry.RegistryChangePublisher;
 import io.illg.gateway.tenancy.AdminAuditor;
 import io.illg.gateway.tenancy.AdminException;
@@ -41,93 +40,97 @@ public class RegistryAdminService {
     private static final Pattern MODEL_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:/\\-]{0,199}$");
 
     private final RegistryModelRepository models;
+    private final RegistryProviderRepository providers;
     private final RegistryVersionRepository versions;
     private final AdminAuditor auditor;
     private final Optional<RegistryChangePublisher> publisher;   // absent when Redis is disabled
-    private final Set<String> knownProviders;
     private final boolean budgetEnforcementOn;
 
-    @org.springframework.beans.factory.annotation.Autowired
     public RegistryAdminService(RegistryModelRepository models,
+                                RegistryProviderRepository providers,
                                 RegistryVersionRepository versions,
                                 AdminAuditor auditor,
                                 Optional<RegistryChangePublisher> publisher,
-                                List<LlmProvider> providers,
                                 @Value("${illg.auth.require-virtual-key:true}") boolean budgetEnforcementOn) {
-        this(models, versions, auditor, publisher,
-                providers.stream().map(LlmProvider::name).collect(Collectors.toUnmodifiableSet()),
-                budgetEnforcementOn);
-    }
-
-    RegistryAdminService(RegistryModelRepository models, RegistryVersionRepository versions,
-                         AdminAuditor auditor, Optional<RegistryChangePublisher> publisher,
-                         Set<String> knownProviders, boolean budgetEnforcementOn) {
         this.models = models;
+        this.providers = providers;
         this.versions = versions;
         this.auditor = auditor;
         this.publisher = publisher;
-        this.knownProviders = knownProviders;
         this.budgetEnforcementOn = budgetEnforcementOn;
     }
 
     @Transactional(readOnly = true)
     public List<RegistryModelResponse> list() {
-        return models.findAll().stream().map(RegistryModelResponse::of).toList();
+        Map<UUID, String> names = providerNames();
+        return models.findAll().stream().map(m -> RegistryModelResponse.of(m, names)).toList();
     }
 
     @Transactional
     public RegistryModelResponse create(RegistryModelRequest req) {
-        validate(req, null);
-        if (models.findByProviderNameAndModelId(req.providerName(), req.modelId()).isPresent()) {
+        RegistryProvider provider = validate(req, null);
+        if (models.findByProviderIdAndModelId(provider.getId(), req.modelId()).isPresent()) {
             throw AdminException.conflict("model '" + req.modelId() + "' already exists for provider '"
                     + req.providerName() + "'");
         }
-        RegistryModel row = apply(new RegistryModel(req.providerName(), req.modelId()), req);
+        RegistryModel row = apply(new RegistryModel(provider.getId(), req.modelId()), req);
         models.save(row);
-        return mutated(row, "registry.model.create");
+        return mutated(row, provider, "registry.model.create");
     }
 
     @Transactional
     public RegistryModelResponse update(UUID id, RegistryModelRequest req) {
         RegistryModel row = models.findById(id)
                 .orElseThrow(() -> AdminException.notFound("no registry model " + id));
-        validate(req, row.getId());
-        row.setProviderName(req.providerName());
+        RegistryProvider provider = validate(req, row.getId());
+        row.setProviderId(provider.getId());
         row.setModelId(req.modelId());
         apply(row, req);
         row.touch();
         models.save(row);
-        return mutated(row, "registry.model.update");
+        return mutated(row, provider, "registry.model.update");
     }
 
     @Transactional
     public void delete(UUID id) {
         RegistryModel row = models.findById(id)
                 .orElseThrow(() -> AdminException.notFound("no registry model " + id));
+        RegistryProvider provider = providers.findById(row.getProviderId()).orElse(null);
         models.delete(row);
-        mutated(row, "registry.model.delete");
+        mutated(row, provider, "registry.model.delete");
     }
 
     /** The shared tail of every mutation: bump (same tx) → audit (same tx) → after-commit publish. */
-    private RegistryModelResponse mutated(RegistryModel row, String action) {
+    private RegistryModelResponse mutated(RegistryModel row, RegistryProvider provider, String action) {
         versions.bump();
         long version = versions.currentVersion().orElse(0L);
-        auditor.record(action, "registry_model", row.getId(), detail(row, version));
+        String providerName = provider != null ? provider.getName() : null;
+        auditor.record(action, "registry_model", row.getId(), detail(row, providerName, version));
         publisher.ifPresent(p -> p.publishChanged(version));
-        return RegistryModelResponse.of(row);
+        return RegistryModelResponse.of(row, providerName);
+    }
+
+    private Map<UUID, String> providerNames() {
+        Map<UUID, String> names = new LinkedHashMap<>();
+        for (RegistryProvider p : providers.findAll()) {
+            names.put(p.getId(), p.getName());
+        }
+        return names;
     }
 
     // ── Validation — the write-time fail-fast ─────────────────────────────────
 
-    private void validate(RegistryModelRequest req, UUID selfId) {
+    /** @return the resolved provider row — every model must bind to an existing {@code providers} row. */
+    private RegistryProvider validate(RegistryModelRequest req, UUID selfId) {
         if (req.modelId() == null || !MODEL_ID.matcher(req.modelId()).matches()) {
             throw AdminException.badRequest("malformed model_id '" + req.modelId()
                     + "' — letters/digits then [A-Za-z0-9._:/-], max 200 chars");
         }
-        if (req.providerName() == null || !knownProviders.contains(req.providerName())) {
+        RegistryProvider provider = req.providerName() == null ? null
+                : providers.findByName(req.providerName()).orElse(null);
+        if (provider == null) {
             throw AdminException.badRequest("unknown provider_name '" + req.providerName()
-                    + "' — must match a registered code provider " + knownProviders
-                    + " (dynamic providers are Phase 2)");
+                    + "' — must name an existing providers row (register the provider first)");
         }
         if (req.routingPatterns() != null) {
             for (String pattern : req.routingPatterns()) {
@@ -182,6 +185,7 @@ public class RegistryAdminService {
                 }
             }
         }
+        return provider;
     }
 
     private static RegistryModel apply(RegistryModel row, RegistryModelRequest req) {
@@ -199,9 +203,9 @@ public class RegistryAdminService {
         return row;
     }
 
-    private static Map<String, Object> detail(RegistryModel row, long version) {
+    private static Map<String, Object> detail(RegistryModel row, String providerName, long version) {
         Map<String, Object> d = new LinkedHashMap<>();
-        d.put("provider", row.getProviderName());
+        d.put("provider", providerName);
         d.put("model_id", row.getModelId());
         d.put("enabled", row.isEnabled());
         d.put("registry_version", version);

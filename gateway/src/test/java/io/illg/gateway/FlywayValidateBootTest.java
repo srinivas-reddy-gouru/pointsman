@@ -81,13 +81,16 @@ class FlywayValidateBootTest {
     @Autowired
     io.illg.gateway.registry.admin.RegistryVersionRepository registryVersions;
 
+    @Autowired
+    io.illg.gateway.registry.admin.RegistryProviderRepository registryProviders;
+
     @Test
     void flywayMigratesAndValidateAcceptsAndTheSchemaServesTheIdentityPath() {
         // Flyway applied both baselines (the context booting at all means validate accepted them).
         List<String> applied = jdbc.queryForList(
                 "select version from flyway_schema_history where success order by installed_rank",
                 String.class);
-        assertThat(applied).containsExactly("1", "2", "3", "4", "5", "6");
+        assertThat(applied).containsExactly("1", "2", "3", "4", "5", "6", "7");
 
         // The migrated schema serves the real path: exotic column types round-trip.
         Organization org = admin.createOrganization("boot-proof",
@@ -119,7 +122,8 @@ class FlywayValidateBootTest {
         // The registry's control-plane row exercises every V6 column type on the REAL migrated
         // schema: JSONB capabilities, TEXT[] aliases/patterns/tags, NUMERIC(12,6) prices,
         // TIMESTAMPTZ deprecation — if the entity and V6 disagree, validate already failed the boot.
-        var row = new io.illg.gateway.registry.admin.RegistryModel("openai", "gpt-boot-proof");
+        var openai = registryProviders.findByName("openai").orElseThrow();   // V7 backfilled it
+        var row = new io.illg.gateway.registry.admin.RegistryModel(openai.getId(), "gpt-boot-proof");
         row.setAliases(List.of("gpt-boot-proof-latest", "boot-proof"));
         row.setInputPer1k(new BigDecimal("0.000150"));
         row.setOutputPer1k(new BigDecimal("0.000600"));
@@ -133,7 +137,7 @@ class FlywayValidateBootTest {
         row.setTags(List.of("boot", "proof"));
         registryModels.saveAndFlush(row);
 
-        var back = registryModels.findByProviderNameAndModelId("openai", "gpt-boot-proof").orElseThrow();
+        var back = registryModels.findByProviderIdAndModelId(openai.getId(), "gpt-boot-proof").orElseThrow();
         assertThat(back.getAliases()).containsExactly("gpt-boot-proof-latest", "boot-proof"); // TEXT[]
         assertThat(back.getInputPer1k()).isEqualByComparingTo("0.000150");                    // NUMERIC(12,6)
         assertThat(back.getOutputPer1k()).isEqualByComparingTo("0.000600");
@@ -146,11 +150,28 @@ class FlywayValidateBootTest {
 
         // UNIQUE(provider_name, model_id) is live constraint-level truth on the migrated schema.
         assertThatThrownBy(() -> registryModels.saveAndFlush(
-                new io.illg.gateway.registry.admin.RegistryModel("openai", "gpt-boot-proof")))
+                new io.illg.gateway.registry.admin.RegistryModel(openai.getId(), "gpt-boot-proof")))
                 .isInstanceOf(DataIntegrityViolationException.class);
 
         // V6 seeded the single-row version counter at 0 — the not-yet-mutated baseline.
         assertThat(registryVersions.currentVersion()).contains(0L);
+
+        // V7: the providers row round-trips its JSONB quirks + exotic columns, and the three code
+        // providers were backfilled by the migration.
+        var prov = new io.illg.gateway.registry.admin.RegistryProvider("deepseek-boot", "openai_compatible");
+        prov.setBaseUrl("https://api.deepseek.com");
+        prov.setCredentialRef("env:DEEPSEEK_API_KEY");
+        prov.setQuirks(Map.of("reasoningField", "reasoning_content", "maxTokensField", "max_tokens"));
+        prov.setExtraHeaders(Map.of("X-Title", "illg"));
+        prov.setTimeoutMs(30_000);
+        registryProviders.saveAndFlush(prov);
+        var backProv = registryProviders.findByName("deepseek-boot").orElseThrow();
+        assertThat(backProv.getQuirks()).containsEntry("reasoningField", "reasoning_content");  // JSONB
+        assertThat(backProv.getExtraHeaders()).containsEntry("X-Title", "illg");
+        assertThat(backProv.getBaseUrl()).isEqualTo("https://api.deepseek.com");
+        assertThat(registryProviders.findByName("openai")).isPresent();     // V7 backfill
+        assertThat(registryProviders.findByName("anthropic")).isPresent();
+        assertThat(registryProviders.findByName("ollama")).isPresent();
     }
 
     @Test

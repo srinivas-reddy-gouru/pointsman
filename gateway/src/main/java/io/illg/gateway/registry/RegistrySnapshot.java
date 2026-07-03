@@ -23,16 +23,19 @@ import java.util.regex.Pattern;
  * @param aliases           alias → canonical model id
  * @param routingPatterns   compiled patterns in declaration order; DB-row patterns name their model,
  *                          yaml-rule patterns name only a provider ({@code modelId} null)
- * @param providerFallbacks provider name → its substitute model for the fallback chain. Phase 1
- *                          sources this from yaml in BOTH build paths (a per-provider setting has no
- *                          home in the {@code models} table; Phase 2's providers table takes it over)
+ * @param providerFallbacks provider name → its substitute model for the fallback chain (still
+ *                          yaml-sourced this phase; a dedicated column is a Phase 2+ follow-up)
+ * @param providers         provider name → entry (Phase 2): adapter type, base_url, quirks, and
+ *                          credential PRESENCE — the snapshot never carries a secret, only whether
+ *                          the referenced env var resolved at build time
  */
 public record RegistrySnapshot(
         long version,
         Map<String, ModelEntry> models,
         Map<String, String> aliases,
         List<RoutingPattern> routingPatterns,
-        Map<String, String> providerFallbacks) {
+        Map<String, String> providerFallbacks,
+        Map<String, ProviderEntry> providers) {
 
     /** Marks a yaml-seeded snapshot (DB unreachable or registry empty). */
     public static final long SEED_VERSION = -1L;
@@ -42,6 +45,29 @@ public record RegistrySnapshot(
         aliases = Map.copyOf(aliases);
         routingPatterns = List.copyOf(routingPatterns);
         providerFallbacks = Map.copyOf(providerFallbacks);
+        providers = Map.copyOf(providers);
+    }
+
+    /**
+     * Everything the data plane needs to know about one provider — a plain value, no JPA, and
+     * NEVER the credential itself: {@code credentialPresent} records whether the {@code env:} ref
+     * resolved when the snapshot was built, so routing/health can reason about it without a secret
+     * ever entering the snapshot.
+     */
+    public record ProviderEntry(
+            String name,
+            String adapterType,
+            String baseUrl,
+            Map<String, Object> quirks,
+            Map<String, Object> extraHeaders,
+            Integer timeoutMs,
+            boolean enabled,
+            boolean credentialPresent) {
+
+        public ProviderEntry {
+            quirks = quirks == null ? Map.of() : Map.copyOf(quirks);
+            extraHeaders = extraHeaders == null ? Map.of() : Map.copyOf(extraHeaders);
+        }
     }
 
     /** Everything the data plane needs to know about one model — a plain value, no JPA. */

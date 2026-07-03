@@ -5,6 +5,9 @@ import io.illg.gateway.config.ModelAliasProperties;
 import io.illg.gateway.config.ProviderProperties;
 import io.illg.gateway.config.RoutingProperties;
 import io.illg.gateway.registry.admin.RegistryModel;
+import io.illg.gateway.registry.admin.RegistryProvider;
+import io.illg.gateway.registry.admin.RegistryProviderRepository;
+import io.illg.gateway.registry.admin.TestIds;
 import io.illg.gateway.registry.admin.RegistryModelRepository;
 import io.illg.gateway.registry.admin.RegistryVersionRepository;
 import io.illg.gateway.tenancy.PricingProperties;
@@ -30,14 +33,19 @@ import static org.mockito.Mockito.when;
  */
 class ModelRegistryTest {
 
+    private static final java.util.UUID OPENAI_ID = java.util.UUID.randomUUID();
+
     private final RegistryModelRepository models = mock(RegistryModelRepository.class);
+    private final RegistryProviderRepository providerRepo = mock(RegistryProviderRepository.class);
     private final RegistryVersionRepository versions = mock(RegistryVersionRepository.class);
     private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
     private ModelRegistry registry;
 
     @BeforeEach
     void wire() {
-        registry = new ModelRegistry(models, versions, yamlSeed(), metrics);
+        when(providerRepo.findAll()).thenReturn(List.of(
+                TestIds.provider(OPENAI_ID, "openai", "openai")));
+        registry = new ModelRegistry(models, providerRepo, versions, yamlSeed(), metrics);
     }
 
     // ── The healthy path ──────────────────────────────────────────────────────
@@ -170,7 +178,7 @@ class ModelRegistryTest {
 
     /** One healthy control-plane row: priced, aliased, patterned. */
     private static RegistryModel dbRow() {
-        RegistryModel row = new RegistryModel("openai", "gpt-db");
+        RegistryModel row = new RegistryModel(OPENAI_ID, "gpt-db");
         row.setAliases(List.of("db-alias"));
         row.setInputPer1k(new BigDecimal("0.000150"));
         row.setOutputPer1k(new BigDecimal("0.000600"));

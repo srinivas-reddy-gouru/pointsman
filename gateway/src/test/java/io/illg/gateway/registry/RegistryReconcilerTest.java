@@ -5,6 +5,9 @@ import io.illg.gateway.config.ModelAliasProperties;
 import io.illg.gateway.config.ProviderProperties;
 import io.illg.gateway.config.RoutingProperties;
 import io.illg.gateway.registry.admin.RegistryModel;
+import io.illg.gateway.registry.admin.RegistryProvider;
+import io.illg.gateway.registry.admin.RegistryProviderRepository;
+import io.illg.gateway.registry.admin.TestIds;
 import io.illg.gateway.registry.admin.RegistryModelRepository;
 import io.illg.gateway.registry.admin.RegistryVersionRepository;
 import io.illg.gateway.tenancy.PricingProperties;
@@ -32,14 +35,19 @@ import static org.mockito.Mockito.when;
  */
 class RegistryReconcilerTest {
 
+    private static final java.util.UUID OPENAI_ID = java.util.UUID.randomUUID();
+
     private final RegistryModelRepository models = mock(RegistryModelRepository.class);
+    private final RegistryProviderRepository providerRepo = mock(RegistryProviderRepository.class);
     private final RegistryVersionRepository versions = mock(RegistryVersionRepository.class);
     private ModelRegistry registry;
     private RegistryReconciler reconciler;
 
     @BeforeEach
     void wire() {
-        registry = new ModelRegistry(models, versions, seed(), new SimpleMeterRegistry());
+        when(providerRepo.findAll()).thenReturn(List.of(
+                TestIds.provider(OPENAI_ID, "openai", "openai")));
+        registry = new ModelRegistry(models, providerRepo, versions, seed(), new SimpleMeterRegistry());
         reconciler = new RegistryReconciler(registry, versions);
     }
 
@@ -112,7 +120,7 @@ class RegistryReconcilerTest {
     }
 
     private static RegistryModel row(String id, String price) {
-        RegistryModel row = new RegistryModel("openai", id);
+        RegistryModel row = new RegistryModel(OPENAI_ID, id);
         row.setInputPer1k(new BigDecimal(price));
         row.setOutputPer1k(new BigDecimal("0.000600"));
         row.setEnabled(true);
