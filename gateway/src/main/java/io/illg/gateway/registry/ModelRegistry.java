@@ -43,6 +43,8 @@ public class ModelRegistry {
     private static final Logger log = LoggerFactory.getLogger(ModelRegistry.class);
 
     private final AtomicReference<RegistrySnapshot> current = new AtomicReference<>();
+    private final java.util.List<Runnable> swapListeners =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
     private final java.util.concurrent.atomic.AtomicBoolean yamlSupersededWarned =
             new java.util.concurrent.atomic.AtomicBoolean(false);
     private final RegistryModelRepository models;
@@ -71,6 +73,24 @@ public class ModelRegistry {
         return current.get();
     }
 
+    /**
+     * Runs after every snapshot change (seed set or reload swap). Listener failures are contained —
+     * the swap itself already happened and must not be undone by an observer.
+     */
+    public void addSwapListener(Runnable listener) {
+        swapListeners.add(listener);
+    }
+
+    private void notifySwapListeners() {
+        for (Runnable listener : swapListeners) {
+            try {
+                listener.run();
+            } catch (RuntimeException e) {
+                log.warn("registry swap listener failed (ignored): {}", e.toString());
+            }
+        }
+    }
+
     @PostConstruct
     void initialLoad() {
         try {
@@ -81,6 +101,7 @@ public class ModelRegistry {
                     + "(*Properties). The gateway serves the yaml catalog until a reload succeeds. "
                     + "Cause: {}", firstLoadFailed.toString());
             current.set(seed.build());
+            notifySwapListeners();
         }
     }
 
@@ -100,7 +121,9 @@ public class ModelRegistry {
                     log.warn("Model registry has no enabled rows — the data plane stays on the yaml "
                             + "seed (gateway.registry.version = -1). Add models via the registry "
                             + "admin API to take over from yaml.");
-                    current.compareAndSet(null, seed.build());
+                    if (current.compareAndSet(null, seed.build())) {
+                        notifySwapListeners();
+                    }
                 } else {
                     // Rows existed before and are gone now: keep serving the last good snapshot —
                     // an accidental registry wipe must not un-route every model in flight.
@@ -124,6 +147,7 @@ public class ModelRegistry {
             return;
         }
         RegistrySnapshot previous = current.getAndSet(fresh);
+        notifySwapListeners();
         log.info("Model registry snapshot swapped: version {} → {} ({} models, {} aliases, {} patterns)",
                 previous == null ? "none" : previous.version(), fresh.version(),
                 fresh.models().size(), fresh.aliases().size(), fresh.routingPatterns().size());
@@ -144,7 +168,8 @@ public class ModelRegistry {
             providersById.put(p.getId(), p);
             providerEntries.put(p.getName(), new RegistrySnapshot.ProviderEntry(
                     p.getName(), p.getAdapterType(), p.getBaseUrl(), p.getQuirks(), p.getExtraHeaders(),
-                    p.getTimeoutMs(), p.isEnabled(), credentialResolves(p.getCredentialRef())));
+                    p.getTimeoutMs(), p.isEnabled(), p.getCredentialRef(),
+                    credentialResolves(p.getCredentialRef())));
         }
 
         Map<String, RegistrySnapshot.ModelEntry> byId = new HashMap<>();

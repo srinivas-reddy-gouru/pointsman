@@ -50,7 +50,8 @@ public record RegistrySnapshot(
 
     /**
      * Everything the data plane needs to know about one provider — a plain value, no JPA, and
-     * NEVER the credential itself: {@code credentialPresent} records whether the {@code env:} ref
+     * NEVER the credential itself: {@code credentialRef} is the POINTER (e.g. {@code env:NAME} — not
+     * a secret), and {@code credentialPresent} records whether that ref
      * resolved when the snapshot was built, so routing/health can reason about it without a secret
      * ever entering the snapshot.
      */
@@ -62,6 +63,7 @@ public record RegistrySnapshot(
             Map<String, Object> extraHeaders,
             Integer timeoutMs,
             boolean enabled,
+            String credentialRef,
             boolean credentialPresent) {
 
         public ProviderEntry {
