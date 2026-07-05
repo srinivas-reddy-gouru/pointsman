@@ -65,7 +65,8 @@ class CacheServiceTest {
         this.registry = new SimpleMeterRegistry();
         return new CacheService(props, extractor, fps, l1, l2, new SingleFlight(60_000), tempPolicy,
                 contextResolver, registry, CacheHitSampler.disabled(),
-                io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry.ofDefaults(), true, 100);
+                io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry.ofDefaults(),
+                io.illg.gateway.observability.GatewayTracing.disabled(), true, 100);
     }
 
     private CacheService newService() {
@@ -88,7 +89,8 @@ class CacheServiceTest {
         return new CacheService(props, extractor, List.of(new TextFingerprinter()),
                 new ExactMatchCache(props, true), l2, new SingleFlight(60_000),
                 new TemperatureCachePolicy(env, props), ctx, new SimpleMeterRegistry(), CacheHitSampler.disabled(),
-                io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry.ofDefaults(), true, 100);
+                io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry.ofDefaults(),
+                io.illg.gateway.observability.GatewayTracing.disabled(), true, 100);
     }
 
     private static CacheProperties props(boolean enabled, boolean allowNondetSemantic) {

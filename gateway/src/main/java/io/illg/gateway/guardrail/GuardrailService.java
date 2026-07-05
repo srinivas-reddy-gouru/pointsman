@@ -37,14 +37,17 @@ public class GuardrailService {
 
     private final boolean allowRequestOverride;
     private final GuardrailAuditor auditor;
+    private final io.illg.gateway.observability.GatewayTracing tracing;
 
     public GuardrailService(List<Guardrail> guardrails,
                             MeterRegistry metrics,
                             GuardrailAuditor auditor,
+                            io.illg.gateway.observability.GatewayTracing tracing,
                             @Value("${illg.guardrails.enabled:true}") boolean enabled,
                             @Value("${illg.guardrails.allow-request-override:false}") boolean allowRequestOverride) {
         this.metrics = metrics;
         this.auditor = auditor;
+        this.tracing = tracing;
         this.enabled = enabled;
         this.allowRequestOverride = allowRequestOverride;
         this.inputChain = sortedFor(guardrails, Stage.INPUT);
@@ -114,6 +117,13 @@ public class GuardrailService {
         if (!enabled) {
             return request;
         }
+        // The guardrail.input span covers the whole chain walk; a Block's
+        // GuardrailViolationException error-marks it on the way out.
+        return tracing.in("guardrail.input", span -> applyInputChain(request, tenantId, override));
+    }
+
+    private ChatCompletionRequest applyInputChain(ChatCompletionRequest request, String tenantId,
+                                                  GuardrailOverride override) {
         ChatCompletionRequest current = request;
         for (Guardrail g : inputChain) {
             if (!g.enabled()) {
@@ -159,6 +169,12 @@ public class GuardrailService {
         if (!enabled) {
             return response;
         }
+        return tracing.in("guardrail.output", span -> applyOutputChain(response, request, tenantId, override));
+    }
+
+    private ChatCompletionResponse applyOutputChain(ChatCompletionResponse response,
+                                                    ChatCompletionRequest request, String tenantId,
+                                                    GuardrailOverride override) {
         ChatCompletionResponse current = response;
         for (Guardrail g : outputChain) {
             if (!g.enabled()) {

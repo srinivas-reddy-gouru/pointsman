@@ -151,7 +151,8 @@ class CacheReplayBenchmarkTest {
         return new CacheService(props, extractor, fps, l1, l2,
                 new io.illg.gateway.cache.SingleFlight(60_000), tempPolicy, contextResolver,
                 new SimpleMeterRegistry(), io.illg.gateway.cache.CacheHitSampler.disabled(),
-                io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry.ofDefaults(), true, 100);
+                io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry.ofDefaults(),
+                io.illg.gateway.observability.GatewayTracing.disabled(), true, 100);
     }
 
     private static CacheProperties props() {

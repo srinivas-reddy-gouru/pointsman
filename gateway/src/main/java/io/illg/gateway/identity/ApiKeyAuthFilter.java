@@ -51,13 +51,16 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
     private final ObjectMapper objectMapper;
     private final boolean requireKey;
     private final IdentityBundle anonymousIdentity;   // used only when requireKey == false
+    private final io.illg.gateway.observability.GatewayTracing tracing;
 
     public ApiKeyAuthFilter(IdentityResolver resolver, ObjectMapper objectMapper,
-                            boolean requireKey, IdentityBundle anonymousIdentity) {
+                            boolean requireKey, IdentityBundle anonymousIdentity,
+                            io.illg.gateway.observability.GatewayTracing tracing) {
         this.resolver = resolver;
         this.objectMapper = objectMapper;
         this.requireKey = requireKey;
         this.anonymousIdentity = anonymousIdentity;
+        this.tracing = tracing;
     }
 
     @Override
@@ -68,47 +71,62 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
-        String rawKey = extractBearer(request.getHeader(HttpHeaders.AUTHORIZATION));
+        // The auth SPAN covers only the auth decision (extract → resolve → outcome); the downstream
+        // chain runs OUTSIDE it, so cache/route/provider spans are siblings under the server span,
+        // never nested inside "auth". Rejections write their error inside the span (the outcome IS
+        // the auth work); acceptance continues the chain after the span has closed.
+        IdentityBundle identity = tracing.in("auth", span -> {
+            String rawKey = extractBearer(request.getHeader(HttpHeaders.AUTHORIZATION));
 
-        // ── No credential ────────────────────────────────────────────────────────
-        if (rawKey == null) {
-            if (requireKey) {
-                writeError(response, HttpStatus.UNAUTHORIZED, "authentication_error",
-                        io.illg.gateway.exception.ErrorCodes.INVALID_API_KEY,
-                        "Missing API key. Provide a key as 'Authorization: Bearer sk-illg-...'.");
-                return;
+            // ── No credential ────────────────────────────────────────────────────
+            if (rawKey == null) {
+                if (requireKey) {
+                    io.illg.gateway.observability.GatewayTracing.tag(span, "illg.auth.outcome", "rejected_missing_key");
+                    writeErrorUnchecked(response, HttpStatus.UNAUTHORIZED, "authentication_error",
+                            io.illg.gateway.exception.ErrorCodes.INVALID_API_KEY,
+                            "Missing API key. Provide a key as 'Authorization: Bearer sk-illg-...'.");
+                    return null;
+                }
+                // No-auth mode: keyless traffic runs as the shared anonymous standalone identity.
+                io.illg.gateway.observability.GatewayTracing.tag(span, "illg.auth.outcome", "anonymous");
+                return anonymousIdentity;
             }
-            // No-auth mode: keyless traffic runs as the shared anonymous standalone identity.
-            authenticateAs(anonymousIdentity, request, response, filterChain);
-            return;
-        }
 
-        // ── Present credential — resolve ONCE ────────────────────────────────────
-        Optional<IdentityBundle> resolved;
-        try {
-            resolved = resolver.resolve(rawKey);
-        } catch (RuntimeException infraDown) {
-            // Identity store (Postgres/Redis) unavailable → 503, NOT 401. The load-bearing distinction:
-            // a DB outage must degrade to "retry later", never "your key is invalid".
-            log.warn("Identity resolution failed (infra) — returning 503: {}", infraDown.toString());
-            writeError(response, HttpStatus.SERVICE_UNAVAILABLE, "service_unavailable", null,
-                    "Authentication is temporarily unavailable. Please retry shortly.");
-            return;
-        }
+            // ── Present credential — resolve ONCE ────────────────────────────────
+            Optional<IdentityBundle> resolved;
+            try {
+                resolved = resolver.resolve(rawKey);
+            } catch (RuntimeException infraDown) {
+                // Identity store (Postgres/Redis) unavailable → 503, NOT 401. The load-bearing
+                // distinction: a DB outage must degrade to "retry later", never "your key is invalid".
+                log.warn("Identity resolution failed (infra) — returning 503: {}", infraDown.toString());
+                io.illg.gateway.observability.GatewayTracing.tag(span, "illg.auth.outcome", "unavailable");
+                writeErrorUnchecked(response, HttpStatus.SERVICE_UNAVAILABLE, "service_unavailable", null,
+                        "Authentication is temporarily unavailable. Please retry shortly.");
+                return null;
+            }
 
-        if (resolved.isEmpty()) {                       // unknown key (present but not found)
-            writeError(response, HttpStatus.UNAUTHORIZED, "authentication_error",
-                    io.illg.gateway.exception.ErrorCodes.INVALID_API_KEY, "Invalid API key.");
-            return;
+            if (resolved.isEmpty()) {                   // unknown key (present but not found)
+                io.illg.gateway.observability.GatewayTracing.tag(span, "illg.auth.outcome", "rejected_invalid_key");
+                writeErrorUnchecked(response, HttpStatus.UNAUTHORIZED, "authentication_error",
+                        io.illg.gateway.exception.ErrorCodes.INVALID_API_KEY, "Invalid API key.");
+                return null;
+            }
+            IdentityBundle bundle = resolved.get();
+            if (!bundle.active()) {                     // revoked / expired / suspended-or-missing parent
+                io.illg.gateway.observability.GatewayTracing.tag(span, "illg.auth.outcome", "rejected_inactive_key");
+                writeErrorUnchecked(response, HttpStatus.UNAUTHORIZED, "authentication_error",
+                        io.illg.gateway.exception.ErrorCodes.INVALID_API_KEY,
+                        "Revoked, expired, or suspended API key.");
+                return null;
+            }
+            io.illg.gateway.observability.GatewayTracing.tag(span, "illg.auth.outcome", "authenticated");
+            return bundle;
+        });
+
+        if (identity != null) {
+            authenticateAs(identity, request, response, filterChain);
         }
-        IdentityBundle identity = resolved.get();
-        if (!identity.active()) {                       // revoked / expired / suspended-or-missing parent
-            writeError(response, HttpStatus.UNAUTHORIZED, "authentication_error",
-                    io.illg.gateway.exception.ErrorCodes.INVALID_API_KEY,
-                    "Revoked, expired, or suspended API key.");
-            return;
-        }
-        authenticateAs(identity, request, response, filterChain);
     }
 
     /** Attaches the identity to the SecurityContext + the cache namespace to the MDC, then continues. */
@@ -116,6 +134,10 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
                                 HttpServletResponse response, FilterChain filterChain)
             throws ServletException, IOException {
         MDC.put(RequestCorrelationFilter.MDC_TENANT_ID, namespace(identity));   // cache scope (invariant #2)
+        // Request-level enrichment on the SERVER span (the tree's root): the human-friendly
+        // correlation id and the tenant scope — the trace and the X-Request-ID logs cross-link.
+        tracing.tagCurrent("illg.request.id", MDC.get(RequestCorrelationFilter.MDC_REQUEST_ID));
+        tracing.tagCurrent("illg.tenant", namespace(identity));
         SecurityContext context = SecurityContextHolder.createEmptyContext();
         context.setAuthentication(new ApiKeyAuthentication(identity));
         SecurityContextHolder.setContext(context);
@@ -147,5 +169,15 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         objectMapper.writeValue(response.getWriter(),
                 io.illg.gateway.api.ErrorEnvelope.of(message, type, null, code));
+    }
+
+    /** {@link #writeError} for use inside the auth span's lambda (no checked IOException). */
+    private void writeErrorUnchecked(HttpServletResponse response, HttpStatus status, String type,
+                                     String code, String message) {
+        try {
+            writeError(response, status, type, code, message);
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
     }
 }

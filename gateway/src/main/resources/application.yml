@@ -52,6 +52,14 @@ spring:
     # causing 60+ second waits before the client gets any error response.
     retry:
       max-attempts: 1
+    chat:
+      observations:
+        # Pinned FALSE deliberately — do not flip these. Spring AI's own content handlers log the
+        # FULL prompt/completion with no length cap. The governed knob is
+        # illg.observability.otel.capture-content, which logs the same content trace-correlated
+        # but BYTE-CAPPED (see OtelTracingConfig). One flag, one capped path, for all signals.
+        log-prompt: false
+        log-completion: false
     openai:
       api-key: ${OPENAI_API_KEY:}
       base-url: ${OPENAI_BASE_URL:https://api.openai.com}
@@ -70,8 +78,12 @@ management:
   endpoints:
     web:
       exposure:
-        # refresh + (writable) env are Spring Cloud endpoints used to retune the cache cosine
-        # threshold at runtime without a restart — secure/network-restrict these in production.
+        # SECURITY: these endpoints MUST be network-restricted or authenticated in production.
+        # /actuator/prometheus exposes operational metrics (LiteLLM shipped its equivalent
+        # unauthenticated — CVE-2024-6825 era finding, CVSS 6.5); /actuator/env (writable here for
+        # runtime cache-threshold retuning) and /actuator/refresh can CHANGE runtime config. Bind
+        # the management port to an internal interface, put it behind the admin auth proxy, or
+        # firewall it — never expose it on the data-plane ingress.
         include: health,info,prometheus,metrics,refresh,env
   endpoint:
     health:
@@ -84,9 +96,39 @@ management:
       export:
         enabled: true   # Boot 3 property name (management.metrics.export.* was the Boot 2 spelling)
 
+  # ── Tracing (the P1 trace layer — docs/observability-model.md) ─────────────
+  # Boot's tracing autoconfig owns the pipeline; we configure, never hand-build: async
+  # BatchSpanProcessor (span creation stays in-memory on the hot path; durability happens on the
+  # batch thread — never SimpleSpanProcessor in main code), W3C traceparent propagation (an inbound
+  # traceparent nests our tree inside the caller's trace; absent ⇒ we are the root), and the OTLP
+  # exporter. management.tracing.enabled mirrors illg.observability.otel.enabled: OFF removes
+  # every exporter and all propagation (no OTLP connection, ever). Boot 3.5 deliberately keeps the
+  # Tracer machinery alive when disabled, so the gateway's own seams take the illg flag DIRECTLY
+  # (GatewayTracing): off means null-checks at every seam, not sampled-out spans.
+  tracing:
+    enabled: ${illg.observability.otel.enabled}
+    sampling:
+      # Parent-based head sampling. 1.0 for dev/demo (every trace visible). Production either
+      # lowers this (e.g. 0.1) or keeps 1.0 and tail-samples at the OTel collector — the collector
+      # (docker compose --profile tracing) is also the operator's redaction/multi-backend fan-out.
+      probability: 1.0
+  otlp:
+    tracing:
+      endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+  opentelemetry:
+    resource-attributes:
+      # The GenAI semantic conventions are DEVELOPMENT status upstream — we pin and declare what
+      # we emit instead of chasing latest: the gen_ai.* attribute set as implemented by Spring AI
+      # 1.1.0, whose shape matches opentelemetry-semconv 1.32.0 (the classpath pin). When gen_ai
+      # stabilizes, migration is governed by OTEL_SEMCONV_STABILITY_OPT_IN (docs/observability-model.md).
+      illg.semconv.gen_ai: "spring-ai-1.1.0 (shape: opentelemetry-semconv 1.32.0, Development)"
+
 logging:
   pattern:
-    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level [%X{requestId}] [%X{tenantId}] %logger{36} - %msg%n"
+    # traceId/spanId are populated by the Micrometer tracing bridge's MDC listener when tracing is
+    # on (blank when off) — every log line is deep-linkable to its trace; X-Request-ID stays the
+    # human-friendly correlation id alongside.
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level [%X{requestId}] [%X{tenantId}] [%X{traceId}/%X{spanId}] %logger{36} - %msg%n"
   level:
     io.illg.gateway: DEBUG
     org.springframework.ai: INFO
@@ -161,6 +203,22 @@ illg:
     bootstrap:
       username: ${ILLG_ADMIN_USERNAME:}
       password: ${ILLG_ADMIN_PASSWORD:}
+
+  # ── Observability: OTel-GenAI tracing (docs/observability-model.md) ──
+  observability:
+    otel:
+      # Master switch for the whole trace layer (mirrored into management.tracing.enabled above —
+      # one flag, checked in one place). Default ON: the traced gateway is the launch posture. The
+      # TEST profile turns it off (zero external services), and the overhead benchmark's "off" arm
+      # flips exactly this flag.
+      enabled: true
+      # ONE flag for prompt/completion content on ALL signals. Default FALSE: traces and logs carry
+      # ids, token counts, models, costs — never content (the ProviderCallLogger rule, and the
+      # upstream OTel GenAI default). When true, prompt/completion content is logged
+      # trace-correlated and BYTE-CAPPED at capture-content-max-bytes (Spring AI's own log-prompt /
+      # log-completion are pinned false above because their handlers have no cap).
+      capture-content: false
+      capture-content-max-bytes: 2048
 
   # ── Dynamic model registry (docs/dynamic-model-registry-design.md) ──
   # Models/pricing/aliases/routing-patterns are DB rows (V6) served from an in-memory snapshot and

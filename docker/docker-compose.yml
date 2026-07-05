@@ -101,7 +101,37 @@ services:
     depends_on:
       - prometheus
 
+  # ── Tracing backend (OPT-IN: docker compose --profile tracing up) ───────────
+  # Default `docker compose up` stays lean (abort signal #5 — a broken launch-day compose is
+  # unrecoverable); traces are additive. The gateway exports OTLP to the COLLECTOR, never to a
+  # backend directly: the collector is the operator's control point — redact attributes, tail-
+  # sample, and fan out to any backend(s) (Tempo here; swap/add Jaeger, Datadog, vendor OTLP)
+  # by editing otel/otel-collector.yml, no gateway change. View traces in Grafana → Explore →
+  # Tempo (auto-provisioned datasource), or straight from a usage_events.trace_id.
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    profiles: [tracing]
+    command: ["--config=/etc/otelcol/config.yml"]
+    volumes:
+      - ./otel/otel-collector.yml:/etc/otelcol/config.yml:ro
+    ports:
+      - "4318:4318"   # OTLP/HTTP — the gateway's management.otlp.tracing.endpoint
+      - "4317:4317"   # OTLP/gRPC
+    depends_on:
+      - tempo
+
+  tempo:
+    image: grafana/tempo:latest
+    profiles: [tracing]
+    command: ["-config.file=/etc/tempo/tempo.yml"]
+    volumes:
+      - ./otel/tempo.yml:/etc/tempo/tempo.yml:ro
+      - tempo_data:/var/tempo
+    ports:
+      - "3200:3200"   # Tempo query API (the Grafana datasource target)
+
 volumes:
   postgres_data:
   redis_data:
   grafana_data:
+  tempo_data:

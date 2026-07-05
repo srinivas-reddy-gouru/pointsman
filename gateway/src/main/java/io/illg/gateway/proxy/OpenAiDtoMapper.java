@@ -138,7 +138,20 @@ final class OpenAiDtoMapper {
         var delta  = new ChatMessage("assistant", content, List.of(), reasoning);
         var choice = new ChatChoiceDelta(0, delta, finishReason);
 
-        return new ChatChunk(id, "chat.completion.chunk", created, model, List.of(choice));
+        // Providers that report stream usage do it on ONE (final) chunk; attach it there so the
+        // accumulator can ledger real tokens for streamed responses. A zero-total usage object
+        // (Spring AI's empty default on ordinary deltas) stays off the wire.
+        Usage usage = null;
+        if (aiChunk.getMetadata() != null && aiChunk.getMetadata().getUsage() != null
+                && aiChunk.getMetadata().getUsage().getTotalTokens() != null
+                && aiChunk.getMetadata().getUsage().getTotalTokens() > 0) {
+            var u = aiChunk.getMetadata().getUsage();
+            usage = new Usage(
+                    u.getPromptTokens() != null ? u.getPromptTokens() : 0,
+                    u.getCompletionTokens() != null ? u.getCompletionTokens() : 0,
+                    u.getTotalTokens().intValue());
+        }
+        return new ChatChunk(id, "chat.completion.chunk", created, model, List.of(choice), usage);
     }
 
     static String extractFinishReason(Generation generation) {

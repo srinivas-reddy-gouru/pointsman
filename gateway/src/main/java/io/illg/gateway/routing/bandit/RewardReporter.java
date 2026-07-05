@@ -64,18 +64,23 @@ public class RewardReporter implements SmartLifecycle {
 
     private static final Logger log = LoggerFactory.getLogger(RewardReporter.class);
 
-    /** One queued reward: a request outcome (usage-based) or a feedback score (quality-based). */
+    /** One queued reward: a request outcome (usage-based) or a feedback score (quality-based).
+     *  {@code traceContext} is the ORIGINATING request's trace, captured at enqueue time on the
+     *  request thread — the dispatch thread parents the reward span to it (null = untraced). */
     private record PendingReward(String decisionId, String tenant, String taskType, String arm,
                                  String provenance, long latencyMs, String model, Usage usage,
                                  String finishReason, Double feedbackScore,
-                                 java.util.List<String> candidateArms, boolean failed) {
+                                 java.util.List<String> candidateArms, boolean failed,
+                                 io.micrometer.tracing.TraceContext traceContext) {
         boolean isFeedback() {
             return feedbackScore != null;
         }
     }
 
-    /** What {@link #reportFeedback} needs to self-describe a late quality reward. */
-    private record CorrelationMemo(String samplingKey, String armId, String provenance) { }
+    /** What {@link #reportFeedback} needs to self-describe a late quality reward. The trace context
+     *  makes even a minutes-late feedback reward land in the ORIGINATING request's trace. */
+    private record CorrelationMemo(String samplingKey, String armId, String provenance,
+                                   io.micrometer.tracing.TraceContext traceContext) { }
 
     private final PolicyClient     policyClient;
     private final RewardComputer   rewardComputer;
@@ -83,6 +88,7 @@ public class RewardReporter implements SmartLifecycle {
     private final io.illg.gateway.routing.DecisionLogger decisionLogger;
     private final RewardProperties rewardProps;
     private final java.util.Optional<JudgeScorer> judgeScorer;
+    private final io.illg.gateway.observability.GatewayTracing tracing;
 
     private final ArrayBlockingQueue<PendingReward> queue;
     private final Cache<String, CorrelationMemo> recentDecisions;
@@ -104,6 +110,7 @@ public class RewardReporter implements SmartLifecycle {
                           io.illg.gateway.routing.DecisionLogger decisionLogger,
                           RewardProperties rewardProps,
                           java.util.Optional<JudgeScorer> judgeScorer,
+                          io.illg.gateway.observability.GatewayTracing tracing,
                           MeterRegistry meters,
                           @Value("${illg.bandit.reward-queue-size:1000}") int queueSize,
                           @Value("${illg.bandit.reward-retry-attempts:3}") int retryAttempts,
@@ -117,6 +124,7 @@ public class RewardReporter implements SmartLifecycle {
         this.decisionLogger = decisionLogger;
         this.rewardProps    = rewardProps;
         this.judgeScorer    = judgeScorer;
+        this.tracing        = tracing;
         this.meters         = meters;
         this.queue          = new ArrayBlockingQueue<>(queueSize);
         this.drainTimeoutMs = drainTimeoutMs;
@@ -155,12 +163,13 @@ public class RewardReporter implements SmartLifecycle {
         String tenant = cut > 0 ? key.substring(0, cut) : null;
         String taskType = cut > 0 ? key.substring(cut + 1) : null;
 
+        io.micrometer.tracing.TraceContext trace = tracing.captureContext();
         recentDecisions.put(outcome.decisionId(),
-                new CorrelationMemo(key, outcome.armId(), outcome.provenance()));
+                new CorrelationMemo(key, outcome.armId(), outcome.provenance(), trace));
 
         offer(new PendingReward(outcome.decisionId(), tenant, taskType, outcome.armId(),
                 outcome.provenance(), latencyMs, model, usage, finishReason, null,
-                outcome.candidateArms(), false));
+                outcome.candidateArms(), false, trace));
     }
 
     /**
@@ -179,7 +188,7 @@ public class RewardReporter implements SmartLifecycle {
                 cut > 0 ? key.substring(0, cut) : null,
                 cut > 0 ? key.substring(cut + 1) : null,
                 outcome.armId(), outcome.provenance(), 0L, null, null, null, null,
-                null, true));
+                null, true, tracing.captureContext()));
     }
 
     /**
@@ -199,7 +208,8 @@ public class RewardReporter implements SmartLifecycle {
         offer(new PendingReward(decisionId,
                 cut > 0 ? key.substring(0, cut) : null,
                 cut > 0 ? key.substring(cut + 1) : null,
-                memo.armId(), memo.provenance(), 0L, null, null, null, score, null, false));
+                memo.armId(), memo.provenance(), 0L, null, null, null, score, null, false,
+                memo.traceContext()));   // the ORIGINATING request's trace, not the feedback call's
         return true;
     }
 
@@ -262,7 +272,18 @@ public class RewardReporter implements SmartLifecycle {
                         .register(meters)
                         .record(request.reward());
             }
-            retry.executeRunnable(() -> policyClient.rewardOrThrow(request));
+            // The reward SPAN: created on this dispatch thread, parented to the ORIGINATING
+            // request's trace (context captured at enqueue) — the closed learning loop made
+            // visible in the waterfall, trailing the request by the queue+delivery time. It
+            // rethrows on failure so the bounded-drop accounting below still fires.
+            tracing.emitInContext(p.traceContext(), "bandit.reward", span -> {
+                io.illg.gateway.observability.GatewayTracing.tag(span, "illg.decision_id", p.decisionId());
+                io.illg.gateway.observability.GatewayTracing.tag(span, "illg.arm", p.arm());
+                io.illg.gateway.observability.GatewayTracing.tag(span, "illg.provenance", p.provenance());
+                io.illg.gateway.observability.GatewayTracing.tag(span, "illg.reward",
+                        String.format(java.util.Locale.ROOT, "%.4f", request.reward()));
+                retry.executeRunnable(() -> policyClient.rewardOrThrow(request));
+            });
             delivered.increment();
         } catch (Exception e) {
             dropped("retries_exhausted", p.provenance()).increment();

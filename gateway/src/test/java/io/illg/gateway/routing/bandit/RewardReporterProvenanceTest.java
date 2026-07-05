@@ -28,6 +28,7 @@ class RewardReporterProvenanceTest {
             null,   // DecisionLogger (R2) — null-guarded in unit fixtures
             new RewardProperties(2000L, 1.0, null, null, null),
             java.util.Optional.empty(),
+            io.illg.gateway.observability.GatewayTracing.disabled(),
             new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
             100, 3, 1, 1_000, 15, 1_000);
 

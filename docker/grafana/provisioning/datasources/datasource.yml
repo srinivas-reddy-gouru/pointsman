@@ -9,3 +9,14 @@ datasources:
     url: http://prometheus:9090
     isDefault: true
     editable: true
+
+  # Traces sit beside the metrics pane. Only live when the compose "tracing" profile runs
+  # (otel-collector + tempo); without it this datasource simply shows "unavailable" in Explore.
+  # Deep-link path: usage_events.trace_id → Grafana Explore → Tempo → paste the id.
+  - name: Tempo
+    uid: tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200
+    isDefault: false
+    editable: true

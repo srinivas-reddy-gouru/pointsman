@@ -47,6 +47,10 @@ public class SecurityConfig {
                                            IdentityResolver identityResolver,
                                            ObjectMapper objectMapper,
                                            AuthProperties authProperties,
+                                           // ObjectProvider: @WebMvcTest slices import THIS config without
+                                           // component-scanning observability/ — absent means auth-span off.
+                                           org.springframework.beans.factory.ObjectProvider<
+                                                   io.illg.gateway.observability.GatewayTracing> tracing,
                                            @Value("${illg.auth.require-virtual-key:true}") boolean requireVirtualKey)
             throws Exception {
 
@@ -63,7 +67,8 @@ public class SecurityConfig {
         }
         OncePerRequestFilter dataPlaneAuthFilter = new ApiKeyAuthFilter(
                 identityResolver, objectMapper, requireVirtualKey,
-                anonIdentity(authProperties.defaultKey()));
+                anonIdentity(authProperties.defaultKey()),
+                tracing.getIfAvailable(io.illg.gateway.observability.GatewayTracing::disabled));
 
         http
             .csrf(AbstractHttpConfigurer::disable)

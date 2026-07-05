@@ -35,8 +35,21 @@ public class UsageRecorder {
         this.providers = providers;
     }
 
+    /** Pre-tracing signature (tests, callers without a trace) — records with no trace correlation. */
     @Async
     public void recordNewPath(IdentityBundle bundle, String model, Usage usage, BigDecimal cost, boolean cacheHit) {
+        recordNewPath(bundle, model, usage, cost, cacheHit, null);
+    }
+
+    /**
+     * {@code traceId} is the request's trace (null when tracing is off), computed by the caller on
+     * the request thread — this method runs {@link Async @Async} where no trace context exists.
+     * "Store nothing but correlate everything": the spend row deep-links to its trace in whatever
+     * backend the operator runs.
+     */
+    @Async
+    public void recordNewPath(IdentityBundle bundle, String model, Usage usage, BigDecimal cost,
+                              boolean cacheHit, String traceId) {
         if (bundle == null) {
             return;
         }
@@ -48,7 +61,7 @@ public class UsageRecorder {
             usageEvents.save(new UsageEvent(
                     bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
                     model, providerName(model),
-                    prompt, completion, total, spend, cacheHit));
+                    prompt, completion, total, spend, cacheHit, traceId));
         } catch (Exception e) {
             log.warn("Usage recording failed (non-fatal): {}", e.getMessage());
         }

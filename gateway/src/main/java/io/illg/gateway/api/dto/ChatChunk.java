@@ -23,6 +23,19 @@ public record ChatChunk(
     String object,
     long created,
     String model,
-    List<ChatChoiceDelta> choices
+    List<ChatChoiceDelta> choices,
+    Usage usage
 ) {
+
+    /**
+     * Usage-less chunk (every delta except a provider's final usage-bearing chunk). {@code usage}
+     * is attached only when the provider reports token counts on the stream (OpenAI's
+     * {@code stream_options}-style final chunk) — before it existed, EVERY streamed response
+     * ledgered 0 tokens / $0 (caught by {@code ExactlyOnceAccountingTest}). NON_NULL keeps the
+     * client wire shape unchanged: the field appears only when present, exactly like OpenAI's.
+     */
+    public ChatChunk(String id, String object, long created, String model,
+                     List<ChatChoiceDelta> choices) {
+        this(id, object, created, model, choices, null);
+    }
 }

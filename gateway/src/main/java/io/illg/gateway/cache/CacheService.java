@@ -50,6 +50,7 @@ public class CacheService {
     private final java.util.concurrent.ThreadPoolExecutor l2StoreExecutor;
     private final io.micrometer.core.instrument.Counter storeDropped;
     private final boolean singleFlightEnabled;
+    private final io.illg.gateway.observability.GatewayTracing tracing;
 
     public CacheService(CacheProperties props,
                         ContentExtractor extractor,
@@ -62,6 +63,7 @@ public class CacheService {
                         MeterRegistry metrics,
                         CacheHitSampler hitSampler,
                         io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry breakers,
+                        io.illg.gateway.observability.GatewayTracing tracing,
                         @org.springframework.beans.factory.annotation.Value(
                                 "${illg.cache.single-flight.enabled:true}") boolean singleFlightEnabled,
                         @org.springframework.beans.factory.annotation.Value(
@@ -78,6 +80,7 @@ public class CacheService {
         this.contextResolver = contextResolver;
         this.metrics = metrics;
         this.hitSampler = hitSampler;
+        this.tracing = tracing;
         this.singleFlightEnabled = singleFlightEnabled;
         // L2 armor #1 — the breaker: consecutive L2 failures/timeouts OPEN it and L2 is skipped
         // entirely (lookup → miss, store → drop) for the cooldown, so a sick Redis costs ~zero per
@@ -179,6 +182,17 @@ public class CacheService {
         if (!props.enabled() || control.skipRead()) {
             return CacheResult.miss();
         }
+        // The cache.lookup span carries the same outcome the X-Cache header reports.
+        return tracing.in("cache.lookup", span -> {
+            CacheResult result = doLookup(request, tenantId, control, temperatureOverride, contextOverride);
+            io.illg.gateway.observability.GatewayTracing.tag(span, "illg.cache",
+                    result.hit() ? result.source() : "MISS");
+            return result;
+        });
+    }
+
+    private CacheResult doLookup(ChatCompletionRequest request, String tenantId, CacheControl control,
+                                 TemperatureMode temperatureOverride, ContextMode contextOverride) {
         TemperatureMode mode = temperaturePolicy.effectiveMode(temperatureOverride);
         try {
             metrics.counter("gateway.cache.requests").increment();

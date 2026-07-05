@@ -52,7 +52,8 @@ class GuardrailAuditTest {
     }
 
     private GuardrailService service(GuardrailAuditor auditor, Guardrail g) {
-        return new GuardrailService(List.of(g), new SimpleMeterRegistry(), auditor, true, false);
+        return new GuardrailService(List.of(g), new SimpleMeterRegistry(), auditor,
+                io.illg.gateway.observability.GatewayTracing.disabled(), true, false);
     }
 
     @Test

@@ -44,6 +44,7 @@ class JudgeHookTest {
                 decisionLogger,
                 props,
                 scorer,
+                io.illg.gateway.observability.GatewayTracing.disabled(),
                 new SimpleMeterRegistry(),
                 100, 1, 1, 1_000, 15, 1_000);
         return reporter;

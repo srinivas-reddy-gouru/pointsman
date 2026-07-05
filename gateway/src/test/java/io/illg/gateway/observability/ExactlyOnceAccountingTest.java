@@ -1,0 +1,198 @@
+package io.illg.gateway.observability;
+
+import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import io.illg.gateway.cache.WithSemanticCache;
+import io.illg.gateway.tenancy.UsageEvent;
+import io.illg.gateway.tenancy.UsageEventRepository;
+import org.awaitility.Awaitility;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
+import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * MECHANICAL GATE (b): exactly-once accounting — request/token/cost accounting lands EXACTLY once
+ * per request across the sync, streaming, cache-hit, and error paths, with provider-reported token
+ * counts (never doubled by a retry, never dropped by a path that forgot to record).
+ *
+ * <p>This guards the reconcile seam against the double-count failure class: the ledger row is
+ * written at ONE point per path (sync return / streaming doFinally / cache-hit replay), and this
+ * gate pins that count. It also pins the V10 trace correlation: with tracing on, the row's
+ * {@code trace_id} IS the serving request's traceId — "store nothing but correlate everything".
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@ActiveProfiles("test")
+@WithOtelTracing
+@WithSemanticCache
+class ExactlyOnceAccountingTest {
+
+    @RegisterExtension
+    static WireMockExtension openAiMock = WireMockExtension.newInstance()
+            .options(wireMockConfig().dynamicPort()).build();
+
+    @DynamicPropertySource
+    static void props(DynamicPropertyRegistry registry) {
+        registry.add("spring.ai.openai.base-url", openAiMock::baseUrl);
+        registry.add("spring.ai.anthropic.base-url", openAiMock::baseUrl);
+        registry.add("spring.ai.ollama.base-url", openAiMock::baseUrl);
+    }
+
+    @LocalServerPort int port;
+    @Autowired TestRestTemplate rest;
+    @Autowired UsageEventRepository usageEvents;
+
+    private static final String SYNC_RESPONSE = """
+            {"id":"c1","object":"chat.completion","model":"gpt-4o-mini",
+             "choices":[{"index":0,"message":{"role":"assistant","content":"counted"},"finish_reason":"stop"}],
+             "usage":{"prompt_tokens":17,"completion_tokens":5,"total_tokens":22}}""";
+
+    /** Assembles to usage 6/4/10 via the accumulator's final-chunk usage. */
+    private static final String STREAM_RESPONSE =
+            "data: {\"id\":\"s1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"str\"},\"finish_reason\":null}]}\n\n"
+          + "data: {\"id\":\"s1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"eamed\"},\"finish_reason\":\"stop\"}],"
+          + "\"usage\":{\"prompt_tokens\":6,\"completion_tokens\":4,\"total_tokens\":10}}\n\n"
+          + "data: [DONE]\n\n";
+
+    @BeforeEach
+    void reset() {
+        OtelTestSpanConfig.reset();
+        openAiMock.resetAll();
+        usageEvents.deleteAll();
+    }
+
+    @Test
+    void syncRequestWritesExactlyOneLedgerRowWithProviderTokensAndItsTraceId() {
+        stubSync();
+        ResponseEntity<String> resp = chat("exactly-once sync", false);
+        assertThat(resp.getStatusCode().value()).isEqualTo(200);
+
+        UsageEvent row = awaitRows(1).get(0);
+        assertThat(row.getPromptTokens()).isEqualTo(17);      // provider-reported, not re-estimated
+        assertThat(row.getCompletionTokens()).isEqualTo(5);
+        assertThat(row.getTotalTokens()).isEqualTo(22);
+        assertThat(row.isCacheHit()).isFalse();
+
+        // V10: the row deep-links to its trace — the SAME traceId the request's server span has.
+        String traceId = OtelTestSpanConfig.awaitSpan(
+                        s -> s.getName().startsWith("http post /v1"), Duration.ofSeconds(5))
+                .stream().filter(s -> s.getName().startsWith("http post /v1"))
+                .findFirst().orElseThrow().getTraceId();
+        assertThat(row.getTraceId()).isEqualTo(traceId);
+
+        // Exactly once means once: a second look after the async writer settles finds no extra row.
+        sleepBriefly();
+        assertThat(usageEvents.count()).isEqualTo(1);
+    }
+
+    @Test
+    void streamingRequestWritesExactlyOneLedgerRowFromTheAssembledStream() {
+        stubStream();
+        ResponseEntity<String> resp = chat("exactly-once streaming", true);
+        assertThat(resp.getStatusCode().value()).isEqualTo(200);
+        assertThat(resp.getBody()).contains("[DONE]");
+
+        UsageEvent row = awaitRows(1).get(0);
+        assertThat(row.getPromptTokens()).isEqualTo(6);
+        assertThat(row.getCompletionTokens()).isEqualTo(4);
+        assertThat(row.isCacheHit()).isFalse();
+        assertThat(row.getTraceId()).isNotNull();             // captured on the request thread
+
+        sleepBriefly();
+        assertThat(usageEvents.count()).isEqualTo(1);
+    }
+
+    @Test
+    void cacheHitWritesExactlyOneZeroCostRowPerRequest() {
+        stubSync();
+        chat("exactly-once hit pair", false);                  // MISS — provider row
+        awaitRows(1);
+        ResponseEntity<String> hit = chat("exactly-once hit pair", false);
+        assertThat(hit.getHeaders().getFirst("X-Cache")).startsWith("HIT");
+
+        List<UsageEvent> rows = awaitRows(2);                  // one per REQUEST — hit included
+        UsageEvent hitRow = rows.stream().filter(UsageEvent::isCacheHit).findFirst().orElseThrow();
+        assertThat(hitRow.getCostUsd()).isEqualByComparingTo(BigDecimal.ZERO);   // no provider spend
+
+        sleepBriefly();
+        assertThat(usageEvents.count()).isEqualTo(2);
+    }
+
+    @Test
+    void aFailedRequestWritesNoLedgerRow() {
+        openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse()
+                .withStatus(500).withHeader("Content-Type", "application/json")
+                .withBody("{\"error\":{\"message\":\"boom\"}}")));
+
+        ResponseEntity<String> resp = chat("exactly-once error", false);
+        // The exact status is the error contract's business (the LAST candidate's real error
+        // propagates — here Ollama's 404 model_not_found, after openai/anthropic 500s). This
+        // gate's invariant is the LEDGER: a failed request bills nothing.
+        assertThat(resp.getStatusCode().isError())
+                .as("expected an error status from an all-providers-failing request, got %s: %s",
+                        resp.getStatusCode(), resp.getBody())
+                .isTrue();
+
+        // Errored requests are not billed: zero rows, not a partial/duplicate write.
+        sleepBriefly();
+        assertThat(usageEvents.count()).isZero();
+    }
+
+    // ── helpers ───────────────────────────────────────────────────────────────
+
+    private void stubSync() {
+        openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(okJson(SYNC_RESPONSE)));
+    }
+
+    private void stubStream() {
+        openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse()
+                .withStatus(200).withHeader("Content-Type", "text/event-stream")
+                .withBody(STREAM_RESPONSE)));
+    }
+
+    private ResponseEntity<String> chat(String content, boolean stream) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        return rest.postForEntity("http://localhost:" + port + "/v1/chat/completions",
+                new HttpEntity<>(Map.of("model", "gpt-4o-mini",
+                        "messages", List.of(Map.of("role", "user", "content", content)),
+                        "stream", stream), headers), String.class);
+    }
+
+    /** The recorder is @Async — await the expected row count, then return the rows. */
+    private List<UsageEvent> awaitRows(int expected) {
+        Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertThat(usageEvents.count()).isEqualTo(expected));
+        return usageEvents.findAll();
+    }
+
+    /** A short settle window so "no EXTRA row arrives late" is actually checked. */
+    private static void sleepBriefly() {
+        try {
+            Thread.sleep(400);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+}

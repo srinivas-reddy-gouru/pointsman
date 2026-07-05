@@ -142,6 +142,23 @@
             <artifactId>micrometer-registry-prometheus</artifactId>
         </dependency>
 
+        <!-- Tracing — Micrometer Observation → OTel spans + OTLP export (the P1 trace layer,
+             docs/observability-model.md). Spring AI already instruments every ChatModel call with
+             gen_ai.* observations; this bridge is what turns them (and our gateway seam spans) into
+             an exported trace. Boot's tracing autoconfig owns batching (BatchSpanProcessor),
+             sampling, W3C propagation, and actuator integration — no hand-built TracerProvider.
+             The whole layer is gated by illg.observability.otel.enabled → management.tracing.enabled:
+             OFF means no Tracer and no exporter bean at all (a true zero, not a sampled-out zero).
+             Versions managed by the Boot BOM (micrometer-tracing-bom + opentelemetry-bom). -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-tracing-bridge-otel</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-exporter-otlp</artifactId>
+        </dependency>
+
         <!-- Caffeine — L1 in-memory exact-match cache -->
         <dependency>
             <groupId>com.github.ben-manes.caffeine</groupId>
@@ -218,6 +235,13 @@
             <groupId>com.github.tomakehurst</groupId>
             <artifactId>wiremock-standalone</artifactId>
             <version>3.0.1</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- InMemorySpanExporter for the span-shape/redaction/abort tests (@WithOtelTracing) —
+             deterministic in-process capture; SimpleSpanProcessor is acceptable IN TESTS ONLY. -->
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-sdk-testing</artifactId>
             <scope>test</scope>
         </dependency>
         <!-- H2 in-memory DB — replaces Postgres in the test profile so tests

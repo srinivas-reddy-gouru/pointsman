@@ -73,6 +73,11 @@ public class UsageEvent {
     @Column(name = "cache_hit", nullable = false, updatable = false)
     private boolean cacheHit;
 
+    /** The OTel trace id of the serving request (V10) — null when tracing was off. "Store nothing
+     *  but correlate everything": any spend row deep-links to its trace in the operator's backend. */
+    @Column(name = "trace_id", updatable = false)
+    private String traceId;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -80,10 +85,18 @@ public class UsageEvent {
     protected UsageEvent() {
     }
 
-    /** A billable event, scoped by the key's org/app/user/key chain (a null id = scope doesn't apply). */
+    /** Pre-tracing shape (kept for existing tests/fixtures) — no trace correlation. */
     public UsageEvent(UUID orgId, UUID appId, UUID userId, UUID apiKeyId, String model, String provider,
                       int promptTokens, int completionTokens, int totalTokens,
                       BigDecimal costUsd, boolean cacheHit) {
+        this(orgId, appId, userId, apiKeyId, model, provider, promptTokens, completionTokens,
+                totalTokens, costUsd, cacheHit, null);
+    }
+
+    /** A billable event, scoped by the key's org/app/user/key chain (a null id = scope doesn't apply). */
+    public UsageEvent(UUID orgId, UUID appId, UUID userId, UUID apiKeyId, String model, String provider,
+                      int promptTokens, int completionTokens, int totalTokens,
+                      BigDecimal costUsd, boolean cacheHit, String traceId) {
         this.orgId = orgId;
         this.appId = appId;
         this.userId = userId;
@@ -95,6 +108,7 @@ public class UsageEvent {
         this.totalTokens = totalTokens;
         this.costUsd = costUsd;
         this.cacheHit = cacheHit;
+        this.traceId = traceId;
         this.createdAt = Instant.now();
     }
 
@@ -144,6 +158,10 @@ public class UsageEvent {
 
     public boolean isCacheHit() {
         return cacheHit;
+    }
+
+    public String getTraceId() {
+        return traceId;
     }
 
     public Instant getCreatedAt() {

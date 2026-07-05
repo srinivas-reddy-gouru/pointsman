@@ -37,7 +37,8 @@ class ApiKeyAuthFilterTest {
     }
 
     private ApiKeyAuthFilter filter(boolean requireKey, IdentityBundle anon) {
-        return new ApiKeyAuthFilter(resolver, json, requireKey, anon);
+        return new ApiKeyAuthFilter(resolver, json, requireKey, anon,
+                io.illg.gateway.observability.GatewayTracing.disabled());
     }
 
     private MockHttpServletResponse run(ApiKeyAuthFilter filter, String bearer, MockFilterChain chain)

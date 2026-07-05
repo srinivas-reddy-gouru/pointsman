@@ -58,7 +58,8 @@ class CacheL2ArmorTest {
                 new ContextResolver(new ContentExtractor(), new ContextCachePolicy(env),
                         new CacheContextClient("http://localhost:0", 50), metrics),
                 metrics, CacheHitSampler.disabled(),
-                CircuitBreakerRegistry.ofDefaults(), true, storeQueue);
+                CircuitBreakerRegistry.ofDefaults(),
+                io.illg.gateway.observability.GatewayTracing.disabled(), true, storeQueue);
     }
 
     @Test

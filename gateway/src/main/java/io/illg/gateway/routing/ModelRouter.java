@@ -98,6 +98,11 @@ public class ModelRouter {
     /** Row-backed providers (registry Phase 2); optional so the ctor (and its many tests) is untouched. */
     private volatile DynamicProviderSource dynamicProviders;
 
+    /** The route-span seam (setter-injected like the dynamic source, so unit fixtures stay untouched;
+     *  the default no-ops exactly like tracing-off production). */
+    private volatile io.illg.gateway.observability.GatewayTracing tracing =
+            io.illg.gateway.observability.GatewayTracing.disabled();
+
     public ModelRouter(List<LlmProvider> providers,
                        RouterStrategy routerStrategy,
                        CircuitBreakerRegistry cbRegistry,
@@ -237,17 +242,10 @@ public class ModelRouter {
      */
     private ChatCompletionResponse completeViaGroup(ChatCompletionRequest request, ResolvedGroup group,
                                                     RoutingOutcome.Capture outcome) {
-        // The pluggable filter chain narrows the candidates (constraint → budget → health → …) before selection.
-        List<RouteCandidate> candidates =
-                filterChain.apply(group.candidates(), new RouteContext(request, request.model()));
-        Advised advised = advise(group, request, candidates);
-        candidates = advised.candidates();
-        RoutingDecision decision = withAdvisedProvenance(
-                decide(request, group, candidates), advised);
-        RoutingOutcome decided = RoutingOutcome.from(decision, System.currentTimeMillis(),
-                candidates.stream().map(RouteCandidate::id).toList());
-        outcome.record(decided);
-        logDecision(decision, candidates);
+        Routed routed = route(request, group, outcome);
+        List<RouteCandidate> candidates = routed.candidates();
+        RoutingDecision decision = routed.decision();
+        RoutingOutcome decided = routed.decided();
         log.info("[group '{}'] strategy={} chose {} (decisionId={})",
                 request.model(), decision.strategy(), decision.candidate().id(), decision.decisionId());
 
@@ -313,15 +311,7 @@ public class ModelRouter {
     /** Streaming group route: pick one candidate via the strategy and stream from it (no mid-stream fallback). */
     private Flux<ChatChunk> streamViaGroup(ChatCompletionRequest request, ResolvedGroup group,
                                            RoutingOutcome.Capture outcome) {
-        List<RouteCandidate> candidates =
-                filterChain.apply(group.candidates(), new RouteContext(request, request.model()));
-        Advised advised = advise(group, request, candidates);
-        candidates = advised.candidates();
-        RoutingDecision decision = withAdvisedProvenance(
-                decide(request, group, candidates), advised);
-        outcome.record(RoutingOutcome.from(decision, System.currentTimeMillis(),
-                candidates.stream().map(RouteCandidate::id).toList()));
-        logDecision(decision, candidates);
+        RoutingDecision decision = route(request, group, outcome).decision();
         RouteCandidate candidate = decision.candidate();
         LlmProvider provider = providerByName(candidate.providerName());
         if (provider == null) {
@@ -344,6 +334,40 @@ public class ModelRouter {
                 })
                 .doFinally(signal -> deploymentRegistry.finished(
                         candidate.id(), millisSince(startNanos.get()), signal == SignalType.ON_COMPLETE));
+    }
+
+    /** The routing decision's full result: the filtered candidate set, the strategy's decision,
+     *  and the recorded outcome — everything both serve paths need after the route span closes. */
+    private record Routed(List<RouteCandidate> candidates, RoutingDecision decision,
+                          RoutingOutcome decided) { }
+
+    /**
+     * The one decision pipeline (filter chain → learned-weights advice → strategy selection →
+     * outcome record → decision log), wrapped in the {@code route} span carrying strategy, chosen
+     * arm, decision id, and provenance — the routing decision made visible in the waterfall. The
+     * span covers only the DECISION; provider execution is a sibling under the server span.
+     */
+    private Routed route(ChatCompletionRequest request, ResolvedGroup group,
+                         RoutingOutcome.Capture outcome) {
+        return tracing.in("route", span -> {
+            List<RouteCandidate> filtered =
+                    filterChain.apply(group.candidates(), new RouteContext(request, request.model()));
+            Advised advised = advise(group, request, filtered);
+            List<RouteCandidate> candidates = advised.candidates();
+            RoutingDecision decision = withAdvisedProvenance(
+                    decide(request, group, candidates), advised);
+            RoutingOutcome decided = RoutingOutcome.from(decision, System.currentTimeMillis(),
+                    candidates.stream().map(RouteCandidate::id).toList());
+            outcome.record(decided);
+            logDecision(decision, candidates);
+            io.illg.gateway.observability.GatewayTracing.tag(span, "illg.strategy", decision.strategy());
+            io.illg.gateway.observability.GatewayTracing.tag(span, "illg.arm", decision.candidate().id());
+            io.illg.gateway.observability.GatewayTracing.tag(span, "illg.decision_id", decision.decisionId());
+            io.illg.gateway.observability.GatewayTracing.tag(span, "illg.provenance", decided.provenance());
+            io.illg.gateway.observability.GatewayTracing.tag(span, "illg.candidates",
+                    Integer.toString(candidates.size()));
+            return new Routed(candidates, decision, decided);
+        });
     }
 
     /** R5 bandit-as-advisor: the effective candidates + the provenance of how they were chosen. */
@@ -410,6 +434,11 @@ public class ModelRouter {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setDynamicProviderSource(DynamicProviderSource source) {
         this.dynamicProviders = source;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setGatewayTracing(io.illg.gateway.observability.GatewayTracing tracing) {
+        this.tracing = tracing;
     }
 
     /** The tenant for the current request from the MDC ({@code "_anon"} when auth is disabled). */

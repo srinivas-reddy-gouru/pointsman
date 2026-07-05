@@ -22,6 +22,7 @@ public class StreamAccumulator {
     private long created;
     private String role = "assistant";
     private String finishReason;
+    private io.illg.gateway.api.dto.Usage usage;
 
     /** Fold one streamed chunk into the running answer. */
     public void add(ChatChunk chunk) {
@@ -29,6 +30,9 @@ public class StreamAccumulator {
             id = chunk.id();
             model = chunk.model();
             created = chunk.created();
+        }
+        if (chunk.usage() != null) {
+            usage = chunk.usage();   // the provider's usage-bearing (final) chunk — keep the last
         }
         if (chunk.choices() == null) {
             return;
@@ -54,13 +58,16 @@ public class StreamAccumulator {
     }
 
     /**
-     * The assembled non-streaming response for the cache. {@code usage} is {@code null} — streamed
-     * chunks carry no token counts (like Ollama), so the savings metric counts the request, not tokens.
+     * The assembled non-streaming response for the cache AND the ledger. {@code usage} is the
+     * provider's stream-reported counts when a usage-bearing chunk arrived (the OpenAI-shape
+     * adapters map it — before that, every streamed response ledgered 0 tokens/$0, caught by
+     * {@code ExactlyOnceAccountingTest}); {@code null} when the provider reported none (the
+     * Anthropic/Ollama adapters don't map stream usage yet — flagged, not faked).
      */
     public ChatCompletionResponse toResponse() {
         return new ChatCompletionResponse(
                 id, "chat.completion", created, model,
                 List.of(new ChatChoice(0, new ChatMessage(role, content.toString()), finishReason)),
-                null);
+                usage);
     }
 }

@@ -1,0 +1,37 @@
+# OTel Collector — the operator's control point for the gateway's traces.
+#
+# The gateway exports OTLP here and ONLY here (management.otlp.tracing.endpoint); everything
+# operators legitimately differ on happens in THIS file, not in gateway code:
+#
+#   * REDACTION   — drop/hash attributes before they leave the box (add an attributes/redaction
+#                   processor; e.g. delete illg.tenant if tenant ids must not reach the backend).
+#   * SAMPLING    — the gateway head-samples (management.tracing.sampling.probability); keep it at
+#                   1.0 and tail-sample HERE (tail_sampling processor: errors + slow always, N% of
+#                   the rest) to keep every interesting trace without paying for boring ones.
+#   * FAN-OUT     — add exporters (Jaeger, Datadog, vendor OTLP, a second Tempo) and list them in
+#                   the pipeline; multi-backend is a config edit, never a gateway change.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  batch:
+    send_batch_size: 512
+    timeout: 2s
+
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true   # in-network compose traffic; terminate TLS here for anything external
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlp/tempo]

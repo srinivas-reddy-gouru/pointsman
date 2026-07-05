@@ -60,3 +60,13 @@ illg:
     # MiniLM model, regardless of what the app's application.yml selects for local/production.
     vector-backend: memory   # InMemoryVectorIndex — no Redis
     embedder: hashing        # HashingTextEmbedder — no model download
+  observability:
+    otel:
+      # OFF by default in the fast suite (ZERO external services): otel-on means Boot autoconfigures
+      # the OTLP exporter, whose batch thread would try localhost:4318 from every context. Mirrored
+      # into management.tracing.enabled by the base yaml, so otel-off contexts have NO Tracer and NO
+      # exporter bean — the same absence production gets from the one flag. Tests that are genuinely
+      # ABOUT tracing opt in with @WithOtelTracing (in-memory exporter, no OTLP; see
+      # io.illg.gateway.observability.WithOtelTracing). Production/default behavior is untouched —
+      # the base application.yml keeps tracing ON.
+      enabled: false

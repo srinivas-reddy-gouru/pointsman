@@ -86,8 +86,13 @@ public class ChatCompletionsController {
 
     private static final Logger log = LoggerFactory.getLogger(ChatCompletionsController.class);
 
-    /** 5-minute timeout; most LLM responses complete well under this. */
-    private static final long SSE_TIMEOUT_MS = 5 * 60 * 1_000L;
+    /** Default SSE timeout: 5 minutes; most LLM responses complete well under this. */
+    private static final long DEFAULT_SSE_TIMEOUT_MS = 5 * 60 * 1_000L;
+
+    /** Configurable ({@code illg.streaming.sse-timeout-ms}) — a timeout fires the emitter's
+     *  onTimeout → subscription.dispose() → CANCEL, the same terminal path as a client abort. */
+    @Value("${illg.streaming.sse-timeout-ms:" + DEFAULT_SSE_TIMEOUT_MS + "}")
+    private long sseTimeoutMs = DEFAULT_SSE_TIMEOUT_MS;
 
     private final ModelRouter            router;
     private final io.illg.gateway.exception.ProviderExceptionMapper exceptionMapper;
@@ -107,6 +112,7 @@ public class ChatCompletionsController {
     private final TokenEstimator         tokenEstimator;
     private final ModelRegistry          modelRegistry;      // per-model rates via the snapshot
     private final BigDecimal             pricePer1kTokens;   // flat fallback for models with no configured rate
+    private final io.illg.gateway.observability.GatewayTracing tracing;
 
     public ChatCompletionsController(ModelRouter router,
                                      io.illg.gateway.exception.ProviderExceptionMapper exceptionMapper,
@@ -124,6 +130,7 @@ public class ChatCompletionsController {
                                      ObjectProvider<RateLimitGateway> rateLimitGateway,
                                      TokenEstimator tokenEstimator,
                                      ModelRegistry modelRegistry,
+                                     io.illg.gateway.observability.GatewayTracing tracing,
                                      @Value("${illg.ratelimit.budget.price-per-1k-tokens:0.0}") BigDecimal pricePer1kTokens) {
         this.router                = router;
         this.exceptionMapper       = exceptionMapper;
@@ -141,6 +148,7 @@ public class ChatCompletionsController {
         this.rateLimitGateway      = rateLimitGateway;
         this.tokenEstimator        = tokenEstimator;
         this.modelRegistry         = modelRegistry;
+        this.tracing               = tracing;
         this.pricePer1kTokens      = pricePer1kTokens;
     }
 
@@ -187,6 +195,9 @@ public class ChatCompletionsController {
                 MDC.put(ModelRouter.PREFERRED_PROVIDER, resolved.preferredProvider());  // soft in-family preference
             }
         }
+
+        // The post-resolver model on the SERVER span — the trace twin of X-Resolved-Model.
+        tracing.tagCurrent("illg.model.resolved", request.model());
 
         auditLogger.logRequest(request);
 
@@ -267,7 +278,7 @@ public class ChatCompletionsController {
                 auditLogger.logResponse(req, full, 0);
                 reportReward(routing.get(), full, wasCacheHit(servletResponse));
                 // synchronous exit (buffered replay) → reconcile + release + record now
-                reconcileAndRelease(lease, bundle, full, wasCacheHit(servletResponse));
+                reconcileAndRelease(lease, bundle, full, wasCacheHit(servletResponse), routing.get());
                 return streamReplayer.replay(full);
             }
 
@@ -277,7 +288,7 @@ public class ChatCompletionsController {
                     setCacheHeaders(servletResponse, cached);
                     auditLogger.logResponse(req, cached.response(), 0);
                     // synchronous exit (cache hit) → reconcile + release + record (cost 0, no provider spend)
-                    reconcileAndRelease(lease, bundle, cached.response(), true);
+                    reconcileAndRelease(lease, bundle, cached.response(), true, null);
                     return streamReplayer.replay(cached.response());
                 }
                 servletResponse.setHeader("X-Cache", "MISS");
@@ -302,14 +313,15 @@ public class ChatCompletionsController {
             auditLogger.logResponse(req, response, elapsed);
             reportReward(routing.get(), response, wasCacheHit(servletResponse));
             boolean hit = wasCacheHit(servletResponse);       // a cache hit drew no provider tokens/cost
-            BigDecimal cost = hit ? BigDecimal.ZERO : costOf(response);   // computed ONCE — counter = ledger
+            BigDecimal cost = hit ? BigDecimal.ZERO : costOf(response);   // computed ONCE — counter = ledger = trace
+            tagServing(tracing.currentSpan(), hit ? null : routing.get(), cost);
             if (lease != null) {
                 lease.reconcile(hit ? 0L : actualTokens(response), cost);   // real usage; zero on a hit
                 reconciled = true;
             }
             // Recorded whether or not a lease exists (Redis-off runs auth without rate limits) — usage
             // accounting must not depend on the budget backend. Same cost value as the reconcile above.
-            recordNewPathUsage(bundle, response, cost, hit);
+            recordNewPathUsage(bundle, response, cost, hit, tracing.currentTraceId());
             return response;
         } finally {
             if (lease != null) {
@@ -450,32 +462,49 @@ public class ChatCompletionsController {
 
     /** Reconcile a lease to the response's real usage, release it, and write the durable usage row. No-op
      *  on the legacy path (null lease / null bundle). Used on the synchronous exits (sync + replays); the
-     *  streaming path uses {@code doFinally}. */
+     *  streaming path uses {@code doFinally}. {@code outcome} (nullable — cache hits made no routing
+     *  decision) feeds the server span's illg.provider.selected / illg.cost.usd enrichment. */
     private void reconcileAndRelease(RateLimitLease lease, IdentityBundle bundle,
-                                     ChatCompletionResponse response, boolean cacheHit) {
+                                     ChatCompletionResponse response, boolean cacheHit,
+                                     RoutingOutcome outcome) {
+        // A cache hit drew no provider tokens/cost → no TPM/budget draw: reconcile to zero, refunding the
+        // reserve. Matches the legacy path (UsageRecorder charges 0 for a hit) and keeps the live counter
+        // in step with the ledger row (also 0), so the two never diverge on cache hits.
+        long tokens = cacheHit ? 0L : actualTokens(response);
+        BigDecimal cost = cacheHit ? BigDecimal.ZERO : costOf(response);   // computed ONCE — counter = ledger = trace
+        tagServing(tracing.currentSpan(), cacheHit ? null : outcome, cost);
         if (lease != null) {
-            // A cache hit drew no provider tokens/cost → no TPM/budget draw: reconcile to zero, refunding the
-            // reserve. Matches the legacy path (UsageRecorder charges 0 for a hit) and keeps the live counter
-            // in step with the ledger row (also 0), so the two never diverge on cache hits.
-            long tokens = cacheHit ? 0L : actualTokens(response);
-            BigDecimal cost = cacheHit ? BigDecimal.ZERO : costOf(response);   // computed ONCE — counter = ledger
             lease.reconcile(tokens, cost);
             lease.release();
-            recordNewPathUsage(bundle, response, cost, cacheHit);
-            return;
         }
-        recordNewPathUsage(bundle, response, cacheHit ? BigDecimal.ZERO : costOf(response), cacheHit);
+        recordNewPathUsage(bundle, response, cost, cacheHit, tracing.currentTraceId());
     }
 
     /** Persists the durable {@code usage_events} row for a new-path request (async, fail-safe). {@code cost}
      *  is the SAME value the budget counter was reconciled with — passed in, never recomputed — so the
-     *  ledger oracle and the live counter agree by construction. No-op on the legacy path (null bundle). */
+     *  ledger oracle and the live counter agree by construction. {@code traceId} (null when tracing is off)
+     *  is computed by the CALLER on the thread that still holds the span — the @Async recorder thread has
+     *  no trace context. No-op on the legacy path (null bundle). */
     private void recordNewPathUsage(IdentityBundle bundle, ChatCompletionResponse response,
-                                    BigDecimal cost, boolean cacheHit) {
+                                    BigDecimal cost, boolean cacheHit, String traceId) {
         if (bundle == null || response == null) {
             return;
         }
-        usageRecorder.recordNewPath(bundle, response.model(), response.usage(), cost, cacheHit);
+        usageRecorder.recordNewPath(bundle, response.model(), response.usage(), cost, cacheHit, traceId);
+    }
+
+    /** Server-span enrichment at the reconcile point: the provider that ACTUALLY answered (the served
+     *  arm, after any chain advance) and the request's cost — the SAME BigDecimal the counter and
+     *  ledger use, passed never recomputed, so trace, counter, and ledger agree by construction. */
+    private static void tagServing(io.micrometer.tracing.Span serverSpan,
+                                   RoutingOutcome outcome, BigDecimal cost) {
+        if (outcome != null && outcome.armId() != null) {
+            int cut = outcome.armId().indexOf(':');
+            io.illg.gateway.observability.GatewayTracing.tag(serverSpan, "illg.provider.selected",
+                    cut > 0 ? outcome.armId().substring(0, cut) : outcome.armId());
+        }
+        io.illg.gateway.observability.GatewayTracing.tag(serverSpan, "illg.cost.usd",
+                cost == null ? "0" : cost.toPlainString());
     }
 
     /** Per-model cost from the response's routed model + actual usage split. */
@@ -548,12 +577,30 @@ public class ChatCompletionsController {
                                        ContextMode ctxMode,
                                        RateLimitLease lease, IdentityBundle bundle, Map<String, String> requestHeaders,
                                        RoutingOutcome.Capture routing) {
-        SseEmitter emitter       = new SseEmitter(SSE_TIMEOUT_MS);
+        SseEmitter emitter       = new SseEmitter(sseTimeoutMs);
         AtomicLong startMs       = new AtomicLong(System.currentTimeMillis());
         AtomicInteger chunkCount = new AtomicInteger(0);
         StreamAccumulator accumulator = tenantId != null ? new StreamAccumulator() : null;
 
         final Map<String, String> mdcSnapshot = MDC.getCopyOfContextMap();
+        // The tracing twin of the MDC snapshot (invariant #3, belt and braces with Reactor's
+        // automatic context propagation): a DIRECT handle to the server span + its traceId,
+        // captured on the request thread — the Reactor callbacks run on other threads where
+        // currentSpan() is not guaranteed. The server span stays open until async completion,
+        // so tags set from callbacks (TTFT, serving enrichment) land as long as they precede
+        // emitter.complete().
+        final io.micrometer.tracing.Span serverSpan = tracing.currentSpan();
+        final String streamTraceId = tracing.currentTraceId();
+        io.illg.gateway.observability.GatewayTracing.tag(serverSpan, "gen_ai.request.stream", "true");
+        final java.util.concurrent.atomic.AtomicBoolean firstChunk =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        // Assembled response + cost, computed ONCE in the onComplete callback; doFinally (the
+        // ledger writer) reads them so span tag, counter reconcile, and ledger row share a single
+        // evaluation. Empty on abort/error — doFinally then computes the partial itself.
+        final java.util.concurrent.atomic.AtomicReference<ChatCompletionResponse> assembledOnComplete =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<BigDecimal> costOnComplete =
+                new java.util.concurrent.atomic.AtomicReference<>();
 
         auditLogger.logStreamStart(request);
 
@@ -562,8 +609,13 @@ public class ChatCompletionsController {
         // here — after the decision, before the provider call starts — into locals the onComplete
         // callback closes over: the explicit object crosses the reactive thread hop by value, which
         // is exactly what the old ThreadLocal could not do safely.
+        // contextCapture(): the EXPLICIT trace-context snapshot into the subscriber context —
+        // Spring AI's stream observation reads its parent from the Reactor ContextView (not the
+        // ThreadLocal), and without this capture the provider span starts as an ORPHAN root in a
+        // separate trace (found by the shape test's first run). The automatic-propagation hook
+        // (OtelTracingConfig) is the blanket; this is the deterministic belt.
         reactor.core.publisher.Flux<io.illg.gateway.api.dto.ChatChunk> streamFlux =
-                router.stream(request, requestHeaders, routing);
+                router.stream(request, requestHeaders, routing).contextCapture();
         final RoutingOutcome streamOutcome = routing.get();
         final long streamBanditStart = streamOutcome != null && streamOutcome.decisionId() != null
                 ? streamOutcome.callStartMs() : startMs.get();
@@ -573,24 +625,34 @@ public class ChatCompletionsController {
                     // Fires exactly once on ON_COMPLETE (clean), ON_ERROR (provider), or CANCEL. A client
                     // socket abort → emitter terminal callback → subscription.dispose() → CANCEL propagates
                     // HERE, so the concurrency slot is released by the PRIMARY path, not the eviction backstop.
-                    // Assemble the (possibly partial, on abort) response ONCE; reconcile and the ledger
-                    // write share its tokens + cost so the counter and the ledger agree by construction.
-                    ChatCompletionResponse assembled =
-                            accumulator != null && accumulator.hasContent() ? accumulator.toResponse() : null;
+                    // On the clean path the onComplete callback already assembled the response and computed
+                    // the cost (single evaluation — span tag, counter, ledger share it); on abort/error this
+                    // computes the PARTIAL usage itself (no span enrichment: the span closed with the abort).
+                    ChatCompletionResponse assembled = assembledOnComplete.get() != null
+                            ? assembledOnComplete.get()
+                            : (accumulator != null && accumulator.hasContent() ? accumulator.toResponse() : null);
+                    BigDecimal cost = costOnComplete.get() != null ? costOnComplete.get() : costOf(assembled);
                     long tokens = actualTokens(assembled);
-                    BigDecimal cost = costOf(assembled);
                     if (lease != null) {
                         lease.reconcile(tokens, cost);   // real usage on complete; partial on abort/error
                         lease.release();
                     }
                     if (assembled != null) {
-                        recordNewPathUsage(bundle, assembled, cost, false);   // durable ledger write (async)
+                        recordNewPathUsage(bundle, assembled, cost, false, streamTraceId);   // durable ledger write (async)
                     }
                 })
                 .subscribe(
                         chunk -> {
                             restoreMdc(mdcSnapshot);
                             try {
+                                if (firstChunk.compareAndSet(false, true)) {
+                                    // TTFT, measured at the first chunk EMITTED TO THE CLIENT (this seam,
+                                    // not the provider's) — seconds, per the GenAI streaming convention.
+                                    io.illg.gateway.observability.GatewayTracing.tag(serverSpan,
+                                            "gen_ai.response.time_to_first_chunk",
+                                            String.format(Locale.ROOT, "%.3f",
+                                                    (System.currentTimeMillis() - startMs.get()) / 1000.0));
+                                }
                                 chunkCount.incrementAndGet();
                                 if (accumulator != null) {
                                     accumulator.add(chunk); // tee: buffer for the cache while forwarding
@@ -623,15 +685,24 @@ public class ChatCompletionsController {
                             try {
                                 long streamElapsed = System.currentTimeMillis() - startMs.get();
                                 auditLogger.logStreamEnd(request, streamElapsed, chunkCount.get());
+                                // Assemble + cost ONCE, and enrich the server span BEFORE the emitter
+                                // completes — completion ends the async request and closes the span;
+                                // anything tagged after would be dropped. doFinally reuses both values.
+                                if (accumulator != null && accumulator.hasContent()) {
+                                    ChatCompletionResponse assembled = accumulator.toResponse();
+                                    assembledOnComplete.set(assembled);
+                                    costOnComplete.set(costOf(assembled));
+                                    tagServing(serverSpan, streamOutcome, costOnComplete.get());
+                                }
                                 emitter.send(SseEmitter.event().data("[DONE]"));
                                 emitter.complete();
                                 // Stream finished cleanly → write-through the assembled answer (fail-open).
-                                if (accumulator != null && accumulator.hasContent()) {
-                                    ChatCompletionResponse assembled = accumulator.toResponse();
-                                    cacheService.store(request, assembled, tenantId, cc, tempMode, ctxMode);
+                                if (assembledOnComplete.get() != null) {
+                                    cacheService.store(request, assembledOnComplete.get(), tenantId,
+                                            cc, tempMode, ctxMode);
                                     // Bandit reward: use full stream duration as the latency signal.
                                     long banditLatency = System.currentTimeMillis() - streamBanditStart;
-                                    reportReward(streamOutcome, banditLatency, assembled, false);
+                                    reportReward(streamOutcome, banditLatency, assembledOnComplete.get(), false);
                                 }
                             } catch (IOException e) {
                                 log.debug("Could not send [DONE] marker: {}", e.getMessage());

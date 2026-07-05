@@ -1,0 +1,136 @@
+package io.illg.gateway.observability;
+
+import io.micrometer.tracing.Span;
+import io.micrometer.tracing.TraceContext;
+import io.micrometer.tracing.Tracer;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.stereotype.Component;
+
+import java.util.function.Consumer;
+import java.util.function.Function;
+
+/**
+ * The gateway's null-safe tracing seam. Every gateway span — {@code auth}, {@code guardrail.*},
+ * {@code cache.lookup}, {@code route}, {@code bandit.reward} — goes through this facade instead of
+ * touching the {@link Tracer} directly, because the Tracer bean only exists when
+ * {@code illg.observability.otel.enabled=true}: with tracing off this class is a bundle of
+ * null-checks that never allocates a span, which is what makes the benchmark's "off" arm a true
+ * zero rather than a sampled-out zero.
+ *
+ * <p>Span creation here is in-memory only; export happens on Boot's async BatchSpanProcessor
+ * thread. The provider span is deliberately NOT created here — it is Spring AI's own ChatModel
+ * observation (verified by {@code SpanTreeShapeTest}); this class only adds the gateway-owned
+ * seams around it.
+ */
+@Component
+public class GatewayTracing {
+
+    private final Tracer tracer;   // null ⇔ tracing off (no bean)
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public GatewayTracing(ObjectProvider<Tracer> tracer,
+                          @org.springframework.beans.factory.annotation.Value(
+                                  "${illg.observability.otel.enabled:true}") boolean enabled) {
+        // The flag gates THIS facade directly, not just the bean graph: Boot 3.5's
+        // management.tracing.enabled=false removes propagation and every exporter, but
+        // deliberately KEEPS a working Tracer creating unexported spans (verified against the
+        // 3.5.0 actuator autoconfig — only propagation/exporter configs carry
+        // @ConditionalOnEnabledTracing). Our seams must be a literal null-check when off,
+        // whatever beans exist.
+        this(enabled ? tracer.getIfAvailable() : null);
+    }
+
+    GatewayTracing(Tracer tracer) {
+        // Boot's TEST support injects Tracer.NOOP into otel-off test contexts (its
+        // NoopTracerAutoConfiguration keeps injection points satisfied). Normalize: NOOP counts
+        // as disabled, so test-off == prod-off exactly.
+        this.tracer = tracer == Tracer.NOOP ? null : tracer;
+    }
+
+    /** A no-op instance for unit fixtures (the same behavior as tracing-off production). */
+    public static GatewayTracing disabled() {
+        return new GatewayTracing((Tracer) null);
+    }
+
+    public boolean enabled() {
+        return tracer != null;
+    }
+
+    /**
+     * Runs {@code body} inside a child span of the current trace. The span is passed in so the
+     * body can tag outcomes it only learns along the way; it is error-marked on throw and always
+     * ended. With tracing off the body runs with a null span (tag helpers below are null-safe).
+     */
+    public <T> T in(String name, Function<Span, T> body) {
+        if (tracer == null) {
+            return body.apply(null);
+        }
+        Span span = tracer.nextSpan().name(name);
+        try (Tracer.SpanInScope ignored = tracer.withSpan(span.start())) {
+            return body.apply(span);
+        } catch (RuntimeException | Error e) {
+            span.error(e);
+            throw e;
+        } finally {
+            span.end();
+        }
+    }
+
+    /** Null-safe span tag (for spans handed out by {@link #in}). */
+    public static void tag(Span span, String key, String value) {
+        if (span != null && value != null) {
+            span.tag(key, value);
+        }
+    }
+
+    /** Tags the CURRENT span (e.g. Boot's server span, for request-level enrichment). */
+    public void tagCurrent(String key, String value) {
+        if (tracer == null || value == null) {
+            return;
+        }
+        Span current = tracer.currentSpan();
+        if (current != null) {
+            current.tag(key, value);
+        }
+    }
+
+    /** The current span (a direct handle for cross-thread tagging), or null. */
+    public Span currentSpan() {
+        return tracer == null ? null : tracer.currentSpan();
+    }
+
+    /** The current trace id (for the usage_events correlation column), or null. */
+    public String currentTraceId() {
+        Span current = currentSpan();
+        return current == null ? null : current.context().traceId();
+    }
+
+    /** Captures the current trace context to parent a span created on another thread later. */
+    public TraceContext captureContext() {
+        return tracer == null ? null : tracer.currentTraceContext().context();
+    }
+
+    /**
+     * Emits a span parented to a PREVIOUSLY captured context — the reward span's mechanism: the
+     * context is captured on the request thread at enqueue time, the span is created on the
+     * dispatch thread at delivery time, and it lands in the originating request's trace. No-op
+     * when tracing is off or the capture happened outside any trace.
+     */
+    public void emitInContext(TraceContext parent, String name, Consumer<Span> body) {
+        if (tracer == null || parent == null) {
+            body.accept(null);   // tracing off / captured outside a trace: run the body untraced
+            return;
+        }
+        try (var ignored = tracer.currentTraceContext().newScope(parent)) {
+            Span span = tracer.nextSpan().name(name).start();
+            try {
+                body.accept(span);
+            } catch (RuntimeException | Error e) {
+                span.error(e);
+                throw e;   // never swallow — the caller's failure accounting must still fire
+            } finally {
+                span.end();
+            }
+        }
+    }
+}
