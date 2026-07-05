@@ -31,7 +31,7 @@ class UsageRecorderTest {
     private final UUID keyId = UUID.randomUUID();
 
     private IdentityBundle bundle() {
-        return new IdentityBundle(keyId, true, orgId, appId, userId,
+        return io.illg.gateway.identity.TestBundles.bundle(keyId, true, orgId, appId, userId,
                 IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
                 IdentityBundle.Limits.NONE, Map.of(), List.of());
     }

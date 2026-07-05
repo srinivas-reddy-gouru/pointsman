@@ -1,157 +1,402 @@
 package io.illg.gateway.routing;
 
+import io.illg.gateway.api.dto.ChatCompletionRequest;
+import io.illg.gateway.config.RoutingProperties;
+import io.illg.gateway.identity.EffectiveAllowSet;
+import io.illg.gateway.registry.Lifecycle;
+import io.illg.gateway.registry.RegistrySnapshot;
+import io.illg.gateway.routing.ResolutionOutcome.Disclosure;
+import io.illg.gateway.routing.ResolutionOutcome.Reason;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
-
-// Fuzzy threshold: 2 edits covers single-character typos and one transposition; 3 starts producing false positives
-// on short model names (e.g. "opus-4" → "opus-48" at distance 1, but also "opus-44" etc. at distance 1).
-// The threshold is intentionally not configurable — the on/off toggle is sufficient; wrong fuzzy matches
-// are hard for operators to debug.
+import java.util.Set;
 
 /**
- * The front door: turns any requested model string — known, deprecated, versioned, unknown, or
- * <em>absent</em> — into a routable target, and aims never to fail with "unknown model". This is the
- * Core resolution ladder (see {@code docs/routing-model.md} §R3.5): blank → alias → exact → prefix →
- * default-tier → pass-through.
+ * Gate 1 — name resolution over E(r) (S3). The resolution universe is
+ * {@code E(r) = capabilityFilter(A*, requires(r))} (REQ-S3-02): every ladder step, tier/semantic
+ * expansion, and blank-flow rung searches E(r) ONLY — there is no API here that can return a
+ * model outside it (the {@link ResolutionOutcome.Denied} evidence field is the one deliberate
+ * exception, REQ-S3-05). Disallowed models are not tested against and rejected; they are not in
+ * the universe (the LiteLLM #8780/#26399/#21540 class, structurally impossible).
  *
- * <p>Every result records <em>how</em> it resolved ({@link Reason}) so the controller can echo it back
- * in {@code X-Resolved-Model} and the audit log — resolution is never silent. The resolver only ever
- * maps to a model the operator configured; it never invents one. For an unknown model it also infers
- * the provider <em>family</em> (from the routing rules) as a soft {@code preferredProvider}, so a tier
- * keeps the request in-family when it can.
+ * <h2>The ladder (REQ-S3-03 — deterministic, first hit wins)</h2>
+ * exact → alias (one hop) → retirement redirect via {@code successor_model} (one hop) →
+ * normalized (case/trim/whitespace) → version-suffix prefix at a {@code -}/{@code .} boundary →
+ * tier/semantic-group name → catalog check for DENIED → the UNRESOLVABLE flow. v1 is purely
+ * deterministic — no fuzzy matching (D-S3-1, ruled): the prefix+alias+redirect ladder covers the
+ * observed cases at a ~0 false-correction rate.
+ *
+ * <h2>Purity (REQ-S3-09)</h2>
+ * The outcome is a pure function of (raw string, requires(r), A\*, snapshot, policy, config
+ * groups): no clocks, no randomness, no I/O — RouteSet candidate ordering included (strategy
+ * randomness lives in stage 7). The semantic rung delegates to the embedding matcher, which is
+ * deterministic for a fixed model+config.
  */
 @Component
 public class ModelResolver {
 
     private static final Logger log = LoggerFactory.getLogger(ModelResolver.class);
 
-    /** How a request resolved — surfaced for transparency. */
-    public enum Reason {
-        /** No model supplied and no default tier configured → the controller returns a 400. */
-        BLANK,
-        /** The requested name is a known model or group, used as-is. */
-        EXACT,
-        /** A deprecated/short id mapped to its canonical model via the alias map. */
-        ALIAS,
-        /** A versioned/suffixed id mapped to the known model it extends (longest prefix). */
-        PREFIX,
-        /**
-         * Routed to the known model sharing the longest common prefix — catches near-family inputs
-         * ({@code gpt-4-mini-2024-07-18} → {@code gpt-4o-mini}) where the exact startsWith check fails.
-         */
-        FAMILY,
-        /** A typo within edit-distance 2 was corrected to the closest known model ({@code gpt-4o-minii → gpt-4o-mini}). */
-        FUZZY,
-        /** Unknown or absent → entered at the configured {@code default-tier} (cheapest; capability escalates up). */
-        DEFAULT,
-        /** Unknown, with no default tier configured → passed through to the provider-by-rules path. */
-        PASSTHROUGH
+    /** The raw resolution inputs a request contributes (spec: {@code resolve(RawModel, …)}). */
+    public record RawModel(String requested, String keyDefault, ChatCompletionRequest body) { }
+
+    private final RoutingProperties routing;
+    private final CandidateResolver candidateResolver;
+    private final SemanticGroupRouter semanticGroupRouter;   // null when no groups carry descriptions
+    private final MeterRegistry meters;
+
+    public ModelResolver(RoutingProperties routing,
+                         CandidateResolver candidateResolver,
+                         org.springframework.beans.factory.ObjectProvider<SemanticGroupRouter> semanticGroupRouter,
+                         MeterRegistry meters) {
+        this.routing = routing;
+        this.candidateResolver = candidateResolver;
+        this.semanticGroupRouter = semanticGroupRouter.getIfAvailable();
+        this.meters = meters;
+    }
+
+    /** Stage 3. Precondition: A\* non-empty (stage 2 owns ∅). */
+    public ResolutionOutcome resolve(RawModel raw, Requirements requirements,
+                                     EffectiveAllowSet allowSet, RegistrySnapshot snapshot,
+                                     ResolutionPolicy policy) {
+        // E(r): the capability-filtered A* — deterministically ordered (A* is TreeMap-backed).
+        Set<String> eligible = new LinkedHashSet<>();
+        for (String id : allowSet.modelIds()) {
+            RegistrySnapshot.ModelEntry entry = snapshot.models().get(id);
+            if (entry != null && entry.capabilityVector().satisfies(requirements)) {
+                eligible.add(id);
+            }
+        }
+
+        String requested = raw.requested() == null ? "" : raw.requested().strip();
+        ResolutionOutcome outcome = requested.isEmpty()
+                ? blankFlow(raw, requirements, eligible, allowSet, snapshot, policy, "", List.of())
+                : ladder(requested, raw, requirements, eligible, allowSet, snapshot, policy);
+        count(outcome);
+        return outcome;
+    }
+
+    // ── the ladder ─────────────────────────────────────────────────────────────
+
+    private ResolutionOutcome ladder(String requested, RawModel raw, Requirements requirements,
+                                     Set<String> eligible, EffectiveAllowSet allowSet,
+                                     RegistrySnapshot snapshot, ResolutionPolicy policy) {
+        // REJECT mode: only exact ids are accepted; every other rung is off (REQ-S3-06).
+        if (policy.unknownModel() == ResolutionPolicy.UnknownModel.REJECT) {
+            if (eligible.contains(requested)) {
+                return target(requested, Reason.EXACT, requested);
+            }
+            return deniedOrStrict(requested, requirements, eligible, allowSet, snapshot, policy);
+        }
+
+        // 1. exact
+        if (eligible.contains(requested)) {
+            return target(requested, Reason.EXACT, requested);
+        }
+        // 2. registry alias → concrete (one hop; aliases never chain — snapshot build enforces)
+        String aliased = snapshot.aliases().get(requested);
+        if (aliased != null && eligible.contains(aliased)) {
+            return target(aliased, Reason.ALIAS, requested);
+        }
+        // 3. retirement redirect via successor_model (one hop)
+        String redirected = successorOf(requested, snapshot);
+        if (redirected != null && eligible.contains(redirected)) {
+            return target(redirected, Reason.REDIRECT, requested);
+        }
+        // 4. normalized: case-fold, trim, collapse internal whitespace — over ids then aliases
+        String normalized = normalize(requested);
+        if (!normalized.equals(requested)) {
+            for (String id : eligible) {
+                if (normalize(id).equals(normalized)) {
+                    return target(id, Reason.NORMALIZED, requested);
+                }
+            }
+            String aliasNorm = null;
+            for (var alias : snapshot.aliases().entrySet()) {
+                if (normalize(alias.getKey()).equals(normalized) && eligible.contains(alias.getValue())) {
+                    aliasNorm = alias.getValue();
+                    break;
+                }
+            }
+            if (aliasNorm != null) {
+                return target(aliasNorm, Reason.NORMALIZED, requested);
+            }
+        }
+        // 5. version-suffix prefix: longest eligible id that prefixes the request at a -/. boundary
+        String prefixHit = longestPrefixIn(requested, eligible);
+        if (prefixHit != null) {
+            return target(prefixHit, Reason.PREFIX, requested);
+        }
+        // 6. tier / semantic-group name → ROUTE_SET over E(r). An expansion emptied by E(r) falls
+        //    through the ladder (the name resolves to nothing servable for THIS key+request; the
+        //    fallback flow below may still serve — availability-preserving, disclosed as fallback).
+        if (routing.groups().containsKey(requested)) {
+            List<String> members = expandGroup(requested, eligible);
+            if (!members.isEmpty()) {
+                return new ResolutionOutcome.RouteSet(requested, members, Reason.TIER,
+                        new Disclosure(requested, requested, List.of(Reason.TIER)));
+            }
+        }
+        // 7. evident intent? (REQ-S3-05) — then the UNRESOLVABLE flow (REQ-S3-06)
+        return deniedOrStrict(requested, requirements, eligible, allowSet, snapshot, policy);
     }
 
     /**
-     * @param model             the model (or group) to route with
-     * @param reason            how it was resolved
-     * @param original          the caller's original input when it differs from {@code model} (else {@code null})
-     * @param preferredProvider the inferred provider family for an unknown model — a soft preference a tier
-     *                          uses to stay in-family ({@code null} when there is no preference)
+     * Steps 1–6 failed against E(r). If the name evidently means a REAL catalog model, that is a
+     * permission or capability event, never availability: DENIED (403) when the target is outside
+     * A\*; NO_CAPABLE (400, named) when it is an ALLOWED model that fails requires(r) — the
+     * caller's request shape is the problem, not permissions. Otherwise: the UNRESOLVABLE flow.
      */
-    public record Resolution(String model, Reason reason, String original, String preferredProvider) {
-        public boolean rewritten() {
-            return original != null && !original.equals(model);
+    private ResolutionOutcome deniedOrStrict(String requested, Requirements requirements,
+                                             Set<String> eligible, EffectiveAllowSet allowSet,
+                                             RegistrySnapshot snapshot, ResolutionPolicy policy) {
+        String catalogModel = resolveAgainstCatalog(requested, snapshot, policy);
+        if (catalogModel != null) {
+            if (allowSet.contains(catalogModel)) {
+                // ∈ A* but ∉ E(r) (else the ladder would have hit): capability-denied, always 400
+                // (D-S3-4: substitute never applies — serving a model that cannot process the
+                // request's content is a correctness violation, not an availability feature).
+                RegistrySnapshot.ModelEntry entry = snapshot.models().get(catalogModel);
+                List<String> missing = entry == null ? List.of("unknown")
+                        : entry.capabilityVector().missing(requirements);
+                return new ResolutionOutcome.NoCapable(missing, catalogModel,
+                        new Disclosure(requested, catalogModel, List.of()));
+            }
+            if (policy.onDenied() == ResolutionPolicy.OnDenied.SUBSTITUTE) {
+                // Explicit opt-in: the permission signal is deliberately traded for availability.
+                return unresolvableFlow(requested, requirements, eligible, allowSet, snapshot,
+                        policy, Reason.SUBSTITUTED);
+            }
+            return new ResolutionOutcome.Denied(requested, catalogModel,
+                    new Disclosure(requested, null, List.of()));
         }
+        return unresolvableFlow(requested, requirements, eligible, allowSet, snapshot, policy,
+                Reason.FALLBACK);
     }
 
-    private static final int FUZZY_MAX_DISTANCE = 2;
-
-    private final ModelAliasResolver aliasResolver;
-    private final ModelCatalog catalog;
-    private final RouterStrategy routerStrategy;
-    /** The group an unknown/absent model enters at — cheapest tier (cost-safe); capability escalates it up. Optional. */
-    private final String defaultTier;
-    /** When true, longest-common-prefix family match fires before the fuzzy rung. Off by default. */
-    private final boolean commonPrefixEnabled;
-    /** Minimum shared characters for the common-prefix rung to fire. Default 5. */
-    private final int minSharedPrefix;
-    /** When true, typo correction via Levenshtein (≤2 edits) fires before the default-tier rung. Off by default. */
-    private final boolean fuzzyEnabled;
-
-    public ModelResolver(ModelAliasResolver aliasResolver, ModelCatalog catalog, RouterStrategy routerStrategy,
-                         @Value("${illg.routing.default-tier:}") String defaultTier,
-                         @Value("${illg.routing.resolution.common-prefix:false}") boolean commonPrefixEnabled,
-                         @Value("${illg.routing.resolution.min-shared-prefix:5}") int minSharedPrefix,
-                         @Value("${illg.routing.resolution.fuzzy:false}") boolean fuzzyEnabled) {
-        this.aliasResolver = aliasResolver;
-        this.catalog = catalog;
-        this.routerStrategy = routerStrategy;
-        this.defaultTier = (defaultTier == null || defaultTier.isBlank()) ? null : defaultTier.trim();
-        this.commonPrefixEnabled = commonPrefixEnabled;
-        this.minSharedPrefix = minSharedPrefix;
-        this.fuzzyEnabled = fuzzyEnabled;
+    /** REQ-S3-06: UNRESOLVABLE ≡ BLANK under the default mode; 400 under the strict modes. */
+    private ResolutionOutcome unresolvableFlow(String requested, Requirements requirements,
+                                               Set<String> eligible, EffectiveAllowSet allowSet,
+                                               RegistrySnapshot snapshot, ResolutionPolicy policy,
+                                               Reason entryReason) {
+        if (policy.unknownModel() != ResolutionPolicy.UnknownModel.FALLBACK_TO_ALLOWED) {
+            return new ResolutionOutcome.UnservableStrict(requested,
+                    new Disclosure(requested, null, List.of()));
+        }
+        return blankFlow(new RawModel(requested, null, null), requirements, eligible, allowSet,
+                snapshot, policy, requested, List.of(entryReason));
     }
 
-    public Resolution resolve(String requested) {
-        // No model (null / "" / whitespace are all "absent"). Route to the default tier if configured
-        // (the gateway picks, cost-safe); otherwise signal BLANK → the controller returns a 400.
-        if (requested == null || requested.isBlank()) {
-            if (haveDefaultTier()) {
-                return new Resolution(defaultTier, Reason.DEFAULT, "", null);
+    // ── the blank flow (REQ-S3-07, ordered; never 400 while E(r) ≠ ∅) ─────────
+
+    private ResolutionOutcome blankFlow(RawModel raw, Requirements requirements,
+                                        Set<String> eligible, EffectiveAllowSet allowSet,
+                                        RegistrySnapshot snapshot, ResolutionPolicy policy,
+                                        String requested, List<Reason> chainPrefix) {
+        if (eligible.isEmpty()) {
+            // REQ-S3-08: A* non-empty (stage-2 precondition) but nothing satisfies requires(r).
+            List<String> missing = missingAcross(allowSet, snapshot, requirements);
+            return new ResolutionOutcome.NoCapable(missing, null,
+                    new Disclosure(requested, null, chainPrefix));
+        }
+        ChatCompletionRequest body = raw.body();
+
+        // (a) key default — iff ∈ E(r) (a text-only default is SKIPPED for a vision request).
+        String keyDefault = raw.keyDefault();
+        if (keyDefault != null && !keyDefault.isBlank()) {
+            String concrete = snapshot.resolve(keyDefault.strip());   // alias-tolerant, one hop
+            if (eligible.contains(concrete)) {
+                return new ResolutionOutcome.Target(concrete, Reason.DEFAULT,
+                        new Disclosure(requested, concrete, chain(chainPrefix, Reason.DEFAULT)));
             }
-            return new Resolution(requested, Reason.BLANK, null, null);
+            log.debug("key default '{}' skipped: not in E(r) for this request (incapable or "
+                    + "not allowed)", keyDefault);
         }
-
-        String model = requested.strip();   // tolerate surrounding whitespace (a common client bug)
-        String canonical = aliasResolver.resolve(model);
-        boolean aliased = !canonical.equals(model);
-
-        if (catalog.isKnown(canonical)) {
-            return new Resolution(canonical, aliased ? Reason.ALIAS : Reason.EXACT, aliased ? model : null, null);
-        }
-
-        Optional<String> prefix = catalog.longestKnownPrefix(canonical);
-        if (prefix.isPresent()) {
-            log.debug("Resolved model '{}' to known '{}' by prefix", model, prefix.get());
-            return new Resolution(prefix.get(), Reason.PREFIX, model, null);
-        }
-
-        // Family prefix: longest common prefix ≥ minSharedPrefix chars (opt-in). Catches inputs like
-        // gpt-4-mini-2024-07-18 → gpt-4o-mini where the model name diverges but shares a meaningful stem.
-        // Longer/more-specific known model wins ties. Never returns group names (not in the model set).
-        if (commonPrefixEnabled) {
-            Optional<String> family = catalog.longestCommonPrefixMatch(canonical, minSharedPrefix);
-            if (family.isPresent()) {
-                log.debug("Resolved model '{}' to '{}' by common prefix (min={})", model, family.get(), minSharedPrefix);
-                return new Resolution(family.get(), Reason.FAMILY, model, null);
-            }
-        }
-
-        // Fuzzy: typo correction (opt-in). Levenshtein ≤ 2 edits against the concrete-model set only —
-        // never against group names (wrong fuzzy → wrong tier is worse than passthrough).
-        if (fuzzyEnabled) {
-            Optional<String> fuzzy = catalog.fuzzyMatch(canonical, FUZZY_MAX_DISTANCE);
-            if (fuzzy.isPresent()) {
-                log.debug("Resolved model '{}' to '{}' by fuzzy match (distance ≤ {})", model, fuzzy.get(), FUZZY_MAX_DISTANCE);
-                return new Resolution(fuzzy.get(), Reason.FUZZY, model, null);
+        // (b) semantic routing over E(r) (existing description-embedding match, candidates ∩ E(r)).
+        if (semanticGroupRouter != null && body != null && body.messages() != null) {
+            Optional<SemanticGroupRouter.SemanticMatch> match =
+                    semanticGroupRouter.resolveGroup(body.messages());
+            if (match.isPresent()) {
+                List<String> members = expandGroup(match.get().groupName(), eligible);
+                if (!members.isEmpty()) {
+                    return new ResolutionOutcome.RouteSet(match.get().groupName(), members,
+                            Reason.SEMANTIC,
+                            new Disclosure(requested, match.get().groupName(),
+                                    chain(chainPrefix, Reason.SEMANTIC)));
+                }
             }
         }
-
-        // Unknown. Infer the provider family from the routing rules (gpt-* → openai, claude-* → anthropic,
-        // …) as a SOFT preference. "Cost mode": enter the cheapest configured tier rather than guessing a
-        // model, and let the request's real CAPABILITY needs escalate it up. We deliberately do NOT run a
-        // complexity classifier here — that over-escalates and adds latency; the bandit learns complexity.
-        String family = routerStrategy.selectProvider(canonical);
-        if (haveDefaultTier()) {
-            return new Resolution(defaultTier, Reason.DEFAULT, model, family);
+        // (c) tier smart routing over E(r) — the X-Routing-Mode header outranks profile inference
+        //     (D-S3-2, ruled: per-request intent wins WITHIN E(r); it cannot escape the set).
+        //     A tier may name a GROUP (expanded ∩ E(r)) or a CONCRETE model (the estate's
+        //     default-tier=gpt-4o-mini shape) — both honored, both inside E(r).
+        if (routing.smartRoutingEnabled() && body != null) {
+            RoutingMode mode = RoutingMode.parse(policy.routingModeHeader());
+            if (mode == null) {
+                mode = RequestProfile.of(body).suggestedMode();
+            }
+            String tier = routing.tierFor(mode);
+            if (tier != null) {
+                List<String> members = expandGroup(tier, eligible);
+                if (!members.isEmpty()) {
+                    return new ResolutionOutcome.RouteSet(tier, members, Reason.SMART,
+                            new Disclosure(requested, tier, chain(chainPrefix, Reason.SMART)));
+                }
+                if (eligible.contains(tier)) {
+                    return new ResolutionOutcome.Target(tier, Reason.SMART,
+                            new Disclosure(requested, tier, chain(chainPrefix, Reason.SMART)));
+                }
+            }
         }
-
-        // No default tier → pass through to provider-by-rules (it already routes to the family primary).
-        return new Resolution(canonical, Reason.PASSTHROUGH, aliased ? model : null, null);
+        // (d) cheapest member of E(r) — the safety net that makes "never 400 while E(r) ≠ ∅" true.
+        String cheapest = cheapestOf(eligible, snapshot);
+        return new ResolutionOutcome.Target(cheapest, Reason.SMART,
+                new Disclosure(requested, cheapest, chain(chainPrefix, Reason.SMART)));
     }
 
-    private boolean haveDefaultTier() {
-        return defaultTier != null && catalog.isKnown(defaultTier);
+    // ── helpers ────────────────────────────────────────────────────────────────
+
+    private static ResolutionOutcome.Target target(String model, Reason reason, String requested) {
+        return new ResolutionOutcome.Target(model, reason,
+                new Disclosure(requested, model, List.of(reason)));
+    }
+
+    private static List<Reason> chain(List<Reason> prefix, Reason last) {
+        List<Reason> chain = new ArrayList<>(prefix);
+        chain.add(last);
+        return List.copyOf(chain);
+    }
+
+    /** The requested name's one-hop successor when the name is a RETIRED catalog model. */
+    private static String successorOf(String requested, RegistrySnapshot snapshot) {
+        RegistrySnapshot.ModelEntry entry = snapshot.models().get(requested);
+        if (entry == null || entry.lifecycle() != Lifecycle.RETIRED) {
+            return null;
+        }
+        return entry.successorModel();
+    }
+
+    private static String normalize(String s) {
+        return s.strip().toLowerCase(Locale.ROOT).replaceAll("\\s+", "");
+    }
+
+    /** Longest member of {@code ids} that prefixes {@code requested} at a {@code -}/{@code .} boundary. */
+    private static String longestPrefixIn(String requested, Set<String> ids) {
+        String best = null;
+        for (String id : ids) {
+            if (requested.length() > id.length() && requested.startsWith(id)) {
+                char boundary = requested.charAt(id.length());
+                if ((boundary == '-' || boundary == '.')
+                        && (best == null || id.length() > best.length())) {
+                    best = id;
+                }
+            }
+        }
+        return best;
+    }
+
+    /** A group's member models ∩ E(r), preserving the group's configured candidate order. */
+    private List<String> expandGroup(String groupName, Set<String> eligible) {
+        return candidateResolver.resolve(groupName)
+                .map(group -> group.candidates().stream()
+                        .map(c -> c.model())
+                        .distinct()
+                        .filter(eligible::contains)
+                        .toList())
+                .orElse(List.of());
+    }
+
+    /**
+     * The GLOBAL-catalog resolution used ONLY for DENIED evidence (REQ-S3-05): exact → alias →
+     * successor-redirect → normalized → prefix, over every snapshot model. Mode-consistent: under
+     * {@code reject}, only exact intent is "evident".
+     */
+    private String resolveAgainstCatalog(String requested, RegistrySnapshot snapshot,
+                                         ResolutionPolicy policy) {
+        if (snapshot.models().containsKey(requested)) {
+            return requested;
+        }
+        if (policy.unknownModel() == ResolutionPolicy.UnknownModel.REJECT) {
+            return null;
+        }
+        String aliased = snapshot.aliases().get(requested);
+        if (aliased != null && snapshot.models().containsKey(aliased)) {
+            return aliased;
+        }
+        String successor = successorOf(requested, snapshot);
+        if (successor != null && snapshot.models().containsKey(successor)) {
+            return successor;
+        }
+        String normalized = normalize(requested);
+        if (!normalized.equals(requested)) {
+            for (String id : snapshot.models().keySet()) {
+                if (normalize(id).equals(normalized)) {
+                    return id;
+                }
+            }
+        }
+        return longestPrefixIn(requested, snapshot.models().keySet());
+    }
+
+    /** Cheapest by (input+output) per-1k rates; unpriced counts as zero; ties break lexically —
+     *  deterministic (REQ-S3-09). */
+    private static String cheapestOf(Set<String> eligible, RegistrySnapshot snapshot) {
+        String best = null;
+        BigDecimal bestRate = null;
+        for (String id : eligible) {                       // LinkedHashSet over TreeMap = sorted
+            RegistrySnapshot.ModelEntry e = snapshot.models().get(id);
+            BigDecimal rate = (e == null) ? BigDecimal.ZERO
+                    : nz(e.inputPer1k()).add(nz(e.outputPer1k()));
+            if (bestRate == null || rate.compareTo(bestRate) < 0) {
+                best = id;
+                bestRate = rate;
+            }
+        }
+        return best;
+    }
+
+    private static BigDecimal nz(BigDecimal v) {
+        return v == null ? BigDecimal.ZERO : v;
+    }
+
+    private static List<String> missingAcross(EffectiveAllowSet allowSet, RegistrySnapshot snapshot,
+                                              Requirements requirements) {
+        LinkedHashSet<String> missing = new LinkedHashSet<>();
+        for (String id : allowSet.modelIds()) {
+            RegistrySnapshot.ModelEntry entry = snapshot.models().get(id);
+            if (entry != null) {
+                missing.addAll(entry.capabilityVector().missing(requirements));
+            }
+        }
+        return missing.isEmpty() ? List.of("unknown") : List.copyOf(missing);
+    }
+
+    private void count(ResolutionOutcome outcome) {
+        String kind = switch (outcome) {
+            case ResolutionOutcome.Target t -> "target";
+            case ResolutionOutcome.RouteSet r -> "route_set";
+            case ResolutionOutcome.Denied d -> "denied";
+            case ResolutionOutcome.NoCapable n -> "no_capable";
+            case ResolutionOutcome.UnservableStrict u -> "unservable_strict";
+        };
+        String reason = outcome instanceof ResolutionOutcome.Target t ? t.reason().name()
+                : outcome instanceof ResolutionOutcome.RouteSet r ? r.reason().name()
+                : "none";
+        Counter.builder("illg_resolution_total")
+                .tag("outcome", kind)
+                .tag("reason", reason.toLowerCase(Locale.ROOT))
+                .description("resolution outcomes by kind and reason (closed enums)")
+                .register(meters)
+                .increment();
     }
 }

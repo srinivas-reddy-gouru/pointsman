@@ -206,7 +206,18 @@ public class IdentityResolver {
                 org == null ? Limits.NONE
                         : limitsOf(org.getRpmLimit(), org.getTpmLimit(), org.getMaxBudget(),
                                    org.getConcurrencyLimit(), org.getBudgetWindow()),
-                key.getModelLimits(), key.getAllowedModels());
+                key.getModelLimits(),
+                // The scope chain (S2): an ABSENT parent is Inherit — the twin of Limits.NONE.
+                org == null ? AllowPolicy.inherit()
+                        : AllowPolicy.of(org.getAllowPolicy(), org.getAllowedModels()),
+                app == null ? AllowPolicy.inherit()
+                        : AllowPolicy.of(app.getAllowPolicy(), app.getAllowedModels()),
+                user == null ? AllowPolicy.inherit()
+                        : AllowPolicy.of(user.getAllowPolicy(), user.getAllowedModels()),
+                AllowPolicy.of(key.getAllowPolicy(), key.getAllowedModels()),
+                key.getDefaultModel(),
+                key.getResolutionUnknownModel(), key.getResolutionOnDenied(),
+                key.getSuccessorInheritsAllowlist());
     }
 
     /** A referenced parent (non-null id) must exist and be ACTIVE; an absent (null id) parent is fine. */

@@ -85,6 +85,28 @@ public class RegistryModel {
     @Column(name = "deprecated_at")
     private Instant deprecatedAt;
 
+    /** Provider-mirror lifecycle (V11) — monotonic, orthogonal to {@link #enabled} (REQ-REG-03). */
+    @jakarta.persistence.Enumerated(jakarta.persistence.EnumType.STRING)
+    @Column(name = "lifecycle", nullable = false)
+    private io.illg.gateway.registry.Lifecycle lifecycle = io.illg.gateway.registry.Lifecycle.ACTIVE;
+
+    /** Required when DEPRECATED (REQ-REG-04) — drives the countdown alerts. */
+    @Column(name = "retirement_date")
+    private Instant retirementDate;
+
+    /** The LIFECYCLE edge: one hop, admin-authored, must reference an existing non-RETIRED model
+     *  (REQ-REG-01/04). Distinct from {@link #fallbackModel} (availability) — never conflated. */
+    @Column(name = "successor_model")
+    private String successorModel;
+
+    /** Similarity grouping (e.g. {@code claude-haiku}); V11 backfilled by prefix heuristic. */
+    @Column(name = "family")
+    private String family;
+
+    /** Version of the closed capability key set this row's JSONB was validated against (REQ-REG-02). */
+    @Column(name = "capability_schema_version", nullable = false)
+    private int capabilitySchemaVersion = 1;
+
     @JdbcTypeCode(SqlTypes.ARRAY)
     @Column(name = "tags")
     private List<String> tags;
@@ -115,6 +137,11 @@ public class RegistryModel {
     public List<String> getRoutingPatterns()   { return routingPatterns; }
     public boolean isEnabled()                 { return enabled; }
     public Instant getDeprecatedAt()           { return deprecatedAt; }
+    public io.illg.gateway.registry.Lifecycle getLifecycle() { return lifecycle; }
+    public Instant getRetirementDate()         { return retirementDate; }
+    public String getSuccessorModel()          { return successorModel; }
+    public String getFamily()                  { return family; }
+    public int getCapabilitySchemaVersion()    { return capabilitySchemaVersion; }
     public List<String> getTags()              { return tags; }
     public Instant getCreatedAt()              { return createdAt; }
     public Instant getUpdatedAt()              { return updatedAt; }
@@ -133,6 +160,13 @@ public class RegistryModel {
     public void setRoutingPatterns(List<String> routingPatterns) { this.routingPatterns = routingPatterns; }
     public void setEnabled(boolean enabled)            { this.enabled = enabled; }
     public void setDeprecatedAt(Instant deprecatedAt)  { this.deprecatedAt = deprecatedAt; }
+    public void setLifecycle(io.illg.gateway.registry.Lifecycle lifecycle) {
+        this.lifecycle = lifecycle == null ? io.illg.gateway.registry.Lifecycle.ACTIVE : lifecycle;
+    }
+    public void setRetirementDate(Instant retirementDate) { this.retirementDate = retirementDate; }
+    public void setSuccessorModel(String successorModel)  { this.successorModel = successorModel; }
+    public void setFamily(String family)                  { this.family = family; }
+    public void setCapabilitySchemaVersion(int version)   { this.capabilitySchemaVersion = version; }
     public void setTags(List<String> tags)             { this.tags = tags; }
     public void touch()                                { this.updatedAt = Instant.now(); }
 }

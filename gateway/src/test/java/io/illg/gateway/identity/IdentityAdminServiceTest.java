@@ -86,7 +86,9 @@ class IdentityAdminServiceTest {
     void setUp() {
         recording = new RecordingInvalidator();
         admin = new IdentityAdminService(orgs, apps, users, apiKeys, keyFactory, usageEvents,
-                new io.illg.gateway.tenancy.AdminAuditor(auditEvents), Optional.of(recording));
+                new io.illg.gateway.tenancy.AdminAuditor(auditEvents), Optional.of(recording),
+                org.mockito.Mockito.mock(io.illg.gateway.registry.ModelRegistry.class),
+                new EffectiveAllowSetCalculator(true));
     }
 
     private IdentityResolver freshResolver() {
@@ -119,8 +121,10 @@ class IdentityAdminServiceTest {
         assertThat(bundle.keyLimits().rpm()).isEqualTo(10);      // key override
         assertThat(bundle.userLimits().rpm()).isEqualTo(50);     // user limit
         assertThat(bundle.orgLimits().rpm()).isEqualTo(1000);    // org limit
-        assertThat(bundle.allowsModel("gpt-4o-mini")).isTrue();
-        assertThat(bundle.allowsModel("gpt-4")).isFalse();       // allow-list enforced
+        // Membership moved to the calculator (Spine ①); the bundle carries the POLICY: a populated
+        // list is the key level's EXPLICIT set (D-S2-2 semantics at issue time).
+        assertThat(bundle.keyAllow())
+                .isEqualTo(new AllowPolicy.Explicit(java.util.Set.of("gpt-4o-mini")));
     }
 
     @Test
@@ -148,7 +152,7 @@ class IdentityAdminServiceTest {
         IdentityBundle bundle = freshResolver().resolve(issued.rawKey()).orElseThrow();
         assertThat(bundle.active()).isTrue();
         assertThat(bundle.keyLimits().rpm()).isEqualTo(5);
-        assertThat(bundle.allowsModel("anything")).isTrue();     // no allow-list → all models
+        assertThat(bundle.keyAllow()).isEqualTo(AllowPolicy.inherit());   // no allow-list → INHERIT (all)
     }
 
     @Test
@@ -252,7 +256,8 @@ class IdentityAdminServiceTest {
         assertThat(bundle.keyLimits().tpm()).isEqualTo(2_000);
         assertThat(bundle.keyLimits().budget()).isEqualByComparingTo("3.50");
         assertThat(bundle.keyLimits().concurrency()).isEqualTo(2);
-        assertThat(bundle.allowedModels()).containsExactly("gpt-4o-mini");
+        assertThat(bundle.keyAllow())
+                .isEqualTo(new AllowPolicy.Explicit(java.util.Set.of("gpt-4o-mini")));
         assertThat(bundle.modelLimits()).containsEntry("gpt-4o-mini", new ModelLimit(5, 500));
         assertThat(fresh.key().getLabel()).isEqualTo("rot-key");
 

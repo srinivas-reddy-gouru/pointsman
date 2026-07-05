@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -106,6 +107,57 @@ public class AdminController {
             + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #orgId)")
     public List<KeyResponse> listKeys(@PathVariable UUID orgId) {
         return identityAdmin.listKeys(orgId).stream().map(KeyResponse::from).toList();
+    }
+
+    // ── S2 allow-policy writes (Spine ①) ────────────────────────────────────────
+
+    /** Body for the per-level allow-policy write. */
+    public record AllowPolicyRequest(
+            @com.fasterxml.jackson.annotation.JsonProperty("allow_policy") String allowPolicy,
+            @com.fasterxml.jackson.annotation.JsonProperty("allowed_models") List<String> allowedModels) { }
+
+    /** The write result: 200 + hygiene warnings (shadowed grants / dangling names, D-S2-4). */
+    public record AllowPolicyResponse(String level, UUID id, String allowPolicy,
+                                      List<String> allowedModels, List<String> warnings) { }
+
+    /**
+     * Authors one scope level's allow policy ({@code org|app|user|key}). EXPLICIT requires a
+     * non-empty set (400 {@code allowlist_empty_invalid} otherwise — REQ-S2-04); warnings never
+     * fail the write.
+     */
+    @PutMapping("/allow-policy/{level}/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
+    public AllowPolicyResponse updateAllowPolicy(@PathVariable String level, @PathVariable UUID id,
+                                                 @RequestBody AllowPolicyRequest request) {
+        IdentityAdminService.Level parsedLevel;
+        try {
+            parsedLevel = IdentityAdminService.Level.valueOf(level.toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException bad) {
+            throw new io.illg.gateway.tenancy.AdminException(HttpStatus.BAD_REQUEST,
+                    "invalid_request_error", "unknown scope level '" + level + "' (org|app|user|key)");
+        }
+        io.illg.gateway.identity.AllowPolicyKind kind = "EXPLICIT".equalsIgnoreCase(request.allowPolicy())
+                ? io.illg.gateway.identity.AllowPolicyKind.EXPLICIT
+                : io.illg.gateway.identity.AllowPolicyKind.INHERIT;
+        IdentityAdminService.PolicyWrite<?> write =
+                identityAdmin.updateAllowPolicy(parsedLevel, id, kind, request.allowedModels());
+        return new AllowPolicyResponse(level.toLowerCase(java.util.Locale.ROOT), id, kind.name(),
+                kind == io.illg.gateway.identity.AllowPolicyKind.EXPLICIT ? request.allowedModels() : null,
+                write.warnings());
+    }
+
+    /** Body for the per-key resolution/default policy write (null field = clear → global). */
+    public record KeyPolicyRequest(
+            @com.fasterxml.jackson.annotation.JsonProperty("default_model") String defaultModel,
+            @com.fasterxml.jackson.annotation.JsonProperty("unknown_model") String unknownModel,
+            @com.fasterxml.jackson.annotation.JsonProperty("on_denied") String onDenied,
+            @com.fasterxml.jackson.annotation.JsonProperty("successor_inherits_allowlist") Boolean successorInherits) { }
+
+    @PutMapping("/keys/{keyId}/policy")
+    @PreAuthorize("hasRole('ADMIN')")
+    public KeyResponse updateKeyPolicy(@PathVariable UUID keyId, @RequestBody KeyPolicyRequest request) {
+        return KeyResponse.from(identityAdmin.updateKeyPolicy(keyId, request.defaultModel(),
+                request.unknownModel(), request.onDenied(), request.successorInherits()));
     }
 
     @DeleteMapping("/keys/{keyId}")

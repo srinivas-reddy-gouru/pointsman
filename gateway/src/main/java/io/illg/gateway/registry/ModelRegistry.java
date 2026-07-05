@@ -52,6 +52,9 @@ public class ModelRegistry {
     private final RegistryVersionRepository versions;
     private final RegistrySeed seed;
 
+    /** G-8: rows whose capability JSONB failed to parse — loaded as CapabilityVector.NONE. */
+    private final io.micrometer.core.instrument.Counter capabilityDrift;
+
     public ModelRegistry(RegistryModelRepository models, RegistryProviderRepository providers,
                          RegistryVersionRepository versions, RegistrySeed seed, MeterRegistry metrics) {
         this.models = models;
@@ -65,6 +68,11 @@ public class ModelRegistry {
                     return snap == null ? -2 : snap.version();
                 })
                 .description("registry_version this instance's snapshot was built from (-1 = yaml seed)")
+                .register(metrics);
+        this.capabilityDrift = io.micrometer.core.instrument.Counter
+                .builder("gateway.registry.capability_parse_failures")
+                .description("model rows whose capability JSONB was unparseable — loaded as NONE "
+                        + "(excluded from E(r) for any non-trivial requirement), fail-safe, never boot-blocking")
                 .register(metrics);
     }
 
@@ -183,10 +191,26 @@ public class ModelRegistry {
                 throw new IllegalStateException("model '" + row.getModelId()
                         + "' references provider id " + row.getProviderId() + " with no providers row");
             }
+            // Capability parse is per-row fail-safe (G-8): a hopeless JSONB loads NONE + WARN +
+            // drift count — the row stays serviceable for bare-text requests, is excluded from
+            // E(r) for anything demanding, and the boot/reload NEVER fails over it.
+            CapabilityVector vector;
+            try {
+                vector = CapabilityVector.parse(row.getCapabilities(),
+                        row.getContextWindow(), row.getMaxOutput());
+            } catch (RuntimeException unparseable) {
+                log.warn("model '{}' capability JSONB unparseable — loading CapabilityVector.NONE "
+                        + "(excluded from E(r) for non-trivial requirements). Fix via the registry "
+                        + "admin API. Cause: {}", row.getModelId(), unparseable.toString());
+                capabilityDrift.increment();
+                vector = CapabilityVector.NONE;
+            }
             RegistrySnapshot.ModelEntry entry = new RegistrySnapshot.ModelEntry(
                     provider.getName(), row.getModelId(), row.getInputPer1k(), row.getOutputPer1k(),
                     row.getContextWindow(), row.getMaxOutput(), row.getCapabilities(),
-                    row.getFallbackModel(), row.getDeprecatedAt(), row.getTags());
+                    row.getFallbackModel(), row.getDeprecatedAt(), row.getTags(),
+                    row.getLifecycle(), row.getRetirementDate(), row.getSuccessorModel(),
+                    row.getFamily(), vector);
             if (byId.put(row.getModelId(), entry) != null) {
                 throw new IllegalStateException("duplicate model_id across providers: '"
                         + row.getModelId() + "' — the registry requires globally unique model ids");

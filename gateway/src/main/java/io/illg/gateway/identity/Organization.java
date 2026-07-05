@@ -11,8 +11,12 @@ import jakarta.persistence.Id;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -55,6 +59,17 @@ public class Organization {
     @Column(nullable = false)
     private AccountStatus status = AccountStatus.ACTIVE;
 
+    /** This level's allow policy (V11): EXPLICIT restricts to {@link #allowedModels}; INHERIT
+     *  contributes no restriction (the intersection identity, REQ-S2-02). */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "allow_policy", nullable = false)
+    private AllowPolicyKind allowPolicy = AllowPolicyKind.INHERIT;
+
+    /** The EXPLICIT set (never empty when policy=EXPLICIT — REQ-S2-04, admin-enforced). {@code text[]}. */
+    @JdbcTypeCode(SqlTypes.ARRAY)
+    @Column(name = "allowed_models")
+    private List<String> allowedModels;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -90,6 +105,10 @@ public class Organization {
     public void setConcurrencyLimit(Integer concurrencyLimit) { this.concurrencyLimit = concurrencyLimit; }
     public AccountStatus getStatus() { return status; }
     public void setStatus(AccountStatus status) { this.status = status; }
+    public AllowPolicyKind getAllowPolicy() { return allowPolicy; }
+    public void setAllowPolicy(AllowPolicyKind allowPolicy) { this.allowPolicy = allowPolicy; }
+    public List<String> getAllowedModels() { return allowedModels; }
+    public void setAllowedModels(List<String> allowedModels) { this.allowedModels = allowedModels; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
 }

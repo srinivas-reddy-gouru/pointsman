@@ -90,7 +90,7 @@ class FlywayValidateBootTest {
         List<String> applied = jdbc.queryForList(
                 "select version from flyway_schema_history where success order by installed_rank",
                 String.class);
-        assertThat(applied).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10");
+        assertThat(applied).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11");
 
         // The migrated schema serves the real path: exotic column types round-trip.
         Organization org = admin.createOrganization("boot-proof",
@@ -105,7 +105,9 @@ class FlywayValidateBootTest {
         assertThat(bundle.orgId()).isEqualTo(org.getId());
         assertThat(bundle.keyLimits().budget()).isEqualByComparingTo("0.123456");   // NUMERIC(18,6)
         assertThat(bundle.orgLimits().budget()).isEqualByComparingTo("12.50");
-        assertThat(bundle.allowedModels()).containsExactly("gpt-4o-mini", "claude-haiku-4-5");   // TEXT[]
+        // TEXT[] + the V11 allow_policy: a populated list resolves as the key level's EXPLICIT set.
+        assertThat(bundle.keyAllow()).isEqualTo(new io.illg.gateway.identity.AllowPolicy.Explicit(
+                java.util.Set.of("gpt-4o-mini", "claude-haiku-4-5")));
         assertThat(bundle.modelLimits()).containsEntry("gpt-4o-mini", new ModelLimit(80, 20_000)); // JSONB
         assertThat(issued.key().getLabel()).isEqualTo("boot-key");
         assertThat(issued.key().getCreatedAt()).isNotNull();                        // TIMESTAMPTZ

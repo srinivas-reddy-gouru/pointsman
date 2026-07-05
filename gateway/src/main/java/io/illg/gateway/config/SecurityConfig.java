@@ -108,9 +108,22 @@ public class SecurityConfig {
         IdentityBundle.Limits keyLimits = config == null ? IdentityBundle.Limits.NONE
                 : new IdentityBundle.Limits(config.rateLimitRpm(), config.rateLimitTpm(),
                         config.budgetUsd(), null, config.budgetReset());
+        // REQ-S3-12: the anonymous scope chain is all-INHERIT — "no key" never means "no filter":
+        // A* = the serviceable catalog, E(r) = its capability-filtered subset. The one exception
+        // is a config-authored default-key allow-list, which is the anon "key" level's own
+        // EXPLICIT policy (the same shape any key would have).
+        java.util.List<String> configured = config == null ? null : config.allowedModels();
+        io.illg.gateway.identity.AllowPolicy keyAllow =
+                (configured == null || configured.isEmpty())
+                        ? io.illg.gateway.identity.AllowPolicy.inherit()
+                        : new io.illg.gateway.identity.AllowPolicy.Explicit(java.util.Set.copyOf(configured));
         return new IdentityBundle(null, true, null, null, null, keyLimits,
                 IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
-                null, config == null ? null : config.allowedModels());
+                null,
+                io.illg.gateway.identity.AllowPolicy.inherit(),
+                io.illg.gateway.identity.AllowPolicy.inherit(),
+                io.illg.gateway.identity.AllowPolicy.inherit(),
+                keyAllow, null, null, null, null);
     }
 
     /**

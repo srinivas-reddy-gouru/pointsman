@@ -3,7 +3,6 @@ package io.illg.gateway.identity;
 import io.illg.gateway.tenancy.BudgetReset;
 
 import java.math.BigDecimal;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -23,6 +22,19 @@ import java.util.UUID;
  * True only if the key itself is usable (ACTIVE, not expired) <b>and every present parent is ACTIVE</b>.
  * A suspended — or referenced-but-missing — org/app/user makes the whole identity inactive, so the
  * gateway fails closed: suspending a parent immediately stops all of its keys.
+ *
+ * <h2>The scope chain (S2)</h2>
+ * The four {@link AllowPolicy} fields are the levels of {@code A_eff = org ∩ app ∩ user ∩ key}
+ * (INHERIT = identity; an absent parent IS Inherit — the twin of {@code Limits.NONE}). The bundle
+ * stores <b>identifiers and policy only</b> (REQ-S2-11): model metadata — capability, lifecycle,
+ * pricing — lives in the registry and joins at request time via the pinned snapshot inside
+ * {@code EffectiveAllowSetCalculator}, which is why registry writes never invalidate bundles.
+ * The old {@code allowsModel()} is deleted: membership questions go through A\*, computed by the
+ * one calculator — never a string check on a raw list.
+ *
+ * <p>{@code defaultModel} is the most-specific default in the chain (key-level only in v1).
+ * The three nullable policy overrides ride the bundle so the resolver can build the effective
+ * {@code ResolutionPolicy} without a second lookup; null = the global default applies.
  */
 public record IdentityBundle(
         UUID keyId,
@@ -35,7 +47,23 @@ public record IdentityBundle(
         Limits appLimits,
         Limits orgLimits,
         Map<String, ModelLimit> modelLimits,
-        List<String> allowedModels) {
+        AllowPolicy orgAllow,
+        AllowPolicy appAllow,
+        AllowPolicy userAllow,
+        AllowPolicy keyAllow,
+        String defaultModel,
+        String resolutionUnknownModel,
+        String resolutionOnDenied,
+        Boolean successorInheritsAllowlist) {
+
+    public IdentityBundle {
+        // Defensive: a level is never null — absent means Inherit (keeps L2-deserialized and
+        // hand-built bundles honest without null checks at every consumer).
+        orgAllow = orgAllow == null ? AllowPolicy.inherit() : orgAllow;
+        appAllow = appAllow == null ? AllowPolicy.inherit() : appAllow;
+        userAllow = userAllow == null ? AllowPolicy.inherit() : userAllow;
+        keyAllow = keyAllow == null ? AllowPolicy.inherit() : keyAllow;
+    }
 
     /** Per-level limits; any field {@code null} = no limit at that level. */
     public record Limits(Integer rpm, Integer tpm, BigDecimal budget, Integer concurrency,
@@ -44,8 +72,12 @@ public record IdentityBundle(
         public static final Limits NONE = new Limits(null, null, null, null, null);
     }
 
-    /** Whether {@code model} is permitted by this key's allow-list ({@code null}/empty = all models). */
-    public boolean allowsModel(String model) {
-        return allowedModels == null || allowedModels.isEmpty() || allowedModels.contains(model);
+    /** An all-INHERIT chain with the given limits — the anonymous identity's shape (REQ-S3-12)
+     *  and the standalone-key baseline: "no key" never means "no filter". */
+    public static IdentityBundle allInherit(UUID keyId, boolean active, Limits keyLimits) {
+        return new IdentityBundle(keyId, active, null, null, null, keyLimits,
+                Limits.NONE, Limits.NONE, Limits.NONE, null,
+                AllowPolicy.inherit(), AllowPolicy.inherit(), AllowPolicy.inherit(),
+                AllowPolicy.inherit(), null, null, null, null);
     }
 }

@@ -49,10 +49,23 @@ public class RegistrySeed {
     }
 
     public RegistrySnapshot build() {
-        // Union of everything the yaml knows a price or metadata for.
+        // Union of everything the yaml declares SERVICEABLE: catalog + pricing + the provider
+        // fallback models + every routing-group candidate. Spine ① made this completeness
+        // load-bearing: A* under an all-INHERIT chain is exactly this model set, and a fallback
+        // hop to a model absent from it is (correctly) filtered out of the chain — so a
+        // yaml-routable model missing here would silently lose its availability role (found by
+        // UpstreamAuthContractTest when llama3.2, the ollama substitute, vanished from the chain).
         Set<String> ids = new LinkedHashSet<>();
         ids.addAll(catalog.models().keySet());
         ids.addAll(pricing.models().keySet());
+        ids.addAll(providerFallbacks().values());
+        for (RoutingProperties.ModelGroup group : routing.groups().values()) {
+            for (RoutingProperties.Candidate candidate : group.candidates()) {
+                if (candidate.model() != null && !candidate.model().isBlank()) {
+                    ids.add(candidate.model());
+                }
+            }
+        }
 
         Map<String, RegistrySnapshot.ModelEntry> models = new HashMap<>();
         for (String id : ids) {

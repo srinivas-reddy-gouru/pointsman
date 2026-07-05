@@ -108,7 +108,7 @@ class SseAbortConcurrencyReleaseTest {
     void setUp() {
         // A bundle with ONLY a concurrency limit → RPM/TPM/budget scopes are empty (admit trivially), and the
         // concurrency admit creates exactly the ZSET entry this test observes.
-        IdentityBundle bundle = new IdentityBundle(KEY_ID, true, null, null, null,
+        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(KEY_ID, true, null, null, null,
                 new IdentityBundle.Limits(null, null, null, 5, null),
                 IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
                 Map.of(), List.of());

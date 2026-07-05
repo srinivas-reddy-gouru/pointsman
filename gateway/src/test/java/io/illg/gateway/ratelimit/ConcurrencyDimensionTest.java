@@ -53,7 +53,7 @@ class ConcurrencyDimensionTest extends AbstractRedisStrategyTest {
         UUID keyId = UUID.randomUUID();
         UUID orgId = UUID.randomUUID();
         // key concurrency 5 (headroom), org concurrency 1 (the mid-scope that fills).
-        IdentityBundle bundle = new IdentityBundle(keyId, true, orgId, null, null,
+        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(keyId, true, orgId, null, null,
                 conc(5), Limits.NONE, Limits.NONE, conc(1), Map.of(), List.of());
 
         ConcurrencySlot a = dim.admit(bundle, "gpt-4", "chat", "reqA");   // fills org (limit 1)
@@ -82,7 +82,7 @@ class ConcurrencyDimensionTest extends AbstractRedisStrategyTest {
     }
 
     private static IdentityBundle keyConc(UUID keyId, int concurrency) {
-        return new IdentityBundle(keyId, true, null, null, null,
+        return io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null,
                 conc(concurrency), Limits.NONE, Limits.NONE, Limits.NONE, Map.of(), List.of());
     }
 

@@ -10,9 +10,15 @@ import io.illg.gateway.cache.ContextMode;
 import io.illg.gateway.cache.TemperatureMode;
 import io.illg.gateway.guardrail.GuardrailOverride;
 import io.illg.gateway.guardrail.GuardrailService;
-import io.illg.gateway.config.RoutingProperties;
 import io.illg.gateway.exception.ModelAccessDeniedException;
 import io.illg.gateway.exception.MissingModelException;
+import io.illg.gateway.exception.NoCapableModelException;
+import io.illg.gateway.identity.EffectiveAllowSet;
+import io.illg.gateway.registry.RegistrySnapshot;
+import io.illg.gateway.routing.PipelineContext;
+import io.illg.gateway.routing.Requirements;
+import io.illg.gateway.routing.ResolutionOutcome;
+import io.illg.gateway.routing.ResolutionPolicy;
 import io.illg.gateway.identity.ApiKeyAuthentication;
 import io.illg.gateway.identity.IdentityBundle;
 import io.illg.gateway.ratelimit.Admission;
@@ -53,6 +59,7 @@ import java.io.IOException;
 import io.illg.gateway.routing.RoutingOutcome;
 import io.illg.gateway.routing.bandit.RewardReporter;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -97,7 +104,6 @@ public class ChatCompletionsController {
     private final ModelRouter            router;
     private final io.illg.gateway.exception.ProviderExceptionMapper exceptionMapper;
     private final ModelResolver          modelResolver;
-    private final RoutingProperties      routing;
     private final ObjectMapper           objectMapper;
     private final ProviderCallLogger     auditLogger;
     private final CacheService           cacheService;
@@ -105,7 +111,6 @@ public class ChatCompletionsController {
     private final GuardrailService       guardrailService;
     private final UsageRecorder          usageRecorder;
     private final boolean                streamingCacheEnabled;
-    private final io.illg.gateway.routing.SemanticGroupRouter semanticGroupRouter;
     private final RewardReporter         rewardReporter;   // null when bandit disabled
     // New rate-limit path — active only when the identity-resolver flag is on (ApiKeyAuthentication present).
     private final ObjectProvider<RateLimitGateway> rateLimitGateway;   // empty when Redis disabled
@@ -113,11 +118,16 @@ public class ChatCompletionsController {
     private final ModelRegistry          modelRegistry;      // per-model rates via the snapshot
     private final BigDecimal             pricePer1kTokens;   // flat fallback for models with no configured rate
     private final io.illg.gateway.observability.GatewayTracing tracing;
+    // ── Pipeline Spine ① (S2/S3) ──
+    private final io.illg.gateway.identity.EffectiveAllowSetCalculator allowSetCalculator;
+    private final io.illg.gateway.routing.RequirementsExtractor requirementsExtractor;
+    private final io.micrometer.core.instrument.MeterRegistry meters;
+    private final ResolutionPolicy.UnknownModel globalUnknownModel;
+    private final ResolutionPolicy.OnDenied globalOnDenied;
 
     public ChatCompletionsController(ModelRouter router,
                                      io.illg.gateway.exception.ProviderExceptionMapper exceptionMapper,
                                      ModelResolver modelResolver,
-                                     RoutingProperties routing,
                                      ObjectMapper objectMapper,
                                      ProviderCallLogger auditLogger,
                                      CacheService cacheService,
@@ -125,17 +135,20 @@ public class ChatCompletionsController {
                                      GuardrailService guardrailService,
                                      UsageRecorder usageRecorder,
                                      @Value("${illg.cache.streaming.enabled:true}") boolean streamingCacheEnabled,
-                                     io.illg.gateway.routing.SemanticGroupRouter semanticGroupRouter,
                                      Optional<RewardReporter> rewardReporter,
                                      ObjectProvider<RateLimitGateway> rateLimitGateway,
                                      TokenEstimator tokenEstimator,
                                      ModelRegistry modelRegistry,
                                      io.illg.gateway.observability.GatewayTracing tracing,
+                                     io.illg.gateway.identity.EffectiveAllowSetCalculator allowSetCalculator,
+                                     io.illg.gateway.routing.RequirementsExtractor requirementsExtractor,
+                                     io.micrometer.core.instrument.MeterRegistry meters,
+                                     @Value("${illg.resolution.unknown-model:fallback-to-allowed}") String unknownModel,
+                                     @Value("${illg.resolution.on-denied:reject}") String onDenied,
                                      @Value("${illg.ratelimit.budget.price-per-1k-tokens:0.0}") BigDecimal pricePer1kTokens) {
         this.router                = router;
         this.exceptionMapper       = exceptionMapper;
         this.modelResolver         = modelResolver;
-        this.routing               = routing;
         this.objectMapper          = objectMapper;
         this.auditLogger           = auditLogger;
         this.cacheService          = cacheService;
@@ -143,12 +156,18 @@ public class ChatCompletionsController {
         this.guardrailService      = guardrailService;
         this.usageRecorder         = usageRecorder;
         this.streamingCacheEnabled = streamingCacheEnabled;
-        this.semanticGroupRouter   = semanticGroupRouter;
         this.rewardReporter        = rewardReporter.orElse(null);
         this.rateLimitGateway      = rateLimitGateway;
         this.tokenEstimator        = tokenEstimator;
         this.modelRegistry         = modelRegistry;
         this.tracing               = tracing;
+        this.allowSetCalculator    = allowSetCalculator;
+        this.requirementsExtractor = requirementsExtractor;
+        this.meters                = meters;
+        this.globalUnknownModel    = ResolutionPolicy.UnknownModel.parse(unknownModel,
+                ResolutionPolicy.UnknownModel.FALLBACK_TO_ALLOWED);
+        this.globalOnDenied        = ResolutionPolicy.OnDenied.parse(onDenied,
+                ResolutionPolicy.OnDenied.REJECT);
         this.pricePer1kTokens      = pricePer1kTokens;
     }
 
@@ -170,34 +189,51 @@ public class ChatCompletionsController {
             @RequestHeader Map<String, String> allHeaders,
             jakarta.servlet.http.HttpServletResponse servletResponse) {
 
-        // Front-door model resolution: map a deprecated / typo / versioned / unknown / ABSENT model to a
-        // routable target before anything downstream (allow-list, budget, cache, routing) sees it — so the
-        // gateway never errors on an unfamiliar name. Echoed via X-Resolved-Model so it's never silent.
-        boolean modelWasBlank = request.model() == null || request.model().isBlank();
-        ModelResolver.Resolution resolved = modelResolver.resolve(request.model());
-        if (modelWasBlank && routing.smartRoutingEnabled()) {
-            // Smart routing supersedes the static default-tier for blank-model requests: pick the tier
-            // based on request signals (token count, images, message depth) rather than one static default.
-            request = handleBlankModel(request, routingModeHeader, servletResponse);
-        } else if (resolved.reason() == ModelResolver.Reason.BLANK) {
-            // Smart routing disabled and no default tier → callers must supply a model.
-            throw new MissingModelException();
-        } else {
-            if (resolved.rewritten()) {
-                String from = (resolved.original() == null || resolved.original().isBlank())
-                        ? "no model specified" : "\"" + resolved.original() + "\"";
-                log.info("model resolved: {} → '{}' ({})", from, resolved.model(), resolved.reason());
-                servletResponse.setHeader("X-Resolved-Model",
-                        resolved.model() + " (" + resolved.reason().name().toLowerCase(Locale.ROOT) + " from " + from + ")");
-                request = request.withModel(resolved.model());
-            }
-            if (resolved.preferredProvider() != null) {
-                MDC.put(ModelRouter.PREFERRED_PROVIDER, resolved.preferredProvider());  // soft in-family preference
-            }
+        // ── Stage 1: identity (the scope chain feeds A*) ──────────────────────────
+        // ApiKeyAuthFilter authenticated this request (a real key's bundle, or the shared anonymous
+        // identity when require-virtual-key=false). A null bundle (security-less test contexts)
+        // gets the all-INHERIT chain: "no key" never means "no filter" (REQ-S3-12).
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        IdentityBundle bundle = auth instanceof ApiKeyAuthentication apiKeyAuth ? apiKeyAuth.identity() : null;
+        String tenantId = bundle != null ? tenantScope(bundle) : "_anon";
+        IdentityBundle chain = bundle != null
+                ? bundle : IdentityBundle.allInherit(null, true, IdentityBundle.Limits.NONE);
+
+        // ── Stage 2: ONE pinned snapshot → A* (REQ-S2-01: every decision in this request — A*,
+        // resolution, capability filtering, Gate 2, pricing — reads THIS snapshot; a mid-request
+        // registry flip is invisible to it) ───────────────────────────────────────
+        RegistrySnapshot snapshot = modelRegistry.snapshot();
+        EffectiveAllowSet allowSet = allowSetCalculator.compute(chain, snapshot);
+        if (allowSet.isEmpty()) {
+            throw allowSetExhausted(allowSet, tenantId);   // 403, two flavors (REQ-S2-06)
         }
 
-        // The post-resolver model on the SERVER span — the trace twin of X-Resolved-Model.
-        tracing.tagCurrent("illg.model.resolved", request.model());
+        // ── Stage 3: requires(r) → resolution over E(r) (Gate 1) ─────────────────
+        Requirements requirements = requirementsExtractor.extract(request);
+        ResolutionPolicy policy = ResolutionPolicy.effective(
+                globalUnknownModel, globalOnDenied, bundle, routingModeHeader);
+        ResolutionOutcome outcome = modelResolver.resolve(
+                new ModelResolver.RawModel(request.model(), chain.defaultModel(), request),
+                requirements, allowSet, snapshot, policy);
+        final String routeKey = switch (outcome) {
+            case ResolutionOutcome.Target t -> t.modelId();
+            case ResolutionOutcome.RouteSet rs -> rs.tierOrGroup();
+            case ResolutionOutcome.Denied d -> throw new ModelAccessDeniedException(
+                    d.requested(), d.catalogModel(), List.copyOf(allowSet.modelIds()));
+            case ResolutionOutcome.NoCapable nc -> throw new NoCapableModelException(
+                    nc.missingCapabilities(), nc.namedModel(), List.copyOf(allowSet.modelIds()));
+            case ResolutionOutcome.UnservableStrict us -> throw new MissingModelException(us.requested());
+        };
+        emitDisclosure(servletResponse, request, outcome, routingModeHeader);
+        final PipelineContext pipeline = new PipelineContext(snapshot, allowSet, requirements, outcome);
+        // Boundary adapter (REQ-S3-10): downstream byte-consumers (cache keys, admission pricing,
+        // provider bodies) read the OUTCOME-DERIVED name — the raw string lives only in
+        // outcome.disclosure(); no later stage can re-read the original field.
+        request = routeKey.equals(request.model()) ? request : request.withModel(routeKey);
+
+        // The post-resolution route on the SERVER span — the trace twin of X-Resolved-Model.
+        tracing.tagCurrent("illg.model.resolved", routeKey);
+        tracing.tagCurrent("illg.allowset.size", Integer.toString(allowSet.size()));
 
         auditLogger.logRequest(request);
 
@@ -212,19 +248,12 @@ public class ChatCompletionsController {
         TemperatureMode tempMode = TemperatureMode.parse(temperatureModeHeader);
         ContextMode ctxMode = ContextMode.parse(contextModeHeader);
 
-        // Data-plane identity + rate limits: ApiKeyAuthFilter authenticated this request (a real key's
-        // bundle, or the shared anonymous identity when require-virtual-key=false); read ONCE here →
-        // allowed_models (403) + the multi-dimension RateLimitGateway (429). No re-resolve downstream.
-        // With Redis disabled the gateway bean is absent: auth + allow-list still enforce; rate limits
-        // are skipped (single-instance dev / the H2 fast suite).
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        IdentityBundle bundle = auth instanceof ApiKeyAuthentication apiKeyAuth ? apiKeyAuth.identity() : null;
-        String tenantId = bundle != null ? tenantScope(bundle) : "_anon";
+        // ── Stage 4: admission. model_limits and pricing bind to the RESOLVED id (REQ-S3-11) —
+        // a typo'd or alias name cannot escape its target's per-model limit. (For a RouteSet the
+        // group name binds, as today; the concrete-member timing is the S4 slice.) With Redis
+        // disabled the gateway bean is absent: rate limits are skipped (single-instance dev / H2).
         RateLimitLease lease = null;
         if (bundle != null) {
-            if (!bundle.allowsModel(request.model())) {
-                throw new ModelAccessDeniedException(request.model());   // 403 — before any admit
-            }
             RateLimitGateway gateway = rateLimitGateway.getIfAvailable();
             if (gateway != null) {
                 long estPrompt = tokenEstimator.promptEstimate(request);      // counted from message content
@@ -270,7 +299,7 @@ public class ChatCompletionsController {
                 ChatCompletionResponse full;
                 try {
                     full = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
-                            servletResponse, gOverride, allHeaders, routing);
+                            servletResponse, gOverride, allHeaders, routing, pipeline);
                 } catch (RuntimeException e) {
                     reportFailureReward(routing.get());   // R3 error_penalty — the arm learns it failed
                     throw e;
@@ -292,9 +321,11 @@ public class ChatCompletionsController {
                     return streamReplayer.replay(cached.response());
                 }
                 servletResponse.setHeader("X-Cache", "MISS");
-                return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, lease, bundle, allHeaders, routing);
+                return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, lease, bundle, allHeaders,
+                        routing, pipeline);
             }
-            return buildSseEmitter(req, null, null, null, null, lease, bundle, allHeaders, routing);
+            return buildSseEmitter(req, null, null, null, null, lease, bundle, allHeaders,
+                    routing, pipeline);
         }
 
         log.debug("sync request model={}", req.model());
@@ -304,7 +335,7 @@ public class ChatCompletionsController {
             ChatCompletionResponse response;
             try {
                 response = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
-                        servletResponse, gOverride, allHeaders, routing);
+                        servletResponse, gOverride, allHeaders, routing, pipeline);
             } catch (RuntimeException e) {
                 reportFailureReward(routing.get());   // R3 error_penalty — the arm learns it failed
                 throw e;
@@ -334,52 +365,80 @@ public class ChatCompletionsController {
     }
 
     /**
-     * Handles a request with no model (BLANK reason from the resolver). Priority order:
-     * <ol>
-     *   <li>Semantic routing — if any groups have {@code description:} fields, pick the one whose
-     *       description best matches the user's prompt (cosine similarity ≥ threshold).</li>
-     *   <li>Tier-based smart routing — uses request signals (token count, images, message depth)
-     *       to pick a configured tier ({@code defaultTier} / {@code balancedTier} / {@code qualityTier}).</li>
-     * </ol>
-     * Throws {@link MissingModelException} (400) when smart routing is disabled or no tier is configured.
+     * The S10 disclosure emission — one place, fed entirely by the {@link ResolutionOutcome}:
+     * {@code X-Requested-Model} (the raw input, whenever one was supplied) and
+     * {@code X-Model-Resolution} (the reason, whenever resolution was not a plain exact hit) are
+     * ADDITIVE; {@code X-Resolved-Model} keeps emitting byte-identically to the pre-slice
+     * controller for every pre-existing scenario shape (alias/prefix rewrites, blank→smart tiers,
+     * blank→semantic groups — the pinned formats).
      */
-    private ChatCompletionRequest handleBlankModel(ChatCompletionRequest request,
-                                                   String routingModeHeader,
-                                                   jakarta.servlet.http.HttpServletResponse servletResponse) {
-        if (!routing.smartRoutingEnabled()) {
-            throw new MissingModelException();
+    private void emitDisclosure(jakarta.servlet.http.HttpServletResponse response,
+                                ChatCompletionRequest request, ResolutionOutcome outcome,
+                                String routingModeHeader) {
+        String requested = request.model() == null ? "" : request.model().strip();
+        if (!requested.isEmpty()) {
+            response.setHeader("X-Requested-Model", requested);
         }
+        List<ResolutionOutcome.Reason> chain = outcome.disclosure().reasonChain();
+        if (chain.isEmpty() || chain.equals(List.of(ResolutionOutcome.Reason.EXACT))
+                || chain.equals(List.of(ResolutionOutcome.Reason.TIER))) {
+            return;   // exact intent honored as-is: no rewrite to disclose
+        }
+        ResolutionOutcome.Reason first = chain.get(0);
+        ResolutionOutcome.Reason last = chain.get(chain.size() - 1);
 
-        // 1. Try semantic routing first
-        if (semanticGroupRouter != null && request.messages() != null) {
-            java.util.Optional<io.illg.gateway.routing.SemanticGroupRouter.SemanticMatch> match =
-                    semanticGroupRouter.resolveGroup(request.messages());
-            if (match.isPresent()) {
-                String group = match.get().groupName();
-                double score = match.get().score();
-                log.info("semantic routing: matched group '{}' (score={})", group, score);
-                servletResponse.setHeader("X-Resolved-Model", group + " (semantic)");
-                servletResponse.setHeader("X-Semantic-Group", group);
-                servletResponse.setHeader("X-Semantic-Score", String.format(Locale.ROOT, "%.4f", score));
-                return request.withModel(group);
+        // X-Model-Resolution: the spec's reason vocabulary (§6). REDIRECT emits the row-4 literal.
+        String resolutionValue = switch (first) {
+            case REDIRECT -> "retired→successor";
+            case FALLBACK -> "fallback (unresolvable \"" + requested + "\")";
+            default -> outcome.disclosure().reasonString();
+        };
+        response.setHeader("X-Model-Resolution", resolutionValue);
+
+        // X-Resolved-Model: byte-compatible with the pre-slice emissions.
+        String from = requested.isEmpty() ? "no model specified" : "\"" + requested + "\"";
+        switch (last) {
+            case ALIAS, PREFIX, NORMALIZED, REDIRECT, DEFAULT, FALLBACK, SUBSTITUTED -> {
+                String resolved = outcome.disclosure().resolved();
+                log.info("model resolved: {} → '{}' ({})", from, resolved, last);
+                response.setHeader("X-Resolved-Model", resolved + " ("
+                        + last.name().toLowerCase(Locale.ROOT) + " from " + from + ")");
             }
+            case SMART -> {
+                RoutingMode mode = RoutingMode.parse(routingModeHeader);
+                if (mode == null) {
+                    mode = RequestProfile.of(request).suggestedMode();   // deterministic recompute
+                }
+                String modeName = mode.name().toLowerCase(Locale.ROOT);
+                MDC.put("illg-routing-mode", modeName);
+                response.setHeader("X-Routing-Mode", modeName);
+                response.setHeader("X-Resolved-Model",
+                        outcome.disclosure().resolved() + " (smart:" + modeName + ")");
+            }
+            case SEMANTIC -> {
+                String group = outcome.disclosure().resolved();
+                response.setHeader("X-Resolved-Model", group + " (semantic)");
+                response.setHeader("X-Semantic-Group", group);
+            }
+            case EXACT, TIER -> { }
         }
+    }
 
-        // 2. Fall back to tier-based smart routing
-        RequestProfile profile = RequestProfile.of(request);
-        RoutingMode mode = RoutingMode.parse(routingModeHeader);
-        if (mode == null) mode = profile.suggestedMode();
-
-        String tierName = routing.tierFor(mode);
-        if (tierName == null) {
-            throw new MissingModelException();
+    /** REQ-S2-06: A\* = ∅, two flavors. The API body stays coarse (D-S2-5); the per-level detail
+     *  goes to the admin channel (WARN + the exhaustion counter — the alert surface this slice). */
+    private io.illg.gateway.exception.AllowSetExhaustedException allowSetExhausted(
+            EffectiveAllowSet allowSet, String tenantId) {
+        if (allowSet.intersectionEmpty()) {
+            log.warn("[admin-alert] allowlist_intersection_empty for tenant {}: restricting levels "
+                    + "{} share no model — fix the scope chain's allow-lists", tenantId,
+                    allowSet.restrictingLevels());
+            meters.counter("illg_allowset_exhausted_total", "cause", "intersection").increment();
+            return io.illg.gateway.exception.AllowSetExhaustedException.intersectionEmpty();
         }
-        log.info("smart routing: no model provided, {} tokens, {} msgs → {} mode → tier '{}'",
-                profile.estimatedTokens(), profile.messageCount(), mode, tierName);
-        MDC.put("illg-routing-mode", mode.name().toLowerCase(Locale.ROOT));
-        servletResponse.setHeader("X-Routing-Mode", mode.name().toLowerCase(Locale.ROOT));
-        servletResponse.setHeader("X-Resolved-Model", tierName + " (smart:" + mode.name().toLowerCase(Locale.ROOT) + ")");
-        return request.withModel(tierName);
+        log.warn("[admin-alert] all_allowed_models_retired (zombie key) for tenant {}: {}",
+                tenantId, allowSet.droppedRetired());
+        meters.counter("illg_allowset_exhausted_total", "cause", "retired").increment();
+        return io.illg.gateway.exception.AllowSetExhaustedException.allRetired(allowSet.droppedRetired());
     }
 
     /**
@@ -394,7 +453,8 @@ public class ChatCompletionsController {
                                                    jakarta.servlet.http.HttpServletResponse servletResponse,
                                                    GuardrailOverride gOverride,
                                                    Map<String, String> requestHeaders,
-                                                   RoutingOutcome.Capture routing) {
+                                                   RoutingOutcome.Capture routing,
+                                                   PipelineContext pipeline) {
         CacheResult cached = cacheService.lookup(req, tenantId, cc, tempMode, ctxMode);
         if (cached.hit()) {
             setCacheHeaders(servletResponse, cached);
@@ -406,7 +466,7 @@ public class ChatCompletionsController {
         // reward), the same semantics the ThreadLocal had, now by explicit construction.
         return cacheService.computeWithSingleFlight(req, tenantId, cc, tempMode, ctxMode,
                 () -> guardrailService.applyOutput(
-                        router.complete(req, requestHeaders, routing), req, tenantId, gOverride));
+                        router.complete(req, requestHeaders, routing, pipeline), req, tenantId, gOverride));
     }
 
     private static void setCacheHeaders(jakarta.servlet.http.HttpServletResponse servletResponse, CacheResult cached) {
@@ -576,7 +636,7 @@ public class ChatCompletionsController {
                                        CacheService.CacheControl cc, TemperatureMode tempMode,
                                        ContextMode ctxMode,
                                        RateLimitLease lease, IdentityBundle bundle, Map<String, String> requestHeaders,
-                                       RoutingOutcome.Capture routing) {
+                                       RoutingOutcome.Capture routing, PipelineContext pipeline) {
         SseEmitter emitter       = new SseEmitter(sseTimeoutMs);
         AtomicLong startMs       = new AtomicLong(System.currentTimeMillis());
         AtomicInteger chunkCount = new AtomicInteger(0);
@@ -615,7 +675,7 @@ public class ChatCompletionsController {
         // separate trace (found by the shape test's first run). The automatic-propagation hook
         // (OtelTracingConfig) is the blanket; this is the deterministic belt.
         reactor.core.publisher.Flux<io.illg.gateway.api.dto.ChatChunk> streamFlux =
-                router.stream(request, requestHeaders, routing).contextCapture();
+                router.stream(request, requestHeaders, routing, pipeline).contextCapture();
         final RoutingOutcome streamOutcome = routing.get();
         final long streamBanditStart = streamOutcome != null && streamOutcome.decisionId() != null
                 ? streamOutcome.callStartMs() : startMs.get();

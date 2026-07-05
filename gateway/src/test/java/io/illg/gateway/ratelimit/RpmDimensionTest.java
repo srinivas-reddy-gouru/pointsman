@@ -37,7 +37,7 @@ class RpmDimensionTest extends AbstractRedisStrategyTest {
     }
 
     private static IdentityBundle keyRpm(int rpm) {
-        return new IdentityBundle(UUID.randomUUID(), true, null, null, null,
+        return io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), true, null, null, null,
                 new Limits(rpm, null, null, null, null), Limits.NONE, Limits.NONE, Limits.NONE, Map.of(), List.of());
     }
 }

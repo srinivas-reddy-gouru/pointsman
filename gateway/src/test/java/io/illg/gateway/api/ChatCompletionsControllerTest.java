@@ -185,6 +185,15 @@ class ChatCompletionsControllerTest {
 
     // ── Tests ──────────────────────────────────────────────────────────────────
 
+    /** The plain 200 stub the blank-flow tests use (cheapest eligible = gpt-4o-mini → openai). */
+    private void stubOpenAiSuccess() {
+        openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(OPENAI_CHAT_RESPONSE)));
+    }
+
     @Test
     void nonStreamingReturnsOpenAiShape() {
         // Arrange
@@ -244,24 +253,35 @@ class ChatCompletionsControllerTest {
                 .contains("gpt-4");     // echoes the original — never a silent swap
     }
 
+    // SPINE-① CONTRACT CHANGE (deliberate — decision-table row 1, REQ-S3-07, invariant 6): a
+    // blank model NEVER fails while E(r) has a member. The old 400-at-ingestion behavior (the
+    // LiteLLM #9663 availability gap) is replaced by the ordered blank flow — key default →
+    // semantic → tier → CHEAPEST eligible — so with no smart-routing config these serve from the
+    // cheapest allowed model, disclosed via X-Model-Resolution.
+
     @Test
-    void missingModelReturns400() {
-        // No model + no default-tier (test profile) → OpenAI-compatible 400 at the ingestion boundary.
-        var body = Map.of("messages", List.of(Map.of("role", "user", "content", "Hello")));
+    void missingModelServesFromTheCheapestEligibleModel() {
+        stubOpenAiSuccess();
+        var body = Map.of("messages", List.of(Map.of("role", "user", "content", "Blank one, uniquely")));
         ResponseEntity<Map> response = postJson("/v1/chat/completions", body);
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getHeaders().getFirst("X-Model-Resolution")).isNotNull();
     }
 
     @Test
-    void emptyStringModelReturns400() {
-        var body = Map.of("model", "", "messages", List.of(Map.of("role", "user", "content", "Hello")));
-        assertThat(postJson("/v1/chat/completions", body).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    void emptyStringModelServesLikeBlank() {
+        stubOpenAiSuccess();
+        var body = Map.of("model", "", "messages",
+                List.of(Map.of("role", "user", "content", "Blank two, uniquely")));
+        assertThat(postJson("/v1/chat/completions", body).getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 
     @Test
-    void whitespaceOnlyModelReturns400() {
-        var body = Map.of("model", "   ", "messages", List.of(Map.of("role", "user", "content", "Hello")));
-        assertThat(postJson("/v1/chat/completions", body).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    void whitespaceOnlyModelServesLikeBlank() {
+        stubOpenAiSuccess();
+        var body = Map.of("model", "   ", "messages",
+                List.of(Map.of("role", "user", "content", "Blank three, uniquely")));
+        assertThat(postJson("/v1/chat/completions", body).getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 
     @Test
@@ -301,19 +321,19 @@ class ChatCompletionsControllerTest {
     }
 
     @Test
-    void missingModelFieldReturns400() {
-        // Arrange — no WireMock stub needed; validation fires before any I/O
+    void missingModelFieldServesAndDisclosesTheResolution() {
+        // SPINE-① contract change (see above): blank serves via the cheapest eligible model.
+        stubOpenAiSuccess();
         var body = Map.of(
                 // model is intentionally omitted
-                "messages", List.of(Map.of("role", "user", "content", "Hello"))
+                "messages", List.of(Map.of("role", "user", "content", "Blank four, uniquely"))
         );
 
-        // Act
         ResponseEntity<Map> response = postJson("/v1/chat/completions", body);
 
-        // Assert
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(response.getBody()).containsKey("error");
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).containsKey("choices");
+        assertThat(response.getHeaders().getFirst("X-Model-Resolution")).isNotNull();
     }
 
     @Test

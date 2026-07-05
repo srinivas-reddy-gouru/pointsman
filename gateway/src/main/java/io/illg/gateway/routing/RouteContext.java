@@ -8,6 +8,14 @@ import io.illg.gateway.api.dto.ChatCompletionRequest;
  *
  * @param request   the chat-completion request being routed
  * @param groupName the resolved group / requested model name (for diagnostics + rejection messages)
+ * @param pipeline  the request's pinned pipeline state (snapshot + A\* + requires(r) + outcome) —
+ *                  what {@link CapabilityFilter} narrows against and Gate 2 asserts with; null in
+ *                  legacy/unit callers (see {@link PipelineContext})
  */
-public record RouteContext(ChatCompletionRequest request, String groupName) {
+public record RouteContext(ChatCompletionRequest request, String groupName, PipelineContext pipeline) {
+
+    /** Pre-pipeline shape (unit fixtures, internal callers). */
+    public RouteContext(ChatCompletionRequest request, String groupName) {
+        this(request, groupName, null);
+    }
 }

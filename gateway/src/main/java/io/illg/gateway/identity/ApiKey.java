@@ -91,10 +91,31 @@ public class ApiKey {
     @Column(name = "model_limits")
     private Map<String, ModelLimit> modelLimits;
 
-    /** Optional allow-list; null/empty = all models. Native {@code text[]} on Postgres. */
+    /** The EXPLICIT set when {@link #allowPolicy}=EXPLICIT (never empty then — REQ-S2-04);
+     *  irrelevant under INHERIT. Native {@code text[]} on Postgres. */
     @JdbcTypeCode(SqlTypes.ARRAY)
     @Column(name = "allowed_models")
     private List<String> allowedModels;
+
+    /** This level's allow policy (V11): the D-S2-2 backfill made pre-existing non-empty lists
+     *  EXPLICIT and everything else INHERIT, preserving the old "empty = all" behavior as policy. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "allow_policy", nullable = false)
+    private AllowPolicyKind allowPolicy = AllowPolicyKind.INHERIT;
+
+    /** The key's default model for the blank flow (V11) — used iff ∈ E(r) (REQ-S3-07a). */
+    @Column(name = "default_model")
+    private String defaultModel;
+
+    /** Per-key resolution/lifecycle overrides (V11, nullable = use the global default). */
+    @Column(name = "resolution_unknown_model")
+    private String resolutionUnknownModel;
+
+    @Column(name = "resolution_on_denied")
+    private String resolutionOnDenied;
+
+    @Column(name = "successor_inherits_allowlist")
+    private Boolean successorInheritsAllowlist;
 
     @Column(name = "expires_at")
     private Instant expiresAt;
@@ -123,11 +144,6 @@ public class ApiKey {
         return expiresAt == null || expiresAt.isAfter(now);
     }
 
-    /** Whether this key may call {@code model}: an empty/absent allow-list means "all models". */
-    public boolean allowsModel(String model) {
-        return allowedModels == null || allowedModels.isEmpty() || allowedModels.contains(model);
-    }
-
     public UUID getId() { return id; }
     public String getKeyHash() { return keyHash; }
     public String getKeyPrefix() { return keyPrefix; }
@@ -153,6 +169,16 @@ public class ApiKey {
     public void setModelLimits(Map<String, ModelLimit> modelLimits) { this.modelLimits = modelLimits; }
     public List<String> getAllowedModels() { return allowedModels; }
     public void setAllowedModels(List<String> allowedModels) { this.allowedModels = allowedModels; }
+    public AllowPolicyKind getAllowPolicy() { return allowPolicy; }
+    public void setAllowPolicy(AllowPolicyKind allowPolicy) { this.allowPolicy = allowPolicy; }
+    public String getDefaultModel() { return defaultModel; }
+    public void setDefaultModel(String defaultModel) { this.defaultModel = defaultModel; }
+    public String getResolutionUnknownModel() { return resolutionUnknownModel; }
+    public void setResolutionUnknownModel(String v) { this.resolutionUnknownModel = v; }
+    public String getResolutionOnDenied() { return resolutionOnDenied; }
+    public void setResolutionOnDenied(String v) { this.resolutionOnDenied = v; }
+    public Boolean getSuccessorInheritsAllowlist() { return successorInheritsAllowlist; }
+    public void setSuccessorInheritsAllowlist(Boolean v) { this.successorInheritsAllowlist = v; }
     public Instant getExpiresAt() { return expiresAt; }
     public void setExpiresAt(Instant expiresAt) { this.expiresAt = expiresAt; }
     public Instant getCreatedAt() { return createdAt; }

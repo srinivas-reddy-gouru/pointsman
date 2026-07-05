@@ -23,17 +23,18 @@ public record IssueKeyRequest(
         @JsonProperty("budget_usd") BigDecimal budgetUsd,
         @JsonProperty("rate_limit_rpm") Integer rateLimitRpm,
         @JsonProperty("rate_limit_tpm") Integer rateLimitTpm,
-        @JsonProperty("expires_at") Instant expiresAt
+        @JsonProperty("expires_at") Instant expiresAt,
+        @JsonProperty("default_model") String defaultModel
 ) {
     /** Used when the request has no body at all. */
     public static IssueKeyRequest empty() {
-        return new IssueKeyRequest(null, null, null, null, null, null);
+        return new IssueKeyRequest(null, null, null, null, null, null, null);
     }
 
     /** The service-layer spec for an org-level key (the org comes from the request path). */
     public IdentityAdminService.KeySpec toSpec(UUID orgId) {
         return new IdentityAdminService.KeySpec(label, null, null, orgId,
                 new LimitSpec(rateLimitRpm, rateLimitTpm, budgetUsd, null, null),
-                allowedModels, Map.of(), expiresAt);
+                allowedModels, Map.of(), expiresAt, defaultModel);
     }
 }

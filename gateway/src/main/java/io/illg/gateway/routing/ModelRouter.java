@@ -163,7 +163,19 @@ public class ModelRouter {
      */
     public ChatCompletionResponse complete(ChatCompletionRequest request, Map<String, String> requestHeaders,
                                            RoutingOutcome.Capture outcome) {
-        return routeAcrossTiers(request, requestHeaders, group -> completeViaGroup(request, group, outcome));
+        return complete(request, requestHeaders, outcome, null);
+    }
+
+    /**
+     * The PIPELINE entry point (Spine ①): {@code pipeline} carries the request's pinned snapshot,
+     * A\*, requires(r), and the resolution outcome — {@code CapabilityFilter} narrows every
+     * candidate set to E(r) with it, a {@code Target} outcome pins strategy freedom to that
+     * model's deployments (inv. 10), and Gate 2 asserts each candidate pre-dispatch (inv. 8).
+     */
+    public ChatCompletionResponse complete(ChatCompletionRequest request, Map<String, String> requestHeaders,
+                                           RoutingOutcome.Capture outcome, PipelineContext pipeline) {
+        return routeAcrossTiers(request, requestHeaders,
+                group -> completeViaGroup(request, group, outcome, pipeline));
     }
 
     /** Overload for callers that don't have headers (e.g. tests, internal use). */
@@ -225,7 +237,14 @@ public class ModelRouter {
     /** Streaming twin of the outcome-capturing entry point (see the non-streaming overload). */
     public Flux<ChatChunk> stream(ChatCompletionRequest request, Map<String, String> requestHeaders,
                                   RoutingOutcome.Capture outcome) {
-        return routeAcrossTiers(request, requestHeaders, group -> streamViaGroup(request, group, outcome));
+        return stream(request, requestHeaders, outcome, null);
+    }
+
+    /** Streaming twin of the pipeline entry point. */
+    public Flux<ChatChunk> stream(ChatCompletionRequest request, Map<String, String> requestHeaders,
+                                  RoutingOutcome.Capture outcome, PipelineContext pipeline) {
+        return routeAcrossTiers(request, requestHeaders,
+                group -> streamViaGroup(request, group, outcome, pipeline));
     }
 
     /** Overload for callers without headers. */
@@ -241,8 +260,8 @@ public class ModelRouter {
      * retryable failure — the same error taxonomy as the legacy path ({@code isRetryable()}).
      */
     private ChatCompletionResponse completeViaGroup(ChatCompletionRequest request, ResolvedGroup group,
-                                                    RoutingOutcome.Capture outcome) {
-        Routed routed = route(request, group, outcome);
+                                                    RoutingOutcome.Capture outcome, PipelineContext pipeline) {
+        Routed routed = route(request, group, outcome, pipeline);
         List<RouteCandidate> candidates = routed.candidates();
         RoutingDecision decision = routed.decision();
         RoutingOutcome decided = routed.decided();
@@ -265,6 +284,7 @@ public class ModelRouter {
             long startNanos = System.nanoTime();
             boolean success = false;
             try {
+                gateTwo(candidate, pipeline);   // inv. 8: assert immediately pre-dispatch
                 ChatCompletionResponse response = resilientComplete(provider, effective);
                 success = true;
                 // Feed ProviderHealthRegistry so RateLimitAwareStrategy / isAvailable() stay current.
@@ -310,14 +330,19 @@ public class ModelRouter {
 
     /** Streaming group route: pick one candidate via the strategy and stream from it (no mid-stream fallback). */
     private Flux<ChatChunk> streamViaGroup(ChatCompletionRequest request, ResolvedGroup group,
-                                           RoutingOutcome.Capture outcome) {
-        RoutingDecision decision = route(request, group, outcome).decision();
+                                           RoutingOutcome.Capture outcome, PipelineContext pipeline) {
+        RoutingDecision decision = route(request, group, outcome, pipeline).decision();
         RouteCandidate candidate = decision.candidate();
         LlmProvider provider = providerByName(candidate.providerName());
         if (provider == null) {
             return Flux.error(new RuntimeException(
                     "Group candidate " + candidate.id() + " references unknown provider '"
                             + candidate.providerName() + "'"));
+        }
+        try {
+            gateTwo(candidate, pipeline);   // inv. 8 — strictly pre-call: streams have no post-call recovery
+        } catch (io.illg.gateway.exception.GateTwoBreachException breach) {
+            return Flux.error(breach);
         }
         log.debug("[group '{}'] stream via {} (decisionId={})",
                 request.model(), candidate.id(), decision.decisionId());
@@ -348,11 +373,28 @@ public class ModelRouter {
      * span covers only the DECISION; provider execution is a sibling under the server span.
      */
     private Routed route(ChatCompletionRequest request, ResolvedGroup group,
-                         RoutingOutcome.Capture outcome) {
+                         RoutingOutcome.Capture outcome, PipelineContext pipeline) {
         return tracing.in("route", span -> {
             List<RouteCandidate> filtered =
-                    filterChain.apply(group.candidates(), new RouteContext(request, request.model()));
-            Advised advised = advise(group, request, filtered);
+                    filterChain.apply(group.candidates(), new RouteContext(request, request.model(), pipeline));
+            // Intent fidelity (inv. 10): a Target outcome fixes the MODEL — the strategy (bandit
+            // included) SELECTS only among that model's deployments; model-level freedom exists
+            // only for RouteSet outcomes. The FAILURE chain below keeps the full E(r)-filtered
+            // set: post-failure cross-model advance is the sanctioned fallback ladder (existing
+            // behavior, kept within the contract by the E(r) filter; its governance is S9) —
+            // never the strategy's own choice. Narrowing yields nothing (target's deployments all
+            // health-filtered away) → the full set stands (pre-S9 availability semantics).
+            List<RouteCandidate> selectable = filtered;
+            if (pipeline != null
+                    && pipeline.outcome() instanceof ResolutionOutcome.Target(String modelId, var r, var d)) {
+                List<RouteCandidate> ofTarget = filtered.stream()
+                        .filter(c -> modelId.equals(c.model()))
+                        .toList();
+                if (!ofTarget.isEmpty()) {
+                    selectable = ofTarget;
+                }
+            }
+            Advised advised = advise(group, request, selectable);
             List<RouteCandidate> candidates = advised.candidates();
             RoutingDecision decision = withAdvisedProvenance(
                     decide(request, group, candidates), advised);
@@ -366,7 +408,9 @@ public class ModelRouter {
             io.illg.gateway.observability.GatewayTracing.tag(span, "illg.provenance", decided.provenance());
             io.illg.gateway.observability.GatewayTracing.tag(span, "illg.candidates",
                     Integer.toString(candidates.size()));
-            return new Routed(candidates, decision, decided);
+            // The chain sees the FULL filtered set (failure-fallback may cross models within E(r));
+            // the decision above came from the intent-narrowed selectable set.
+            return new Routed(filtered, decision, decided);
         });
     }
 
@@ -439,6 +483,40 @@ public class ModelRouter {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setGatewayTracing(io.illg.gateway.observability.GatewayTracing tracing) {
         this.tracing = tracing;
+    }
+
+    /** Alert-metric registry for Gate-2 firings (setter-injected like tracing; unit fixtures keep
+     *  a local SimpleMeterRegistry). */
+    private volatile io.micrometer.core.instrument.MeterRegistry meters =
+            new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setMeterRegistry(io.micrometer.core.instrument.MeterRegistry meters) {
+        this.meters = meters;
+    }
+
+    /**
+     * GATE 2 (design stage 8, inv. 8): {@code assert candidate ∈ A* ∧ lifecycle ≠ RETIRED ∧
+     * satisfies(requires(r))} immediately before the upstream call — one snapshot lookup via the
+     * SAME predicate the E(r) filter uses. Gate 1 constructs the universe, so a firing means a
+     * routing bug escaped it (a strategy inventing a candidate, a chain built outside the
+     * filters): respond 500 + the {@code invariant_breach} alert metric — never a silent
+     * re-route. Skipped only when no pipeline context exists (non-HTTP unit callers; the HTTP
+     * pipeline always supplies it).
+     */
+    private void gateTwo(RouteCandidate candidate, PipelineContext pipeline) {
+        if (pipeline == null) {
+            return;
+        }
+        String violation = pipeline.violation(candidate.model());
+        if (violation != null) {
+            meters.counter("gateway.invariant_breach").increment();
+            log.error("GATE 2 FIRED — candidate '{}' reached dispatch but {} (requested='{}'). "
+                            + "A routing bug escaped Gate 1; refusing the request.",
+                    candidate.id(), violation,
+                    pipeline.outcome() == null ? "?" : pipeline.outcome().disclosure().requested());
+            throw new io.illg.gateway.exception.GateTwoBreachException(candidate.id(), violation);
+        }
     }
 
     /** The tenant for the current request from the MDC ({@code "_anon"} when auth is disabled). */

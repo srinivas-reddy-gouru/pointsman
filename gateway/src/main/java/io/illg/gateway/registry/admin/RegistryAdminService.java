@@ -83,6 +83,14 @@ public class RegistryAdminService {
         RegistryModel row = models.findById(id)
                 .orElseThrow(() -> AdminException.notFound("no registry model " + id));
         RegistryProvider provider = validate(req, row.getId());
+        // REQ-REG-03: the lifecycle state machine is MONOTONIC (ACTIVE→LEGACY→DEPRECATED→RETIRED).
+        // A request omitting lifecycle reads ACTIVE, so an update to a non-ACTIVE row must send
+        // its lifecycle explicitly — the accidental un-retire is refused, loudly.
+        if (!row.getLifecycle().canTransitionTo(req.effectiveLifecycle())) {
+            throw AdminException.badRequest("lifecycle may not move backwards: '"
+                    + row.getLifecycle() + "' → '" + req.effectiveLifecycle()
+                    + "' (send the row's current or a later state; a retired model never un-retires)");
+        }
         row.setProviderId(provider.getId());
         row.setModelId(req.modelId());
         apply(row, req);
@@ -162,6 +170,8 @@ public class RegistryAdminService {
                         + "' resolves to nothing — it must name an existing ENABLED registry model");
             }
         }
+        validateCapabilities(req.capabilities());
+        validateLifecycle(req, others);
         if (req.aliases() != null) {
             Set<String> mine = req.aliases().stream().collect(Collectors.toSet());
             if (mine.size() != req.aliases().size()) {
@@ -200,7 +210,81 @@ public class RegistryAdminService {
         row.setEnabled(req.enabled());
         row.setDeprecatedAt(req.deprecatedAt());
         row.setTags(req.tags());
+        row.setLifecycle(req.effectiveLifecycle());
+        row.setRetirementDate(req.retirementDate());
+        row.setSuccessorModel(req.successorModel());
+        row.setFamily(req.family());
         return row;
+    }
+
+    // ── V11 validation: the closed capability schema + the lifecycle contract ──
+
+    /**
+     * REQ-REG-02 — writes accept ONLY the versioned key set; unknown keys AND unknown values are
+     * 400s naming the offender (a typo'd modality silently inert at runtime would be the LiteLLM
+     * #9297 shape reborn). Read-side legacy keys ({@code vision}/{@code tools}/{@code modality})
+     * are parse-time mappings for pre-V11 rows — new writes must author the closed schema.
+     */
+    private static void validateCapabilities(Map<String, Object> capabilities) {
+        if (capabilities == null || capabilities.isEmpty()) {
+            return;   // absent = nothing claimed (conservative, D-REG-3)
+        }
+        for (Map.Entry<String, Object> entry : capabilities.entrySet()) {
+            String key = entry.getKey();
+            if (!io.illg.gateway.registry.CapabilityVector.SCHEMA_V1_KEYS.contains(key)) {
+                throw AdminException.badRequest("unknown capability key '" + key
+                        + "' — schema v1 accepts only " + io.illg.gateway.registry.CapabilityVector.SCHEMA_V1_KEYS);
+            }
+            if (!(entry.getValue() instanceof List<?> values)) {
+                throw AdminException.badRequest("capability '" + key + "' must be an array");
+            }
+            for (Object value : values) {
+                String s = String.valueOf(value).trim().toUpperCase(java.util.Locale.ROOT);
+                try {
+                    if (key.equals("features")) {
+                        io.illg.gateway.registry.CapabilityVector.Feature.valueOf(s);
+                    } else {
+                        io.illg.gateway.registry.CapabilityVector.Modality.valueOf(s);
+                    }
+                } catch (IllegalArgumentException unknown) {
+                    throw AdminException.badRequest("unknown capability value '" + value
+                            + "' for key '" + key + "'");
+                }
+            }
+        }
+    }
+
+    /** REQ-REG-03/04: RETIRED needs a successor or the explicit ack; DEPRECATED needs a
+     *  retirement date; the successor edge must reference an existing NON-RETIRED model
+     *  (kills dangling and chained successors at the source), never itself. */
+    private void validateLifecycle(RegistryModelRequest req, List<RegistryModel> others) {
+        io.illg.gateway.registry.Lifecycle lifecycle = req.effectiveLifecycle();
+        if (lifecycle == io.illg.gateway.registry.Lifecycle.DEPRECATED && req.retirementDate() == null) {
+            throw AdminException.badRequest("lifecycle=DEPRECATED requires retirement_date "
+                    + "(it drives the countdown alerts)");
+        }
+        if (lifecycle == io.illg.gateway.registry.Lifecycle.RETIRED
+                && req.successorModel() == null && !req.noSuccessorAck()) {
+            throw AdminException.badRequest("lifecycle=RETIRED requires successor_model or the "
+                    + "explicit no_successor_ack=true (a retired name with no successor drops "
+                    + "silently from every allow-list — say so deliberately)");
+        }
+        if (req.successorModel() != null) {
+            if (req.successorModel().equals(req.modelId())) {
+                throw AdminException.badRequest("successor_model must not reference the model itself");
+            }
+            RegistryModel successor = others.stream()
+                    .filter(m -> req.successorModel().equals(m.getModelId()))
+                    .findFirst().orElse(null);
+            if (successor == null) {
+                throw AdminException.badRequest("successor_model '" + req.successorModel()
+                        + "' resolves to nothing — it must name an existing registry model");
+            }
+            if (successor.getLifecycle() == io.illg.gateway.registry.Lifecycle.RETIRED) {
+                throw AdminException.badRequest("successor_model '" + req.successorModel()
+                        + "' is RETIRED — successors never chain (one hop, REQ-REG-01/04)");
+            }
+        }
     }
 
     private static Map<String, Object> detail(RegistryModel row, String providerName, long version) {

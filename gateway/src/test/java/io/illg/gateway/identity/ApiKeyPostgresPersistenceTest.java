@@ -84,7 +84,7 @@ class ApiKeyPostgresPersistenceTest {
 
         ApiKey loaded = keys.findByKeyHash("sha-nolist").orElseThrow();
         assertThat(loaded.getAllowedModels()).isNull();
-        assertThat(loaded.allowsModel("anything")).isTrue();   // empty/absent allow-list = all models
+        assertThat(loaded.getAllowPolicy()).isEqualTo(AllowPolicyKind.INHERIT);   // absent list = INHERIT (all)
         assertThat(loaded.getStatus()).isEqualTo(KeyStatus.ACTIVE);
     }
 }

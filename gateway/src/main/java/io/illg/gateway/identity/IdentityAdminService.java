@@ -53,11 +53,15 @@ public class IdentityAdminService {
     private final UsageEventRepository usageEvents;
     private final AdminAuditor auditor;
     private final IdentityInvalidator invalidator;   // null when illg.redis.enabled=false → TTL backstop only
+    private final io.illg.gateway.registry.ModelRegistry modelRegistry;   // dangling-name warnings (REQ-S2-11)
+    private final EffectiveAllowSetCalculator allowSetCalculator;         // shadowed-grant preview (one-function rule)
 
     public IdentityAdminService(OrganizationRepository organizations, AppRepository apps,
                                 UserRepository users, ApiKeyRepository apiKeys, ApiKeyFactory keyFactory,
                                 UsageEventRepository usageEvents, AdminAuditor auditor,
-                                Optional<IdentityInvalidator> invalidator) {
+                                Optional<IdentityInvalidator> invalidator,
+                                io.illg.gateway.registry.ModelRegistry modelRegistry,
+                                EffectiveAllowSetCalculator allowSetCalculator) {
         this.organizations = organizations;
         this.apps = apps;
         this.users = users;
@@ -66,6 +70,8 @@ public class IdentityAdminService {
         this.usageEvents = usageEvents;
         this.auditor = auditor;
         this.invalidator = invalidator.orElse(null);
+        this.modelRegistry = modelRegistry;
+        this.allowSetCalculator = allowSetCalculator;
     }
 
     /** Per-level limits for a create call ({@code null} field = no limit at that level). */
@@ -81,7 +87,14 @@ public class IdentityAdminService {
      * limits; {@code allowedModels}/{@code modelLimits} are the allow-list + per-model buckets.
      */
     public record KeySpec(String label, UUID userId, UUID appId, UUID orgId, LimitSpec overrides,
-                          List<String> allowedModels, Map<String, ModelLimit> modelLimits, Instant expiresAt) {
+                          List<String> allowedModels, Map<String, ModelLimit> modelLimits, Instant expiresAt,
+                          String defaultModel) {
+
+        /** Pre-V11 shape (existing callers/tests): no default model. */
+        public KeySpec(String label, UUID userId, UUID appId, UUID orgId, LimitSpec overrides,
+                       List<String> allowedModels, Map<String, ModelLimit> modelLimits, Instant expiresAt) {
+            this(label, userId, appId, orgId, overrides, allowedModels, modelLimits, expiresAt, null);
+        }
     }
 
     /** A freshly issued key: the raw secret to show <b>once</b> + the persisted row. */
@@ -336,6 +349,11 @@ public class IdentityAdminService {
         key.setMaxBudget(o.budget());
         key.setConcurrencyLimit(o.concurrency());
         key.setAllowedModels(spec.allowedModels());
+        // D-S2-2 semantics at issue time: a populated list is a real restriction (EXPLICIT);
+        // null/empty means "no restriction here" (INHERIT) — never ∅-as-∞.
+        key.setAllowPolicy(spec.allowedModels() != null && !spec.allowedModels().isEmpty()
+                ? AllowPolicyKind.EXPLICIT : AllowPolicyKind.INHERIT);
+        key.setDefaultModel(spec.defaultModel());
         key.setModelLimits(spec.modelLimits());
         key.setExpiresAt(spec.expiresAt());
         apiKeys.save(key);
@@ -383,6 +401,13 @@ public class IdentityAdminService {
         fresh.setConcurrencyLimit(old.getConcurrencyLimit());
         fresh.setAllowedModels(old.getAllowedModels());
         fresh.setModelLimits(old.getModelLimits());
+        // V11 policy fields are part of the key's contract — a rotation is a NEW SECRET for the
+        // SAME contract, so they copy like limits and the allow-list do.
+        fresh.setAllowPolicy(old.getAllowPolicy());
+        fresh.setDefaultModel(old.getDefaultModel());
+        fresh.setResolutionUnknownModel(old.getResolutionUnknownModel());
+        fresh.setResolutionOnDenied(old.getResolutionOnDenied());
+        fresh.setSuccessorInheritsAllowlist(old.getSuccessorInheritsAllowlist());
         apiKeys.save(fresh);
 
         Instant graceEnd = Instant.now().plus(grace);
@@ -463,17 +488,179 @@ public class IdentityAdminService {
         return key;
     }
 
-    /** Replaces the key's model allow-list + per-model buckets ({@code null} = all models / no buckets). */
+    /** Replaces the key's model allow-list + per-model buckets. Policy is DERIVED like the D-S2-2
+     *  backfill: a non-empty list is EXPLICIT, null/empty is INHERIT (the legacy "all" shape) —
+     *  the dedicated {@link #updateAllowPolicy} API is where EXPLICIT is authored deliberately. */
     @Transactional
-    public ApiKey updateKeyModels(UUID keyId, List<String> allowedModels, Map<String, ModelLimit> modelLimits) {
+    public PolicyWrite<ApiKey> updateKeyModels(UUID keyId, List<String> allowedModels,
+                                               Map<String, ModelLimit> modelLimits) {
         ApiKey key = requireKey(keyId);
         key.setAllowedModels(allowedModels);
+        key.setAllowPolicy(allowedModels != null && !allowedModels.isEmpty()
+                ? AllowPolicyKind.EXPLICIT : AllowPolicyKind.INHERIT);
         key.setModelLimits(modelLimits);
         apiKeys.save(key);
-        invalidateAfterCommit(List.of(key.getKeyHash()));
+        invalidateAfterCommit(List.of(key.getKeyHash()));   // REQ-S2-10: allow writes invalidate like limits
+        List<String> warnings = policyWarnings("key", allowedModels,
+                chainAbove(key.getOrgId(), key.getAppId(), key.getUserId()));
         auditor.record("key.update_models", "API_KEY", keyId, detail("allowed_models", allowedModels,
-                "model_limits", modelLimits == null ? null : modelLimits.keySet().stream().sorted().toList()));
+                "model_limits", modelLimits == null ? null : modelLimits.keySet().stream().sorted().toList(),
+                "warnings", warnings.isEmpty() ? null : warnings));
+        return new PolicyWrite<>(key, warnings);
+    }
+
+    // ── S2 allow-policy writes (REQ-S2-04/09/10/11) ────────────────────────────
+
+    /** A policy write's result: the entity + the hygiene warnings (shadowed grants, dangling
+     *  names). Warnings never fail the write (D-S2-4, ruled: warn + report). */
+    public record PolicyWrite<T>(T entity, List<String> warnings) { }
+
+    /** The scope level being written. */
+    public enum Level { ORG, APP, USER, KEY }
+
+    /**
+     * Authors one level's allow policy (REQ-S2-08: same representation at every level). EXPLICIT
+     * with an empty/null set is rejected — no code path may read ∅ as ∞ (REQ-S2-04); INHERIT
+     * clears the set. Fan-out invalidation matches limit writes (REQ-S2-10): a stale cached
+     * bundle must never serve an old allow-list.
+     */
+    @Transactional
+    public PolicyWrite<?> updateAllowPolicy(Level level, UUID id, AllowPolicyKind kind,
+                                            List<String> models) {
+        if (kind == AllowPolicyKind.EXPLICIT && (models == null || models.isEmpty())) {
+            throw new AdminException(HttpStatus.BAD_REQUEST, "invalid_request_error",
+                    "allowlist_empty_invalid: an EXPLICIT allow-list must name at least one model "
+                            + "— author the set, or use INHERIT for \"no restriction at this level\"");
+        }
+        List<String> stored = kind == AllowPolicyKind.EXPLICIT ? List.copyOf(models) : null;
+        return switch (level) {
+            case ORG -> {
+                Organization org = requireOrg(id);
+                org.setAllowPolicy(kind);
+                org.setAllowedModels(stored);
+                organizations.save(org);
+                invalidateAfterCommit(apiKeys.findKeyHashesByOrgId(id));
+                List<String> warnings = policyWarnings("org", stored, List.of());
+                auditor.record("org.update_allow_policy", "ORGANIZATION", id,
+                        policyDetail(kind, stored, warnings));
+                yield new PolicyWrite<>(org, warnings);
+            }
+            case APP -> {
+                App app = requireApp(id);
+                app.setAllowPolicy(kind);
+                app.setAllowedModels(stored);
+                apps.save(app);
+                invalidateAfterCommit(apiKeys.findKeyHashesByAppId(id));
+                List<String> warnings = policyWarnings("app", stored, chainAbove(app.getOrgId(), null, null));
+                auditor.record("app.update_allow_policy", "APP", id, policyDetail(kind, stored, warnings));
+                yield new PolicyWrite<>(app, warnings);
+            }
+            case USER -> {
+                User user = requireUser(id);
+                user.setAllowPolicy(kind);
+                user.setAllowedModels(stored);
+                users.save(user);
+                invalidateAfterCommit(apiKeys.findKeyHashesByUserId(id));
+                List<String> warnings = policyWarnings("user", stored,
+                        chainAbove(user.getOrgId(), user.getAppId(), null));
+                auditor.record("user.update_allow_policy", "USER", id, policyDetail(kind, stored, warnings));
+                yield new PolicyWrite<>(user, warnings);
+            }
+            case KEY -> {
+                ApiKey key = requireKey(id);
+                key.setAllowPolicy(kind);
+                key.setAllowedModels(stored);
+                apiKeys.save(key);
+                invalidateAfterCommit(List.of(key.getKeyHash()));
+                List<String> warnings = policyWarnings("key", stored,
+                        chainAbove(key.getOrgId(), key.getAppId(), key.getUserId()));
+                auditor.record("key.update_allow_policy", "API_KEY", id, policyDetail(kind, stored, warnings));
+                yield new PolicyWrite<>(key, warnings);
+            }
+        };
+    }
+
+    /** Sets a key's default model + resolution/lifecycle policy overrides (null clears → global). */
+    @Transactional
+    public ApiKey updateKeyPolicy(UUID keyId, String defaultModel, String unknownModel,
+                                  String onDenied, Boolean successorInherits) {
+        ApiKey key = requireKey(keyId);
+        key.setDefaultModel(blankToNull(defaultModel));
+        key.setResolutionUnknownModel(blankToNull(unknownModel));
+        key.setResolutionOnDenied(blankToNull(onDenied));
+        key.setSuccessorInheritsAllowlist(successorInherits);
+        apiKeys.save(key);
+        invalidateAfterCommit(List.of(key.getKeyHash()));   // REQ-S2-10: default/policy rides the bundle
+        auditor.record("key.update_policy", "API_KEY", keyId, detail("default_model", defaultModel,
+                "unknown_model", unknownModel, "on_denied", onDenied,
+                "successor_inherits", successorInherits));
         return key;
+    }
+
+    /**
+     * Write-time hygiene (never a rejection — D-S2-4): dangling names the registry doesn't know
+     * (REQ-S2-11, inert at runtime) and grants shadowed by an EXPLICIT level above (REQ-S2-09,
+     * naming the shadowing level). The runtime guarantee stays the calculator's intersection —
+     * these warnings are the report, not the enforcement.
+     */
+    private List<String> policyWarnings(String writtenLevel, List<String> written,
+                                        List<Map.Entry<String, List<String>>> explicitLevelsAbove) {
+        if (written == null || written.isEmpty()) {
+            return List.of();
+        }
+        List<String> warnings = new java.util.ArrayList<>();
+        io.illg.gateway.registry.RegistrySnapshot snapshot = modelRegistry.snapshot();
+        for (String model : written) {
+            if (snapshot != null && snapshot.models().get(model) == null) {
+                warnings.add("dangling_model_warning: '" + model + "' is unknown to the registry — "
+                        + "the grant is inert at runtime until the model is registered");
+            }
+            for (Map.Entry<String, List<String>> above : explicitLevelsAbove) {
+                if (!above.getValue().contains(model)) {
+                    warnings.add("shadowed_grant_warning: '" + model + "' granted at " + writtenLevel
+                            + " is excluded by the " + above.getKey()
+                            + " level's allow-list — the runtime intersection will drop it");
+                }
+            }
+        }
+        return List.copyOf(warnings);
+    }
+
+    /** The EXPLICIT allow-lists of the chain ABOVE a written level, most-senior first. */
+    private List<Map.Entry<String, List<String>>> chainAbove(UUID orgId, UUID appId, UUID userId) {
+        List<Map.Entry<String, List<String>>> levels = new java.util.ArrayList<>();
+        if (orgId != null) {
+            organizations.findById(orgId).ifPresent(org -> {
+                if (org.getAllowPolicy() == AllowPolicyKind.EXPLICIT && org.getAllowedModels() != null) {
+                    levels.add(Map.entry("org", org.getAllowedModels()));
+                }
+            });
+        }
+        if (appId != null) {
+            apps.findById(appId).ifPresent(app -> {
+                if (app.getAllowPolicy() == AllowPolicyKind.EXPLICIT && app.getAllowedModels() != null) {
+                    levels.add(Map.entry("app", app.getAllowedModels()));
+                }
+            });
+        }
+        if (userId != null) {
+            users.findById(userId).ifPresent(user -> {
+                if (user.getAllowPolicy() == AllowPolicyKind.EXPLICIT && user.getAllowedModels() != null) {
+                    levels.add(Map.entry("user", user.getAllowedModels()));
+                }
+            });
+        }
+        return levels;
+    }
+
+    private static Map<String, Object> policyDetail(AllowPolicyKind kind, List<String> models,
+                                                    List<String> warnings) {
+        return detail("allow_policy", kind.name(), "allowed_models", models,
+                "warnings", warnings.isEmpty() ? null : warnings);
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
     }
 
     // ── invalidation ─────────────────────────────────────────────────────────────

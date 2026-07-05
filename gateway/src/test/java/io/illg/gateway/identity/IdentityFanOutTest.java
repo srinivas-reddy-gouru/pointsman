@@ -88,7 +88,9 @@ class IdentityFanOutTest {
         authRedis = new AuthRedis(redisFactory);
         admin = new IdentityAdminService(orgs, apps, users, apiKeys, keyFactory, usageEvents,
                 new io.illg.gateway.tenancy.AdminAuditor(auditEvents),
-                Optional.of(new IdentityInvalidator(authRedis)));
+                Optional.of(new IdentityInvalidator(authRedis)),
+                org.mockito.Mockito.mock(io.illg.gateway.registry.ModelRegistry.class),
+                new EffectiveAllowSetCalculator(true));
     }
 
     @AfterEach

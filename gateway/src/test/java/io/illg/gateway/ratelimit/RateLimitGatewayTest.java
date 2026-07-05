@@ -105,7 +105,7 @@ class RateLimitGatewayTest extends AbstractRedisStrategyTest {
     }
 
     private static IdentityBundle keyLimits(UUID keyId, int rpm, int tpm, BigDecimal budget, int concurrency) {
-        return new IdentityBundle(keyId, true, null, null, null,
+        return io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null,
                 new Limits(rpm, tpm, budget, concurrency, null),
                 Limits.NONE, Limits.NONE, Limits.NONE, Map.of(), List.of());
     }

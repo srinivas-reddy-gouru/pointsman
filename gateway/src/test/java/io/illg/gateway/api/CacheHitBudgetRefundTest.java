@@ -95,7 +95,7 @@ class CacheHitBudgetRefundTest {
 
     @Test
     void cacheHitDrawsNoBudget() throws Exception {
-        IdentityBundle bundle = new IdentityBundle(KEY_ID, true, null, null, null,
+        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(KEY_ID, true, null, null, null,
                 new IdentityBundle.Limits(null, null, new BigDecimal("0.25"), null, null),
                 IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
                 Map.of(), List.of());

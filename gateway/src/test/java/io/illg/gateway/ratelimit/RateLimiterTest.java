@@ -93,7 +93,7 @@ class RateLimiterTest {
     void scopesForSkipsNullParents() {
         UUID keyId = UUID.randomUUID();
         UUID orgId = UUID.randomUUID();
-        IdentityBundle bundle = new IdentityBundle(keyId, true, orgId, null, null,
+        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(keyId, true, orgId, null, null,
                 rpm(100), Limits.NONE, Limits.NONE, rpm(1000), Map.of(), List.of());
 
         List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm", "gpt-4", "chat",
@@ -107,7 +107,7 @@ class RateLimiterTest {
 
     @Test
     void standaloneKeyResolvesToKeyAndGlobalOnly() {
-        IdentityBundle bundle = new IdentityBundle(UUID.randomUUID(), true, null, null, null,
+        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), true, null, null, null,
                 rpm(50), Limits.NONE, Limits.NONE, Limits.NONE, Map.of(), List.of());
 
         List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm", "gpt-4", "chat",
@@ -119,7 +119,7 @@ class RateLimiterTest {
     @Test
     void aPresentLevelWithNoLimitForTheMetricIsSkipped() {
         // org is present but has no rpm cap (Limits.NONE) → its scope is omitted; only key + global remain.
-        IdentityBundle bundle = new IdentityBundle(UUID.randomUUID(), true, UUID.randomUUID(), null, null,
+        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), true, UUID.randomUUID(), null, null,
                 rpm(100), Limits.NONE, Limits.NONE, Limits.NONE, Map.of(), List.of());
 
         List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm", "gpt-4", "chat",

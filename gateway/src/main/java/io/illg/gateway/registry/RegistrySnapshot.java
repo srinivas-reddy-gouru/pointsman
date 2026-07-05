@@ -72,7 +72,14 @@ public record RegistrySnapshot(
         }
     }
 
-    /** Everything the data plane needs to know about one model — a plain value, no JPA. */
+    /**
+     * Everything the data plane needs to know about one model — a plain value, no JPA.
+     *
+     * <p>V11 additions: {@code lifecycle}/{@code retirementDate}/{@code successorModel} (the
+     * lifecycle state + one-hop successor edge, REQ-REG-01), {@code family} (similarity), and the
+     * {@code capabilityVector} parsed ONCE at snapshot build (REQ-REG-02 — an unparseable row
+     * loads {@link CapabilityVector#NONE}, WARN + drift event, never boot-blocking).
+     */
     public record ModelEntry(
             String provider,
             String modelId,
@@ -83,11 +90,35 @@ public record RegistrySnapshot(
             Map<String, Object> capabilities,
             String fallbackModel,
             Instant deprecatedAt,
-            List<String> tags) {
+            List<String> tags,
+            Lifecycle lifecycle,
+            Instant retirementDate,
+            String successorModel,
+            String family,
+            CapabilityVector capabilityVector) {
 
         public ModelEntry {
             capabilities = capabilities == null ? Map.of() : Map.copyOf(capabilities);
             tags = tags == null ? List.of() : List.copyOf(tags);
+            lifecycle = lifecycle == null ? Lifecycle.ACTIVE : lifecycle;
+            capabilityVector = capabilityVector == null
+                    ? CapabilityVector.parse(capabilities, contextWindow, maxOutput)
+                    : capabilityVector;
+        }
+
+        /** Pre-V11 shape (yaml seed + existing tests): ACTIVE lifecycle, vector parsed from the
+         *  legacy capabilities map, family/successor absent. */
+        public ModelEntry(String provider, String modelId, BigDecimal inputPer1k,
+                          BigDecimal outputPer1k, Integer contextWindow, Integer maxOutput,
+                          Map<String, Object> capabilities, String fallbackModel,
+                          Instant deprecatedAt, List<String> tags) {
+            this(provider, modelId, inputPer1k, outputPer1k, contextWindow, maxOutput, capabilities,
+                    fallbackModel, deprecatedAt, tags, Lifecycle.ACTIVE, null, null, null, null);
+        }
+
+        /** The one-hop successor edge, or empty (REQ-REG-01: the LIFECYCLE edge, never fallback). */
+        public java.util.Optional<String> successor() {
+            return java.util.Optional.ofNullable(successorModel);
         }
     }
 

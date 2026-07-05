@@ -204,6 +204,24 @@ illg:
       username: ${ILLG_ADMIN_USERNAME:}
       password: ${ILLG_ADMIN_PASSWORD:}
 
+  # ── Resolution + lifecycle policy (Pipeline Spine ① — docs/request-pipeline-design.md §5) ──
+  # Every knob has a stated failure mode it exists for. Per-key overrides of all three live on
+  # the api_keys row (nullable = these globals apply).
+  resolution:
+    # What an UNRESOLVABLE name becomes (REQ-S3-06). fallback-to-allowed (default): collapse into
+    # the blank flow — availability by removing a special case, never 400 while E(r) has a member.
+    # resolve-only: the ladder runs but unresolvable ⇒ 400. reject: only exact ids accepted.
+    unknown-model: fallback-to-allowed
+    # Evident intent OUTSIDE the key's allowed set (REQ-S3-05). reject (default): 403
+    # model_not_allowed — the permission signal is preserved. substitute (explicit opt-in):
+    # trade the signal for availability via the fallback flow (disclosed as `substituted`).
+    on-denied: reject
+  lifecycle:
+    # A RETIRED allow-list entry resolves through its one-hop registry successor edge (the Azure
+    # auto-upgrade precedent: the admin contracted for a capability class; the provider destroyed
+    # the name). Strict-literal admins flip it off per key. Allow-list rows are NEVER mutated.
+    successor-inherits-allowlist: true
+
   # ── Observability: OTel-GenAI tracing (docs/observability-model.md) ──
   observability:
     otel:

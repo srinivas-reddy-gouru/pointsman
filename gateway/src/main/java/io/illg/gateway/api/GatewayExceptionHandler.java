@@ -122,12 +122,24 @@ public class GatewayExceptionHandler {
         } else {
             log.error("Non-retryable provider error [{}]: {}", ex.getClass().getSimpleName(), ex.getMessage());
         }
-        return errorResponse(
+        ResponseEntity<Map<String, Object>> response = errorResponse(
                 HttpStatus.resolve(ex.getHttpStatus()),
                 ex.getMessage(),
                 ex.getErrorType(),
                 null,
                 ex.getCode());   // each typed exception declares its own (ErrorCodes), possibly null
+        // Base-type mechanism, header enrichment (V-8 amended): still the ONE handler entry —
+        // subtype-specific response headers ride an instanceof, never a second @ExceptionHandler.
+        if (ex instanceof io.illg.gateway.exception.NoCapableModelException nc
+                && !nc.missingCapabilities().isEmpty()) {
+            return ResponseEntity.status(response.getStatusCode())
+                    .headers(h -> {
+                        h.addAll(response.getHeaders());
+                        h.add("X-Missing-Capability", String.join(",", nc.missingCapabilities()));
+                    })
+                    .body(response.getBody());
+        }
+        return response;
     }
 
     // ── Control-plane (admin API) errors ───────────────────────────────────────
