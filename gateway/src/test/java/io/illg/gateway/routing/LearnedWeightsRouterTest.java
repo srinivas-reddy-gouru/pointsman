@@ -93,7 +93,8 @@ class LearnedWeightsRouterTest {
                 new DeploymentRegistry(), new RouteFilterChain(List.of(), ""),
                 new ProviderHealthRegistry(new RoutingProperties(List.of(), "openai")),
                 new CooldownCache(Optional.empty(), 5), null, null,
-                new LearnedWeightsAdvisor(parameters, meters, 30));
+                new LearnedWeightsAdvisor(parameters, meters, 30),
+                TestLadders.ladder(resolver));
     }
 
     private RoutingOutcome serve(ModelRouter router) {

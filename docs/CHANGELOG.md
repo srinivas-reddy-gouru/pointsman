@@ -4,6 +4,58 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — Pipeline slice ② (S9 fallback ladder + S10 transparency contract)
+
+### Added — caller routing directives and `service_tier` passthrough
+
+- **`X-Route-Mode: availability | consistency`** — availability (default) lets a FAILED model
+  fall back cross-model within the key's allowed set; `consistency` restricts fallback to other
+  deployments of the exact named model (exhaustion → 503 `model_unavailable`). NOTE: distinct
+  from the pre-existing `X-Routing-Mode` header (smart-routing tier override) — one character
+  apart; they are parsed independently.
+- **`X-Route-Preference: fastest | cheapest | balanced`** — a soft ORDERING over candidates
+  within the allowed set (never excludes, never widens). Unknown values are **400**
+  (`invalid_route_preference` / `invalid_route_mode`) — closed enums fail loudly.
+- **`service_tier`** (OpenAI body param) — accepted and forwarded ONLY to models whose registry
+  record claims the `service_tiers` feature; never a routing input. The response's
+  `service_tier` field reports the provider-served tier (currently always `null`/omitted:
+  Spring AI's response metadata does not expose it — honest "unsupported" until the wire-capture
+  quirk lands).
+- Per-key defaults for both directives: `fallback_mode` / `route_preference` on the key
+  (`PUT /admin/keys/{id}/policy`).
+
+### Added — new response headers (closed set, REQ-S10-01)
+
+- `X-Attempted-Models` — on any multi-attempt response AND the exhaustion 503.
+- `X-Served-Provider` — the provider that actually served.
+- `X-Model-Resolution` gains the fallback vocabulary:
+  `fallback(<from> -> <served>, rung <n>, <error-type>)`.
+- **RFC deprecation signaling**: any response served BY a DEPRECATED model carries
+  `Deprecation: @<unix-ts>` (RFC 9745), `Sunset: <http-date>` (RFC 8594), and
+  `Link: </v1/models/{successor}>; rel="successor-version"` when a successor edge exists.
+
+### Changed — exhaustion is now a structured 503 (BREAKING for clients matching the old shape)
+
+When every eligible model fails, the response is **503** with `error.type =
+"service_unavailable"`, `error.code = "all_allowed_models_unavailable"` (or
+`"model_unavailable"` in consistency mode), a `Retry-After` header, `X-Attempted-Models`, and
+`error.details.attempted_models`. Previously this surfaced as the LAST candidate's error
+(e.g. a bare 429/502) or a generic 502 "All routing candidates exhausted".
+
+### Changed — mid-stream failure contract (documented)
+
+Fallback is **pre-first-byte only**. A stream that fails before any chunk (including a
+first-chunk stall beyond `illg.fallback.stream-first-chunk-timeout-ms`, default 10s) falls back
+transparently. After the first chunk, the model never changes: a failure terminates the stream
+with an in-band OpenAI-shaped error event (`data: {"error": {...}}`) followed by stream end —
+clients must handle the error event, not expect an HTTP error status.
+
+### Added — `error.details` object (additive)
+
+Pipeline 4xx/5xx bodies may now carry `error.details` with coarse fields
+(`attempted_models`, `missing_capability`, `allowed_models`). The existing
+`message/type/param/code` fields are unchanged.
+
 ## Unreleased — Pipeline Spine ① (request pipeline: A\*/E(r), lifecycle, resolution, two gates)
 
 ### Changed — blank / unresolvable model now serves instead of 400 (BREAKING for clients relying on the 400)

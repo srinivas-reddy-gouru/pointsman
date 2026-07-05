@@ -132,6 +132,7 @@ public class GatewayExceptionHandler {
         // subtype-specific response headers ride an instanceof, never a second @ExceptionHandler.
         if (ex instanceof io.illg.gateway.exception.NoCapableModelException nc
                 && !nc.missingCapabilities().isEmpty()) {
+            addErrorDetail(response, "missing_capability", String.join(",", nc.missingCapabilities()));
             return ResponseEntity.status(response.getStatusCode())
                     .headers(h -> {
                         h.addAll(response.getHeaders());
@@ -139,7 +140,37 @@ public class GatewayExceptionHandler {
                     })
                     .body(response.getBody());
         }
+        // Slice ② (REQ-S9-02/03 exhaustion + REQ-S10-01/04): the structured 503 carries
+        // Retry-After + X-Attempted-Models and the attempt path in error.details.
+        if (ex instanceof io.illg.gateway.exception.AllModelsUnavailableException unavailable) {
+            addErrorDetail(response, "attempted_models", unavailable.attemptedModels());
+            return ResponseEntity.status(response.getStatusCode())
+                    .headers(h -> {
+                        h.addAll(response.getHeaders());
+                        h.add("Retry-After", Integer.toString(unavailable.retryAfterSeconds()));
+                        h.add("X-Attempted-Models", String.join(",", unavailable.attemptedModels()));
+                    })
+                    .body(response.getBody());
+        }
+        if (ex instanceof io.illg.gateway.exception.ModelAccessDeniedException denied
+                && denied.allowedModels() != null && !denied.allowedModels().isEmpty()) {
+            addErrorDetail(response, "allowed_models", denied.allowedModels());
+        }
         return response;
+    }
+
+    /** REQ-S10-04: the unified error body's coarse {@code details} object — ADDITIVE to the
+     *  existing four-field envelope (message/type/param/code stay byte-compatible). */
+    @SuppressWarnings("unchecked")
+    private static void addErrorDetail(ResponseEntity<Map<String, Object>> response,
+                                       String key, Object value) {
+        Map<String, Object> body = response.getBody();
+        if (body == null || !(body.get("error") instanceof Map<?, ?> error)) {
+            return;
+        }
+        ((Map<String, Object>) error).computeIfAbsent("details",
+                k -> new java.util.LinkedHashMap<String, Object>());
+        ((Map<String, Object>) ((Map<String, Object>) error).get("details")).put(key, value);
     }
 
     // ── Control-plane (admin API) errors ───────────────────────────────────────

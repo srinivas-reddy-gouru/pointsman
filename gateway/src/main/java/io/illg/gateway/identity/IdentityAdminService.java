@@ -22,18 +22,18 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Control-plane CRUD for the four-level identity hierarchy ({@code organizations → apps → users →
+ * Control-plane CRUD for the four-level identity hierarchy ({@code organizations â apps â users â
  * api_keys}). It enforces <b>D3 chain integrity at write time</b>: the parent chain is validated and then
  * <b>copied onto the row</b>, so {@link IdentityResolver} can do its flat, join-free fetch on the auth hot
- * path (authoritative-on-key) and never has to re-derive the chain. A contradictory spec — e.g. a key
- * whose {@code org_id} ≠ its user's {@code org_id} — is rejected here, never persisted to drift.
+ * path (authoritative-on-key) and never has to re-derive the chain. A contradictory spec â e.g. a key
+ * whose {@code org_id} â  its user's {@code org_id} â is rejected here, never persisted to drift.
  *
- * <h2>Cache invalidation — every mutating path, after commit</h2>
+ * <h2>Cache invalidation â every mutating path, after commit</h2>
  * Every mutation of an existing row ends by invalidating the affected cached bundles everywhere: a key
  * mutation invalidates its one hash; a parent mutation (org/app/user status or limits) <b>fans out</b> to
  * every key beneath the parent, enumerated by the D3-denormalized {@code org_id/app_id/user_id} columns
  * ({@link ApiKeyRepository#findKeyHashesByOrgId} et al). The invalidation fires {@code afterCommit}, never
- * inside the transaction — invalidating early lets a racing resolver re-read the <em>old</em> row after
+ * inside the transaction â invalidating early lets a racing resolver re-read the <em>old</em> row after
  * the eviction and re-cache it stale for a full TTL; after commit any re-read sees the new truth (and a
  * rollback correctly invalidates nothing). Creates don't invalidate: no bundle can be cached under a
  * brand-new random hash, and a new child never changes an existing key's bundle. With Redis disabled
@@ -53,7 +53,7 @@ public class IdentityAdminService {
     private final UsageEventRepository usageEvents;
     private final AdminAuditor auditor;
     private final IdentityInvalidator invalidator;   // null when illg.redis.enabled=false (Redis-off)
-    private final IdentityResolver resolver;         // local L1 evict — works with or without Redis
+    private final IdentityResolver resolver;         // local L1 evict â works with or without Redis
     private final io.illg.gateway.registry.ModelRegistry modelRegistry;   // dangling-name warnings (REQ-S2-11)
     private final EffectiveAllowSetCalculator allowSetCalculator;         // shadowed-grant preview (one-function rule)
 
@@ -104,7 +104,7 @@ public class IdentityAdminService {
     public record IssuedKey(String rawKey, ApiKey key) {
     }
 
-    // ── organizations ──────────────────────────────────────────────────────────
+    // ââ organizations ââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
     @Transactional
     public Organization createOrganization(String name, LimitSpec limits) {
@@ -127,7 +127,7 @@ public class IdentityAdminService {
     }
 
     /**
-     * Spend vs. budget for an org in the current calendar month (UTC) — a <b>reporting</b> sum over the
+     * Spend vs. budget for an org in the current calendar month (UTC) â a <b>reporting</b> sum over the
      * usage ledger, deliberately calendar-aligned like the legacy summary. It makes no enforcement claim:
      * the budget cap itself is enforced over the engine's configured tumbling window.
      */
@@ -176,7 +176,7 @@ public class IdentityAdminService {
     private void setOrgStatus(UUID orgId, AccountStatus target) {
         Organization org = requireOrg(orgId);
         if (org.getStatus() == target) {
-            return;   // idempotent — nothing changed, nothing to invalidate
+            return;   // idempotent â nothing changed, nothing to invalidate
         }
         org.setStatus(target);
         organizations.save(org);
@@ -185,7 +185,7 @@ public class IdentityAdminService {
                 "ORGANIZATION", orgId, detail("name", org.getName()));
     }
 
-    // ── apps ───────────────────────────────────────────────────────────────────
+    // ââ apps âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
     @Transactional
     public App createApp(UUID orgId, String name, LimitSpec limits) {
@@ -242,7 +242,7 @@ public class IdentityAdminService {
                 "APP", appId, detail("name", app.getName()));
     }
 
-    // ── users ──────────────────────────────────────────────────────────────────
+    // ââ users ââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
     @Transactional
     public User createUser(UUID orgId, UUID appId, String email, LimitSpec limits) {
@@ -250,7 +250,7 @@ public class IdentityAdminService {
         if (appId != null) {
             App app = requireApp(appId);
             if (orgId != null && !orgId.equals(app.getOrgId())) {
-                throw chainViolation("user org_id " + orgId + " ≠ app " + appId + "'s org_id " + app.getOrgId());
+                throw chainViolation("user org_id " + orgId + " â  app " + appId + "'s org_id " + app.getOrgId());
             }
             orgId = app.getOrgId();
         } else if (orgId != null) {
@@ -309,7 +309,7 @@ public class IdentityAdminService {
                 "USER", userId, detail("email", user.getEmail()));
     }
 
-    // ── keys ───────────────────────────────────────────────────────────────────
+    // ââ keys âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
     @Transactional
     public IssuedKey issueKey(KeySpec spec) {
@@ -318,27 +318,27 @@ public class IdentityAdminService {
         UUID userId = spec.userId();
 
         // Resolve the chain from the most-specific parent and reject any spec that contradicts it, then
-        // copy the validated chain onto the key — the resolver reads these ids directly, never re-deriving.
+        // copy the validated chain onto the key â the resolver reads these ids directly, never re-deriving.
         if (userId != null) {
             User user = requireUser(userId);
             if (appId != null && !appId.equals(user.getAppId())) {
-                throw chainViolation("key app_id " + appId + " ≠ user " + userId + "'s app_id " + user.getAppId());
+                throw chainViolation("key app_id " + appId + " â  user " + userId + "'s app_id " + user.getAppId());
             }
             if (orgId != null && !orgId.equals(user.getOrgId())) {
-                throw chainViolation("key org_id " + orgId + " ≠ user " + userId + "'s org_id " + user.getOrgId());
+                throw chainViolation("key org_id " + orgId + " â  user " + userId + "'s org_id " + user.getOrgId());
             }
             appId = user.getAppId();
             orgId = user.getOrgId();
         } else if (appId != null) {
             App app = requireApp(appId);
             if (orgId != null && !orgId.equals(app.getOrgId())) {
-                throw chainViolation("key org_id " + orgId + " ≠ app " + appId + "'s org_id " + app.getOrgId());
+                throw chainViolation("key org_id " + orgId + " â  app " + appId + "'s org_id " + app.getOrgId());
             }
             orgId = app.getOrgId();
         } else if (orgId != null) {
             requireOrg(orgId);
         }
-        // else: fully standalone key (all parents null) — valid; that scope simply doesn't apply.
+        // else: fully standalone key (all parents null) â valid; that scope simply doesn't apply.
 
         ApiKeyFactory.GeneratedKey gen = keyFactory.newKey();
         ApiKey key = new ApiKey(gen.keyHash(), gen.keyPrefix());
@@ -353,7 +353,7 @@ public class IdentityAdminService {
         key.setConcurrencyLimit(o.concurrency());
         key.setAllowedModels(spec.allowedModels());
         // D-S2-2 semantics at issue time: a populated list is a real restriction (EXPLICIT);
-        // null/empty means "no restriction here" (INHERIT) — never ∅-as-∞.
+        // null/empty means "no restriction here" (INHERIT) â never â-as-â.
         key.setAllowPolicy(spec.allowedModels() != null && !spec.allowedModels().isEmpty()
                 ? AllowPolicyKind.EXPLICIT : AllowPolicyKind.INHERIT);
         key.setDefaultModel(spec.defaultModel());
@@ -376,12 +376,12 @@ public class IdentityAdminService {
     /**
      * Rotates an ACTIVE key: atomically issues a <b>new</b> key copying the old key's full chain
      * ({@code org/app/user}), limit overrides, {@code model_limits}, {@code allowed_models}, and
-     * {@code label}, and sets the old key's {@code expires_at = now + grace} — both keys work during the
+     * {@code label}, and sets the old key's {@code expires_at = now + grace} â both keys work during the
      * grace window, then the old one expires. The new raw key is returned <b>once</b> (the standard
-     * issuance contract). Only ACTIVE keys rotate: REVOKED (terminal) and SUSPENDED → 409, consistent
+     * issuance contract). Only ACTIVE keys rotate: REVOKED (terminal) and SUSPENDED â 409, consistent
      * with the status model.
      *
-     * <p>Accepted precision: the old key's death at grace-end is TTL-bounded like all expiry — a bundle
+     * <p>Accepted precision: the old key's death at grace-end is TTL-bounded like all expiry â a bundle
      * cached just before the deadline stays usable for up to the cache TTL (~L2 60s). The expiry-set
      * itself is pushed immediately via the single-sha invalidation ({@code expires_at} is a cached field).
      */
@@ -404,13 +404,15 @@ public class IdentityAdminService {
         fresh.setConcurrencyLimit(old.getConcurrencyLimit());
         fresh.setAllowedModels(old.getAllowedModels());
         fresh.setModelLimits(old.getModelLimits());
-        // V11 policy fields are part of the key's contract — a rotation is a NEW SECRET for the
+        // V11 policy fields are part of the key's contract â a rotation is a NEW SECRET for the
         // SAME contract, so they copy like limits and the allow-list do.
         fresh.setAllowPolicy(old.getAllowPolicy());
         fresh.setDefaultModel(old.getDefaultModel());
         fresh.setResolutionUnknownModel(old.getResolutionUnknownModel());
         fresh.setResolutionOnDenied(old.getResolutionOnDenied());
         fresh.setSuccessorInheritsAllowlist(old.getSuccessorInheritsAllowlist());
+        fresh.setFallbackMode(old.getFallbackMode());
+        fresh.setRoutePreference(old.getRoutePreference());
         apiKeys.save(fresh);
 
         Instant graceEnd = Instant.now().plus(grace);
@@ -429,7 +431,7 @@ public class IdentityAdminService {
         return new IssuedKey(gen.rawKey(), fresh);
     }
 
-    /** Revokes a key — terminal (a revoked key can never be reactivated). Idempotent. */
+    /** Revokes a key â terminal (a revoked key can never be reactivated). Idempotent. */
     @Transactional
     public void revokeKey(UUID keyId) {
         ApiKey key = requireKey(keyId);
@@ -442,7 +444,7 @@ public class IdentityAdminService {
         auditor.record("key.revoke", "API_KEY", keyId, detail("label", key.getLabel()));
     }
 
-    /** Suspends a key — a reversible hold, unlike {@link #revokeKey}. Only an ACTIVE key can be suspended. */
+    /** Suspends a key â a reversible hold, unlike {@link #revokeKey}. Only an ACTIVE key can be suspended. */
     @Transactional
     public void suspendKey(UUID keyId) {
         ApiKey key = requireKey(keyId);
@@ -458,7 +460,7 @@ public class IdentityAdminService {
         auditor.record("key.suspend", "API_KEY", keyId, detail("label", key.getLabel()));
     }
 
-    /** Reactivates a suspended key. REVOKED/EXPIRED are terminal — reactivation is refused, so a kill
+    /** Reactivates a suspended key. REVOKED/EXPIRED are terminal â reactivation is refused, so a kill
      *  can never be quietly undone by a status flip. */
     @Transactional
     public void reactivateKey(UUID keyId) {
@@ -484,7 +486,7 @@ public class IdentityAdminService {
         key.setTpmLimit(l.tpm());
         key.setMaxBudget(l.budget());
         key.setConcurrencyLimit(l.concurrency());
-        // (No budget-window column on the key — the window comes from a parent at enforcement time.)
+        // (No budget-window column on the key â the window comes from a parent at enforcement time.)
         apiKeys.save(key);
         invalidateAfterCommit(List.of(key.getKeyHash()));
         auditor.record("key.update_limits", "API_KEY", keyId, limitsDetail(l));
@@ -492,7 +494,7 @@ public class IdentityAdminService {
     }
 
     /** Replaces the key's model allow-list + per-model buckets. Policy is DERIVED like the D-S2-2
-     *  backfill: a non-empty list is EXPLICIT, null/empty is INHERIT (the legacy "all" shape) —
+     *  backfill: a non-empty list is EXPLICIT, null/empty is INHERIT (the legacy "all" shape) â
      *  the dedicated {@link #updateAllowPolicy} API is where EXPLICIT is authored deliberately. */
     @Transactional
     public PolicyWrite<ApiKey> updateKeyModels(UUID keyId, List<String> allowedModels,
@@ -512,7 +514,7 @@ public class IdentityAdminService {
         return new PolicyWrite<>(key, warnings);
     }
 
-    // ── S2 allow-policy writes (REQ-S2-04/09/10/11) ────────────────────────────
+    // ââ S2 allow-policy writes (REQ-S2-04/09/10/11) ââââââââââââââââââââââââââââ
 
     /** A policy write's result: the entity + the hygiene warnings (shadowed grants, dangling
      *  names). Warnings never fail the write (D-S2-4, ruled: warn + report). */
@@ -523,7 +525,7 @@ public class IdentityAdminService {
 
     /**
      * Authors one level's allow policy (REQ-S2-08: same representation at every level). EXPLICIT
-     * with an empty/null set is rejected — no code path may read ∅ as ∞ (REQ-S2-04); INHERIT
+     * with an empty/null set is rejected â no code path may read â as â (REQ-S2-04); INHERIT
      * clears the set. Fan-out invalidation matches limit writes (REQ-S2-10): a stale cached
      * bundle must never serve an old allow-list.
      */
@@ -533,7 +535,7 @@ public class IdentityAdminService {
         if (kind == AllowPolicyKind.EXPLICIT && (models == null || models.isEmpty())) {
             throw new AdminException(HttpStatus.BAD_REQUEST, "invalid_request_error",
                     "allowlist_empty_invalid: an EXPLICIT allow-list must name at least one model "
-                            + "— author the set, or use INHERIT for \"no restriction at this level\"");
+                            + "â author the set, or use INHERIT for \"no restriction at this level\"");
         }
         List<String> stored = kind == AllowPolicyKind.EXPLICIT ? List.copyOf(models) : null;
         return switch (level) {
@@ -583,27 +585,58 @@ public class IdentityAdminService {
         };
     }
 
-    /** Sets a key's default model + resolution/lifecycle policy overrides (null clears → global). */
+    /** Sets a key's default model + resolution/lifecycle policy overrides (null clears â global). */
     @Transactional
     public ApiKey updateKeyPolicy(UUID keyId, String defaultModel, String unknownModel,
                                   String onDenied, Boolean successorInherits) {
+        return updateKeyPolicy(keyId, defaultModel, unknownModel, onDenied, successorInherits,
+                null, null);
+    }
+
+    /** Full policy write incl. the V12 fallback directives (slice ② S9; null = clear → global). */
+    @Transactional
+    public ApiKey updateKeyPolicy(UUID keyId, String defaultModel, String unknownModel,
+                                  String onDenied, Boolean successorInherits,
+                                  String fallbackMode, String routePreference) {
         ApiKey key = requireKey(keyId);
         key.setDefaultModel(blankToNull(defaultModel));
         key.setResolutionUnknownModel(blankToNull(unknownModel));
         key.setResolutionOnDenied(blankToNull(onDenied));
         key.setSuccessorInheritsAllowlist(successorInherits);
+        key.setFallbackMode(closedVocab("fallback_mode", blankToNull(fallbackMode),
+                "availability", "consistency"));
+        key.setRoutePreference(closedVocab("route_preference", blankToNull(routePreference),
+                "fastest", "cheapest", "balanced"));
         apiKeys.save(key);
         invalidateAfterCommit(List.of(key.getKeyHash()));   // REQ-S2-10: default/policy rides the bundle
         auditor.record("key.update_policy", "API_KEY", keyId, detail("default_model", defaultModel,
                 "unknown_model", unknownModel, "on_denied", onDenied,
-                "successor_inherits", successorInherits));
+                "successor_inherits", successorInherits,
+                "fallback_mode", fallbackMode, "route_preference", routePreference));
         return key;
     }
 
+    /** Closed-vocabulary guard for per-key directive writes: null passes (= clear), anything
+     *  else must match exactly — a silently stored typo would surface as a per-request 400
+     *  on every call (the V12 CHECK would refuse it anyway; this gives the admin a clean 400). */
+    private static String closedVocab(String field, String value, String... allowed) {
+        if (value == null) {
+            return null;
+        }
+        String lower = value.toLowerCase(java.util.Locale.ROOT);
+        for (String a : allowed) {
+            if (a.equals(lower)) {
+                return lower;
+            }
+        }
+        throw new AdminException(HttpStatus.BAD_REQUEST, "invalid_request_error",
+                "invalid " + field + " '" + value + "' — one of " + String.join("|", allowed));
+    }
+
     /**
-     * Write-time hygiene (never a rejection — D-S2-4): dangling names the registry doesn't know
+     * Write-time hygiene (never a rejection â D-S2-4): dangling names the registry doesn't know
      * (REQ-S2-11, inert at runtime) and grants shadowed by an EXPLICIT level above (REQ-S2-09,
-     * naming the shadowing level). The runtime guarantee stays the calculator's intersection —
+     * naming the shadowing level). The runtime guarantee stays the calculator's intersection â
      * these warnings are the report, not the enforcement.
      */
     private List<String> policyWarnings(String writtenLevel, List<String> written,
@@ -615,14 +648,14 @@ public class IdentityAdminService {
         io.illg.gateway.registry.RegistrySnapshot snapshot = modelRegistry.snapshot();
         for (String model : written) {
             if (snapshot != null && snapshot.models().get(model) == null) {
-                warnings.add("dangling_model_warning: '" + model + "' is unknown to the registry — "
+                warnings.add("dangling_model_warning: '" + model + "' is unknown to the registry â "
                         + "the grant is inert at runtime until the model is registered");
             }
             for (Map.Entry<String, List<String>> above : explicitLevelsAbove) {
                 if (!above.getValue().contains(model)) {
                     warnings.add("shadowed_grant_warning: '" + model + "' granted at " + writtenLevel
                             + " is excluded by the " + above.getKey()
-                            + " level's allow-list — the runtime intersection will drop it");
+                            + " level's allow-list â the runtime intersection will drop it");
                 }
             }
         }
@@ -666,11 +699,11 @@ public class IdentityAdminService {
         return s == null || s.isBlank() ? null : s.trim();
     }
 
-    // ── invalidation ─────────────────────────────────────────────────────────────
+    // ââ invalidation âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
     /**
      * Invalidates the given cached bundles everywhere, <b>after this transaction commits</b>. Inside a
-     * transaction the work is deferred via {@link TransactionSynchronization#afterCommit()} — firing early
+     * transaction the work is deferred via {@link TransactionSynchronization#afterCommit()} â firing early
      * would let a racing resolver re-read the old row post-eviction and re-cache it stale for a full TTL,
      * and a rollback must invalidate nothing. Without an active transaction (plain calls in tests) the
      * write is already committed, so it fires immediately. No-op when Redis is disabled (no invalidator
@@ -683,7 +716,7 @@ public class IdentityAdminService {
         // The LOCAL L1 evict is unconditional: with Redis disabled there is no invalidator and no
         // pub/sub loop-back, so this is the ONLY thing standing between an admin write (revoke,
         // limit, allow-policy) and up to l1-ttl-seconds of stale serving (REQ-S2-10 / gap G-3).
-        // With Redis enabled it also closes the same-instance commit→pub/sub delivery window;
+        // With Redis enabled it also closes the same-instance commitâpub/sub delivery window;
         // the listener's later evict of the same hash is a harmless no-op.
         Runnable evict = () -> {
             keyHashes.forEach(resolver::evictLocal);
@@ -703,7 +736,7 @@ public class IdentityAdminService {
         }
     }
 
-    // ── helpers ──────────────────────────────────────────────────────────────────
+    // ââ helpers ââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 
     /** Null-tolerant key/value detail map (Map.of rejects nulls; audit detail is sparse by nature). */
     private static Map<String, Object> detail(Object... kv) {

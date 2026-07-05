@@ -217,7 +217,8 @@ public class IdentityResolver {
                 AllowPolicy.of(key.getAllowPolicy(), key.getAllowedModels()),
                 key.getDefaultModel(),
                 key.getResolutionUnknownModel(), key.getResolutionOnDenied(),
-                key.getSuccessorInheritsAllowlist());
+                key.getSuccessorInheritsAllowlist(),
+                key.getFallbackMode(), key.getRoutePreference());
     }
 
     /** A referenced parent (non-null id) must exist and be ACTIVE; an absent (null id) parent is fine. */

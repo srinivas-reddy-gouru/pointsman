@@ -10,25 +10,25 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * The typed, parsed form of a model row's {@code capabilities} JSONB — parsed ONCE at snapshot
+ * The typed, parsed form of a model row's {@code capabilities} JSONB â parsed ONCE at snapshot
  * build, exposing the SINGLE {@link #satisfies(Requirements)} every consumer calls:
- * {@code CapabilityFilter}, resolution, and Gate 2 (REQ-REG-02 — one implementation; the LiteLLM
+ * {@code CapabilityFilter}, resolution, and Gate 2 (REQ-REG-02 â one implementation; the LiteLLM
  * #9297/#11370 "flags configured but ignored by the plumbing" class killed at the type level).
  *
  * <h2>The closed schema (version 1)</h2>
  * Admin writes accept ONLY: {@code input_modalities} / {@code output_modalities} (arrays over
  * {@link Modality}) and {@code features} (array over {@link Feature}); unknown keys are 400s
  * naming the key. Parsing existing rows additionally maps the LEGACY sparse booleans
- * ({@code vision→image input}, {@code tools→TOOLS}, {@code json_mode→JSON_MODE}) — the D-REG-3
+ * ({@code visionâimage input}, {@code toolsâTOOLS}, {@code json_modeâJSON_MODE}) â the D-REG-3
  * backfill applied at parse time, so old rows keep working while new writes are strict.
  *
- * <h2>Absent-claim semantics (D-REG-3, ruled conservative — with two reasoned exceptions)</h2>
+ * <h2>Absent-claim semantics (D-REG-3, ruled conservative â with two reasoned exceptions)</h2>
  * A capability not claimed is a capability not had: a false negative excludes a model from E(r)
  * (safe); a false positive sends an image to a text model (the bug). Two documented exceptions
  * where blanket-conservative would 400 every request against pre-V11 sparse rows:
  * <ul>
- *   <li><b>TEXT is implicit</b> — every chat model serves text; requirements never demand it.</li>
- *   <li><b>STREAMING absent = capable</b> — streaming here is a GATEWAY transport property (all
+ *   <li><b>TEXT is implicit</b> â every chat model serves text; requirements never demand it.</li>
+ *   <li><b>STREAMING absent = capable</b> â streaming here is a GATEWAY transport property (all
  *       three adapters stream any model over SSE), not a per-model claim; a model that genuinely
  *       cannot stream declares {@code features: ["no_streaming"]} explicitly.</li>
  * </ul>
@@ -47,13 +47,16 @@ public record CapabilityVector(
     public enum Modality { TEXT, IMAGE, AUDIO, PDF }
 
     /** Feature flags of the closed schema. {@code NO_STREAMING} is the explicit ABSENCE claim
-     *  (see class javadoc — streaming defaults capable). */
+     *  (see class javadoc â streaming defaults capable). */
     public enum Feature {
-        TOOLS, PARALLEL_TOOLS, JSON_MODE, STRUCTURED_OUTPUTS, REASONING, STREAMING, NO_STREAMING
+        TOOLS, PARALLEL_TOOLS, JSON_MODE, STRUCTURED_OUTPUTS, REASONING, STREAMING, NO_STREAMING,
+        // Slice ② (REQ-S9-08): the model supports OpenAI service_tier passthrough. A PASSTHROUGH
+        // capability only — never extracted into Requirements, never a routing input.
+        SERVICE_TIERS
     }
 
     /** The fail-safe vector of an unparseable row: claims nothing, satisfies only bare-text
-     *  requests… and is excluded from E(r) the moment a request requires anything (G-8). */
+     *  requestsâ¦ and is excluded from E(r) the moment a request requires anything (G-8). */
     public static final CapabilityVector NONE =
             new CapabilityVector(Set.of(), Set.of(), Set.of(), null, null);
 
@@ -63,7 +66,7 @@ public record CapabilityVector(
         features = features == null ? Set.of() : Set.copyOf(features);
     }
 
-    /** THE capability check — the one implementation resolution, CapabilityFilter, and Gate 2 call. */
+    /** THE capability check â the one implementation resolution, CapabilityFilter, and Gate 2 call. */
     public boolean satisfies(Requirements r) {
         for (Modality m : r.inputModalities()) {
             if (m != Modality.TEXT && !input.contains(m)) {
@@ -87,7 +90,7 @@ public record CapabilityVector(
         return maxOutput == null || r.outputFloor() == null || r.outputFloor() <= maxOutput;
     }
 
-    /** The requirement dimensions this vector fails — feeds {@code X-Missing-Capability}. */
+    /** The requirement dimensions this vector fails â feeds {@code X-Missing-Capability}. */
     public List<String> missing(Requirements r) {
         List<String> gaps = new java.util.ArrayList<>();
         for (Modality m : r.inputModalities()) {
@@ -114,7 +117,7 @@ public record CapabilityVector(
         return gaps;
     }
 
-    // ── parsing (snapshot build; strict-key validation lives in RegistryAdminService) ─────────
+    // ââ parsing (snapshot build; strict-key validation lives in RegistryAdminService) âââââââââ
 
     /** The closed key set for admin-write validation (REQ-REG-02), schema version 1. */
     public static final Set<String> SCHEMA_V1_KEYS =
@@ -122,7 +125,7 @@ public record CapabilityVector(
 
     /**
      * Parses a row's JSONB into the typed vector. Legacy sparse booleans are mapped (the parse-time
-     * D-REG-3 backfill); unknown keys/values here are IGNORED (read path is tolerant — strictness
+     * D-REG-3 backfill); unknown keys/values here are IGNORED (read path is tolerant â strictness
      * belongs to the write path). Throws only on structurally hopeless input; callers convert that
      * to {@link #NONE} + WARN + drift event (never boot-blocking).
      */
@@ -145,7 +148,7 @@ public record CapabilityVector(
                 feats.add(Feature.JSON_MODE);
             }
             // Legacy catalog list (the yaml seed rides ModelMetadata through capabilities):
-            // modality: [text, image|vision, audio] → input modalities.
+            // modality: [text, image|vision, audio] â input modalities.
             if (json.get("modality") instanceof List<?> modality) {
                 for (Object item : modality) {
                     if (item instanceof String s) {

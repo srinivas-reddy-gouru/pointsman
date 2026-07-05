@@ -165,6 +165,17 @@ class RegistryLifecycleAdminTest {
     }
 
     @Test
+    void tierIsAScalarStringInTheWriteSchema() {
+        // Slice ② addition: the ladder's tier attribute is authorable (string), and only a string.
+        service.create(req(b -> b.caps = Map.of("tier", "balanced")));
+        verify(models).save(any());
+        assertThatThrownBy(() -> service.create(req(b -> {
+            b.modelId = "gpt-new-2";
+            b.caps = Map.of("tier", List.of("balanced"));
+        }))).isInstanceOf(AdminException.class).hasMessageContaining("'tier' must be a string");
+    }
+
+    @Test
     void theFullSchemaV1VocabularyIsAccepted() {
         service.create(req(b -> b.caps = Map.of(
                 "input_modalities", List.of("text", "image", "audio", "pdf"),

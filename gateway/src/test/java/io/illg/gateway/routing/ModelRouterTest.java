@@ -110,11 +110,15 @@ class ModelRouterTest {
             new io.illg.gateway.routing.ProviderHealthRegistry(
                     new RoutingProperties(List.of(), "openai"));
 
-    private static final io.illg.gateway.routing.CooldownCache NO_OP_COOLDOWN =
-            new io.illg.gateway.routing.CooldownCache(java.util.Optional.empty(), 5);
+    /** FRESH per router (slice ②): the ladder writes cooldowns (429 + 5xx, REQ-S9-04) and
+     *  strictly honors them per rung — a shared static would poison later tests. */
+    private static io.illg.gateway.routing.CooldownCache freshCooldown() {
+        return new io.illg.gateway.routing.CooldownCache(java.util.Optional.empty(), 5);
+    }
 
     /** Builds a router over the three mocked providers with the given alias resolver. */
     private ModelRouter newRouter(ModelAliasResolver aliasResolver) {
+        io.illg.gateway.routing.CooldownCache cooldown = freshCooldown();
         return new ModelRouter(
                 List.of(openAiProvider, anthropicProvider, ollamaProvider),
                 ROUTER_STRATEGY,
@@ -127,8 +131,9 @@ class ModelRouterTest {
                 new DeploymentRegistry(),   // legacy path doesn't feed it
                 EMPTY_CHAIN,
                 NO_OP_HEALTH,
-                NO_OP_COOLDOWN,
-                null, null, null);    // no semantic group router / decision log / advisor in unit tests
+                cooldown,
+                null, null, null,     // no semantic group router / decision log / advisor in unit tests
+                TestLadders.ladder(NO_GROUPS, cooldown));
     }
 
     @BeforeEach
@@ -232,9 +237,14 @@ class ModelRouterTest {
         when(anthropicProvider.complete(any())).thenThrow(new RuntimeException("Anthropic down"));
         when(ollamaProvider.complete(any())).thenThrow(new RuntimeException("Ollama down"));
 
+        // Slice ② (REQ-S9-02): exhaustion is the STRUCTURED 503 — machine-readable type +
+        // the attempted path — replacing the old generic RuntimeException (CHANGELOG'd).
         assertThatThrownBy(() -> router.complete(request("gpt-4o-mini")))
-                .isInstanceOf(RuntimeException.class)
-                .hasMessageContaining("All routing candidates exhausted");
+                .isInstanceOf(io.illg.gateway.exception.AllModelsUnavailableException.class)
+                .hasMessageContaining("currently unavailable")
+                .satisfies(ex -> org.assertj.core.api.Assertions.assertThat(
+                        ((io.illg.gateway.exception.AllModelsUnavailableException) ex).attemptedModels())
+                        .contains("gpt-4o-mini"));
     }
 
     /**
@@ -255,10 +265,12 @@ class ModelRouterTest {
                 .thenThrow(new RateLimitException("anthropic", PROPS.anthropicFallbackModel(), null));
         when(ollamaProvider.complete(ollamaReq)).thenThrow(lastError);
 
-        // The last TYPED failure is rethrown as-is (not flattened into a generic wrapper), so the
-        // client's envelope keeps the real status/type/code — here a 429 rate_limit_error.
+        // Slice ② (REQ-S9-02): exhaustion is the STRUCTURED 503; the last provider's typed
+        // failure survives as the CAUSE (diagnosis), while the client contract is the 503
+        // (all_allowed_models_unavailable) — the old last-error-as-is shape is CHANGELOG'd.
         assertThatThrownBy(() -> router.complete(openAiReq))
-                .isSameAs(lastError);
+                .isInstanceOf(io.illg.gateway.exception.AllModelsUnavailableException.class)
+                .hasCause(lastError);
 
         // Every provider in the chain was genuinely attempted.
         verify(openAiProvider).complete(openAiReq);

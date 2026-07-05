@@ -10,6 +10,7 @@ import io.illg.gateway.registry.admin.RegistryProvider;
 import io.illg.gateway.registry.admin.RegistryProviderRepository;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -64,6 +65,9 @@ public final class PipelineFixtures {
                 if (spec.lifecycle == Lifecycle.DEPRECATED) {
                     row.setRetirementDate(java.time.Instant.parse("2026-12-31T00:00:00Z"));
                 }
+                if (spec.deprecatedAt != null) {
+                    row.setDeprecatedAt(spec.deprecatedAt);
+                }
                 models.save(row);
             }
             registry.reload();
@@ -77,8 +81,11 @@ public final class PipelineFixtures {
         Lifecycle lifecycle = Lifecycle.ACTIVE;
         String successor;
         String family;
+        String tier;                 // slice ②: the ladder's rung-3/4/5 attribute
         boolean vision;
         boolean tools;
+        boolean serviceTiers;        // slice ② (REQ-S9-08): service_tier passthrough capability
+        Instant deprecatedAt;        // slice ② (REQ-S10-03): RFC 9745 Deprecation value
         Integer contextWindow;
         BigDecimal inputPer1k = BigDecimal.ONE;
         BigDecimal outputPer1k = BigDecimal.ONE;
@@ -92,8 +99,11 @@ public final class PipelineFixtures {
         public ModelSpec lifecycle(Lifecycle lifecycle) { this.lifecycle = lifecycle; return this; }
         public ModelSpec successor(String successor)    { this.successor = successor; return this; }
         public ModelSpec family(String family)          { this.family = family; return this; }
+        public ModelSpec tier(String tier)              { this.tier = tier; return this; }
         public ModelSpec vision(boolean vision)         { this.vision = vision; return this; }
         public ModelSpec tools(boolean tools)           { this.tools = tools; return this; }
+        public ModelSpec serviceTiers(boolean st)       { this.serviceTiers = st; return this; }
+        public ModelSpec deprecatedAt(Instant at)       { this.deprecatedAt = at; return this; }
         public ModelSpec context(int contextWindow)     { this.contextWindow = contextWindow; return this; }
         public ModelSpec price(String inputPer1k, String outputPer1k) {
             this.inputPer1k = new BigDecimal(inputPer1k);
@@ -113,8 +123,18 @@ public final class PipelineFixtures {
                 input.add("image");
             }
             caps.put("input_modalities", input);
+            List<String> features = new ArrayList<>();
             if (tools) {
-                caps.put("features", List.of("tools"));
+                features.add("tools");
+            }
+            if (serviceTiers) {
+                features.add("service_tiers");
+            }
+            if (!features.isEmpty()) {
+                caps.put("features", features);
+            }
+            if (tier != null) {
+                caps.put("tier", tier);
             }
             return caps;
         }

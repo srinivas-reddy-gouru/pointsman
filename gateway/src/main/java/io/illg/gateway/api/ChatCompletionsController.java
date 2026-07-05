@@ -186,6 +186,11 @@ public class ChatCompletionsController {
             @RequestHeader(value = "X-Guardrails", required = false) String guardrailsHeader,
             @RequestHeader(value = "X-Routing-Mode", required = false) String routingModeHeader,
             @RequestHeader(value = "X-Include-Reasoning", required = false) String includeReasoningHeader,
+            // Slice ② (D-S9-1): the ladder directives. NOTE X-Route-Mode ≠ the pre-existing
+            // X-Routing-Mode above (smart-routing tier override) — one character apart by ruling;
+            // parsed independently, never conflated (V-14 hazard, pinned by test).
+            @RequestHeader(value = "X-Route-Mode", required = false) String routeModeHeader,
+            @RequestHeader(value = "X-Route-Preference", required = false) String routePreferenceHeader,
             @RequestHeader Map<String, String> allHeaders,
             jakarta.servlet.http.HttpServletResponse servletResponse) {
 
@@ -203,6 +208,25 @@ public class ChatCompletionsController {
         // throw (the transparency contract's raw-input echo, §6).
         if (request.model() != null && !request.model().isBlank()) {
             servletResponse.setHeader("X-Requested-Model", request.model().strip());
+        }
+
+        // Slice ② (REQ-S9-08/09, V-14): the caller's route directives, parsed ONCE at intake —
+        // header → per-key V12 column → global default; closed-enum typos 400 here.
+        final RouteDirectives directives = RouteDirectives.parse(
+                routeModeHeader, routePreferenceHeader, request.serviceTier(), bundle);
+        if (directives.modeNonDefault()) {
+            servletResponse.setHeader("X-Route-Mode", "consistency");   // echoed (REQ-S10-01)
+        }
+        if (directives.preferenceNonDefault()) {
+            servletResponse.setHeader("X-Route-Preference",
+                    directives.preference().name().toLowerCase(Locale.ROOT));
+        }
+        if (directives.modeNonDefault() || directives.preferenceNonDefault()) {
+            io.micrometer.tracing.Span span = tracing.currentSpan();
+            io.illg.gateway.observability.GatewayTracing.tag(span,
+                    "illg.route.mode", directives.mode().name().toLowerCase(Locale.ROOT));
+            io.illg.gateway.observability.GatewayTracing.tag(span,
+                    "illg.route.preference", directives.preference().name().toLowerCase(Locale.ROOT));
         }
 
         // ── Stage 2: ONE pinned snapshot → A* (REQ-S2-01: every decision in this request — A*,
@@ -305,13 +329,15 @@ public class ChatCompletionsController {
                 ChatCompletionResponse full;
                 try {
                     full = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
-                            servletResponse, gOverride, allHeaders, routing, pipeline);
+                            servletResponse, gOverride, allHeaders, routing, pipeline, directives);
                 } catch (RuntimeException e) {
-                    reportFailureReward(routing.get());   // R3 error_penalty — the arm learns it failed
+                    reportAttemptFailures(routing);   // REQ-S9-07: each FAILED arm, never a bystander
                     throw e;
                 }
                 auditLogger.logResponse(req, full, 0);
+                reportAttemptFailures(routing);       // hops that failed before the serving arm
                 reportReward(routing.get(), full, wasCacheHit(servletResponse));
+                decorateServe(servletResponse, routing, snapshot, full.model());
                 // synchronous exit (buffered replay) → reconcile + release + record now
                 reconcileAndRelease(lease, bundle, full, wasCacheHit(servletResponse), routing.get());
                 return streamReplayer.replay(full);
@@ -328,10 +354,10 @@ public class ChatCompletionsController {
                 }
                 servletResponse.setHeader("X-Cache", "MISS");
                 return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, lease, bundle, allHeaders,
-                        routing, pipeline);
+                        routing, pipeline, directives, servletResponse);
             }
             return buildSseEmitter(req, null, null, null, null, lease, bundle, allHeaders,
-                    routing, pipeline);
+                    routing, pipeline, directives, servletResponse);
         }
 
         log.debug("sync request model={}", req.model());
@@ -341,14 +367,16 @@ public class ChatCompletionsController {
             ChatCompletionResponse response;
             try {
                 response = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
-                        servletResponse, gOverride, allHeaders, routing, pipeline);
+                        servletResponse, gOverride, allHeaders, routing, pipeline, directives);
             } catch (RuntimeException e) {
-                reportFailureReward(routing.get());   // R3 error_penalty — the arm learns it failed
+                reportAttemptFailures(routing);   // REQ-S9-07: each FAILED arm, never a bystander
                 throw e;
             }
             long elapsed = System.currentTimeMillis() - start;
             auditLogger.logResponse(req, response, elapsed);
+            reportAttemptFailures(routing);       // hops that failed before the serving arm
             reportReward(routing.get(), response, wasCacheHit(servletResponse));
+            decorateServe(servletResponse, routing, snapshot, response.model());
             boolean hit = wasCacheHit(servletResponse);       // a cache hit drew no provider tokens/cost
             BigDecimal cost = hit ? BigDecimal.ZERO : costOf(response);   // computed ONCE — counter = ledger = trace
             tagServing(tracing.currentSpan(), hit ? null : routing.get(), cost);
@@ -458,7 +486,8 @@ public class ChatCompletionsController {
                                                    GuardrailOverride gOverride,
                                                    Map<String, String> requestHeaders,
                                                    RoutingOutcome.Capture routing,
-                                                   PipelineContext pipeline) {
+                                                   PipelineContext pipeline,
+                                                   RouteDirectives directives) {
         CacheResult cached = cacheService.lookup(req, tenantId, cc, tempMode, ctxMode);
         if (cached.hit()) {
             setCacheHeaders(servletResponse, cached);
@@ -470,7 +499,8 @@ public class ChatCompletionsController {
         // reward), the same semantics the ThreadLocal had, now by explicit construction.
         return cacheService.computeWithSingleFlight(req, tenantId, cc, tempMode, ctxMode,
                 () -> guardrailService.applyOutput(
-                        router.complete(req, requestHeaders, routing, pipeline), req, tenantId, gOverride));
+                        router.complete(req, requestHeaders, routing, pipeline, directives),
+                        req, tenantId, gOverride));
     }
 
     private static void setCacheHeaders(jakarta.servlet.http.HttpServletResponse servletResponse, CacheResult cached) {
@@ -486,6 +516,56 @@ public class ChatCompletionsController {
      * no bandit decision was made (decisionId null), or the response was a cache hit (the bandit
      * never selected a provider for a cache hit, so startMs would be null too).
      */
+    /**
+     * REQ-S10-01 — the serve-side decoration seam (ONE place, both sync and SSE paths):
+     * X-Served-Provider (from the serving arm), and when the ladder walked: X-Attempted-Models +
+     * the fallback disclosure vocabulary on X-Model-Resolution
+     * ({@code fallback(<from> -> <served>, rung <n>, <error-type>)}). RFC 9745/8594 deprecation
+     * headers ride the same seam (REQ-S10-03).
+     */
+    private void decorateServe(jakarta.servlet.http.HttpServletResponse resp,
+                               RoutingOutcome.Capture routing, RegistrySnapshot snapshot,
+                               String servedModel) {
+        RoutingOutcome served = routing == null ? null : routing.get();
+        if (served != null && served.armId() != null) {
+            int cut = served.armId().indexOf(':');
+            resp.setHeader("X-Served-Provider",
+                    cut > 0 ? served.armId().substring(0, cut) : served.armId());
+        }
+        io.illg.gateway.routing.FallbackLadder.LadderState ladder =
+                routing == null ? null : routing.ladder();
+        if (ladder != null && ladder.laddered()) {
+            resp.setHeader("X-Attempted-Models", String.join(",", ladder.attemptedModels()));
+            resp.setHeader("X-Model-Resolution", "fallback(" + ladder.primary().model() + " -> "
+                    + servedModel + ", rung " + ladder.lastRung() + ", "
+                    + ladder.lastErrorLabel() + ")");
+        }
+        // REQ-S10-06: span-level fallback trail (deliberately NO new ledger columns this slice).
+        if (ladder != null) {
+            io.micrometer.tracing.Span span = tracing.currentSpan();
+            io.illg.gateway.observability.GatewayTracing.tag(span,
+                    "illg.fallback.attempts", Integer.toString(ladder.attempts()));
+            if (ladder.laddered()) {
+                io.illg.gateway.observability.GatewayTracing.tag(span,
+                        "illg.fallback.path", ladder.rungPath());
+            }
+        }
+        DeprecationHeaders.apply(resp, snapshot, servedModel);
+    }
+
+    /** REQ-S9-07: every arm that FAILED on this request's ladder walk gets the error penalty —
+     *  and ONLY those arms (a bystander decision arm that never dispatched learns nothing; a
+     *  caller error was never recorded as a failed attempt). The serving arm's reward rides
+     *  {@code reportReward} separately. */
+    private void reportAttemptFailures(RoutingOutcome.Capture routing) {
+        if (rewardReporter == null || routing == null) {
+            return;
+        }
+        for (RoutingOutcome failed : routing.failedAttempts()) {
+            rewardReporter.reportFailure(failed);
+        }
+    }
+
     /** R3 error_penalty: report the FLOOR reward for a failed request's bandit decision. */
     private void reportFailureReward(RoutingOutcome outcome) {
         if (rewardReporter != null && outcome != null) {
@@ -640,7 +720,9 @@ public class ChatCompletionsController {
                                        CacheService.CacheControl cc, TemperatureMode tempMode,
                                        ContextMode ctxMode,
                                        RateLimitLease lease, IdentityBundle bundle, Map<String, String> requestHeaders,
-                                       RoutingOutcome.Capture routing, PipelineContext pipeline) {
+                                       RoutingOutcome.Capture routing, PipelineContext pipeline,
+                                       RouteDirectives directives,
+                                       jakarta.servlet.http.HttpServletResponse servletResponse) {
         SseEmitter emitter       = new SseEmitter(sseTimeoutMs);
         AtomicLong startMs       = new AtomicLong(System.currentTimeMillis());
         AtomicInteger chunkCount = new AtomicInteger(0);
@@ -679,7 +761,7 @@ public class ChatCompletionsController {
         // separate trace (found by the shape test's first run). The automatic-propagation hook
         // (OtelTracingConfig) is the blanket; this is the deterministic belt.
         reactor.core.publisher.Flux<io.illg.gateway.api.dto.ChatChunk> streamFlux =
-                router.stream(request, requestHeaders, routing, pipeline).contextCapture();
+                router.stream(request, requestHeaders, routing, pipeline, directives).contextCapture();
         final RoutingOutcome streamOutcome = routing.get();
         final long streamBanditStart = streamOutcome != null && streamOutcome.decisionId() != null
                 ? streamOutcome.callStartMs() : startMs.get();
@@ -710,6 +792,15 @@ public class ChatCompletionsController {
                             restoreMdc(mdcSnapshot);
                             try {
                                 if (firstChunk.compareAndSet(false, true)) {
+                                    // S10 serve decoration, strictly pre-commit: the response
+                                    // flushes on THIS send, so headers set here still apply.
+                                    RoutingOutcome servingNow = routing.get();
+                                    String servedModel = servingNow != null && servingNow.armId() != null
+                                            && servingNow.armId().indexOf(':') > 0
+                                            ? servingNow.armId().substring(servingNow.armId().indexOf(':') + 1)
+                                            : request.model();
+                                    decorateServe(servletResponse, routing,
+                                            pipeline == null ? null : pipeline.snapshot(), servedModel);
                                     // TTFT, measured at the first chunk EMITTED TO THE CLIENT (this seam,
                                     // not the provider's) — seconds, per the GenAI streaming convention.
                                     io.illg.gateway.observability.GatewayTracing.tag(serverSpan,
@@ -737,7 +828,12 @@ public class ChatCompletionsController {
                         ex -> {
                             restoreMdc(mdcSnapshot);
                             try {
-                                reportFailureReward(streamOutcome);   // R3: mid-stream provider failure
+                                reportAttemptFailures(routing);       // pre-first-byte hops (REQ-S9-07)
+                                if (firstChunk.get()) {
+                                    // Post-first-chunk failure: the SERVING arm failed mid-serve
+                                    // (REQ-S9-05) — routing.get() holds it (re-recorded at first chunk).
+                                    reportFailureReward(routing.get());
+                                }
                                 auditLogger.logError(request, "unknown", ex.getMessage());
                                 sendInBandErrorAndComplete(emitter, request, ex);
                             } finally {

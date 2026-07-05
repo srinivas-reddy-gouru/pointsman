@@ -80,6 +80,14 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
     public static final class Capture {
 
         private volatile RoutingOutcome value;
+        /** REQ-S9-07: the arms that FAILED on this request's ladder walk, as per-attempt outcome
+         *  snapshots ({@code withArm(failedArm)}). The controller reports each with the error
+         *  penalty; only the serving arm (in {@link #get()}) receives the outcome reward. The
+         *  router records; the controller reports — ONE reporting point, no double-penalty. */
+        private final java.util.List<RoutingOutcome> failedAttempts =
+                java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        /** The ladder walk's state (attempt path, rungs) for S10 disclosure; null = no ladder. */
+        private volatile FallbackLadder.LadderState ladder;
 
         /** Records the outcome of the (latest) routing decision for this request. */
         public void record(RoutingOutcome outcome) {
@@ -89,6 +97,27 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
         /** The outcome of this request's routing decision, or null if no decision was made. */
         public RoutingOutcome get() {
             return value;
+        }
+
+        /** A failed attempt's arm-bound outcome snapshot (REQ-S9-07). No-op when null. */
+        public void recordFailedAttempt(RoutingOutcome failed) {
+            if (failed != null) {
+                failedAttempts.add(failed);
+            }
+        }
+
+        public java.util.List<RoutingOutcome> failedAttempts() {
+            synchronized (failedAttempts) {
+                return java.util.List.copyOf(failedAttempts);
+            }
+        }
+
+        public void ladder(FallbackLadder.LadderState state) {
+            this.ladder = state;
+        }
+
+        public FallbackLadder.LadderState ladder() {
+            return ladder;
         }
     }
 }

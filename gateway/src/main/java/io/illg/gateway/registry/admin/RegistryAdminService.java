@@ -259,9 +259,19 @@ public class RegistryAdminService {
         }
         for (Map.Entry<String, Object> entry : capabilities.entrySet()) {
             String key = entry.getKey();
+            // Slice ② vocabulary addition (FLAGGED like SERVICE_TIERS): "tier" is a SCALAR
+            // string — the fallback ladder's rung-3/4/5 attribute, previously legacy-read-only
+            // and unauthorable through this API (found preparing the S16 smoke scenario).
+            if ("tier".equals(key)) {
+                if (!(entry.getValue() instanceof String)) {
+                    throw AdminException.badRequest("capability 'tier' must be a string");
+                }
+                continue;
+            }
             if (!io.illg.gateway.registry.CapabilityVector.SCHEMA_V1_KEYS.contains(key)) {
                 throw AdminException.badRequest("unknown capability key '" + key
-                        + "' — schema v1 accepts only " + io.illg.gateway.registry.CapabilityVector.SCHEMA_V1_KEYS);
+                        + "' — schema v1 accepts only " + io.illg.gateway.registry.CapabilityVector.SCHEMA_V1_KEYS
+                        + " (+ the scalar 'tier')");
             }
             if (!(entry.getValue() instanceof List<?> values)) {
                 throw AdminException.badRequest("capability '" + key + "' must be an array");

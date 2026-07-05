@@ -151,13 +151,16 @@ public class AdminController {
             @com.fasterxml.jackson.annotation.JsonProperty("default_model") String defaultModel,
             @com.fasterxml.jackson.annotation.JsonProperty("unknown_model") String unknownModel,
             @com.fasterxml.jackson.annotation.JsonProperty("on_denied") String onDenied,
-            @com.fasterxml.jackson.annotation.JsonProperty("successor_inherits_allowlist") Boolean successorInherits) { }
+            @com.fasterxml.jackson.annotation.JsonProperty("successor_inherits_allowlist") Boolean successorInherits,
+            @com.fasterxml.jackson.annotation.JsonProperty("fallback_mode") String fallbackMode,
+            @com.fasterxml.jackson.annotation.JsonProperty("route_preference") String routePreference) { }
 
     @PutMapping("/keys/{keyId}/policy")
     @PreAuthorize("hasRole('ADMIN')")
     public KeyResponse updateKeyPolicy(@PathVariable UUID keyId, @RequestBody KeyPolicyRequest request) {
         return KeyResponse.from(identityAdmin.updateKeyPolicy(keyId, request.defaultModel(),
-                request.unknownModel(), request.onDenied(), request.successorInherits()));
+                request.unknownModel(), request.onDenied(), request.successorInherits(),
+                request.fallbackMode(), request.routePreference()));
     }
 
     @DeleteMapping("/keys/{keyId}")

@@ -25,6 +25,19 @@ public record ChatCompletionResponse(
     long created,
     String model,
     List<ChatChoice> choices,
-    Usage usage
+    Usage usage,
+
+    /**
+     * OpenAI {@code service_tier} — the tier the provider ACTUALLY served (REQ-S9-08),
+     * provider-reported; {@code null} when the provider/model doesn't support tiers (then
+     * omitted from the JSON). Never a routing input.
+     */
+    @com.fasterxml.jackson.annotation.JsonProperty("service_tier")
+    String serviceTier
 ) {
+    /** Pre-slice-② shape (existing adapters/tests): no service tier. */
+    public ChatCompletionResponse(String id, String object, long created, String model,
+                                  List<ChatChoice> choices, Usage usage) {
+        this(id, object, created, model, choices, usage, null);
+    }
 }

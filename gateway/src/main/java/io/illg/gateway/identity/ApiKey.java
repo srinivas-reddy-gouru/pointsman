@@ -26,10 +26,10 @@ import java.util.UUID;
  * {@code user_id}/{@code app_id}/{@code org_id} are plain nullable UUID columns (not JPA associations,
  * matching the legacy denormalised style so the auth hot path resolves the chain by id):
  * <ul>
- *   <li>all three set — a user's key under an app under an org;</li>
- *   <li>only {@code app_id}/{@code org_id} — a service-account key;</li>
- *   <li>only {@code org_id} — an org-level key;</li>
- *   <li>all null — a standalone key (self-host / single-user). A null parent means that scope doesn't apply.</li>
+ *   <li>all three set â a user's key under an app under an org;</li>
+ *   <li>only {@code app_id}/{@code org_id} â a service-account key;</li>
+ *   <li>only {@code org_id} â an org-level key;</li>
+ *   <li>all null â a standalone key (self-host / single-user). A null parent means that scope doesn't apply.</li>
  * </ul>
  *
  * <h2>Optional per-key overrides</h2>
@@ -91,7 +91,7 @@ public class ApiKey {
     @Column(name = "model_limits")
     private Map<String, ModelLimit> modelLimits;
 
-    /** The EXPLICIT set when {@link #allowPolicy}=EXPLICIT (never empty then — REQ-S2-04);
+    /** The EXPLICIT set when {@link #allowPolicy}=EXPLICIT (never empty then â REQ-S2-04);
      *  irrelevant under INHERIT. Native {@code text[]} on Postgres. */
     @JdbcTypeCode(SqlTypes.ARRAY)
     @Column(name = "allowed_models")
@@ -103,7 +103,7 @@ public class ApiKey {
     @Column(name = "allow_policy", nullable = false)
     private AllowPolicyKind allowPolicy = AllowPolicyKind.INHERIT;
 
-    /** The key's default model for the blank flow (V11) — used iff ∈ E(r) (REQ-S3-07a). */
+    /** The key's default model for the blank flow (V11) â used iff â E(r) (REQ-S3-07a). */
     @Column(name = "default_model")
     private String defaultModel;
 
@@ -116,6 +116,13 @@ public class ApiKey {
 
     @Column(name = "successor_inherits_allowlist")
     private Boolean successorInheritsAllowlist;
+
+    /** Per-key fallback-ladder directives (V12, nullable = global default; slice ② S9). */
+    @Column(name = "fallback_mode")
+    private String fallbackMode;
+
+    @Column(name = "route_preference")
+    private String routePreference;
 
     @Column(name = "expires_at")
     private Instant expiresAt;
@@ -177,6 +184,10 @@ public class ApiKey {
     public void setResolutionUnknownModel(String v) { this.resolutionUnknownModel = v; }
     public String getResolutionOnDenied() { return resolutionOnDenied; }
     public void setResolutionOnDenied(String v) { this.resolutionOnDenied = v; }
+    public String getFallbackMode() { return fallbackMode; }
+    public void setFallbackMode(String v) { this.fallbackMode = v; }
+    public String getRoutePreference() { return routePreference; }
+    public void setRoutePreference(String v) { this.routePreference = v; }
     public Boolean getSuccessorInheritsAllowlist() { return successorInheritsAllowlist; }
     public void setSuccessorInheritsAllowlist(Boolean v) { this.successorInheritsAllowlist = v; }
     public Instant getExpiresAt() { return expiresAt; }

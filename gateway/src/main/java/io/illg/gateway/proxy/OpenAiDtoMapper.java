@@ -72,6 +72,11 @@ final class OpenAiDtoMapper {
             options.setStreamOptions(
                     org.springframework.ai.openai.api.OpenAiApi.ChatCompletionRequest.StreamOptions.INCLUDE_USAGE);
         }
+        if (req.serviceTier() != null) {
+            // REQ-S9-08 passthrough: the router's gate already stripped it for models whose
+            // record lacks the service_tiers feature — if it survives to here, forward it.
+            options.setServiceTier(req.serviceTier());
+        }
         return new Prompt(messages, options);
     }
 

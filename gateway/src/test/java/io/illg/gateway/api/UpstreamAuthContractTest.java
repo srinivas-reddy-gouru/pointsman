@@ -103,17 +103,21 @@ class UpstreamAuthContractTest {
         assertThat(res.getHeaders().getFirst("X-Request-ID")).isNotBlank();
     }
 
-    // (b) — upstream 401: 502 provider_error, and the upstream body never leaks through
+    // (b) — upstream 401s on EVERY provider: slice ②'s structured 503 (exhaustion), and the
+    // upstream body never leaks through. (Pre-S9 this surfaced the last provider's 502
+    // provider_auth_misconfigured — the exhaustion re-shape is CHANGELOG'd.)
     @Test
     void anUpstream401SurfacesAs502ProviderErrorWithNoUpstreamFragment() throws Exception {
         ResponseEntity<String> res = postChat(jsonHeaders(), "Testing the upstream credential rejection path.");
 
-        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
         JsonNode error = json.readTree(res.getBody()).path("error");
-        assertThat(error.path("type").asText()).isEqualTo("provider_error");
-        assertThat(error.path("code").asText()).isEqualTo("provider_auth_misconfigured");
+        assertThat(error.path("type").asText()).isEqualTo("service_unavailable");
+        assertThat(error.path("code").asText()).isEqualTo("all_allowed_models_unavailable");
         assertThat(error.has("param")).isTrue();          // four-field shape: present…
         assertThat(error.get("param").isNull()).isTrue(); // …but null when inapplicable
+        assertThat(res.getHeaders().getFirst("Retry-After")).isNotBlank();
+        assertThat(res.getHeaders().getFirst("X-Attempted-Models")).isNotBlank();
         assertThat(res.getBody())
                 .doesNotContain(LEAK_MARKER)
                 .doesNotContain("Incorrect API key")
@@ -127,19 +131,34 @@ class UpstreamAuthContractTest {
         assertThat(echoed.getHeaders().getFirst("X-Request-ID")).isEqualTo("req-caller-supplied-42");
     }
 
-    // (c) + (d) — the chain advances past the first upstream 401; all-providers-401 is still 502
+    // (c) + (d) — the ladder advances past the first upstream 401; all-providers-401 is the
+    // structured exhaustion 503 (slice ②) — never a 401 to the client.
     @Test
     void theFallbackChainAdvancesPastUpstream401AndAllProviders401IsStill502() {
         ResponseEntity<String> res = postChat(jsonHeaders(), "Testing that the fallback chain advances.");
 
-        // (d): exhausting the chain on auth is a 502 to the client — never a 401.
-        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
+        // (d): exhausting the ladder on auth is a 503 to the client — never a 401.
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
 
         // (c): each provider authenticates with its own credential, so one rejection must not stop
         // the chain — all three providers were actually attempted.
         providerMock.verify(moreThanOrExactly(1), postRequestedFor(urlPathEqualTo("/v1/chat/completions"))); // openai
         providerMock.verify(moreThanOrExactly(1), postRequestedFor(urlPathEqualTo("/v1/messages")));          // anthropic
         providerMock.verify(moreThanOrExactly(1), postRequestedFor(urlPathEqualTo("/api/chat")));             // ollama
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry circuitBreakers;
+    @org.springframework.beans.factory.annotation.Autowired
+    io.illg.gateway.routing.CooldownCache cooldownCache;
+
+    /** Slice ②: the ladder WRITES cooldowns on 401s too (UpstreamServerError → cooldown+advance,
+     *  REQ-S9-04) — reset per test so each scenario walks a fresh ladder. */
+    @org.junit.jupiter.api.BeforeEach
+    void resetProviderHealthState() {
+        circuitBreakers.getAllCircuitBreakers().forEach(
+                io.github.resilience4j.circuitbreaker.CircuitBreaker::reset);
+        cooldownCache.clearAll();
     }
 
     private ResponseEntity<String> postChat(HttpHeaders headers, String content) {

@@ -84,8 +84,11 @@ class ModelRouterGroupTest {
             new io.illg.gateway.routing.ProviderHealthRegistry(
                     new RoutingProperties(List.of(), "openai"));
 
-    private static final io.illg.gateway.routing.CooldownCache NO_OP_COOLDOWN =
-            new io.illg.gateway.routing.CooldownCache(java.util.Optional.empty(), 5);
+    /** FRESH per router (slice ②): the ladder writes cooldowns (429 + 5xx, REQ-S9-04) and
+     *  strictly honors them per rung — a shared static would poison later tests. */
+    private static io.illg.gateway.routing.CooldownCache freshCooldown() {
+        return new io.illg.gateway.routing.CooldownCache(java.util.Optional.empty(), 5);
+    }
 
     /** Builds a router whose {@code chat-smart} group has the given strategy + two candidates. */
     private ModelRouter groupRouter(String strategy) {
@@ -96,11 +99,13 @@ class ModelRouterGroupTest {
                 new RoutingProperties(List.of(), "openai", Map.of("chat-smart", group)), NO_OP_WHEN);
         when(openAiProvider.name()).thenReturn("openai");
         when(anthropicProvider.name()).thenReturn("anthropic");
+        io.illg.gateway.routing.CooldownCache cooldown = freshCooldown();
         RouteFilterChain chain = new RouteFilterChain(
-                List.of(constraintFilter, new HealthFilter(breakers, NO_OP_COOLDOWN)), "");
+                List.of(constraintFilter, new HealthFilter(breakers, cooldown)), "");
         return new ModelRouter(List.of(openAiProvider, anthropicProvider), LEGACY,
                 breakers, NO_WAIT_RETRY, TestRegistries.ofProviders(PROPS), NO_OP_RESOLVER,
-                resolver, STRATEGY_REGISTRY, registry, chain, NO_OP_HEALTH, NO_OP_COOLDOWN, null, null, null);
+                resolver, STRATEGY_REGISTRY, registry, chain, NO_OP_HEALTH, cooldown,
+                null, null, null, TestLadders.ladder(resolver, cooldown));
     }
 
     @Test
@@ -220,11 +225,13 @@ class ModelRouterGroupTest {
                 List.of(new RoutingProperties.Candidate("anthropic", "claude-haiku-4-5", 1)), "economy");
         CandidateResolver resolver = new CandidateResolver(new RoutingProperties(List.of(), "openai",
                 Map.of("economy", economy, "balanced", balanced)), NO_OP_WHEN);
+        io.illg.gateway.routing.CooldownCache cooldown = freshCooldown();
         RouteFilterChain chain = new RouteFilterChain(
-                List.of(constraintFilter, new HealthFilter(breakers, NO_OP_COOLDOWN)), "");
+                List.of(constraintFilter, new HealthFilter(breakers, cooldown)), "");
         ModelRouter router = new ModelRouter(List.of(openAiProvider, anthropicProvider), LEGACY,
                 breakers, NO_WAIT_RETRY, TestRegistries.ofProviders(PROPS), NO_OP_RESOLVER, resolver, STRATEGY_REGISTRY, registry, chain,
-                NO_OP_HEALTH, NO_OP_COOLDOWN, null, null, null);
+                NO_OP_HEALTH, cooldown, null, null, null,
+                TestLadders.ladder(resolver, cooldown));
 
         var resp = dummyResponse("claude-haiku-4-5");
         when(anthropicProvider.complete(any())).thenReturn(resp);

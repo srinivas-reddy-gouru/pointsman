@@ -222,6 +222,24 @@ illg:
     # the name). Strict-literal admins flip it off per key. Allow-list rows are NEVER mutated.
     successor-inherits-allowlist: true
 
+  # ── Fallback ladder (slice ② S9 — docs/pipeline-requirements.md Stage 9) ──
+  # Rungs, in order, every rung ⊂ E(r) ∩ healthy: same-deployment retry (rung 0 = the
+  # resilience4j.retry instances BELOW — one retry mechanism, not two) → same model, other
+  # deployment → same family → same tier → one tier UP → one tier DOWN → structured 503.
+  # Per-key overrides (fallback_mode / route_preference) live on the api_keys row (V12).
+  fallback:
+    # Total attempt budget, COUNTING the primary (rung-0 same-deployment retries happen inside
+    # one attempt via resilience4j and do not consume ladder attempts).
+    max-attempts: 5
+    # Rung 4: quality-preserving escalation before the cheaper rung-5 downgrade.
+    allow-tier-up: true
+    # Rung 5: the last resort before the 503.
+    allow-tier-down: true
+    # REQ-S9-05: a stream that produced NO chunk within this window is a Transient failure —
+    # the ladder still applies. After the first chunk: no model switch, ever (mid-stream
+    # failures arrive in-band as an SSE error event).
+    stream-first-chunk-timeout-ms: 10000
+
   # ── Observability: OTel-GenAI tracing (docs/observability-model.md) ──
   observability:
     otel:

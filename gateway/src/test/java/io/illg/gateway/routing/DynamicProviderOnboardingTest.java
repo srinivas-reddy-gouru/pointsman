@@ -224,7 +224,8 @@ class DynamicProviderOnboardingTest {
                 new RouteFilterChain(List.of(), ""),
                 new ProviderHealthRegistry(routing),
                 new CooldownCache(Optional.empty(), 5),
-                null, null, null);
+                null, null, null,
+                TestLadders.ladder(new CandidateResolver(routing, new WhenExpressionEvaluator())));
     }
 
     private static LlmProvider namedProvider(String name) {

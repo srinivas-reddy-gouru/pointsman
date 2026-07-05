@@ -54,7 +54,9 @@ public record IdentityBundle(
         String defaultModel,
         String resolutionUnknownModel,
         String resolutionOnDenied,
-        Boolean successorInheritsAllowlist) {
+        Boolean successorInheritsAllowlist,
+        String fallbackMode,
+        String routePreference) {
 
     public IdentityBundle {
         // Defensive: a level is never null — absent means Inherit (keeps L2-deserialized and
@@ -63,6 +65,18 @@ public record IdentityBundle(
         appAllow = appAllow == null ? AllowPolicy.inherit() : appAllow;
         userAllow = userAllow == null ? AllowPolicy.inherit() : userAllow;
         keyAllow = keyAllow == null ? AllowPolicy.inherit() : keyAllow;
+    }
+
+    /** Pre-V12 shape (existing producers/tests): no per-key fallback directives. */
+    public IdentityBundle(UUID keyId, boolean active, UUID orgId, UUID appId, UUID userId,
+                          Limits keyLimits, Limits userLimits, Limits appLimits, Limits orgLimits,
+                          Map<String, ModelLimit> modelLimits,
+                          AllowPolicy orgAllow, AllowPolicy appAllow, AllowPolicy userAllow,
+                          AllowPolicy keyAllow, String defaultModel, String resolutionUnknownModel,
+                          String resolutionOnDenied, Boolean successorInheritsAllowlist) {
+        this(keyId, active, orgId, appId, userId, keyLimits, userLimits, appLimits, orgLimits,
+                modelLimits, orgAllow, appAllow, userAllow, keyAllow, defaultModel,
+                resolutionUnknownModel, resolutionOnDenied, successorInheritsAllowlist, null, null);
     }
 
     /** Per-level limits; any field {@code null} = no limit at that level. */

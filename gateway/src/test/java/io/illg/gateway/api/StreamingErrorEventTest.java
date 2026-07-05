@@ -110,8 +110,11 @@ class StreamingErrorEventTest {
         String body = stream("A stream request that the provider rejects with 401.");
 
         JsonNode error = extractErrorEvent(body);
-        assertThat(error.path("code").asText()).isEqualTo("provider_auth_misconfigured");
-        assertThat(error.path("type").asText()).isEqualTo("provider_error");
+        // Slice ② (REQ-S9-05): a pre-first-byte 401 walks the LADDER; with every candidate
+        // failing, the in-band event is the structured exhaustion — still sanitized, still
+        // no [DONE]. (Pre-S9 this event carried the single provider's auth error.)
+        assertThat(error.path("code").asText()).isEqualTo("all_allowed_models_unavailable");
+        assertThat(error.path("type").asText()).isEqualTo("service_unavailable");
         assertThat(body)
                 .doesNotContain(LEAK_MARKER)                      // commit-1 sanitization applies in-band
                 .doesNotContain("Incorrect API key")

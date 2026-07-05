@@ -32,8 +32,23 @@ public record ChatCompletionRequest(
     Double temperature,
 
     /** When true the response is an SSE stream; when false (default) it is a JSON object. */
-    Boolean stream
+    Boolean stream,
+
+    /**
+     * OpenAI {@code service_tier} — a PROCESSING tier passthrough (REQ-S9-08): forwarded only
+     * to providers whose model record claims the {@code service_tiers} feature; NEVER a routing
+     * input. V-14 discipline: BOTH copy sites ({@link #withModel} here and the router's static
+     * twin) must carry it, or it silently drops on fallback hops.
+     */
+    @JsonProperty("service_tier")
+    String serviceTier
 ) {
+    /** Pre-slice-② shape (existing callers/tests): no service tier. */
+    public ChatCompletionRequest(String model, List<ChatMessage> messages, Integer maxTokens,
+                                 Double temperature, Boolean stream) {
+        this(model, messages, maxTokens, temperature, stream, null);
+    }
+
     /** Null-safe convenience accessor so callers don't have to box-check everywhere. */
     public boolean isStreaming() {
         return Boolean.TRUE.equals(stream);
@@ -41,6 +56,12 @@ public record ChatCompletionRequest(
 
     /** A copy with the model replaced — used after front-door resolution; everything else preserved. */
     public ChatCompletionRequest withModel(String newModel) {
-        return new ChatCompletionRequest(newModel, messages, maxTokens, temperature, stream);
+        return new ChatCompletionRequest(newModel, messages, maxTokens, temperature, stream, serviceTier);
+    }
+
+    /** A copy with {@code service_tier} replaced (null = stripped) — the REQ-S9-08 gate: the
+     *  tier is forwarded only to providers whose model record claims {@code service_tiers}. */
+    public ChatCompletionRequest withServiceTier(String tier) {
+        return new ChatCompletionRequest(model, messages, maxTokens, temperature, stream, tier);
     }
 }

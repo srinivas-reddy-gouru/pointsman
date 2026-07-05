@@ -14,6 +14,7 @@ import io.illg.gateway.exception.BudgetExceededException;
 import io.illg.gateway.exception.ModelCapabilityException;
 import io.illg.gateway.exception.RateLimitException;
 import io.illg.gateway.observability.RequestCorrelationFilter;
+import io.illg.gateway.proxy.ProviderCallOutcome;
 import io.illg.gateway.routing.CandidateResolver.ResolvedGroup;
 import io.illg.gateway.routing.strategy.PriorityStrategy;
 import io.illg.gateway.routing.strategy.RouteCandidate;
@@ -94,6 +95,11 @@ public class ModelRouter {
     /** R5 bandit-as-advisor (nullable in unit fixtures): posterior-derived weights for flagged
      *  weighted-random groups, fail-static to the operator's weights. */
     private final io.illg.gateway.routing.bandit.LearnedWeightsAdvisor learnedWeightsAdvisor;
+    /** S9: THE fallback mechanism (subsumes the pre-slice chain + tier loops; V-13 ruling). */
+    private final FallbackLadder fallbackLadder;
+    /** REQ-S9-05: first-chunk stall deadline; a stream that never starts is a Transient. */
+    @org.springframework.beans.factory.annotation.Value("${illg.fallback.stream-first-chunk-timeout-ms:10000}")
+    private long streamFirstChunkTimeoutMs = 10_000;
 
     /** Row-backed providers (registry Phase 2); optional so the ctor (and its many tests) is untouched. */
     private volatile DynamicProviderSource dynamicProviders;
@@ -120,7 +126,8 @@ public class ModelRouter {
                        // Bandit-gated bean (illg.bandit.enabled) — @Nullable so bandit-off
                        // contexts wire the router with the advisor simply absent (fail-static).
                        @org.springframework.lang.Nullable
-                       io.illg.gateway.routing.bandit.LearnedWeightsAdvisor learnedWeightsAdvisor) {
+                       io.illg.gateway.routing.bandit.LearnedWeightsAdvisor learnedWeightsAdvisor,
+                       FallbackLadder fallbackLadder) {
         this.providers           = providers;
         this.routerStrategy      = routerStrategy;
         this.cbRegistry          = cbRegistry;
@@ -136,6 +143,7 @@ public class ModelRouter {
         this.semanticGroupRouter = semanticGroupRouter;
         this.decisionLogger = decisionLogger;
         this.learnedWeightsAdvisor = learnedWeightsAdvisor;
+        this.fallbackLadder = fallbackLadder;
         log.info("ModelRouter initialised with providers: {} | legacy strategy: {} | strategy ladder: {}",
                 providers.stream().map(LlmProvider::name).toList(),
                 routerStrategy.getClass().getSimpleName(),
@@ -174,62 +182,25 @@ public class ModelRouter {
      */
     public ChatCompletionResponse complete(ChatCompletionRequest request, Map<String, String> requestHeaders,
                                            RoutingOutcome.Capture outcome, PipelineContext pipeline) {
-        return routeAcrossTiers(request, requestHeaders,
-                group -> completeViaGroup(request, group, outcome, pipeline), pipeline);
+        return complete(request, requestHeaders, outcome, pipeline, null);
+    }
+
+    /**
+     * Slice ② (S9): the full entry point with the caller's {@link RouteDirectives}. The tier
+     * loop that lived here ({@code routeAcrossTiers}: capability→escalate, budget→downgrade)
+     * is SUBSUMED by the {@link FallbackLadder} (rungs 4–5 navigate the same group chain);
+     * one fallback mechanism, per the V-13 ruling.
+     */
+    public ChatCompletionResponse complete(ChatCompletionRequest request, Map<String, String> requestHeaders,
+                                           RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                                           io.illg.gateway.api.RouteDirectives directives) {
+        ResolvedGroup group = resolveRoute(request.model(), requestHeaders, request, pipeline);
+        return completeViaGroup(request, group, outcome, pipeline, directives);
     }
 
     /** Overload for callers that don't have headers (e.g. tests, internal use). */
     public ChatCompletionResponse complete(ChatCompletionRequest request) {
         return complete(request, Map.of());
-    }
-
-    /**
-     * Runs the routing executor over the entry group, moving to another tier when a group has no
-     * <em>available</em> candidate — by <b>direction of failure</b>:
-     * <ul>
-     *   <li><b>capability gap</b> ({@link ModelCapabilityException}) → escalate up to a more-capable tier.</li>
-     *   <li><b>over budget</b> ({@link BudgetExceededException}) → downgrade to a cheaper tier.</li>
-     * </ul>
-     */
-    private <T> T routeAcrossTiers(ChatCompletionRequest request, Map<String, String> headers,
-                                    Function<ResolvedGroup, T> executor) {
-        return routeAcrossTiers(request, headers, executor, null);
-    }
-
-    private <T> T routeAcrossTiers(ChatCompletionRequest request, Map<String, String> headers,
-                                    Function<ResolvedGroup, T> executor, PipelineContext pipeline) {
-        ResolvedGroup group = resolveRoute(request.model(), headers, request, pipeline);
-        Set<String> visited = new HashSet<>();
-        RuntimeException unavailable = null;
-        while (group != null && visited.add(group.name())) {
-            try {
-                return executor.apply(group);
-            } catch (ModelCapabilityException e) {
-                unavailable = e;
-                ResolvedGroup up = candidateResolver.escalationTarget(group.name()).orElse(null);
-                if (up != null) {
-                    log.info("[tier '{}'] no capable candidate → escalate up to '{}'", group.name(), up.name());
-                }
-                group = up;
-            } catch (BudgetExceededException e) {
-                // Dormant in v0.1: its thrower (BudgetFilter / per-model budgets) was removed at the
-                // legacy cutover; the downgrade seam stays for the v0.2 rebuild (see docs/ROADMAP.md).
-                unavailable = e;
-                ResolvedGroup down = nextTier(group);
-                if (down != null) {
-                    log.info("[tier '{}'] all over budget → downgrade to '{}'", group.name(), group.downgradeTo());
-                }
-                group = down;
-            }
-        }
-        throw unavailable != null ? unavailable
-                : new RuntimeException("No routing candidates available for '" + request.model() + "'");
-    }
-
-    /** The next cheaper tier to try, resolved from {@code downgrade-to}, or {@code null} if there is none. */
-    private ResolvedGroup nextTier(ResolvedGroup group) {
-        String to = group.downgradeTo();
-        return (to == null || to.isBlank()) ? null : candidateResolver.resolve(to).orElse(null);
     }
 
     /**
@@ -248,8 +219,15 @@ public class ModelRouter {
     /** Streaming twin of the pipeline entry point. */
     public Flux<ChatChunk> stream(ChatCompletionRequest request, Map<String, String> requestHeaders,
                                   RoutingOutcome.Capture outcome, PipelineContext pipeline) {
-        return routeAcrossTiers(request, requestHeaders,
-                group -> streamViaGroup(request, group, outcome, pipeline), pipeline);
+        return stream(request, requestHeaders, outcome, pipeline, null);
+    }
+
+    /** Slice ② (S9): streaming with directives — the pre-first-byte ladder lives inside the Flux. */
+    public Flux<ChatChunk> stream(ChatCompletionRequest request, Map<String, String> requestHeaders,
+                                  RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                                  io.illg.gateway.api.RouteDirectives directives) {
+        ResolvedGroup group = resolveRoute(request.model(), requestHeaders, request, pipeline);
+        return streamViaGroup(request, group, outcome, pipeline, directives);
     }
 
     /** Overload for callers without headers. */
@@ -264,106 +242,241 @@ public class ModelRouter {
      * router executes it and falls back through the remaining candidates (in configured order) on a
      * retryable failure — the same error taxonomy as the legacy path ({@code isRetryable()}).
      */
+    /**
+     * The attempt loop (REQ-S9-02/04/06/07): strategy picks the primary; each failure is
+     * CLASSIFIED ({@link ProviderCallOutcome}), bookkept (cooldown / drift / per-attempt arm
+     * penalty snapshot), and walked to the next {@link FallbackLadder} hop — Gate 2 asserted
+     * before EVERY dispatch. Exhaustion is the structured 503; a caller error fails fast with
+     * its own typed contract (no ladder, no penalty).
+     */
     private ChatCompletionResponse completeViaGroup(ChatCompletionRequest request, ResolvedGroup group,
-                                                    RoutingOutcome.Capture outcome, PipelineContext pipeline) {
-        Routed routed = route(request, group, outcome, pipeline);
-        List<RouteCandidate> candidates = routed.candidates();
+                                                    RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                                                    io.illg.gateway.api.RouteDirectives directives) {
+        io.illg.gateway.api.RouteDirectives dirs =
+                directives == null ? io.illg.gateway.api.RouteDirectives.DEFAULTS : directives;
+        Routed routed = routeWithCapabilityEscalation(request, group, outcome, pipeline, dirs);
         RoutingDecision decision = routed.decision();
         RoutingOutcome decided = routed.decided();
         log.info("[group '{}'] strategy={} chose {} (decisionId={})",
                 request.model(), decision.strategy(), decision.candidate().id(), decision.decisionId());
 
-        List<RouteCandidate> chain = chainFrom(candidates, decision.candidate());
-        Exception lastException = null;
-        for (RouteCandidate candidate : chain) {
+        FallbackLadder.LadderState ladder =
+                fallbackLadder.start(decision.candidate(), group.candidates().isEmpty()
+                        ? group : new ResolvedGroup(group.name(), routed.candidates(),
+                                group.strategyName(), group.downgradeTo(), group.description(),
+                                group.learnedWeights()),
+                        pipeline, dirs);
+        outcome.ladder(ladder);
+        RouteCandidate candidate = decision.candidate();
+        Throwable lastFailure = null;
+        while (true) {
             LlmProvider provider = providerByName(candidate.providerName());
+            ProviderCallOutcome callOutcome;
             if (provider == null) {
-                log.warn("[group] candidate {} references unknown provider '{}' — skipping",
+                log.warn("[ladder] candidate {} references unknown provider '{}' — advancing",
                         candidate.id(), candidate.providerName());
-                continue;
+                callOutcome = ProviderCallOutcome.classify(
+                        new RuntimeException("unknown provider '" + candidate.providerName() + "'"),
+                        candidate.providerName(), candidate.model());
+            } else {
+                ChatCompletionRequest effective = effectiveRequest(request, candidate, pipeline);
+                deploymentRegistry.started(candidate.id());
+                long startNanos = System.nanoTime();
+                boolean success = false;
+                try {
+                    gateTwo(candidate, pipeline);   // inv. 8 — per ATTEMPT (REQ-S9-06)
+                    ChatCompletionResponse response = resilientComplete(provider, effective);
+                    success = true;
+                    if (response.usage() != null) {
+                        healthRegistry.recordOutbound(candidate.providerName(),
+                                response.usage().promptTokens(), response.usage().completionTokens());
+                    }
+                    // Reward-attribution invariant: the reward lands on the arm that ACTUALLY served.
+                    if (!candidate.id().equals(decided.armId())) {
+                        outcome.record(decided.withArm(candidate.id()));
+                    }
+                    return response;
+                } catch (io.illg.gateway.exception.GateTwoBreachException breach) {
+                    throw breach;   // inv. 8: NEVER laddered — a gate breach is surfaced, not recovered
+                } catch (Exception ex) {
+                    lastFailure = ex;
+                    callOutcome = ProviderCallOutcome.classify(ex, candidate.providerName(), candidate.model());
+                    log.warn("[ladder] attempt {} ({}) failed [{}]: {}", ladder.attempts(),
+                            candidate.id(), callOutcome.label(), ex.getMessage());
+                } finally {
+                    deploymentRegistry.finished(candidate.id(), millisSince(startNanos), success);
+                }
             }
-            ChatCompletionRequest effective = withModel(request, candidate.model());
-            // Feed the deployment registry that least-busy / latency strategies read: hold an in-flight
-            // slot for the call and record its duration. The registry records latency on success only.
-            deploymentRegistry.started(candidate.id());
-            long startNanos = System.nanoTime();
-            boolean success = false;
-            try {
-                gateTwo(candidate, pipeline);   // inv. 8: assert immediately pre-dispatch
-                ChatCompletionResponse response = resilientComplete(provider, effective);
-                success = true;
-                // Feed ProviderHealthRegistry so RateLimitAwareStrategy / isAvailable() stay current.
-                if (response.usage() != null) {
-                    healthRegistry.recordOutbound(candidate.providerName(),
-                            response.usage().promptTokens(), response.usage().completionTokens());
-                }
-                // Reward-attribution invariant: the reward must land on the arm that ACTUALLY
-                // served. If the chain advanced past the sampler's choice, re-record the outcome
-                // with the serving arm (same decisionId/key — it is still this request's decision).
-                if (!candidate.id().equals(decided.armId())) {
-                    outcome.record(decided.withArm(candidate.id()));
-                }
-                return response;
-            } catch (io.illg.gateway.exception.GatewayException ge) {
-                log.warn("[group] candidate {} failed [{}]: {}",
-                        candidate.id(), ge.getClass().getSimpleName(), ge.getMessage());
-                lastException = ge;
-                if (ge instanceof RateLimitException) {
-                    // Immediately pause this provider so the next request from any instance
-                    // doesn't hammer it again during the rate-limit window.
-                    cooldownCache.cooldown(candidate.providerName());
-                }
-                if (!ge.isRetryable()) {
-                    break;   // same prompt would fail at every candidate for the same reason
-                }
-            } catch (Exception ex) {
-                log.warn("[group] candidate {} failed: {}", candidate.id(), ex.getMessage());
-                lastException = ex;
-            } finally {
-                deploymentRegistry.finished(candidate.id(), millisSince(startNanos), success);
+            attemptBookkeeping(callOutcome, candidate, decided, outcome);
+            if (!callOutcome.advancesLadder()) {
+                throw asRuntime(callOutcome.cause());   // caller error: typed 4xx passthrough
             }
+            Optional<RouteCandidate> hop = fallbackLadder.next(ladder, callOutcome);
+            if (hop.isEmpty()) {
+                throw exhausted(ladder, dirs, lastFailure);
+            }
+            candidate = hop.get();
         }
-        if (lastException instanceof io.illg.gateway.exception.GatewayException ge) {
-            // Preserve the typed contract: the client gets the last candidate's real status/type/code
-            // (429 rate_limit_error, 502 provider_auth_misconfigured, ...) instead of everything
-            // flattening into the generic 502 wrapper below.
-            throw ge;
-        }
-        throw new RuntimeException("All routing candidates exhausted. Last error: "
-                + (lastException != null ? lastException.getMessage() : "unknown"), lastException);
     }
 
-    /** Streaming group route: pick one candidate via the strategy and stream from it (no mid-stream fallback). */
+    /** Failure-side bookkeeping shared by both serve paths (REQ-S9-04/07). */
+    private void attemptBookkeeping(ProviderCallOutcome callOutcome, RouteCandidate candidate,
+                                    RoutingOutcome decided, RoutingOutcome.Capture outcome) {
+        if (callOutcome.penalizesArm() && decided != null) {
+            outcome.recordFailedAttempt(decided.withArm(candidate.id()));   // REQ-S9-07
+        }
+        if (callOutcome.cooldownsProvider()) {
+            cooldownCache.cooldown(candidate.providerName());
+        }
+        if (callOutcome.emitsDriftEvent()) {
+            meters.counter("gateway.registry.drift_suspect", "kind", callOutcome.label()).increment();
+            log.warn("[registry-suspect] {} on {} — upstream disagrees with the snapshot's claim",
+                    callOutcome.label(), candidate.id());
+        }
+        if (callOutcome instanceof ProviderCallOutcome.UpstreamServerError(var c, boolean unmapped)
+                && unmapped) {
+            meters.counter("gateway.provider.unmapped_errors").increment();
+        }
+    }
+
+    /** The structured 503 (REQ-S9-02/03 exhaustion): mode-flavored, with the attempt path. */
+    private io.illg.gateway.exception.AllModelsUnavailableException exhausted(
+            FallbackLadder.LadderState ladder, io.illg.gateway.api.RouteDirectives dirs,
+            Throwable lastFailure) {
+        int retryAfter = fallbackLadder.retryAfterSeconds();
+        return dirs.consistency()
+                ? io.illg.gateway.exception.AllModelsUnavailableException.consistency(
+                        ladder.primary().model(), ladder.attemptedDeployments(), retryAfter, lastFailure)
+                : io.illg.gateway.exception.AllModelsUnavailableException.exhausted(
+                        ladder.attemptedModels(), retryAfter, lastFailure);
+    }
+
+    private static RuntimeException asRuntime(Throwable t) {
+        return t instanceof RuntimeException re ? re : new RuntimeException(t);
+    }
+
+    /** Per-attempt effective request: the hop's model + the service_tier gate (REQ-S9-08):
+     *  forwarded ONLY when the target model's record claims SERVICE_TIERS; stripped otherwise
+     *  (incl. when there is no pipeline to verify against — conservative). */
+    private ChatCompletionRequest effectiveRequest(ChatCompletionRequest request,
+                                                   RouteCandidate candidate, PipelineContext pipeline) {
+        ChatCompletionRequest effective = withModel(request, candidate.model());
+        if (effective.serviceTier() == null) {
+            return effective;
+        }
+        boolean supportsTiers = pipeline != null
+                && pipeline.snapshot().models().get(candidate.model()) != null
+                && pipeline.snapshot().models().get(candidate.model()).capabilityVector().features()
+                        .contains(io.illg.gateway.registry.CapabilityVector.Feature.SERVICE_TIERS);
+        return supportsTiers ? effective : effective.withServiceTier(null);
+    }
+
+    /**
+     * Streaming group route with the PRE-FIRST-BYTE ladder (REQ-S9-05): failures and first-chunk
+     * stalls BEFORE any chunk was emitted walk the same {@link FallbackLadder}; once the first
+     * chunk crosses this Flux, NO model switch — a later failure propagates downstream where the
+     * controller emits the in-band SSE error event. Gate 2 asserts before every attempt's
+     * subscribe (REQ-S9-06 — strictly pre-call: streams have no post-call recovery).
+     */
     private Flux<ChatChunk> streamViaGroup(ChatCompletionRequest request, ResolvedGroup group,
-                                           RoutingOutcome.Capture outcome, PipelineContext pipeline) {
-        RoutingDecision decision = route(request, group, outcome, pipeline).decision();
-        RouteCandidate candidate = decision.candidate();
+                                           RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                                           io.illg.gateway.api.RouteDirectives directives) {
+        io.illg.gateway.api.RouteDirectives dirs =
+                directives == null ? io.illg.gateway.api.RouteDirectives.DEFAULTS : directives;
+        Routed routed = routeWithCapabilityEscalation(request, group, outcome, pipeline, dirs);
+        RoutingDecision decision = routed.decision();
+        RoutingOutcome decided = routed.decided();
+        FallbackLadder.LadderState ladder =
+                fallbackLadder.start(decision.candidate(), group, pipeline, dirs);
+        outcome.ladder(ladder);
+        log.debug("[group '{}'] stream via {} (decisionId={})",
+                request.model(), decision.candidate().id(), decision.decisionId());
+        // The FIRST-CHUNK boundary flag, shared across attempts: once ANY attempt emitted a
+        // chunk, the ladder is closed (headers + 200 are committed at the client).
+        java.util.concurrent.atomic.AtomicBoolean firstChunkEmitted =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        return streamAttempt(request, decision.candidate(), decided, outcome, pipeline, dirs,
+                ladder, firstChunkEmitted, null);
+    }
+
+    /** One streaming attempt; recurses (lazily, via defer) onto the next ladder hop on a
+     *  pre-first-byte failure. */
+    private Flux<ChatChunk> streamAttempt(ChatCompletionRequest request, RouteCandidate candidate,
+                                          RoutingOutcome decided, RoutingOutcome.Capture outcome,
+                                          PipelineContext pipeline,
+                                          io.illg.gateway.api.RouteDirectives dirs,
+                                          FallbackLadder.LadderState ladder,
+                                          java.util.concurrent.atomic.AtomicBoolean firstChunkEmitted,
+                                          Throwable previousFailure) {
         LlmProvider provider = providerByName(candidate.providerName());
         if (provider == null) {
-            return Flux.error(new RuntimeException(
-                    "Group candidate " + candidate.id() + " references unknown provider '"
-                            + candidate.providerName() + "'"));
+            ProviderCallOutcome oc = ProviderCallOutcome.classify(
+                    new RuntimeException("unknown provider '" + candidate.providerName() + "'"),
+                    candidate.providerName(), candidate.model());
+            return hopOrFail(request, oc, candidate, decided, outcome, pipeline, dirs, ladder,
+                    firstChunkEmitted, previousFailure);
         }
         try {
-            gateTwo(candidate, pipeline);   // inv. 8 — strictly pre-call: streams have no post-call recovery
+            gateTwo(candidate, pipeline);   // inv. 8 — per attempt, strictly pre-subscribe
         } catch (io.illg.gateway.exception.GateTwoBreachException breach) {
-            return Flux.error(breach);
+            return Flux.error(breach);      // never laddered (surfaced, not recovered)
         }
-        log.debug("[group '{}'] stream via {} (decisionId={})",
-                request.model(), candidate.id(), decision.decisionId());
         CircuitBreaker cb = cbRegistry.circuitBreaker(provider.name());
-        // Track the registry over the stream's lifecycle: take an in-flight slot on subscribe and
-        // release it on any terminal signal, recording latency only when the stream completed cleanly.
-        // Lazily (doOnSubscribe) so a Flux that's never subscribed never leaks an in-flight slot.
         AtomicLong startNanos = new AtomicLong();
-        return provider.stream(withModel(request, candidate.model()))
+        RouteCandidate attempt = candidate;
+        return provider.stream(effectiveRequest(request, attempt, pipeline))
                 .transform(CircuitBreakerOperator.of(cb))
+                // First-chunk stall (REQ-S9-05): a deadline on the FIRST element only — later
+                // inter-chunk gaps are the provider's pacing, not a stall.
+                .timeout(reactor.core.publisher.Mono.delay(
+                                java.time.Duration.ofMillis(streamFirstChunkTimeoutMs)),
+                        chunk -> Flux.never())
                 .doOnSubscribe(s -> {
-                    deploymentRegistry.started(candidate.id());
+                    deploymentRegistry.started(attempt.id());
                     startNanos.set(System.nanoTime());
                 })
+                .doOnNext(chunk -> {
+                    if (firstChunkEmitted.compareAndSet(false, true)
+                            && !attempt.id().equals(decided.armId())) {
+                        // The serving arm is the one whose first chunk reached the client.
+                        outcome.record(decided.withArm(attempt.id()));
+                    }
+                })
                 .doFinally(signal -> deploymentRegistry.finished(
-                        candidate.id(), millisSince(startNanos.get()), signal == SignalType.ON_COMPLETE));
+                        attempt.id(), millisSince(startNanos.get()), signal == SignalType.ON_COMPLETE))
+                .onErrorResume(ex -> {
+                    if (firstChunkEmitted.get()) {
+                        // Post-first-chunk: the boundary is closed. The controller's error
+                        // callback owns the in-band event + the serving-arm penalty.
+                        return Flux.error(ex);
+                    }
+                    ProviderCallOutcome oc = ProviderCallOutcome.classify(
+                            ex, attempt.providerName(), attempt.model());
+                    log.warn("[ladder/stream] attempt {} ({}) failed pre-first-byte [{}]: {}",
+                            ladder.attempts(), attempt.id(), oc.label(), ex.getMessage());
+                    return hopOrFail(request, oc, attempt, decided, outcome, pipeline, dirs,
+                            ladder, firstChunkEmitted, ex);
+                });
+    }
+
+    /** Shared ladder-advance for the streaming path: bookkeeping → hop (deferred) or terminal error. */
+    private Flux<ChatChunk> hopOrFail(ChatCompletionRequest request, ProviderCallOutcome oc,
+                                      RouteCandidate failed, RoutingOutcome decided,
+                                      RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                                      io.illg.gateway.api.RouteDirectives dirs,
+                                      FallbackLadder.LadderState ladder,
+                                      java.util.concurrent.atomic.AtomicBoolean firstChunkEmitted,
+                                      Throwable failure) {
+        attemptBookkeeping(oc, failed, decided, outcome);
+        if (!oc.advancesLadder()) {
+            return Flux.error(asRuntime(oc.cause()));
+        }
+        Optional<RouteCandidate> hop = fallbackLadder.next(ladder, oc);
+        if (hop.isEmpty()) {
+            return Flux.error(exhausted(ladder, dirs, failure));
+        }
+        return Flux.defer(() -> streamAttempt(request, hop.get(), decided, outcome, pipeline,
+                dirs, ladder, firstChunkEmitted, failure));
     }
 
     /** The routing decision's full result: the filtered candidate set, the strategy's decision,
@@ -377,18 +490,45 @@ public class ModelRouter {
      * arm, decision id, and provenance — the routing decision made visible in the waterfall. The
      * span covers only the DECISION; provider execution is a sibling under the server span.
      */
+    /**
+     * PRE-DECISION capability escalation — the one tier-loop semantic the ladder cannot own,
+     * because no provider was called yet (nothing failed; the constraint filter emptied the
+     * tier). Rung-4 logic applied before a primary exists: escalate up the configured chain,
+     * bounded by the visited set. Reachable only on the LEGACY null-pipeline path — the Spine-①
+     * resolver keeps incapable tiers out of E(r) before routing ever sees them. Post-failure
+     * escalation rides the {@link FallbackLadder} exclusively (V-13: one fallback mechanism).
+     */
+    private Routed routeWithCapabilityEscalation(ChatCompletionRequest request, ResolvedGroup group,
+                                                 RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                                                 io.illg.gateway.api.RouteDirectives directives) {
+        Set<String> visited = new HashSet<>();
+        visited.add(group.name());
+        while (true) {
+            try {
+                return route(request, group, outcome, pipeline, directives);
+            } catch (ModelCapabilityException capabilityGap) {
+                ResolvedGroup up = candidateResolver.escalationTarget(group.name()).orElse(null);
+                if (up == null || !visited.add(up.name())) {
+                    throw capabilityGap;
+                }
+                log.info("[tier '{}'] no capable candidate pre-decision → escalate up to '{}'",
+                        group.name(), up.name());
+                group = up;
+            }
+        }
+    }
+
     private Routed route(ChatCompletionRequest request, ResolvedGroup group,
-                         RoutingOutcome.Capture outcome, PipelineContext pipeline) {
+                         RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                         io.illg.gateway.api.RouteDirectives directives) {
         return tracing.in("route", span -> {
             List<RouteCandidate> filtered =
                     filterChain.apply(group.candidates(), new RouteContext(request, request.model(), pipeline));
             // Intent fidelity (inv. 10): a Target outcome fixes the MODEL — the strategy (bandit
             // included) SELECTS only among that model's deployments; model-level freedom exists
-            // only for RouteSet outcomes. The FAILURE chain below keeps the full E(r)-filtered
-            // set: post-failure cross-model advance is the sanctioned fallback ladder (existing
-            // behavior, kept within the contract by the E(r) filter; its governance is S9) —
-            // never the strategy's own choice. Narrowing yields nothing (target's deployments all
-            // health-filtered away) → the full set stands (pre-S9 availability semantics).
+            // only for RouteSet outcomes. Post-failure cross-model advance is the FallbackLadder
+            // (S9) — never the strategy's own choice. Narrowing yields nothing (target's
+            // deployments all health-filtered away) → the full set stands.
             List<RouteCandidate> selectable = filtered;
             if (pipeline != null
                     && pipeline.outcome() instanceof ResolutionOutcome.Target(String modelId, var r, var d)) {
@@ -398,6 +538,15 @@ public class ModelRouter {
                 if (!ofTarget.isEmpty()) {
                     selectable = ofTarget;
                 }
+            }
+            // REQ-S9-09: preference is an ORDERING within E(r) — stable sort over the selectable
+            // set (affects order-sensitive strategies; weighted/bandit sampling is unaffected;
+            // never excludes, never widens).
+            if (directives != null && directives.preferenceNonDefault() && pipeline != null) {
+                selectable = selectable.stream()
+                        .sorted(fallbackLadder.preferenceComparator(
+                                directives.preference(), pipeline.snapshot()))
+                        .toList();
             }
             Advised advised = advise(group, request, selectable);
             List<RouteCandidate> candidates = advised.candidates();
@@ -460,14 +609,6 @@ public class ModelRouter {
     /** Elapsed wall-clock milliseconds since a {@code System.nanoTime()} mark. */
     private static long millisSince(long startNanos) {
         return (System.nanoTime() - startNanos) / 1_000_000;
-    }
-
-    /** The chosen candidate first, then the remaining candidates in their configured order. */
-    private static List<RouteCandidate> chainFrom(List<RouteCandidate> candidates, RouteCandidate chosen) {
-        List<RouteCandidate> chain = new ArrayList<>();
-        chain.add(chosen);
-        candidates.stream().filter(c -> !c.id().equals(chosen.id())).forEach(chain::add);
-        return chain;
     }
 
     private LlmProvider providerByName(String name) {
@@ -660,10 +801,11 @@ public class ModelRouter {
         };
     }
 
-    /** Creates a copy of {@code req} with only the model field replaced. */
+    /** Creates a copy of {@code req} with only the model field replaced (V-14: carries service_tier). */
     private static ChatCompletionRequest withModel(ChatCompletionRequest req, String model) {
         return new ChatCompletionRequest(
-                model, req.messages(), req.maxTokens(), req.temperature(), req.stream());
+                model, req.messages(), req.maxTokens(), req.temperature(), req.stream(),
+                req.serviceTier());
     }
 
     // ── Resilience4j wrappers ──────────────────────────────────────────────────

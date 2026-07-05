@@ -42,9 +42,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * FULL contract: status + served body model + disclosure headers + error code — never just
  * "didn't throw".
  *
- * <p>Rows 10/11/13 (fallback exhaustion 503 shape, provider model_not_found choreography,
- * capability_mismatch failover) belong to the S9/S10 slices per T-6; row 11's routable-typed-error
- * property is covered by {@code TypedModelNotFoundInvariantTest}. The blank→smart-tier variant of
+ * <p>Rows 10/11/13 — CLOSED in slice ② ({@code LadderIntegrationTest}: exhaustion 503 shape,
+ * model_not_found failover + drift, capability_mismatch failover + drift). The blank→smart-tier variant of
  * row 1 is pinned by {@code SmartRoutingControllerTest} (smart routing is class-level config,
  * disabled here so the blank cases exercise default/cheapest deterministically).
  *
