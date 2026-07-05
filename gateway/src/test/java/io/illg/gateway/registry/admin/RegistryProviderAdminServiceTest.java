@@ -45,7 +45,7 @@ class RegistryProviderAdminServiceTest {
     @BeforeEach
     void setUp() {
         service = new RegistryProviderAdminService(providers, models, versions, auditor,
-                Optional.of(publisher), probe);
+                Optional.of(publisher), Optional.empty(), probe);
         when(versions.currentVersion()).thenReturn(Optional.of(7L));
         when(providers.findByName(anyString())).thenReturn(Optional.empty());
         when(models.findAll()).thenReturn(List.of());

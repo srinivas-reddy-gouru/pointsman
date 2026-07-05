@@ -52,7 +52,8 @@ public class IdentityAdminService {
     private final ApiKeyFactory keyFactory;
     private final UsageEventRepository usageEvents;
     private final AdminAuditor auditor;
-    private final IdentityInvalidator invalidator;   // null when illg.redis.enabled=false → TTL backstop only
+    private final IdentityInvalidator invalidator;   // null when illg.redis.enabled=false (Redis-off)
+    private final IdentityResolver resolver;         // local L1 evict — works with or without Redis
     private final io.illg.gateway.registry.ModelRegistry modelRegistry;   // dangling-name warnings (REQ-S2-11)
     private final EffectiveAllowSetCalculator allowSetCalculator;         // shadowed-grant preview (one-function rule)
 
@@ -60,6 +61,7 @@ public class IdentityAdminService {
                                 UserRepository users, ApiKeyRepository apiKeys, ApiKeyFactory keyFactory,
                                 UsageEventRepository usageEvents, AdminAuditor auditor,
                                 Optional<IdentityInvalidator> invalidator,
+                                IdentityResolver resolver,
                                 io.illg.gateway.registry.ModelRegistry modelRegistry,
                                 EffectiveAllowSetCalculator allowSetCalculator) {
         this.organizations = organizations;
@@ -70,6 +72,7 @@ public class IdentityAdminService {
         this.usageEvents = usageEvents;
         this.auditor = auditor;
         this.invalidator = invalidator.orElse(null);
+        this.resolver = resolver;
         this.modelRegistry = modelRegistry;
         this.allowSetCalculator = allowSetCalculator;
     }
@@ -674,18 +677,29 @@ public class IdentityAdminService {
      * bean): single-instance mode, where the resolver's TTL bounds staleness.
      */
     private void invalidateAfterCommit(List<String> keyHashes) {
-        if (invalidator == null || keyHashes.isEmpty()) {
+        if (keyHashes.isEmpty()) {
             return;
         }
+        // The LOCAL L1 evict is unconditional: with Redis disabled there is no invalidator and no
+        // pub/sub loop-back, so this is the ONLY thing standing between an admin write (revoke,
+        // limit, allow-policy) and up to l1-ttl-seconds of stale serving (REQ-S2-10 / gap G-3).
+        // With Redis enabled it also closes the same-instance commit→pub/sub delivery window;
+        // the listener's later evict of the same hash is a harmless no-op.
+        Runnable evict = () -> {
+            keyHashes.forEach(resolver::evictLocal);
+            if (invalidator != null) {
+                invalidator.invalidateAll(keyHashes);   // L2 + every other instance's L1
+            }
+        };
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {
-                    invalidator.invalidateAll(keyHashes);
+                    evict.run();
                 }
             });
         } else {
-            invalidator.invalidateAll(keyHashes);
+            evict.run();
         }
     }
 

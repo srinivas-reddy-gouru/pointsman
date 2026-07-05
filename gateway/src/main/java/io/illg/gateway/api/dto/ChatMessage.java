@@ -63,9 +63,11 @@ public record ChatMessage(String role, String content, @JsonIgnore List<ContentP
         List<ContentPart> parts = new ArrayList<>();
         StringBuilder text = new StringBuilder();
         for (JsonNode part : content) {
-            if ("image_url".equals(part.path("type").asText(""))) {
+            String type = part.path("type").asText("");
+            if ("image_url".equals(type)) {
                 parts.add(ContentPart.image(part.path("image_url").path("url").asText(null)));
-            } else {                                   // text part (or a bare string element)
+            } else if (type.isEmpty() || "text".equals(type) || part.has("text")) {
+                // Text part or a bare string element — flattened into content() as before.
                 String t = part.has("text") ? part.path("text").asText("") : part.asText("");
                 parts.add(ContentPart.text(t));
                 if (!t.isEmpty()) {
@@ -74,6 +76,11 @@ public record ChatMessage(String role, String content, @JsonIgnore List<ContentP
                     }
                     text.append(t);
                 }
+            } else {
+                // Audio/file/unknown: the TYPE must survive to requires(r) extraction
+                // (REQ-S3-01) — flattening these to text would route an audio request to a
+                // text-only model. Payload proxying for them is v0.2; the type is enough here.
+                parts.add(ContentPart.other(type));
             }
         }
         return new ChatMessage(role, text.toString(), parts);

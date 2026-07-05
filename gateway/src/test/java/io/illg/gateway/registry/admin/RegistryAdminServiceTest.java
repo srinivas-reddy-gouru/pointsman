@@ -39,7 +39,7 @@ class RegistryAdminServiceTest {
     private final RegistryChangePublisher publisher = mock(RegistryChangePublisher.class);
 
     private final RegistryAdminService service = new RegistryAdminService(
-            models, providerRepo, versions, auditor, Optional.of(publisher),
+            models, providerRepo, versions, auditor, Optional.of(publisher), Optional.empty(),
             true /* budget enforcement on */);
 
     {

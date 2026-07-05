@@ -90,9 +90,9 @@ class DynamicProviderOnboardingTest {
         jdbc.update("insert into registry_version (id, version) values (1, 0)");
         AdminAuditor auditor = mock(AdminAuditor.class);
         providerAdmin = new RegistryProviderAdminService(providerRepo, modelRepo, versions,
-                auditor, Optional.empty(), new ProviderProbe(cache));
+                auditor, Optional.empty(), Optional.empty(), new ProviderProbe(cache));
         modelAdmin = new RegistryAdminService(modelRepo, providerRepo, versions, auditor,
-                Optional.empty(), false);
+                Optional.empty(), Optional.empty(), false);
         registry = new ModelRegistry(modelRepo, providerRepo, versions, emptySeed(),
                 new SimpleMeterRegistry());
         factory = new DynamicProviderFactory(registry, cache, new ProviderExceptionMapper(List.of()));

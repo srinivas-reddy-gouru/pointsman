@@ -18,6 +18,10 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
  * <p>Allowed to touch {@code registry.admin}: the admin plane itself, {@link ModelRegistry} (the one
  * bridge — its reload() IS the control→data handoff), and {@link RegistryReconciler} (the
  * missed-message backstop poll; scheduled, never on a request thread).
+ *
+ * <p>Covers REQ-REG-05 (the snapshot is the ONLY read path for the data plane) as a structural
+ * (ArchUnit) invariant — the strongest possible form: the wrong dependency won't compile-pass CI,
+ * not merely fail at runtime.
  */
 class PlaneBoundaryTest {
 

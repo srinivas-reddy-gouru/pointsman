@@ -175,7 +175,7 @@ public class ModelRouter {
     public ChatCompletionResponse complete(ChatCompletionRequest request, Map<String, String> requestHeaders,
                                            RoutingOutcome.Capture outcome, PipelineContext pipeline) {
         return routeAcrossTiers(request, requestHeaders,
-                group -> completeViaGroup(request, group, outcome, pipeline));
+                group -> completeViaGroup(request, group, outcome, pipeline), pipeline);
     }
 
     /** Overload for callers that don't have headers (e.g. tests, internal use). */
@@ -193,7 +193,12 @@ public class ModelRouter {
      */
     private <T> T routeAcrossTiers(ChatCompletionRequest request, Map<String, String> headers,
                                     Function<ResolvedGroup, T> executor) {
-        ResolvedGroup group = resolveRoute(request.model(), headers, request);
+        return routeAcrossTiers(request, headers, executor, null);
+    }
+
+    private <T> T routeAcrossTiers(ChatCompletionRequest request, Map<String, String> headers,
+                                    Function<ResolvedGroup, T> executor, PipelineContext pipeline) {
+        ResolvedGroup group = resolveRoute(request.model(), headers, request, pipeline);
         Set<String> visited = new HashSet<>();
         RuntimeException unavailable = null;
         while (group != null && visited.add(group.name())) {
@@ -244,7 +249,7 @@ public class ModelRouter {
     public Flux<ChatChunk> stream(ChatCompletionRequest request, Map<String, String> requestHeaders,
                                   RoutingOutcome.Capture outcome, PipelineContext pipeline) {
         return routeAcrossTiers(request, requestHeaders,
-                group -> streamViaGroup(request, group, outcome, pipeline));
+                group -> streamViaGroup(request, group, outcome, pipeline), pipeline);
     }
 
     /** Overload for callers without headers. */
@@ -572,7 +577,7 @@ public class ModelRouter {
      * </ol>
      */
     private ResolvedGroup resolveRoute(String model, Map<String, String> headers,
-                                       ChatCompletionRequest request) {
+                                       ChatCompletionRequest request, PipelineContext pipeline) {
         String tenantId = currentTenant();
 
         // 1. Exact group match (with when: evaluation when headers are present)
@@ -589,12 +594,13 @@ public class ModelRouter {
                     semanticGroupRouter.resolveGroup(request.messages());
             if (semanticMatch.isPresent()) {
                 return candidateResolver.resolve(semanticMatch.get().groupName())
-                        .orElseGet(() -> concreteRoute(model));
+                        .orElseGet(() -> concreteRoute(model, pipeline));
             }
         }
 
-        // 3. Provider-by-rules (legacy path)
-        return concreteRoute(model);
+        // 3. Concrete model — snapshot-first when the pipeline resolved it (Gate 1 guaranteed a
+        //    registry record), provider-by-rules otherwise (legacy callers).
+        return concreteRoute(model, pipeline);
     }
 
     /**
@@ -604,7 +610,32 @@ public class ModelRouter {
      * legacy fallback chain — the filter chain and per-candidate fallback in {@link #completeViaGroup}
      * now do the work, so concrete-model requests get the constraint/budget/health filters too.
      */
-    private ResolvedGroup concreteRoute(String requestedModel) {
+    private ResolvedGroup concreteRoute(String requestedModel, PipelineContext pipeline) {
+        // Pipeline path (Spine ①): the model came out of Gate-1 resolution, so the pinned snapshot
+        // NAMES its provider — route there, never through the code adapters' hardcoded prefix
+        // supports() lists (which silently substituted the provider's fallback model for any id
+        // outside gpt-*/claude-*/llama*, found when fixture models routed to gpt-4o-mini). The
+        // availability tail keeps the other providers' snapshot fallback models; the E(r) filter
+        // keeps only in-contract hops.
+        if (pipeline != null) {
+            io.illg.gateway.registry.RegistrySnapshot snapshot = pipeline.snapshot();
+            io.illg.gateway.registry.RegistrySnapshot.ModelEntry entry =
+                    snapshot.models().get(requestedModel);
+            if (entry != null) {
+                List<RouteCandidate> candidates = new ArrayList<>();
+                candidates.add(RouteCandidate.of(entry.provider(), requestedModel));
+                providers.stream()
+                        .filter(p -> !p.name().equals(entry.provider()))
+                        .forEach(p -> {
+                            String fallback = snapshot.providerFallbacks().get(p.name());
+                            if (fallback != null && !fallback.isBlank()) {
+                                candidates.add(RouteCandidate.of(p.name(), fallback));
+                            }
+                        });
+                return new ResolvedGroup(requestedModel, candidates, PriorityStrategy.NAME, null, null);
+            }
+        }
+        // Legacy path (no pipeline): provider-by-rules + supports()-based substitution, unchanged.
         String model = aliasResolver.resolve(requestedModel);
         LlmProvider primary = selectPrimary(model);
         List<RouteCandidate> candidates = new ArrayList<>();

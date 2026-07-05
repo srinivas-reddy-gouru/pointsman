@@ -44,6 +44,7 @@ public class RegistryAdminService {
     private final RegistryVersionRepository versions;
     private final AdminAuditor auditor;
     private final Optional<RegistryChangePublisher> publisher;   // absent when Redis is disabled
+    private final Optional<io.illg.gateway.registry.ModelRegistry> registry;   // local reload seam
     private final boolean budgetEnforcementOn;
 
     public RegistryAdminService(RegistryModelRepository models,
@@ -51,12 +52,14 @@ public class RegistryAdminService {
                                 RegistryVersionRepository versions,
                                 AdminAuditor auditor,
                                 Optional<RegistryChangePublisher> publisher,
+                                Optional<io.illg.gateway.registry.ModelRegistry> registry,
                                 @Value("${illg.auth.require-virtual-key:true}") boolean budgetEnforcementOn) {
         this.models = models;
         this.providers = providers;
         this.versions = versions;
         this.auditor = auditor;
         this.publisher = publisher;
+        this.registry = registry;
         this.budgetEnforcementOn = budgetEnforcementOn;
     }
 
@@ -108,14 +111,39 @@ public class RegistryAdminService {
         mutated(row, provider, "registry.model.delete");
     }
 
-    /** The shared tail of every mutation: bump (same tx) → audit (same tx) → after-commit publish. */
+    /** The shared tail of every mutation: bump (same tx) → audit (same tx) → after-commit local
+     *  reload + publish. The LOCAL reload is unconditional: with Redis disabled there is no
+     *  pub/sub loop-back, so without it an admin write would be invisible to this instance's
+     *  data plane until restart (found by scripts/pipeline-smoke.sh — the registry twin of the
+     *  identity-cache gap G-3). With Redis enabled the listener's later reload is a no-op swap. */
     private RegistryModelResponse mutated(RegistryModel row, RegistryProvider provider, String action) {
         versions.bump();
         long version = versions.currentVersion().orElse(0L);
         String providerName = provider != null ? provider.getName() : null;
         auditor.record(action, "registry_model", row.getId(), detail(row, providerName, version));
+        reloadLocalAfterCommit();
         publisher.ifPresent(p -> p.publishChanged(version));
         return RegistryModelResponse.of(row, providerName);
+    }
+
+    private void reloadLocalAfterCommit() {
+        if (registry.isEmpty()) {
+            return;   // bare unit fixtures
+        }
+        Runnable reload = () -> registry.get().reload();
+        if (org.springframework.transaction.support.TransactionSynchronizationManager
+                .isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager
+                    .registerSynchronization(
+                            new org.springframework.transaction.support.TransactionSynchronization() {
+                                @Override
+                                public void afterCommit() {
+                                    reload.run();
+                                }
+                            });
+        } else {
+            reload.run();
+        }
     }
 
     private Map<UUID, String> providerNames() {

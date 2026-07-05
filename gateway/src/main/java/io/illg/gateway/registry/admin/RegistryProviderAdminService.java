@@ -55,6 +55,7 @@ public class RegistryProviderAdminService {
     private final RegistryVersionRepository versions;
     private final AdminAuditor auditor;
     private final Optional<RegistryChangePublisher> publisher;
+    private final Optional<io.illg.gateway.registry.ModelRegistry> registry;   // local reload seam
     private final ProviderProbe probe;
 
     public RegistryProviderAdminService(RegistryProviderRepository providers,
@@ -62,12 +63,14 @@ public class RegistryProviderAdminService {
                                         RegistryVersionRepository versions,
                                         AdminAuditor auditor,
                                         Optional<RegistryChangePublisher> publisher,
+                                        Optional<io.illg.gateway.registry.ModelRegistry> registry,
                                         ProviderProbe probe) {
         this.providers = providers;
         this.models = models;
         this.versions = versions;
         this.auditor = auditor;
         this.publisher = publisher;
+        this.registry = registry;
         this.probe = probe;
     }
 
@@ -161,7 +164,10 @@ public class RegistryProviderAdminService {
         return RegistryProviderResponse.of(row);
     }
 
-    /** The shared mutation tail: bump (same tx) → audit (same tx) → after-commit publish. */
+    /** The shared mutation tail: bump (same tx) → audit (same tx) → after-commit local reload +
+     *  publish. Local reload is unconditional — with Redis off there is no pub/sub loop-back and
+     *  the write would be invisible to this instance until restart (the registry twin of gap
+     *  G-3, found by scripts/pipeline-smoke.sh). */
     private RegistryProviderResponse mutated(RegistryProvider row, String action) {
         versions.bump();
         long version = versions.currentVersion().orElse(0L);
@@ -171,8 +177,29 @@ public class RegistryProviderAdminService {
         detail.put("enabled", row.isEnabled());
         detail.put("registry_version", version);
         auditor.record(action, "registry_provider", row.getId(), detail);
+        reloadLocalAfterCommit();
         publisher.ifPresent(p -> p.publishChanged(version));
         return RegistryProviderResponse.of(row);
+    }
+
+    private void reloadLocalAfterCommit() {
+        if (registry.isEmpty()) {
+            return;   // bare unit fixtures
+        }
+        Runnable reload = () -> registry.get().reload();
+        if (org.springframework.transaction.support.TransactionSynchronizationManager
+                .isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager
+                    .registerSynchronization(
+                            new org.springframework.transaction.support.TransactionSynchronization() {
+                                @Override
+                                public void afterCommit() {
+                                    reload.run();
+                                }
+                            });
+        } else {
+            reload.run();
+        }
     }
 
     // ── Validation — refuse at write what the adapter would refuse at build ──

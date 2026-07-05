@@ -87,6 +87,7 @@ class IdentityAdminServiceTest {
         recording = new RecordingInvalidator();
         admin = new IdentityAdminService(orgs, apps, users, apiKeys, keyFactory, usageEvents,
                 new io.illg.gateway.tenancy.AdminAuditor(auditEvents), Optional.of(recording),
+                freshResolver(),
                 org.mockito.Mockito.mock(io.illg.gateway.registry.ModelRegistry.class),
                 new EffectiveAllowSetCalculator(true));
     }
@@ -394,5 +395,52 @@ class IdentityAdminServiceTest {
         // A key-level change is not a fan-out: its own hash only, never the sibling under the same org.
         assertThat(recording.hashes).containsExactly(target.key().getKeyHash());
         assertThat(apiKeys.findById(target.key().getId()).orElseThrow().getRpmLimit()).isEqualTo(99);
+    }
+
+    // ── Spine ① allow-policy writes (REQ-S2-04 / REQ-S2-09 / REQ-S2-10) ────────
+
+    @Test
+    void anExplicitEmptyAllowListIsRefusedAtEveryLevel() {
+        // REQ-S2-04: no code path may read ∅ as ∞ — the ambiguous write is impossible to author.
+        Organization org = admin.createOrganization("empty-allow-org", LimitSpec.NONE);
+        for (List<String> empty : java.util.Arrays.<List<String>>asList(List.of(), null)) {
+            assertThatThrownBy(() -> admin.updateAllowPolicy(IdentityAdminService.Level.ORG,
+                    org.getId(), AllowPolicyKind.EXPLICIT, empty))
+                    .isInstanceOf(AdminException.class)
+                    .hasMessageContaining("allowlist_empty_invalid");
+        }
+        // INHERIT is the way to say "no restriction here" — and it clears the stored set.
+        admin.updateAllowPolicy(IdentityAdminService.Level.ORG, org.getId(),
+                AllowPolicyKind.INHERIT, null);
+        Organization reread = orgs.findById(org.getId()).orElseThrow();
+        assertThat(reread.getAllowPolicy()).isEqualTo(AllowPolicyKind.INHERIT);
+        assertThat(reread.getAllowedModels()).isNull();
+    }
+
+    @Test
+    void aGrantShadowedByTheLevelAboveWarnsButWrites() {
+        // REQ-S2-09: hygiene, not rejection — the write lands, the warning names the shadowing
+        // level, and the fan-out invalidation covers the user's keys (REQ-S2-10).
+        Organization org = admin.createOrganization("shadow-org", LimitSpec.NONE);
+        admin.updateAllowPolicy(IdentityAdminService.Level.ORG, org.getId(),
+                AllowPolicyKind.EXPLICIT, List.of("m-allowed"));
+        User user = admin.createUser(org.getId(), null, "shadowed@t.io", LimitSpec.NONE);
+        IssuedKey key = admin.issueKey(new KeySpec(null, user.getId(), null, null,
+                null, null, Map.of(), null));
+        recording.hashes.clear();
+
+        var write = admin.updateAllowPolicy(IdentityAdminService.Level.USER, user.getId(),
+                AllowPolicyKind.EXPLICIT, List.of("m-allowed", "m-shadowed"));
+
+        assertThat(write.warnings()).anySatisfy(w -> assertThat(w)
+                .contains("shadowed_grant_warning")
+                .contains("m-shadowed")
+                .contains("org"));
+        assertThat(users.findById(user.getId()).orElseThrow().getAllowedModels())
+                .containsExactly("m-allowed", "m-shadowed");   // stored verbatim (rows never edited)
+
+        TestTransaction.flagForCommit();
+        TestTransaction.end();
+        assertThat(recording.hashes).contains(key.key().getKeyHash());
     }
 }

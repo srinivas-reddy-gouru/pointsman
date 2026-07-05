@@ -27,6 +27,12 @@ public record ContentPart(String type, String text, @JsonProperty("image_url") I
         return new ContentPart("image_url", null, new ImageUrl(url, null));
     }
 
+    /** A non-text, non-image part (audio/file/unknown): only the TYPE is retained — enough for
+     *  requires(r) extraction (REQ-S3-01); payload proxying for these modalities is v0.2. */
+    public static ContentPart other(String type) {
+        return new ContentPart(type, null, null);
+    }
+
     public boolean isText() {
         return "text".equals(type);
     }

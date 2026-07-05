@@ -199,6 +199,12 @@ public class ChatCompletionsController {
         IdentityBundle chain = bundle != null
                 ? bundle : IdentityBundle.allInherit(null, true, IdentityBundle.Limits.NONE);
 
+        // X-Requested-Model rides EVERY response, success or error — set before any stage can
+        // throw (the transparency contract's raw-input echo, §6).
+        if (request.model() != null && !request.model().isBlank()) {
+            servletResponse.setHeader("X-Requested-Model", request.model().strip());
+        }
+
         // ── Stage 2: ONE pinned snapshot → A* (REQ-S2-01: every decision in this request — A*,
         // resolution, capability filtering, Gate 2, pricing — reads THIS snapshot; a mid-request
         // registry flip is invisible to it) ───────────────────────────────────────
@@ -376,9 +382,6 @@ public class ChatCompletionsController {
                                 ChatCompletionRequest request, ResolutionOutcome outcome,
                                 String routingModeHeader) {
         String requested = request.model() == null ? "" : request.model().strip();
-        if (!requested.isEmpty()) {
-            response.setHeader("X-Requested-Model", requested);
-        }
         List<ResolutionOutcome.Reason> chain = outcome.disclosure().reasonChain();
         if (chain.isEmpty() || chain.equals(List.of(ResolutionOutcome.Reason.EXACT))
                 || chain.equals(List.of(ResolutionOutcome.Reason.TIER))) {
@@ -387,9 +390,10 @@ public class ChatCompletionsController {
         ResolutionOutcome.Reason first = chain.get(0);
         ResolutionOutcome.Reason last = chain.get(chain.size() - 1);
 
-        // X-Model-Resolution: the spec's reason vocabulary (§6). REDIRECT emits the row-4 literal.
+        // X-Model-Resolution: the spec's reason vocabulary (§6). REDIRECT emits the row-4 literal
+        // in ASCII (header values must be ISO-8859-1-safe; the doc arrow is typography).
         String resolutionValue = switch (first) {
-            case REDIRECT -> "retired→successor";
+            case REDIRECT -> "retired->successor";
             case FALLBACK -> "fallback (unresolvable \"" + requested + "\")";
             default -> outcome.disclosure().reasonString();
         };
