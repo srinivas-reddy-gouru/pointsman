@@ -30,20 +30,30 @@ public class ConcurrencyGauge {
 
     private final RedisScriptExecutor redis;
     private final long maxDurationMs;
+    private final java.time.Clock clock;
     private final RedisScript<Long> admitScript;
     private final RedisScript<Long> releaseScript;
 
+    /** Test convenience — the system clock (behaviour-identical to the injected bean). */
     public ConcurrencyGauge(RedisScriptExecutor redis,
                             @Value("${illg.ratelimit.concurrency.max-duration-ms:600000}") long maxDurationMs) {
+        this(redis, maxDurationMs, java.time.Clock.systemUTC());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ConcurrencyGauge(RedisScriptExecutor redis,
+                            @Value("${illg.ratelimit.concurrency.max-duration-ms:600000}") long maxDurationMs,
+                            java.time.Clock clock) {
         this.redis = redis;
         this.maxDurationMs = maxDurationMs;
+        this.clock = clock;
         this.admitScript = redis.longScript("lua/concurrency_admit.lua");
         this.releaseScript = redis.longScript("lua/concurrency_release.lua");
     }
 
     /** Atomically admit one in-flight slot for {@code scope} iff fewer than {@code limit} are live. */
     public boolean admit(String scope, long limit, String requestId) {
-        long now = System.currentTimeMillis();
+        long now = clock.millis();
         Long ok = redis.evalLong(admitScript, List.of(gaugeKey(scope)),
                 Long.toString(now), Long.toString(maxDurationMs), Long.toString(limit), requestId);
         return ok != null && ok == 1L;

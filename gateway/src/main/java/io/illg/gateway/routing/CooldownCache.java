@@ -55,14 +55,24 @@ public class CooldownCache {
 
     private final StringRedisTemplate redis;
     private final int cooldownSeconds;
+    private final java.time.Clock clock;
 
     /** In-memory expiry map — used when Redis is absent or throws. */
     private final ConcurrentHashMap<String, Instant> localExpiry = new ConcurrentHashMap<>();
 
+    /** Test convenience — the system clock (behaviour-identical to the injected bean). */
     public CooldownCache(Optional<StringRedisTemplate> redis,
                          @Value("${illg.routing.cooldown-seconds:5}") int cooldownSeconds) {
+        this(redis, cooldownSeconds, java.time.Clock.systemUTC());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public CooldownCache(Optional<StringRedisTemplate> redis,
+                         @Value("${illg.routing.cooldown-seconds:5}") int cooldownSeconds,
+                         java.time.Clock clock) {
         this.redis          = redis.orElse(null);
         this.cooldownSeconds = cooldownSeconds;
+        this.clock          = clock;
     }
 
     /**
@@ -82,7 +92,7 @@ public class CooldownCache {
                         deploymentId, ex.getMessage());
             }
         }
-        localExpiry.put(deploymentId, Instant.now().plusSeconds(cooldownSeconds));
+        localExpiry.put(deploymentId, clock.instant().plusSeconds(cooldownSeconds));
         log.info("[cooldown] {} → cooling for {}s (local)", deploymentId, cooldownSeconds);
     }
 
@@ -109,7 +119,7 @@ public class CooldownCache {
         if (expiry == null) {
             return false;
         }
-        if (Instant.now().isAfter(expiry)) {
+        if (clock.instant().isAfter(expiry)) {
             localExpiry.remove(deploymentId);
             return false;
         }

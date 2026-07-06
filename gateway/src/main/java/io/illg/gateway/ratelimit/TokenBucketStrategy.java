@@ -19,12 +19,20 @@ public class TokenBucketStrategy implements RateLimitStrategy {
     public static final String NAME = "token-bucket";
 
     private final RedisScriptExecutor redis;
+    private final java.time.Clock clock;
     private final RedisScript<Long> acquireScript;
     private final RedisScript<Long> releaseScript;
     private final RedisScript<Long> adjustScript;
 
+    /** Test convenience — the system clock (behaviour-identical to the injected bean). */
     public TokenBucketStrategy(RedisScriptExecutor redis) {
+        this(redis, java.time.Clock.systemUTC());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public TokenBucketStrategy(RedisScriptExecutor redis, java.time.Clock clock) {
         this.redis = redis;
+        this.clock = clock;
         this.acquireScript = redis.longScript("lua/token_bucket_acquire.lua");
         this.releaseScript = redis.longScript("lua/token_bucket_release.lua");
         this.adjustScript = redis.longScript("lua/token_bucket_adjust.lua");
@@ -40,7 +48,7 @@ public class TokenBucketStrategy implements RateLimitStrategy {
         long capacity = limit.count();
         double refillPerMs = (double) limit.count() / limit.windowMillis();
         long ttlMs = Math.max(1, (long) Math.ceil(capacity / refillPerMs));   // refill-from-empty time
-        long now = System.currentTimeMillis();
+        long now = clock.millis();
         String bucketKey = bucketKey(key);
         Long remaining = redis.evalLong(acquireScript, List.of(bucketKey),
                 Long.toString(capacity), Double.toString(refillPerMs), Long.toString(now),

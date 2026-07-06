@@ -20,12 +20,20 @@ public class SlidingWindowStrategy implements RateLimitStrategy {
     public static final String NAME = "sliding-window";
 
     private final RedisScriptExecutor redis;
+    private final java.time.Clock clock;
     private final RedisScript<Long> acquireScript;
     private final RedisScript<Long> releaseScript;
     private final RedisScript<Long> adjustScript;
 
+    /** Test convenience — the system clock (behaviour-identical to the injected bean). */
     public SlidingWindowStrategy(RedisScriptExecutor redis) {
+        this(redis, java.time.Clock.systemUTC());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public SlidingWindowStrategy(RedisScriptExecutor redis, java.time.Clock clock) {
         this.redis = redis;
+        this.clock = clock;
         this.acquireScript = redis.longScript("lua/sliding_window_acquire.lua");
         this.releaseScript = redis.longScript("lua/sliding_window_release.lua");
         this.adjustScript = redis.longScript("lua/window_adjust.lua");
@@ -38,7 +46,7 @@ public class SlidingWindowStrategy implements RateLimitStrategy {
 
     @Override
     public Acquisition tryAcquire(CounterKey key, long cost, Limit limit) {
-        long now = System.currentTimeMillis();
+        long now = clock.millis();
         long window = limit.windowMillis();
         long win = now / window;
         double elapsedFraction = (double) (now % window) / window;

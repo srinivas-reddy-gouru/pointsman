@@ -264,6 +264,10 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
                     <argLine>--add-opens java.base/java.lang=ALL-UNNAMED</argLine>
+                    <!-- Phase-1 hardening tier: the slow real-Redis/HTTP hardening tests
+                         (JUnit @Tag("hardening")) are gated OUT of the inner loop and run with -Phardening.
+                         No existing test carries the tag, so this is a no-op for the current suite. -->
+                    <excludedGroups>hardening</excludedGroups>
                 </configuration>
             </plugin>
         </plugins>
@@ -279,4 +283,26 @@
             </snapshots>
         </repository>
     </repositories>
+
+    <profiles>
+        <!-- Phase-1 hardening tier: run ONLY the @Tag("hardening") suite (real Redis/HTTP under load —
+             gated out of the fast inner loop, REQUIRED pre-release). Usage: ./mvnw test -Phardening -->
+        <profile>
+            <id>hardening</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <argLine>--add-opens java.base/java.lang=ALL-UNNAMED</argLine>
+                            <excludedGroups combine.self="override"></excludedGroups>
+                            <groups>hardening</groups>
+                            <failIfNoTests>false</failIfNoTests>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

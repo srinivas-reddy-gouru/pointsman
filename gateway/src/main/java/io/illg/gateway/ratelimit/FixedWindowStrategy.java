@@ -19,12 +19,20 @@ public class FixedWindowStrategy implements RateLimitStrategy {
     public static final String NAME = "fixed-window";
 
     private final RedisScriptExecutor redis;
+    private final java.time.Clock clock;
     private final RedisScript<Long> acquireScript;
     private final RedisScript<Long> releaseScript;
     private final RedisScript<Long> adjustScript;
 
+    /** Test convenience — the system clock (behaviour-identical to the injected bean). */
     public FixedWindowStrategy(RedisScriptExecutor redis) {
+        this(redis, java.time.Clock.systemUTC());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public FixedWindowStrategy(RedisScriptExecutor redis, java.time.Clock clock) {
         this.redis = redis;
+        this.clock = clock;
         this.acquireScript = redis.longScript("lua/fixed_window_acquire.lua");
         this.releaseScript = redis.longScript("lua/fixed_window_release.lua");
         this.adjustScript = redis.longScript("lua/window_adjust.lua");
@@ -37,7 +45,7 @@ public class FixedWindowStrategy implements RateLimitStrategy {
 
     @Override
     public Acquisition tryAcquire(CounterKey key, long cost, Limit limit) {
-        long bucket = System.currentTimeMillis() / limit.windowMillis();
+        long bucket = clock.millis() / limit.windowMillis();
         String bucketKey = windowKey(key, bucket);
         Long remaining = redis.evalLong(acquireScript, List.of(bucketKey),
                 Long.toString(limit.count()), Long.toString(cost), Long.toString(limit.windowMillis()));
