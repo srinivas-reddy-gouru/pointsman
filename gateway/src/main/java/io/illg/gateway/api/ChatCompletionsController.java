@@ -213,7 +213,7 @@ public class ChatCompletionsController {
         // gets the all-INHERIT chain: "no key" never means "no filter" (REQ-S3-12).
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         IdentityBundle bundle = auth instanceof ApiKeyAuthentication apiKeyAuth ? apiKeyAuth.identity() : null;
-        String tenantId = bundle != null ? tenantScope(bundle) : "_anon";
+        String tenantId = cacheScope(bundle);   // C-1: anonymous scopes carry a per-request salt (no sharing)
         IdentityBundle chain = bundle != null
                 ? bundle : IdentityBundle.allInherit(null, true, IdentityBundle.Limits.NONE);
 
@@ -355,7 +355,7 @@ public class ChatCompletionsController {
                 }
                 auditLogger.logResponse(req, full, 0);
                 reportAttemptFailures(routing);       // hops that failed before the serving arm
-                reportReward(routing.get(), full, wasCacheHit(servletResponse));
+                reportReward(routing.get(), full, wasCacheHit(servletResponse), bundle);
                 decorateServe(servletResponse, routing, snapshot, full.model());
                 // synchronous exit (buffered replay) → reconcile + release + record now
                 reconcileAndRelease(lease, bundle, full, wasCacheHit(servletResponse), routing.get());
@@ -394,7 +394,7 @@ public class ChatCompletionsController {
             long elapsed = System.currentTimeMillis() - start;
             auditLogger.logResponse(req, response, elapsed);
             reportAttemptFailures(routing);       // hops that failed before the serving arm
-            reportReward(routing.get(), response, wasCacheHit(servletResponse));
+            reportReward(routing.get(), response, wasCacheHit(servletResponse), bundle);
             decorateServe(servletResponse, routing, snapshot, response.model());
             boolean hit = wasCacheHit(servletResponse);       // a cache hit drew no provider tokens/cost
             BigDecimal cost = hit ? BigDecimal.ZERO : costOf(response);   // computed ONCE — counter = ledger = trace
@@ -618,26 +618,30 @@ public class ChatCompletionsController {
     }
 
     private void reportReward(RoutingOutcome outcome,
-                               ChatCompletionResponse response, boolean cacheHit) {
+                               ChatCompletionResponse response, boolean cacheHit, IdentityBundle bundle) {
         if (outcome == null) {
             return;
         }
-        reportReward(outcome, System.currentTimeMillis() - outcome.callStartMs(), response, cacheHit);
+        reportReward(outcome, System.currentTimeMillis() - outcome.callStartMs(), response, cacheHit, bundle);
     }
 
     /**
      * Overload that accepts a pre-computed latency (streaming path where elapsed is already known).
      */
     private void reportReward(RoutingOutcome outcome, long latencyMs,
-                               ChatCompletionResponse response, boolean cacheHit) {
+                               ChatCompletionResponse response, boolean cacheHit, IdentityBundle bundle) {
         if (rewardReporter == null || outcome == null || outcome.decisionId() == null
                 || cacheHit || response == null) {
             return;
         }
+        // NEW-1: the OWNER of this decision is the key that made the request (null for anonymous) —
+        // stored so late feedback can be verified against the submitter.
+        java.util.UUID ownerKeyId = bundle == null ? null : bundle.keyId();
         rewardReporter.reportAsync(outcome, latencyMs, response.model(), response.usage(),
                 (response.choices() != null && !response.choices().isEmpty())
                         ? response.choices().get(0).finishReason()
-                        : null);
+                        : null,
+                ownerKeyId);
     }
 
     /** Whether the response was served from the semantic cache, read back from the {@code X-Cache} header. */
@@ -723,14 +727,22 @@ public class ChatCompletionsController {
     }
 
     /** Tenant scope for the new path: org, else key, else anon — preserves the cache-namespace invariant (#2). */
-    private static String tenantScope(IdentityBundle bundle) {
-        if (bundle.orgId() != null) {
-            return bundle.orgId().toString();
+    /**
+     * The CACHE-namespace scope for this request (NOT the rate-limit/usage/budget scope, which key off the
+     * bundle). An identified caller partitions by org, else key. An anonymous caller (null bundle, or a
+     * bundle with neither org nor key) gets a <b>per-request salt</b> (C-1) so two anonymous users never
+     * share a cache entry under {@code require-virtual-key=false}.
+     */
+    private static String cacheScope(IdentityBundle bundle) {
+        if (bundle != null) {
+            if (bundle.orgId() != null) {
+                return bundle.orgId().toString();
+            }
+            if (bundle.keyId() != null) {
+                return bundle.keyId().toString();
+            }
         }
-        if (bundle.keyId() != null) {
-            return bundle.keyId().toString();
-        }
-        return "_anon";
+        return io.illg.gateway.cache.CacheScopes.anonScope();
     }
 
     /** A unique id for this request, used as the concurrency-gauge member (admit ↔ release). */
@@ -917,7 +929,7 @@ public class ChatCompletionsController {
                                             cc, tempMode, ctxMode);
                                     // Bandit reward: use full stream duration as the latency signal.
                                     long banditLatency = System.currentTimeMillis() - streamBanditStart;
-                                    reportReward(streamOutcome, banditLatency, assembledOnComplete.get(), false);
+                                    reportReward(streamOutcome, banditLatency, assembledOnComplete.get(), false, bundle);
                                 }
                             } catch (IOException e) {
                                 log.debug("Could not send [DONE] marker: {}", e.getMessage());

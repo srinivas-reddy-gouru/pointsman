@@ -74,7 +74,7 @@ class JudgeHookTest {
     void enabledAndSampledJudgeJoinsTheComposition() {
         reporter(true, Optional.of((model, taskType) -> Optional.of(0.9)));
 
-        reporter.reportAsync(outcome(), 100L, "gpt-4o-mini", new Usage(10, 20, 30), "stop");
+        reporter.reportAsync(outcome(), 100L, "gpt-4o-mini", new Usage(10, 20, 30), "stop", null);
         reporter.awaitIdle(Duration.ofSeconds(5));
 
         assertThat(componentsSentToTheLog()).containsEntry("judge", 0.9);
@@ -84,7 +84,7 @@ class JudgeHookTest {
     void disabledJudgeStaysDormantEvenWithAScorerPresent() {
         reporter(false, Optional.of((model, taskType) -> Optional.of(0.9)));   // default posture
 
-        reporter.reportAsync(outcome(), 100L, "gpt-4o-mini", new Usage(10, 20, 30), "stop");
+        reporter.reportAsync(outcome(), 100L, "gpt-4o-mini", new Usage(10, 20, 30), "stop", null);
         reporter.awaitIdle(Duration.ofSeconds(5));
 
         assertThat(componentsSentToTheLog()).doesNotContainKey("judge");   // absent, never zero

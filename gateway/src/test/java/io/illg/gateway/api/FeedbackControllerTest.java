@@ -18,7 +18,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -107,7 +109,7 @@ class FeedbackControllerTest {
 
         // WP3 1d: dispatch is synchronous ENQUEUE into the reporter's bounded queue — the
         // controller's contract is "hand the score to the reporter", verified directly.
-        verify(rewardReporter).reportFeedback(decisionId, 1.0);
+        verify(rewardReporter).reportFeedback(eq(decisionId), eq(1.0), any());
     }
 
     @Test
@@ -119,7 +121,7 @@ class FeedbackControllerTest {
                 .content(body(decisionId, -1)))
                .andExpect(status().isAccepted());
 
-        verify(rewardReporter).reportFeedback(decisionId, 0.0);
+        verify(rewardReporter).reportFeedback(eq(decisionId), eq(0.0), any());
     }
 
     // ── input validation ──────────────────────────────────────────────────────

@@ -90,21 +90,32 @@ public class FeedbackController {
         // arm, provenance) on the wire, so the learner can attribute it despite gateway-minted
         // ids. Unknown/expired ids are counted (gateway.bandit.feedback.uncorrelated), and the
         // response contract stays fire-and-forget 202 either way.
-        boolean correlated = rewardReporter.reportFeedback(decisionId, score);
-        log.debug("[feedback] decisionId={} score={} correlated={}", decisionId, score, correlated);
+        // NEW-1: the reward is applied ONLY if this decision was made by the SUBMITTING key (ownership) —
+        // reportFeedback rejects a decisionId the caller didn't make, and anonymous feedback (null key)
+        // never influences learning. Closes targeted reward poisoning. Response stays fire-and-forget 202.
+        boolean applied = rewardReporter.reportFeedback(decisionId, score, submitterKeyId());
+        log.debug("[feedback] decisionId={} score={} applied={}", decisionId, score, applied);
 
         return ResponseEntity.accepted().body(Map.of("accepted", true));
     }
 
-    /** Shared bucket id for anonymous callers (no key id on the bundle). */
+    /** Shared bucket id for anonymous callers (no key id on the bundle) — the rate-limit bucket only. */
     private static final UUID ANON_KEY_ID = UUID.fromString("00000000-0000-0000-0000-0000000a0001");
 
+    /** The rate-limit bucket id: the real key, else the shared anonymous bucket. */
     private UUID resolveKeyId() {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         if (auth instanceof ApiKeyAuthentication aka && aka.identity().keyId() != null) {
             return aka.identity().keyId();
         }
         return ANON_KEY_ID;
+    }
+
+    /** NEW-1: the REAL submitter key id for the ownership check — {@code null} for anonymous (never the
+     *  shared bucket sentinel), so anonymous feedback can never claim ownership of any decision. */
+    private static UUID submitterKeyId() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        return auth instanceof ApiKeyAuthentication aka ? aka.identity().keyId() : null;
     }
 
     private boolean tryAcquire(UUID keyId) {

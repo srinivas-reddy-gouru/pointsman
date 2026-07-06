@@ -1,7 +1,7 @@
 package io.illg.gateway.security;
 
 import io.illg.gateway.cache.CacheKeys;
-import org.junit.jupiter.api.Disabled;
+import io.illg.gateway.cache.CacheScopes;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -11,33 +11,31 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * C-1 (headline 🔴) — RED-FIRST proof, OPERATOR-GATED. Under {@code require-virtual-key=false} every
- * anonymous caller is scoped to the constant tenant {@code _anon} ({@code ChatCompletionsController.tenantScope}
- * → {@code "_anon"}), which is folded into the cache key. So two DIFFERENT anonymous users sending the SAME
- * prompt compute the IDENTICAL cache key — user B reads user A's completion (cross-user content leak).
+ * C-1 (headline 🔴) — the anon cross-user cache leak, RED-FIRST then FIXED. Under
+ * {@code require-virtual-key=false} every anonymous caller used to share the constant {@code _anon} cache
+ * scope, so two different anonymous users sending the SAME prompt computed the IDENTICAL cache key — user B
+ * read user A's completion.
  *
- * <p>This asserts the SAFE design (two distinct anonymous callers must NOT share a cache key for the same
- * prompt) and therefore <b>fails against today's code</b> — the anon scope carries no per-caller salt.
+ * <p><b>Ruling (2026-07-06): per-caller salt.</b> {@link CacheScopes#anonScope()} now appends a per-request
+ * salt, so two anonymous requests get distinct scopes → distinct keys → no sharing. This test was RED before
+ * the fix (two constant {@code _anon} scopes collided); it is now GREEN and stays as the regression guard.
  *
- * <p><b>@Disabled per the 2a ruling (five-axis-plan.md): STOP for the operator's ruling before any fix.</b>
- * Options: (a) anon requests bypass the cache; (b) a per-connection/per-request salt in the anon key;
- * (c) accept + document that {@code require-virtual-key=false} disables cross-request cache isolation.
+ * <p><b>Mutation (remove the fix → red):</b> make {@code anonScope()} return the constant {@code _anon} and
+ * the two scopes collide again — this reddens.
  */
 @Tag("security-guard")
-@Disabled("C-1 operator-gated: RED against current code (all anon share the _anon cache namespace). "
-        + "Enable after the ruling among bypass-cache / per-caller-salt / accept-and-document.")
 class AnonCacheLeakRedFirstTest {
 
     @Test
     void twoDistinctAnonymousCallersDoNotShareACacheKeyForTheSamePrompt() {
         List<byte[]> samePrompt = List.of("what is the capital of France?".getBytes(StandardCharsets.UTF_8));
 
-        // Both callers are anonymous → the controller scopes BOTH to the constant "_anon" tenant.
-        String userA = CacheKeys.composite("_anon", "v1", "gpt-4o-mini", samePrompt);
-        String userB = CacheKeys.composite("_anon", "v1", "gpt-4o-mini", samePrompt);
+        // Two anonymous callers → two fresh per-request anon scopes (the C-1 fix).
+        String userA = CacheKeys.composite(CacheScopes.anonScope(), "v1", "gpt-4o-mini", samePrompt);
+        String userB = CacheKeys.composite(CacheScopes.anonScope(), "v1", "gpt-4o-mini", samePrompt);
 
         assertThat(userB)
                 .as("C-1: a second anonymous user must NOT land on the first anonymous user's cache entry")
-                .isNotEqualTo(userA);   // RED today: identical, because the anon scope has no per-caller salt
+                .isNotEqualTo(userA);
     }
 }

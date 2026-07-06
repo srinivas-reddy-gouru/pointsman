@@ -1,6 +1,10 @@
 package io.illg.gateway.cache;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import io.illg.gateway.identity.IdentityAdminService;
+import io.illg.gateway.identity.IdentityAdminService.KeySpec;
+import io.illg.gateway.identity.Organization;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -36,6 +40,13 @@ import static org.awaitility.Awaitility.await;
  *
  * <p>Each test uses a distinct prompt so the shared application-context cache cannot leak
  * results between methods.
+ *
+ * <p>Every request here carries an <em>identified</em> virtual key (see {@link #seedKey()}), so the
+ * cache scope is the caller's stable org id. Anonymous traffic deliberately no longer shares a cache
+ * (C-1: {@code CacheScopes.anonScope()} salts each anonymous request) — that behaviour has its own
+ * end-to-end proof in {@link #anonymousRepeatsNeverShareTheCache()} and a unit proof in
+ * {@code AnonCacheLeakRedFirstTest}. These hit/miss tests exercise the intact cache MECHANISM, which
+ * is why they must be identified.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
@@ -64,6 +75,18 @@ class CacheIntegrationTest {
 
     @LocalServerPort int port;
     @Autowired TestRestTemplate restTemplate;
+    @Autowired IdentityAdminService admin;
+
+    /** A stable identified caller — its org id is the cache scope every hit/miss test shares. */
+    private String rawKey;
+
+    @BeforeEach
+    void seedKey() {
+        String orgName = "Cache IT " + System.nanoTime();
+        Organization org = admin.createOrganization(orgName, IdentityAdminService.LimitSpec.NONE);
+        rawKey = admin.issueKey(new KeySpec(orgName, null, null, org.getId(),
+                null, List.of(), Map.of(), null)).rawKey();
+    }
 
     private static final String OPENAI_CHAT_RESPONSE = """
             {
@@ -158,6 +181,21 @@ class CacheIntegrationTest {
         });
     }
 
+    /**
+     * C-1 at the wire: two ANONYMOUS requests with the identical prompt must BOTH miss — the per-request
+     * salt in {@code CacheScopes.anonScope()} means anonymous traffic never shares a cached answer. The
+     * counterpart to {@link #missThenL1HitOnIdenticalRepeat()} (which, being identified, DOES hit).
+     */
+    @Test
+    void anonymousRepeatsNeverShareTheCache() {
+        stubOpenAi();
+        Object body = chat("Describe the water cycle in two sentences");
+
+        assertThat(anonExchange(body).getHeaders().getFirst("X-Cache")).isEqualTo("MISS");
+        // Same prompt, still anonymous → a fresh salt → still a MISS (no anon-to-anon sharing).
+        assertThat(anonExchange(body).getHeaders().getFirst("X-Cache")).isEqualTo("MISS");
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────────
 
     private static Object chat(String userContent) {
@@ -178,6 +216,7 @@ class CacheIntegrationTest {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.setAccept(List.of(MediaType.TEXT_EVENT_STREAM));
+        headers.setBearerAuth(rawKey);
         ResponseEntity<String> resp = restTemplate.postForEntity(
                 "http://localhost:" + port + "/v1/chat/completions",
                 new HttpEntity<>(body, headers),
@@ -190,9 +229,23 @@ class CacheIntegrationTest {
     private ResponseEntity<Map> exchange(Object body, String cacheControl) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(rawKey);
         if (cacheControl != null) {
             headers.set("X-Cache-Control", cacheControl);
         }
+        ResponseEntity<Map> resp = restTemplate.postForEntity(
+                "http://localhost:" + port + "/v1/chat/completions",
+                new HttpEntity<>(body, headers),
+                Map.class);
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        return resp;
+    }
+
+    /** Same call as {@link #exchange}, but keyless — a genuinely anonymous request. */
+    @SuppressWarnings("unchecked")
+    private ResponseEntity<Map> anonExchange(Object body) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
         ResponseEntity<Map> resp = restTemplate.postForEntity(
                 "http://localhost:" + port + "/v1/chat/completions",
                 new HttpEntity<>(body, headers),

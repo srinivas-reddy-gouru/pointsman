@@ -2,6 +2,9 @@ package io.illg.gateway.observability;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import io.illg.gateway.cache.WithSemanticCache;
+import io.illg.gateway.identity.IdentityAdminService;
+import io.illg.gateway.identity.IdentityAdminService.KeySpec;
+import io.illg.gateway.identity.Organization;
 import io.illg.gateway.tenancy.UsageEvent;
 import io.illg.gateway.tenancy.UsageEventRepository;
 import org.awaitility.Awaitility;
@@ -62,6 +65,10 @@ class ExactlyOnceAccountingTest {
     @LocalServerPort int port;
     @Autowired TestRestTemplate rest;
     @Autowired UsageEventRepository usageEvents;
+    @Autowired IdentityAdminService admin;
+
+    /** Identified caller so the cache-hit path is scoped to a stable org (anon no longer caches, C-1). */
+    private String rawKey;
 
     private static final String SYNC_RESPONSE = """
             {"id":"c1","object":"chat.completion","model":"gpt-4o-mini",
@@ -80,6 +87,10 @@ class ExactlyOnceAccountingTest {
         OtelTestSpanConfig.reset();
         openAiMock.resetAll();
         usageEvents.deleteAll();
+        String orgName = "Accounting IT " + System.nanoTime();
+        Organization org = admin.createOrganization(orgName, IdentityAdminService.LimitSpec.NONE);
+        rawKey = admin.issueKey(new KeySpec(orgName, null, null, org.getId(),
+                null, List.of(), Map.of(), null)).rawKey();
     }
 
     @Test
@@ -174,6 +185,7 @@ class ExactlyOnceAccountingTest {
     private ResponseEntity<String> chat(String content, boolean stream) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(rawKey);
         return rest.postForEntity("http://localhost:" + port + "/v1/chat/completions",
                 new HttpEntity<>(Map.of("model", "gpt-4o-mini",
                         "messages", List.of(Map.of("role", "user", "content", content)),

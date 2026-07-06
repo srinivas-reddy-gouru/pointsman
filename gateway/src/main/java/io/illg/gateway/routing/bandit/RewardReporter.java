@@ -80,6 +80,7 @@ public class RewardReporter implements SmartLifecycle {
     /** What {@link #reportFeedback} needs to self-describe a late quality reward. The trace context
      *  makes even a minutes-late feedback reward land in the ORIGINATING request's trace. */
     private record CorrelationMemo(String samplingKey, String armId, String provenance,
+                                   java.util.UUID ownerKeyId,   // NEW-1: the key that MADE this decision
                                    io.micrometer.tracing.TraceContext traceContext) { }
 
     private final PolicyClient     policyClient;
@@ -103,6 +104,7 @@ public class RewardReporter implements SmartLifecycle {
 
     private final Counter delivered;
     private final Counter uncorrelatedFeedback;
+    private final Counter unauthorizedFeedback;   // NEW-1: feedback for a decision the submitter didn't make
     private final MeterRegistry meters;
 
     public RewardReporter(PolicyClient policyClient, RewardComputer rewardComputer,
@@ -143,6 +145,9 @@ public class RewardReporter implements SmartLifecycle {
         this.uncorrelatedFeedback = Counter.builder("gateway.bandit.feedback.uncorrelated")
                 .description("Feedback whose decision id was unknown/expired — dropped, counted")
                 .register(meters);
+        this.unauthorizedFeedback = Counter.builder("gateway.bandit.feedback.unauthorized")
+                .description("NEW-1: feedback for a decision the submitting key did not make — dropped, counted")
+                .register(meters);
         Gauge.builder("gateway.bandit.rewards.queue.depth", queue::size)
                 .description("Rewards waiting for dispatch (bounded)")
                 .register(meters);
@@ -157,7 +162,7 @@ public class RewardReporter implements SmartLifecycle {
      * feedback correlation. Bounded: on a full queue the reward is dropped and counted.
      */
     public void reportAsync(RoutingOutcome outcome, long latencyMs,
-                            String model, Usage usage, String finishReason) {
+                            String model, Usage usage, String finishReason, java.util.UUID ownerKeyId) {
         String key = outcome.samplingKey();
         int cut = key == null ? -1 : key.lastIndexOf(':');
         String tenant = cut > 0 ? key.substring(0, cut) : null;
@@ -165,7 +170,7 @@ public class RewardReporter implements SmartLifecycle {
 
         io.micrometer.tracing.TraceContext trace = tracing.captureContext();
         recentDecisions.put(outcome.decisionId(),
-                new CorrelationMemo(key, outcome.armId(), outcome.provenance(), trace));
+                new CorrelationMemo(key, outcome.armId(), outcome.provenance(), ownerKeyId, trace));
 
         offer(new PendingReward(outcome.decisionId(), tenant, taskType, outcome.armId(),
                 outcome.provenance(), latencyMs, model, usage, finishReason, null,
@@ -195,12 +200,22 @@ public class RewardReporter implements SmartLifecycle {
      * Correlates late feedback to a remembered decision and enqueues a self-describing quality
      * reward. Returns false (and counts) when the decision id is unknown or expired.
      */
-    public boolean reportFeedback(String decisionId, double score) {
+    public boolean reportFeedback(String decisionId, double score, java.util.UUID submitterKeyId) {
         CorrelationMemo memo = recentDecisions.getIfPresent(decisionId);
         if (memo == null) {
             uncorrelatedFeedback.increment();
             log.debug("[feedback] uncorrelated decisionId={} (unknown or older than the memory TTL)",
                     decisionId);
+            return false;
+        }
+        // NEW-1: only the KEY that made the decision may reward it. An anonymous decision (null owner) and
+        // an anonymous submitter (null key) NEVER influence learning — an anon caller has no stable identity
+        // across the decision→feedback request gap, so it can neither own nor claim a decision. This closes
+        // targeted reward poisoning (a caller down-voting another caller's decisions).
+        if (memo.ownerKeyId() == null || submitterKeyId == null
+                || !submitterKeyId.equals(memo.ownerKeyId())) {
+            unauthorizedFeedback.increment();
+            log.debug("[feedback] rejected decisionId={}: not owned by the submitting key", decisionId);
             return false;
         }
         String key = memo.samplingKey();

@@ -31,6 +31,8 @@ import static org.mockito.Mockito.verify;
  */
 class RewardDispatchQueueTest {
 
+    private static final java.util.UUID OWNER = java.util.UUID.randomUUID();
+
     private static final int CAPACITY = 8;
 
     private final PolicyClient policyClient = mock(PolicyClient.class);
@@ -83,7 +85,7 @@ class RewardDispatchQueueTest {
 
         int flood = CAPACITY * 5 + 10;                 // 50 rewards against a capacity-8 queue
         for (int i = 0; i < flood; i++) {
-            reporter.reportAsync(outcome("d-" + i), 10L, "gpt-4o-mini", new Usage(1, 1, 2), "stop");
+            reporter.reportAsync(outcome("d-" + i), 10L, "gpt-4o-mini", new Usage(1, 1, 2), "stop", null);
         }
         assertThat(firstTaken.await(5, TimeUnit.SECONDS)).isTrue();
 
@@ -97,7 +99,7 @@ class RewardDispatchQueueTest {
 
         // Keep flooding — the bound HOLDS (no growth, only counted drops): heap-flat by structure.
         for (int i = 0; i < 100; i++) {
-            reporter.reportAsync(outcome("late-" + i), 10L, "gpt-4o-mini", new Usage(1, 1, 2), "stop");
+            reporter.reportAsync(outcome("late-" + i), 10L, "gpt-4o-mini", new Usage(1, 1, 2), "stop", null);
         }
         assertThat(meters.get("gateway.bandit.rewards.queue.depth").gauge().value())
                 .isLessThanOrEqualTo(CAPACITY);
@@ -116,7 +118,7 @@ class RewardDispatchQueueTest {
         doThrow(new RuntimeException("learner down")).when(policyClient).rewardOrThrow(any());
         reporter(3, 1, 2_000);
 
-        reporter.reportAsync(outcome("d-retry"), 10L, "gpt-4o-mini", new Usage(1, 1, 2), "stop");
+        reporter.reportAsync(outcome("d-retry"), 10L, "gpt-4o-mini", new Usage(1, 1, 2), "stop", null);
         reporter.awaitIdle(Duration.ofSeconds(5));
 
         verify(policyClient, times(3)).rewardOrThrow(any());   // exactly maxAttempts, no storm
@@ -130,7 +132,7 @@ class RewardDispatchQueueTest {
     void gracefulStopDrainsPendingRewards() {
         reporter(1, 1, 5_000);
         for (int i = 0; i < 5; i++) {
-            reporter.reportAsync(outcome("d-drain-" + i), 10L, "gpt-4o-mini", new Usage(1, 1, 2), "stop");
+            reporter.reportAsync(outcome("d-drain-" + i), 10L, "gpt-4o-mini", new Usage(1, 1, 2), "stop", null);
         }
 
         reporter.stop();   // graceful: pending rewards deliver before the consumer exits
@@ -143,7 +145,7 @@ class RewardDispatchQueueTest {
         doThrow(new RuntimeException("learner down")).when(policyClient).rewardOrThrow(any());
         reporter(3, 200, 500);   // retries eat time; the drain deadline must cut through
         for (int i = 0; i < 10; i++) {
-            reporter.reportAsync(outcome("d-hang-" + i), 10L, "gpt-4o-mini", new Usage(1, 1, 2), "stop");
+            reporter.reportAsync(outcome("d-hang-" + i), 10L, "gpt-4o-mini", new Usage(1, 1, 2), "stop", null);
         }
 
         long start = System.currentTimeMillis();
@@ -163,10 +165,10 @@ class RewardDispatchQueueTest {
     @Test
     void feedbackCorrelatesToARememberedDecisionAndSelfDescribes() {
         reporter(1, 1, 2_000);
-        reporter.reportAsync(outcome("d-fb"), 10L, "gpt-4o-mini", new Usage(1, 1, 2), "stop");
+        reporter.reportAsync(outcome("d-fb"), 10L, "gpt-4o-mini", new Usage(1, 1, 2), "stop", OWNER);
         reporter.awaitIdle(Duration.ofSeconds(5));
 
-        boolean correlated = reporter.reportFeedback("d-fb", 1.0);
+        boolean correlated = reporter.reportFeedback("d-fb", 1.0, OWNER);
         reporter.awaitIdle(Duration.ofSeconds(5));
 
         assertThat(correlated).isTrue();
@@ -187,7 +189,7 @@ class RewardDispatchQueueTest {
     void unknownFeedbackIdIsCountedAndNeverReachesTheLearner() {
         reporter(1, 1, 2_000);
 
-        boolean correlated = reporter.reportFeedback("never-seen", 1.0);
+        boolean correlated = reporter.reportFeedback("never-seen", 1.0, OWNER);
         reporter.awaitIdle(Duration.ofSeconds(2));
 
         assertThat(correlated).isFalse();

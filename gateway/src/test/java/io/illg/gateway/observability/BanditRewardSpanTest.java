@@ -2,6 +2,9 @@ package io.illg.gateway.observability;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import io.illg.gateway.cache.WithSemanticCache;
+import io.illg.gateway.identity.IdentityAdminService;
+import io.illg.gateway.identity.IdentityAdminService.KeySpec;
+import io.illg.gateway.identity.Organization;
 import io.illg.gateway.routing.bandit.RewardReporter;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.sdk.trace.data.SpanData;
@@ -22,6 +25,7 @@ import org.springframework.test.context.DynamicPropertySource;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
@@ -70,10 +74,18 @@ class BanditRewardSpanTest {
     @LocalServerPort int port;
     @Autowired TestRestTemplate rest;
     @Autowired RewardReporter rewardReporter;
+    @Autowired IdentityAdminService admin;
+
+    /** Identified caller so the cache-hit pair shares a stable org scope (anon no longer caches, C-1). */
+    private String rawKey;
 
     @BeforeEach
     void reset() {
         OtelTestSpanConfig.reset();
+        String orgName = "Reward Span IT " + System.nanoTime();
+        Organization org = admin.createOrganization(orgName, IdentityAdminService.LimitSpec.NONE);
+        rawKey = admin.issueKey(new KeySpec(orgName, null, null, org.getId(),
+                null, List.of(), Map.of(), null)).rawKey();
         providerMock.resetAll();
         policyMock.resetAll();
         policyMock.stubFor(post(urlPathEqualTo("/policy/reward"))
@@ -133,6 +145,7 @@ class BanditRewardSpanTest {
     private ResponseEntity<String> chat(String content) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(rawKey);
         return rest.postForEntity("http://localhost:" + port + "/v1/chat/completions",
                 new HttpEntity<>("""
                         {"model":"chat-bandit","messages":[{"role":"user","content":"%s"}]}"""

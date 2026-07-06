@@ -38,7 +38,7 @@ class RewardReporterProvenanceTest {
                 "anthropic:claude-haiku-4-5", BanditStrategy.NAME,
                 "tenant-42:code", BanditStrategy.PROVENANCE_UNIFORM_PRIOR, null);
 
-        reporter.reportAsync(outcome, 120L, "claude-haiku-4-5", new Usage(10, 5, 15), "stop");
+        reporter.reportAsync(outcome, 120L, "claude-haiku-4-5", new Usage(10, 5, 15), "stop", null);
         reporter.awaitIdle(java.time.Duration.ofSeconds(5));   // 1d: delivery rides the bounded queue
 
         ArgumentCaptor<PolicyRewardRequest> sent = ArgumentCaptor.forClass(PolicyRewardRequest.class);
@@ -57,7 +57,7 @@ class RewardReporterProvenanceTest {
                 "openai:gpt-4o-mini", BanditStrategy.NAME,
                 "tenant-42:chat", BanditStrategy.PROVENANCE_POSTERIOR, null);
 
-        reporter.reportAsync(outcome, 80L, "gpt-4o-mini", new Usage(10, 5, 15), "stop");
+        reporter.reportAsync(outcome, 80L, "gpt-4o-mini", new Usage(10, 5, 15), "stop", null);
         reporter.awaitIdle(java.time.Duration.ofSeconds(5));
 
         ArgumentCaptor<PolicyRewardRequest> sent = ArgumentCaptor.forClass(PolicyRewardRequest.class);
