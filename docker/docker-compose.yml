@@ -82,6 +82,7 @@ services:
     image: prom/prometheus:latest
     volumes:
       - ./grafana/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./grafana/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro   # S8 REQ-S8-02 invariant alerts
     ports:
       - "9090:9090"
     command:

@@ -39,16 +39,17 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
 /**
- * A new-path <b>cache hit</b> draws no budget. Admission reserves the estimate before the cache is consulted,
- * so a hit must reconcile that reserve back to zero — a hit called no provider, incurred no spend. This locks
- * that in: the live Redis counter and the durable ledger row both stay at zero for a hit, so they never
- * diverge (the ledger records 0 for a hit; the counter must too).
+ * A <b>cache hit draws no budget</b> — and under S4 it does so <b>structurally</b>. The per-attempt budget
+ * reserve now lives INSIDE the routing ladder, and a cache hit is served BEFORE the ladder is ever reached,
+ * so a hit never reserves and never charges. This locks that in: the live Redis counter and the durable
+ * ledger row both stay at zero for a hit, so they never diverge (the ledger records 0 for a hit; the
+ * counter is never touched).
  *
  * <p>The semantic cache is a no-op in the {@code test} profile (no embedding model), so the hit is forced by
  * stubbing {@link CacheService#lookup}. Every request is then a hit: with a ${@code 0.25} cap and each real
- * response worth $0.10, six requests — four sync and two <b>streaming</b> (the SSE-replay exit shares the
- * same {@code reconcileAndRelease}) — all admit only because each hit refunded its reserve; without the
- * refund the third would be denied 429.
+ * response worth $0.10, six requests — four sync and two <b>streaming</b> (the SSE-replay exit takes the
+ * same pre-ladder cache path) — all admit because a hit never reserves; were a hit to reserve like a miss,
+ * the third would 402.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
@@ -105,16 +106,17 @@ class CacheHitBudgetRefundTest {
         ChatCompletionResponse cached = objectMapper.readValue(CACHED_RESPONSE, ChatCompletionResponse.class);
         when(cacheService.lookup(any(), any(), any(), any(), any())).thenReturn(CacheResult.l1(cached));
 
-        // Four sync hits against a $0.25 cap. Each reserves ~$0.05 then refunds it (drew nothing); the counter
-        // never climbs, so all admit. Without the refund, two real $0.10 charges would deny the third.
+        // Four sync hits against a $0.25 cap. A hit is served before the ladder's per-attempt reserve, so it
+        // charges nothing and the counter never climbs — all admit. Were a hit to reserve like a miss, two
+        // $0.10 charges would 402 the third.
         for (int i = 1; i <= 4; i++) {
             ResponseEntity<String> r = chat(false);
             assertThat(r.getStatusCode()).as("request " + i + " (cache hit) admitted").isEqualTo(HttpStatus.OK);
             assertThat(r.getHeaders().getFirst("X-Cache")).isEqualTo("HIT-L1");
         }
 
-        // The STREAMING-replay exit (cached response replayed as SSE) shares the same refund — it flows
-        // through the identical reconcileAndRelease(…, cacheHit=true). Two streaming hits must also admit.
+        // The STREAMING-replay exit (cached response replayed as SSE) takes the same pre-ladder cache path —
+        // no reserve, no charge (it never reaches the per-attempt gate). Two streaming hits must also admit.
         for (int i = 5; i <= 6; i++) {
             ResponseEntity<String> r = chat(true);
             assertThat(r.getStatusCode()).as("request " + i + " (streaming cache hit) admitted").isEqualTo(HttpStatus.OK);

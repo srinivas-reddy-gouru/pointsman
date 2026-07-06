@@ -86,6 +86,13 @@ illg:
     # Health filtering applies to every group: a candidate whose provider breaker is OPEN is dropped
     # from selection until it recovers. The bandit is NEVER forced: the default is weighted-random.
     default-strategy: weighted-random
+
+    # ── Deprecated-model selection penalty (S7, REQ-S7-02) ─────────────────────
+    # A DEPRECATED deployment is DEPRIORITIZED (never excluded) at bandit selection: its sampled
+    # score is multiplied by this factor (Thompson: θ×w; LinTS: score+ln(w)). It is a SELECTION
+    # weight, NEVER a reward term (REQ-S7-01) — un-deprecating a model reverses it instantly, with no
+    # re-learning. 1.0 disables it; a sole deprecated+affordable+capable model still serves (RT-1).
+    deprecated-weight-penalty: 0.5
     # ── Smart routing (blank-model path) ──────────────────────────────────────
     #
     # When smart-routing-enabled is true and the caller provides no model, the gateway:

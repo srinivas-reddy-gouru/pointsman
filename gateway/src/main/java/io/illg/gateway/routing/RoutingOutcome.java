@@ -72,6 +72,17 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
     }
 
     /**
+     * RT-3 (REQ-S7-04): the serving arm PLUS its reward cost-baseline re-based to the candidate set
+     * that was genuinely on the table at the SERVING rung — a fallback serve is judged against the
+     * models still viable at its selection, not the stale original set (which included cheaper arms
+     * that had already failed). A pure re-attribution of the SELECTION context; it never touches reward.
+     */
+    public RoutingOutcome withArm(String servedArmId, java.util.List<String> servingCandidateArms) {
+        return new RoutingOutcome(decisionId, callStartMs, servedArmId, strategy, samplingKey,
+                provenance, servingCandidateArms);
+    }
+
+    /**
      * A per-request cell the controller creates and threads down to {@link ModelRouter}; the router
      * records the outcome at decision time, the controller reads it after the call returns. Request
      * lifetime, explicitly owned — never static, never thread-bound. Last write wins, mirroring the

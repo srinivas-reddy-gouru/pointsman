@@ -65,6 +65,41 @@ public class LedgerBudgetOracle implements BudgetOracle {
         return true;   // every budget-limited scope is under cap for this window
     }
 
+    /**
+     * REQ-S4-01: the tightest remaining balance across the capped levels, for the affordability filter.
+     * Same four scopes + same window boundary as {@link #withinBudget} — the durable-ledger read, which
+     * lags the live Redis counter by the async reconcile (acceptable: the filter is best-effort, the
+     * reserve is the gate). {@code empty} when no level is capped.
+     */
+    @Override
+    public java.util.Optional<BigDecimal> tightestRemaining(IdentityBundle bundle) {
+        Instant since = currentWindowStart();
+        BigDecimal tightest = null;
+        BigDecimal keyCap = bundle.keyLimits().budget();
+        if (keyCap != null && bundle.keyId() != null) {
+            tightest = min(tightest, keyCap.subtract(usageEvents.sumCostByApiKeyIdSince(bundle.keyId(), since)));
+        }
+        BigDecimal userCap = bundle.userLimits().budget();
+        if (userCap != null && bundle.userId() != null) {
+            tightest = min(tightest, userCap.subtract(usageEvents.sumCostByUserIdSince(bundle.userId(), since)));
+        }
+        BigDecimal appCap = bundle.appLimits().budget();
+        if (appCap != null && bundle.appId() != null) {
+            tightest = min(tightest, appCap.subtract(usageEvents.sumCostByAppIdSince(bundle.appId(), since)));
+        }
+        BigDecimal orgCap = bundle.orgLimits().budget();
+        if (orgCap != null && bundle.orgId() != null) {
+            tightest = min(tightest, orgCap.subtract(usageEvents.sumCostByOrgIdSince(bundle.orgId(), since)));
+        }
+        // Floor at zero: an over-cap level reads $0 remaining, never a negative that would let cost through.
+        return tightest == null ? java.util.Optional.empty()
+                : java.util.Optional.of(tightest.max(BigDecimal.ZERO));
+    }
+
+    private static BigDecimal min(BigDecimal current, BigDecimal candidate) {
+        return current == null ? candidate : current.min(candidate);
+    }
+
     /** Start of the current tumbling budget window — the same boundary the fixed-window Redis budget uses. */
     private Instant currentWindowStart() {
         long now = System.currentTimeMillis();

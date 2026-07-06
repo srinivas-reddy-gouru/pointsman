@@ -298,7 +298,7 @@ class LadderIntegrationTest {
     }
 
     @Test
-    @DisplayName("429 → provider cooled + advanced; the cooled provider takes no further calls")
+    @DisplayName("429 → the DEPLOYMENT cooled + advanced; the cooled deployment takes no further calls")
     void rateLimitCoolsAndAdvances() {
         RegistryFixture.registry()
                 .model("m-dual").done()
@@ -309,8 +309,12 @@ class LadderIntegrationTest {
         ResponseEntity<String> res = chat(key, "m-dual", Map.of());
 
         assertThat(res.getStatusCode().value()).isEqualTo(200);   // anthropic arm (rung 1) served
+        // REQ-S7-03: the cooldown is keyed by the DEPLOYMENT (provider:model), not the bare provider —
+        // so a 429 on openai:m-dual cools only that deployment, never every openai model.
+        assertThat(cooldownCache.isOnCooldown("openai:m-dual"))
+                .as("the 429'd deployment is cooling").isTrue();
         assertThat(cooldownCache.isOnCooldown("openai"))
-                .as("the 429'd provider is cooling").isTrue();
+                .as("cooldown is no longer keyed by bare provider").isFalse();
         providerMock.verify(1, postRequestedFor(urlPathEqualTo("/v1/messages"))
                 .withRequestBody(matchingJsonPath("$.model", equalTo("m-dual"))));
     }

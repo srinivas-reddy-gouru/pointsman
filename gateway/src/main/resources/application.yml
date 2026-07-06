@@ -178,6 +178,13 @@ illg:
       claude-haiku-4-5:  { input-per-1k: 0.001,   output-per-1k: 0.005 }
       claude-sonnet-4-6: { input-per-1k: 0.003,   output-per-1k: 0.015 }
 
+  # ── Budget affordability (S4) ──
+  # The per-attempt budget reserve estimates each candidate's cost as its token estimate × its price. An
+  # image/tool request has hard-to-predict tokens, so its pre-call ESTIMATE is inflated by this multiplier
+  # (reserve conservatively; the reconcile refunds the difference against the REAL cost). 1.0 disables it.
+  budget:
+    image-estimate-multiplier: 1.5
+
   # ── Auth & virtual keys (Week 4) ──
   # Control-plane admins are real accounts in the `users` table (bcrypt). Virtual keys authenticate
   # /v1/** data-plane traffic and carry per-key scope (allowed models + budget). See docs (Week 4).

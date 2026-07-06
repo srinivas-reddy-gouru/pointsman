@@ -40,18 +40,33 @@ public final class ThompsonSampling {
      */
     public static Selection select(RandomGenerator rng, List<String> candidates,
                                    java.util.function.Function<String, Beta> posteriorFor) {
+        return select(rng, candidates, posteriorFor, arm -> 1.0);
+    }
+
+    /**
+     * REQ-S7-01/02 overload: a per-arm <b>selection weight</b> (a policy multiplier, e.g. the
+     * deprecated-penalty 0.5) applied to the drawn θ <b>around</b> the sampler — the parity-tested draw
+     * ({@link #sampleBeta}) is untouched, so a weight of 1.0 everywhere is byte-identical to the plain
+     * {@code select} (the parity gate still holds). θ ∈ [0,1], so a weight &lt; 1 monotonically lowers the
+     * arm's chance; it never drives selection to literal zero (a sole arm still wins, {@code best} starting
+     * at −∞), and it NEVER touches the posterior — lifecycle shapes choice, never learned reward.
+     */
+    public static Selection select(RandomGenerator rng, List<String> candidates,
+                                   java.util.function.Function<String, Beta> posteriorFor,
+                                   java.util.function.Function<String, Double> selectionWeight) {
         String chosen = null;
         double best = Double.NEGATIVE_INFINITY;
         String greedy = null;
         double bestMean = Double.NEGATIVE_INFINITY;
         for (String arm : candidates) {
             Beta p = posteriorFor.apply(arm);
-            double theta = sampleBeta(rng, p.alpha(), p.beta());
+            double w = selectionWeight.apply(arm);
+            double theta = sampleBeta(rng, p.alpha(), p.beta()) * w;
             if (theta > best) {
                 best = theta;
                 chosen = arm;
             }
-            double mean = p.alpha() / (p.alpha() + p.beta());
+            double mean = (p.alpha() / (p.alpha() + p.beta())) * w;
             if (mean > bestMean) {
                 bestMean = mean;
                 greedy = arm;

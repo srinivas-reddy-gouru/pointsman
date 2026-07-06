@@ -55,9 +55,16 @@ public sealed interface ProviderCallOutcome {
         return !(this instanceof NonRetryableCallerError);
     }
 
-    /** The failed arm receives the error penalty (REQ-S9-07) — never for the caller's error. */
+    /** The failed arm receives the error penalty (REQ-S9-07) — never for the caller's error, and never
+     *  for a budget reserve race (the model isn't at fault; policy/contention is not the arm's quality). */
     default boolean penalizesArm() {
-        return !(this instanceof NonRetryableCallerError);
+        return !(this instanceof NonRetryableCallerError) && !(this instanceof BudgetReserved);
+    }
+
+    /** REQ-S4-07 (B-7): a candidate eliminated for BUDGET, not health — the terminal error is a 402,
+     *  not a 503. A request that more budget would satisfy must never present as unavailable. */
+    default boolean eliminatedForBudget() {
+        return this instanceof BudgetReserved;
     }
 
     /**
@@ -94,6 +101,19 @@ public sealed interface ProviderCallOutcome {
 
     record NonRetryableCallerError(GatewayException cause) implements ProviderCallOutcome { }
 
+    /**
+     * REQ-S4-02 (B-1): the atomic budget reserve lost a race (a concurrent request emptied the balance
+     * between the affordability filter's read and this reserve). A PRE-dispatch condition — no provider
+     * call happened — so {@link #cause()} is {@code null}. Advances the ladder to the next-cheapest
+     * affordable model; never penalizes the arm; flags the terminal error as a 402 (B-7).
+     */
+    record BudgetReserved(String model) implements ProviderCallOutcome {
+        @Override
+        public GatewayException cause() {
+            return null;   // pre-dispatch: nothing was called, nothing threw
+        }
+    }
+
     /** The short label used in disclosure ({@code X-Model-Resolution: fallback(..., <label>)}). */
     default String label() {
         return switch (this) {
@@ -104,6 +124,7 @@ public sealed interface ProviderCallOutcome {
             case CapabilityMismatchUpstream c -> "capability_mismatch";
             case ContextLengthExceeded c -> "context_length";
             case NonRetryableCallerError n -> "caller_error";
+            case BudgetReserved b -> "budget";
         };
     }
 

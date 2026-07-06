@@ -69,6 +69,8 @@ public class BanditStrategy implements RoutingStrategy {
     private final WeightedRandomStrategy fallback;
     private final io.illg.gateway.routing.DecisionLogger decisionLogger;
     private final ExplorationProperties exploration;
+    /** REQ-S7-02: the DEPRECATED-arm selection multiplier (0.5 = half the θ), never a reward term. */
+    private final double deprecatedPenalty;
     private final Counter posteriorDecisions;
     private final Counter uniformPriorDecisions;
     private final Counter floorDecisions;
@@ -78,11 +80,14 @@ public class BanditStrategy implements RoutingStrategy {
 
     public BanditStrategy(BanditParametersRegistry parameters, WeightedRandomStrategy fallback,
                           MeterRegistry meters, io.illg.gateway.routing.DecisionLogger decisionLogger,
-                          ExplorationProperties exploration) {
+                          ExplorationProperties exploration,
+                          @org.springframework.beans.factory.annotation.Value(
+                                  "${illg.routing.deprecated-weight-penalty:0.5}") double deprecatedPenalty) {
         this.parameters = parameters;
         this.fallback = fallback;
         this.decisionLogger = decisionLogger;
         this.exploration = exploration;
+        this.deprecatedPenalty = deprecatedPenalty;
         this.posteriorDecisions = Counter.builder("gateway.bandit.decisions")
                 .tag("provenance", PROVENANCE_POSTERIOR)
                 .description("Bandit decisions sampled from published posteriors")
@@ -154,9 +159,12 @@ public class BanditStrategy implements RoutingStrategy {
             }
 
             List<String> armIds = candidates.stream().map(RouteCandidate::id).toList();
+            // REQ-S7-02: DEPRECATED arms carry a selection weight (< 1) applied AROUND the parity-tested
+            // draw — deprioritized, never excluded, and the posterior is never touched (REQ-S7-01).
             ThompsonSampling.Selection selection = ThompsonSampling.select(
                     ThreadLocalRandom.current(), armIds,
-                    arm -> params == null ? Beta.UNIFORM : params.betaFor(samplingKey, arm));
+                    arm -> params == null ? Beta.UNIFORM : params.betaFor(samplingKey, arm),
+                    DeprecationPenalty.selectionWeight(candidates, deprecatedPenalty));
 
             chosen = candidates.stream()
                     .filter(c -> c.id().equals(selection.armId()))

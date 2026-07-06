@@ -76,10 +76,12 @@ public class RateLimitGateway {
         tpmRemaining = tpmRes.remaining();
         rollback.push(tpmRes::release);
 
-        BudgetReservation budgetRes = budget.reserve(bundle, model, requestType, estimatedCost);
-        if (!budgetRes.allowed()) {
-            return deny("budget", budgetRes.rejectedScope(), rollback, rpmRemaining, tpmRemaining);
-        }
+        // Slice ③ (S4): budget is NO LONGER reserved up-front. Enforcement moved to the per-attempt
+        // BudgetGate inside the ladder (the reserve is the gate, applied against the picked model's price
+        // — REQ-S4-02). The lease carries an admitted no-op budget so its shape and reconcile flow are
+        // unchanged; the gate owns the counter. {@code estimatedCost} is retained on the signature for
+        // callers/headers but no longer drives an up-front reserve.
+        BudgetReservation budgetRes = BudgetReservation.noOp();
 
         return Admission.admitted(new RateLimitLease(slot, tpmRes, budgetRes), rpmRemaining, tpmRemaining);
     }

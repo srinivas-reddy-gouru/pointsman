@@ -33,7 +33,7 @@ class LinTSStrategyTest {
     private final BanditParametersRegistry parameters =
             new BanditParametersRegistry(mock(PolicyClient.class), meters);
     private final LinTSStrategy strategy =
-            new LinTSStrategy(parameters, new WeightedRandomStrategy(), meters, null, 0.5);
+            new LinTSStrategy(parameters, new WeightedRandomStrategy(), meters, null, 0.5, 0.5);
 
     @Test
     void coldStartSamplesThePriorWithUniformPriorProvenance() {

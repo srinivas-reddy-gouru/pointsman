@@ -14,9 +14,13 @@ import static org.assertj.core.api.Assertions.within;
 
 /**
  * Composition + cross-dimension rollback for {@link RateLimitGateway} against real Redis: the full
- * admission lifecycle (RPM → concurrency → TPM → budget, then lease reconcile + release), and that a
- * mid-sequence denial leaves <b>nothing half-held</b> — an RPM increment does not stick if concurrency
- * (or budget) then rejects.
+ * admission lifecycle (RPM → concurrency → TPM, then lease reconcile + release), and that a
+ * mid-sequence denial leaves <b>nothing half-held</b> — an RPM increment sticks, but the concurrency slot
+ * and TPM reserve roll back if a later dimension rejects.
+ *
+ * <p>Slice ③ (S4): budget is NO LONGER an admission dimension — enforcement moved to the per-attempt
+ * {@link BudgetGate} inside the ladder (the reserve is the gate). So {@code admit()} composes RPM →
+ * concurrency → TPM only; a tiny budget admits here and the money stop is the ladder's 402.
  */
 class RateLimitGatewayTest extends AbstractRedisStrategyTest {
 
@@ -83,20 +87,20 @@ class RateLimitGatewayTest extends AbstractRedisStrategyTest {
     }
 
     @Test
-    void budgetDenialRollsBackConcurrencyAndTpmButKeepsTheRpmAttempt() {
+    void budgetIsNoLongerAnAdmissionDimension_itMovedToThePerAttemptGate() {
         RateLimitGateway gateway = gateway();
         UUID keyId = UUID.randomUUID();
-        // rpm/tpm/concurrency headroom, budget tiny ($0.0001) → budget denies the $0.50 estimate.
+        // Slice ③ (S4): a tiny budget ($0.0001) that the OLD admit() would have denied against the $0.50
+        // estimate now ADMITS — budget is no longer checked up-front (the per-attempt BudgetGate owns it).
         IdentityBundle bundle = keyLimits(keyId, 100, 10_000, new BigDecimal("0.0001"), 10);
 
         Admission admission = gateway.admit(bundle, MODEL, TYPE, 500, new BigDecimal("0.50"), "req-1");
 
-        assertThat(admission.allowed()).isFalse();
-        assertThat(admission.dimension()).isEqualTo("budget");
-        // RPM attempt STICKS (99, not refunded to 100); the reservations (TPM, concurrency) roll back.
-        assertThat(tokens("rpm:key=" + keyId)).isCloseTo(99.0, within(0.1));        // attempt counted, not refunded
-        assertThat(tokens("tpm:key=" + keyId)).isCloseTo(10_000.0, within(1.0));    // TPM refunded to full
-        assertThat(raw.opsForZSet().zCard("conc:key=" + keyId)).isEqualTo(0L);      // concurrency slot released
+        assertThat(admission.allowed()).isTrue();                                   // budget NOT an admit concern
+        // RPM counted, TPM reserved, concurrency slot HELD — nothing rolled back, because nothing denied.
+        assertThat(tokens("rpm:key=" + keyId)).isCloseTo(99.0, within(0.1));        // RPM attempt counted
+        assertThat(tokens("tpm:key=" + keyId)).isCloseTo(9_500.0, within(1.0));     // 500 TPM held
+        assertThat(raw.opsForZSet().zCard("conc:key=" + keyId)).isEqualTo(1L);      // concurrency slot held
     }
 
     private double tokens(String scope) {

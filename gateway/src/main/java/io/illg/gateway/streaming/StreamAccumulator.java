@@ -58,6 +58,16 @@ public class StreamAccumulator {
     }
 
     /**
+     * B-3: a local completion-token tally for the budget reconcile when the provider reported NO stream
+     * usage (an abort before a usage-bearing chunk, or an adapter that doesn't map stream usage). The same
+     * 4-chars/token heuristic {@code TokenEstimator}/{@code RequestProfile} use, so a truncated stream still
+     * charges its partial output — never free. Only consulted when {@code usage == null}.
+     */
+    public long estimatedCompletionTokens() {
+        return content.length() / 4L;
+    }
+
+    /**
      * The assembled non-streaming response for the cache AND the ledger. {@code usage} is the
      * provider's stream-reported counts when a usage-bearing chunk arrived (the OpenAI-shape
      * adapters map it — before that, every streamed response ledgered 0 tokens/$0, caught by

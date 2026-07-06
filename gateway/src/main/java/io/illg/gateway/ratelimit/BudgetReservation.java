@@ -32,6 +32,15 @@ public final class BudgetReservation {
         return new BudgetReservation(null, null, admitted);
     }
 
+    /**
+     * Slice ③ (S4): budget enforcement moved to the per-attempt {@link BudgetGate} inside the ladder, so
+     * the up-front {@code admit()} no longer reserves budget — it carries this admitted no-op (reconcile /
+     * release do nothing; the gate owns the counter). Keeps the lease's shape unchanged.
+     */
+    static BudgetReservation noOp() {
+        return new BudgetReservation(null, null, true);
+    }
+
     public boolean allowed() {
         return outcome != null ? outcome.allowed() : ledgerAdmitted;
     }

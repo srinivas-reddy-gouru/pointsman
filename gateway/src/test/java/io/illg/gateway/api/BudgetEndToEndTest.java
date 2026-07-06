@@ -44,9 +44,10 @@ import static org.mockito.Mockito.when;
 /**
  * The end-to-end budget proofs, over the real stack (Redis counter + async ledger writer + oracle):
  * <ul>
- *   <li><b>Deny at cap, both ways</b> — the live Redis counter denies the request that would exceed the
- *       cap, and the fail-closed ledger oracle, summing the exact {@code usage_events} rows the writer
- *       created, makes the same over/under calls.</li>
+ *   <li><b>Deny at cap (402)</b> — the per-attempt budget reserve (S4) denies the request that would
+ *       exceed the cap with a <b>402 budget_exhausted</b> (the honest money stop, not a 429 admit
+ *       dimension), and the fail-closed ledger oracle, summing the exact {@code usage_events} rows the
+ *       writer created, makes the same over/under calls.</li>
  *   <li><b>One budget counter per scope</b> — spend on model A and model B lands on the SAME counter, so
  *       the cap is cumulative across models/request-types (not multiplied by them), and the counter's
  *       verdicts agree with the ledger oracle's on the same spend history.</li>
@@ -116,12 +117,16 @@ class BudgetEndToEndTest {
         when(identityResolver.resolve(anyString())).thenReturn(Optional.of(bundle));
         stubModel("gpt-e2e-a");
 
-        // Each request bills $0.10. With a $0.25 cap: two admit, the third would exceed → 429 budget.
+        // Each request bills $0.10. With a $0.25 cap: two admit, the third would exceed → 402 budget.
         assertThat(chat("gpt-e2e-a", "req-1", 50).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(chat("gpt-e2e-a", "req-2", 50).getStatusCode()).isEqualTo(HttpStatus.OK);
         ResponseEntity<String> third = chat("gpt-e2e-a", "req-3", 50);
-        assertThat(third.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
-        assertThat(third.getHeaders().getFirst("X-RateLimit-Dimension")).isEqualTo("budget");
+        // S4: budget exhaustion is a 402 from the per-attempt reserve (the money stop), not a 429 admit
+        // dimension — the reserve of req-3 against the reconciled $0.20 counter exceeds the $0.25 cap.
+        assertThat(third.getStatusCode()).isEqualTo(HttpStatus.PAYMENT_REQUIRED);
+        assertThat(third.getBody()).contains("budget_exhausted");
+        // REQ-S4-07 (B-7): the 402 body carries the cheapest eligible price + the remaining balance.
+        assertThat(third.getBody()).contains("cheapest_price").contains("remaining_balance");
 
         // The async writer recorded the two admitted requests' spend to the ledger ($0.10 each).
         awaitApiKeySpend(DENY_KEY, new BigDecimal("0.20"));
@@ -144,8 +149,8 @@ class BudgetEndToEndTest {
         assertThat(chat("gpt-e2e-a", "cm-1", 50).getStatusCode()).isEqualTo(HttpStatus.OK);   // model A: $0.10
         assertThat(chat("gpt-e2e-b", "cm-2", 50).getStatusCode()).isEqualTo(HttpStatus.OK);   // model B: $0.10
         ResponseEntity<String> third = chat("gpt-e2e-b", "cm-3", 50);                         // model B again
-        assertThat(third.getStatusCode()).as("cross-model spend shares one cap").isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
-        assertThat(third.getHeaders().getFirst("X-RateLimit-Dimension")).isEqualTo("budget");
+        assertThat(third.getStatusCode()).as("cross-model spend shares one cap").isEqualTo(HttpStatus.PAYMENT_REQUIRED);
+        assertThat(third.getBody()).contains("budget_exhausted");
 
         // Counter ↔ ledger agreement on the SAME spend history (their disagreement was the bug): the ledger
         // oracle also holds $0.20 TOTAL for the key — it denies the same next-$0.10 the counter just denied,
@@ -178,14 +183,14 @@ class BudgetEndToEndTest {
     void keylessTrafficIsCappedByTheDefaultKeyBudget() {
         // No Authorization header at all: the filter authenticates the request as the shared anonymous
         // identity (default-key budget $0.25) and budget enforces on the "key=anon" counter — the ported
-        // legacy default-key-budget behavior (402 then; 429 budget dimension now).
+        // legacy default-key-budget behavior — a 402 money stop, now from S4's per-attempt reserve.
         stubModel("gpt-e2e-a");
 
         assertThat(keylessChat("gpt-e2e-a", "anon-1").getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(keylessChat("gpt-e2e-a", "anon-2").getStatusCode()).isEqualTo(HttpStatus.OK);
         ResponseEntity<String> third = keylessChat("gpt-e2e-a", "anon-3");
-        assertThat(third.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
-        assertThat(third.getHeaders().getFirst("X-RateLimit-Dimension")).isEqualTo("budget");
+        assertThat(third.getStatusCode()).isEqualTo(HttpStatus.PAYMENT_REQUIRED);
+        assertThat(third.getBody()).contains("budget_exhausted");
 
         // Anonymous usage is still recorded — as rows with NULL scope ids (the anonymous identity has no
         // key/org), the post-cutover representation of the legacy "recorded under the default key".

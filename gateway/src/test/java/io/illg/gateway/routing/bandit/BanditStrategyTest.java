@@ -34,7 +34,7 @@ class BanditStrategyTest {
             new BanditParametersRegistry(mock(PolicyClient.class), meters);
     private final BanditStrategy strategy =
             new BanditStrategy(parameters, new WeightedRandomStrategy(), meters, null,
-            new ExplorationProperties(0.0, null));
+            new ExplorationProperties(0.0, null), 0.5);
 
     private double decisions(String provenance) {
         return meters.counter("gateway.bandit.decisions", "provenance", provenance).count();
@@ -117,7 +117,7 @@ class BanditStrategyTest {
         BanditParametersRegistry broken = mock(BanditParametersRegistry.class);
         when(broken.current()).thenThrow(new IllegalStateException("boom"));
         BanditStrategy failing = new BanditStrategy(broken, new WeightedRandomStrategy(), meters, null,
-                new ExplorationProperties(0.0, null));
+                new ExplorationProperties(0.0, null), 0.5);
 
         RoutingDecision decision = failing.select(CTX, List.of(A, B));
 
@@ -141,7 +141,7 @@ class BanditStrategyTest {
                 "tenant-1:chat", Map.of(A.id(), new Beta(999, 1), B.id(), new Beta(1, 999))),
                 System.currentTimeMillis()));
         BanditStrategy floored = new BanditStrategy(parameters, new WeightedRandomStrategy(),
-                meters, null, new ExplorationProperties(0.2, null));   // test-high ε for tight stats
+                meters, null, new ExplorationProperties(0.2, null), 0.5);   // test-high ε for tight stats
 
         int n = 4000;
         int bPicks = 0;
@@ -170,7 +170,7 @@ class BanditStrategyTest {
                 System.currentTimeMillis()));
         // Default 0 but tenant-1 overridden to certainty: EVERY pick is a floor pick.
         BanditStrategy tenantFloored = new BanditStrategy(parameters, new WeightedRandomStrategy(),
-                meters, null, new ExplorationProperties(0.0, Map.of("tenant-1", 1.0)));
+                meters, null, new ExplorationProperties(0.0, Map.of("tenant-1", 1.0)), 0.5);
         RoutingDecision d = tenantFloored.select(CTX, List.of(A, B));
         assertThat(d.provenance()).isEqualTo(BanditStrategy.PROVENANCE_EXPLORATION_FLOOR);
         assertThat(RoutingOutcome.from(d, 1L).decisionId()).isNotNull();   // rewards still flow

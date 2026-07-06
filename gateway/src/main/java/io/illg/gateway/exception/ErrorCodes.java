@@ -19,6 +19,8 @@ public final class ErrorCodes {
     public static final String RATE_LIMIT_EXCEEDED         = "rate_limit_exceeded";
     public static final String CONTENT_POLICY_VIOLATION    = "content_policy_violation";
     public static final String BUDGET_EXCEEDED             = "budget_exceeded";
+    /** Slice 3 (S4): the affordability/reserve ladder exhausted — no affordable model served. */
+    public static final String BUDGET_EXHAUSTED            = "budget_exhausted";
     /** Upstream provider rejected the GATEWAY'S credential â operator config, not the client's key. */
     public static final String PROVIDER_AUTH_MISCONFIGURED = "provider_auth_misconfigured";
     /** The client's own virtual key failed at the gateway's auth filter. */

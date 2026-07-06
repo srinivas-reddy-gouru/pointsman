@@ -107,6 +107,7 @@ public class FallbackLadder {
         private int rung = 1;
         private int attempts = 1;   // the primary counts (REQ-S9-02 budget semantics)
         private String lastErrorLabel = "";
+        private boolean budgetEliminated = false;   // B-7: at least one candidate lost the budget reserve
 
         private LadderState(RouteCandidate primary, ResolvedGroup group,
                             PipelineContext pipeline, RouteDirectives directives) {
@@ -129,6 +130,20 @@ public class FallbackLadder {
 
         public List<String> attemptedDeployments() {
             return List.copyOf(attemptedDeployments);
+        }
+
+        /**
+         * RT-3 (REQ-S7-04): the deployment ids genuinely on the table when {@code servingArmId} was
+         * selected — the group's candidates minus those already attempted-and-failed BEFORE it (the
+         * serving arm and any not-yet-tried siblings remain). For a primary serve (nothing failed yet)
+         * this is the full group set, so the reward baseline is unchanged there; a fallback serve is
+         * re-based to what was actually available at its selection.
+         */
+        public List<String> servingRungCandidateIds(String servingArmId) {
+            return group.candidates().stream()
+                    .map(RouteCandidate::id)
+                    .filter(id -> id.equals(servingArmId) || !attemptedDeployments.contains(id))
+                    .toList();
         }
 
         public int attempts() {
@@ -159,6 +174,22 @@ public class FallbackLadder {
 
         public boolean laddered() {
             return !rungPath.isEmpty();
+        }
+
+        /** REQ-S4-07 (B-7): a candidate was eliminated for BUDGET (a lost reserve). Terminal exhaustion
+         *  with this set is a 402 {@code budget_exhausted}, not a 503 {@code unavailable}. */
+        public void markBudgetEliminated() {
+            this.budgetEliminated = true;
+        }
+
+        public boolean budgetEliminated() {
+            return budgetEliminated;
+        }
+
+        /** The cheapest eligible price across attempted models — for the 402 body. Snapshot-priced;
+         *  {@code null} if nothing was priced. */
+        public String primaryModel() {
+            return primary.model();
         }
     }
 
@@ -348,9 +379,9 @@ public class FallbackLadder {
     private boolean healthy(RouteCandidate candidate) {
         CircuitBreaker.State s = cbRegistry.circuitBreaker(candidate.providerName()).getState();
         if (s == CircuitBreaker.State.OPEN || s == CircuitBreaker.State.FORCED_OPEN) {
-            return false;
+            return false;   // breaker stays per-PROVIDER (5xx)
         }
-        return !cooldownCache.isOnCooldown(candidate.providerName());
+        return !cooldownCache.isOnCooldown(candidate.id());   // cooldown per-DEPLOYMENT (429, REQ-S7-03)
     }
 
     // ── preference (REQ-S9-09: an ordering, never an exclusion) ────────────────

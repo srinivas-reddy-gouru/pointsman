@@ -22,6 +22,11 @@ import io.illg.gateway.routing.strategy.RoundRobinStrategy;
 import io.illg.gateway.routing.strategy.RoutingStrategyRegistry;
 import io.illg.gateway.routing.strategy.WeightedRandomStrategy;
 import io.illg.gateway.registry.TestRegistries;
+import io.illg.gateway.ratelimit.BudgetGate;
+import io.illg.gateway.routing.strategy.RouteCandidate;
+import java.math.BigDecimal;
+import java.util.LinkedHashMap;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.MDC;
@@ -315,5 +320,82 @@ class ModelRouterGroupTest {
         return new ChatCompletionResponse("id-test", "chat.completion", 1700000000L, model,
                 List.of(new ChatChoice(0, new ChatMessage("assistant", "Hi"), "stop")),
                 new Usage(10, 5, 15));
+    }
+
+    /**
+     * B-2 (cost leaks on every fallback) — the OLD code reconciled ONCE against the final response, so a
+     * request that failed over A→B never charged A's attempt. Slice ③ moved budget PER-ATTEMPT: each
+     * attempt reserves and reconciles its OWN cost. Here A (openai) fails and B (anthropic) serves; the
+     * recording gate proves A reconciled (0,0) (failed → refund + the unbilled-attempt drift) and B
+     * reconciled its real 10/5 tokens — the serving attempt is charged correctly through the failover.
+     *
+     * <p>Flip-to-red (money-code evidence standard): neuter the serving reconcile in ModelRouter
+     * ({@code budgetAttempt.reconcile(promptTokensOf(response), …)}) and B reconciles (0,0) → this reddens.
+     */
+    @Test
+    void fallbackServeReconcilesEachAttemptsOwnCost_B2() {
+        ModelRouter router = groupRouter("priority");
+        when(openAiProvider.complete(request("gpt-4o-mini")))
+                .thenThrow(new RateLimitException("openai", "gpt-4o-mini", null));   // A fails (retryable)
+        when(anthropicProvider.complete(request("claude-haiku-4-5")))
+                .thenReturn(dummyResponse("claude-haiku-4-5"));                       // B serves (Usage 10/5/15)
+
+        RecordingBudgetGate gate = new RecordingBudgetGate();
+        router.complete(request("chat-smart"), Map.of(), new RoutingOutcome.Capture(), null,
+                io.illg.gateway.api.RouteDirectives.DEFAULTS, gate);
+
+        assertThat(gate.reserved).containsExactly("gpt-4o-mini", "claude-haiku-4-5");   // both attempts reserved
+        assertThat(gate.reconciled)
+                .containsEntry("gpt-4o-mini", List.of(0L, 0L))        // A failed → reconcile(0,0)
+                .containsEntry("claude-haiku-4-5", List.of(10L, 5L)); // B served → its own actual tokens
+    }
+
+    /**
+     * B-1 (the reserve, not the filter, is the gate) — the affordability filter is best-effort, so two
+     * requests can both filter in the same cheap model but only one wins the atomic reserve. The loser must
+     * NOT 402: a lost reserve is a {@code BudgetReserved} rung → drop to the next affordable model and
+     * reserve again. Here the cheap primary's reserve is DENIED (lost race) and the request still serves via
+     * the next candidate — a rung, not a terminal 402.
+     */
+    @Test
+    void lostReserveRaceDropsToTheNextAffordableModel_B1() {
+        ModelRouter router = groupRouter("priority");
+        when(anthropicProvider.complete(request("claude-haiku-4-5")))
+                .thenReturn(dummyResponse("claude-haiku-4-5"));   // the next candidate serves
+
+        RecordingBudgetGate gate = new RecordingBudgetGate("gpt-4o-mini");   // primary loses the reserve race
+        ChatCompletionResponse resp = router.complete(request("chat-smart"), Map.of(),
+                new RoutingOutcome.Capture(), null, io.illg.gateway.api.RouteDirectives.DEFAULTS, gate);
+
+        assertThat(resp.model()).isEqualTo("claude-haiku-4-5");             // served, not 402
+        assertThat(gate.reserved).containsExactly("gpt-4o-mini", "claude-haiku-4-5");  // A reserved+lost, B reserved+won
+        verify(openAiProvider, never()).complete(any());                   // the denied primary never dispatched
+    }
+
+    /** Records every reserve + per-attempt reconcile; {@code deniedModel} simulates a lost reserve race. */
+    private static final class RecordingBudgetGate implements BudgetGate {
+        final List<String> reserved = new java.util.ArrayList<>();
+        final Map<String, List<Long>> reconciled = new LinkedHashMap<>();
+        private final String deniedModel;   // null = every reserve succeeds
+
+        RecordingBudgetGate() { this(null); }
+        RecordingBudgetGate(String deniedModel) { this.deniedModel = deniedModel; }
+
+        @Override public List<RouteCandidate> filterAffordable(List<RouteCandidate> c, boolean isTarget) {
+            return c;
+        }
+        @Override public Attempt reserve(String model) {
+            reserved.add(model);
+            boolean allowed = !model.equals(deniedModel);
+            return new Attempt() {
+                @Override public boolean allowed() { return allowed; }
+                @Override public void reconcile(long p, long c) { reconciled.put(model, List.of(p, c)); }
+                @Override public void markServingDeferred() { }
+                @Override public void release() { reconciled.put(model, List.of(-1L, -1L)); }
+            };
+        }
+        @Override public void reconcileServing(long p, long c) { }
+        @Override public Optional<BigDecimal> remaining() { return Optional.empty(); }
+        @Override public BigDecimal cheapestEstCost(List<String> m) { return BigDecimal.ZERO; }
     }
 }

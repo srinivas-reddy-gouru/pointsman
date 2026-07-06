@@ -605,4 +605,23 @@ class CacheServiceTest {
         // ...and a lookup that reaches the failing L2 path returns a miss, not an exception.
         assertThat(svc.lookup(req(PARAPHRASE_PUNCT), "_anon", DEFAULT).hit()).isFalse();
     }
+
+    /**
+     * S6-01 (successor cache isolation, RULED: no stale data) — the cache key is the concrete served model,
+     * so an answer produced by model X is NEVER served for a request that resolves to a different model Y.
+     * A retired model's successor gets its OWN namespace; the brief cold cache is the accepted, self-healing
+     * cost. This confirms the natural behavior of the existing key — the model is folded into the composite.
+     */
+    @Test
+    void aModelsCachedAnswerIsNeverServedForADifferentModel_S6_01() {
+        CacheService svc = newService();
+        ChatCompletionRequest asX = req("What is the capital of France?");
+        ChatCompletionRequest asY = req("What is the capital of France?").withModel("claude-haiku-4-5");
+
+        svc.store(asX, resp("Paris (answered by X)."), "_anon", DEFAULT);
+
+        assertThat(svc.lookup(asX, "_anon", DEFAULT).hit()).as("same model → hit").isTrue();
+        assertThat(svc.lookup(asY, "_anon", DEFAULT).hit())
+                .as("S6-01: X's answer is NOT served for a Y-resolving request (distinct namespaces)").isFalse();
+    }
 }

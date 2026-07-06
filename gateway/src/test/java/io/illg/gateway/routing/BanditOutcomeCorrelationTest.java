@@ -80,7 +80,7 @@ class BanditOutcomeCorrelationTest {
         RoutingStrategyRegistry strategies = new RoutingStrategyRegistry(
                 List.of(new PriorityStrategy(), new WeightedRandomStrategy(),
                         new BanditStrategy(paramsRegistry, new WeightedRandomStrategy(), meters, null,
-                                new ExplorationProperties(0.0, null))),
+                                new ExplorationProperties(0.0, null), 0.5)),
                 "priority");
         return new ModelRouter(List.of(openAiProvider, anthropicProvider), model -> "openai",
                 CircuitBreakerRegistry.ofDefaults(),

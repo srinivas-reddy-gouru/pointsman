@@ -1,0 +1,88 @@
+package io.illg.gateway.ratelimit;
+
+import io.illg.gateway.routing.strategy.RouteCandidate;
+
+import java.util.List;
+
+/**
+ * REQ-S4-02 — the per-attempt budget seam the controller supplies to the {@code ModelRouter}. Budget
+ * enforcement moved OUT of the up-front {@code admit()} (which keeps RPM/concurrency/TPM) and INTO the
+ * ladder: the reserve is the gate, applied per attempt against the picked model's price, so a reserve
+ * that loses a race is a {@code BudgetReserved} rung (B-1) and each attempt reconciles its OWN actual
+ * cost (B-2), landing on its reserving window (B-4). Kept an interface with a {@link #NONE} no-op so the
+ * router's many unit fixtures — and the Redis-off path — wire a gate that reserves nothing.
+ *
+ * <p>Stateful and request-scoped: it remembers the attempt that SERVED so a streaming serve can defer
+ * its reconcile to stream completion (B-3, where the real token tally is known), while a sync serve
+ * reconciles inline.
+ */
+public interface BudgetGate {
+
+    /**
+     * REQ-S4-01: reduce a RouteSet's candidates to the affordable subset, cheapest-first (best-effort;
+     * the reserve is the real gate). {@code isTarget} passes through unfiltered — a named model has one
+     * price; unaffordable is an honest 402 at reserve time, never a cross-model budget swap (inv. 10).
+     */
+    List<RouteCandidate> filterAffordable(List<RouteCandidate> candidates, boolean isTarget);
+
+    /** Reserve budget for one attempt against {@code model}. The handle's reconcile/release the ladder drives. */
+    Attempt reserve(String model);
+
+    /** Reconcile whichever attempt SERVED (the deferred streaming path, B-3). No-op if none served. */
+    void reconcileServing(long promptTokens, long completionTokens);
+
+    /** The tightest remaining balance this gate read (for the 402 body, REQ-S4-07). Empty = unlimited. */
+    java.util.Optional<java.math.BigDecimal> remaining();
+
+    /** The cheapest estimated cost among {@code models} (for the 402 body's "cheapest price"). */
+    java.math.BigDecimal cheapestEstCost(List<String> models);
+
+    /** One attempt's budget reservation. */
+    interface Attempt {
+        /** {@code false} = the reserve lost the race / is unaffordable → a {@code BudgetReserved} rung. */
+        boolean allowed();
+
+        /** Charge this attempt's ACTUAL cost (tokens → the gate's bound-model price). B-2/B-4. */
+        void reconcile(long promptTokens, long completionTokens);
+
+        /** Mark this the SERVING attempt but defer its reconcile (streaming: tokens known at stream end). */
+        void markServingDeferred();
+
+        /** Refund the estimate — an attempt reserved but never dispatched (unknown provider, gate breach). */
+        void release();
+    }
+
+    // ── The no-op gate: reserves nothing, always allows (Redis-off / unit fixtures) ──
+
+    Attempt ALLOWED = new Attempt() {
+        @Override public boolean allowed() { return true; }
+        @Override public void reconcile(long promptTokens, long completionTokens) { }
+        @Override public void markServingDeferred() { }
+        @Override public void release() { }
+    };
+
+    BudgetGate NONE = new BudgetGate() {
+        @Override
+        public List<RouteCandidate> filterAffordable(List<RouteCandidate> candidates, boolean isTarget) {
+            return candidates;
+        }
+
+        @Override
+        public Attempt reserve(String model) {
+            return ALLOWED;
+        }
+
+        @Override
+        public void reconcileServing(long promptTokens, long completionTokens) { }
+
+        @Override
+        public java.util.Optional<java.math.BigDecimal> remaining() {
+            return java.util.Optional.empty();
+        }
+
+        @Override
+        public java.math.BigDecimal cheapestEstCost(List<String> models) {
+            return java.math.BigDecimal.ZERO;
+        }
+    };
+}

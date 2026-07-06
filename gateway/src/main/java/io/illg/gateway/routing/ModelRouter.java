@@ -10,11 +10,11 @@ import io.illg.gateway.api.dto.ChatCompletionRequest;
 import io.illg.gateway.api.dto.ChatCompletionResponse;
 import io.illg.gateway.api.dto.ChatMessage;
 import io.illg.gateway.registry.ModelRegistry;
-import io.illg.gateway.exception.BudgetExceededException;
 import io.illg.gateway.exception.ModelCapabilityException;
 import io.illg.gateway.exception.RateLimitException;
 import io.illg.gateway.observability.RequestCorrelationFilter;
 import io.illg.gateway.proxy.ProviderCallOutcome;
+import io.illg.gateway.ratelimit.BudgetGate;
 import io.illg.gateway.routing.CandidateResolver.ResolvedGroup;
 import io.illg.gateway.routing.strategy.PriorityStrategy;
 import io.illg.gateway.routing.strategy.RouteCandidate;
@@ -194,8 +194,18 @@ public class ModelRouter {
     public ChatCompletionResponse complete(ChatCompletionRequest request, Map<String, String> requestHeaders,
                                            RoutingOutcome.Capture outcome, PipelineContext pipeline,
                                            io.illg.gateway.api.RouteDirectives directives) {
+        return complete(request, requestHeaders, outcome, pipeline, directives, BudgetGate.NONE);
+    }
+
+    /** Slice ③ (S4): the full entry point with the caller's per-attempt {@link BudgetGate} — the reserve
+     *  is the gate, applied inside the ladder (budget moved out of the up-front admit). */
+    public ChatCompletionResponse complete(ChatCompletionRequest request, Map<String, String> requestHeaders,
+                                           RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                                           io.illg.gateway.api.RouteDirectives directives,
+                                           BudgetGate budgetGate) {
         ResolvedGroup group = resolveRoute(request.model(), requestHeaders, request, pipeline);
-        return completeViaGroup(request, group, outcome, pipeline, directives);
+        return completeViaGroup(request, group, outcome, pipeline, directives,
+                budgetGate == null ? BudgetGate.NONE : budgetGate);
     }
 
     /** Overload for callers that don't have headers (e.g. tests, internal use). */
@@ -226,8 +236,16 @@ public class ModelRouter {
     public Flux<ChatChunk> stream(ChatCompletionRequest request, Map<String, String> requestHeaders,
                                   RoutingOutcome.Capture outcome, PipelineContext pipeline,
                                   io.illg.gateway.api.RouteDirectives directives) {
+        return stream(request, requestHeaders, outcome, pipeline, directives, BudgetGate.NONE);
+    }
+
+    /** Slice ③ (S4): streaming with the per-attempt {@link BudgetGate}. */
+    public Flux<ChatChunk> stream(ChatCompletionRequest request, Map<String, String> requestHeaders,
+                                  RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                                  io.illg.gateway.api.RouteDirectives directives, BudgetGate budgetGate) {
         ResolvedGroup group = resolveRoute(request.model(), requestHeaders, request, pipeline);
-        return streamViaGroup(request, group, outcome, pipeline, directives);
+        return streamViaGroup(request, group, outcome, pipeline, directives,
+                budgetGate == null ? BudgetGate.NONE : budgetGate);
     }
 
     /** Overload for callers without headers. */
@@ -251,10 +269,11 @@ public class ModelRouter {
      */
     private ChatCompletionResponse completeViaGroup(ChatCompletionRequest request, ResolvedGroup group,
                                                     RoutingOutcome.Capture outcome, PipelineContext pipeline,
-                                                    io.illg.gateway.api.RouteDirectives directives) {
+                                                    io.illg.gateway.api.RouteDirectives directives,
+                                                    BudgetGate budgetGate) {
         io.illg.gateway.api.RouteDirectives dirs =
                 directives == null ? io.illg.gateway.api.RouteDirectives.DEFAULTS : directives;
-        Routed routed = routeWithCapabilityEscalation(request, group, outcome, pipeline, dirs);
+        Routed routed = routeWithCapabilityEscalation(request, group, outcome, pipeline, dirs, budgetGate);
         RoutingDecision decision = routed.decision();
         RoutingOutcome decided = routed.decided();
         log.info("[group '{}'] strategy={} chose {} (decisionId={})",
@@ -268,11 +287,30 @@ public class ModelRouter {
                         pipeline, dirs);
         outcome.ladder(ladder);
         RouteCandidate candidate = decision.candidate();
+        boolean isTarget = isTargetOutcome(pipeline);
         Throwable lastFailure = null;
         while (true) {
+            // Per-attempt budget reserve (REQ-S4-02/B-1): the RESERVE is the gate. A lost race is a
+            // BudgetReserved rung; a Target never falls cross-model on budget (402 immediately).
+            BudgetGate.Attempt budgetAttempt = budgetGate.reserve(candidate.model());
+            if (!budgetAttempt.allowed()) {
+                ladder.markBudgetEliminated();
+                if (isTarget) {
+                    throw budgetExhausted(ladder, budgetGate);
+                }
+                ProviderCallOutcome oc = new ProviderCallOutcome.BudgetReserved(candidate.model());
+                attemptBookkeeping(oc, candidate, decided, outcome);
+                Optional<RouteCandidate> hop = fallbackLadder.next(ladder, oc);
+                if (hop.isEmpty()) {
+                    throw terminalError(ladder, dirs, lastFailure, budgetGate);
+                }
+                candidate = hop.get();
+                continue;
+            }
             LlmProvider provider = providerByName(candidate.providerName());
             ProviderCallOutcome callOutcome;
             if (provider == null) {
+                budgetAttempt.release();
                 log.warn("[ladder] candidate {} references unknown provider '{}' — advancing",
                         candidate.id(), candidate.providerName());
                 callOutcome = ProviderCallOutcome.classify(
@@ -292,15 +330,23 @@ public class ModelRouter {
                                 response.usage().promptTokens(), response.usage().completionTokens());
                     }
                     // Reward-attribution invariant: the reward lands on the arm that ACTUALLY served.
+                    // RT-3 (REQ-S7-04): re-base the reward cost-baseline to the SERVING rung's candidates.
                     if (!candidate.id().equals(decided.armId())) {
-                        outcome.record(decided.withArm(candidate.id()));
+                        outcome.record(decided.withArm(candidate.id(),
+                                ladder.servingRungCandidateIds(candidate.id())));
                     }
+                    // B-2/B-4: charge THIS attempt's actual cost, landing on its reserving window.
+                    budgetAttempt.reconcile(promptTokensOf(response), completionTokensOf(response));
                     return response;
                 } catch (io.illg.gateway.exception.GateTwoBreachException breach) {
+                    budgetAttempt.release();
                     throw breach;   // inv. 8: NEVER laddered — a gate breach is surfaced, not recovered
                 } catch (Exception ex) {
                     lastFailure = ex;
                     callOutcome = ProviderCallOutcome.classify(ex, candidate.providerName(), candidate.model());
+                    // B-2: a failed attempt reports no usage → refund the estimate + count the unbilled
+                    // failure (a provider that partially billed a failure is beyond the adapter contract).
+                    budgetAttempt.reconcile(0L, 0L);
                     log.warn("[ladder] attempt {} ({}) failed [{}]: {}", ladder.attempts(),
                             candidate.id(), callOutcome.label(), ex.getMessage());
                 } finally {
@@ -313,10 +359,45 @@ public class ModelRouter {
             }
             Optional<RouteCandidate> hop = fallbackLadder.next(ladder, callOutcome);
             if (hop.isEmpty()) {
-                throw exhausted(ladder, dirs, lastFailure);
+                throw terminalError(ladder, dirs, lastFailure, budgetGate);
             }
             candidate = hop.get();
         }
+    }
+
+    /** REQ-S4-07 (B-7): 402 when a candidate was eliminated for BUDGET (a request more budget would
+     *  satisfy), else the S9 availability 503. */
+    private RuntimeException terminalError(FallbackLadder.LadderState ladder,
+                                           io.illg.gateway.api.RouteDirectives dirs,
+                                           Throwable lastFailure, BudgetGate budgetGate) {
+        return ladder.budgetEliminated()
+                ? budgetExhausted(ladder, budgetGate)
+                : exhausted(ladder, dirs, lastFailure);
+    }
+
+    private io.illg.gateway.exception.BudgetExhaustedException budgetExhausted(
+            FallbackLadder.LadderState ladder, BudgetGate budgetGate) {
+        return io.illg.gateway.exception.BudgetExhaustedException.of(
+                budgetGate.cheapestEstCost(ladder.attemptedModels()),
+                budgetGate.remaining().orElse(null));
+    }
+
+    private static boolean isTargetOutcome(PipelineContext pipeline) {
+        return pipeline != null && pipeline.outcome() instanceof ResolutionOutcome.Target;
+    }
+
+    /** REQ-S7-02: is this concrete model DEPRECATED per the pinned snapshot (alias-resolved)? */
+    private static boolean isDeprecated(io.illg.gateway.registry.RegistrySnapshot snapshot, String model) {
+        io.illg.gateway.registry.RegistrySnapshot.ModelEntry e = snapshot.entry(model);
+        return e != null && e.lifecycle() == io.illg.gateway.registry.Lifecycle.DEPRECATED;
+    }
+
+    private static long promptTokensOf(ChatCompletionResponse response) {
+        return response.usage() != null ? response.usage().promptTokens() : 0L;
+    }
+
+    private static long completionTokensOf(ChatCompletionResponse response) {
+        return response.usage() != null ? response.usage().completionTokens() : 0L;
     }
 
     /** Failure-side bookkeeping shared by both serve paths (REQ-S9-04/07). */
@@ -326,7 +407,7 @@ public class ModelRouter {
             outcome.recordFailedAttempt(decided.withArm(candidate.id()));   // REQ-S9-07
         }
         if (callOutcome.cooldownsProvider()) {
-            cooldownCache.cooldown(candidate.providerName());
+            cooldownCache.cooldown(candidate.id());   // REQ-S7-03: cool THIS deployment, not its siblings
         }
         if (callOutcome.emitsDriftEvent()) {
             meters.counter("gateway.registry.drift_suspect", "kind", callOutcome.label()).increment();
@@ -380,10 +461,11 @@ public class ModelRouter {
      */
     private Flux<ChatChunk> streamViaGroup(ChatCompletionRequest request, ResolvedGroup group,
                                            RoutingOutcome.Capture outcome, PipelineContext pipeline,
-                                           io.illg.gateway.api.RouteDirectives directives) {
+                                           io.illg.gateway.api.RouteDirectives directives,
+                                           BudgetGate budgetGate) {
         io.illg.gateway.api.RouteDirectives dirs =
                 directives == null ? io.illg.gateway.api.RouteDirectives.DEFAULTS : directives;
-        Routed routed = routeWithCapabilityEscalation(request, group, outcome, pipeline, dirs);
+        Routed routed = routeWithCapabilityEscalation(request, group, outcome, pipeline, dirs, budgetGate);
         RoutingDecision decision = routed.decision();
         RoutingOutcome decided = routed.decided();
         FallbackLadder.LadderState ladder =
@@ -395,8 +477,9 @@ public class ModelRouter {
         // chunk, the ladder is closed (headers + 200 are committed at the client).
         java.util.concurrent.atomic.AtomicBoolean firstChunkEmitted =
                 new java.util.concurrent.atomic.AtomicBoolean(false);
-        return streamAttempt(request, decision.candidate(), decided, outcome, pipeline, dirs,
-                ladder, firstChunkEmitted, null);
+        // defer so the FIRST attempt's budget reserve fires at subscribe (not Flux assembly).
+        return Flux.defer(() -> streamAttempt(request, decision.candidate(), decided, outcome, pipeline,
+                dirs, ladder, firstChunkEmitted, null, budgetGate));
     }
 
     /** One streaming attempt; recurses (lazily, via defer) onto the next ladder hop on a
@@ -407,18 +490,31 @@ public class ModelRouter {
                                           io.illg.gateway.api.RouteDirectives dirs,
                                           FallbackLadder.LadderState ladder,
                                           java.util.concurrent.atomic.AtomicBoolean firstChunkEmitted,
-                                          Throwable previousFailure) {
+                                          Throwable previousFailure, BudgetGate budgetGate) {
+        // Per-attempt budget reserve (REQ-S4-02/B-1), at subscribe (this method is deferred).
+        BudgetGate.Attempt budgetAttempt = budgetGate.reserve(candidate.model());
+        if (!budgetAttempt.allowed()) {
+            ladder.markBudgetEliminated();
+            if (isTargetOutcome(pipeline)) {
+                return Flux.error(budgetExhausted(ladder, budgetGate));
+            }
+            return hopOrFail(request, new ProviderCallOutcome.BudgetReserved(candidate.model()),
+                    candidate, decided, outcome, pipeline, dirs, ladder, firstChunkEmitted,
+                    previousFailure, budgetGate);
+        }
         LlmProvider provider = providerByName(candidate.providerName());
         if (provider == null) {
+            budgetAttempt.release();
             ProviderCallOutcome oc = ProviderCallOutcome.classify(
                     new RuntimeException("unknown provider '" + candidate.providerName() + "'"),
                     candidate.providerName(), candidate.model());
             return hopOrFail(request, oc, candidate, decided, outcome, pipeline, dirs, ladder,
-                    firstChunkEmitted, previousFailure);
+                    firstChunkEmitted, previousFailure, budgetGate);
         }
         try {
             gateTwo(candidate, pipeline);   // inv. 8 — per attempt, strictly pre-subscribe
         } catch (io.illg.gateway.exception.GateTwoBreachException breach) {
+            budgetAttempt.release();
             return Flux.error(breach);      // never laddered (surfaced, not recovered)
         }
         CircuitBreaker cb = cbRegistry.circuitBreaker(provider.name());
@@ -436,26 +532,32 @@ public class ModelRouter {
                     startNanos.set(System.nanoTime());
                 })
                 .doOnNext(chunk -> {
-                    if (firstChunkEmitted.compareAndSet(false, true)
-                            && !attempt.id().equals(decided.armId())) {
-                        // The serving arm is the one whose first chunk reached the client.
-                        outcome.record(decided.withArm(attempt.id()));
+                    if (firstChunkEmitted.compareAndSet(false, true)) {
+                        // The serving arm is the one whose first chunk reached the client. Its budget
+                        // reconcile DEFERS to stream completion (B-3): the controller has the tally.
+                        if (!attempt.id().equals(decided.armId())) {
+                            outcome.record(decided.withArm(attempt.id(),           // RT-3 (REQ-S7-04)
+                                    ladder.servingRungCandidateIds(attempt.id())));
+                        }
+                        budgetAttempt.markServingDeferred();
                     }
                 })
                 .doFinally(signal -> deploymentRegistry.finished(
                         attempt.id(), millisSince(startNanos.get()), signal == SignalType.ON_COMPLETE))
                 .onErrorResume(ex -> {
                     if (firstChunkEmitted.get()) {
-                        // Post-first-chunk: the boundary is closed. The controller's error
-                        // callback owns the in-band event + the serving-arm penalty.
+                        // Post-first-chunk: the boundary is closed. The controller's error callback owns
+                        // the in-band event + the serving-arm penalty; budget reconciles via the deferred
+                        // serving attempt at stream completion.
                         return Flux.error(ex);
                     }
+                    budgetAttempt.release();   // pre-first-byte failure of THIS attempt → refund estimate
                     ProviderCallOutcome oc = ProviderCallOutcome.classify(
                             ex, attempt.providerName(), attempt.model());
                     log.warn("[ladder/stream] attempt {} ({}) failed pre-first-byte [{}]: {}",
                             ladder.attempts(), attempt.id(), oc.label(), ex.getMessage());
                     return hopOrFail(request, oc, attempt, decided, outcome, pipeline, dirs,
-                            ladder, firstChunkEmitted, ex);
+                            ladder, firstChunkEmitted, ex, budgetGate);
                 });
     }
 
@@ -466,17 +568,17 @@ public class ModelRouter {
                                       io.illg.gateway.api.RouteDirectives dirs,
                                       FallbackLadder.LadderState ladder,
                                       java.util.concurrent.atomic.AtomicBoolean firstChunkEmitted,
-                                      Throwable failure) {
+                                      Throwable failure, BudgetGate budgetGate) {
         attemptBookkeeping(oc, failed, decided, outcome);
         if (!oc.advancesLadder()) {
             return Flux.error(asRuntime(oc.cause()));
         }
         Optional<RouteCandidate> hop = fallbackLadder.next(ladder, oc);
         if (hop.isEmpty()) {
-            return Flux.error(exhausted(ladder, dirs, failure));
+            return Flux.error(terminalError(ladder, dirs, failure, budgetGate));
         }
         return Flux.defer(() -> streamAttempt(request, hop.get(), decided, outcome, pipeline,
-                dirs, ladder, firstChunkEmitted, failure));
+                dirs, ladder, firstChunkEmitted, failure, budgetGate));
     }
 
     /** The routing decision's full result: the filtered candidate set, the strategy's decision,
@@ -500,12 +602,13 @@ public class ModelRouter {
      */
     private Routed routeWithCapabilityEscalation(ChatCompletionRequest request, ResolvedGroup group,
                                                  RoutingOutcome.Capture outcome, PipelineContext pipeline,
-                                                 io.illg.gateway.api.RouteDirectives directives) {
+                                                 io.illg.gateway.api.RouteDirectives directives,
+                                                 BudgetGate budgetGate) {
         Set<String> visited = new HashSet<>();
         visited.add(group.name());
         while (true) {
             try {
-                return route(request, group, outcome, pipeline, directives);
+                return route(request, group, outcome, pipeline, directives, budgetGate);
             } catch (ModelCapabilityException capabilityGap) {
                 ResolvedGroup up = candidateResolver.escalationTarget(group.name()).orElse(null);
                 if (up == null || !visited.add(up.name())) {
@@ -520,7 +623,7 @@ public class ModelRouter {
 
     private Routed route(ChatCompletionRequest request, ResolvedGroup group,
                          RoutingOutcome.Capture outcome, PipelineContext pipeline,
-                         io.illg.gateway.api.RouteDirectives directives) {
+                         io.illg.gateway.api.RouteDirectives directives, BudgetGate budgetGate) {
         return tracing.in("route", span -> {
             List<RouteCandidate> filtered =
                     filterChain.apply(group.candidates(), new RouteContext(request, request.model(), pipeline));
@@ -539,6 +642,15 @@ public class ModelRouter {
                     selectable = ofTarget;
                 }
             }
+            // REQ-S4-01: reduce a RouteSet to the affordable subset, cheapest-first (best-effort; the
+            // per-attempt reserve is the gate). A Target is not filtered — one price; unaffordable is an
+            // honest 402 at reserve time. An empty affordable set leaves the full set (the reserve loop
+            // then eliminates each for budget → terminal 402, B-7).
+            List<RouteCandidate> affordable = budgetGate.filterAffordable(
+                    selectable, isTargetOutcome(pipeline));
+            if (!affordable.isEmpty()) {
+                selectable = affordable;
+            }
             // REQ-S9-09: preference is an ORDERING within E(r) — stable sort over the selectable
             // set (affects order-sensitive strategies; weighted/bandit sampling is unaffected;
             // never excludes, never widens).
@@ -546,6 +658,15 @@ public class ModelRouter {
                 selectable = selectable.stream()
                         .sorted(fallbackLadder.preferenceComparator(
                                 directives.preference(), pipeline.snapshot()))
+                        .toList();
+            }
+            // REQ-S7-02: stamp each candidate with its lifecycle deprecation from the pinned snapshot, so
+            // the bandit deprioritizes (never excludes) a DEPRECATED deployment at SELECTION — a policy
+            // weight on choice, never a reward term (REQ-S7-01). No snapshot → nothing stamped (ACTIVE).
+            if (pipeline != null && pipeline.snapshot() != null) {
+                io.illg.gateway.registry.RegistrySnapshot snap = pipeline.snapshot();
+                selectable = selectable.stream()
+                        .map(c -> c.withDeprecated(isDeprecated(snap, c.model())))
                         .toList();
             }
             Advised advised = advise(group, request, selectable);

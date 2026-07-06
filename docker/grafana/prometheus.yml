@@ -2,6 +2,10 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
 
+# S8 (REQ-S8-02): routing/pipeline invariant alert rules — evaluated every evaluation_interval.
+rule_files:
+  - /etc/prometheus/alert-rules.yml
+
 scrape_configs:
   - job_name: 'gateway'
     static_configs:

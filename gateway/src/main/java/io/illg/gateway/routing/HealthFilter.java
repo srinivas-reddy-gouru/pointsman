@@ -54,8 +54,8 @@ public class HealthFilter implements RouteFilter {
     @Override
     public List<RouteCandidate> apply(List<RouteCandidate> candidates, RouteContext context) {
         List<RouteCandidate> healthy = candidates.stream()
-                .filter(c -> !isBreakerOpen(c.providerName())
-                          && !cooldownCache.isOnCooldown(c.providerName()))
+                .filter(c -> !isBreakerOpen(c.providerName())              // breaker stays per-PROVIDER (5xx)
+                          && !cooldownCache.isOnCooldown(c.id()))          // cooldown per-DEPLOYMENT (429, REQ-S7-03)
                 .toList();
 
         if (healthy.isEmpty()) {

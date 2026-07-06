@@ -35,6 +35,21 @@ public final class LinTSSampling {
     /** Samples θ̃ per candidate and returns the argmax-score arm id. */
     public static String select(RandomGenerator rng, List<String> candidates,
                                 Map<String, Arm> arms, double[] x, double v) {
+        return select(rng, candidates, arms, x, v, arm -> 1.0);
+    }
+
+    /**
+     * REQ-S7-01/02 overload: a per-arm <b>selection weight</b> (the deprecated-penalty, default 0.5)
+     * applied to the LinTS score. Unlike Thompson's θ ∈ [0,1], a LinTS score is an unbounded real
+     * (θ̃ᵀx), so a MULTIPLIER would be unsound (halving a negative score raises it). The correct analog
+     * is <b>additive in log-space</b>: {@code score += ln(w)}. ln(w) &lt; 0 for w &lt; 1 monotonically
+     * lowers <em>every</em> score, ln(1) = 0 is a no-op (the parity gate still holds — a weight of 1.0
+     * everywhere is byte-identical to plain {@code select}), and a finite subtraction never excludes a
+     * sole arm. The sampled θ̃ and the published state are untouched: policy shapes choice, never reward.
+     */
+    public static String select(RandomGenerator rng, List<String> candidates,
+                                Map<String, Arm> arms, double[] x, double v,
+                                java.util.function.Function<String, Double> selectionWeight) {
         String best = null;
         double bestScore = Double.NEGATIVE_INFINITY;
         int d = x.length;
@@ -53,6 +68,7 @@ public final class LinTSSampling {
                 }
                 score += (arm.theta()[i] + v * lz) * x[i];
             }
+            score += Math.log(selectionWeight.apply(armId));   // policy weight, additive in log-space
             if (score > bestScore) {
                 bestScore = score;
                 best = armId;

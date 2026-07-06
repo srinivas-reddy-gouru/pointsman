@@ -83,7 +83,7 @@ public class LearnedWeightsAdvisor {
         for (int i = 0; i < candidates.size(); i++) {
             RouteCandidate c = candidates.get(i);
             int weight = Math.max(1, (int) Math.round(WEIGHT_SCALE * means[i] / total));
-            learned.add(new RouteCandidate(c.id(), c.providerName(), c.model(), weight));
+            learned.add(new RouteCandidate(c.id(), c.providerName(), c.model(), weight, c.deprecated()));
         }
         engaged.increment();
         log.debug("[learned-weights] key={} weights={}", samplingKey,

@@ -156,6 +156,16 @@ public class GatewayExceptionHandler {
                 && denied.allowedModels() != null && !denied.allowedModels().isEmpty()) {
             addErrorDetail(response, "allowed_models", denied.allowedModels());
         }
+        // REQ-S4-07 (B-7): the 402 carries the cheapest eligible price + the tightest remaining balance,
+        // so a caller sees exactly how short the budget fell (both nullable → only present when known).
+        if (ex instanceof io.illg.gateway.exception.BudgetExhaustedException budget) {
+            if (budget.cheapestPrice() != null) {
+                addErrorDetail(response, "cheapest_price", budget.cheapestPrice().toPlainString());
+            }
+            if (budget.remainingBalance() != null) {
+                addErrorDetail(response, "remaining_balance", budget.remainingBalance().toPlainString());
+            }
+        }
         return response;
     }
 

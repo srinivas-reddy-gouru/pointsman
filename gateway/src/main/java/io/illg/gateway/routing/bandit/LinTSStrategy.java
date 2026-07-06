@@ -45,16 +45,20 @@ public class LinTSStrategy implements RoutingStrategy {
     private final WeightedRandomStrategy fallback;
     private final io.illg.gateway.routing.DecisionLogger decisionLogger;
     private final double v;
+    /** REQ-S7-02: the DEPRECATED-arm selection penalty (shared config with the Thompson bandit). */
+    private final double deprecatedPenalty;
     private final Counter posteriorDecisions;
     private final Counter uniformPriorDecisions;
 
     public LinTSStrategy(BanditParametersRegistry parameters, WeightedRandomStrategy fallback,
                          MeterRegistry meters, io.illg.gateway.routing.DecisionLogger decisionLogger,
-                         @Value("${illg.bandit.lints.v:0.5}") double v) {
+                         @Value("${illg.bandit.lints.v:0.5}") double v,
+                         @Value("${illg.routing.deprecated-weight-penalty:0.5}") double deprecatedPenalty) {
         this.parameters = parameters;
         this.fallback = fallback;
         this.decisionLogger = decisionLogger;
         this.v = v;
+        this.deprecatedPenalty = deprecatedPenalty;
         this.posteriorDecisions = Counter.builder("gateway.lints.decisions")
                 .tag("provenance", BanditStrategy.PROVENANCE_POSTERIOR)
                 .description("LinTS decisions sampled from published state").register(meters);
@@ -88,7 +92,10 @@ public class LinTSStrategy implements RoutingStrategy {
             double[] x = LinTSFeatures.vector(taskType, Math.log(Math.max(1, tokens)));
 
             List<String> armIds = candidates.stream().map(RouteCandidate::id).toList();
-            String chosenId = LinTSSampling.select(ThreadLocalRandom.current(), armIds, published, x, v);
+            // REQ-S7-02: DEPRECATED arms carry a selection penalty (additive in log-space for the
+            // unbounded LinTS score) applied AROUND the parity-tested draw — the state is never touched.
+            String chosenId = LinTSSampling.select(ThreadLocalRandom.current(), armIds, published, x, v,
+                    DeprecationPenalty.selectionWeight(candidates, deprecatedPenalty));
             RouteCandidate chosen = candidates.stream()
                     .filter(c -> c.id().equals(chosenId))
                     .findFirst()

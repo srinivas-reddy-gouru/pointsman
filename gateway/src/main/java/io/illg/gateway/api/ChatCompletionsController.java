@@ -26,6 +26,8 @@ import io.illg.gateway.ratelimit.RateLimitDeniedException;
 import io.illg.gateway.ratelimit.RateLimitGateway;
 import io.illg.gateway.ratelimit.RateLimitLease;
 import io.illg.gateway.ratelimit.TokenEstimator;
+import io.illg.gateway.ratelimit.BudgetGate;
+import io.illg.gateway.ratelimit.RequestBudgetGate;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -124,6 +126,11 @@ public class ChatCompletionsController {
     private final io.micrometer.core.instrument.MeterRegistry meters;
     private final ResolutionPolicy.UnknownModel globalUnknownModel;
     private final ResolutionPolicy.OnDenied globalOnDenied;
+    // Slice ③ (S4): the per-attempt budget seam. AffordabilityFilter is always present; the budget
+    // dimension + oracle are Redis-gated (absent → gate is NONE, matching the no-rate-limit path).
+    private final io.illg.gateway.ratelimit.AffordabilityFilter affordabilityFilter;
+    private final ObjectProvider<io.illg.gateway.ratelimit.BudgetDimension> budgetDimension;
+    private final ObjectProvider<io.illg.gateway.ratelimit.BudgetOracle> budgetOracle;
 
     public ChatCompletionsController(ModelRouter router,
                                      io.illg.gateway.exception.ProviderExceptionMapper exceptionMapper,
@@ -143,6 +150,9 @@ public class ChatCompletionsController {
                                      io.illg.gateway.identity.EffectiveAllowSetCalculator allowSetCalculator,
                                      io.illg.gateway.routing.RequirementsExtractor requirementsExtractor,
                                      io.micrometer.core.instrument.MeterRegistry meters,
+                                     io.illg.gateway.ratelimit.AffordabilityFilter affordabilityFilter,
+                                     ObjectProvider<io.illg.gateway.ratelimit.BudgetDimension> budgetDimension,
+                                     ObjectProvider<io.illg.gateway.ratelimit.BudgetOracle> budgetOracle,
                                      @Value("${illg.resolution.unknown-model:fallback-to-allowed}") String unknownModel,
                                      @Value("${illg.resolution.on-denied:reject}") String onDenied,
                                      @Value("${illg.ratelimit.budget.price-per-1k-tokens:0.0}") BigDecimal pricePer1kTokens) {
@@ -164,6 +174,9 @@ public class ChatCompletionsController {
         this.allowSetCalculator    = allowSetCalculator;
         this.requirementsExtractor = requirementsExtractor;
         this.meters                = meters;
+        this.affordabilityFilter   = affordabilityFilter;
+        this.budgetDimension       = budgetDimension;
+        this.budgetOracle          = budgetOracle;
         this.globalUnknownModel    = ResolutionPolicy.UnknownModel.parse(unknownModel,
                 ResolutionPolicy.UnknownModel.FALLBACK_TO_ALLOWED);
         this.globalOnDenied        = ResolutionPolicy.OnDenied.parse(onDenied,
@@ -303,6 +316,12 @@ public class ChatCompletionsController {
             }
         }
 
+        // ── S4: the per-attempt budget gate (REQ-S4-01/02). Reserve moved OUT of admit() and into the
+        // ladder — this gate filters a RouteSet to the affordable subset (cheapest-first) and reserves per
+        // attempt against the picked model's price. NONE when there's no identity or Redis budget is off.
+        final BudgetGate budgetGate = buildBudgetGate(bundle, requirements, snapshot,
+                request, request.isStreaming() ? "stream" : "chat");
+
         // Per-request guardrail skip list (X-Guardrails). resolveOverride gates it behind the operator
         // opt-out flag, so an untrusted caller can't bypass guardrails when it's not allowed.
         GuardrailOverride gOverride = guardrailService.resolveOverride(GuardrailOverride.parse(guardrailsHeader));
@@ -329,7 +348,7 @@ public class ChatCompletionsController {
                 ChatCompletionResponse full;
                 try {
                     full = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
-                            servletResponse, gOverride, allHeaders, routing, pipeline, directives);
+                            servletResponse, gOverride, allHeaders, routing, pipeline, directives, budgetGate);
                 } catch (RuntimeException e) {
                     reportAttemptFailures(routing);   // REQ-S9-07: each FAILED arm, never a bystander
                     throw e;
@@ -354,10 +373,10 @@ public class ChatCompletionsController {
                 }
                 servletResponse.setHeader("X-Cache", "MISS");
                 return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, lease, bundle, allHeaders,
-                        routing, pipeline, directives, servletResponse);
+                        routing, pipeline, directives, budgetGate, servletResponse);
             }
             return buildSseEmitter(req, null, null, null, null, lease, bundle, allHeaders,
-                    routing, pipeline, directives, servletResponse);
+                    routing, pipeline, directives, budgetGate, servletResponse);
         }
 
         log.debug("sync request model={}", req.model());
@@ -367,7 +386,7 @@ public class ChatCompletionsController {
             ChatCompletionResponse response;
             try {
                 response = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
-                        servletResponse, gOverride, allHeaders, routing, pipeline, directives);
+                        servletResponse, gOverride, allHeaders, routing, pipeline, directives, budgetGate);
             } catch (RuntimeException e) {
                 reportAttemptFailures(routing);   // REQ-S9-07: each FAILED arm, never a bystander
                 throw e;
@@ -487,7 +506,8 @@ public class ChatCompletionsController {
                                                    Map<String, String> requestHeaders,
                                                    RoutingOutcome.Capture routing,
                                                    PipelineContext pipeline,
-                                                   RouteDirectives directives) {
+                                                   RouteDirectives directives,
+                                                   BudgetGate budgetGate) {
         CacheResult cached = cacheService.lookup(req, tenantId, cc, tempMode, ctxMode);
         if (cached.hit()) {
             setCacheHeaders(servletResponse, cached);
@@ -499,8 +519,32 @@ public class ChatCompletionsController {
         // reward), the same semantics the ThreadLocal had, now by explicit construction.
         return cacheService.computeWithSingleFlight(req, tenantId, cc, tempMode, ctxMode,
                 () -> guardrailService.applyOutput(
-                        router.complete(req, requestHeaders, routing, pipeline, directives),
+                        router.complete(req, requestHeaders, routing, pipeline, directives, budgetGate),
                         req, tenantId, gOverride));
+    }
+
+    /**
+     * S4: build the request-scoped {@link BudgetGate}. {@link BudgetGate#NONE} (filters nothing, reserves
+     * nothing) unless there's an identity AND Redis budget enforcement is live — the {@link
+     * io.illg.gateway.ratelimit.BudgetDimension} bean present. The tightest remaining balance is read once
+     * here (best-effort, for the 402 body); the per-attempt reserve is the real gate (REQ-S4-02).
+     */
+    private BudgetGate buildBudgetGate(IdentityBundle bundle, Requirements requirements,
+                                       RegistrySnapshot snapshot, ChatCompletionRequest request,
+                                       String requestType) {
+        if (bundle == null) {
+            return BudgetGate.NONE;                      // no identity → nothing to charge against
+        }
+        io.illg.gateway.ratelimit.BudgetDimension budget = budgetDimension.getIfAvailable();
+        if (budget == null) {
+            return BudgetGate.NONE;                      // Redis budget off (dev / H2) → no per-attempt reserve
+        }
+        io.illg.gateway.ratelimit.BudgetOracle oracle = budgetOracle.getIfAvailable();
+        java.util.Optional<BigDecimal> tightest = oracle != null
+                ? oracle.tightestRemaining(bundle) : java.util.Optional.empty();
+        return new RequestBudgetGate(budget, affordabilityFilter, meters, bundle, requirements, snapshot,
+                requestType, tokenEstimator.promptEstimate(request), tokenEstimator.outputEstimate(request),
+                tightest);
     }
 
     private static void setCacheHeaders(jakarta.servlet.http.HttpServletResponse servletResponse, CacheResult cached) {
@@ -722,6 +766,7 @@ public class ChatCompletionsController {
                                        RateLimitLease lease, IdentityBundle bundle, Map<String, String> requestHeaders,
                                        RoutingOutcome.Capture routing, PipelineContext pipeline,
                                        RouteDirectives directives,
+                                       BudgetGate budgetGate,
                                        jakarta.servlet.http.HttpServletResponse servletResponse) {
         SseEmitter emitter       = new SseEmitter(sseTimeoutMs);
         AtomicLong startMs       = new AtomicLong(System.currentTimeMillis());
@@ -761,7 +806,7 @@ public class ChatCompletionsController {
         // separate trace (found by the shape test's first run). The automatic-propagation hook
         // (OtelTracingConfig) is the blanket; this is the deterministic belt.
         reactor.core.publisher.Flux<io.illg.gateway.api.dto.ChatChunk> streamFlux =
-                router.stream(request, requestHeaders, routing, pipeline, directives).contextCapture();
+                router.stream(request, requestHeaders, routing, pipeline, directives, budgetGate).contextCapture();
         final RoutingOutcome streamOutcome = routing.get();
         final long streamBanditStart = streamOutcome != null && streamOutcome.decisionId() != null
                 ? streamOutcome.callStartMs() : startMs.get();
@@ -782,6 +827,16 @@ public class ChatCompletionsController {
                     if (lease != null) {
                         lease.reconcile(tokens, cost);   // real usage on complete; partial on abort/error
                         lease.release();
+                    }
+                    // B-3: reconcile the SERVING attempt's budget with the real token tally. On a clean
+                    // finish that's the provider's usage; on an abort with no provider usage, tally the
+                    // partial stream locally (chars/4) so a truncated stream still charges — never free.
+                    if (assembled != null && assembled.usage() != null) {
+                        budgetGate.reconcileServing(assembled.usage().promptTokens(),
+                                assembled.usage().completionTokens());
+                    } else {
+                        long partialCompletion = accumulator != null ? accumulator.estimatedCompletionTokens() : 0L;
+                        budgetGate.reconcileServing(tokenEstimator.promptEstimate(request), partialCompletion);
                     }
                     if (assembled != null) {
                         recordNewPathUsage(bundle, assembled, cost, false, streamTraceId);   // durable ledger write (async)

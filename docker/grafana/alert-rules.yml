@@ -1,0 +1,25 @@
+# Prometheus alerting rules — routing/pipeline invariants (S8, REQ-S8-02).
+#
+# These fire on metrics the gateway already emits; no new instrumentation. The evaluation cadence is
+# prometheus.yml's global evaluation_interval (15s).
+groups:
+  - name: gateway-invariants
+    rules:
+      # REQ-S8-02 — Gate-2 routing invariant breach. The gateway emits Micrometer counter
+      # `gateway.invariant_breach` (Prometheus: gateway_invariant_breach_total) and returns 500 whenever a
+      # candidate that is out-of-set / RETIRED / incapable reaches dispatch (inv. 8). This must NEVER
+      # happen in a correct build — a single occurrence is page-worthy. Correlate with the gateway ERROR
+      # log marker "GATE 2 FIRED" for the offending candidate + requested model.
+      - alert: GatewayInvariantBreach
+        expr: increase(gateway_invariant_breach_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          component: routing
+        annotations:
+          summary: "Gate-2 routing invariant breach on {{ $labels.instance }}"
+          description: >
+            gateway_invariant_breach_total increased in the last 5m — a routing bug produced an
+            out-of-set/RETIRED/incapable deployment that reached dispatch (the request was refused with
+            500). Grep the gateway ERROR log for "GATE 2 FIRED" to find the candidate and requested model.
+          runbook: "docs/request-pipeline-design.md#stage-8"
