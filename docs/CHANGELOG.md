@@ -4,6 +4,19 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — Hardening 2b (TIME axis)
+
+### Changed — mid-stream idle timeout on streaming responses (NG-1)
+
+- A streaming response that goes **silent for longer than `illg.streaming.stream-idle-timeout-ms`
+  (default 45s) after its first chunk** is now terminated with an in-band SSE error event
+  (`provider_timeout`), instead of being held open until the coarse 5-minute total SSE timeout.
+  The idle window **resets on every chunk**, so normal inter-chunk pacing is unaffected — only a
+  genuine mid-stream stall trips it. Set to `0` to disable.
+- Pre-first-byte behavior is **unchanged**: a stream that never produces a first chunk is still the
+  fallback ladder's concern (`illg.fallback.stream-first-chunk-timeout-ms`), and a committed stream
+  is never re-routed to another model after its first chunk.
+
 ## Unreleased — Pipeline slice ② (S9 fallback ladder + S10 transparency contract)
 
 ### Added — caller routing directives and `service_tier` passthrough

@@ -247,6 +247,17 @@ illg:
     # failures arrive in-band as an SSE error event).
     stream-first-chunk-timeout-ms: 10000
 
+  # ── Streaming (SSE) response timeouts ──
+  streaming:
+    # Total wall-clock budget for a streaming response (the SseEmitter ceiling) — absolute, not per-chunk.
+    sse-timeout-ms: 300000            # 5 minutes
+    # Mid-stream IDLE timeout (NG-1, hardening 2b): AFTER the first chunk commits, if no chunk arrives
+    # within this window the stream is a stall, not pacing — terminate it through the in-band SSE error
+    # path (partial usage reconciled, serving arm penalized), instead of holding the socket open until
+    # sse-timeout-ms fires. Resets on each chunk; well under the total. 0 disables. Pre-first-byte is the
+    # fallback ladder's boundary (fallback.stream-first-chunk-timeout-ms above), never this.
+    stream-idle-timeout-ms: 45000     # 45 seconds
+
   # ── Observability: OTel-GenAI tracing (docs/observability-model.md) ──
   observability:
     otel:

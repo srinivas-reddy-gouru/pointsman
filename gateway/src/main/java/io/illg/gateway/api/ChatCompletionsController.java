@@ -41,6 +41,7 @@ import io.illg.gateway.routing.RoutingMode;
 import io.illg.gateway.registry.ModelRegistry;
 import io.illg.gateway.tenancy.UsageRecorder;
 import io.illg.gateway.streaming.StreamAccumulator;
+import io.illg.gateway.streaming.StreamIdleTimeout;
 import io.illg.gateway.streaming.StreamingCacheReplayer;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
@@ -110,6 +111,7 @@ public class ChatCompletionsController {
     private final ProviderCallLogger     auditLogger;
     private final CacheService           cacheService;
     private final StreamingCacheReplayer streamReplayer;
+    private final StreamIdleTimeout      streamIdleTimeout;   // NG-1: mid-stream idle timeout (TIME axis)
     private final GuardrailService       guardrailService;
     private final UsageRecorder          usageRecorder;
     private final boolean                streamingCacheEnabled;
@@ -139,6 +141,7 @@ public class ChatCompletionsController {
                                      ProviderCallLogger auditLogger,
                                      CacheService cacheService,
                                      StreamingCacheReplayer streamReplayer,
+                                     StreamIdleTimeout streamIdleTimeout,
                                      GuardrailService guardrailService,
                                      UsageRecorder usageRecorder,
                                      @Value("${illg.cache.streaming.enabled:true}") boolean streamingCacheEnabled,
@@ -163,6 +166,7 @@ public class ChatCompletionsController {
         this.auditLogger           = auditLogger;
         this.cacheService          = cacheService;
         this.streamReplayer        = streamReplayer;
+        this.streamIdleTimeout     = streamIdleTimeout;
         this.guardrailService      = guardrailService;
         this.usageRecorder         = usageRecorder;
         this.streamingCacheEnabled = streamingCacheEnabled;
@@ -817,8 +821,13 @@ public class ChatCompletionsController {
         // ThreadLocal), and without this capture the provider span starts as an ORPHAN root in a
         // separate trace (found by the shape test's first run). The automatic-propagation hook
         // (OtelTracingConfig) is the blanket; this is the deterministic belt.
+        // NG-1: wrap with the mid-stream idle timeout (post-first-chunk only). A stall past the idle window
+        // surfaces as onError HERE (downstream of the ladder) → the error consumer's existing terminal path
+        // (in-band SSE error + serving-arm penalty + partial reconcile) — never a re-route/model switch.
         reactor.core.publisher.Flux<io.illg.gateway.api.dto.ChatChunk> streamFlux =
-                router.stream(request, requestHeaders, routing, pipeline, directives, budgetGate).contextCapture();
+                streamIdleTimeout.apply(
+                        router.stream(request, requestHeaders, routing, pipeline, directives, budgetGate).contextCapture(),
+                        request.model());
         final RoutingOutcome streamOutcome = routing.get();
         final long streamBanditStart = streamOutcome != null && streamOutcome.decisionId() != null
                 ? streamOutcome.callStartMs() : startMs.get();
