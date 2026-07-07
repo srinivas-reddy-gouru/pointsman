@@ -103,7 +103,15 @@ class RewardDispatchQueueTest {
         }
         assertThat(meters.get("gateway.bandit.rewards.queue.depth").gauge().value())
                 .isLessThanOrEqualTo(CAPACITY);
-        assertThat(droppedCount("overflow")).isEqualTo(overflowDrops + 100);
+        // Deterministic total (H-③-1, was a freed-slot flake): assert the ABSOLUTE overflow count, not a
+        // delta off the mid-flood snapshot. The consumer's single take() frees one queue slot at a
+        // non-deterministic instant, so the second flood drops 99-or-100 (that one slot floats) — but the
+        // END state is invariant: admitted = CAPACITY queued + exactly 1 in delivery (the hung learner
+        // holds it), so overflow = offered - CAPACITY - 1 regardless of interleaving.
+        long totalOffered = flood + 100;
+        assertThat(droppedCount("overflow"))
+                .as("sustained flood stays bounded: offered(%d) - capacity(%d) - 1 in delivery", totalOffered, CAPACITY)
+                .isEqualTo((double) (totalOffered - CAPACITY - 1));
 
         learnerHung.countDown();                       // learner recovers → admitted work delivers
         reporter.awaitIdle(Duration.ofSeconds(10));
