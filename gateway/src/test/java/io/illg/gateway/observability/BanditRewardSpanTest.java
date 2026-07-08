@@ -142,6 +142,54 @@ class BanditRewardSpanTest {
                 .as("a cache hit learns nothing — no reward span").isTrue();
     }
 
+    /**
+     * O-3 — the cross-service trace-continuity contract, proven AT THE WIRE: the async reward delivery
+     * (queue → dispatch thread, possibly minutes later) reaches the policy service carrying a
+     * {@code traceparent} whose trace-id IS the originating request's ({@code == X-Trace-Id}), injected
+     * automatically by the instrumented WebClient because the delivery runs inside the captured context
+     * ({@code emitInContext}). And in the tree, the reward's HTTP client span nests UNDER
+     * {@code bandit.reward} (the O-3 scoping fix) — so a policy service running OTel auto-instrumentation
+     * continues the request's trace with its decision math (the plan-doc §5 contract).
+     *
+     * <p><b>Mutation (flip-to-red):</b> deliver outside the captured context (null the
+     * {@code p.traceContext()} argument at {@code RewardReporter}'s {@code emitInContext} call) — the
+     * reward call roots a foreign trace (or none) → the trace-id equality here reddens.
+     */
+    @Test
+    void rewardDeliveryCarriesTheOriginatingTraceAcrossTheWireToThePolicyService() {
+        ResponseEntity<String> res = chat("Cross-service continuity, uniquely.");
+        String xTraceId = res.getHeaders().getFirst("X-Trace-Id");
+        assertThat(xTraceId).as("the request returned its trace id (§10a)").isNotNull();
+        rewardReporter.awaitIdle(Duration.ofSeconds(5));
+
+        // The WIRE: the policy service received the originating request's trace.
+        List<com.github.tomakehurst.wiremock.verification.LoggedRequest> rewardCalls = policyMock.findAll(
+                com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor(
+                        urlPathEqualTo("/policy/reward")));
+        assertThat(rewardCalls).as("the reward was delivered").isNotEmpty();
+        String traceparent = rewardCalls.get(0).getHeader("traceparent");
+        assertThat(traceparent)
+                .as("traceparent injected on the reward call (automatic — instrumented WebClient in scope)")
+                .isNotNull();
+        assertThat(traceparent.split("-")[1])
+                .as("SAME trace-id: the learner stitches into the request's trace, not a foreign one")
+                .isEqualTo(xTraceId);
+
+        // The TREE: the reward's HTTP client span nests UNDER bandit.reward, same trace.
+        List<SpanData> spans = OtelTestSpanConfig.awaitSpan(
+                s -> s.getName().equals("bandit.reward"), Duration.ofSeconds(5));
+        SpanData reward = spans.stream().filter(s -> s.getName().equals("bandit.reward"))
+                .findFirst().orElseThrow();
+        assertThat(reward.getTraceId()).isEqualTo(xTraceId);
+        assertThat(spans.stream().anyMatch(s ->
+                s.getKind() == io.opentelemetry.api.trace.SpanKind.CLIENT
+                        && s.getTraceId().equals(reward.getTraceId())
+                        && s.getParentSpanContext().getSpanId().equals(
+                                reward.getSpanContext().getSpanId())))
+                .as("the reward HTTP client span is a CHILD of bandit.reward (O-3 scoping)")
+                .isTrue();
+    }
+
     private ResponseEntity<String> chat(String content) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);

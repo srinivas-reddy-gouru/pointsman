@@ -205,7 +205,10 @@ public class GatewayTracing {
         }
         try (var ignored = tracer.currentTraceContext().newScope(parent)) {
             Span span = tracer.nextSpan().name(name).start();
-            try {
+            // O-3: the emitted span goes IN SCOPE (withSpan), so instrumented client calls made by the
+            // body — the reward's POST /policy/reward — nest UNDER it and inject ITS traceparent: the
+            // policy service continues the originating request's trace, child of bandit.reward.
+            try (Tracer.SpanInScope inScope = tracer.withSpan(span)) {
                 body.accept(span);
             } catch (RuntimeException | Error e) {
                 span.error(e);
