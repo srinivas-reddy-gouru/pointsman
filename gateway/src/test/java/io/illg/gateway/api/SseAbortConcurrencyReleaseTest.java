@@ -3,8 +3,10 @@ package io.illg.gateway.api;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import io.illg.gateway.identity.IdentityBundle;
 import io.illg.gateway.identity.IdentityResolver;
+import io.illg.gateway.testkit.ResourceReleaseAssertions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -210,6 +212,75 @@ class SseAbortConcurrencyReleaseTest {
         long elapsedMs = awaitZcardZero(4_000);
         assertThat(zcard()).as("slot released promptly on ON_ERROR").isEqualTo(0L);
         assertThat(elapsedMs).isLessThan(4_000L);
+    }
+
+    /**
+     * All-exit-path matrix, SUCCESS arm (the abort + error arms are the two tests above): a stream read to
+     * completion releases the slot too. {@code assertReturnsToBaseline} is the Phase-1 tooling for exactly
+     * this — the gauge returns to baseline on THIS exit path, closing the success/error/abort matrix the
+     * suite lacked.
+     */
+    @Test
+    void successfulStreamReleasesTheConcurrencySlot() {
+        String body = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\",\"content\":\"stream please\"}],"
+                + "\"stream\":true}";
+        ResourceReleaseAssertions.assertReturnsToBaseline(
+                "concurrency slot (" + GAUGE_KEY + " ZCARD) on the SUCCESS path", this::zcard,
+                () -> {
+                    try (Socket socket = openStream(body)) {
+                        readToEnd(socket.getInputStream());   // read the whole stream through [DONE]
+                    }
+                    awaitZcardZero(4_000);                    // the doFinally release settles
+                });
+    }
+
+    /**
+     * 2d-1 soak — the streaming-slot leak class (#6404/#12685), proven CLOSED. A sustained loop of mid-stream
+     * aborts must NOT leak the concurrency slot: every abort's {@code doFinally(CANCEL)} ZREMs its entry, so
+     * the gauge shows no net growth over the loop. A generous concurrency limit lets a (broken) release leak
+     * LINEARLY rather than capping at the limit, so the growth detector sees an unmistakable slope.
+     *
+     * <p><b>Mutation (neuter {@code ConcurrencyGauge.release} ZREM):</b> each abort leaves its slot → the
+     * gauge grows to the iteration count → {@code assertNoGrowthOverIterations} reddens.
+     */
+    @Test
+    @Tag("hardening")   // launch-gate soak (~100s): pre-release tier, kept out of the inner-loop estate
+    void sustainedMidStreamAbortsDoNotLeakTheConcurrencySlot() {
+        // A generous concurrency limit so a (mutated) leak grows linearly instead of capping at the limit.
+        IdentityBundle wide = io.illg.gateway.identity.TestBundles.bundle(KEY_ID, true, null, null, null,
+                new IdentityBundle.Limits(null, null, null, 100, null),
+                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                Map.of(), List.of());
+        when(identityResolver.resolve(anyString())).thenReturn(Optional.of(wide));
+
+        assertThat(zcard()).as("baseline before the soak").isZero();
+        ResourceReleaseAssertions.assertNoGrowthOverIterations(
+                "concurrency slot (" + GAUGE_KEY + " ZCARD) over sustained mid-stream aborts", this::zcard, 12,
+                () -> { oneAbortedStream(); awaitZcardZero(2_500); });
+    }
+
+    /** Open a streaming request on a raw socket, read the first SSE chunk (slot now held), then close = abort. */
+    private void oneAbortedStream() throws Exception {
+        String body = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\",\"content\":\"abort me\"}],"
+                + "\"stream\":true}";
+        try (Socket socket = openStream(body)) {
+            readUntilFirstDataChunk(socket.getInputStream());   // slot is held here
+        }   // close mid-dribble → broken pipe → dispose → CANCEL → doFinally → release
+    }
+
+    /** POST a streaming request on a raw socket and return it open (caller reads, then closes). */
+    private Socket openStream(String body) throws Exception {
+        Socket socket = new Socket("localhost", port);
+        socket.setSoTimeout(10_000);
+        OutputStream out = socket.getOutputStream();
+        out.write(("POST /v1/chat/completions HTTP/1.1\r\n"
+                + "Host: localhost:" + port + "\r\n"
+                + "Authorization: Bearer test-key\r\n"
+                + "Content-Type: application/json\r\n"
+                + "Content-Length: " + body.getBytes(StandardCharsets.UTF_8).length + "\r\n"
+                + "\r\n" + body).getBytes(StandardCharsets.UTF_8));
+        out.flush();
+        return socket;
     }
 
     private String readToEnd(InputStream in) throws Exception {
