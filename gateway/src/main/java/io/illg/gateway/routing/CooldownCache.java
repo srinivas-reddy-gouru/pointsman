@@ -53,26 +53,36 @@ public class CooldownCache {
     private static final Logger log = LoggerFactory.getLogger(CooldownCache.class);
     private static final String KEY_PREFIX = "illg:cooldown:";
 
+    private static final long DEFAULT_JITTER_MS = 2_000;
+
     private final StringRedisTemplate redis;
     private final int cooldownSeconds;
+    private final long cooldownJitterMs;   // NEW-2 (b): spread the local-fallback re-probe window
     private final java.time.Clock clock;
 
     /** In-memory expiry map — used when Redis is absent or throws. */
     private final ConcurrentHashMap<String, Instant> localExpiry = new ConcurrentHashMap<>();
 
-    /** Test convenience — the system clock (behaviour-identical to the injected bean). */
+    /** Test convenience — the system clock + default jitter (behaviour-identical to the injected bean). */
     public CooldownCache(Optional<StringRedisTemplate> redis,
                          @Value("${illg.routing.cooldown-seconds:5}") int cooldownSeconds) {
-        this(redis, cooldownSeconds, java.time.Clock.systemUTC());
+        this(redis, cooldownSeconds, DEFAULT_JITTER_MS, java.time.Clock.systemUTC());
+    }
+
+    /** Test convenience — explicit clock, default jitter (keeps existing 3-arg constructions working). */
+    public CooldownCache(Optional<StringRedisTemplate> redis, int cooldownSeconds, java.time.Clock clock) {
+        this(redis, cooldownSeconds, DEFAULT_JITTER_MS, clock);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
     public CooldownCache(Optional<StringRedisTemplate> redis,
                          @Value("${illg.routing.cooldown-seconds:5}") int cooldownSeconds,
+                         @Value("${illg.routing.cooldown-jitter-ms:2000}") long cooldownJitterMs,
                          java.time.Clock clock) {
-        this.redis          = redis.orElse(null);
-        this.cooldownSeconds = cooldownSeconds;
-        this.clock          = clock;
+        this.redis            = redis.orElse(null);
+        this.cooldownSeconds  = cooldownSeconds;
+        this.cooldownJitterMs = cooldownJitterMs;
+        this.clock            = clock;
     }
 
     /**
@@ -92,8 +102,16 @@ public class CooldownCache {
                         deploymentId, ex.getMessage());
             }
         }
-        localExpiry.put(deploymentId, clock.instant().plusSeconds(cooldownSeconds));
-        log.info("[cooldown] {} → cooling for {}s (local)", deploymentId, cooldownSeconds);
+        // NEW-2 (b): jitter the LOCAL-fallback window so replicas that cool the same deployment during a
+        // Redis outage recover at spread-out times, not in lockstep — no synchronized re-probe herd exactly
+        // when Redis is already stressed. Jitter is local-only; the Redis path is the shared coordinator.
+        // Cap the jitter at the cooldown window itself: a 0s cooldown stays instant, and the spread never
+        // pushes recovery beyond one extra base window.
+        long jitterCeil = Math.min(cooldownJitterMs, cooldownSeconds * 1000L);
+        long jitterMs = jitterCeil <= 0 ? 0
+                : java.util.concurrent.ThreadLocalRandom.current().nextLong(jitterCeil + 1);
+        localExpiry.put(deploymentId, clock.instant().plusSeconds(cooldownSeconds).plusMillis(jitterMs));
+        log.info("[cooldown] {} → cooling for {}s (+{}ms jitter, local)", deploymentId, cooldownSeconds, jitterMs);
     }
 
     /** Test seam: clears all LOCAL cooldowns (tests run Redis-off, so this is total there).

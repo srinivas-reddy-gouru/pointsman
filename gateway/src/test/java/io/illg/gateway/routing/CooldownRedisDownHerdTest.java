@@ -6,8 +6,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import io.illg.gateway.testkit.TestClock;
 
 import java.time.Clock;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -75,5 +79,38 @@ class CooldownRedisDownHerdTest {
         assertThat(replicaC.isOnCooldown(deployment))
                 .as("NEW-2: replica C cannot see A's cooldown → it herds too (N replicas → N× the 429 pressure)")
                 .isFalse();
+    }
+
+    /**
+     * NEW-2 (b) — the bound: jitter the local-fallback cooldown window so replicas that cool the same
+     * deployment during a Redis outage recover at spread-out times, NOT in lockstep — no synchronized
+     * re-probe herd when the window elapses. Deterministic via a {@link TestClock}: 50 replicas cool at one
+     * instant, and at the midpoint of the jitter window the fleet is mixed (some recovered, some still
+     * cooling). Without the jitter they all expire at exactly {@code cooldown} → all recovered here → red.
+     */
+    @Test
+    void jitterSpreadsTheLocalFallbackCooldownSoReplicasDoNotReProbeInLockstep() {
+        StringRedisTemplate down = deadRedis();
+        TestClock clock = TestClock.atDefault();
+        int cooldownSec = 5;
+        long jitterMs = 2_000;
+        int replicas = 50;
+        String deployment = "openai:gpt-4o";
+
+        List<CooldownCache> fleet = new ArrayList<>();
+        for (int i = 0; i < replicas; i++) {
+            fleet.add(new CooldownCache(Optional.of(down), cooldownSec, jitterMs, clock));
+        }
+        // All replicas take a 429 and cool the SAME deployment at the SAME instant (Redis down → local fallback).
+        fleet.forEach(r -> r.cooldown(deployment));
+
+        // At the midpoint of the jitter window the fleet is SPREAD — some recovered, some still cooling.
+        clock.advance(Duration.ofSeconds(cooldownSec).plusMillis(jitterMs / 2));
+        long stillCooling = fleet.stream().filter(r -> r.isOnCooldown(deployment)).count();
+        assertThat(stillCooling)
+                .as("NEW-2 (b): jitter spreads local-fallback recovery — %d replicas do not re-probe in lockstep",
+                        replicas)
+                .isGreaterThan(0L)
+                .isLessThan((long) replicas);
     }
 }

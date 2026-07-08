@@ -87,6 +87,16 @@ illg:
     # from selection until it recovers. The bandit is NEVER forced: the default is weighted-random.
     default-strategy: weighted-random
 
+    # ── Per-deployment 429 cooldown (REQ-S7-03) ────────────────────────────────
+    # After a 429 from a deployment (provider:model), stop routing to it for this window, then let it
+    # back in automatically. Primary store is Redis — one 429 pauses that deployment across ALL instances.
+    # When Redis is down the cooldown falls back to instance-local state; cooldown-jitter-ms then spreads
+    # each replica's LOCAL recovery across a jittered range (capped at the window) so replicas don't
+    # re-probe a still-rate-limited deployment in lockstep (NEW-2 hardening). Jitter is local-only — the
+    # Redis path is the shared coordinator and needs none. Set jitter to 0 to disable.
+    cooldown-seconds: 5
+    cooldown-jitter-ms: 2000
+
     # ── Deprecated-model selection penalty (S7, REQ-S7-02) ─────────────────────
     # A DEPRECATED deployment is DEPRIORITIZED (never excluded) at bandit selection: its sampled
     # score is multiplied by this factor (Thompson: θ×w; LinTS: score+ln(w)). It is a SELECTION
