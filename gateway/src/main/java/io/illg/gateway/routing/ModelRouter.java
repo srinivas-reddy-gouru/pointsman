@@ -290,6 +290,13 @@ public class ModelRouter {
         boolean isTarget = isTargetOutcome(pipeline);
         Throwable lastFailure = null;
         while (true) {
+            // O-1 (G-C): each ladder attempt is its OWN child span — a fallback trace shows the failed and
+            // the serving attempt side by side, each wrapping Spring AI's provider span. try-with-resources
+            // (not in()'s lambda) because the loop body's continue/return/throw must keep working verbatim;
+            // with tracing off begin() returns the no-op handle and allocates nothing.
+            try (io.illg.gateway.observability.GatewayTracing.SpanHandle attempt = tracing.begin("attempt")) {
+            attempt.tag("illg.arm", candidate.id());
+            attempt.tag("illg.fallback.rung", String.valueOf(ladder.attempts()));
             // Per-attempt budget reserve (REQ-S4-02/B-1): the RESERVE is the gate. A lost race is a
             // BudgetReserved rung; a Target never falls cross-model on budget (402 immediately).
             BudgetGate.Attempt budgetAttempt = budgetGate.reserve(candidate.model());
@@ -299,12 +306,14 @@ public class ModelRouter {
                     throw budgetExhausted(ladder, budgetGate);
                 }
                 ProviderCallOutcome oc = new ProviderCallOutcome.BudgetReserved(candidate.model());
+                attempt.tag("illg.outcome", oc.label());
                 attemptBookkeeping(oc, candidate, decided, outcome);
                 Optional<RouteCandidate> hop = fallbackLadder.next(ladder, oc);
                 if (hop.isEmpty()) {
                     throw terminalError(ladder, dirs, lastFailure, budgetGate);
                 }
                 candidate = hop.get();
+                attempt.event("fallback.hop", "illg.fallback.to", candidate.id());
                 continue;
             }
             LlmProvider provider = providerByName(candidate.providerName());
@@ -337,9 +346,11 @@ public class ModelRouter {
                     }
                     // B-2/B-4: charge THIS attempt's actual cost, landing on its reserving window.
                     budgetAttempt.reconcile(promptTokensOf(response), completionTokensOf(response));
+                    attempt.tag("illg.served", "true");
                     return response;
                 } catch (io.illg.gateway.exception.GateTwoBreachException breach) {
                     budgetAttempt.release();
+                    attempt.error(breach);
                     throw breach;   // inv. 8: NEVER laddered — a gate breach is surfaced, not recovered
                 } catch (Exception ex) {
                     lastFailure = ex;
@@ -347,6 +358,8 @@ public class ModelRouter {
                     // B-2: a failed attempt reports no usage → refund the estimate + count the unbilled
                     // failure (a provider that partially billed a failure is beyond the adapter contract).
                     budgetAttempt.reconcile(0L, 0L);
+                    attempt.error(ex);
+                    attempt.tag("illg.outcome", callOutcome.label());
                     log.warn("[ladder] attempt {} ({}) failed [{}]: {}", ladder.attempts(),
                             candidate.id(), callOutcome.label(), ex.getMessage());
                 } finally {
@@ -362,6 +375,8 @@ public class ModelRouter {
                 throw terminalError(ladder, dirs, lastFailure, budgetGate);
             }
             candidate = hop.get();
+            attempt.event("fallback.hop", "illg.fallback.to", candidate.id());
+            }   // end attempt span (O-1 G-C)
         }
     }
 
@@ -377,9 +392,14 @@ public class ModelRouter {
 
     private io.illg.gateway.exception.BudgetExhaustedException budgetExhausted(
             FallbackLadder.LadderState ladder, BudgetGate budgetGate) {
-        return io.illg.gateway.exception.BudgetExhaustedException.of(
-                budgetGate.cheapestEstCost(ladder.attemptedModels()),
-                budgetGate.remaining().orElse(null));
+        java.math.BigDecimal cheapest = budgetGate.cheapestEstCost(ladder.attemptedModels());
+        java.math.BigDecimal remaining = budgetGate.remaining().orElse(null);
+        // O-1 (G-B): the 402 is an instantaneous terminal decision — one event, at the single site every
+        // budget-exhausted path funnels through (sync target, sync terminal, streaming terminal).
+        tracing.eventCurrent("budget.exhausted",
+                "illg.budget.cheapest_usd", cheapest == null ? null : cheapest.toPlainString(),
+                "illg.budget.remaining_usd", remaining == null ? null : remaining.toPlainString());
+        return io.illg.gateway.exception.BudgetExhaustedException.of(cheapest, remaining);
     }
 
     private static boolean isTargetOutcome(PipelineContext pipeline) {
@@ -577,6 +597,13 @@ public class ModelRouter {
         if (hop.isEmpty()) {
             return Flux.error(terminalError(ladder, dirs, failure, budgetGate));
         }
+        // O-1: the streaming pre-first-byte hop as a span EVENT (the reactive path keeps Spring AI's
+        // per-attempt provider spans; the gateway marks the hop on whatever span the propagated context
+        // makes current — no attempt-span scope juggling across reactive boundaries in this phase).
+        tracing.eventCurrent("fallback.hop",
+                "illg.fallback.from", failed.id(),
+                "illg.fallback.to", hop.get().id(),
+                "illg.outcome", oc.label());
         return Flux.defer(() -> streamAttempt(request, hop.get(), decided, outcome, pipeline,
                 dirs, ladder, firstChunkEmitted, failure, budgetGate));
     }

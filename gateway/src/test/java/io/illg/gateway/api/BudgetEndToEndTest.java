@@ -65,6 +65,7 @@ import static org.mockito.Mockito.when;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
 @Testcontainers
+@io.illg.gateway.observability.WithOtelTracing   // O-1 (G-B): the 402's budget events, asserted on the real money path
 class BudgetEndToEndTest {
 
     @Container
@@ -116,6 +117,7 @@ class BudgetEndToEndTest {
         IdentityBundle bundle = keyBudget(DENY_KEY, "0.25");
         when(identityResolver.resolve(anyString())).thenReturn(Optional.of(bundle));
         stubModel("gpt-e2e-a");
+        io.illg.gateway.observability.OtelTestSpanConfig.reset();   // scope the event capture to THIS flow
 
         // Each request bills $0.10. With a $0.25 cap: two admit, the third would exceed → 402 budget.
         assertThat(chat("gpt-e2e-a", "req-1", 50).getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -127,6 +129,17 @@ class BudgetEndToEndTest {
         assertThat(third.getBody()).contains("budget_exhausted");
         // REQ-S4-07 (B-7): the 402 body carries the cheapest eligible price + the remaining balance.
         assertThat(third.getBody()).contains("cheapest_price").contains("remaining_balance");
+
+        // O-1 (G-B): the money story is in the trace — the served requests carry budget.reserved and
+        // budget.reconciled events on their attempt spans; the 402 carries budget.exhausted.
+        java.util.List<String> allEvents = io.illg.gateway.observability.OtelTestSpanConfig
+                .finishedSpans().stream()
+                .flatMap(s -> s.getEvents().stream())
+                .map(io.opentelemetry.sdk.trace.data.EventData::getName)
+                .toList();
+        assertThat(allEvents)
+                .as("a normal serve reserves and reconciles; the 402 emits budget.exhausted")
+                .contains("budget.reserved", "budget.reconciled", "budget.exhausted");
 
         // The async writer recorded the two admitted requests' spend to the ledger ($0.10 each).
         awaitApiKeySpend(DENY_KEY, new BigDecimal("0.20"));

@@ -83,6 +83,88 @@ public class GatewayTracing {
         }
     }
 
+    /**
+     * Null-safe span EVENT — the O-1 vocabulary for an <b>instantaneous decision</b> (budget reserved,
+     * lifecycle redirect, fallback hop, guardrail degraded): a timeline entry on a span you already have,
+     * never a new span. Optional {@code kv} pairs ride as span TAGS next to the event — Micrometer's
+     * {@link Span} facade carries no per-event attributes, so the event gives the timeline and the tags
+     * give the searchability (a declared part of our semconv posture, like the string-typed gen_ai counts).
+     */
+    public static void event(Span span, String name, String... kv) {
+        if (span == null) {
+            return;
+        }
+        span.event(name);
+        for (int i = 0; i + 1 < kv.length; i += 2) {
+            tag(span, kv[i], kv[i + 1]);
+        }
+    }
+
+    /** {@link #event(Span, String, String...)} on the CURRENT span (null-safe; no-op outside a trace). */
+    public void eventCurrent(String name, String... kv) {
+        if (tracer == null) {
+            return;
+        }
+        event(tracer.currentSpan(), name, kv);
+    }
+
+    /**
+     * Opens a child span as an {@link AutoCloseable} handle — for loop bodies whose {@code continue}/
+     * {@code return}/{@code throw} control flow can't live inside {@link #in}'s lambda (the ladder's
+     * attempt loop). The span stays in scope until {@code close()}; error-marking is the caller's job at
+     * its existing catch sites ({@link SpanHandle#error}). With tracing off this allocates nothing and
+     * every method is a no-op — the benchmark's "off" arm stays a true zero.
+     */
+    public SpanHandle begin(String name) {
+        if (tracer == null) {
+            return SpanHandle.NOOP;
+        }
+        Span span = tracer.nextSpan().name(name);
+        return new SpanHandle(span, tracer.withSpan(span.start()));
+    }
+
+    /** The {@link #begin} handle: a span + its scope, closed together. All methods null-safe. */
+    public static final class SpanHandle implements AutoCloseable {
+        static final SpanHandle NOOP = new SpanHandle(null, null);
+
+        private final Span span;
+        private final Tracer.SpanInScope scope;
+
+        private SpanHandle(Span span, Tracer.SpanInScope scope) {
+            this.span = span;
+            this.scope = scope;
+        }
+
+        /** The underlying span (null when tracing is off) — for the static {@code tag}/{@code event}. */
+        public Span span() {
+            return span;
+        }
+
+        public void tag(String key, String value) {
+            GatewayTracing.tag(span, key, value);
+        }
+
+        public void event(String name, String... kv) {
+            GatewayTracing.event(span, name, kv);
+        }
+
+        public void error(Throwable t) {
+            if (span != null && t != null) {
+                span.error(t);
+            }
+        }
+
+        @Override
+        public void close() {
+            if (scope != null) {
+                scope.close();
+            }
+            if (span != null) {
+                span.end();
+            }
+        }
+    }
+
     /** Tags the CURRENT span (e.g. Boot's server span, for request-level enrichment). */
     public void tagCurrent(String key, String value) {
         if (tracer == null || value == null) {

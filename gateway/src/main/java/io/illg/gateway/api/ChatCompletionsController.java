@@ -246,31 +246,68 @@ public class ChatCompletionsController {
                     "illg.route.preference", directives.preference().name().toLowerCase(Locale.ROOT));
         }
 
-        // ── Stage 2: ONE pinned snapshot → A* (REQ-S2-01: every decision in this request — A*,
-        // resolution, capability filtering, Gate 2, pricing — reads THIS snapshot; a mid-request
-        // registry flip is invisible to it) ───────────────────────────────────────
-        RegistrySnapshot snapshot = modelRegistry.snapshot();
-        EffectiveAllowSet allowSet = allowSetCalculator.compute(chain, snapshot);
-        if (allowSet.isEmpty()) {
-            throw allowSetExhausted(allowSet, tenantId);   // 403, two flavors (REQ-S2-06)
-        }
-
-        // ── Stage 3: requires(r) → resolution over E(r) (Gate 1) ─────────────────
-        Requirements requirements = requirementsExtractor.extract(request);
-        ResolutionPolicy policy = ResolutionPolicy.effective(
-                globalUnknownModel, globalOnDenied, bundle, routingModeHeader);
-        ResolutionOutcome outcome = modelResolver.resolve(
-                new ModelResolver.RawModel(request.model(), chain.defaultModel(), request),
-                requirements, allowSet, snapshot, policy);
-        final String routeKey = switch (outcome) {
-            case ResolutionOutcome.Target t -> t.modelId();
-            case ResolutionOutcome.RouteSet rs -> rs.tierOrGroup();
-            case ResolutionOutcome.Denied d -> throw new ModelAccessDeniedException(
-                    d.requested(), d.catalogModel(), List.copyOf(allowSet.modelIds()));
-            case ResolutionOutcome.NoCapable nc -> throw new NoCapableModelException(
-                    nc.missingCapabilities(), nc.namedModel(), List.copyOf(allowSet.modelIds()));
-            case ResolutionOutcome.UnservableStrict us -> throw new MissingModelException(us.requested());
-        };
+        // ── Stages 2+3 inside the RESOLVE span (O-1, G-A): ONE pinned snapshot → A* → requires(r) →
+        // resolution over E(r) (Gate 1). The span carries the requested→resolved story and its reason;
+        // a DENIED/NO_CAPABLE outcome error-marks it (tracing.in marks + rethrows) so the 403/400 is
+        // legible in the trace. REQ-S2-01 unchanged: every decision reads THIS snapshot ─────────────
+        record ResolvedStages(RegistrySnapshot snapshot, EffectiveAllowSet allowSet,
+                              Requirements requirements, ResolutionOutcome outcome, String routeKey) { }
+        final ChatCompletionRequest intake = request;   // effectively-final for the lambda (request is re-bound below)
+        ResolvedStages stages = tracing.in("resolve", span -> {
+            io.illg.gateway.observability.GatewayTracing.tag(span, "gen_ai.request.model", intake.model());
+            RegistrySnapshot snapshot = modelRegistry.snapshot();
+            EffectiveAllowSet allowSet = allowSetCalculator.compute(chain, snapshot);
+            io.illg.gateway.observability.GatewayTracing.event(span, "allowset.computed",
+                    "illg.allowset.size", Integer.toString(allowSet.size()));
+            if (allowSet.isEmpty()) {
+                io.illg.gateway.observability.GatewayTracing.tag(span, "illg.resolution.reason", "denied");
+                throw allowSetExhausted(allowSet, tenantId);   // 403, two flavors (REQ-S2-06)
+            }
+            Requirements requirements = requirementsExtractor.extract(intake);
+            ResolutionPolicy policy = ResolutionPolicy.effective(
+                    globalUnknownModel, globalOnDenied, bundle, routingModeHeader);
+            ResolutionOutcome outcome = modelResolver.resolve(
+                    new ModelResolver.RawModel(intake.model(), chain.defaultModel(), intake),
+                    requirements, allowSet, snapshot, policy);
+            io.illg.gateway.observability.GatewayTracing.event(span, "capability.filtered",
+                    "illg.requires", requiresSummary(requirements),
+                    "illg.eligible.size", Integer.toString(eligibleSize(outcome)));
+            String routeKey = switch (outcome) {
+                case ResolutionOutcome.Target t -> t.modelId();
+                case ResolutionOutcome.RouteSet rs -> rs.tierOrGroup();
+                case ResolutionOutcome.Denied d -> {
+                    io.illg.gateway.observability.GatewayTracing.tag(span, "illg.resolution.reason", "denied");
+                    throw new ModelAccessDeniedException(
+                            d.requested(), d.catalogModel(), List.copyOf(allowSet.modelIds()));
+                }
+                case ResolutionOutcome.NoCapable nc -> {
+                    io.illg.gateway.observability.GatewayTracing.tag(span, "illg.resolution.reason", "no_capable");
+                    throw new NoCapableModelException(
+                            nc.missingCapabilities(), nc.namedModel(), List.copyOf(allowSet.modelIds()));
+                }
+                case ResolutionOutcome.UnservableStrict us -> {
+                    io.illg.gateway.observability.GatewayTracing.tag(span, "illg.resolution.reason", "unservable_strict");
+                    throw new MissingModelException(us.requested());
+                }
+            };
+            io.illg.gateway.observability.GatewayTracing.tag(span, "illg.resolved_model", routeKey);
+            io.illg.gateway.observability.GatewayTracing.tag(span, "illg.resolution.reason",
+                    outcome instanceof ResolutionOutcome.Target t
+                            ? t.reason().name().toLowerCase(Locale.ROOT)
+                            : ((ResolutionOutcome.RouteSet) outcome).reason().name().toLowerCase(Locale.ROOT));
+            if (outcome.disclosure().reasonChain().contains(ResolutionOutcome.Reason.REDIRECT)) {
+                io.illg.gateway.observability.GatewayTracing.event(span, "lifecycle.redirect",
+                        "illg.lifecycle.from", outcome.disclosure().requested(),
+                        "illg.lifecycle.to", outcome.disclosure().resolved());
+            }
+            io.illg.gateway.observability.GatewayTracing.event(span, "resolved");
+            return new ResolvedStages(snapshot, allowSet, requirements, outcome, routeKey);
+        });
+        RegistrySnapshot snapshot = stages.snapshot();
+        EffectiveAllowSet allowSet = stages.allowSet();
+        Requirements requirements = stages.requirements();
+        ResolutionOutcome outcome = stages.outcome();
+        final String routeKey = stages.routeKey();
         emitDisclosure(servletResponse, request, outcome, routingModeHeader);
         final PipelineContext pipeline = new PipelineContext(snapshot, allowSet, requirements, outcome);
         // Boundary adapter (REQ-S3-10): downstream byte-consumers (cache keys, admission pricing,
@@ -548,7 +585,7 @@ public class ChatCompletionsController {
                 ? oracle.tightestRemaining(bundle) : java.util.Optional.empty();
         return new RequestBudgetGate(budget, affordabilityFilter, meters, bundle, requirements, snapshot,
                 requestType, tokenEstimator.promptEstimate(request), tokenEstimator.outputEstimate(request),
-                tightest);
+                tightest, tracing);   // O-1 (G-B): the gate emits budget.* span events at its own seams
     }
 
     private static void setCacheHeaders(jakarta.servlet.http.HttpServletResponse servletResponse, CacheResult cached) {
@@ -737,6 +774,31 @@ public class ChatCompletionsController {
      * bundle with neither org nor key) gets a <b>per-request salt</b> (C-1) so two anonymous users never
      * share a cache entry under {@code require-virtual-key=false}.
      */
+    /** Compact requires(r) summary for the resolve span (closed vocabulary — never content). */
+    private static String requiresSummary(Requirements r) {
+        java.util.List<String> parts = new java.util.ArrayList<>();
+        r.inputModalities().forEach(m -> parts.add(m.name().toLowerCase(Locale.ROOT)));
+        if (r.tools()) {
+            parts.add("tools");
+        }
+        if (r.structuredOutput()) {
+            parts.add("structured_output");
+        }
+        if (r.streaming()) {
+            parts.add("streaming");
+        }
+        return parts.isEmpty() ? "none" : String.join(",", parts);
+    }
+
+    /** |E(r)| as the resolve span sees it: a Target is a set of one; error shapes are empty. */
+    private static int eligibleSize(ResolutionOutcome outcome) {
+        return switch (outcome) {
+            case ResolutionOutcome.Target t -> 1;
+            case ResolutionOutcome.RouteSet rs -> rs.eligible().size();
+            default -> 0;
+        };
+    }
+
     private static String cacheScope(IdentityBundle bundle) {
         if (bundle != null) {
             if (bundle.orgId() != null) {

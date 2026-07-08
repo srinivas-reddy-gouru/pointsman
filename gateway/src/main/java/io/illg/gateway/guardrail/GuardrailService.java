@@ -230,6 +230,12 @@ public class GuardrailService {
             // Fail open: a buggy/unavailable guardrail must never break traffic (invariant #1).
             metrics.counter("gateway.guardrail.errors", "name", g.name()).increment();
             log.warn("guardrail [{}] threw, failing open (allow): {}", g.name(), e.toString());
+            // O-1 (G-2 ruling): the degradation must be VISIBLE in the trace — this runs inside the
+            // guardrail.input/output span's scope, so the event lands on that span. Which rule was
+            // skipped + the failure class; never the exception message (content-safety).
+            tracing.eventCurrent("guardrail.degraded",
+                    "illg.guardrail.degraded.rule", g.name(),
+                    "illg.guardrail.degraded.why", e.getClass().getSimpleName());
             return GuardrailDecision.ALLOW;
         }
     }

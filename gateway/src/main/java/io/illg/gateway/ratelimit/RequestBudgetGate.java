@@ -39,12 +39,24 @@ public final class RequestBudgetGate implements BudgetGate {
     private final long estPromptTokens;
     private final long estOutputTokens;
     private final Optional<BigDecimal> tightestRemaining;
+    private final io.illg.gateway.observability.GatewayTracing tracing;
     private final AtomicReference<Attempt> serving = new AtomicReference<>();
 
+    /** Unit-fixture convenience — tracing off (identical to tracing-off production). */
     public RequestBudgetGate(BudgetDimension budget, AffordabilityFilter affordability, MeterRegistry meters,
                              IdentityBundle bundle, Requirements requirements, RegistrySnapshot snapshot,
                              String requestType, long estPromptTokens, long estOutputTokens,
                              Optional<BigDecimal> tightestRemaining) {
+        this(budget, affordability, meters, bundle, requirements, snapshot, requestType,
+                estPromptTokens, estOutputTokens, tightestRemaining,
+                io.illg.gateway.observability.GatewayTracing.disabled());
+    }
+
+    public RequestBudgetGate(BudgetDimension budget, AffordabilityFilter affordability, MeterRegistry meters,
+                             IdentityBundle bundle, Requirements requirements, RegistrySnapshot snapshot,
+                             String requestType, long estPromptTokens, long estOutputTokens,
+                             Optional<BigDecimal> tightestRemaining,
+                             io.illg.gateway.observability.GatewayTracing tracing) {
         this.budget = budget;
         this.affordability = affordability;
         this.meters = meters;
@@ -55,6 +67,7 @@ public final class RequestBudgetGate implements BudgetGate {
         this.estPromptTokens = estPromptTokens;
         this.estOutputTokens = estOutputTokens;
         this.tightestRemaining = tightestRemaining == null ? Optional.empty() : tightestRemaining;
+        this.tracing = tracing == null ? io.illg.gateway.observability.GatewayTracing.disabled() : tracing;
     }
 
     @Override
@@ -81,6 +94,12 @@ public final class RequestBudgetGate implements BudgetGate {
         if (!reservation.allowed()) {
             return DENIED;
         }
+        // O-1 (G-B): an instantaneous decision → a span EVENT on the current span (the attempt span on
+        // the sync path, the server span on streaming), never a new span. The NONE gate emits nothing,
+        // so the Redis-off path stays event-silent by construction.
+        tracing.eventCurrent("budget.reserved",
+                "illg.budget.reserved_usd", estCost.toPlainString(),
+                "illg.budget.model", model);
         return new LiveAttempt(model, reservation);
     }
 
@@ -146,7 +165,17 @@ public final class RequestBudgetGate implements BudgetGate {
                 // and count the unbilled failure — never silently drop a cost we might owe (REQ-S4-04).
                 meters.counter("gateway.budget.unbilled_attempt").increment();
             }
-            reservation.reconcile(actualCost(model, promptTokens, completionTokens));
+            BigDecimal actual = actualCost(model, promptTokens, completionTokens);
+            reservation.reconcile(actual);
+            // O-1 (G-B), inside the settle-once guard so a double-call can never double-emit: a zero
+            // actual is the failed-attempt refund (budget.released), anything else is the real charge.
+            if (actual.signum() == 0) {
+                tracing.eventCurrent("budget.released", "illg.budget.model", model);
+            } else {
+                tracing.eventCurrent("budget.reconciled",
+                        "illg.budget.actual_usd", actual.toPlainString(),
+                        "illg.budget.model", model);
+            }
         }
 
         @Override
@@ -161,6 +190,7 @@ public final class RequestBudgetGate implements BudgetGate {
             }
             settled = true;
             reservation.reconcile(BigDecimal.ZERO);   // never dispatched → refund the whole estimate
+            tracing.eventCurrent("budget.released", "illg.budget.model", model);   // O-1 (G-B)
         }
     }
 }

@@ -118,6 +118,21 @@ class SpanTreeShapeTest {
         assertThat(str(route, "illg.strategy")).isNotNull();
         assertThat(str(route, "illg.arm")).isEqualTo("openai:gpt-4o-mini");
 
+        // O-1 (G-A): the RESOLVE span — the requested→resolved story with its reason and the E(r)
+        // events. This is the span a support engineer reads to answer "why did it resolve there?".
+        SpanData resolve = one(spans, named("resolve"));
+        assertThat(str(resolve, "gen_ai.request.model")).isEqualTo("gpt-4o-mini");
+        assertThat(str(resolve, "illg.resolved_model")).isEqualTo("gpt-4o-mini");
+        assertThat(str(resolve, "illg.resolution.reason")).isEqualTo("exact");
+        assertThat(eventNames(resolve))
+                .contains("allowset.computed", "capability.filtered", "resolved");
+        assertThat(str(resolve, "illg.eligible.size")).isNotNull();
+
+        // O-1 (G-C): the serving ATTEMPT span wraps the provider span — one per ladder attempt.
+        SpanData attempt = one(spans, named("attempt"));
+        assertThat(str(attempt, "illg.arm")).isEqualTo("openai:gpt-4o-mini");
+        assertThat(str(attempt, "illg.served")).isEqualTo("true");
+
         // The provider span is Spring AI's own observation (NOT hand-rolled): gen_ai.* attributes,
         // token counts equal to what the provider REPORTED (the same source the ledger uses).
         // Values are STRING-typed — Micrometer KeyValues are string/string, so the tracing bridge
@@ -135,6 +150,20 @@ class SpanTreeShapeTest {
         assertThat(str(server, "illg.model.resolved")).isEqualTo("gpt-4o-mini");
         assertThat(str(server, "illg.provider.selected")).isEqualTo("openai");
         assertThat(str(server, "illg.cost.usd")).isNotNull();
+
+        // §10a — the correlation contract: the request is findable by BOTH ids. X-Trace-Id IS the
+        // trace's id, and the root span's illg.request.id IS the echoed X-Request-ID.
+        assertThat(response.getHeaders().getFirst("X-Trace-Id"))
+                .as("X-Trace-Id returned and equal to the trace id")
+                .isEqualTo(server.getTraceId());
+        assertThat(str(server, "illg.request.id"))
+                .as("illg.request.id on the root span equals the echoed X-Request-ID")
+                .isEqualTo(response.getHeaders().getFirst("X-Request-ID"));
+    }
+
+    /** Event names on a span (SpanData events carry names; the values ride as span tags). */
+    private static List<String> eventNames(SpanData span) {
+        return span.getEvents().stream().map(io.opentelemetry.sdk.trace.data.EventData::getName).toList();
     }
 
     // ── streaming: stream flag + TTFT + a closing provider span ──────────────

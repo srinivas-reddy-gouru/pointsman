@@ -4,6 +4,15 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — Observability O-1 (trace legibility + the correlation contract)
+
+### Added — `X-Trace-Id` response header (§10a correlation contract)
+
+- Every served `/v1/*` response now carries **`X-Trace-Id`** (the 32-hex W3C trace id) alongside the
+  existing `X-Request-ID` echo — a support ticket can quote either id and the operator can find the
+  request by both (the root span carries `illg.request.id`; the usage ledger already stores
+  `trace_id`). With tracing disabled the header is **absent** — never a fabricated correlation.
+
 ## Unreleased — Hardening 2b (TIME axis)
 
 ### Changed — mid-stream idle timeout on streaming responses (NG-1)

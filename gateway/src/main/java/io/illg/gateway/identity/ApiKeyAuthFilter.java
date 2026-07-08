@@ -138,6 +138,13 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
         // correlation id and the tenant scope — the trace and the X-Request-ID logs cross-link.
         tracing.tagCurrent("illg.request.id", MDC.get(RequestCorrelationFilter.MDC_REQUEST_ID));
         tracing.tagCurrent("illg.tenant", namespace(identity));
+        // §10a correlation contract, the outbound half: hand the caller the trace id so a support
+        // ticket can quote either id — X-Request-ID (logs) or X-Trace-Id (the trace). Absent when
+        // tracing is off (currentTraceId() is null) — the off arm emits no half-truths.
+        String traceId = tracing.currentTraceId();
+        if (traceId != null) {
+            response.setHeader("X-Trace-Id", traceId);
+        }
         SecurityContext context = SecurityContextHolder.createEmptyContext();
         context.setAuthentication(new ApiKeyAuthentication(identity));
         SecurityContextHolder.setContext(context);
