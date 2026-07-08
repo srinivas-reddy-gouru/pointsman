@@ -290,7 +290,9 @@ public class ChatCompletionsController {
                     throw new MissingModelException(us.requested());
                 }
             };
-            io.illg.gateway.observability.GatewayTracing.tag(span, "illg.resolved_model", routeKey);
+            // O-2 duplicate collapse: ONE name for the resolved model everywhere — illg.model.resolved
+            // (the established server-span name); illg.resolved_model is gone.
+            io.illg.gateway.observability.GatewayTracing.tag(span, "illg.model.resolved", routeKey);
             io.illg.gateway.observability.GatewayTracing.tag(span, "illg.resolution.reason",
                     outcome instanceof ResolutionOutcome.Target t
                             ? t.reason().name().toLowerCase(Locale.ROOT)
@@ -860,7 +862,9 @@ public class ChatCompletionsController {
         // emitter.complete().
         final io.micrometer.tracing.Span serverSpan = tracing.currentSpan();
         final String streamTraceId = tracing.currentTraceId();
-        io.illg.gateway.observability.GatewayTracing.tag(serverSpan, "gen_ai.request.stream", "true");
+        // O-2: illg.* not gen_ai.* — SemConv has NO request-stream attribute; an invented gen_ai.* name
+        // is a lie a backend will mis-map (the plan's governing rule), so this gateway fact is ours.
+        io.illg.gateway.observability.GatewayTracing.tag(serverSpan, "illg.request.stream", "true");
         final java.util.concurrent.atomic.AtomicBoolean firstChunk =
                 new java.util.concurrent.atomic.AtomicBoolean(false);
         // Assembled response + cost, computed ONCE in the onComplete callback; doFinally (the
@@ -940,9 +944,11 @@ public class ChatCompletionsController {
                                     decorateServe(servletResponse, routing,
                                             pipeline == null ? null : pipeline.snapshot(), servedModel);
                                     // TTFT, measured at the first chunk EMITTED TO THE CLIENT (this seam,
-                                    // not the provider's) — seconds, per the GenAI streaming convention.
+                                    // not the provider's) — seconds, under the SemConv v1.37 name (O-2:
+                                    // gen_ai.server.time_to_first_token; the old response.time_to_first_chunk
+                                    // was an invented gen_ai.* name).
                                     io.illg.gateway.observability.GatewayTracing.tag(serverSpan,
-                                            "gen_ai.response.time_to_first_chunk",
+                                            "gen_ai.server.time_to_first_token",
                                             String.format(Locale.ROOT, "%.3f",
                                                     (System.currentTimeMillis() - startMs.get()) / 1000.0));
                                 }

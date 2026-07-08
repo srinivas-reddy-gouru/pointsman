@@ -297,6 +297,9 @@ public class ModelRouter {
             try (io.illg.gateway.observability.GatewayTracing.SpanHandle attempt = tracing.begin("attempt")) {
             attempt.tag("illg.arm", candidate.id());
             attempt.tag("illg.fallback.rung", String.valueOf(ladder.attempts()));
+            // O-2: the SemConv v1.37 provider name (gen_ai.system on Spring AI's span is the deprecated
+            // predecessor); per-call scope here, distinct from the server-level illg.provider.selected.
+            attempt.tag("gen_ai.provider.name", candidate.providerName());
             // Per-attempt budget reserve (REQ-S4-02/B-1): the RESERVE is the gate. A lost race is a
             // BudgetReserved rung; a Target never falls cross-model on budget (402 immediately).
             BudgetGate.Attempt budgetAttempt = budgetGate.reserve(candidate.model());

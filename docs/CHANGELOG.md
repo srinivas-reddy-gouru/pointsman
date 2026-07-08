@@ -4,6 +4,14 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — Observability O-2 (SemConv naming — note for dashboard/query authors)
+
+No API change. Three TRACE attribute names changed (observability-internal; update any saved trace
+queries): `gen_ai.response.time_to_first_chunk` → `gen_ai.server.time_to_first_token` (the SemConv
+v1.37 name); `gen_ai.request.stream` → `illg.request.stream` (SemConv has no such attribute — no
+invented gen_ai.\* names); `illg.resolved_model` → `illg.model.resolved` (duplicate collapsed onto the
+established name). Added: `gen_ai.provider.name` on the per-attempt span.
+
 ## Unreleased — Observability O-1 (trace legibility + the correlation contract)
 
 ### Added — `X-Trace-Id` response header (§10a correlation contract)

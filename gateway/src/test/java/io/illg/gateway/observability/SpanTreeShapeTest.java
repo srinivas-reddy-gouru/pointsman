@@ -122,7 +122,7 @@ class SpanTreeShapeTest {
         // events. This is the span a support engineer reads to answer "why did it resolve there?".
         SpanData resolve = one(spans, named("resolve"));
         assertThat(str(resolve, "gen_ai.request.model")).isEqualTo("gpt-4o-mini");
-        assertThat(str(resolve, "illg.resolved_model")).isEqualTo("gpt-4o-mini");
+        assertThat(str(resolve, "illg.model.resolved")).isEqualTo("gpt-4o-mini");   // O-2: the ONE name
         assertThat(str(resolve, "illg.resolution.reason")).isEqualTo("exact");
         assertThat(eventNames(resolve))
                 .contains("allowset.computed", "capability.filtered", "resolved");
@@ -159,11 +159,21 @@ class SpanTreeShapeTest {
         assertThat(str(server, "illg.request.id"))
                 .as("illg.request.id on the root span equals the echoed X-Request-ID")
                 .isEqualTo(response.getHeaders().getFirst("X-Request-ID"));
+
+        // O-2 rename completeness: the retired names appear NOWHERE (renamed, not duplicated).
+        assertNoAttributeAnywhere(spans, "illg.resolved_model");
     }
 
     /** Event names on a span (SpanData events carry names; the values ride as span tags). */
     private static List<String> eventNames(SpanData span) {
         return span.getEvents().stream().map(io.opentelemetry.sdk.trace.data.EventData::getName).toList();
+    }
+
+    /** O-2 rename completeness: {@code oldName} must not appear on ANY span in the capture. */
+    private static void assertNoAttributeAnywhere(List<SpanData> spans, String oldName) {
+        assertThat(spans.stream().filter(s -> str(s, oldName) != null).map(SpanData::getName))
+                .as("retired attribute '%s' must appear on NO span (rename, not addition)", oldName)
+                .isEmpty();
     }
 
     // ── streaming: stream flag + TTFT + a closing provider span ──────────────
@@ -183,11 +193,15 @@ class SpanTreeShapeTest {
         printTree(spans);
 
         SpanData server = one(spans, s -> s.getName().startsWith("http post /v1"));
-        assertThat(str(server, "gen_ai.request.stream")).isEqualTo("true");
-        // TTFT (seconds, at the first chunk emitted to the CLIENT — this gateway's seam).
-        assertThat(str(server, "gen_ai.response.time_to_first_chunk")).isNotNull();
-        assertThat(Double.parseDouble(str(server, "gen_ai.response.time_to_first_chunk")))
+        // O-2: the stream flag is OURS (SemConv has no request-stream attribute — no invented gen_ai.*).
+        assertThat(str(server, "illg.request.stream")).isEqualTo("true");
+        // TTFT (seconds, at the first chunk emitted to the CLIENT), under the SemConv v1.37 name.
+        assertThat(str(server, "gen_ai.server.time_to_first_token")).isNotNull();
+        assertThat(Double.parseDouble(str(server, "gen_ai.server.time_to_first_token")))
                 .isBetween(0.0, 30.0);
+        // O-2 rename completeness: the retired names appear NOWHERE (renamed, not duplicated).
+        assertNoAttributeAnywhere(spans, "gen_ai.request.stream");
+        assertNoAttributeAnywhere(spans, "gen_ai.response.time_to_first_chunk");
         // Clean completion → serving enrichment landed before the span closed.
         assertThat(str(server, "illg.provider.selected")).isEqualTo("openai");
         assertThat(str(server, "illg.cost.usd")).isNotNull();
