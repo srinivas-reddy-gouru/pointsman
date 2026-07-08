@@ -142,6 +142,7 @@ public class GuardrailService {
                     if (g.mode() == GuardrailMode.ENFORCE && redact.request() != null) {
                         metrics.counter("gateway.guardrail.redactions", "name", g.name(), "stage", "input").increment();
                         auditor.record(tenantId, g.name(), "input", "redact", g.mode(), java.util.Map.of());
+                        emitEvaluation(g, "redacted");
                         current = redact.request();
                     } else {
                         flag(g, "input", tenantId);
@@ -194,6 +195,7 @@ public class GuardrailService {
                         metrics.counter("gateway.guardrail.redactions", "name", g.name(), "stage", "output").increment();
                         current = redact.response();
                         auditor.record(tenantId, g.name(), "output", "redact", g.mode(), java.util.Map.of());
+                        emitEvaluation(g, "redacted");
                     } else {
                         flag(g, "output", tenantId);
                     }
@@ -211,6 +213,9 @@ public class GuardrailService {
             // Block message/code are content-safe by contract (never the offending content).
             auditor.record(tenantId, g.name(), stage, "block", g.mode(),
                     java.util.Map.of("code", block.code(), "message", block.message()));
+            // O-4: the block as an evaluation signal BEFORE the throw (eventCurrent attaches to the
+            // guardrail span synchronously; the same throw then error-marks that span via in()).
+            emitEvaluation(g, "blocked");
             throw new GuardrailViolationException(g.name(), block.message());
         }
         log.warn("guardrail [{}] would block {} (monitor): {}", g.name(), stage, block.message());
@@ -220,6 +225,35 @@ public class GuardrailService {
     private void flag(Guardrail g, String stage, String tenantId) {
         metrics.counter("gateway.guardrail.flags", "name", g.name(), "stage", stage, "mode", "monitor").increment();
         auditor.record(tenantId, g.name(), stage, "flag", g.mode(), java.util.Map.of());
+        emitEvaluation(g, "flagged");
+    }
+
+    /**
+     * O-4 — the guardrail outcome as a SemConv GenAI <b>evaluation</b> signal (the
+     * {@code gen_ai.evaluation.*} namespace, Development status) on the enclosing
+     * {@code guardrail.input}/{@code guardrail.output} span. This is a REPRESENTATION of the same
+     * outcome {@link GuardrailAuditor#record} already persists — no detection, no behavior change — so a
+     * backend can chart safety/quality and a blocked request is legible in the trace (its span is already
+     * error-marked by {@link io.illg.gateway.observability.GatewayTracing#in} when the block's
+     * {@code GuardrailViolationException} unwinds; this adds the semantic label).
+     *
+     * <p>The rule id is the evaluation name; the outcome is the score <em>label</em>
+     * ({@code blocked}/{@code redacted}/{@code flagged}/{@code skipped}). v0.1 guardrails are boolean —
+     * they produce no numeric score, so {@code gen_ai.evaluation.score.value} is omitted (the label IS
+     * the signal); an ML guardrail with a confidence would add it here. A clean pass emits nothing
+     * (absence = passed — the per-request evaluation denominator lives on the bounded
+     * {@code gateway.guardrail.evaluations} counter, not one event per no-op). {@code illg.guardrail.mode}
+     * is ours — SemConv has no enforce/monitor word.
+     *
+     * <p>Runs at the four {@code auditor.record} sites + the fail-open site, all inside the guardrail
+     * span's scope ({@code in()} uses {@code withSpan}), so {@code eventCurrent} attaches to the right
+     * span. Null-safe: tracing off → no event, exactly as today.
+     */
+    private void emitEvaluation(Guardrail g, String label) {
+        tracing.eventCurrent("gen_ai.evaluation.result",
+                "gen_ai.evaluation.name", g.name(),
+                "gen_ai.evaluation.score.label", label,
+                "illg.guardrail.mode", g.mode().name().toLowerCase(java.util.Locale.ROOT));
     }
 
     private GuardrailDecision safeInspect(Guardrail g, GuardrailContext ctx) {
@@ -236,6 +270,9 @@ public class GuardrailService {
             tracing.eventCurrent("guardrail.degraded",
                     "illg.guardrail.degraded.rule", g.name(),
                     "illg.guardrail.degraded.why", e.getClass().getSimpleName());
+            // O-4: the fail-open "couldn't run" case reads as an evaluation signal too (label=skipped),
+            // so an operator charting gen_ai.evaluation outcomes sees the not-enforced case, not a gap.
+            emitEvaluation(g, "skipped");
             return GuardrailDecision.ALLOW;
         }
     }

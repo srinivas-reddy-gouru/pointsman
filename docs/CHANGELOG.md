@@ -4,6 +4,17 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — Observability O-4 (evaluation plane — note for dashboard/query authors)
+
+No API change, no behavior change (representation only). One TRACE attribute rename (update saved trace
+queries): the bandit reward on the `bandit.reward` span, `illg.reward` → `gen_ai.evaluation.score.value`
+(+ `gen_ai.evaluation.name = "bandit_reward"`) — the [0,1] outcome-quality score, now a SemConv GenAI
+evaluation signal. Added (additive): a `gen_ai.evaluation.result` event on the `guardrail.input`/
+`guardrail.output` span for every non-trivial guardrail outcome (`score.label` ∈
+blocked/redacted/flagged/skipped, `gen_ai.evaluation.name` = the rule) — a blocked request is now
+legible in the trace with its reason. The `gen_ai.evaluation.*` conventions are OTel **Development**
+status. Clean passes emit no event (rates live on the existing `gateway.guardrail.evaluations` counter).
+
 ## Unreleased — Observability O-2 (SemConv naming — note for dashboard/query authors)
 
 No API change. Three TRACE attribute names changed (observability-internal; update any saved trace

@@ -295,7 +295,12 @@ public class RewardReporter implements SmartLifecycle {
                 io.illg.gateway.observability.GatewayTracing.tag(span, "illg.decision_id", p.decisionId());
                 io.illg.gateway.observability.GatewayTracing.tag(span, "illg.arm", p.arm());
                 io.illg.gateway.observability.GatewayTracing.tag(span, "illg.provenance", p.provenance());
-                io.illg.gateway.observability.GatewayTracing.tag(span, "illg.reward",
+                // O-4 (the O-2 handoff, renamed ONCE): the composed reward as a SemConv GenAI evaluation
+                // score (gen_ai.evaluation.*, Development status). Slice ③ keeps the reward pure of
+                // lifecycle policy, so this score honestly means OUTCOME QUALITY ∈ [0,1]. Tied to the
+                // illg.decision_id above. illg.reward is GONE — a rename, not an addition.
+                io.illg.gateway.observability.GatewayTracing.tag(span, "gen_ai.evaluation.name", "bandit_reward");
+                io.illg.gateway.observability.GatewayTracing.tag(span, "gen_ai.evaluation.score.value",
                         String.format(java.util.Locale.ROOT, "%.4f", request.reward()));
                 retry.executeRunnable(() -> policyClient.rewardOrThrow(request));
             });

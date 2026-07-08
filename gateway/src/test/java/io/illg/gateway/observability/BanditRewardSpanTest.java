@@ -117,7 +117,13 @@ class BanditRewardSpanTest {
         assertThat(str(reward, "illg.decision_id")).isEqualTo(str(route, "illg.decision_id"));
         assertThat(str(reward, "illg.arm")).isEqualTo("openai:gpt-4o-mini");
         assertThat(str(reward, "illg.provenance")).isEqualTo(str(route, "illg.provenance"));
-        assertThat(Double.parseDouble(str(reward, "illg.reward"))).isBetween(0.0, 1.0);
+        // O-4 (the O-2 handoff, renamed once): the reward is a SemConv GenAI evaluation score.
+        assertThat(str(reward, "gen_ai.evaluation.name")).isEqualTo("bandit_reward");
+        assertThat(Double.parseDouble(str(reward, "gen_ai.evaluation.score.value"))).isBetween(0.0, 1.0);
+        // Rename-not-addition: the old illg.reward appears on NO span in the trace.
+        assertThat(spans.stream().noneMatch(s -> str(s, "illg.reward") != null))
+                .as("illg.reward is GONE — renamed to gen_ai.evaluation.score.value, not duplicated")
+                .isTrue();
     }
 
     @Test
