@@ -29,7 +29,22 @@ public class OtelTestSpanConfig {
 
     @Bean
     SpanProcessor inMemorySpanProcessor() {
-        return SimpleSpanProcessor.create(EXPORTER);
+        // Wrap the shared sink so a per-context processor's shutdown (fired when Spring EVICTS this
+        // context from its cache under a large estate) CANNOT stop the JVM-wide EXPORTER. Without this,
+        // one evicted @WithOtelTracing context calls SimpleSpanProcessor.shutdown() → EXPORTER.shutdown()
+        // → isStopped=true → every later test captures [] (a latent harness fragility, order-dependent).
+        return SimpleSpanProcessor.create(new io.opentelemetry.sdk.trace.export.SpanExporter() {
+            @Override public io.opentelemetry.sdk.common.CompletableResultCode export(
+                    java.util.Collection<io.opentelemetry.sdk.trace.data.SpanData> spans) {
+                return EXPORTER.export(spans);
+            }
+            @Override public io.opentelemetry.sdk.common.CompletableResultCode flush() {
+                return EXPORTER.flush();
+            }
+            @Override public io.opentelemetry.sdk.common.CompletableResultCode shutdown() {
+                return io.opentelemetry.sdk.common.CompletableResultCode.ofSuccess();   // never stop the shared sink
+            }
+        });
     }
 
     /** Call in {@code @BeforeEach}: assertions must only see the current test's spans. */
