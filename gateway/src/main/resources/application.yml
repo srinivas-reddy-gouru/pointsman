@@ -96,6 +96,18 @@ management:
       export:
         enabled: true   # Boot 3 property name (management.metrics.export.* was the Boot 2 spelling)
 
+  # ── O-5 golden signals: histogram distributions + exemplars ──────────────────
+  # percentiles-histogram publishes bucket series (…_bucket) — the RED "duration" as a real histogram,
+  # AND the attachment point exemplars need. With a Tracer present, Boot's PrometheusExemplarsAutoConfiguration
+  # auto-bridges the span context (no hand-wiring), so each bucket carries a trace_id → the metric→trace
+  # click-through. NOTE: exemplars render ONLY in the OpenMetrics scrape (Accept: application/openmetrics-text),
+  # not the legacy Prometheus text format. Buckets stay bounded — the URI tag is templated, no identifiers.
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true      # request latency (RED duration) — exemplar to the slow trace
+        gateway.stream.ttft: true       # streaming first-token SLO — exemplar to the slow-start trace
+
   # ── Tracing (the P1 trace layer — docs/observability-model.md) ─────────────
   # Boot's tracing autoconfig owns the pipeline; we configure, never hand-build: async
   # BatchSpanProcessor (span creation stays in-memory on the hot path; durability happens on the

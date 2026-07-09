@@ -449,6 +449,7 @@ public class ChatCompletionsController {
             // Recorded whether or not a lease exists (Redis-off runs auth without rate limits) — usage
             // accounting must not depend on the budget backend. Same cost value as the reconcile above.
             recordNewPathUsage(bundle, response, cost, hit, tracing.currentTraceId());
+            recordGoldenSpend(hit ? null : routing.get(), response, cost, hit);   // O-5 $ signal
             return response;
         } finally {
             if (lease != null) {
@@ -713,6 +714,7 @@ public class ChatCompletionsController {
             lease.release();
         }
         recordNewPathUsage(bundle, response, cost, cacheHit, tracing.currentTraceId());
+        recordGoldenSpend(cacheHit ? null : outcome, response, cost, cacheHit);   // O-5 $ signal
     }
 
     /** Persists the durable {@code usage_events} row for a new-path request (async, fail-safe). {@code cost}
@@ -726,6 +728,48 @@ public class ChatCompletionsController {
             return;
         }
         usageRecorder.recordNewPath(bundle, response.model(), response.usage(), cost, cacheHit, traceId);
+    }
+
+    /**
+     * O-5 golden $ signals — emitted on the REQUEST thread (the server span is current, so these
+     * counters carry an exemplar linking the spike to a trace). Bounded labels ONLY: {@code model} +
+     * {@code provider} (both on the CardinalityGate allow-list) — never tenant/key/user; per-tenant cost
+     * stays on the span ({@code illg.cost.usd} + {@code illg.tenant}), where cardinality is unbounded.
+     *
+     * <p>A served request records its spend ({@code gateway.request.cost.usd}); a cache hit records the
+     * AVOIDED provider spend — the "does the cache pay for itself?" number ({@code
+     * gateway.cache.cost_saved.usd} = what these tokens WOULD have cost at the served model's price).
+     * Both guard {@code > 0} so unpriced models create no zero series.
+     */
+    private void recordGoldenSpend(RoutingOutcome servingOutcome, ChatCompletionResponse response,
+                                   BigDecimal cost, boolean cacheHit) {
+        if (response == null || response.model() == null) {
+            return;
+        }
+        String model = response.model();
+        if (cacheHit) {
+            BigDecimal saved = costOf(response);   // the provider call the hit avoided
+            if (saved.signum() > 0) {
+                meters.counter("gateway.cache.cost_saved.usd", "model", model)
+                        .increment(saved.doubleValue());
+            }
+            return;
+        }
+        if (cost != null && cost.signum() > 0) {
+            meters.counter("gateway.request.cost.usd", "model", model,
+                            "provider", providerLabel(servingOutcome))
+                    .increment(cost.doubleValue());
+        }
+    }
+
+    /** The serving provider from the arm id ({@code provider:model}); {@code unknown} when absent. Bounded
+     *  by the provider set — a legal metric label (unlike the model-only cache-hit path). */
+    private static String providerLabel(RoutingOutcome outcome) {
+        if (outcome == null || outcome.armId() == null) {
+            return "unknown";
+        }
+        int cut = outcome.armId().indexOf(':');
+        return cut > 0 ? outcome.armId().substring(0, cut) : outcome.armId();
     }
 
     /** Server-span enrichment at the reconcile point: the provider that ACTUALLY answered (the served
@@ -947,10 +991,15 @@ public class ChatCompletionsController {
                                     // not the provider's) — seconds, under the SemConv v1.37 name (O-2:
                                     // gen_ai.server.time_to_first_token; the old response.time_to_first_chunk
                                     // was an invented gen_ai.* name).
+                                    long ttftMs = System.currentTimeMillis() - startMs.get();
                                     io.illg.gateway.observability.GatewayTracing.tag(serverSpan,
                                             "gen_ai.server.time_to_first_token",
-                                            String.format(Locale.ROOT, "%.3f",
-                                                    (System.currentTimeMillis() - startMs.get()) / 1000.0));
+                                            String.format(Locale.ROOT, "%.3f", ttftMs / 1000.0));
+                                    // O-5 golden SLO: the streaming first-token latency as a HISTOGRAM
+                                    // (buckets enabled in application.yml → carries an exemplar to this
+                                    // trace). No labels — the streaming-TTFT distribution is one signal.
+                                    meters.timer("gateway.stream.ttft")
+                                            .record(ttftMs, java.util.concurrent.TimeUnit.MILLISECONDS);
                                 }
                                 chunkCount.incrementAndGet();
                                 if (accumulator != null) {

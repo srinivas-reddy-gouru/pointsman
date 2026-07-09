@@ -4,6 +4,18 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — Observability O-5 (golden signals + exemplars — note for dashboard/scrape authors)
+
+No API change, no behavior change. New golden metrics (all bounded labels — no per-tenant/key/request
+labels; per-tenant cost stays on spans): `gateway.request.cost.usd{model,provider}` ($ spend),
+`gateway.cache.cost_saved.usd{model}` (avoided spend), `gateway.stream.ttft` (streaming first-token
+histogram), `gateway.fallback.rung_depth` (fallback depth distribution). RED latency is now a histogram
+(`http.server.requests` + `gateway.stream.ttft` via `percentiles-histogram`) — the exemplar attachment
+points. **Scrape note:** exemplars (the metric→trace `trace_id` link) render ONLY in the OpenMetrics
+format — scrape with `Accept: application/openmetrics-text`. Reused, NOT duplicated: HTTP rate/errors
+(`http.server.requests`), token usage (`gen_ai.client.token.usage`), provider duration
+(`gen_ai.client.operation`).
+
 ## Unreleased — Observability O-4 (evaluation plane — note for dashboard/query authors)
 
 No API change, no behavior change (representation only). One TRACE attribute rename (update saved trace

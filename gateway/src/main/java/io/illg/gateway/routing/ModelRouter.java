@@ -350,6 +350,10 @@ public class ModelRouter {
                     // B-2/B-4: charge THIS attempt's actual cost, landing on its reserving window.
                     budgetAttempt.reconcile(promptTokensOf(response), completionTokensOf(response));
                     attempt.tag("illg.served", "true");
+                    // O-5 golden signal: the serving rung as a distribution (depth 1 = no fallback, 2+ =
+                    // recovered by fallback). count-at-depth≥2 ÷ total = the fallback rate; the histogram
+                    // = how deep. No labels — one bounded distribution. The differentiator's health.
+                    meters.summary("gateway.fallback.rung_depth").record(ladder.attempts());
                     return response;
                 } catch (io.illg.gateway.exception.GateTwoBreachException breach) {
                     budgetAttempt.release();
@@ -556,6 +560,8 @@ public class ModelRouter {
                 })
                 .doOnNext(chunk -> {
                     if (firstChunkEmitted.compareAndSet(false, true)) {
+                        // O-5: the serving rung for the streaming path too (same distribution as sync).
+                        meters.summary("gateway.fallback.rung_depth").record(ladder.attempts());
                         // The serving arm is the one whose first chunk reached the client. Its budget
                         // reconcile DEFERS to stream completion (B-3): the controller has the tally.
                         if (!attempt.id().equals(decided.armId())) {
