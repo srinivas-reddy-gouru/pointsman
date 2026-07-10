@@ -1,5 +1,7 @@
 package io.illg.gateway.registry.admin;
 
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import io.illg.gateway.registry.Lifecycle;
 
 import java.math.BigDecimal;
@@ -10,6 +12,12 @@ import java.util.Map;
 /**
  * Control-plane write shape for one model row ({@code POST}/{@code PUT /admin/registry/models}).
  *
+ * <p>Wire format is snake_case ({@code provider_name}, {@code model_id}, {@code input_per1k}, …)
+ * via the record-wide {@link JsonNaming} — the same convention as every other {@code /admin/**}
+ * DTO (the provider DTOs' per-field {@code @JsonProperty}, the identity DTOs). Pinned by
+ * {@code RegistryModelWireFormatTest}; note Jackson's SNAKE_CASE does not split before digits,
+ * so {@code inputPer1k → input_per1k} (not {@code input_per_1k}).
+ *
  * <p>V11 additions: {@code lifecycle} (null reads as ACTIVE — an update to a non-ACTIVE row must
  * therefore SEND its lifecycle or the monotonicity check refuses the accidental regression,
  * REQ-REG-03), {@code retirementDate} (required when DEPRECATED, REQ-REG-04),
@@ -17,6 +25,7 @@ import java.util.Map;
  * {@code family}, and {@code noSuccessorAck} (the explicit acknowledgment that a RETIRED model
  * deliberately has no successor).
  */
+@JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
 public record RegistryModelRequest(
         String providerName,
         String modelId,

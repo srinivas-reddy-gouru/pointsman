@@ -210,11 +210,11 @@ public final class SoakScenario {
         // The registry becomes DB-truth (version ≥ 1) — the soak runs the snapshot path, not the
         // seed. 409 = already registered by an earlier run against the same DB: fine, still DB-truth.
         postJsonTolerating409(GATEWAY_A + "/admin/registry/models", auth, Map.ofEntries(
-                Map.entry("providerName", "openai"),
-                Map.entry("modelId", "gpt-load"),
-                Map.entry("inputPer1k", new BigDecimal("0.0002")),
-                Map.entry("outputPer1k", new BigDecimal("0.0006")),
-                Map.entry("contextWindow", 128_000),
+                Map.entry("provider_name", "openai"),
+                Map.entry("model_id", "gpt-load"),
+                Map.entry("input_per1k", new BigDecimal("0.0002")),
+                Map.entry("output_per1k", new BigDecimal("0.0006")),
+                Map.entry("context_window", 128_000),
                 Map.entry("capabilities", Map.of()),
                 Map.entry("enabled", true)), 201);
         log("setup done: org=%s key=%s… registry model gpt-load registered".formatted(orgId, apiKey.substring(0, 12)));

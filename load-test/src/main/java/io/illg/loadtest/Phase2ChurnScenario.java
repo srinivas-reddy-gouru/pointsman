@@ -246,13 +246,13 @@ public final class Phase2ChurnScenario {
         }
         // The reasoningField quirk keeps the response-buffering capture interceptor in the path.
         SoakScenario.postJsonTolerating409(GATEWAY_A + "/admin/registry/models", adminAuth, Map.ofEntries(
-                Map.entry("providerName", "dyn-stub"),
-                Map.entry("modelId", "dyn-load"),
-                Map.entry("inputPer1k", new java.math.BigDecimal("0.0002")),
-                Map.entry("outputPer1k", new java.math.BigDecimal("0.0006")),
-                Map.entry("contextWindow", 128_000),
+                Map.entry("provider_name", "dyn-stub"),
+                Map.entry("model_id", "dyn-load"),
+                Map.entry("input_per1k", new java.math.BigDecimal("0.0002")),
+                Map.entry("output_per1k", new java.math.BigDecimal("0.0006")),
+                Map.entry("context_window", 128_000),
                 Map.entry("capabilities", Map.of()),
-                Map.entry("routingPatterns", List.of("^dyn-")),
+                Map.entry("routing_patterns", List.of("^dyn-")),
                 Map.entry("enabled", true)), 201);
         Thread.sleep(1_500);   // let registry.changed reach both instances
 

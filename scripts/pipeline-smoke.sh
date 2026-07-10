@@ -218,12 +218,12 @@ admin() { # METHOD PATH JSON
 
 # ── 3. Seed: provider, six models (mixed lifecycles/capabilities), two orgs, four keys ───────
 admin POST /admin/registry/providers '{"name":"openai","adapter_type":"openai","base_url":"http://127.0.0.1:'"$STUB_PORT"'","enabled":true}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-alpha","aliases":["alpha-nick"],"inputPer1k":0.001,"outputPer1k":0.002,"contextWindow":128000,"enabled":true,"capabilities":{}}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-alpha-vision","inputPer1k":0.005,"outputPer1k":0.01,"contextWindow":128000,"enabled":true,"capabilities":{"input_modalities":["text","image"]}}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-base","inputPer1k":0.002,"outputPer1k":0.004,"contextWindow":64000,"enabled":true,"capabilities":{}}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-old","inputPer1k":0.001,"outputPer1k":0.001,"contextWindow":32000,"enabled":true,"capabilities":{},"lifecycle":"RETIRED","successorModel":"m-alpha"}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-dead","inputPer1k":0.001,"outputPer1k":0.001,"contextWindow":32000,"enabled":true,"capabilities":{},"lifecycle":"RETIRED","noSuccessorAck":true}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-outside","inputPer1k":0.001,"outputPer1k":0.001,"contextWindow":32000,"enabled":true,"capabilities":{}}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-alpha","aliases":["alpha-nick"],"input_per1k":0.001,"output_per1k":0.002,"context_window":128000,"enabled":true,"capabilities":{}}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-alpha-vision","input_per1k":0.005,"output_per1k":0.01,"context_window":128000,"enabled":true,"capabilities":{"input_modalities":["text","image"]}}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-base","input_per1k":0.002,"output_per1k":0.004,"context_window":64000,"enabled":true,"capabilities":{}}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-old","input_per1k":0.001,"output_per1k":0.001,"context_window":32000,"enabled":true,"capabilities":{},"lifecycle":"RETIRED","successor_model":"m-alpha"}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-dead","input_per1k":0.001,"output_per1k":0.001,"context_window":32000,"enabled":true,"capabilities":{},"lifecycle":"RETIRED","no_successor_ack":true}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-outside","input_per1k":0.001,"output_per1k":0.001,"context_window":32000,"enabled":true,"capabilities":{}}' >/dev/null
 
 ORG_ID=$(admin POST /admin/organizations '{"name":"smoke-org"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 admin PUT "/admin/allow-policy/org/$ORG_ID" '{"allow_policy":"EXPLICIT","allowed_models":["m-alpha","m-alpha-vision","m-base","m-old"]}' >/dev/null
@@ -236,21 +236,21 @@ admin PUT "/admin/allow-policy/org/$ORG2_ID" '{"allow_policy":"EXPLICIT","allowe
 KEY_RETIRED=$(admin POST "/admin/organizations/$ORG2_ID/keys" '{"label":"all-retired"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
 
 # ── slice ② seeds: dual-deployment, families, the tier chain, streaming, preference, RFC ──
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-dual","inputPer1k":0.001,"outputPer1k":0.001,"contextWindow":32000,"enabled":true,"capabilities":{},"family":"dual-fam"}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-dual-kin","inputPer1k":0.001,"outputPer1k":0.001,"contextWindow":32000,"enabled":true,"capabilities":{},"family":"dual-fam"}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-f1","inputPer1k":0.001,"outputPer1k":0.001,"contextWindow":32000,"enabled":true,"capabilities":{},"family":"fam-s"}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-f2","inputPer1k":0.001,"outputPer1k":0.001,"contextWindow":32000,"enabled":true,"capabilities":{},"family":"fam-s"}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-t-bal","inputPer1k":0.002,"outputPer1k":0.002,"contextWindow":32000,"enabled":true,"capabilities":{"tier":"balanced"}}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-t-front","inputPer1k":0.01,"outputPer1k":0.01,"contextWindow":64000,"enabled":true,"capabilities":{"tier":"frontier"}}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-t-eco","inputPer1k":0.0005,"outputPer1k":0.0005,"contextWindow":16000,"enabled":true,"capabilities":{"tier":"economy"}}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-s1","inputPer1k":0.001,"outputPer1k":0.001,"contextWindow":32000,"enabled":true,"capabilities":{},"family":"fam-str"}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-s2","inputPer1k":0.001,"outputPer1k":0.001,"contextWindow":32000,"enabled":true,"capabilities":{},"family":"fam-str"}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-perf0","inputPer1k":0.005,"outputPer1k":0.005,"contextWindow":32000,"enabled":true,"capabilities":{},"family":"perf"}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-fastx","inputPer1k":0.02,"outputPer1k":0.02,"contextWindow":32000,"enabled":true,"capabilities":{},"family":"perf"}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-cheapx","inputPer1k":0.0001,"outputPer1k":0.0001,"contextWindow":32000,"enabled":true,"capabilities":{},"family":"perf"}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-next2","inputPer1k":0.001,"outputPer1k":0.001,"contextWindow":32000,"enabled":true,"capabilities":{},"family":"rfc"}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-depr","inputPer1k":0.001,"outputPer1k":0.001,"contextWindow":32000,"enabled":true,"capabilities":{},"family":"rfc","lifecycle":"DEPRECATED","deprecatedAt":"2026-06-01T00:00:00Z","retirementDate":"2026-12-31T00:00:00Z","successorModel":"m-next2"}' >/dev/null
-admin POST /admin/registry/models '{"providerName":"openai","modelId":"m-only","inputPer1k":0.001,"outputPer1k":0.001,"contextWindow":32000,"enabled":true,"capabilities":{}}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-dual","input_per1k":0.001,"output_per1k":0.001,"context_window":32000,"enabled":true,"capabilities":{},"family":"dual-fam"}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-dual-kin","input_per1k":0.001,"output_per1k":0.001,"context_window":32000,"enabled":true,"capabilities":{},"family":"dual-fam"}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-f1","input_per1k":0.001,"output_per1k":0.001,"context_window":32000,"enabled":true,"capabilities":{},"family":"fam-s"}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-f2","input_per1k":0.001,"output_per1k":0.001,"context_window":32000,"enabled":true,"capabilities":{},"family":"fam-s"}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-t-bal","input_per1k":0.002,"output_per1k":0.002,"context_window":32000,"enabled":true,"capabilities":{"tier":"balanced"}}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-t-front","input_per1k":0.01,"output_per1k":0.01,"context_window":64000,"enabled":true,"capabilities":{"tier":"frontier"}}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-t-eco","input_per1k":0.0005,"output_per1k":0.0005,"context_window":16000,"enabled":true,"capabilities":{"tier":"economy"}}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-s1","input_per1k":0.001,"output_per1k":0.001,"context_window":32000,"enabled":true,"capabilities":{},"family":"fam-str"}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-s2","input_per1k":0.001,"output_per1k":0.001,"context_window":32000,"enabled":true,"capabilities":{},"family":"fam-str"}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-perf0","input_per1k":0.005,"output_per1k":0.005,"context_window":32000,"enabled":true,"capabilities":{},"family":"perf"}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-fastx","input_per1k":0.02,"output_per1k":0.02,"context_window":32000,"enabled":true,"capabilities":{},"family":"perf"}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-cheapx","input_per1k":0.0001,"output_per1k":0.0001,"context_window":32000,"enabled":true,"capabilities":{},"family":"perf"}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-next2","input_per1k":0.001,"output_per1k":0.001,"context_window":32000,"enabled":true,"capabilities":{},"family":"rfc"}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-depr","input_per1k":0.001,"output_per1k":0.001,"context_window":32000,"enabled":true,"capabilities":{},"family":"rfc","lifecycle":"DEPRECATED","deprecated_at":"2026-06-01T00:00:00Z","retirement_date":"2026-12-31T00:00:00Z","successor_model":"m-next2"}' >/dev/null
+admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-only","input_per1k":0.001,"output_per1k":0.001,"context_window":32000,"enabled":true,"capabilities":{}}' >/dev/null
 
 ORG3_ID=$(admin POST /admin/organizations '{"name":"smoke-org-ladder"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 KEY_L=$(admin POST "/admin/organizations/$ORG3_ID/keys" '{"label":"ladder-key"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')

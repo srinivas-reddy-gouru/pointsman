@@ -224,13 +224,13 @@ public final class OverheadScenario {
                     "enabled", true), 201);
         }
         SoakScenario.postJsonTolerating409(GATEWAY_A + "/admin/registry/models", auth, Map.ofEntries(
-                Map.entry("providerName", "bench-instant"),
-                Map.entry("modelId", "bench-model"),
-                Map.entry("inputPer1k", new BigDecimal("0.0002")),
-                Map.entry("outputPer1k", new BigDecimal("0.0006")),
-                Map.entry("contextWindow", 128_000),
+                Map.entry("provider_name", "bench-instant"),
+                Map.entry("model_id", "bench-model"),
+                Map.entry("input_per1k", new BigDecimal("0.0002")),
+                Map.entry("output_per1k", new BigDecimal("0.0006")),
+                Map.entry("context_window", 128_000),
                 Map.entry("capabilities", Map.of()),
-                Map.entry("routingPatterns", List.of("^bench-")),
+                Map.entry("routing_patterns", List.of("^bench-")),
                 Map.entry("enabled", true)), 201);
         Thread.sleep(1_500);
 

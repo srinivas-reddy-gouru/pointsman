@@ -1,12 +1,20 @@
 package io.illg.gateway.registry.admin;
 
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import com.fasterxml.jackson.databind.annotation.JsonNaming;
+
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/** Control-plane read shape for one model row. */
+/**
+ * Control-plane read shape for one model row. Wire format is snake_case via {@link JsonNaming} —
+ * uniform with the rest of {@code /admin/**} (see {@link RegistryModelRequest} for the digit
+ * caveat: {@code input_per1k}). Pinned by {@code RegistryModelWireFormatTest}.
+ */
+@JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
 public record RegistryModelResponse(
         UUID id,
         String providerName,

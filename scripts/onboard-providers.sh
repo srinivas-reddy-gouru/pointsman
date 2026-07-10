@@ -41,8 +41,8 @@ DEEPSEEK=$(create_provider deepseek '{
   "credential_ref": "env:DEEPSEEK_API_KEY",
   "quirks": {"reasoningField": "reasoning_content"},
   "timeout_ms": 60000, "enabled": false}')
-create_model '{"providerName":"deepseek","modelId":"deepseek-chat","inputPer1k":0.00027,"outputPer1k":0.0011,"routingPatterns":["^deepseek-"],"enabled":true}'
-create_model '{"providerName":"deepseek","modelId":"deepseek-reasoner","inputPer1k":0.00055,"outputPer1k":0.00219,"enabled":true}'
+create_model '{"provider_name":"deepseek","model_id":"deepseek-chat","input_per1k":0.00027,"output_per1k":0.0011,"routing_patterns":["^deepseek-"],"enabled":true}'
+create_model '{"provider_name":"deepseek","model_id":"deepseek-reasoner","input_per1k":0.00055,"output_per1k":0.00219,"enabled":true}'
 probe_then_enable "$DEEPSEEK" deepseek '{
   "name": "deepseek", "adapter_type": "openai_compatible",
   "base_url": "https://api.deepseek.com", "credential_ref": "env:DEEPSEEK_API_KEY",
@@ -54,7 +54,7 @@ GROK=$(create_provider grok '{
   "base_url": "https://api.x.ai/v1",
   "credential_ref": "env:XAI_API_KEY",
   "quirks": {}, "timeout_ms": 60000, "enabled": false}')
-create_model '{"providerName":"grok","modelId":"grok-3","inputPer1k":0.003,"outputPer1k":0.015,"routingPatterns":["^grok-"],"enabled":true}'
+create_model '{"provider_name":"grok","model_id":"grok-3","input_per1k":0.003,"output_per1k":0.015,"routing_patterns":["^grok-"],"enabled":true}'
 probe_then_enable "$GROK" grok '{
   "name": "grok", "adapter_type": "openai_compatible",
   "base_url": "https://api.x.ai/v1", "credential_ref": "env:XAI_API_KEY",
@@ -67,7 +67,7 @@ GROQ=$(create_provider groq '{
   "credential_ref": "env:GROQ_API_KEY",
   "quirks": {"streamUsage": "stream_options"},
   "timeout_ms": 30000, "enabled": false}')
-create_model '{"providerName":"groq","modelId":"llama-3.3-70b-versatile","inputPer1k":0.00059,"outputPer1k":0.00079,"routingPatterns":["^llama-3\\.3"],"enabled":true}'
+create_model '{"provider_name":"groq","model_id":"llama-3.3-70b-versatile","input_per1k":0.00059,"output_per1k":0.00079,"routing_patterns":["^llama-3\\.3"],"enabled":true}'
 probe_then_enable "$GROQ" groq '{
   "name": "groq", "adapter_type": "openai_compatible",
   "base_url": "https://api.groq.com/openai/v1", "credential_ref": "env:GROQ_API_KEY",
@@ -80,7 +80,7 @@ GEMINI=$(create_provider gemini-compat '{
   "credential_ref": "env:GEMINI_API_KEY",
   "quirks": {"errorGrammar": "google", "maxTokensField": "max_completion_tokens"},
   "timeout_ms": 60000, "enabled": false}')
-create_model '{"providerName":"gemini-compat","modelId":"gemini-2.0-flash","inputPer1k":0.0001,"outputPer1k":0.0004,"routingPatterns":["^gemini-"],"enabled":true}'
+create_model '{"provider_name":"gemini-compat","model_id":"gemini-2.0-flash","input_per1k":0.0001,"output_per1k":0.0004,"routing_patterns":["^gemini-"],"enabled":true}'
 probe_then_enable "$GEMINI" gemini-compat '{
   "name": "gemini-compat", "adapter_type": "openai_compatible",
   "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
