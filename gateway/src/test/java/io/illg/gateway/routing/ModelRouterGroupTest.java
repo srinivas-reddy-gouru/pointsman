@@ -76,9 +76,7 @@ class ModelRouterGroupTest {
                             "anthropic", "claude-haiku", "economy", null, List.of("text", "image"), 200000, List.of(), List.of())))));
 
     private static final ProviderProperties PROPS = new ProviderProperties("gpt-4o-mini", "claude-haiku-4-5", "llama3.2");
-    private static final ModelAliasResolver NO_OP_RESOLVER = TestRegistries.aliasResolver(new ModelAliasProperties(Map.of()));
     private static final RetryRegistry NO_WAIT_RETRY = RetryRegistry.of(RetryConfig.custom().maxAttempts(1).build());
-    private static final RouterStrategy LEGACY = model -> "openai";   // unused on the group path
     private static final RoutingStrategyRegistry STRATEGY_REGISTRY = new RoutingStrategyRegistry(
             List.of(new PriorityStrategy(), new WeightedRandomStrategy(),
                     new RoundRobinStrategy(), new RandomStrategy()),
@@ -107,8 +105,8 @@ class ModelRouterGroupTest {
         io.illg.gateway.routing.CooldownCache cooldown = freshCooldown();
         RouteFilterChain chain = new RouteFilterChain(
                 List.of(constraintFilter, new HealthFilter(breakers, cooldown)), "");
-        return new ModelRouter(List.of(openAiProvider, anthropicProvider), LEGACY,
-                breakers, NO_WAIT_RETRY, TestRegistries.ofProviders(PROPS), NO_OP_RESOLVER,
+        return new ModelRouter(List.of(openAiProvider, anthropicProvider),
+                breakers, NO_WAIT_RETRY,
                 resolver, STRATEGY_REGISTRY, registry, chain, NO_OP_HEALTH, cooldown,
                 null, null, null, TestLadders.ladder(resolver, cooldown));
     }
@@ -233,8 +231,8 @@ class ModelRouterGroupTest {
         io.illg.gateway.routing.CooldownCache cooldown = freshCooldown();
         RouteFilterChain chain = new RouteFilterChain(
                 List.of(constraintFilter, new HealthFilter(breakers, cooldown)), "");
-        ModelRouter router = new ModelRouter(List.of(openAiProvider, anthropicProvider), LEGACY,
-                breakers, NO_WAIT_RETRY, TestRegistries.ofProviders(PROPS), NO_OP_RESOLVER, resolver, STRATEGY_REGISTRY, registry, chain,
+        ModelRouter router = new ModelRouter(List.of(openAiProvider, anthropicProvider),
+                breakers, NO_WAIT_RETRY, resolver, STRATEGY_REGISTRY, registry, chain,
                 NO_OP_HEALTH, cooldown, null, null, null,
                 TestLadders.ladder(resolver, cooldown));
 
@@ -248,17 +246,38 @@ class ModelRouterGroupTest {
 
     @Test
     void concreteModelWithImageFlowsThroughConstraintFilterToVision() {
-        // The unification payoff: a CONCRETE model (not a group) now runs the same filter chain. The
-        // catalog marks gpt-4o-mini text-only, so an image request filters it out and the request falls
-        // through to a vision-capable candidate (claude-haiku-4-5, the anthropic fallback). Previously a
-        // concrete model took the legacy path and would have silently dropped the image.
+        // The unification payoff: a CONCRETE model (not a group) runs the SAME filter chain. The
+        // catalog marks gpt-4o-mini text-only, so an image request filters it out and the request
+        // falls through to a vision-capable candidate (claude-haiku-4-5, the anthropic fallback in
+        // the snapshot tail). This is the hardened path — concreteRoute names gpt-4o-mini's
+        // provider from the pinned snapshot, then ConstraintFilter (reading the image request)
+        // drops the text-only candidate.
         ModelRouter router = groupRouter("priority");
         var resp = dummyResponse("claude-haiku-4-5");
         when(anthropicProvider.complete(any())).thenReturn(resp);
 
-        assertThat(router.complete(imageRequest("gpt-4o-mini"))).isSameAs(resp);
+        assertThat(router.complete(imageRequest("gpt-4o-mini"), Map.of(),
+                new RoutingOutcome.Capture(), pipeline("gpt-4o-mini"))).isSameAs(resp);
         verify(openAiProvider, never()).complete(any());   // text-only candidate filtered out
         verify(anthropicProvider).complete(any());
+    }
+
+    /** A production-shaped context over a PROPS-seeded snapshot (names gpt-4o-mini→openai, the
+     *  fallback tail claude-haiku-4-5→anthropic); requires(r) is none() — ConstraintFilter reads
+     *  the raw request, not the pipeline, for the modality gate. */
+    private static PipelineContext pipeline(String model) {
+        var snapshot = TestRegistries.ofProviders(PROPS).snapshot();
+        var allowSet = new io.illg.gateway.identity.EffectiveAllowSetCalculator(true).compute(
+                io.illg.gateway.identity.TestBundles.bundle(null, true, null, null, null,
+                        io.illg.gateway.identity.IdentityBundle.Limits.NONE,
+                        io.illg.gateway.identity.IdentityBundle.Limits.NONE,
+                        io.illg.gateway.identity.IdentityBundle.Limits.NONE,
+                        io.illg.gateway.identity.IdentityBundle.Limits.NONE, null, null),
+                snapshot);
+        return new PipelineContext(snapshot, allowSet, Requirements.none(),
+                new ResolutionOutcome.Target(model, ResolutionOutcome.Reason.EXACT,
+                        new ResolutionOutcome.Disclosure(model, model,
+                                List.of(ResolutionOutcome.Reason.EXACT))));
     }
 
     @Test
@@ -296,12 +315,16 @@ class ModelRouterGroupTest {
     }
 
     @Test
-    void ungroupedModelRoutesViaConcreteCandidates() {
+    void ungroupedModelWithoutPipelineFailsLoudly() {
         ModelRouter router = groupRouter("priority");          // only "chat-smart" is a group
-        var resp = dummyResponse("gpt-4o-mini");
-        when(openAiProvider.complete(request("gpt-4o-mini"))).thenReturn(resp);
-        // "gpt-4o-mini" is not a group → legacy path → LEGACY strategy returns "openai"
-        assertThat(router.complete(request("gpt-4o-mini"))).isSameAs(resp);
+        // "gpt-4o-mini" is not a group → concrete-model routing REQUIRES the Gate-1 pipeline
+        // context (the legacy no-pipeline fall-through was removed); reaching it without one is
+        // a broken caller contract and fails loudly. Snapshot-routed concrete-model behavior is
+        // covered in ModelRouterTest with a real PipelineContext.
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> router.complete(request("gpt-4o-mini")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("without a pipeline context");
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────

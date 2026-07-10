@@ -52,7 +52,7 @@ import static org.mockito.Mockito.when;
  * ONBOARDING THE FOUR (design §13) — DeepSeek, Grok, Groq, Gemini-compat — as DATABASE ROWS through
  * the real admin services, then proving the full serving chain wires up with <b>zero vendor code
  * and zero live calls</b>: row → registry snapshot (quirks intact) → routing pattern →
- * {@code ModelRouter.selectPrimary} → the generic adapter, per vendor.
+ * the pinned snapshot names the row-backed provider → the generic adapter, per vendor.
  *
  * <p>Also proves the probe lifecycle on this stack: a loopback-stubbed provider probes {@code ok}
  * (through the same cache/credential/quirk machinery as traffic — including a reasoning-quirked
@@ -130,25 +130,54 @@ class DynamicProviderOnboardingTest {
         assertThat(snap.providers().get("gemini-compat").quirks())
                 .containsEntry("errorGrammar", "google");
 
-        // Each vendor's model routes to ITS generic adapter through the real router — the chain
-        // row → pattern → selectPrimary → DynamicProviderSource, no vendor class anywhere.
-        ModelRouter router = router();
-        router.setDynamicProviderSource(factory);
+        // Each vendor's model is NAMED to its row-backed provider by the snapshot — the exact
+        // lookup the hardened concreteRoute performs (the legacy pattern→selectPrimary chain is
+        // deleted; the row IS the routing truth).
         for (Map.Entry<String, String> vendorModel : Map.of(
                 "deepseek", "deepseek-chat",
                 "grok", "grok-3",
                 "groq", "llama-3.3-70b-versatile",
                 "gemini-compat", "gemini-2.0-flash").entrySet()) {
-            LlmProvider primary = router.selectPrimary(vendorModel.getValue());
-            assertThat(primary.name())
-                    .as("model %s must route to its row-backed provider", vendorModel.getValue())
+            assertThat(snap.models().get(vendorModel.getValue()).provider())
+                    .as("model %s must be named to its row-backed provider", vendorModel.getValue())
                     .isEqualTo(vendorModel.getKey());
-            assertThat(primary.supports(vendorModel.getValue())).isTrue();
         }
+    }
 
-        // Without the source registered, the router falls back exactly as before Phase 2.
-        ModelRouter unwired = router();
-        assertThat(unwired.selectPrimary("deepseek-chat").name()).isEqualTo("openai");
+    @Test
+    void aRowBackedVendorServesTrafficThroughTheHardenedPipelineWithZeroVendorCode() throws IOException {
+        // A loopback vendor: the row's base_url answers a completion — full seam, row →
+        // snapshot → concreteRoute → DynamicProviderSource → the generic adapter → HTTP.
+        HttpServer stub = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        stub.createContext("/", exchange -> {
+            byte[] body = ("{\"id\":\"d\",\"object\":\"chat.completion\",\"created\":1,"
+                    + "\"model\":\"loop-chat\",\"choices\":[{\"index\":0,\"message\":"
+                    + "{\"role\":\"assistant\",\"content\":\"row-served\"},"
+                    + "\"finish_reason\":\"stop\"}],"
+                    + "\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        stub.start();
+        try {
+            onboard("loopvendor", "http://127.0.0.1:" + stub.getAddress().getPort(), "env:HOME",
+                    Map.of(), "loop-chat", "^loop-");
+            registry.initialLoad();
+
+            ModelRouter router = router();
+            router.setDynamicProviderSource(factory);
+            var response = router.complete(
+                    new io.illg.gateway.api.dto.ChatCompletionRequest("loop-chat",
+                            List.of(new io.illg.gateway.api.dto.ChatMessage("user", "hi")),
+                            null, null, false),
+                    Map.of(), new RoutingOutcome.Capture(), pipeline("loop-chat"));
+            assertThat(response.choices().getFirst().message().content()).isEqualTo("row-served");
+        } finally {
+            stub.stop(0);
+        }
     }
 
     @Test
@@ -206,6 +235,22 @@ class DynamicProviderOnboardingTest {
                 Map.of(), null, List.of(pattern), true, null, null));
     }
 
+    /** A production-shaped pipeline context over the live registry snapshot (anon A\* = full catalog). */
+    private PipelineContext pipeline(String model) {
+        var snapshot = registry.snapshot();
+        var allowSet = new io.illg.gateway.identity.EffectiveAllowSetCalculator(true).compute(
+                io.illg.gateway.identity.TestBundles.bundle(null, true, null, null, null,
+                        io.illg.gateway.identity.IdentityBundle.Limits.NONE,
+                        io.illg.gateway.identity.IdentityBundle.Limits.NONE,
+                        io.illg.gateway.identity.IdentityBundle.Limits.NONE,
+                        io.illg.gateway.identity.IdentityBundle.Limits.NONE, null, null),
+                snapshot);
+        return new PipelineContext(snapshot, allowSet, Requirements.none(),
+                new ResolutionOutcome.Target(model, ResolutionOutcome.Reason.EXACT,
+                        new ResolutionOutcome.Disclosure(model, model,
+                                List.of(ResolutionOutcome.Reason.EXACT))));
+    }
+
     private ModelRouter router() {
         LlmProvider openai = namedProvider("openai");
         LlmProvider anthropic = namedProvider("anthropic");
@@ -213,11 +258,8 @@ class DynamicProviderOnboardingTest {
         RoutingProperties routing = new RoutingProperties(List.of(), "openai");
         return new ModelRouter(
                 List.of(openai, anthropic, ollama),
-                new StaticRulesRouter(registry, routing),
                 CircuitBreakerRegistry.ofDefaults(),
                 RetryRegistry.of(RetryConfig.custom().maxAttempts(1).build()),
-                registry,
-                io.illg.gateway.registry.TestRegistries.aliasResolver(new ModelAliasProperties(Map.of())),
                 new CandidateResolver(routing, new WhenExpressionEvaluator()),
                 new RoutingStrategyRegistry(List.of(new PriorityStrategy()), "priority"),
                 new DeploymentRegistry(),

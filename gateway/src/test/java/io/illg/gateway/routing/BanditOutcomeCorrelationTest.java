@@ -82,11 +82,9 @@ class BanditOutcomeCorrelationTest {
                         new BanditStrategy(paramsRegistry, new WeightedRandomStrategy(), meters, null,
                                 new ExplorationProperties(0.0, null), 0.5)),
                 "priority");
-        return new ModelRouter(List.of(openAiProvider, anthropicProvider), model -> "openai",
+        return new ModelRouter(List.of(openAiProvider, anthropicProvider),
                 CircuitBreakerRegistry.ofDefaults(),
                 RetryRegistry.of(RetryConfig.custom().maxAttempts(1).build()),
-                TestRegistries.ofProviders(new ProviderProperties("gpt-4o-mini", "claude-haiku-4-5", "llama3.2")),
-                TestRegistries.aliasResolver(new ModelAliasProperties(Map.of())),
                 resolver, strategies, new DeploymentRegistry(),
                 new RouteFilterChain(List.of(), ""),
                 new ProviderHealthRegistry(new RoutingProperties(List.of(), "openai")),

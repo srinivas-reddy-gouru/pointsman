@@ -7,9 +7,7 @@ import io.illg.gateway.config.RoutingProperties;
 import io.illg.gateway.registry.admin.RegistryModelRepository;
 import io.illg.gateway.registry.admin.RegistryProviderRepository;
 import io.illg.gateway.registry.admin.RegistryVersionRepository;
-import io.illg.gateway.routing.ModelAliasResolver;
 import io.illg.gateway.routing.ModelCatalog;
-import io.illg.gateway.routing.StaticRulesRouter;
 import io.illg.gateway.routing.strategy.CostStrategy;
 import io.illg.gateway.tenancy.PricingProperties;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -71,14 +69,6 @@ public final class TestRegistries {
     public static ModelCatalog catalog(RoutingProperties routing, PricingProperties pricing,
                                        ModelAliasProperties aliases, CatalogProperties catalog) {
         return new ModelCatalog(seeded(catalog, pricing, aliases, routing, null), routing);
-    }
-
-    public static ModelAliasResolver aliasResolver(ModelAliasProperties aliases) {
-        return new ModelAliasResolver(ofAliases(aliases));
-    }
-
-    public static StaticRulesRouter rulesRouter(RoutingProperties routing) {
-        return new StaticRulesRouter(ofRouting(routing), routing);
     }
 
     public static CostStrategy costStrategy(PricingProperties pricing) {

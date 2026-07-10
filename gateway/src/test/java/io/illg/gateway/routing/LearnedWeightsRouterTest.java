@@ -82,11 +82,9 @@ class LearnedWeightsRouterTest {
         when(openAiProvider.complete(any())).thenReturn(response("gpt-4o-mini"));
         when(anthropicProvider.complete(any())).thenReturn(response("claude-haiku-4-5"));
 
-        return new ModelRouter(List.of(openAiProvider, anthropicProvider), model -> "openai",
+        return new ModelRouter(List.of(openAiProvider, anthropicProvider),
                 CircuitBreakerRegistry.ofDefaults(),
                 RetryRegistry.of(RetryConfig.custom().maxAttempts(1).build()),
-                TestRegistries.ofProviders(new ProviderProperties("gpt-4o-mini", "claude-haiku-4-5", "llama3.2")),
-                TestRegistries.aliasResolver(new ModelAliasProperties(Map.of())),
                 resolver,
                 new RoutingStrategyRegistry(
                         List.of(new PriorityStrategy(), new WeightedRandomStrategy()), "priority"),

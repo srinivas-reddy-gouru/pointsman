@@ -28,9 +28,9 @@ import java.util.Map;
  * <em>technical declaration</em>. Keeping them separate means:
  * <ul>
  *   <li>A new model prefix (e.g. {@code deepseek-r2}) needs one YAML line, no Java edit.</li>
- *   <li>The Week 8 bandit router replaces only the
- *       {@link io.illg.gateway.routing.RouterStrategy} implementation — provider
- *       capability declarations ({@code supports()}) are unaffected.</li>
+ *   <li>Routing is snapshot-driven: a concrete model's provider comes from its registry
+ *       row (the P2 admin surface), and the bandit/strategy ladder selects among a group's
+ *       deployments — provider capability declarations ({@code supports()}) stay orthogonal.</li>
  *   <li>Different deployments (staging vs. prod) can use different routing rules
  *       without recompiling.</li>
  * </ul>

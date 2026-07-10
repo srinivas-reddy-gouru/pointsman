@@ -9,7 +9,6 @@ import io.illg.gateway.api.dto.ChatChunk;
 import io.illg.gateway.api.dto.ChatCompletionRequest;
 import io.illg.gateway.api.dto.ChatCompletionResponse;
 import io.illg.gateway.api.dto.ChatMessage;
-import io.illg.gateway.registry.ModelRegistry;
 import io.illg.gateway.exception.ModelCapabilityException;
 import io.illg.gateway.exception.RateLimitException;
 import io.illg.gateway.observability.RequestCorrelationFilter;
@@ -43,16 +42,20 @@ import java.util.function.Supplier;
  * executes a fallback chain when the primary provider fails.
  *
  * <h2>Routing</h2>
- * <p>Delegates primary-provider selection entirely to {@link RouterStrategy}.
- * The current implementation is {@link StaticRulesRouter} (YAML regex rules).
- * Week 8 swaps in {@code AdaptiveRouter} (bandit-based) without changing this class.
+ * <p>ONE hardened path. A configured model group routes via the strategy ladder over its
+ * candidate deployments; a concrete model is routed by the pinned registry snapshot, which
+ * NAMES its provider ({@link #concreteRoute}) — every concrete-model request arrives with a
+ * {@link PipelineContext} from Gate-1 resolution. The old provider-by-prefix selection
+ * (a {@code RouterStrategy}/{@code StaticRulesRouter} that guessed the provider from the model
+ * name, plus a {@code supports()} substitution that silently swapped an unrecognized id for the
+ * provider's fallback model) is removed: the registry row is the routing truth.
  *
  * <h2>Fallback chain</h2>
- * <p>On provider failure the remaining providers are tried in registration order,
- * each with a substituted fallback model (configurable via {@code illg.providers.*}).
- * Non-retryable errors (context window exceeded, content policy, bad request) skip
- * the fallback chain — retrying with the same prompt at another provider would fail
- * for the same reason.
+ * <p>On provider failure the remaining providers form the availability tail — each with its
+ * snapshot-configured fallback model ({@code illg.providers.*}) — navigated by the
+ * {@link FallbackLadder}, with the {@link RouteFilterChain} keeping only in-contract candidates.
+ * Non-retryable errors (context window exceeded, content policy, bad request) skip the fallback
+ * chain — retrying with the same prompt at another provider would fail for the same reason.
  *
  * <h2>Resilience4j</h2>
  * <p>Each provider call is wrapped with a per-provider {@link CircuitBreaker} and
@@ -77,11 +80,8 @@ public class ModelRouter {
     public static final String INCLUDE_REASONING = "illg-include-reasoning";
 
     private final List<LlmProvider>       providers;
-    private final RouterStrategy          routerStrategy;
     private final CircuitBreakerRegistry  cbRegistry;
     private final RetryRegistry           retryRegistry;
-    private final ModelRegistry           modelRegistry;
-    private final ModelAliasResolver      aliasResolver;
     private final CandidateResolver       candidateResolver;
     private final RoutingStrategyRegistry strategyRegistry;
     private final DeploymentRegistry      deploymentRegistry;
@@ -110,11 +110,8 @@ public class ModelRouter {
             io.illg.gateway.observability.GatewayTracing.disabled();
 
     public ModelRouter(List<LlmProvider> providers,
-                       RouterStrategy routerStrategy,
                        CircuitBreakerRegistry cbRegistry,
                        RetryRegistry retryRegistry,
-                       ModelRegistry modelRegistry,
-                       ModelAliasResolver aliasResolver,
                        CandidateResolver candidateResolver,
                        RoutingStrategyRegistry strategyRegistry,
                        DeploymentRegistry deploymentRegistry,
@@ -129,11 +126,8 @@ public class ModelRouter {
                        io.illg.gateway.routing.bandit.LearnedWeightsAdvisor learnedWeightsAdvisor,
                        FallbackLadder fallbackLadder) {
         this.providers           = providers;
-        this.routerStrategy      = routerStrategy;
         this.cbRegistry          = cbRegistry;
         this.retryRegistry       = retryRegistry;
-        this.modelRegistry        = modelRegistry;
-        this.aliasResolver       = aliasResolver;
         this.candidateResolver   = candidateResolver;
         this.strategyRegistry    = strategyRegistry;
         this.deploymentRegistry  = deploymentRegistry;
@@ -144,9 +138,8 @@ public class ModelRouter {
         this.decisionLogger = decisionLogger;
         this.learnedWeightsAdvisor = learnedWeightsAdvisor;
         this.fallbackLadder = fallbackLadder;
-        log.info("ModelRouter initialised with providers: {} | legacy strategy: {} | strategy ladder: {}",
+        log.info("ModelRouter initialised with providers: {} | strategy ladder: {}",
                 providers.stream().map(LlmProvider::name).toList(),
-                routerStrategy.getClass().getSimpleName(),
                 strategyRegistry.getDefault().name());
     }
 
@@ -847,24 +840,6 @@ public class ModelRouter {
                 .select(RoutingContext.of(request.model(), currentTenant(), request.messages()), candidates);
     }
 
-    // ── Provider selection ─────────────────────────────────────────────────────
-
-    /**
-     * Asks {@link RouterStrategy} for the provider name, then looks up the matching
-     * {@link LlmProvider} bean. Falls back to the first registered provider if the
-     * strategy returns a name that has no matching bean (configuration mismatch).
-     */
-    LlmProvider selectPrimary(String model) {
-        String providerName = routerStrategy.selectProvider(model);
-        LlmProvider resolved = providerByName(providerName);   // code beans first, then provider ROWS
-        if (resolved != null) {
-            return resolved;
-        }
-        log.warn("RouterStrategy selected provider='{}' for model='{}' but no bean or provider row "
-                + "found; defaulting to '{}'", providerName, model, providers.getFirst().name());
-        return providers.getFirst();
-    }
-
     /**
      * Resolves any requested model to a routable candidate set.
      *
@@ -896,66 +871,51 @@ public class ModelRouter {
             }
         }
 
-        // 3. Concrete model — snapshot-first when the pipeline resolved it (Gate 1 guaranteed a
-        //    registry record), provider-by-rules otherwise (legacy callers).
+        // 3. Concrete model — snapshot-routed: Gate-1 resolution guaranteed a registry record.
         return concreteRoute(model, pipeline);
     }
 
     /**
-     * Turns a concrete model into a candidate set: the natural provider serving the requested model
-     * first (the {@code priority} head), then every other provider with its configured fallback model
-     * (e.g. Ollama can't serve a {@code claude-*} model → {@code llama3.2}). This replaces the old
-     * legacy fallback chain — the filter chain and per-candidate fallback in {@link #completeViaGroup}
-     * now do the work, so concrete-model requests get the constraint/budget/health filters too.
+     * Turns a concrete model into a candidate set — THE one (hardened) path: the pinned snapshot
+     * NAMES the model's provider (the {@code priority} head), then every other provider joins the
+     * availability tail with its configured fallback model (e.g. Ollama can't serve a
+     * {@code claude-*} model → {@code llama3.2}); the E(r) filter keeps only in-contract hops and
+     * the filter chain + per-candidate fallback in {@link #completeViaGroup} do the rest.
+     *
+     * <p>The legacy no-pipeline branch (provider-by-prefix {@code selectPrimary} + the
+     * {@code supports()} substitution that silently swapped any unrecognized id for the
+     * provider's fallback model) is REMOVED: production always routes through Gate-1 resolution,
+     * which pins {@code pipeline} and guarantees the model's registry record in the SAME
+     * snapshot. Reaching here without either is a broken caller contract, and it fails loudly —
+     * never a silent wrong-provider substitution.
      */
     private ResolvedGroup concreteRoute(String requestedModel, PipelineContext pipeline) {
-        // Pipeline path (Spine ①): the model came out of Gate-1 resolution, so the pinned snapshot
-        // NAMES its provider — route there, never through the code adapters' hardcoded prefix
-        // supports() lists (which silently substituted the provider's fallback model for any id
-        // outside gpt-*/claude-*/llama*, found when fixture models routed to gpt-4o-mini). The
-        // availability tail keeps the other providers' snapshot fallback models; the E(r) filter
-        // keeps only in-contract hops.
-        if (pipeline != null) {
-            io.illg.gateway.registry.RegistrySnapshot snapshot = pipeline.snapshot();
-            io.illg.gateway.registry.RegistrySnapshot.ModelEntry entry =
-                    snapshot.models().get(requestedModel);
-            if (entry != null) {
-                List<RouteCandidate> candidates = new ArrayList<>();
-                candidates.add(RouteCandidate.of(entry.provider(), requestedModel));
-                providers.stream()
-                        .filter(p -> !p.name().equals(entry.provider()))
-                        .forEach(p -> {
-                            String fallback = snapshot.providerFallbacks().get(p.name());
-                            if (fallback != null && !fallback.isBlank()) {
-                                candidates.add(RouteCandidate.of(p.name(), fallback));
-                            }
-                        });
-                return new ResolvedGroup(requestedModel, candidates, PriorityStrategy.NAME, null, null);
-            }
+        if (pipeline == null || pipeline.snapshot() == null) {
+            throw new IllegalStateException("concreteRoute('" + requestedModel + "') reached without "
+                    + "a pipeline context — every concrete-model request must pass Gate-1 resolution "
+                    + "(the legacy no-pipeline path was removed)");
         }
-        // Legacy path (no pipeline): provider-by-rules + supports()-based substitution, unchanged.
-        String model = aliasResolver.resolve(requestedModel);
-        LlmProvider primary = selectPrimary(model);
+        io.illg.gateway.registry.RegistrySnapshot snapshot = pipeline.snapshot();
+        io.illg.gateway.registry.RegistrySnapshot.ModelEntry entry =
+                snapshot.models().get(requestedModel);
+        if (entry == null) {
+            // Impossible by construction (the route key is outcome-derived from THIS snapshot);
+            // if it ever fires, resolution and routing disagreed — an invariant breach, not a 404.
+            throw new IllegalStateException("concreteRoute('" + requestedModel + "') has no registry "
+                    + "record in the pinned snapshot (version " + snapshot.version() + ") — "
+                    + "resolution/routing snapshot mismatch");
+        }
         List<RouteCandidate> candidates = new ArrayList<>();
-        candidates.add(RouteCandidate.of(primary.name(), substitutedModel(primary, model)));
+        candidates.add(RouteCandidate.of(entry.provider(), requestedModel));
         providers.stream()
-                .filter(p -> !p.name().equals(primary.name()))
-                .forEach(p -> candidates.add(RouteCandidate.of(p.name(), substitutedModel(p, model))));
-        return new ResolvedGroup(model, candidates, PriorityStrategy.NAME, null, null);
-    }
-
-    /** The model to send to {@code provider}: the requested model if it serves it, else its fallback model. */
-    private String substitutedModel(LlmProvider provider, String model) {
-        return provider.supports(model) ? model : getFallbackModelForProvider(provider.name());
-    }
-
-    /** The configured fallback model for the given provider name; used by {@link #concreteRoute}. */
-    private String getFallbackModelForProvider(String providerName) {
-        return switch (providerName) {
-            case "anthropic" -> modelRegistry.snapshot().providerFallbacks().get("anthropic");
-            case "ollama"    -> modelRegistry.snapshot().providerFallbacks().get("ollama");
-            default          -> modelRegistry.snapshot().providerFallbacks().get("openai");
-        };
+                .filter(p -> !p.name().equals(entry.provider()))
+                .forEach(p -> {
+                    String fallback = snapshot.providerFallbacks().get(p.name());
+                    if (fallback != null && !fallback.isBlank()) {
+                        candidates.add(RouteCandidate.of(p.name(), fallback));
+                    }
+                });
+        return new ResolvedGroup(requestedModel, candidates, PriorityStrategy.NAME, null, null);
     }
 
     /** Creates a copy of {@code req} with only the model field replaced (V-14: carries service_tier). */
