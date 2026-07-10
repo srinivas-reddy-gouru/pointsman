@@ -1,0 +1,126 @@
+import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
+import { ApiError } from "@/lib/api";
+import { keys, type IssuedKey, type IssueKeyRequest } from "@/lib/keys";
+
+/**
+ * The create-key form (drawer body). Every field optional except nothing — an empty form is a
+ * valid "all models, no limits" key; each field's why-copy says what leaving it blank means.
+ * On 201, hands the IssuedKey (raw key, once) straight UP to the reveal — never stored here.
+ */
+export function KeyForm({
+  orgId,
+  modelOptions,
+  onIssued,
+  onCancel,
+}: {
+  orgId: string;
+  modelOptions: string[];
+  onIssued: (issued: IssuedKey) => void;
+  onCancel: () => void;
+}) {
+  const [label, setLabel] = useState("");
+  const [allowed, setAllowed] = useState<string[]>([]);
+  const [budget, setBudget] = useState("");
+  const [rpm, setRpm] = useState("");
+  const [tpm, setTpm] = useState("");
+  const [expires, setExpires] = useState("");
+
+  const create = useMutation({
+    mutationFn: () => {
+      const body: IssueKeyRequest = {
+        label: label.trim() || null,
+        allowed_models: allowed,
+        budget_usd: budget.trim() ? Number(budget) : null,
+        rate_limit_rpm: rpm.trim() ? Number(rpm) : null,
+        rate_limit_tpm: tpm.trim() ? Number(tpm) : null,
+        expires_at: expires ? new Date(`${expires}T00:00:00Z`).toISOString() : null,
+      };
+      return keys.create(orgId, body);
+    },
+    onSuccess: onIssued,
+  });
+
+  const toggle = (m: string) =>
+    setAllowed((a) => (a.includes(m) ? a.filter((x) => x !== m) : [...a, m]));
+
+  const numbersOk =
+    (!budget.trim() || Number(budget) > 0) &&
+    (!rpm.trim() || Number(rpm) > 0) &&
+    (!tpm.trim() || Number(tpm) > 0);
+
+  return (
+    <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
+      <div className="space-y-1.5">
+        <Label htmlFor="kf-label">Label</Label>
+        <Input id="kf-label" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="prod-checkout-bot" />
+        <p className="text-xs text-ink-faint">A name you'll recognize in the list — the key itself is unreadable by design.</p>
+      </div>
+
+      <div className="space-y-1.5">
+        <Label>Allowed models</Label>
+        <div className="flex flex-wrap gap-1.5">
+          {modelOptions.map((m) => {
+            const on = allowed.includes(m);
+            return (
+              <button key={m} type="button" onClick={() => toggle(m)} aria-pressed={on}
+                className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+                <Badge variant={on ? "primary" : "neutral"} className="cursor-pointer">
+                  <span className="font-data">{m}</span>
+                </Badge>
+              </button>
+            );
+          })}
+          {modelOptions.length === 0 && (
+            <p className="text-xs text-ink-faint">No enabled models yet — add one under Connect → Models.</p>
+          )}
+        </div>
+        <p className="text-xs text-ink-faint">
+          {allowed.length === 0
+            ? "None selected = the key can use every model. Pick some to scope it down."
+            : `Scoped to ${allowed.length} model${allowed.length > 1 ? "s" : ""} — anything else gets a real 403.`}
+        </p>
+      </div>
+
+      <div className="grid grid-cols-3 gap-3">
+        <div className="space-y-1.5">
+          <Label htmlFor="kf-budget">Budget (USD)</Label>
+          <Input id="kf-budget" className="font-data" inputMode="decimal" value={budget}
+            onChange={(e) => setBudget(e.target.value)} placeholder="∞" />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="kf-rpm">RPM</Label>
+          <Input id="kf-rpm" className="font-data" inputMode="numeric" value={rpm}
+            onChange={(e) => setRpm(e.target.value)} placeholder="∞" />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="kf-tpm">TPM</Label>
+          <Input id="kf-tpm" className="font-data" inputMode="numeric" value={tpm}
+            onChange={(e) => setTpm(e.target.value)} placeholder="∞" />
+        </div>
+      </div>
+      <p className="-mt-3 text-xs text-ink-faint">
+        Budget in USD, enforced over the engine window; requests and tokens per minute. Blank = unlimited.
+      </p>
+
+      <div className="space-y-1.5">
+        <Label htmlFor="kf-expires">Expires</Label>
+        <Input id="kf-expires" type="date" className="font-data" value={expires}
+          onChange={(e) => setExpires(e.target.value)} />
+        <p className="text-xs text-ink-faint">Blank = the key lives until you revoke it.</p>
+      </div>
+
+      <div className="flex justify-end gap-2 pt-1">
+        <Button type="button" variant="outline" onClick={onCancel} disabled={create.isPending}>Cancel</Button>
+        <Button type="submit" disabled={create.isPending || !numbersOk}>
+          {create.isPending ? "Creating…" : "Create key"}
+        </Button>
+      </div>
+      {create.error instanceof ApiError && <p role="alert" className="text-sm text-danger">{create.error.message}</p>}
+    </form>
+  );
+}

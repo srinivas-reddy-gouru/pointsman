@@ -1,0 +1,199 @@
+import { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
+import { AuroraWash } from "@/components/AuroraWash";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Badge } from "@/components/ui/badge";
+import { RegistryTable, Td, Th } from "@/components/registry/RegistryTable";
+import { ConfirmDialog } from "@/components/registry/ConfirmDialog";
+import { KeyReveal } from "@/components/registry/KeyReveal";
+import { KeyForm } from "@/pages/connect/KeyForm";
+import { SendFirstRequest } from "@/pages/connect/SendFirstRequest";
+import { useAuth } from "@/auth/AuthContext";
+import { keys, type IssuedKey, type Key } from "@/lib/keys";
+import { orgs } from "@/lib/orgs";
+import { models as modelsClient } from "@/lib/registry";
+
+/**
+ * Connect → API keys. Lists the caller's org keys (prefix only), issues new ones (raw key
+ * revealed ONCE), rotates (new raw key once), revokes. The reveal and the "Send first request"
+ * payoff are the two places a raw key ever exists — both only in React state, never persisted.
+ */
+export default function Keys() {
+  const { me } = useAuth();
+  const qc = useQueryClient();
+
+  // org resolution: TENANT_ADMIN uses its own org; a global ADMIN (orgId=null) picks one.
+  const orgList = useQuery({ queryKey: ["orgs"], queryFn: orgs.list, enabled: me?.orgId == null });
+  const [pickedOrg, setPickedOrg] = useState<string | null>(null);
+  const orgId = me?.orgId ?? pickedOrg ?? (orgList.data && orgList.data[0]?.id) ?? null;
+
+  const modelList = useQuery({ queryKey: ["models"], queryFn: modelsClient.list });
+  const modelOptions = useMemo(
+    () => (modelList.data ?? []).filter((m) => m.enabled).map((m) => m.model_id),
+    [modelList.data]);
+
+  const list = useQuery({ queryKey: ["keys", orgId], queryFn: () => keys.list(orgId!), enabled: !!orgId });
+
+  const [creating, setCreating] = useState(false);
+  const [issued, setIssued] = useState<IssuedKey | null>(null);   // the once-only raw key, in state ONLY
+  const [testKey, setTestKey] = useState<{ raw?: string; allowed: string[] | null } | null>(null);
+  const [revoking, setRevoking] = useState<Key | null>(null);
+
+  const rotate = useMutation({
+    mutationFn: (k: Key) => keys.rotate(k.id),
+    onSuccess: (fresh) => { qc.invalidateQueries({ queryKey: ["keys", orgId] }); setIssued(fresh); },
+  });
+  const revoke = useMutation({
+    mutationFn: (k: Key) => keys.revoke(k.id),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["keys", orgId] }); setRevoking(null); },
+  });
+
+  // ── no org yet (fresh global-ADMIN self-host) ──
+  if (me?.orgId == null && orgList.isSuccess && (orgList.data?.length ?? 0) === 0) {
+    return (
+      <div>
+        <Header onAdd={() => {}} hideAdd />
+        <NoOrg onCreated={(id) => { qc.invalidateQueries({ queryKey: ["orgs"] }); setPickedOrg(id); }} />
+      </div>
+    );
+  }
+  if (!orgId) return <div className="h-40" aria-busy="true" />;
+
+  // ── the reveal moment (create or rotate just returned a raw key) ──
+  if (issued) {
+    return (
+      <div>
+        <Header onAdd={() => {}} hideAdd />
+        <div className="mt-6">
+          <KeyReveal
+            issued={issued}
+            exampleModel={modelOptions[0]}
+            onTest={(raw) => { setTestKey({ raw, allowed: issued.allowed_models }); setIssued(null); }}
+            onDone={() => setIssued(null)}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  // ── the payoff (from the reveal, or "Test this key" on a row) ──
+  if (testKey) {
+    return (
+      <div>
+        <Header onAdd={() => {}} hideAdd />
+        <div className="mt-6">
+          <SendFirstRequest
+            rawKey={testKey.raw}
+            allowedModels={testKey.allowed}
+            modelOptions={modelOptions}
+            onClose={() => setTestKey(null)}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  const rows = list.data ?? [];
+
+  return (
+    <div>
+      <Header onAdd={() => setCreating(true)} />
+
+      {rows.length === 0 ? (
+        <AuroraWash className="mt-6 flex min-h-[50vh] items-center justify-center rounded-(--radius-card) border border-hairline">
+          <div className="max-w-md px-8 py-16 text-center">
+            <h2 className="text-2xl font-semibold tracking-tight text-ink">No keys yet</h2>
+            <p className="mt-2 text-sm leading-relaxed text-ink-soft">
+              A virtual key is how your apps reach the gateway — scoped to the models, budget, and
+              rate limits you choose. Create one, then send your first request.
+            </p>
+            <Button className="mt-6" onClick={() => setCreating(true)}><Plus aria-hidden /> Create a key</Button>
+          </div>
+        </AuroraWash>
+      ) : (
+        <RegistryTable className="mt-6" head={
+          <><Th>Key</Th><Th>Models</Th><Th className="text-right">Budget</Th><Th className="text-right">RPM / TPM</Th><Th>Expires</Th><Th /></>
+        }>
+          {rows.map((k) => (
+            <tr key={k.id} className="hover:bg-surface/50">
+              <Td>
+                <div className="font-data text-ink">{k.key_prefix}…</div>
+                {k.label && <div className="text-xs text-ink-faint">{k.label}</div>}
+              </Td>
+              <Td>
+                {(k.allowed_models && k.allowed_models.length > 0)
+                  ? <div className="flex flex-wrap gap-1">{k.allowed_models.map((m) => <Badge key={m} variant="neutral"><span className="font-data">{m}</span></Badge>)}</div>
+                  : <Badge variant="primary">all models</Badge>}
+              </Td>
+              <Td className="text-right font-data text-ink-soft">{k.budget_usd != null ? `$${k.budget_usd}` : "—"}</Td>
+              <Td className="text-right font-data text-ink-soft">{(k.rate_limit_rpm ?? "—")} / {(k.rate_limit_tpm ?? "—")}</Td>
+              <Td className="font-data text-ink-soft">{k.expires_at ? new Date(k.expires_at).toLocaleDateString() : "never"}</Td>
+              <Td className="text-right">
+                <div className="flex justify-end gap-1">
+                  <Button variant="ghost" size="sm" onClick={() => setTestKey({ allowed: k.allowed_models })}>Test</Button>
+                  <Button variant="ghost" size="sm" disabled={rotate.isPending} onClick={() => rotate.mutate(k)}>Rotate</Button>
+                  <Button variant="ghost" size="sm" className="text-danger hover:text-danger" onClick={() => setRevoking(k)}>Revoke</Button>
+                </div>
+              </Td>
+            </tr>
+          ))}
+        </RegistryTable>
+      )}
+
+      {/* create drawer */}
+      <Dialog open={creating} onOpenChange={setCreating}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Create a key</DialogTitle></DialogHeader>
+          <KeyForm
+            orgId={orgId}
+            modelOptions={modelOptions}
+            onIssued={(k) => { setCreating(false); qc.invalidateQueries({ queryKey: ["keys", orgId] }); setIssued(k); }}
+            onCancel={() => setCreating(false)}
+          />
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={!!revoking}
+        onOpenChange={(o) => { if (!o) setRevoking(null); }}
+        title={`Revoke ${revoking?.key_prefix}…?`}
+        description="Apps using this key stop working immediately. This can't be undone — rotate instead if you just need a fresh secret."
+        confirmLabel="Revoke key"
+        busy={revoke.isPending}
+        onConfirm={() => revoking && revoke.mutate(revoking)}
+      />
+    </div>
+  );
+}
+
+function Header({ onAdd, hideAdd }: { onAdd: () => void; hideAdd?: boolean }) {
+  return (
+    <div className="flex items-center justify-between">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-ink">API keys</h1>
+        <p className="mt-1 text-sm text-ink-soft">How your apps reach the gateway — scoped, budgeted, revocable.</p>
+      </div>
+      {!hideAdd && <Button onClick={onAdd}><Plus aria-hidden /> Create a key</Button>}
+    </div>
+  );
+}
+
+function NoOrg({ onCreated }: { onCreated: (id: string) => void }) {
+  const [name, setName] = useState("");
+  const create = useMutation({ mutationFn: () => orgs.create(name.trim()), onSuccess: (o) => onCreated(o.id) });
+  return (
+    <AuroraWash className="mt-6 flex min-h-[50vh] items-center justify-center rounded-(--radius-card) border border-hairline">
+      <div className="max-w-md px-8 py-16 text-center">
+        <h2 className="text-2xl font-semibold tracking-tight text-ink">Create an organization first</h2>
+        <p className="mt-2 text-sm leading-relaxed text-ink-soft">Keys belong to an organization. Name yours to get started.</p>
+        <form className="mt-6 flex items-center justify-center gap-2" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
+          <input className="h-10 w-56 rounded-(--radius-control) border border-hairline bg-ground px-3 text-sm text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            value={name} onChange={(e) => setName(e.target.value)} placeholder="Acme Corp" aria-label="Organization name" />
+          <Button type="submit" disabled={!name.trim() || create.isPending}>{create.isPending ? "Creating…" : "Create"}</Button>
+        </form>
+      </div>
+    </AuroraWash>
+  );
+}

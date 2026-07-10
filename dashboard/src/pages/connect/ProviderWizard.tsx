@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronRight } from "lucide-react";
 import { AuroraWash } from "@/components/AuroraWash";
@@ -26,6 +27,7 @@ type Step = "adapter" | "connect" | "probe" | "done";
 
 export function ProviderWizard({ onExit }: { onExit: () => void }) {
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const [step, setStep] = useState<Step>("adapter");
   const [name, setName] = useState("");
   const [adapterType, setAdapterType] = useState<AdapterType>("openai_compatible");
@@ -150,8 +152,14 @@ export function ProviderWizard({ onExit }: { onExit: () => void }) {
               <Check className="size-6" aria-hidden />
             </div>
             <h2 className="text-xl font-semibold tracking-tight text-ink">{created.name} is live</h2>
-            <p className="mt-1 text-sm text-ink-soft">Add models under it next, or connect another provider.</p>
-            <Button className="mt-6" onClick={onExit}>Done</Button>
+            <p className="mt-1 text-sm text-ink-soft">Add models under it next — then a key, and your first request.</p>
+            {/* Ruling C: the onboarding climax continues provider→model→key→send. */}
+            <div className="mt-6 flex items-center justify-center gap-2">
+              <Button variant="outline" onClick={onExit}>Done</Button>
+              <Button onClick={() => navigate("/connect/keys")}>
+                Create a key &amp; send your first request <ChevronRight aria-hidden />
+              </Button>
+            </div>
           </div>
         )}
       </div>

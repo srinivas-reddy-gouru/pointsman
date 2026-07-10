@@ -7,11 +7,13 @@ import PlaceholderPage from "@/shell/PlaceholderPage";
 import Login from "@/pages/Login";
 import Providers from "@/pages/connect/Providers";
 import Models from "@/pages/connect/Models";
+import Keys from "@/pages/connect/Keys";
 
 /** Real pages by path; every other nav path falls through to the placeholder. */
 const PAGES: Record<string, React.ComponentType> = {
   "/connect/providers": Providers,
   "/connect/models": Models,
+  "/connect/keys": Keys,
 };
 
 /**

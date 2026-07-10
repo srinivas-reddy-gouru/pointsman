@@ -1,0 +1,70 @@
+import { api } from "@/lib/api";
+
+/**
+ * Typed client for virtual keys (/admin/organizations/{orgId}/keys, /admin/keys/{id}/*),
+ * all through api<T>() — snake_case, uniform with the rest of /admin/**.
+ *
+ * The once-only contract (verified against IssuedKeyResponse/KeyResponse):
+ *  · create/rotate return IssuedKey — the raw `key` is present EXACTLY ONCE, the only
+ *    place the gateway ever emits it (it stores only the hash);
+ *  · list returns Key[] — key_prefix only, NEVER the raw key.
+ * The UI holds a raw key only in React state, never persists it, and sends it to no
+ * endpoint except the real /v1 test call (that one is a raw fetch, not this client).
+ */
+
+/** The full raw key — returned ONCE by create/rotate, never recoverable. */
+export interface IssuedKey {
+  id: string;
+  key: string;                    // raw, once
+  key_prefix: string;
+  label: string | null;
+  allowed_models: string[] | null;
+  budget_usd: number | null;
+  rate_limit_rpm: number | null;
+  rate_limit_tpm: number | null;
+  expires_at: string | null;
+}
+
+/** The listable shape — prefix only, no raw key ever. */
+export interface Key {
+  id: string;
+  key_prefix: string;
+  label: string | null;
+  allowed_models: string[] | null;
+  budget_usd: number | null;
+  rate_limit_rpm: number | null;
+  rate_limit_tpm: number | null;
+  expires_at: string | null;
+  created_at: string;
+}
+
+export interface IssueKeyRequest {
+  label?: string | null;
+  allowed_models?: string[];      // empty/absent = all models
+  budget_usd?: number | null;
+  rate_limit_rpm?: number | null;
+  rate_limit_tpm?: number | null;
+  expires_at?: string | null;     // null = non-expiring
+}
+
+export interface KeyPolicyRequest {
+  default_model?: string | null;
+  unknown_model?: string | null;
+  on_denied?: string | null;
+  successor_inherits_allowlist?: boolean | null;
+  fallback_mode?: string | null;
+  route_preference?: string | null;
+}
+
+export const keys = {
+  list: (orgId: string) => api<Key[]>(`/admin/organizations/${orgId}/keys`),
+  create: (orgId: string, body: IssueKeyRequest) =>
+    api<IssuedKey>(`/admin/organizations/${orgId}/keys`, { method: "POST", body }),
+  /** New raw key returned ONCE; old key rides a grace window server-side. */
+  rotate: (keyId: string) =>
+    api<IssuedKey>(`/admin/keys/${keyId}/rotate`, { method: "POST" }),
+  revoke: (keyId: string) =>
+    api<void>(`/admin/keys/${keyId}`, { method: "DELETE" }),
+  updatePolicy: (keyId: string, body: KeyPolicyRequest) =>
+    api<Key>(`/admin/keys/${keyId}/policy`, { method: "PUT", body }),
+};

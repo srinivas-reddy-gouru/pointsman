@@ -1,0 +1,176 @@
+/**
+ * The ONE deliberate exception to "everything through api<T>()": the payoff fires a REAL
+ * data-plane /v1/chat/completions with the user's raw Bearer key (ruling A3). Same-origin
+ * (the /v1 proxy), so a plain fetch — no session, no CSRF, no api<T>() wrapper.
+ *
+ * The trace flow is RECONSTRUCTED from the real response headers/body (ruling B1) — never
+ * invented. A stage renders only when THIS request emitted a backing value. Cost/tokens come
+ * from the body's `usage`, which MAY BE NULL (Ollama and other providers omit it); when null,
+ * the flow shows no cost/token stage — never a faked $0.
+ */
+
+export interface CompletionResult {
+  ok: boolean;
+  status: number;
+  /** The assistant text, or the error envelope's message on a non-2xx. */
+  content: string | null;
+  errorType: string | null;
+  /** Parsed real headers (only the ones this request actually set). */
+  headers: CompletionHeaders;
+  /** Body usage — null when the provider omitted it. */
+  usage: Usage | null;
+  /** The served model from the body (authoritative), or null. */
+  servedModel: string | null;
+}
+
+export interface Usage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
+export interface CompletionHeaders {
+  requestedModel: string | null;
+  resolvedModel: string | null;
+  modelResolution: string | null;   // "exact" | "alias …" | "fallback …" etc.
+  servedProvider: string | null;
+  attemptedModels: string[] | null; // the fallback ladder path, if it laddered
+  routeMode: string | null;
+  cache: string | null;             // "hit" | "miss"
+  cacheSimilarity: string | null;
+  rateLimitRequests: string | null;
+  rateLimitTokens: string | null;
+  guardrails: string | null;
+  traceId: string | null;
+  requestId: string | null;
+}
+
+function parseHeaders(h: Headers): CompletionHeaders {
+  const attempted = h.get("X-Attempted-Models");
+  return {
+    requestedModel: h.get("X-Requested-Model"),
+    resolvedModel: h.get("X-Resolved-Model"),
+    modelResolution: h.get("X-Model-Resolution"),
+    servedProvider: h.get("X-Served-Provider"),
+    attemptedModels: attempted ? attempted.split(",").map((s) => s.trim()).filter(Boolean) : null,
+    routeMode: h.get("X-Route-Mode") ?? h.get("X-Routing-Mode"),
+    cache: h.get("X-Cache"),
+    cacheSimilarity: h.get("X-Cache-Similarity"),
+    rateLimitRequests: h.get("X-RateLimit-Remaining-Requests"),
+    rateLimitTokens: h.get("X-RateLimit-Remaining-Tokens"),
+    guardrails: h.get("X-Guardrails"),
+    traceId: h.get("X-Trace-Id"),
+    requestId: h.get("X-Request-ID"),
+  };
+}
+
+/** Fire the real request. The raw key is used here and NOWHERE else — never stored. */
+export async function sendCompletion(
+  rawKey: string,
+  model: string,
+  prompt: string
+): Promise<CompletionResult> {
+  const res = await fetch("/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${rawKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      messages: [{ role: "user", content: prompt }],
+      max_tokens: 256,
+    }),
+  });
+
+  const headers = parseHeaders(res.headers);
+  const payload = await res.json().catch(() => null);
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status,
+      content: payload?.error?.message ?? `Request failed (${res.status})`,
+      errorType: payload?.error?.type ?? null,
+      headers,
+      usage: null,
+      servedModel: headers.resolvedModel,
+    };
+  }
+
+  const usage: Usage | null = payload?.usage ?? null;
+  const content: string | null = payload?.choices?.[0]?.message?.content ?? null;
+  return {
+    ok: true,
+    status: res.status,
+    content,
+    errorType: null,
+    headers,
+    usage,
+    servedModel: payload?.model ?? headers.resolvedModel,
+  };
+}
+
+/* ── flow reconstruction (only real-backed stages) ─────────────────────────── */
+
+export type FlowStageKey = "resolve" | "cache" | "route" | "attempts" | "result";
+
+export interface FlowStage {
+  key: FlowStageKey;
+  label: string;
+  /** The real value(s) backing this stage — always present (stage is dropped otherwise). */
+  detail: string;
+  hue: "sky" | "aqua" | "iris" | "violet" | "mint";
+}
+
+/**
+ * Builds the stage list from real values only. A stage with no backing header/body value is
+ * simply absent — the flow never shows an empty or invented step.
+ */
+export function reconstructFlow(r: CompletionResult): FlowStage[] {
+  const h = r.headers;
+  const stages: FlowStage[] = [];
+
+  if (h.requestedModel || h.resolvedModel) {
+    const from = h.requestedModel ?? "?";
+    const to = h.resolvedModel ?? from;
+    const detail = from === to ? to : `${from} → ${to}`;
+    stages.push({
+      key: "resolve", label: "Resolve", hue: "sky",
+      detail: h.modelResolution && h.modelResolution !== "exact" ? `${detail} · ${h.modelResolution}` : detail,
+    });
+  }
+
+  if (h.cache) {
+    const sim = h.cacheSimilarity ? ` · cosine ${h.cacheSimilarity}` : "";
+    stages.push({ key: "cache", label: "Cache", hue: "aqua", detail: `${h.cache}${sim}` });
+  }
+
+  if (h.servedProvider || h.routeMode) {
+    const mode = h.routeMode ? ` · ${h.routeMode}` : "";
+    stages.push({
+      key: "route", label: "Route", hue: "iris",
+      detail: `${h.servedProvider ?? "provider"}${mode}`,
+    });
+  }
+
+  // Only when the request actually laddered (more than one model attempted).
+  if (h.attemptedModels && h.attemptedModels.length > 1) {
+    stages.push({
+      key: "attempts", label: "Fallback", hue: "violet",
+      detail: h.attemptedModels.join(" → "),
+    });
+  }
+
+  // Result: served model + tokens IF usage present. Cost is not emitted by the gateway
+  // (no header, and body usage carries only token counts) — so we show tokens, never a $.
+  if (r.servedModel || r.usage) {
+    let detail = r.servedModel ?? "complete";
+    if (r.usage) {
+      detail += ` · ${r.usage.total_tokens} tokens (${r.usage.prompt_tokens} in / ${r.usage.completion_tokens} out)`;
+    }
+    stages.push({ key: "result", label: "Result", hue: "mint", detail });
+  }
+
+  return stages;
+}

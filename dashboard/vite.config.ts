@@ -21,6 +21,13 @@ export default defineConfig({
         target: 'http://localhost:8080',
         changeOrigin: true,
       },
+      // Data plane (the "send first request" payoff, P3): the Bearer-key /v1
+      // call must be same-origin so it's a plain fetch, not cross-origin CORS.
+      // Prod mirror: nginx forwards /v1/** → gateway:8080.
+      '/v1': {
+        target: 'http://localhost:8080',
+        changeOrigin: true,
+      },
     },
   },
   test: {
