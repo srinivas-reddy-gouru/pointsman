@@ -19,4 +19,13 @@ export default defineConfig([
       globals: globals.browser,
     },
   },
+  {
+    // shadcn/ui components export variants beside the component, and the auth
+    // context exports its hook beside the provider — both are the canonical
+    // patterns; fast-refresh's single-export rule doesn't apply to them.
+    files: ['src/components/ui/**/*.tsx', 'src/auth/AuthContext.tsx'],
+    rules: {
+      'react-refresh/only-export-components': 'off',
+    },
+  },
 ])

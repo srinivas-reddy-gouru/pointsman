@@ -1,30 +1,51 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import Overview from './pages/Overview'
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { AuthProvider, useAuth } from "@/auth/AuthContext";
+import { NAV_SECTIONS, homePath } from "@/shell/nav";
+import AppShell from "@/shell/AppShell";
+import PlaceholderPage from "@/shell/PlaceholderPage";
+import Login from "@/pages/Login";
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      refetchInterval: 5000,
-      staleTime: 4000,
-    },
-  },
-})
+/**
+ * The route tree: /login is the only anonymous route; everything else lives
+ * inside the authenticated shell. Gating here is client-side convenience —
+ * P1a's server-side scoping is the real boundary.
+ */
+function Routed() {
+  const { status, me } = useAuth();
 
-function App() {
+  if (status === "booting") {
+    // A quiet boot: no spinner theater for a sub-second /me probe.
+    return <div className="h-full bg-ground" aria-busy="true" />;
+  }
+
+  if (status === "anonymous") {
+    return (
+      <Routes>
+        <Route path="/login" element={<Login />} />
+        <Route path="*" element={<Navigate to="/login" replace />} />
+      </Routes>
+    );
+  }
+
   return (
-    <QueryClientProvider client={queryClient}>
-      <div className="min-h-screen bg-slate-900 text-slate-100">
-        <nav className="border-b border-slate-700 px-6 py-4">
-          <h1 className="text-lg font-semibold text-white">
-            Intelligent LLM Gateway
-          </h1>
-        </nav>
-        <main className="p-6">
-          <Overview />
-        </main>
-      </div>
-    </QueryClientProvider>
-  )
+    <Routes>
+      <Route path="/login" element={<Navigate to={homePath(me!)} replace />} />
+      <Route element={<AppShell />}>
+        {NAV_SECTIONS.flatMap((s) => s.pages).map((p) => (
+          <Route key={p.path} path={p.path} element={<PlaceholderPage />} />
+        ))}
+        <Route path="*" element={<Navigate to={homePath(me!)} replace />} />
+      </Route>
+    </Routes>
+  );
 }
 
-export default App
+export default function App() {
+  return (
+    <BrowserRouter>
+      <AuthProvider>
+        <Routed />
+      </AuthProvider>
+    </BrowserRouter>
+  );
+}

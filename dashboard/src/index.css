@@ -1,8 +1,121 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   Gateway UI — the design system (P1b), as Tailwind v4 @theme tokens.
+
+   THE DENSITY RULE (the system's core principle — every future page obeys it):
+   the denser the information, the whiter the surface.
+     · WORKING pages (tables, forms, dense data) → white ground, gradient as
+       ACCENT only: a wash behind the header, a glow on the active nav item,
+       blue on primary actions.
+     · MOMENT screens (login, empty states, wizard payoffs) → full-bleed pale
+       aurora wash emerging from white (<AuroraWash/>), content floating on it.
+   ONE system with a density dial, not two moods. See dashboard/DESIGN.md.
+
+   Color discipline:
+     · --color-primary is the ONLY color with a job: buttons, links, active
+       states, focus rings. Never decorate with it.
+     · aurora-sky/mint/violet appear ONLY inside gradient washes and signature
+       moments — never as solid UI, never on buttons, never co-equal thirds.
+       They are light, not paint.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* Self-hosted Geist (no CDN — air-gapped/on-prem self-host is a product rule) */
+@import "@fontsource/geist-sans/400.css";
+@import "@fontsource/geist-sans/500.css";
+@import "@fontsource/geist-sans/600.css";
+@import "@fontsource/geist-sans/700.css";
+@import "@fontsource/geist-mono/400.css";
+@import "@fontsource/geist-mono/500.css";
+
 @import "tailwindcss";
 
+@theme {
+  /* ── ground: 90% of working pixels ── */
+  --color-ground: #ffffff;          /* the white room */
+  --color-surface: #fafbfc;         /* near-white: cards, wells, table stripes */
+  --color-hairline: #e9ebf0;        /* borders — never darker than this */
+
+  /* ── ink ── */
+  --color-ink: #0a0a0a;             /* near-black, never pure */
+  --color-ink-soft: #5a5e6e;        /* secondary text */
+  --color-ink-faint: #8f93a3;       /* placeholders, captions */
+
+  /* ── THE blue (the only color with a job) ──
+     #3565f0: the ~#3B6EF6 family, tuned one notch deeper so white button
+     text passes WCAG AA (4.9:1 vs the original's 4.42:1 near-miss). The
+     single CTA must be the anchor the eye trusts — never the palest thing
+     on screen. */
+  --color-primary: #3565f0;         /* buttons, active states, focus rings */
+  --color-primary-deep: #2b55d9;    /* links on white, hover (6.2:1) */
+  --color-primary-wash: #eef3fe;    /* selected/hover fills */
+
+  /* ── status (working-page semantics; used sparingly) ── */
+  --color-ok: #17b389;
+  --color-warn: #e8a13c;
+  --color-danger: #e5484d;
+
+  /* ── type ── */
+  --font-sans: "Geist Sans", "Inter", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", monospace;
+
+  /* ── shape ── */
+  --radius-card: 1rem;
+  --radius-control: 0.625rem;
+
+  /* ── elevation (soft, cool-tinted — no harsh black shadows on white) ── */
+  --shadow-card: 0 1px 2px rgb(20 24 60 / 0.04), 0 12px 32px -16px rgb(40 50 120 / 0.16);
+  --shadow-pop: 0 2px 4px rgb(20 24 60 / 0.05), 0 20px 48px -20px rgb(40 50 120 / 0.28);
+}
+
+/* ── aurora (light, not paint — washes + signature moments ONLY) ──
+   DELIBERATELY OUTSIDE @theme: a @theme --color-* token would make Tailwind
+   generate bg-aurora-* / text-aurora-* utilities — a one-class path to a
+   solid aurora button. As plain custom properties there are NO utilities;
+   the only consumers are <AuroraWash/> and <AuroraHairline/> (inline
+   gradients) and the Wordmark. The constraint is structural, not policy. */
+:root {
+  --color-aurora-sky: #74c7ff;
+  --color-aurora-mint: #5fe3c0;
+  --color-aurora-violet: #a177ff;
+}
+
+/* base */
+html, body, #root { height: 100%; }
 body {
   margin: 0;
-  font-family: system-ui, -apple-system, sans-serif;
-  background: #0f172a;
-  color: #e2e8f0;
+  background: var(--color-ground);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Focus: the one blue, always visible, never removed */
+:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+/* Data is mono — model names, costs, ids, counts (the prototype's rule) */
+.font-data { font-family: var(--font-mono); }
+
+/* The active nav item's aurora glow — a working page's signature accent:
+   a faint sky→violet halo behind the blue-washed active item. */
+.nav-active-glow {
+  box-shadow:
+    0 0 0 1px rgb(59 110 246 / 0.10),
+    0 2px 14px -4px rgb(116 199 255 / 0.45),
+    0 4px 18px -6px rgb(161 119 255 / 0.30);
+}
+
+/* ── aurora drift (the "moment" motion; calm under reduced-motion) ── */
+@keyframes aurora-drift-a {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(4%, 3%, 0) scale(1.06); }
+}
+@keyframes aurora-drift-b {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(-4%, 4%, 0) scale(1.08); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aurora-blob { animation: none !important; }
 }

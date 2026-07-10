@@ -78,6 +78,18 @@ services:
       timeout: 5s
       retries: 10
 
+  # The Gateway UI: static bundle behind nginx, same-origin /admin/** proxy to
+  # the gateway (the SameSite=Strict session cookie requires one origin).
+  dashboard:
+    build:
+      context: ..
+      dockerfile: docker/dashboard.Dockerfile
+    ports:
+      - "3001:80"
+    depends_on:
+      gateway:
+        condition: service_healthy
+
   prometheus:
     image: prom/prometheus:latest
     volumes:

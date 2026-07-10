@@ -1,0 +1,117 @@
+import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { LogOut } from "lucide-react";
+import { useAuth } from "@/auth/AuthContext";
+import { visibleSections } from "@/shell/nav";
+import { Wordmark } from "@/shell/Wordmark";
+import { AuroraHairline } from "@/components/AuroraWash";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import type { Me } from "@/lib/api";
+
+/**
+ * The authenticated shell — WORKING treatment (density rule, high end):
+ * white room, hairline dividers, the gradient reduced to punctuation (the
+ * header hairline + the active nav item's glow). The one blue marks the
+ * active route. Role-aware nav is cosmetic; the server is the gate.
+ */
+export default function AppShell() {
+  const { me, logout } = useAuth();
+  const navigate = useNavigate();
+
+  if (!me) return null; // router guards this; belt-and-braces
+
+  async function onLogout() {
+    await logout();
+    navigate("/login", { replace: true });
+  }
+
+  return (
+    <div className="flex h-full">
+      {/* ── sidebar ── */}
+      <aside className="flex w-60 shrink-0 flex-col border-r border-hairline bg-surface/60">
+        <div className="px-5 pb-4 pt-5">
+          <Wordmark />
+        </div>
+
+        <nav aria-label="Primary" className="flex-1 space-y-6 overflow-y-auto px-3 pb-6">
+          {visibleSections(me).map((section) => (
+            <div key={section.key}>
+              <div className="flex items-center gap-2 px-2 pb-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-ink-faint">
+                <section.icon className="size-3.5" aria-hidden />
+                {section.label}
+              </div>
+              <ul className="space-y-0.5">
+                {section.pages.map((page) => (
+                  <li key={page.path}>
+                    <NavLink
+                      to={page.path}
+                      className={({ isActive }) =>
+                        cn(
+                          "relative block rounded-(--radius-control) px-3 py-1.5 text-sm transition-colors",
+                          isActive
+                            ? "bg-primary-wash font-medium text-primary-deep nav-active-glow"
+                            : "text-ink-soft hover:bg-surface hover:text-ink"
+                        )
+                      }
+                    >
+                      {page.label}
+                    </NavLink>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </nav>
+      </aside>
+
+      {/* ── main column ── */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="shrink-0 bg-ground">
+          <div className="flex h-14 items-center justify-between px-6">
+            <div />
+            <div className="flex items-center gap-4">
+              <AccountBadge me={me} />
+              <Button variant="ghost" size="sm" onClick={onLogout}>
+                <LogOut aria-hidden />
+                Log out
+              </Button>
+            </div>
+          </div>
+          {/* the gradient as punctuation — the working page's entire aurora budget */}
+          <AuroraHairline />
+        </header>
+
+        <main className="min-w-0 flex-1 overflow-y-auto bg-ground p-8">
+          <Outlet />
+        </main>
+      </div>
+    </div>
+  );
+}
+
+function AccountBadge({ me }: { me: Me }) {
+  const roleLabel =
+    me.role === "ADMIN" ? "Admin" : me.role === "TENANT_ADMIN" ? "Org admin" : "Viewer";
+  return (
+    <div className="flex items-center gap-2.5 text-sm">
+      <div
+        aria-hidden
+        className="flex size-7 items-center justify-center rounded-full bg-primary-wash font-medium text-primary-deep"
+      >
+        {me.username.slice(0, 1).toUpperCase()}
+      </div>
+      <div className="leading-tight">
+        <div className="font-medium text-ink">{me.username}</div>
+        <div className="text-xs text-ink-faint">
+          {roleLabel}
+          {me.orgId && (
+            <>
+              {" · "}
+              <span className="font-data">{me.orgId.slice(0, 8)}</span>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
