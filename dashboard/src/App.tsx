@@ -1,9 +1,18 @@
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AuthProvider, useAuth } from "@/auth/AuthContext";
 import { NAV_SECTIONS, homePath } from "@/shell/nav";
 import AppShell from "@/shell/AppShell";
 import PlaceholderPage from "@/shell/PlaceholderPage";
 import Login from "@/pages/Login";
+import Providers from "@/pages/connect/Providers";
+import Models from "@/pages/connect/Models";
+
+/** Real pages by path; every other nav path falls through to the placeholder. */
+const PAGES: Record<string, React.ComponentType> = {
+  "/connect/providers": Providers,
+  "/connect/models": Models,
+};
 
 /**
  * The route tree: /login is the only anonymous route; everything else lives
@@ -31,21 +40,37 @@ function Routed() {
     <Routes>
       <Route path="/login" element={<Navigate to={homePath(me!)} replace />} />
       <Route element={<AppShell />}>
-        {NAV_SECTIONS.flatMap((s) => s.pages).map((p) => (
-          <Route key={p.path} path={p.path} element={<PlaceholderPage />} />
-        ))}
+        {NAV_SECTIONS.flatMap((s) => s.pages).map((p) => {
+          const Page = PAGES[p.path] ?? PlaceholderPage;
+          return <Route key={p.path} path={p.path} element={<Page />} />;
+        })}
         <Route path="*" element={<Navigate to={homePath(me!)} replace />} />
       </Route>
     </Routes>
   );
 }
 
+/**
+ * One QueryClient for the app (owned here so App is self-contained). retry:
+ * false is deliberate — the fetch layer (lib/api.ts) turns failures into typed
+ * ApiError and 401s into the login redirect; silent retries would mask both.
+ * Reads are fresh-ish (10s); registry edits invalidate their queries explicitly.
+ */
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: { retry: false, staleTime: 10_000 },
+    mutations: { retry: false },
+  },
+});
+
 export default function App() {
   return (
-    <BrowserRouter>
-      <AuthProvider>
-        <Routed />
-      </AuthProvider>
-    </BrowserRouter>
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter>
+        <AuthProvider>
+          <Routed />
+        </AuthProvider>
+      </BrowserRouter>
+    </QueryClientProvider>
   );
 }

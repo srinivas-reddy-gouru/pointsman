@@ -21,6 +21,8 @@ import { Plug, SlidersHorizontal, Telescope, ShieldCheck, type LucideIcon } from
 export interface NavPage {
   label: string;
   path: string;
+  /** Per-item visibility (D1). Absent = inherits the section's visibility. */
+  visible?: (me: Me) => boolean;
 }
 
 export interface NavSection {
@@ -31,6 +33,7 @@ export interface NavSection {
   pages: NavPage[];
 }
 
+const isGlobalAdmin = (me: Me) => me.role === "ADMIN";
 const isOrgManager = (me: Me) => me.role === "ADMIN" || me.role === "TENANT_ADMIN";
 const hasMembership = (me: Me) => me.workspaces.length > 0;
 const managesAWorkspace = (me: Me) =>
@@ -43,8 +46,12 @@ export const NAV_SECTIONS: NavSection[] = [
     icon: Plug,
     visible: (me) => isOrgManager(me) || hasMembership(me),
     pages: [
-      { label: "Providers", path: "/connect/providers" },
-      { label: "Models", path: "/connect/models" },
+      // D1: the registry is ADMIN-gated server-side, so its two nav items are
+      // ADMIN-only (cosmetic — the @PreAuthorize is the real gate). API keys
+      // stay visible to everyone in the section: they're org/workspace-scoped,
+      // genuinely the caller's own.
+      { label: "Providers", path: "/connect/providers", visible: isGlobalAdmin },
+      { label: "Models", path: "/connect/models", visible: isGlobalAdmin },
       { label: "API keys", path: "/connect/keys" },
     ],
   },
@@ -85,12 +92,24 @@ export const NAV_SECTIONS: NavSection[] = [
   },
 ];
 
-/** The sections this account's nav shows (cosmetic; server is the gate). */
-export function visibleSections(me: Me): NavSection[] {
-  return NAV_SECTIONS.filter((s) => s.visible(me));
+/** A section's pages this account may see (per-item D1 filter applied). */
+export function visiblePages(section: NavSection, me: Me): NavPage[] {
+  return section.pages.filter((p) => !p.visible || p.visible(me));
 }
 
-/** Where to land after login: the first visible section's first page. */
+/**
+ * The sections this account's nav shows, each already trimmed to its visible
+ * pages (cosmetic; the server is the gate). A section with all pages hidden
+ * drops out entirely.
+ */
+export function visibleSections(me: Me): NavSection[] {
+  return NAV_SECTIONS
+    .filter((s) => s.visible(me))
+    .map((s) => ({ ...s, pages: visiblePages(s, me) }))
+    .filter((s) => s.pages.length > 0);
+}
+
+/** Where to land after login: the first visible section's first visible page. */
 export function homePath(me: Me): string {
   const first = visibleSections(me)[0];
   return first ? first.pages[0].path : "/observe/overview";

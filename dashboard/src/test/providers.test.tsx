@@ -1,0 +1,164 @@
+/**
+ * Providers page + wizard + quirks, driven against a stubbed fetch:
+ *  · credential_resolves=false → amber chip naming the env var;
+ *  · the Test button re-probes and reflects the new status;
+ *  · Ruling A: the wizard reaches a created+enabled provider via
+ *    create-disabled → probe → enable;
+ *  · Ruling B: toggling a curated quirk yields the right quirks map + the
+ *    "why" copy renders.
+ *
+ * Mutations: (chip) invert the resolves branch → amber test reddens;
+ * (wizard) skip the enable PUT → the "live" assertion reddens.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import Providers from "@/pages/connect/Providers";
+import { QuirksEditor } from "@/components/registry/QuirksEditor";
+import type { Quirks } from "@/lib/registry";
+import { useState } from "react";
+
+const fetchMock = vi.fn();
+
+function client() {
+  return new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+}
+function renderWith(ui: React.ReactElement) {
+  return render(<QueryClientProvider client={client()}>{ui}</QueryClientProvider>);
+}
+function json(status: number, body: unknown) {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+const PROVIDER = (over: Record<string, unknown> = {}) => ({
+  id: "p1", name: "deepseek", adapter_type: "openai_compatible", base_url: "https://api.deepseek.com",
+  credential_ref: "env:DEEPSEEK_API_KEY", credential_resolves: true, quirks: {}, extra_headers: null,
+  timeout_ms: 30000, enabled: false, probe_status: null, probe_at: null, ...over,
+});
+
+beforeEach(() => {
+  vi.stubGlobal("fetch", fetchMock);
+  document.cookie = "XSRF-TOKEN=tok; path=/";
+});
+afterEach(() => { fetchMock.mockReset(); vi.unstubAllGlobals(); });
+
+/** Route GET providers → provs, GET models → [], and let mutations resolve. */
+function stub(provs: unknown[], onMutate?: (url: string, init: RequestInit) => Response) {
+  fetchMock.mockImplementation((url: string, init: RequestInit = {}) => {
+    const method = (init.method ?? "GET").toUpperCase();
+    if (url.endsWith("/admin/registry/models")) return Promise.resolve(json(200, []));
+    if (url.endsWith("/admin/registry/providers") && method === "GET") return Promise.resolve(json(200, provs));
+    if (onMutate) return Promise.resolve(onMutate(url, init));
+    return Promise.resolve(json(200, {}));
+  });
+}
+
+describe("credential chip", () => {
+  it("credential_resolves=false → amber chip naming the env var", async () => {
+    stub([PROVIDER({ credential_resolves: false })]);
+    renderWith(<Providers />);
+    const chip = await screen.findByTestId("credential-chip-missing");
+    expect(chip).toHaveTextContent("env missing");
+    expect(chip).toHaveTextContent("env:DEEPSEEK_API_KEY");
+  });
+
+  it("credential_resolves=true → green 'env set' chip", async () => {
+    stub([PROVIDER({ credential_resolves: true })]);
+    renderWith(<Providers />);
+    expect(await screen.findByTestId("credential-chip-ok")).toHaveTextContent("env set");
+  });
+});
+
+describe("the Test button re-probes", () => {
+  it("clicking Test calls probe and reflects the new status", async () => {
+    let probeCalled = false;
+    stub([PROVIDER({ probe_status: null })], (url, init) => {
+      if (url.endsWith("/probe") && (init.method ?? "").toUpperCase() === "POST") {
+        probeCalled = true;
+        return json(200, PROVIDER({ probe_status: "ok", probe_at: new Date().toISOString() }));
+      }
+      return json(200, {});
+    });
+    renderWith(<Providers />);
+    const user = userEvent.setup();
+    await screen.findByText("deepseek");
+    // after the probe, the list refetches; make the refetch return the probed row
+    fetchMock.mockImplementation((url: string, init: RequestInit = {}) => {
+      const method = (init.method ?? "GET").toUpperCase();
+      if (url.endsWith("/admin/registry/models")) return Promise.resolve(json(200, []));
+      if (url.endsWith("/admin/registry/providers") && method === "GET")
+        return Promise.resolve(json(200, [PROVIDER({ probe_status: "ok", probe_at: new Date().toISOString() })]));
+      if (url.endsWith("/probe")) { probeCalled = true; return Promise.resolve(json(200, {})); }
+      return Promise.resolve(json(200, {}));
+    });
+    await user.click(screen.getByRole("button", { name: "Test" }));
+    await waitFor(() => expect(probeCalled).toBe(true));
+    expect(await screen.findByTestId("probe-chip-ok")).toBeInTheDocument();
+  });
+});
+
+describe("Ruling A — the first-provider wizard", () => {
+  it("reaches a live provider via create-disabled → probe → enable", async () => {
+    const calls: { url: string; method: string; body: Record<string, unknown> }[] = [];
+    // empty list → wizard empty state
+    fetchMock.mockImplementation((url: string, init: RequestInit = {}) => {
+      const method = (init.method ?? "GET").toUpperCase();
+      const body = init.body ? JSON.parse(init.body as string) : {};
+      if (url.endsWith("/admin/registry/models")) return Promise.resolve(json(200, []));
+      if (url.endsWith("/admin/registry/providers") && method === "GET") return Promise.resolve(json(200, []));
+      calls.push({ url, method, body });
+      if (method === "POST" && url.endsWith("/admin/registry/providers"))
+        return Promise.resolve(json(201, PROVIDER({ enabled: false, probe_status: null })));
+      if (url.endsWith("/probe"))
+        return Promise.resolve(json(200, PROVIDER({ probe_status: "ok", probe_at: new Date().toISOString() })));
+      if (method === "PUT")
+        return Promise.resolve(json(200, PROVIDER({ enabled: true, probe_status: "ok" })));
+      return Promise.resolve(json(200, {}));
+    });
+
+    renderWith(<Providers />);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: /connect a provider/i }));
+    // step 1: name + continue
+    await user.type(await screen.findByLabelText("Name"), "deepseek");
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    // step 2: create & probe
+    await user.click(await screen.findByRole("button", { name: /create & probe/i }));
+    // step 3: run probe, then enable
+    await user.click(await screen.findByRole("button", { name: /run probe|probe again/i }));
+    await user.click(await screen.findByRole("button", { name: /enable provider/i }));
+
+    // the payoff
+    expect(await screen.findByText(/is live/i)).toBeInTheDocument();
+    // create was disabled, PUT enabled it
+    const create = calls.find((c) => c.method === "POST" && c.url.endsWith("/providers"));
+    const enable = calls.find((c) => c.method === "PUT");
+    expect(create?.body.enabled).toBe(false);
+    expect(enable?.body.enabled).toBe(true);
+  });
+});
+
+describe("Ruling B — curated quirks editor", () => {
+  it("toggling a curated quirk produces the right quirks map + the why copy renders", async () => {
+    function Harness() {
+      const [q, setQ] = useState<Quirks>({});
+      return (
+        <div>
+          <QuirksEditor value={q} onChange={setQ} />
+          <output data-testid="q">{JSON.stringify(q)}</output>
+        </div>
+      );
+    }
+    renderWith(<Harness />);
+    const user = userEvent.setup();
+
+    // the "why" explanatory copy is present (not raw JSON first)
+    expect(screen.getByText(/stream_options\.include_usage/)).toBeInTheDocument();
+
+    await user.click(screen.getByLabelText("Request token usage on streams"));
+    await waitFor(() =>
+      expect(JSON.parse(screen.getByTestId("q").textContent!)).toEqual({ streamUsage: "stream_options" }));
+  });
+});

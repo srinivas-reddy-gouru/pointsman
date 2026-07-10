@@ -20,10 +20,19 @@ export default defineConfig([
     },
   },
   {
-    // shadcn/ui components export variants beside the component, and the auth
-    // context exports its hook beside the provider — both are the canonical
-    // patterns; fast-refresh's single-export rule doesn't apply to them.
-    files: ['src/components/ui/**/*.tsx', 'src/auth/AuthContext.tsx'],
+    // Deliberate colocation of helpers/constants beside a component (the same
+    // pattern as shadcn variants and the auth hook): the registry forms export
+    // their draft <-> request converters next to the form; QuirksEditor exports
+    // its presets. Not hot-reload hazards — fast-refresh's single-export rule
+    // is waived here. Tests are never hot-reloaded either.
+    files: [
+      'src/components/ui/**/*.tsx',
+      'src/auth/AuthContext.tsx',
+      'src/components/registry/QuirksEditor.tsx',
+      'src/pages/connect/ModelForm.tsx',
+      'src/pages/connect/ProviderForm.tsx',
+      'src/test/**',
+    ],
     rules: {
       'react-refresh/only-export-components': 'off',
     },

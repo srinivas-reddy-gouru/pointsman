@@ -15,9 +15,11 @@
  * `{"error": {"message", "type", "param", "code"}}` — surfaced as ApiError.
  *
  * Serialization note (ruled, do NOT "fix" here): /admin/auth/* payloads are
- * camelCase; the rest of /admin/** is snake_case. Types encode each endpoint
- * honestly — no case normalization in this wrapper (it would hide the
- * inconsistency and confuse debugging against the real API).
+ * camelCase — THE one exception; every other /admin/** endpoint is snake_case
+ * (the model DTOs were unified in the casing commit, pinned server-side by
+ * RegistryModelWireFormatTest). Types encode each endpoint honestly — no case
+ * normalization in this wrapper (it would hide the exception and confuse
+ * debugging against the real API).
  */
 
 const CSRF_COOKIE = "XSRF-TOKEN";

@@ -1,0 +1,136 @@
+import { api } from "@/lib/api";
+
+/**
+ * Typed client for the registry control plane (/admin/registry/**) — mirrors
+ * the auth object pattern: every call goes through api<T>() (CSRF echo, 401
+ * redirect, ApiError envelope — never a raw fetch).
+ *
+ * Wire casing: snake_case throughout, uniform with the rest of /admin/**
+ * (the model DTOs were flipped in the casing-unification commit; pinned
+ * server-side by RegistryModelWireFormatTest). /admin/auth/* remains the one
+ * camelCase exception — see the note in lib/api.ts.
+ *
+ * ADMIN-gated server-side (class-level @PreAuthorize) — the UI hides these
+ * pages from non-admins (cosmetic, D1); the server is the gate.
+ */
+
+/* ── Providers ─────────────────────────────────────────────────────────────── */
+
+export type AdapterType = "openai_compatible" | "openai" | "anthropic" | "ollama";
+
+/**
+ * The CLOSED quirk vocabulary (registry/QuirkSet.java — unknown keys/values
+ * REFUSE server-side at write time). Wire values are the lowercase enum names.
+ */
+export interface Quirks {
+  maxTokensField?: "max_tokens" | "max_completion_tokens";
+  streamUsage?: "none" | "stream_options";
+  reasoningField?: "none" | "reasoning_content";
+  systemRole?: "system" | "developer" | "prepend_user";
+  temperatureClamp?: [number, number];
+  errorGrammar?: "openai" | "google";
+}
+
+export interface Provider {
+  id: string;
+  name: string;
+  adapter_type: AdapterType;
+  base_url: string | null;
+  credential_ref: string | null;
+  /** Computed server-side: does the env var behind credential_ref exist? */
+  credential_resolves: boolean;
+  quirks: Quirks | null;
+  extra_headers: Record<string, string> | null;
+  timeout_ms: number | null;
+  enabled: boolean;
+  /** "ok" | "failed: <reason>" | null (never probed) */
+  probe_status: string | null;
+  probe_at: string | null;
+}
+
+export interface ProviderRequest {
+  name: string;
+  adapter_type: AdapterType;
+  base_url?: string | null;
+  credential_ref?: string | null;
+  quirks?: Quirks;
+  extra_headers?: Record<string, string>;
+  timeout_ms?: number | null;
+  enabled: boolean;
+}
+
+/* ── Models ────────────────────────────────────────────────────────────────── */
+
+export type Lifecycle = "ACTIVE" | "DEPRECATED" | "RETIRED";
+
+export interface Model {
+  id: string;
+  provider_name: string;
+  model_id: string;
+  aliases: string[] | null;
+  input_per1k: number | null;
+  output_per1k: number | null;
+  context_window: number | null;
+  max_output: number | null;
+  capabilities: Record<string, unknown> | null;
+  fallback_model: string | null;
+  routing_patterns: string[] | null;
+  enabled: boolean;
+  deprecated_at: string | null;
+  tags: string[] | null;
+  lifecycle: Lifecycle | null;
+  retirement_date: string | null;
+  successor_model: string | null;
+  family: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ModelRequest {
+  provider_name: string;
+  model_id: string;
+  aliases?: string[];
+  input_per1k?: number | null;
+  output_per1k?: number | null;
+  context_window?: number | null;
+  max_output?: number | null;
+  capabilities?: Record<string, unknown>;
+  fallback_model?: string | null;
+  routing_patterns?: string[];
+  enabled: boolean;
+  deprecated_at?: string | null;
+  tags?: string[];
+  /** Absent reads as ACTIVE server-side; non-ACTIVE updates MUST send it (REQ-REG-03). */
+  lifecycle?: Lifecycle;
+  /** Required when lifecycle=DEPRECATED (REQ-REG-04). */
+  retirement_date?: string | null;
+  /** RETIRED needs a valid non-RETIRED successor OR no_successor_ack. */
+  successor_model?: string | null;
+  family?: string | null;
+  no_successor_ack?: boolean;
+}
+
+/* ── The client ────────────────────────────────────────────────────────────── */
+
+const PROVIDERS = "/admin/registry/providers";
+const MODELS = "/admin/registry/models";
+
+export const providers = {
+  list: () => api<Provider[]>(PROVIDERS),
+  create: (body: ProviderRequest) => api<Provider>(PROVIDERS, { method: "POST", body }),
+  update: (id: string, body: ProviderRequest) =>
+    api<Provider>(`${PROVIDERS}/${id}`, { method: "PUT", body }),
+  remove: (id: string) => api<void>(`${PROVIDERS}/${id}`, { method: "DELETE" }),
+  /** 1-token health probe; returns the updated row (probe_status/probe_at). */
+  probe: (id: string, model?: string) =>
+    api<Provider>(`${PROVIDERS}/${id}/probe${model ? `?model=${encodeURIComponent(model)}` : ""}`,
+      { method: "POST" }),
+};
+
+export const models = {
+  list: () => api<Model[]>(MODELS),
+  create: (body: ModelRequest) => api<Model>(MODELS, { method: "POST", body }),
+  update: (id: string, body: ModelRequest) =>
+    api<Model>(`${MODELS}/${id}`, { method: "PUT", body }),
+  remove: (id: string) => api<void>(`${MODELS}/${id}`, { method: "DELETE" }),
+};
