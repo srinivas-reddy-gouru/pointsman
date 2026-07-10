@@ -108,6 +108,18 @@ public class SecurityConfig {
     private static final Set<String> CSRF_SAFE_METHODS = Set.of("GET", "HEAD", "TRACE", "OPTIONS");
 
     static boolean ridesOnSession(HttpServletRequest request) {
+        // LOGIN IS NEVER CSRF-GATED. getRequestedSessionId() is whatever cookie the client SENT —
+        // a stale JSESSIONID (gateway restart, expired session) satisfies it even though no valid
+        // session exists, which used to 403 the login itself and lock the user out until they
+        // manually cleared cookies. Login establishes identity (credentials verified inside the
+        // endpoint, session-fixation handled by changeSessionId, SameSite=Strict blocks cross-site
+        // cookie rides) — there is nothing for a CSRF token to protect. The exclusion is exactly
+        // this one path: logout, /me, and every other /admin/** mutation still ride-the-session
+        // and stay token-checked. getServletPath (not getRequestURI) so a ";jsessionid=…" path
+        // parameter can't dodge the comparison.
+        if ("/admin/auth/login".equals(request.getServletPath())) {
+            return false;
+        }
         return !CSRF_SAFE_METHODS.contains(request.getMethod())
                 && request.getRequestedSessionId() != null;
     }

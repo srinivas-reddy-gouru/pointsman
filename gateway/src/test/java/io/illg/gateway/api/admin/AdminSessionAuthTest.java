@@ -216,6 +216,55 @@ class AdminSessionAuthTest {
                 .getStatusCode()).isEqualTo(HttpStatus.CREATED);
     }
 
+    /**
+     * THE lockout fix (P1a follow-up, found in P2 live verification): a stale JSESSIONID — a
+     * gateway restart, an expired session, any old cookie — used to make the login POST "ride a
+     * session" and 403 on the CSRF check BEFORE credentials were even read; the user couldn't
+     * log back in without manually clearing cookies. Login is never CSRF-gated: with ANY cookie
+     * state and NO token, it proceeds to authentication.
+     *
+     * <p>Mutation: remove the login early-return from {@code ridesOnSession} → this reddens
+     * (the stale-cookie login 403s again).
+     */
+    @Test
+    void aStaleSessionCookieNeverBlocksLogin() {
+        // A JSESSIONID no live session backs (exactly what a client holds after a restart).
+        HttpHeaders staleCookie = json();
+        staleCookie.add(HttpHeaders.COOKIE, "JSESSIONID=DEADBEEFDEADBEEFDEADBEEFDEADBEEF");
+        ResponseEntity<Map> resp = rest.exchange(url("/admin/auth/login"), HttpMethod.POST,
+                new HttpEntity<>(Map.of("username", "admin", "password", "pw"), staleCookie),
+                Map.class);
+
+        assertThat(resp.getStatusCode())
+                .as("a stale session cookie must never 403 the login itself")
+                .isEqualTo(HttpStatus.OK);
+        assertThat(resp.getBody().get("username")).isEqualTo("admin");
+        // and the response minted a FRESH session + CSRF cookie, so later mutations are covered
+        assertThat(cookie(resp, "JSESSIONID")).isNotNull();
+        assertThat(cookie(resp, "XSRF-TOKEN")).isNotNull();
+    }
+
+    /**
+     * The guardrail twin: the exclusion is login-ONLY. Logout — the nearest neighbour, also under
+     * /admin/auth/** — still demands the token when riding a session.
+     *
+     * <p>Mutation: widen the exclusion to {@code /admin/auth/**} (or broader) → this reddens
+     * (the token-less logout slips through as 204).
+     */
+    @Test
+    void logoutStillDemandsTheCsrfToken() {
+        ResponseEntity<Map> logged = login("admin", "pw");
+        String session = cookie(logged, "JSESSIONID");
+        String xsrf = cookie(logged, "XSRF-TOKEN");
+
+        HttpHeaders noToken = new HttpHeaders();
+        noToken.add(HttpHeaders.COOKIE, session + "; " + xsrf);
+        assertThat(rest.exchange(url("/admin/auth/logout"), HttpMethod.POST,
+                new HttpEntity<>(noToken), Map.class).getStatusCode())
+                .as("logout rides the session → the CSRF token is still required")
+                .isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
     // ── the two auth worlds never cross ─────────────────────────────────────────
 
     @Test
