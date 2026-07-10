@@ -26,6 +26,9 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, UUID> {
     /** All keys under an organization, any status (the admin listing). */
     List<ApiKey> findByOrgId(UUID orgId);
 
+    /** All keys under a workspace (app), any status — the workspace-scoped admin listing. */
+    List<ApiKey> findByAppId(UUID appId);
+
     /** Hashes of every key under an organization (any status) — the org-mutation fan-out set. */
     @Query("select k.keyHash from ApiKey k where k.orgId = :orgId")
     List<String> findKeyHashesByOrgId(@Param("orgId") UUID orgId);

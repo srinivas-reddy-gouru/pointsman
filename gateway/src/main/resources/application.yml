@@ -73,6 +73,15 @@ server:
   tomcat:
     threads:
       max: 200
+  servlet:
+    session:
+      cookie:
+        # Only the control-plane login (/admin/auth/login) ever creates a session (chain 1,
+        # IF_REQUIRED); the data plane is STATELESS. HttpOnly keeps the session id out of JS
+        # entirely; SameSite=Strict means browsers never attach it cross-site — the first line
+        # of CSRF defence (the X-XSRF-TOKEN check on session-riding requests is the second).
+        http-only: true
+        same-site: strict
 
 management:
   endpoints:

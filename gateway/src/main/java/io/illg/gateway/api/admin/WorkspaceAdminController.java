@@ -1,0 +1,149 @@
+package io.illg.gateway.api.admin;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+import io.illg.gateway.identity.App;
+import io.illg.gateway.identity.ApiKeyRepository;
+import io.illg.gateway.identity.IdentityAdminService;
+import io.illg.gateway.tenancy.WorkspaceMembership;
+import io.illg.gateway.tenancy.WorkspaceMembershipService;
+import io.illg.gateway.tenancy.WorkspaceRole;
+import io.illg.gateway.tenancy.WorkspaceScope;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * Workspace (app) + workspace-membership REST — the two-level scoping surface. Mirrors
+ * {@link AdminController}'s conventions and applies the two rulings end-to-end:
+ *
+ * <ul>
+ *   <li><b>Org-path endpoints</b> ({@code /admin/organizations/{orgId}/apps}) use the same
+ *       {@code @PreAuthorize} SpEL org-comparison as the keys endpoints — path-scoped mismatch
+ *       is a <b>403</b>.</li>
+ *   <li><b>Id-probed endpoints</b> ({@code /admin/apps/{appId}/…}) call
+ *       {@link WorkspaceScope#requireVisible} FIRST — a foreign workspace 404s identically to a
+ *       missing one (anti-probing), then the action check ({@code requireManage}/{@code requireUse})
+ *       403s the visible-but-forbidden (a MEMBER inviting, a VIEWER writing).</li>
+ * </ul>
+ */
+@RestController
+@RequestMapping("/admin")
+public class WorkspaceAdminController {
+
+    private final IdentityAdminService identityAdmin;
+    private final WorkspaceScope workspaceScope;
+    private final WorkspaceMembershipService members;
+    private final ApiKeyRepository apiKeys;
+
+    public WorkspaceAdminController(IdentityAdminService identityAdmin, WorkspaceScope workspaceScope,
+                                    WorkspaceMembershipService members, ApiKeyRepository apiKeys) {
+        this.identityAdmin = identityAdmin;
+        this.workspaceScope = workspaceScope;
+        this.members = members;
+        this.apiKeys = apiKeys;
+    }
+
+    // ── Workspaces under an org (path-scoped → 403 on mismatch) ─────────────────
+
+    public record CreateAppRequest(@NotBlank String name,
+                                   @JsonProperty("max_budget") BigDecimal maxBudget) { }
+
+    @PostMapping("/organizations/{orgId}/apps")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasRole('ADMIN') or "
+            + "(hasRole('TENANT_ADMIN') and authentication.principal.orgId == #orgId)")
+    public AppResponse createApp(@PathVariable UUID orgId, @Valid @RequestBody CreateAppRequest request) {
+        return AppResponse.from(identityAdmin.createApp(orgId, request.name(),
+                new IdentityAdminService.LimitSpec(null, null, request.maxBudget(), null, null)));
+    }
+
+    @GetMapping("/organizations/{orgId}/apps")
+    @PreAuthorize("hasRole('ADMIN') or "
+            + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #orgId)")
+    public List<AppResponse> listApps(@PathVariable UUID orgId) {
+        return identityAdmin.listApps(orgId).stream().map(AppResponse::from).toList();
+    }
+
+    // ── Id-probed workspace endpoints (requireVisible → 404-as-missing FIRST) ───
+
+    @GetMapping("/apps/{appId}")
+    public AppResponse getApp(@PathVariable UUID appId) {
+        return AppResponse.from(workspaceScope.requireVisible(appId));
+    }
+
+    // ── Memberships ──────────────────────────────────────────────────────────────
+
+    public record AddMemberRequest(@NotNull @JsonProperty("account_id") UUID accountId,
+                                   @NotNull @JsonProperty("workspace_role") WorkspaceRole workspaceRole) { }
+
+    public record MembershipResponse(UUID id,
+                                     @JsonProperty("account_id") UUID accountId,
+                                     @JsonProperty("workspace_id") UUID workspaceId,
+                                     @JsonProperty("workspace_role") WorkspaceRole workspaceRole,
+                                     @JsonProperty("created_at") Instant createdAt) {
+        static MembershipResponse from(WorkspaceMembership m) {
+            return new MembershipResponse(m.getId(), m.getAccountId(), m.getWorkspaceId(),
+                    m.getWorkspaceRole(), m.getCreatedAt());
+        }
+    }
+
+    /** Everyone who can SEE the workspace can see who's in it (Linear-style member visibility). */
+    @GetMapping("/apps/{appId}/members")
+    public List<MembershipResponse> listMembers(@PathVariable UUID appId) {
+        App workspace = workspaceScope.requireVisible(appId);          // 404 probe guard
+        return members.list(workspace.getId()).stream().map(MembershipResponse::from).toList();
+    }
+
+    @PostMapping("/apps/{appId}/members")
+    @ResponseStatus(HttpStatus.CREATED)
+    public MembershipResponse addMember(@PathVariable UUID appId,
+                                        @Valid @RequestBody AddMemberRequest request) {
+        App workspace = workspaceScope.requireVisible(appId);          // 404 probe guard FIRST
+        workspaceScope.requireManage(workspace);                       // then 403: MEMBER never invites
+        return MembershipResponse.from(
+                members.add(workspace, request.accountId(), request.workspaceRole()));
+    }
+
+    @DeleteMapping("/apps/{appId}/members/{accountId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void removeMember(@PathVariable UUID appId, @PathVariable UUID accountId) {
+        App workspace = workspaceScope.requireVisible(appId);          // 404 probe guard FIRST
+        workspaceScope.requireManage(workspace);                       // then 403: MEMBER never removes
+        members.remove(workspace, accountId);
+    }
+
+    // ── Workspace-scoped keys (MEMBER's "use" power) ─────────────────────────────
+
+    @PostMapping("/apps/{appId}/keys")
+    @ResponseStatus(HttpStatus.CREATED)
+    public IssuedKeyResponse issueKey(@PathVariable UUID appId,
+                                      @RequestBody(required = false) IssueKeyRequest request) {
+        App workspace = workspaceScope.requireVisible(appId);          // 404 probe guard FIRST
+        workspaceScope.requireUse(workspace);                          // then 403: VIEWER is read-only
+        IssueKeyRequest body = request == null ? IssueKeyRequest.empty() : request;
+        IdentityAdminService.IssuedKey issued =
+                identityAdmin.issueKey(body.toSpec(workspace.getOrgId(), workspace.getId()));
+        return IssuedKeyResponse.from(issued.key(), issued.rawKey());
+    }
+
+    @GetMapping("/apps/{appId}/keys")
+    public List<KeyResponse> listKeys(@PathVariable UUID appId) {
+        App workspace = workspaceScope.requireVisible(appId);          // 404 probe guard
+        return apiKeys.findByAppId(workspace.getId()).stream().map(KeyResponse::from).toList();
+    }
+}

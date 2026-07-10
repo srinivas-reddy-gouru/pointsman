@@ -26,14 +26,16 @@ import java.util.UUID;
  */
 public final class GatewayUserPrincipal implements UserDetails {
 
+    private final UUID accountId;
     private final String username;
     private final String passwordHash;
     private final Role role;
     private final UUID orgId;
     private final boolean enabled;
 
-    private GatewayUserPrincipal(String username, String passwordHash, Role role,
+    private GatewayUserPrincipal(UUID accountId, String username, String passwordHash, Role role,
                                   UUID orgId, boolean enabled) {
+        this.accountId = accountId;
         this.username = username;
         this.passwordHash = passwordHash;
         this.role = role;
@@ -44,11 +46,20 @@ public final class GatewayUserPrincipal implements UserDetails {
     /** Builds a principal from a persisted {@link AdminAccount}. */
     public static GatewayUserPrincipal from(AdminAccount account) {
         return new GatewayUserPrincipal(
+                account.getId(),
                 account.getUsername(),
                 account.getPasswordHash(),
                 account.getRole(),
                 account.getOrgId(),
                 account.isEnabled());
+    }
+
+    /**
+     * The {@link AdminAccount} row id — the key {@link WorkspaceMembership} grants hang off
+     * (additive; the workspace-level scoping gate resolves memberships by it).
+     */
+    public UUID getAccountId() {
+        return accountId;
     }
 
     /**

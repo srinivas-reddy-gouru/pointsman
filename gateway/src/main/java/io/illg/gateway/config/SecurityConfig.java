@@ -5,9 +5,11 @@ import io.illg.gateway.identity.ApiKeyAuthFilter;
 import io.illg.gateway.identity.IdentityBundle;
 import io.illg.gateway.identity.IdentityResolver;
 import io.illg.gateway.tenancy.AuthProperties;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -18,7 +20,16 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.csrf.CsrfToken;
+import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
+import org.springframework.security.web.csrf.CsrfTokenRequestHandler;
+import org.springframework.security.web.csrf.XorCsrfTokenRequestAttributeHandler;
+import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
+
+import java.util.Set;
+import java.util.function.Supplier;
 
 @Configuration
 @EnableWebSecurity
@@ -42,6 +53,99 @@ public class SecurityConfig {
                         && (config.allowedModels() == null || config.allowedModels().isEmpty()));
     }
 
+    /**
+     * Chain 1 (control plane, humans): {@code /admin/**} only. Two credentials are accepted —
+     * a session cookie minted by {@code POST /admin/auth/login} (the UI), or HTTP Basic (scripts,
+     * CI, curl — the pre-P1a surface, unchanged). A data-plane virtual key is NEITHER: a
+     * {@code Bearer sk-illg-…} header matches no authentication mechanism on this chain and gets
+     * 401 — the two auth worlds never cross.
+     *
+     * <h2>The CSRF asymmetry (asserted by {@code AdminSessionAuthTest})</h2>
+     * CSRF protection exists exactly because browsers auto-attach cookies cross-site. So the token
+     * check applies precisely to requests that RIDE ON A SESSION ({@link #ridesOnSession}): a
+     * mutating request carrying a session id must present the {@code X-XSRF-TOKEN} header matching
+     * the {@code XSRF-TOKEN} cookie ({@link CookieCsrfTokenRepository}, readable by the SPA).
+     * HTTP Basic requests carry no browser-attached credential — nothing to forge — and skip the
+     * token check; the data plane ({@code /v1/**}, key-auth, chain 2) keeps CSRF off entirely.
+     */
+    @Bean
+    @Order(1)
+    public SecurityFilterChain adminChain(HttpSecurity http, ObjectMapper objectMapper) throws Exception {
+        http
+            .securityMatcher("/admin/**")
+            .csrf(csrf -> csrf
+                .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
+                .csrfTokenRequestHandler(new SpaCsrfTokenRequestHandler())
+                .requireCsrfProtectionMatcher(SecurityConfig::ridesOnSession))
+            // IF_REQUIRED: only the login endpoint creates a session; Basic requests stay sessionless.
+            // The cookie itself is HttpOnly + SameSite=Strict (server.servlet.session.cookie.*).
+            .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
+            .httpBasic(Customizer.withDefaults())
+            // 403s (CSRF + authorization) are WRITTEN DIRECTLY as the standard JSON envelope —
+            // never via sendError: the servlet ERROR dispatch would re-enter the filter chain at
+            // /error, which belongs to chain 2 (session-blind), and the anonymous 401 there would
+            // overwrite the 403 (found by AdminSessionAuthTest's CSRF assertion).
+            .exceptionHandling(ex -> ex.accessDeniedHandler((request, response, denied) -> {
+                response.setStatus(org.springframework.http.HttpStatus.FORBIDDEN.value());
+                response.setContentType(org.springframework.http.MediaType.APPLICATION_JSON_VALUE);
+                objectMapper.writeValue(response.getWriter(), io.illg.gateway.api.ErrorEnvelope.of(
+                        "Access denied.", "forbidden_error", null, null));
+            }))
+            .authorizeHttpRequests(auth -> auth
+                // login authenticates INSIDE the endpoint (AuthenticationManager) — reachable anonymously
+                .requestMatchers("/admin/auth/login").permitAll()
+                // everything else: any control-plane account role; per-endpoint @PreAuthorize +
+                // WorkspaceScope/KeyScope enforce the actual role + tenant/workspace scope rules.
+                .anyRequest().hasAnyRole("ADMIN", "TENANT_ADMIN", "VIEWER"));
+        return http.build();
+    }
+
+    /**
+     * The CSRF trigger: a mutating method whose request arrived WITH a client-sent session id —
+     * i.e. credentials a browser attaches automatically. (Replaces the default matcher, so the
+     * safe-method exclusion is re-stated here.)
+     */
+    private static final Set<String> CSRF_SAFE_METHODS = Set.of("GET", "HEAD", "TRACE", "OPTIONS");
+
+    static boolean ridesOnSession(HttpServletRequest request) {
+        return !CSRF_SAFE_METHODS.contains(request.getMethod())
+                && request.getRequestedSessionId() != null;
+    }
+
+    /**
+     * The Spring-Security-documented SPA handler: XOR-encoded tokens for request-attribute
+     * rendering, plain equality for the {@code X-XSRF-TOKEN} header the SPA echoes from the
+     * readable cookie.
+     */
+    static final class SpaCsrfTokenRequestHandler implements CsrfTokenRequestHandler {
+        private final CsrfTokenRequestHandler plain = new CsrfTokenRequestAttributeHandler();
+        private final CsrfTokenRequestHandler xor = new XorCsrfTokenRequestAttributeHandler();
+
+        @Override
+        public void handle(HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response,
+                           Supplier<CsrfToken> csrfToken) {
+            xor.handle(request, response, csrfToken);
+            // Force the deferred token to materialise so CookieCsrfTokenRepository writes the
+            // XSRF-TOKEN cookie — the SPA needs it in hand before its first mutating call.
+            csrfToken.get();
+        }
+
+        @Override
+        public String resolveCsrfTokenValue(HttpServletRequest request, CsrfToken csrfToken) {
+            String headerValue = request.getHeader(csrfToken.getHeaderName());
+            // Header present (the SPA path) → raw-value comparison; otherwise fall back to the
+            // XOR-decoding parameter path.
+            return StringUtils.hasText(headerValue)
+                    ? plain.resolveCsrfTokenValue(request, csrfToken)
+                    : xor.resolveCsrfTokenValue(request, csrfToken);
+        }
+    }
+
+    /**
+     * Chain 2 (data plane + everything else): byte-identical {@code /v1/**} behavior to pre-P1a —
+     * STATELESS, CSRF off, {@link ApiKeyAuthFilter} as the only authentication. {@code /admin/**}
+     * never reaches this chain (chain 1's securityMatcher claims it first).
+     */
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http,
                                            IdentityResolver identityResolver,
@@ -86,9 +190,7 @@ public class SecurityConfig {
                 .requestMatchers("/actuator/refresh", "/actuator/env", "/actuator/env/**").hasRole("ADMIN")
                 // Internal diagnostics + cache admin (invalidation) — ADMIN-only, same trust domain.
                 .requestMatchers("/internal/**").hasRole("ADMIN")
-                // Control-plane admin API — any authenticated account can reach the URL; per-endpoint
-                // @PreAuthorize annotations enforce the actual role + tenant-scope rules.
-                .requestMatchers("/admin/**").hasAnyRole("ADMIN", "TENANT_ADMIN", "VIEWER")
+                // (/admin/** lives on chain 1 — its securityMatcher claims those requests first.)
                 // Chat completions: the ApiKeyAuthFilter above resolves the key (and enforces
                 // presence when illg.auth.require-virtual-key=true); authorization itself stays open.
                 .requestMatchers("/v1/**").permitAll()

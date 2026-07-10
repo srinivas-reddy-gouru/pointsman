@@ -126,6 +126,13 @@ public class IdentityAdminService {
         return organizations.findAll();
     }
 
+    /** An org's workspaces (apps). Org-scope authorisation happens at the REST layer. */
+    @Transactional(readOnly = true)
+    public List<App> listApps(UUID orgId) {
+        requireOrg(orgId);
+        return apps.findByOrgId(orgId);
+    }
+
     /**
      * Spend vs. budget for an org in the current calendar month (UTC) â a <b>reporting</b> sum over the
      * usage ledger, deliberately calendar-aligned like the legacy summary. It makes no enforcement claim:
