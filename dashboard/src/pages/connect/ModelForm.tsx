@@ -141,7 +141,7 @@ export function ModelForm({
               <li>The fallback must support what the request needs — if the request needs a capability (say, vision) this fallback lacks, it's skipped.</li>
               <li>Fallbacks are tried after other deployments of this exact model, and before the gateway's automatic same-family and tier fallbacks.</li>
             </ul>
-            <p className="text-ink-faint">These are the ruled rules for this field — the routing engine picks it up in an upcoming release; until then the field is stored but not yet acted on.</p>
+            <p className="text-ink-faint">Fallbacks chain: if this model's fallback has a fallback of its own, the gateway follows the links (loops are detected and stopped).</p>
           </div>
         )}
       </div>

@@ -69,8 +69,10 @@ describe("the fallback info-button", () => {
     expect(info).toHaveTextContent(/a key's allow-list always wins/i);
     expect(info).toHaveTextContent(/must support what the request needs/i);
     expect(info).toHaveTextContent(/after other deployments of this exact model/i);
-    // honesty line: the backend doesn't consume the field yet
-    expect(info).toHaveTextContent(/not yet acted on/i);
+    // the field is LIVE (rung 15 landed) — the copy must not claim otherwise,
+    // and it now explains the transitive chain + cycle guard
+    expect(info).not.toHaveTextContent(/not yet acted on/i);
+    expect(info).toHaveTextContent(/follows the links/i);
 
     await user.click(screen.getByRole("button", { name: /how the fallback is applied/i }));
     expect(screen.queryByTestId("fallback-info")).not.toBeInTheDocument();
