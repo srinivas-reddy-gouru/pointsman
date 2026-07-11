@@ -60,6 +60,7 @@ public final class PipelineFixtures {
                 row.setCapabilities(spec.capabilities());
                 row.setLifecycle(spec.lifecycle);
                 row.setSuccessorModel(spec.successor);
+                row.setFallbackModel(spec.fallback);
                 row.setFamily(spec.family);
                 row.setAliases(spec.aliases.isEmpty() ? null : List.copyOf(spec.aliases));
                 if (spec.lifecycle == Lifecycle.DEPRECATED) {
@@ -80,6 +81,7 @@ public final class PipelineFixtures {
         final String id;
         Lifecycle lifecycle = Lifecycle.ACTIVE;
         String successor;
+        String fallback;             // the explicit fallback_model edge (EXPLICIT rung 15)
         String family;
         String tier;                 // slice ②: the ladder's rung-3/4/5 attribute
         boolean vision;
@@ -98,6 +100,7 @@ public final class PipelineFixtures {
 
         public ModelSpec lifecycle(Lifecycle lifecycle) { this.lifecycle = lifecycle; return this; }
         public ModelSpec successor(String successor)    { this.successor = successor; return this; }
+        public ModelSpec fallback(String fallback)      { this.fallback = fallback; return this; }
         public ModelSpec family(String family)          { this.family = family; return this; }
         public ModelSpec tier(String tier)              { this.tier = tier; return this; }
         public ModelSpec vision(boolean vision)         { this.vision = vision; return this; }

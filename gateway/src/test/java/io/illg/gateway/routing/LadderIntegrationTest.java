@@ -456,6 +456,174 @@ class LadderIntegrationTest {
         assertThat(fastest.getHeaders().getFirst("X-Route-Preference")).isEqualTo("fastest");
     }
 
+    // ── The EXPLICIT fallback_model rung (label 15 — Rulings 1/2/3) ────────────
+
+    @Test
+    @DisplayName("EXPLICIT headline — fallback_model fires: the P3 scenario served via the declared fallback")
+    void explicitFallbackServes() {
+        RegistryFixture.registry()
+                .model("m-flaky").fallback("m-safe")
+                .model("m-safe").done()
+                .install(providerRepo, modelRepo, modelRegistry);
+        String key = ScopeChainFixture.chain().key("m-flaky", "m-safe").issue(admin);
+        failModel("m-flaky", 500, "{\"error\":{\"message\":\"boom\"}}");
+
+        ResponseEntity<String> res = chat(key, "m-flaky", Map.of());
+
+        assertThat(res.getStatusCode().value()).as("body: %s", res.getBody()).isEqualTo(200);
+        assertThat(bodyModel(res)).isEqualTo("m-safe");
+        assertThat(res.getHeaders().getFirst("X-Attempted-Models")).isEqualTo("m-flaky,m-safe");
+        assertThat(res.getHeaders().getFirst("X-Model-Resolution"))
+                .contains("fallback(m-flaky -> m-safe, rung 15,");
+    }
+
+    @Test
+    @DisplayName("EXPLICIT before family (Ruling 1) — the operator's fallback beats the family heuristic")
+    void explicitBeatsFamilySibling() {
+        RegistryFixture.registry()
+                .model("m-a").family("fam-e").fallback("m-fb")
+                .model("m-kin").family("fam-e")
+                .model("m-fb").done()
+                .install(providerRepo, modelRepo, modelRegistry);
+        String key = ScopeChainFixture.chain().key("m-a", "m-kin", "m-fb").issue(admin);
+        failModel("m-a", 500, "{\"error\":{\"message\":\"down\"}}");
+
+        ResponseEntity<String> res = chat(key, "m-a", Map.of());
+
+        assertThat(res.getStatusCode().value()).isEqualTo(200);
+        assertThat(bodyModel(res)).as("explicit intent wins over the family heuristic").isEqualTo("m-fb");
+        assertUpstreamNever("m-kin");
+    }
+
+    @Test
+    @DisplayName("chain order authoritative (ruled) — cheapest does NOT reorder the declared chain")
+    void chainOrderBeatsPreference() {
+        RegistryFixture.registry()
+                .model("m-a").fallback("m-b")
+                .model("m-b").fallback("m-c").price("9", "9")
+                .model("m-c").price("0.001", "0.001").done()   // cheaper — must still be tried AFTER m-b
+                .install(providerRepo, modelRepo, modelRegistry);
+        String key = ScopeChainFixture.chain().key("m-a", "m-b", "m-c").issue(admin);
+        failModel("m-a", 500, "{\"error\":{\"message\":\"down\"}}");
+
+        ResponseEntity<String> res = chat(key, "m-a", Map.of("X-Route-Preference", "cheapest"));
+
+        assertThat(res.getStatusCode().value()).isEqualTo(200);
+        assertThat(bodyModel(res)).as("declared order, not price order").isEqualTo("m-b");
+        assertUpstreamNever("m-c");
+    }
+
+    @Test
+    @DisplayName("transitive chain (Ruling 2) — A→B→C all-fail-but-last serves C, link by link")
+    void transitiveChainWalksLinkByLink() {
+        RegistryFixture.registry()
+                .model("m-a").fallback("m-b")
+                .model("m-b").fallback("m-c")
+                .model("m-c").done()
+                .install(providerRepo, modelRepo, modelRegistry);
+        String key = ScopeChainFixture.chain().key("m-a", "m-b", "m-c").issue(admin);
+        failModel("m-a", 500, "{\"error\":{\"message\":\"down\"}}");
+        failModel("m-b", 500, "{\"error\":{\"message\":\"down too\"}}");
+
+        ResponseEntity<String> res = chat(key, "m-a", Map.of());
+
+        assertThat(res.getStatusCode().value()).isEqualTo(200);
+        assertThat(bodyModel(res)).isEqualTo("m-c");
+        assertThat(res.getHeaders().getFirst("X-Attempted-Models")).isEqualTo("m-a,m-b,m-c");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 20,
+            threadMode = org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD)
+    @DisplayName("cycle guard (Ruling 2) — A→B→A terminates: each tried once, honest 503, no loop")
+    void cyclicChainTerminates() {
+        RegistryFixture.registry()
+                .model("m-x").fallback("m-y")
+                .model("m-y").fallback("m-x").done()
+                .install(providerRepo, modelRepo, modelRegistry);
+        String key = ScopeChainFixture.chain().key("m-x", "m-y").issue(admin);
+        failModel("m-x", 500, "{\"error\":{\"message\":\"down\"}}");
+        failModel("m-y", 500, "{\"error\":{\"message\":\"down\"}}");
+
+        ResponseEntity<String> res = chat(key, "m-x", Map.of());
+
+        assertThat(res.getStatusCode().value()).isEqualTo(503);
+        assertThat(res.getHeaders().getFirst("X-Attempted-Models"))
+                .as("each cycle member attempted exactly once").isEqualTo("m-x,m-y");
+    }
+
+    @Test
+    @DisplayName("invariant, allow-set leg (Ruling 3a) — a fallback outside E(r) is SKIPPED, never served")
+    void explicitFallbackNeverBypassesAllowSet() {
+        RegistryFixture.registry()
+                .model("m-a").fallback("m-forbidden")
+                .model("m-forbidden").done()
+                .install(providerRepo, modelRepo, modelRegistry);
+        String key = ScopeChainFixture.chain().key("m-a").issue(admin);   // fallback NOT granted
+        failModel("m-a", 500, "{\"error\":{\"message\":\"down\"}}");
+
+        ResponseEntity<String> res = chat(key, "m-a", Map.of());
+
+        assertThat(res.getStatusCode().value())
+                .as("exhaustion, never an out-of-contract serve (body: %s)", res.getBody())
+                .isEqualTo(503);
+        assertUpstreamNever("m-forbidden");
+    }
+
+    @Test
+    @DisplayName("invariant, requirements leg (Ruling 3b) — a text-only fallback is SKIPPED for a vision request")
+    void explicitFallbackNeverBypassesRequirements() {
+        RegistryFixture.registry()
+                .model("m-eyes").vision(true).fallback("m-blind")
+                .model("m-blind").done()                        // text-only — cannot meet requires(r)
+                .install(providerRepo, modelRepo, modelRegistry);
+        String key = ScopeChainFixture.chain().key("m-eyes", "m-blind").issue(admin);
+        failModel("m-eyes", 500, "{\"error\":{\"message\":\"down\"}}");
+
+        ResponseEntity<String> res = chatWithImage(key, "m-eyes");
+
+        assertThat(res.getStatusCode().value())
+                .as("the incapable fallback must not serve an image request (body: %s)", res.getBody())
+                .isEqualTo(503);
+        assertUpstreamNever("m-blind");
+    }
+
+    @Test
+    @DisplayName("consistency mode — the EXPLICIT rung never fires (never a different model)")
+    void explicitFallbackSuppressedUnderConsistency() {
+        RegistryFixture.registry()
+                .model("m-a").fallback("m-b")
+                .model("m-b").done()
+                .install(providerRepo, modelRepo, modelRegistry);
+        String key = ScopeChainFixture.chain().key("m-a", "m-b").issue(admin);
+        failModel("m-a", 500, "{\"error\":{\"message\":\"down\"}}");
+
+        ResponseEntity<String> res = chat(key, "m-a", Map.of("X-Route-Mode", "consistency"));
+
+        assertThat(res.getStatusCode().value()).isEqualTo(503);
+        assertUpstreamNever("m-b");   // the declared fallback is still a DIFFERENT model
+    }
+
+    @Test
+    @DisplayName("no-op when unset — a model with NO fallback_model ladders via family EXACTLY as before")
+    void noFallbackModelBehavesIdentically() {
+        RegistryFixture.registry()
+                .model("m-plain").family("fam-n")               // no fallback_model set
+                .model("m-plain-kin").family("fam-n").done()
+                .install(providerRepo, modelRepo, modelRegistry);
+        String key = ScopeChainFixture.chain().key("m-plain", "m-plain-kin").issue(admin);
+        failModel("m-plain", 500, "{\"error\":{\"message\":\"down\"}}");
+
+        ResponseEntity<String> res = chat(key, "m-plain", Map.of());
+
+        assertThat(res.getStatusCode().value()).isEqualTo(200);
+        assertThat(bodyModel(res)).isEqualTo("m-plain-kin");
+        assertThat(res.getHeaders().getFirst("X-Attempted-Models")).isEqualTo("m-plain,m-plain-kin");
+        assertThat(res.getHeaders().getFirst("X-Model-Resolution"))
+                .as("the empty EXPLICIT rung is skipped — family still reports rung 2")
+                .contains("rung 2,");
+    }
+
     // ── helpers ────────────────────────────────────────────────────────────────
 
     private ResponseEntity<String> chat(String bearer, String model, Map<String, String> extraHeaders) {

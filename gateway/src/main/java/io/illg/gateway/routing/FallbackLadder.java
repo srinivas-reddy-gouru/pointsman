@@ -36,7 +36,16 @@ import java.util.Set;
  * against live breaker/cooldown state — a deployment cooled between hops is skipped):
  * <ol start="1">
  *   <li>other deployments of the SAME model;</li>
- *   <li>same {@code family} (registry column);</li>
+ *   <li value="15">the EXPLICIT {@code fallback_model} chain (label 15, the "1.5" mnemonic —
+ *       label 6 is already emitted by the context-window override and renumbering an emitted
+ *       telemetry value is a silent breaking change). The operator-declared chain rooted at the
+ *       primary, followed transitively link-by-link with a cycle guard; operator intent beats
+ *       the heuristics below, but trying the exact requested model everywhere comes first.
+ *       Every link passes the SAME {@code eligible()} gate as every other rung — the pointer
+ *       changes candidate ORDER, never ELIGIBILITY. A model with no {@code fallback_model}
+ *       yields an EMPTY rung, skipped exactly like an unconfigured tier rung — the majority
+ *       path is byte-identical to the pre-rung ladder.</li>
+ *   <li value="2">same {@code family} (registry column);</li>
  *   <li>same tier (catalog {@code tier} attribute);</li>
  *   <li>one tier UP — quality-preserving ({@code illg.fallback.allow-tier-up});</li>
  *   <li>one tier DOWN — last resort ({@code illg.fallback.allow-tier-down}).</li>
@@ -59,6 +68,12 @@ import java.util.Set;
 public class FallbackLadder {
 
     private static final Logger log = LoggerFactory.getLogger(FallbackLadder.class);
+
+    /** The explicit {@code fallback_model} rung's path label — "1.5" as an int (0–6 taken). */
+    static final int EXPLICIT = 15;
+
+    /** The walk order: same-model, then the operator's explicit chain, then the heuristics. */
+    private static final int[] WALK = {1, EXPLICIT, 2, 3, 4, 5};
 
     private final CandidateResolver candidateResolver;
     private final DeploymentRegistry deploymentRegistry;
@@ -104,7 +119,7 @@ public class FallbackLadder {
         private final Set<String> attemptedDeployments = new LinkedHashSet<>();
         private final Set<String> attemptedModels = new LinkedHashSet<>();
         private final List<Integer> rungPath = new ArrayList<>();
-        private int rung = 1;
+        private int rungIndex = 0;   // cursor into WALK: {1, EXPLICIT, 2, 3, 4, 5}
         private int attempts = 1;   // the primary counts (REQ-S9-02 budget semantics)
         private String lastErrorLabel = "";
         private boolean budgetEliminated = false;   // B-7: at least one candidate lost the budget reserve
@@ -224,33 +239,40 @@ public class FallbackLadder {
             return pick(state, windowAscendingChain(state), 6);
         }
 
-        while (state.rung <= 5) {
-            int rung = state.rung;
+        while (state.rungIndex < WALK.length) {
+            int rung = WALK[state.rungIndex];
+            // REQ-S9-03: same model only, any route. EXPLICIT (15) > 1, so the operator's
+            // fallback chain — a DIFFERENT model by definition — is suppressed here too.
             if (state.directives.consistency() && rung > 1) {
-                return Optional.empty();   // REQ-S9-03: same model only, any route
+                return Optional.empty();
             }
             if (rung == 4 && !allowTierUp) {
-                state.rung++;
+                state.rungIndex++;
                 continue;
             }
             if (rung == 5 && !allowTierDown) {
-                state.rung++;
+                state.rungIndex++;
                 continue;
             }
             Optional<RouteCandidate> hop = pick(state, rungCandidates(state, rung), rung);
             if (hop.isPresent()) {
                 return hop;
             }
-            state.rung++;
+            state.rungIndex++;
         }
         return Optional.empty();
     }
 
     private Optional<RouteCandidate> pick(LadderState state, List<RouteCandidate> candidates, int rung) {
+        // RULED exception to REQ-S9-09's within-rung preference ordering: the EXPLICIT rung is
+        // an operator-DECLARED chain (A → B → C means try in THAT order). Preference is a
+        // heuristic; the chain is intent — intent wins, so chain order stays authoritative.
+        Comparator<RouteCandidate> order =
+                rung == EXPLICIT ? (a, b) -> 0 : preferenceOrder(state);
         return candidates.stream()
                 .filter(c -> !state.attemptedDeployments.contains(c.id()))
                 .filter(this::healthy)
-                .sorted(preferenceOrder(state))
+                .sorted(order)
                 .findFirst()
                 .map(c -> {
                     state.attemptedDeployments.add(c.id());
@@ -281,6 +303,9 @@ public class FallbackLadder {
                 homeDeployment(snapshot, primaryModel).ifPresent(sameModel::add);
                 yield sameModel;   // model unchanged ⇒ eligibility unchanged (primary ∈ E(r))
             }
+            // 15 (EXPLICIT) — the operator-declared fallback_model chain (empty when unset:
+            //     the majority path skips it exactly like an unconfigured tier rung).
+            case EXPLICIT -> explicitFallbackChain(state, snapshot);
             // 2 — same family, per the registry's family column.
             case 2 -> {
                 String family = familyOf(snapshot, primaryModel);
@@ -311,6 +336,39 @@ public class FallbackLadder {
             case 5 -> tierNeighbor(state, snapshot, false);
             default -> List.of();
         };
+    }
+
+    /**
+     * The EXPLICIT rung's candidates: the {@code fallback_model} chain rooted at the primary,
+     * followed transitively (A → B → B's fallback C …), in DECLARED order (never
+     * preference-sorted — see {@link #pick}).
+     *
+     * <p>The {@code walked} set is the cycle guard AND the loop bound: a link already walked
+     * (including the primary) terminates the derivation, so {@code A → B → A} cannot loop —
+     * deliberately the ONLY termination condition besides an unset edge, so removing it is
+     * loudly wrong rather than subtly lossy. Already-ATTEMPTED links are skipped as candidates
+     * but still FOLLOWED (re-entry after B fails continues to C). Every link passes the same
+     * {@code eligible()} gate as every other rung (A\* ∧ not-RETIRED ∧ requires(r)) — an
+     * ineligible link is skipped as a candidate but its own fallback edge is still followed.
+     * The pointer changes candidate ORDER, never ELIGIBILITY.
+     */
+    private List<RouteCandidate> explicitFallbackChain(LadderState state, RegistrySnapshot snapshot) {
+        List<RouteCandidate> chain = new ArrayList<>();
+        Set<String> walked = new LinkedHashSet<>();
+        String current = state.primary.model();
+        walked.add(current);
+        while (true) {
+            RegistrySnapshot.ModelEntry entry = snapshot.models().get(current);
+            String next = entry == null ? null : entry.fallbackModel();
+            if (next == null || !walked.add(next)) {
+                break;   // unset edge ends the chain; a repeated link is a cycle — terminate
+            }
+            if (!state.attemptedModels.contains(next) && eligible(state, next)) {
+                homeDeployment(snapshot, next).ifPresent(chain::add);
+            }
+            current = next;
+        }
+        return chain;
     }
 
     /** REQ-S9-04's context chain: E(r) members with a STRICTLY larger declared window, ascending. */
