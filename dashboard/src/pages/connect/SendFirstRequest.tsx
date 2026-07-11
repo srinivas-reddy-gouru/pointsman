@@ -106,7 +106,8 @@ export function SendFirstRequest({
         </div>
 
         {result && (
-          <div className="mt-5 space-y-4">
+          // a moment surface: the result RISES in (--duration-moment)
+          <div className="animate-rise-in mt-5 space-y-4">
             {/* the real response */}
             <div className={cn(
               "rounded-(--radius-card) border p-4",
@@ -135,8 +136,10 @@ export function SendFirstRequest({
                   {result.headers.traceId && <span title="trace id">{result.headers.traceId.slice(0, 12)}</span>}
                 </div>
                 <ol className="space-y-2">
-                  {flow.map((s) => (
-                    <li key={s.key} className="flex items-center gap-3">
+                  {/* causality: the stages land in pipeline order, staggered */}
+                  {flow.map((s, i) => (
+                    <li key={s.key} className="animate-rise-in flex items-center gap-3"
+                      style={{ animationDelay: `${i * 70}ms` }}>
                       <span className="size-2.5 shrink-0 rounded-full" style={{ background: HUE[s.hue] }} aria-hidden />
                       <span className="w-20 shrink-0 text-sm font-medium text-ink">{s.label}</span>
                       <span className="min-w-0 flex-1 truncate font-data text-xs text-ink-soft" title={s.detail}>{s.detail}</span>
@@ -152,7 +155,9 @@ export function SendFirstRequest({
             )}
 
             {result.ok && (
-              <div className="flex items-center justify-center gap-2 rounded-(--radius-card) border border-mint/25 bg-mint/5 p-3 text-sm text-ink">
+              // the celebration lands LAST — after the journey finishes staging
+              <div style={{ animationDelay: `${flow.length * 70 + 120}ms` }}
+                className="animate-rise-in flex items-center justify-center gap-2 rounded-(--radius-card) border border-mint/25 bg-mint/5 p-3 text-sm text-ink">
                 <span className="flex size-6 items-center justify-center rounded-full bg-mint/15 text-ok">
                   <Check className="size-4" aria-hidden />
                 </span>

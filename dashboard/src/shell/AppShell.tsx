@@ -1,4 +1,4 @@
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { LogOut } from "lucide-react";
 import { useAuth } from "@/auth/AuthContext";
 import { visibleSections } from "@/shell/nav";
@@ -16,6 +16,7 @@ import type { Me } from "@/lib/api";
  */
 export default function AppShell() {
   const { me, logout } = useAuth();
+  const { pathname } = useLocation();
   const navigate = useNavigate();
 
   if (!me) return null; // router guards this; belt-and-braces
@@ -82,7 +83,12 @@ export default function AppShell() {
         </header>
 
         <main className="min-w-0 flex-1 overflow-y-auto bg-ground p-8">
-          <Outlet />
+          {/* the motion system: a route change is a quick fade + 4px settle,
+              not an instant swap — the key remounts the page wrapper so
+              animate-page-in replays per navigation (reduced-motion: instant) */}
+          <div key={pathname} className="animate-page-in">
+            <Outlet />
+          </div>
         </main>
       </div>
     </div>

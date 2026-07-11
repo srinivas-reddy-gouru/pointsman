@@ -3,7 +3,14 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-/** shadcn/ui Dialog: white card, soft cool shadow, quiet veil. */
+/**
+ * shadcn/ui Dialog: white card, soft cool shadow, quiet veil.
+ *
+ * Motion (the system's tokens — see index.css @theme): the overlay fades and
+ * the content fades+scales from 0.97, both at --duration-fast (a dialog is a
+ * working surface). Radix delays unmount until animationend, so the exit
+ * animation genuinely plays. Reduced-motion collapses it to instant globally.
+ */
 const Dialog = DialogPrimitive.Root;
 const DialogTrigger = DialogPrimitive.Trigger;
 const DialogClose = DialogPrimitive.Close;
@@ -14,7 +21,11 @@ const DialogOverlay = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Overlay
     ref={ref}
-    className={cn("fixed inset-0 z-50 bg-ink/20 backdrop-blur-[2px]", className)}
+    className={cn(
+      "fixed inset-0 z-50 bg-ink/20 backdrop-blur-[2px]",
+      "data-[state=open]:animate-overlay-in data-[state=closed]:animate-overlay-out",
+      className
+    )}
     {...props}
   />
 ));
@@ -32,6 +43,8 @@ const DialogContent = React.forwardRef<
         "fixed left-1/2 top-1/2 z-50 w-full max-w-lg -translate-x-1/2 -translate-y-1/2",
         "rounded-(--radius-card) border border-hairline bg-ground p-6 shadow-(--shadow-pop)",
         "max-h-[85vh] overflow-y-auto",
+        // pop's keyframes carry the same centering translate (see index.css)
+        "data-[state=open]:animate-pop-in data-[state=closed]:animate-pop-out",
         className
       )}
       {...props}

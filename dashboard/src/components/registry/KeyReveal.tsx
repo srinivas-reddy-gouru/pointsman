@@ -44,7 +44,8 @@ export function KeyReveal({
 
   return (
     <AuroraWash className="rounded-(--radius-card) border border-hairline p-6 sm:p-8">
-      <div className="mx-auto max-w-lg">
+      {/* a MOMENT: the reveal rises in rather than appearing */}
+      <div className="animate-rise-in mx-auto max-w-lg">
         <h2 className="text-xl font-semibold tracking-tight text-ink">
           {issued.label ? `“${issued.label}” is ready` : "Your key is ready"}
         </h2>

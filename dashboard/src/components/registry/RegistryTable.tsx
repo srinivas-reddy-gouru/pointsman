@@ -22,7 +22,8 @@ export function RegistryTable({
             {head}
           </tr>
         </thead>
-        <tbody className="divide-y divide-hairline bg-ground">{children}</tbody>
+        {/* rows ease their hover paint (the motion system's fast token) */}
+        <tbody className="divide-y divide-hairline bg-ground [&>tr]:transition-colors [&>tr]:duration-(--duration-fast) [&>tr]:ease-(--ease-out)">{children}</tbody>
       </table>
     </div>
   );

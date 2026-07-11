@@ -40,6 +40,8 @@ const SelectContent = React.forwardRef<
       className={cn(
         "z-50 min-w-[8rem] overflow-hidden rounded-(--radius-control) border border-hairline bg-ground shadow-(--shadow-pop)",
         "data-[side=bottom]:translate-y-1",
+        // the motion system: dropdowns fade+slide from the trigger (--duration-fast)
+        "data-[state=open]:animate-drop-in data-[state=closed]:animate-drop-out",
         className
       )}
       {...props}

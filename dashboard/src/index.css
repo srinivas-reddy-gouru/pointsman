@@ -64,6 +64,55 @@
   /* ── elevation (soft, cool-tinted — no harsh black shadows on white) ── */
   --shadow-card: 0 1px 2px rgb(20 24 60 / 0.04), 0 12px 32px -16px rgb(40 50 120 / 0.16);
   --shadow-pop: 0 2px 4px rgb(20 24 60 / 0.05), 0 20px 48px -20px rgb(40 50 120 / 0.28);
+
+  /* ── motion (THE DENSITY RULE APPLIES TO MOTION TOO) ──
+     The character: things DECELERATE INTO PLACE — fast start, soft landing.
+     Never linear (robotic), never springy/overshooting (toy-like). Exits
+     leave a touch faster than things arrive. Made of light and glass:
+     smooth, weightless, calm. The test: if it makes you wait, too slow; if
+     it snaps and jars, it needs motion — "you barely notice it, but the UI
+     feels alive." Working surfaces quick (--duration-fast), moment screens
+     slower + alive (--duration-moment). Components use THESE tokens — never
+     ad-hoc durations — the same way color uses --color-primary. The aurora
+     drift keeps its own deliberately staggered 26/32/38s inline choreography
+     (three blobs breathing; one token would flatten it). */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);     /* THE curve: soft, confident deceleration */
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);       /* exits: quicker, no lingering */
+  --duration-fast: 150ms;                        /* working surfaces (enter) */
+  --duration-exit: 120ms;                        /* things leave faster than they arrive */
+  --duration-moment: 350ms;                      /* moment screens */
+
+  /* ── the motion vocabulary (v4 --animate-* → animate-* utilities) ──
+     overlay = dialog scrim fade · pop = dialog content GROWS into place
+     (fade + scale from .97 — grows, never pops) · drop = select/menu fade +
+     slide a few px from its trigger · expand = height eases open (grid-rows)
+     · rise = moment reveals (fade + 8px settle) · page = route-change fade +
+     4px slide, fast. Every *-in decelerates on --ease-out; every *-out
+     leaves quicker on the exit tokens. */
+  --animate-overlay-in: overlay-in var(--duration-fast) var(--ease-out);
+  --animate-overlay-out: overlay-out var(--duration-exit) var(--ease-exit);
+  --animate-pop-in: pop-in var(--duration-fast) var(--ease-out);
+  --animate-pop-out: pop-out var(--duration-exit) var(--ease-exit);
+  --animate-drop-in: drop-in var(--duration-fast) var(--ease-out);
+  --animate-drop-out: drop-out var(--duration-exit) var(--ease-exit);
+  --animate-expand-in: expand-in var(--duration-fast) var(--ease-out);
+  --animate-rise-in: rise-in var(--duration-moment) var(--ease-out) both;
+  --animate-page-in: page-in 200ms var(--ease-out) both;
+
+  @keyframes overlay-in  { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes overlay-out { from { opacity: 1; } to { opacity: 0; } }
+  /* pop carries the dialog's own centering translate: transform is ONE
+     property, so a bare scale() keyframe would yank a centered dialog to the
+     corner mid-animation. Pop is the centered-dialog entrance, by contract. */
+  @keyframes pop-in  { from { opacity: 0; transform: translate(-50%, -50%) scale(0.97); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
+  @keyframes pop-out { from { opacity: 1; transform: translate(-50%, -50%) scale(1); } to { opacity: 0; transform: translate(-50%, -50%) scale(0.97); } }
+  @keyframes drop-in  { from { opacity: 0; transform: translateY(-4px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+  @keyframes drop-out { from { opacity: 1; transform: translateY(0) scale(1); } to { opacity: 0; transform: translateY(-4px) scale(0.98); } }
+  @keyframes rise-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+  @keyframes page-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+  /* height eases open — grid-template-rows is animatable; pair with an
+     overflow-hidden inner so the content is clipped while the row grows */
+  @keyframes expand-in { from { grid-template-rows: 0fr; opacity: 0; } to { grid-template-rows: 1fr; opacity: 1; } }
 }
 
 /* ── aurora (light, not paint — washes + signature moments ONLY) ──
@@ -116,6 +165,14 @@ body {
   0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
   50% { transform: translate3d(-4%, 4%, 0) scale(1.08); }
 }
+/* ── reduced motion (NON-NEGOTIABLE): every animation/transition collapses to
+   effectively-instant — finished end states, never a jarring half-state, and
+   radix's animationend-gated unmount still fires. The aurora simply holds. ── */
 @media (prefers-reduced-motion: reduce) {
   .aurora-blob { animation: none !important; }
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
