@@ -1,15 +1,19 @@
 /**
  * The client-side REQ-REG lifecycle rules (the UI never eats a raw 400) +
- * the routing-pattern tester + the cost preview — all pure, tested directly.
+ * the cost preview + the routing_patterns passthrough — all pure, tested
+ * directly. (The regex tester is gone with its form control: resolution never
+ * reads per-model patterns.)
  *
  * Mutations:
  *  · delete the DEPRECATED→retirement_date check → the "blocked" test reddens;
  *  · delete the RETIRED→successor/ack check → its test reddens;
- *  · make draftToRequest omit lifecycle → the "sends the lifecycle" test reddens.
+ *  · make draftToRequest omit lifecycle → the "sends the lifecycle" test reddens;
+ *  · M-WIPE: make draftToRequest send routing_patterns: [] always (or fromModel
+ *    drop the row's patterns) → the passthrough test reddens.
  */
 import { describe, expect, it } from "vitest";
 import {
-  validateLifecycle, draftToRequest, emptyModelDraft, patternMatches, dailyCostEstimate,
+  validateLifecycle, draftToRequest, emptyModelDraft, fromModel, dailyCostEstimate,
   type ModelDraft,
 } from "@/pages/connect/modelLifecycle";
 
@@ -58,20 +62,26 @@ describe("draftToRequest", () => {
   it("parses lists and numbers into the snake_case wire shape", () => {
     const req = draftToRequest(base({
       model_id: "gpt-4o", aliases: "gpt4o, gpt-4", input_per1k: "0.0025",
-      routing_patterns: "^gpt-4o\n^gpt4", tags: "chat reasoning",
+      tags: "chat reasoning",
     }));
     expect(req.aliases).toEqual(["gpt4o", "gpt-4"]);
-    expect(req.routing_patterns).toEqual(["^gpt-4o", "^gpt4"]);
     expect(req.tags).toEqual(["chat", "reasoning"]);
     expect(req.input_per1k).toBe(0.0025);
   });
-});
 
-describe("patternMatches (the routing tester)", () => {
-  it("matches by regex, tolerates a bad pattern without throwing", () => {
-    expect(patternMatches(["^gpt-4o"], "gpt-4o")).toBe(true);
-    expect(patternMatches(["^claude-"], "gpt-4o")).toBe(false);
-    expect(patternMatches(["("], "anything")).toBe(false); // invalid regex → no match, no throw
+  // routing_patterns has NO form control (resolution never reads it — D-S3-1),
+  // but PUT is a full-replace server-side, so the draft must still round-trip
+  // the stored value or every edit would silently wipe the column.
+  it("routing_patterns passes through untouched: create sends [], edit round-trips the row", () => {
+    expect(draftToRequest(base({})).routing_patterns).toEqual([]);
+    const edited = fromModel({
+      id: "m1", provider_name: "openai", model_id: "gpt-4o", aliases: null,
+      input_per1k: null, output_per1k: null, context_window: null, max_output: null,
+      capabilities: null, fallback_model: null, routing_patterns: ["^gpt-4o", "^gpt4"],
+      enabled: true, deprecated_at: null, tags: null, lifecycle: "ACTIVE",
+      retirement_date: null, successor_model: null,
+    } as never);
+    expect(draftToRequest(edited).routing_patterns).toEqual(["^gpt-4o", "^gpt4"]);
   });
 });
 

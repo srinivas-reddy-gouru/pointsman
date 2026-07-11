@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Info } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -9,13 +10,18 @@ import { models, type Model } from "@/lib/registry";
 import { ApiError } from "@/lib/api";
 import {
   type ModelDraft, validateLifecycle, draftToRequest, emptyModelDraft, fromModel,
-  patternMatches, dailyCostEstimate,
+  dailyCostEstimate,
 } from "@/pages/connect/modelLifecycle";
 
 /**
  * The model create/edit form (working treatment): provider select, id +
- * aliases, prices with a live daily-cost preview, routing patterns with a live
- * "does X match?" tester, lifecycle controls enforced client-side (REQ-REG).
+ * aliases, prices with a live daily-cost preview, lifecycle controls enforced
+ * client-side (REQ-REG).
+ *
+ * <p>No routing-patterns control: resolution is deterministic (exact → alias →
+ * successor → normalized → prefix; D-S3-1 "no fuzzy matching") and never reads
+ * per-model regexes — an editable regex field would be a control that lies.
+ * The stored column passes through the draft untouched (edits don't wipe it).
  */
 export function ModelForm({
   initial,
@@ -30,8 +36,8 @@ export function ModelForm({
 }) {
   const qc = useQueryClient();
   const [draft, setDraft] = useState<ModelDraft>(initial);
-  const [tester, setTester] = useState("gpt-4o");
   const [submitted, setSubmitted] = useState(false);
+  const [fallbackInfo, setFallbackInfo] = useState(false);
 
   const editingNonActive = !!editing && (editing.lifecycle ?? "ACTIVE") !== "ACTIVE";
   const validation = useMemo(() => validateLifecycle(draft, editingNonActive), [draft, editingNonActive]);
@@ -40,8 +46,6 @@ export function ModelForm({
     draft.input_per1k ? Number(draft.input_per1k) : null,
     draft.output_per1k ? Number(draft.output_per1k) : null,
   );
-  const patterns = draft.routing_patterns.split("\n").map((s) => s.trim()).filter(Boolean);
-  const matches = patterns.length > 0 && patternMatches(patterns, tester);
 
   const save = useMutation({
     mutationFn: () =>
@@ -118,31 +122,28 @@ export function ModelForm({
         </div>
       </div>
 
-      {/* routing patterns + live tester */}
       <div className="space-y-1.5">
-        <Label htmlFor="mf-patterns">Routing patterns</Label>
-        <textarea id="mf-patterns"
-          className="h-20 w-full rounded-(--radius-control) border border-hairline bg-ground p-3 font-data text-sm text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-          value={draft.routing_patterns}
-          onChange={(e) => setDraft({ ...draft, routing_patterns: e.target.value })}
-          placeholder={"^deepseek-\n^ds-"} />
-        <div className="flex items-center gap-2 pt-1">
-          <span className="text-xs text-ink-faint">Does</span>
-          <Input className="h-7 w-40 font-data text-xs" value={tester} aria-label="Pattern test input"
-            onChange={(e) => setTester(e.target.value)} />
-          <span className="text-xs text-ink-faint">match?</span>
-          {patterns.length > 0 && (
-            <span className={`text-xs font-medium ${matches ? "text-ok" : "text-ink-faint"}`}>
-              {matches ? "✓ yes" : "no match"}
-            </span>
-          )}
+        <div className="flex items-center gap-1.5">
+          <Label htmlFor="mf-fallback">Fallback model</Label>
+          <button type="button" aria-label="How the fallback is applied" aria-expanded={fallbackInfo}
+            className="text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded-full"
+            onClick={() => setFallbackInfo((v) => !v)}>
+            <Info className="size-3.5" aria-hidden />
+          </button>
         </div>
-      </div>
-
-      <div className="space-y-1.5">
-        <Label htmlFor="mf-fallback">Fallback model</Label>
         <Input id="mf-fallback" className="font-data" value={draft.fallback_model}
           onChange={(e) => setDraft({ ...draft, fallback_model: e.target.value })} placeholder="gpt-4o-mini" />
+        {fallbackInfo && (
+          <div data-testid="fallback-info" className="rounded-(--radius-control) border border-hairline bg-surface/50 p-3 text-xs leading-relaxed text-ink-soft space-y-1.5">
+            <p>The model to try when this one is unavailable. Three things can override it:</p>
+            <ul className="list-disc space-y-1 pl-4">
+              <li>The fallback is only used if it's allowed for the requesting key — a key's allow-list always wins; a fallback outside it is skipped.</li>
+              <li>The fallback must support what the request needs — if the request needs a capability (say, vision) this fallback lacks, it's skipped.</li>
+              <li>Fallbacks are tried after other deployments of this exact model, and before the gateway's automatic same-family and tier fallbacks.</li>
+            </ul>
+            <p className="text-ink-faint">These are the ruled rules for this field — the routing engine picks it up in an upcoming release; until then the field is stored but not yet acted on.</p>
+          </div>
+        )}
       </div>
 
       <div className="space-y-1.5">

@@ -23,7 +23,13 @@ export interface ModelDraft {
   context_window: string;
   max_output: string;
   fallback_model: string;
-  routing_patterns: string; // one per line in the form
+  /**
+   * NO UI control (resolution never reads per-model regexes — D-S3-1, "no
+   * fuzzy matching"). Kept in the draft as an invisible PASSTHROUGH: the
+   * server's PUT is a full-replace, so an edit that omitted this would
+   * silently wipe the stored column. fromModel fills it; nothing edits it.
+   */
+  routing_patterns: string; // newline-separated internally
   tags: string;
   lifecycle: Lifecycle;
   retirement_date: string;  // yyyy-mm-dd
@@ -105,17 +111,6 @@ export function fromModel(m: Model): ModelDraft {
     successor_model: m.successor_model ?? "", no_successor_ack: false,
     enabled: m.enabled,
   };
-}
-
-/** The routing-pattern tester: does any pattern match this candidate id? */
-export function patternMatches(patterns: string[], candidate: string): boolean {
-  return patterns.some((p) => {
-    try {
-      return new RegExp(p).test(candidate);
-    } catch {
-      return false;
-    }
-  });
 }
 
 /** The cost preview: ~$/day at 1k req, assuming a nominal 500 in / 500 out per call. */
