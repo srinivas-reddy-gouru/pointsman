@@ -34,4 +34,27 @@ public interface UsageEventRepository extends JpaRepository<UsageEvent, Long> {
     @Query("select coalesce(sum(u.costUsd), 0) from UsageEvent u "
             + "where u.orgId = :orgId and u.createdAt >= :since")
     BigDecimal sumCostByOrgIdSince(@Param("orgId") UUID orgId, @Param("since") Instant since);
+
+    /**
+     * The observe "requests" list (P4a): one org's ledger rows, newest first, optionally
+     * filtered — rides {@code idx_usage_events_org_created (org_id, created_at)}. The
+     * {@code u.orgId = :orgId} predicate IS the tenant boundary of the read side: the
+     * controller's authorization decides which org may be ASKED for, this decides which
+     * rows can ever come BACK.
+     */
+    @Query("select u from UsageEvent u where u.orgId = :orgId "
+            // the time range is UNCONDITIONAL — the controller substitutes sentinel bounds
+            // (EPOCH / far-future) for absent filters, because Postgres cannot type a null
+            // Instant bind inside an "(:x is null or …)" guard (works on the test DB, 500s live)
+            + "and u.createdAt >= :from and u.createdAt < :to "
+            + "and (:model is null or u.model = :model) "
+            + "and (:cacheHit is null or u.cacheHit = :cacheHit) "
+            + "order by u.createdAt desc, u.id desc")
+    org.springframework.data.domain.Page<UsageEvent> pageForOrg(
+            @Param("orgId") UUID orgId,
+            @Param("from") Instant from,
+            @Param("to") Instant to,
+            @Param("model") String model,
+            @Param("cacheHit") Boolean cacheHit,
+            org.springframework.data.domain.Pageable pageable);
 }

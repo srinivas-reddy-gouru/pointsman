@@ -1,0 +1,177 @@
+import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Info } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { RegistryTable, Td, Th } from "@/components/registry/RegistryTable";
+import { useAuth } from "@/auth/AuthContext";
+import { observe, type LedgerRequest, type RequestFilters } from "@/lib/observe";
+import { orgs } from "@/lib/orgs";
+
+/**
+ * Observe → Requests (P4a): SERVED requests from the usage ledger — every field real,
+ * recorded at serve time. Failures/rejections produce no ledger row (the info line says so).
+ * The routing narrative (resolution, rung path, attempts) lives in the request's TRACE —
+ * this page shows the trace id as the handle (P4c wires the waterfall).
+ */
+export default function Requests() {
+  const { me } = useAuth();
+
+  // org resolution mirrors Keys.tsx: TENANT_ADMIN/VIEWER use their own; ADMIN picks.
+  const orgList = useQuery({ queryKey: ["orgs"], queryFn: orgs.list, enabled: me?.orgId == null });
+  const [pickedOrg, setPickedOrg] = useState<string | null>(null);
+  const orgId = me?.orgId ?? pickedOrg ?? (orgList.data && orgList.data[0]?.id) ?? null;
+
+  const [model, setModel] = useState("");
+  const [cache, setCache] = useState<"any" | "hit" | "miss">("any");
+  const [page, setPage] = useState(0);
+  const [detail, setDetail] = useState<LedgerRequest | null>(null);
+
+  const filters = useMemo<RequestFilters>(() => ({
+    model: model.trim() || undefined,
+    cache_hit: cache === "any" ? undefined : cache === "hit",
+    page,
+    size: 25,
+  }), [model, cache, page]);
+
+  const list = useQuery({
+    queryKey: ["observe-requests", orgId, filters],
+    queryFn: () => observe.requests(orgId!, filters),
+    enabled: !!orgId,
+  });
+
+  const rows = list.data?.items ?? [];
+  const totalPages = list.data?.total_pages ?? 0;
+
+  return (
+    <div>
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-ink">Requests</h1>
+          <p className="mt-1 text-sm text-ink-soft">Every served request, from the usage ledger — what ran, what it cost.</p>
+        </div>
+        {me?.orgId == null && (orgList.data?.length ?? 0) > 1 && (
+          <div className="w-56">
+            <Label htmlFor="rq-org" className="sr-only">Organization</Label>
+            <Select value={orgId ?? undefined} onValueChange={(v) => { setPickedOrg(v); setPage(0); }}>
+              <SelectTrigger id="rq-org"><SelectValue placeholder="Organization" /></SelectTrigger>
+              <SelectContent>
+                {(orgList.data ?? []).map((o) => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+      </div>
+
+      {/* filters + the honest-absence note */}
+      <div className="mt-5 flex flex-wrap items-end gap-3">
+        <div className="space-y-1.5">
+          <Label htmlFor="rq-model">Model</Label>
+          <Input id="rq-model" className="h-9 w-52 font-data" value={model} placeholder="gpt-4o-mini"
+            onChange={(e) => { setModel(e.target.value); setPage(0); }} />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="rq-cache">Cache</Label>
+          <Select value={cache} onValueChange={(v) => { setCache(v as typeof cache); setPage(0); }}>
+            <SelectTrigger id="rq-cache" className="h-9 w-32"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="any">Any</SelectItem>
+              <SelectItem value="hit">Cache hit</SelectItem>
+              <SelectItem value="miss">Provider call</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <p className="flex items-center gap-1.5 pb-2 text-xs text-ink-faint">
+          <Info className="size-3.5 shrink-0" aria-hidden />
+          This list shows served requests from the usage ledger. Failures and rate-limit rejections appear in metrics and traces.
+        </p>
+      </div>
+
+      {list.isSuccess && rows.length === 0 ? (
+        <div className="mt-6 rounded-(--radius-card) border border-hairline bg-surface/50 p-10 text-center text-sm text-ink-soft">
+          No served requests match — send one via Connect → API keys, or widen the filters.
+        </div>
+      ) : (
+        <RegistryTable className="mt-4" head={
+          <><Th>When</Th><Th>Model</Th><Th>Provider</Th><Th className="text-right">Tokens</Th><Th className="text-right">Cost</Th><Th>Cache</Th><Th>Trace</Th></>
+        }>
+          {rows.map((r) => (
+            <tr key={r.id} className="cursor-pointer hover:bg-surface/50" onClick={() => setDetail(r)}>
+              <Td className="font-data text-ink-soft">{new Date(r.created_at).toLocaleString()}</Td>
+              <Td><span className="font-data text-ink">{r.model}</span></Td>
+              <Td className="text-ink-soft">{r.provider}</Td>
+              <Td className="text-right font-data text-ink-soft">{r.total_tokens}</Td>
+              <Td className="text-right font-data text-ink">{r.cache_hit ? "—" : `$${Number(r.cost_usd).toFixed(6)}`}</Td>
+              <Td>{r.cache_hit ? <Badge variant="ok">hit</Badge> : <Badge variant="neutral">miss</Badge>}</Td>
+              <Td className="font-data text-xs text-ink-faint">{r.trace_id ? r.trace_id.slice(0, 12) : "—"}</Td>
+            </tr>
+          ))}
+        </RegistryTable>
+      )}
+
+      {totalPages > 1 && (
+        <div className="mt-3 flex items-center justify-end gap-2 text-sm text-ink-soft">
+          <Button variant="outline" size="sm" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>Newer</Button>
+          <span className="font-data text-xs">{page + 1} / {totalPages}</span>
+          <Button variant="outline" size="sm" disabled={page >= totalPages - 1} onClick={() => setPage((p) => p + 1)}>Older</Button>
+        </div>
+      )}
+
+      <Dialog open={!!detail} onOpenChange={(o) => { if (!o) setDetail(null); }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Request detail</DialogTitle></DialogHeader>
+          {detail && <RequestDetail r={detail} />}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+/** The ledger row's story — only-present fields, and BOTH trace states designed. */
+function RequestDetail({ r }: { r: LedgerRequest }) {
+  const fields: [string, React.ReactNode][] = [
+    ["Served model", <span className="font-data">{r.model}</span>],
+    ["Provider", r.provider],
+    ["When", <span className="font-data">{new Date(r.created_at).toLocaleString()}</span>],
+    ["Tokens", <span className="font-data">{r.total_tokens} ({r.prompt_tokens} in / {r.completion_tokens} out)</span>],
+    [r.cache_hit ? "Cost" : "Cost (real spend)",
+      r.cache_hit
+        ? <span>none — <span className="text-ok">served from the semantic cache</span></span>
+        : <span className="font-data">${Number(r.cost_usd).toFixed(6)}</span>],
+  ];
+  // only-present scope fields (null = the scope doesn't apply to the key)
+  if (r.api_key_id) fields.push(["API key", <span className="font-data text-xs">{r.api_key_id}</span>]);
+  if (r.app_id) fields.push(["App", <span className="font-data text-xs">{r.app_id}</span>]);
+  if (r.user_id) fields.push(["User", <span className="font-data text-xs">{r.user_id}</span>]);
+
+  return (
+    <div className="space-y-4">
+      <dl className="space-y-2">
+        {fields.map(([label, value], i) => (
+          <div key={label} className="animate-drop-in flex items-baseline gap-3"
+            style={{ animationDelay: `${i * 40}ms`, animationFillMode: "both" }}>
+            <dt className="w-36 shrink-0 text-xs uppercase tracking-[0.05em] text-ink-faint">{label}</dt>
+            <dd className="min-w-0 text-sm text-ink">{value}</dd>
+          </div>
+        ))}
+      </dl>
+
+      {/* the trace handle — both states designed, never a dead link */}
+      <div data-testid="trace-handle" className="rounded-(--radius-control) border border-hairline bg-surface/50 p-3 text-xs leading-relaxed">
+        {r.trace_id ? (
+          <>
+            <div className="mb-1 font-data text-[11px] uppercase tracking-[0.05em] text-ink-faint">Trace</div>
+            <div className="font-data text-ink">{r.trace_id}</div>
+            <p className="mt-1 text-ink-soft">The routing narrative — resolution, rung path, attempts — lives in this request's trace.</p>
+          </>
+        ) : (
+          <p className="text-ink-soft">Tracing was not enabled for this request.</p>
+        )}
+      </div>
+    </div>
+  );
+}

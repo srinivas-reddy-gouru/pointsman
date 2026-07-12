@@ -1,0 +1,117 @@
+/**
+ * Observe → Requests (P4a): the client hits the right params; the page renders the ledger
+ * honestly — the failures caveat is ON the page, the detail shows only-present fields, and
+ * BOTH trace states are designed (handle+narrative when present; "tracing was not enabled"
+ * when null — never an empty field or dead link).
+ *
+ * Mutation: drop the failures info line (or render a dead trace field for null) → reddens.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import Requests from "@/pages/observe/Requests";
+import { observe } from "@/lib/observe";
+
+vi.mock("@/auth/AuthContext", () => ({
+  useAuth: () => ({
+    status: "authenticated",
+    me: { accountId: "a1", username: "ta", role: "TENANT_ADMIN", orgId: "org1", workspaces: [] },
+  }),
+}));
+
+const fetchMock = vi.fn();
+
+function json(status: number, body: unknown) {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+const ROW_TRACED = {
+  id: 1, org_id: "org1", app_id: null, user_id: null, api_key_id: "k-1",
+  model: "gpt-4o", provider: "openai", prompt_tokens: 100, completion_tokens: 50,
+  total_tokens: 150, cost_usd: 0.0015, cache_hit: false,
+  trace_id: "0af7651916cd43dd8448eb211c80319c", created_at: "2026-07-11T12:00:00Z",
+};
+const ROW_UNTRACED_HIT = {
+  ...ROW_TRACED, id: 2, model: "gpt-4o-mini", cost_usd: 0, cache_hit: true, trace_id: null,
+};
+
+function pageOf(items: unknown[]) {
+  return { items, page: 0, size: 25, total_items: items.length, total_pages: 1 };
+}
+
+function renderPage() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<QueryClientProvider client={qc}><Requests /></QueryClientProvider>);
+}
+
+beforeEach(() => {
+  vi.stubGlobal("fetch", fetchMock);
+  document.cookie = "XSRF-TOKEN=tok; path=/";
+  fetchMock.mockImplementation((url: string) => {
+    if (url.includes("/admin/observe/requests")) return Promise.resolve(json(200, pageOf([ROW_TRACED, ROW_UNTRACED_HIT])));
+    return Promise.resolve(json(200, []));
+  });
+});
+afterEach(() => { fetchMock.mockReset(); vi.unstubAllGlobals(); });
+
+describe("the observe client", () => {
+  it("builds the query from the filters — org always, others only when set", async () => {
+    fetchMock.mockResolvedValueOnce(json(200, pageOf([])));
+    await observe.requests("org1", { model: "gpt-4o", cache_hit: false, page: 2, size: 10 });
+    const url = fetchMock.mock.calls[0][0] as string;
+    expect(url).toContain("/admin/observe/requests?");
+    expect(url).toContain("org=org1");
+    expect(url).toContain("model=gpt-4o");
+    expect(url).toContain("cache_hit=false");
+    expect(url).toContain("page=2");
+
+    fetchMock.mockResolvedValueOnce(json(200, pageOf([])));
+    await observe.requests("org1");
+    const bare = fetchMock.mock.calls[1][0] as string;
+    expect(bare).not.toContain("model=");
+    expect(bare).not.toContain("cache_hit=");
+  });
+});
+
+describe("the Requests page", () => {
+  it("renders ledger rows and THE FAILURES CAVEAT (honest absence, named on the page)", async () => {
+    renderPage();
+    expect(await screen.findByText("gpt-4o")).toBeInTheDocument();
+    expect(screen.getByText("$0.001500")).toBeInTheDocument();
+    expect(screen.getByText("hit")).toBeInTheDocument();
+    expect(screen.getByText(/failures and rate-limit rejections appear in metrics and traces/i))
+        .toBeInTheDocument();
+  });
+
+  it("detail with a trace: the handle + 'the routing narrative lives in this request's trace'", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByText("gpt-4o"));
+    const handle = await screen.findByTestId("trace-handle");
+    expect(handle).toHaveTextContent("0af7651916cd43dd8448eb211c80319c");
+    expect(handle).toHaveTextContent(/routing narrative.*lives in this request's trace/i);
+    // real spend shown for a provider call
+    expect(screen.getByText("$0.001500", { selector: "dd *" })).toBeInTheDocument();
+  });
+
+  it("detail without a trace: the honest state — 'tracing was not enabled', no dead link", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByText("gpt-4o-mini"));
+    const handle = await screen.findByTestId("trace-handle");
+    expect(handle).toHaveTextContent(/tracing was not enabled for this request/i);
+    expect(handle).not.toHaveTextContent(/routing narrative/i);
+    // cache hit → no invented cost
+    expect(screen.getByText(/served from the semantic cache/i)).toBeInTheDocument();
+  });
+
+  it("only-present scope fields: null app/user render nothing", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByText("gpt-4o"));
+    expect(await screen.findByText("API key")).toBeInTheDocument();
+    expect(screen.queryByText("App")).not.toBeInTheDocument();
+    expect(screen.queryByText("User")).not.toBeInTheDocument();
+  });
+});
