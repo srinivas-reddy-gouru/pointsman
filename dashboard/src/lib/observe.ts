@@ -84,3 +84,59 @@ export interface Overview {
 export const observeMetrics = {
   overview: () => api<Overview>("/admin/observe/metrics/overview"),
 };
+
+/* ── Phase B: ledger analytics (org-scoped — every role sees their own org) ── */
+
+export type AnalyticsWindow = "24h" | "7d" | "30d";
+
+export interface AnalyticsPoint {
+  t: number; requests: number; failures: number; spend: number; tokens: number;
+}
+
+export interface AnalyticsOverview {
+  window_hours: number;
+  bucket_unit: string;
+  series: AnalyticsPoint[];
+  totals: {
+    requests: number; failures: number; success_rate_pct: number | null;
+    spend: number; tokens: number;
+    mean_latency_ms: number | null; p95_latency_ms: number | null;
+  };
+}
+
+export interface GroupRow {
+  value: string | null;
+  requests: number; failures: number; success_rate_pct: number | null;
+  prompt_tokens: number; completion_tokens: number; cost: number;
+  avg_tokens: number | null; mean_latency_ms: number | null; p95_latency_ms: number | null;
+  last_seen: string;
+}
+
+export interface CacheAnalytics {
+  hits: number; misses: number; hit_rate_pct: number | null;
+  hit_mean_latency_ms: number | null; miss_mean_latency_ms: number | null;
+  series: { t: number; hits: number; misses: number }[];
+  /** An ESTIMATE (hit tokens × CURRENT registry prices) — always render labeled. */
+  saved_estimate_usd: number;
+}
+
+export interface ErrorsAnalytics {
+  series: AnalyticsPoint[];
+  by_type: { key: string; count: number }[];
+  by_status: { key: string; count: number }[];
+  by_model: { key: string; count: number }[];
+}
+
+const win = (orgId: string, window: AnalyticsWindow) =>
+  new URLSearchParams({ org: orgId, window });
+
+export const analytics = {
+  overview: (orgId: string, window: AnalyticsWindow) =>
+    api<AnalyticsOverview>(`/admin/observe/analytics/overview?${win(orgId, window)}`),
+  groupBy: (orgId: string, window: AnalyticsWindow, dimension: "model" | "provider" | "key") =>
+    api<GroupRow[]>(`/admin/observe/analytics/groupby?${win(orgId, window)}&dimension=${dimension}`),
+  cache: (orgId: string, window: AnalyticsWindow) =>
+    api<CacheAnalytics>(`/admin/observe/analytics/cache?${win(orgId, window)}`),
+  errors: (orgId: string, window: AnalyticsWindow) =>
+    api<ErrorsAnalytics>(`/admin/observe/analytics/errors?${win(orgId, window)}`),
+};

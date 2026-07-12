@@ -76,6 +76,8 @@ export const NAV_SECTIONS: NavSection[] = [
       // P4b (RULED): global metrics carry no tenant labels — the Overview is the
       // operator's view; a tenant's world is Requests (cosmetic — the 403 is the gate).
       { label: "Overview", path: "/observe/overview", visible: isGlobalAdmin },
+      // Phase B: the LEDGER-backed dashboard — org-labeled data, so every role sees their own
+      { label: "Analytics", path: "/observe/analytics" },
       { label: "Requests", path: "/observe/requests" },
       { label: "Learning", path: "/observe/learning" },
     ],
