@@ -1,8 +1,10 @@
 package io.illg.gateway.tenancy;
 
 import io.illg.gateway.api.dto.Usage;
+import io.illg.gateway.config.CatalogProperties;
+import io.illg.gateway.config.ProviderProperties;
 import io.illg.gateway.identity.IdentityBundle;
-import io.illg.gateway.routing.LlmProvider;
+import io.illg.gateway.registry.TestRegistries;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -15,7 +17,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -36,11 +37,17 @@ class UsageRecorderTest {
                 IdentityBundle.Limits.NONE, Map.of(), List.of());
     }
 
+    /**
+     * A real yaml-seeded snapshot (the cold-boot production path): gpt-4o-mini owned by openai
+     * (the provider-fallback seed), deepseek-chat owned by deepseek (a registry-only provider,
+     * declared via the catalog — the case the legacy prefix scan recorded as "unknown").
+     */
     private UsageRecorder recorder() {
-        LlmProvider openai = mock(LlmProvider.class);
-        lenient().when(openai.supports("gpt-4o-mini")).thenReturn(true);
-        lenient().when(openai.name()).thenReturn("openai");
-        return new UsageRecorder(repo, List.of(openai));
+        return new UsageRecorder(repo, TestRegistries.seeded(
+                new CatalogProperties(Map.of("deepseek-chat", new CatalogProperties.ModelMetadata(
+                        "deepseek", null, null, null, null, null, null, null))),
+                null, null, null,
+                new ProviderProperties("gpt-4o-mini", "claude-haiku-4-5", "llama3.2")));
     }
 
     @Test
@@ -90,6 +97,32 @@ class UsageRecorderTest {
         assertThatCode(() -> recorder().recordNewPath(bundle(), "gpt-4o-mini",
                 new Usage(1, 1, 2), BigDecimal.ONE, false))
                 .doesNotThrowAnyException();
+    }
+
+    @Test
+    void registryOnlyProviderResolvesFromTheSnapshotNotUnknown() {
+        // THE FIX: deepseek-chat has no code adapter whose prefix supports() it — the legacy
+        // scan recorded "unknown" for every such launch provider (DeepSeek/Grok/Groq/Gemini).
+        // The snapshot knows its owner. Mutation M-PREFIX (revert to the supports() scan) → red.
+        recorder().recordNewPath(bundle(), "deepseek-chat", new Usage(10, 5, 15),
+                new BigDecimal("0.00002"), false);
+
+        ArgumentCaptor<UsageEvent> captor = ArgumentCaptor.forClass(UsageEvent.class);
+        verify(repo).save(captor.capture());
+        assertThat(captor.getValue().getProvider()).isEqualTo("deepseek");
+    }
+
+    @Test
+    void aModelTheSnapshotDoesNotKnowRecordsTheHonestUnknown() {
+        // The RARE fallback (a model deleted between serve and this async record): still a row,
+        // provider "unknown", no crash. Mutation M-THROW (throw instead of falling back) → red.
+        assertThatCode(() -> recorder().recordNewPath(bundle(), "ghost-model-9",
+                new Usage(1, 1, 2), BigDecimal.ONE, false))
+                .doesNotThrowAnyException();
+
+        ArgumentCaptor<UsageEvent> captor = ArgumentCaptor.forClass(UsageEvent.class);
+        verify(repo).save(captor.capture());
+        assertThat(captor.getValue().getProvider()).isEqualTo("unknown");
     }
 
     @Test

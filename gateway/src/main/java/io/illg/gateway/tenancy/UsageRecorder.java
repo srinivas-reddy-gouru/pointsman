@@ -2,14 +2,14 @@ package io.illg.gateway.tenancy;
 
 import io.illg.gateway.api.dto.Usage;
 import io.illg.gateway.identity.IdentityBundle;
-import io.illg.gateway.routing.LlmProvider;
+import io.illg.gateway.registry.ModelRegistry;
+import io.illg.gateway.registry.RegistrySnapshot;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
-import java.util.List;
 
 /**
  * Writes one {@link UsageEvent} per billable data-plane request — the append-only ledger that budgets
@@ -28,11 +28,11 @@ public class UsageRecorder {
     private static final Logger log = LoggerFactory.getLogger(UsageRecorder.class);
 
     private final UsageEventRepository usageEvents;
-    private final List<LlmProvider> providers;
+    private final ModelRegistry registry;
 
-    public UsageRecorder(UsageEventRepository usageEvents, List<LlmProvider> providers) {
+    public UsageRecorder(UsageEventRepository usageEvents, ModelRegistry registry) {
         this.usageEvents = usageEvents;
-        this.providers = providers;
+        this.registry = registry;
     }
 
     /** Pre-tracing signature (tests, callers without a trace) — records with no trace correlation. */
@@ -67,12 +67,17 @@ public class UsageRecorder {
         }
     }
 
-    /** The provider that owns this model, by asking the registered adapters (reuses routing logic). */
+    /**
+     * The provider that owns this model, from the REGISTRY SNAPSHOT — the same source of truth
+     * routing reads (an immutable in-memory value; safe and cheap on the async thread). The model
+     * arriving here is the SERVED id from the response body, so a live registry model resolves
+     * directly; {@code "unknown"} remains only for the honest rare case — a model the snapshot
+     * genuinely doesn't know (deleted between serve and this async record, or a foreign id an
+     * upstream echoed). This replaced the last surviving legacy code-adapter prefix scan
+     * ({@code supports()}), which reported "unknown" for every registry-only provider's model.
+     */
     private String providerName(String model) {
-        return providers.stream()
-                .filter(p -> p.supports(model))
-                .map(LlmProvider::name)
-                .findFirst()
-                .orElse("unknown");
+        RegistrySnapshot.ModelEntry entry = registry.snapshot().models().get(model);
+        return entry != null ? entry.provider() : "unknown";
     }
 }
