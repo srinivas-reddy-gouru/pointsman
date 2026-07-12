@@ -73,7 +73,9 @@ export const NAV_SECTIONS: NavSection[] = [
     icon: Telescope,
     visible: () => true,
     pages: [
-      { label: "Overview", path: "/observe/overview" },
+      // P4b (RULED): global metrics carry no tenant labels — the Overview is the
+      // operator's view; a tenant's world is Requests (cosmetic — the 403 is the gate).
+      { label: "Overview", path: "/observe/overview", visible: isGlobalAdmin },
       { label: "Requests", path: "/observe/requests" },
       { label: "Learning", path: "/observe/learning" },
     ],

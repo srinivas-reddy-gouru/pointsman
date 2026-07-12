@@ -55,3 +55,23 @@ export const observe = {
   },
   request: (id: number) => api<LedgerRequest>(`/admin/observe/requests/${id}`),
 };
+
+/* ── P4b: the shaped metrics overview (ADMIN-only-global — see the controller's ruling) ── */
+
+export interface MetricPoint { t: number; v: number }
+
+export interface Overview {
+  available: boolean;
+  reason: string | null;
+  window_minutes: number;
+  request_rate_per_min: MetricPoint[] | null;
+  latency_ms: { p50: MetricPoint[]; p95: MetricPoint[]; p99: MetricPoint[] } | null;
+  error_rate_pct: MetricPoint[] | null;
+  cache: { hit_rate_pct: number | null; hits: number; misses: number; cost_saved_usd: number | null } | null;
+  spend: { window_usd: number; by_model: { model: string; usd: number }[] } | null;
+  bandit: { decisions: number; rewards_delivered: number; params_age_seconds: number | null } | null;
+}
+
+export const observeMetrics = {
+  overview: () => api<Overview>("/admin/observe/metrics/overview"),
+};

@@ -9,6 +9,7 @@ import Providers from "@/pages/connect/Providers";
 import Models from "@/pages/connect/Models";
 import Keys from "@/pages/connect/Keys";
 import Requests from "@/pages/observe/Requests";
+import Overview from "@/pages/observe/Overview";
 
 /** Real pages by path; every other nav path falls through to the placeholder. */
 const PAGES: Record<string, React.ComponentType> = {
@@ -16,6 +17,7 @@ const PAGES: Record<string, React.ComponentType> = {
   "/connect/models": Models,
   "/connect/keys": Keys,
   "/observe/requests": Requests,
+  "/observe/overview": Overview,
 };
 
 /**
