@@ -21,7 +21,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class GatewayExceptionHandlerTest {
 
-    private final GatewayExceptionHandler handler = new GatewayExceptionHandler();
+    // Envelope-mapping unit tests: the ledger hook is exercised by UsageLedgerFailureTest; here
+    // the deps are null and every handle* call passes request=null (the hook no-ops, try-guarded).
+    private final GatewayExceptionHandler handler = new GatewayExceptionHandler(null, null);
 
     private static final String PROVIDER = "openai";
     private static final String MODEL    = "gpt-4o-mini";
@@ -30,7 +32,7 @@ class GatewayExceptionHandlerTest {
 
     @Test
     void rateLimitExceptionMapsTo429WithRateLimitErrorType() {
-        var response = handler.handleGatewayException(new RateLimitException(PROVIDER, MODEL, null));
+        var response = handler.handleGatewayException(new RateLimitException(PROVIDER, MODEL, null), null);
 
         assertStatus(response, HttpStatus.TOO_MANY_REQUESTS);
         assertErrorType(response, "rate_limit_error");
@@ -40,7 +42,7 @@ class GatewayExceptionHandlerTest {
     void upstreamAuthExceptionMapsTo502WithProviderErrorType() {
         // Upstream 401 = the OPERATOR'S provider key failed, not the client's virtual key — the
         // envelope must not claim authentication_error (client auth is the auth filter's 401).
-        var response = handler.handleGatewayException(new UpstreamAuthException(PROVIDER, MODEL, null));
+        var response = handler.handleGatewayException(new UpstreamAuthException(PROVIDER, MODEL, null), null);
 
         assertStatus(response, HttpStatus.BAD_GATEWAY);
         assertErrorType(response, "provider_error");
@@ -48,7 +50,7 @@ class GatewayExceptionHandlerTest {
 
     @Test
     void modelNotFoundExceptionMapsTo404WithNotFoundErrorType() {
-        var response = handler.handleGatewayException(new ModelNotFoundException(PROVIDER, MODEL, null));
+        var response = handler.handleGatewayException(new ModelNotFoundException(PROVIDER, MODEL, null), null);
 
         assertStatus(response, HttpStatus.NOT_FOUND);
         assertErrorType(response, "not_found_error");
@@ -57,7 +59,7 @@ class GatewayExceptionHandlerTest {
     @Test
     void contextWindowExceededMapsTo400WithContextWindowExceededType() {
         var response = handler.handleGatewayException(
-                new ContextWindowExceededException(PROVIDER, MODEL, null));
+                new ContextWindowExceededException(PROVIDER, MODEL, null), null);
 
         assertStatus(response, HttpStatus.BAD_REQUEST);
         assertErrorType(response, "context_window_exceeded");
@@ -65,7 +67,7 @@ class GatewayExceptionHandlerTest {
 
     @Test
     void contentPolicyExceptionMapsTo400WithContentPolicyViolationType() {
-        var response = handler.handleGatewayException(new ContentPolicyException(PROVIDER, MODEL, null));
+        var response = handler.handleGatewayException(new ContentPolicyException(PROVIDER, MODEL, null), null);
 
         assertStatus(response, HttpStatus.BAD_REQUEST);
         assertErrorType(response, "content_policy_violation");
@@ -74,7 +76,7 @@ class GatewayExceptionHandlerTest {
     @Test
     void providerUnavailableExceptionMapsTo503WithProviderUnavailableType() {
         var response = handler.handleGatewayException(
-                new ProviderUnavailableException(PROVIDER, MODEL, null));
+                new ProviderUnavailableException(PROVIDER, MODEL, null), null);
 
         assertStatus(response, HttpStatus.SERVICE_UNAVAILABLE);
         assertErrorType(response, "provider_unavailable");
@@ -82,7 +84,7 @@ class GatewayExceptionHandlerTest {
 
     @Test
     void badGatewayExceptionMapsTo502WithProviderErrorType() {
-        var response = handler.handleGatewayException(new BadGatewayException(PROVIDER, MODEL, null));
+        var response = handler.handleGatewayException(new BadGatewayException(PROVIDER, MODEL, null), null);
 
         assertStatus(response, HttpStatus.BAD_GATEWAY);
         assertErrorType(response, "provider_error");
@@ -90,7 +92,7 @@ class GatewayExceptionHandlerTest {
 
     @Test
     void providerTimeoutExceptionMapsTo408WithTimeoutErrorType() {
-        var response = handler.handleGatewayException(new ProviderTimeoutException(PROVIDER, MODEL, null));
+        var response = handler.handleGatewayException(new ProviderTimeoutException(PROVIDER, MODEL, null), null);
 
         assertStatus(response, HttpStatus.REQUEST_TIMEOUT);
         assertErrorType(response, "timeout_error");
@@ -98,7 +100,7 @@ class GatewayExceptionHandlerTest {
 
     @Test
     void invalidRequestExceptionMapsTo400WithInvalidRequestErrorType() {
-        var response = handler.handleGatewayException(new InvalidRequestException(PROVIDER, MODEL, null));
+        var response = handler.handleGatewayException(new InvalidRequestException(PROVIDER, MODEL, null), null);
 
         assertStatus(response, HttpStatus.BAD_REQUEST);
         assertErrorType(response, "invalid_request_error");
@@ -108,7 +110,7 @@ class GatewayExceptionHandlerTest {
 
     @Test
     void responseBodyHasTheFullFourFieldOpenAiEnvelope() {
-        var response = handler.handleGatewayException(new RateLimitException(PROVIDER, MODEL, null));
+        var response = handler.handleGatewayException(new RateLimitException(PROVIDER, MODEL, null), null);
         var body     = response.getBody();
 
         assertThat(body).isNotNull().containsKey("error");
@@ -126,17 +128,17 @@ class GatewayExceptionHandlerTest {
     @Test
     void typedExceptionsCarryTheirRegistryCode() {
         assertThat(errorMap(handler.handleGatewayException(
-                new ContextWindowExceededException(PROVIDER, MODEL, null))).get("code"))
+                new ContextWindowExceededException(PROVIDER, MODEL, null), null)).get("code"))
                 .isEqualTo("context_length_exceeded");
         assertThat(errorMap(handler.handleGatewayException(
-                new UpstreamAuthException(PROVIDER, MODEL, null))).get("code"))
+                new UpstreamAuthException(PROVIDER, MODEL, null), null)).get("code"))
                 .isEqualTo("provider_auth_misconfigured");
         assertThat(errorMap(handler.handleGatewayException(
-                new ModelNotFoundException(PROVIDER, MODEL, null))).get("code"))
+                new ModelNotFoundException(PROVIDER, MODEL, null), null)).get("code"))
                 .isEqualTo("model_not_found");
         // No sub-classification → code present but null, never absent.
         var invalid = errorMap(handler.handleGatewayException(
-                new InvalidRequestException(PROVIDER, MODEL, null)));
+                new InvalidRequestException(PROVIDER, MODEL, null), null));
         assertThat(invalid).containsKey("code");
         assertThat(invalid.get("code")).isNull();
     }
@@ -162,7 +164,7 @@ class GatewayExceptionHandlerTest {
     @Test
     void errorMessageReflectsExceptionMessage() {
         var ex       = new RateLimitException(PROVIDER, MODEL, null);
-        var response = handler.handleGatewayException(ex);
+        var response = handler.handleGatewayException(ex, null);
 
         assertThat(errorMap(response).get("message")).isEqualTo(ex.getMessage());
     }
@@ -171,7 +173,7 @@ class GatewayExceptionHandlerTest {
 
     @Test
     void genericExceptionMapsTo502WithProviderErrorType() {
-        var response = handler.handleGeneric(new RuntimeException("unexpected failure"));
+        var response = handler.handleGeneric(new RuntimeException("unexpected failure"), null);
 
         assertStatus(response, HttpStatus.BAD_GATEWAY);
         assertErrorType(response, "provider_error");
@@ -179,14 +181,14 @@ class GatewayExceptionHandlerTest {
 
     @Test
     void genericExceptionMessageContainsCauseText() {
-        var response = handler.handleGeneric(new RuntimeException("database crashed"));
+        var response = handler.handleGeneric(new RuntimeException("database crashed"), null);
 
         assertThat(errorMap(response).get("message").toString()).contains("database crashed");
     }
 
     @Test
     void genericHandlerReturnsBadGatewayForNullMessage() {
-        var response = handler.handleGeneric(new RuntimeException((String) null));
+        var response = handler.handleGeneric(new RuntimeException((String) null), null);
 
         assertStatus(response, HttpStatus.BAD_GATEWAY);
     }

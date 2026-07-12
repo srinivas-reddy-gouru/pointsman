@@ -727,7 +727,20 @@ public class ChatCompletionsController {
         if (bundle == null || response == null) {
             return;
         }
-        usageRecorder.recordNewPath(bundle, response.model(), response.usage(), cost, cacheHit, traceId);
+        usageRecorder.recordNewPath(bundle, response.model(), response.usage(), cost, cacheHit, traceId,
+                elapsedSinceReceipt());
+    }
+
+    /** Phase A: the ledger's uniform latency — receipt (correlation-filter stamp) → now. */
+    private Long elapsedSinceReceipt() {
+        var attrs = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+        if (attrs instanceof org.springframework.web.context.request.ServletRequestAttributes servlet
+                && servlet.getRequest().getAttribute(
+                        io.illg.gateway.observability.RequestCorrelationFilter.REQUEST_START_MS)
+                        instanceof Long start) {
+            return System.currentTimeMillis() - start;
+        }
+        return null;
     }
 
     /**

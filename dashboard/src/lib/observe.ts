@@ -13,8 +13,8 @@ export interface LedgerRequest {
   app_id: string | null;
   user_id: string | null;
   api_key_id: string | null;
-  model: string;
-  provider: string;
+  model: string | null;          // null on failures that never resolved a model
+  provider: string | null;
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
@@ -23,6 +23,12 @@ export interface LedgerRequest {
   /** Null when tracing was off for that request — show the honest state, never a dead link. */
   trace_id: string | null;
   created_at: string;
+  /** Phase A: the HTTP status the client received (>=400 = failure); null only on pre-V14 rows. */
+  status: number | null;
+  /** The error grammar the client saw (envelope code → type). Null on successes. */
+  error_type: string | null;
+  /** Receipt → response committed. Null on pre-V14 rows — never invented. */
+  latency_ms: number | null;
 }
 
 export interface RequestPage {
@@ -38,6 +44,8 @@ export interface RequestFilters {
   to?: string;
   model?: string;
   cache_hit?: boolean;
+  /** Phase A: success (status < 400) | failure (status >= 400). */
+  outcome?: "success" | "failure";
   page?: number;
   size?: number;
 }
@@ -49,6 +57,7 @@ export const observe = {
     if (filters.to) q.set("to", filters.to);
     if (filters.model) q.set("model", filters.model);
     if (filters.cache_hit !== undefined) q.set("cache_hit", String(filters.cache_hit));
+    if (filters.outcome) q.set("outcome", filters.outcome);
     if (filters.page !== undefined) q.set("page", String(filters.page));
     if (filters.size !== undefined) q.set("size", String(filters.size));
     return api<RequestPage>(`/admin/observe/requests?${q}`);

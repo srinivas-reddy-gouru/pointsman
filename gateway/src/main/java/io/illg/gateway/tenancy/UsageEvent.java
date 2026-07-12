@@ -78,6 +78,20 @@ public class UsageEvent {
     @Column(name = "trace_id", updatable = false)
     private String traceId;
 
+    /** The HTTP status the CLIENT received (SMALLINT; error rate = status >= 400). Backfilled
+     *  200 for pre-V14 rows — they were all billable successes. */
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.SMALLINT)
+    @Column(updatable = false)
+    private Integer status;
+
+    /** The existing error grammar, most specific first: envelope code → type. NULL on success. */
+    @Column(name = "error_type", updatable = false)
+    private String errorType;
+
+    /** Receipt → response committed, one uniform measure. NULL on pre-V14 rows (never invented). */
+    @Column(name = "latency_ms", updatable = false)
+    private Long latencyMs;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -97,6 +111,19 @@ public class UsageEvent {
     public UsageEvent(UUID orgId, UUID appId, UUID userId, UUID apiKeyId, String model, String provider,
                       int promptTokens, int completionTokens, int totalTokens,
                       BigDecimal costUsd, boolean cacheHit, String traceId) {
+        this(orgId, appId, userId, apiKeyId, model, provider, promptTokens, completionTokens,
+                totalTokens, costUsd, cacheHit, traceId, 200, null, null);
+    }
+
+    /**
+     * The full Phase-A shape: ONE row per client request, FINAL status. A failure row carries
+     * status/errorType/latency with tokens 0 and cost 0 (billed amounts — a failed request
+     * billed nothing; ruled). The ladder's per-attempt story lives in traces, never here.
+     */
+    public UsageEvent(UUID orgId, UUID appId, UUID userId, UUID apiKeyId, String model, String provider,
+                      int promptTokens, int completionTokens, int totalTokens,
+                      BigDecimal costUsd, boolean cacheHit, String traceId,
+                      Integer status, String errorType, Long latencyMs) {
         this.orgId = orgId;
         this.appId = appId;
         this.userId = userId;
@@ -109,6 +136,9 @@ public class UsageEvent {
         this.costUsd = costUsd;
         this.cacheHit = cacheHit;
         this.traceId = traceId;
+        this.status = status;
+        this.errorType = errorType;
+        this.latencyMs = latencyMs;
         this.createdAt = Instant.now();
     }
 
@@ -166,5 +196,17 @@ public class UsageEvent {
 
     public Instant getCreatedAt() {
         return createdAt;
+    }
+
+    public Integer getStatus() {
+        return status;
+    }
+
+    public String getErrorType() {
+        return errorType;
+    }
+
+    public Long getLatencyMs() {
+        return latencyMs;
     }
 }

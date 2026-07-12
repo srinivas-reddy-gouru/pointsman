@@ -217,7 +217,15 @@ class BudgetEndToEndTest {
             }
         }
         assertThat(anonRows).as("keyless requests recorded with null scope ids").hasSizeGreaterThanOrEqualTo(2);
-        assertThat(anonRows).allSatisfy(e -> assertThat(e.getCostUsd()).isEqualByComparingTo("0.10"));
+        // Phase A: the budget-DENIED third request also lands — as a 402 failure row billing 0.
+        // The billed rows still carry exactly the reconciled 0.10 each.
+        assertThat(anonRows.stream().filter(e -> e.getStatus() != null && e.getStatus() < 400))
+                .allSatisfy(e -> assertThat(e.getCostUsd()).isEqualByComparingTo("0.10"));
+        assertThat(anonRows.stream().filter(e -> e.getStatus() != null && e.getStatus() >= 400))
+                .allSatisfy(e -> {
+                    assertThat(e.getErrorType()).isEqualTo("budget_exhausted");
+                    assertThat(e.getCostUsd()).isEqualByComparingTo("0");
+                });
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────

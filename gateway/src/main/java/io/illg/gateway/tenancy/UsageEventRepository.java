@@ -47,6 +47,10 @@ public interface UsageEventRepository extends JpaRepository<UsageEvent, Long> {
             // (EPOCH / far-future) for absent filters, because Postgres cannot type a null
             // Instant bind inside an "(:x is null or …)" guard (works on the test DB, 500s live)
             + "and u.createdAt >= :from and u.createdAt < :to "
+            // outcome filter, sentinel-bounded like the time range (no null binds — the H2-vs-PG
+            // lesson). coalesce(status,200): a rare null-status row (written by pre-V14 code mid-
+            // rolling-deploy) reads as the success it was.
+            + "and coalesce(u.status, 200) >= :minStatus and coalesce(u.status, 200) < :maxStatus "
             + "and (:model is null or u.model = :model) "
             + "and (:cacheHit is null or u.cacheHit = :cacheHit) "
             + "order by u.createdAt desc, u.id desc")
@@ -54,6 +58,8 @@ public interface UsageEventRepository extends JpaRepository<UsageEvent, Long> {
             @Param("orgId") UUID orgId,
             @Param("from") Instant from,
             @Param("to") Instant to,
+            @Param("minStatus") int minStatus,
+            @Param("maxStatus") int maxStatus,
             @Param("model") String model,
             @Param("cacheHit") Boolean cacheHit,
             org.springframework.data.domain.Pageable pageable);

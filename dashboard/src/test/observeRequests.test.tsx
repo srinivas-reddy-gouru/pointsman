@@ -31,9 +31,16 @@ const ROW_TRACED = {
   model: "gpt-4o", provider: "openai", prompt_tokens: 100, completion_tokens: 50,
   total_tokens: 150, cost_usd: 0.0015, cache_hit: false,
   trace_id: "0af7651916cd43dd8448eb211c80319c", created_at: "2026-07-11T12:00:00Z",
+  status: 200, error_type: null, latency_ms: 141,
 };
 const ROW_UNTRACED_HIT = {
   ...ROW_TRACED, id: 2, model: "gpt-4o-mini", cost_usd: 0, cache_hit: true, trace_id: null,
+};
+// Phase A: a terminal failure — final status, the grammar the client saw, zero billed amounts
+const ROW_FAILED = {
+  ...ROW_TRACED, id: 3, model: "mock-flaky", provider: null, prompt_tokens: 0,
+  completion_tokens: 0, total_tokens: 0, cost_usd: 0, trace_id: "deadbeefdeadbeefdeadbeef00000000",
+  status: 503, error_type: "all_allowed_models_unavailable", latency_ms: 512,
 };
 
 function pageOf(items: unknown[]) {
@@ -49,7 +56,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
   document.cookie = "XSRF-TOKEN=tok; path=/";
   fetchMock.mockImplementation((url: string) => {
-    if (url.includes("/admin/observe/requests")) return Promise.resolve(json(200, pageOf([ROW_TRACED, ROW_UNTRACED_HIT])));
+    if (url.includes("/admin/observe/requests")) return Promise.resolve(json(200, pageOf([ROW_TRACED, ROW_UNTRACED_HIT, ROW_FAILED])));
     return Promise.resolve(json(200, []));
   });
 });
@@ -75,13 +82,39 @@ describe("the observe client", () => {
 });
 
 describe("the Requests page", () => {
-  it("renders ledger rows and THE FAILURES CAVEAT (honest absence, named on the page)", async () => {
+  it("renders success AND failure rows; the caveat narrowed to the pre-auth truth (old text GONE)", async () => {
     renderPage();
     expect(await screen.findByText("gpt-4o")).toBeInTheDocument();
     expect(screen.getByText("$0.001500")).toBeInTheDocument();
     expect(screen.getByText("hit")).toBeInTheDocument();
-    expect(screen.getByText(/failures and rate-limit rejections appear in metrics and traces/i))
+    // Phase A: the failure row with its error grammar in a danger chip
+    expect(screen.getByText(/503 all_allowed_models_unavailable/)).toBeInTheDocument();
+    expect(screen.getByText("512 ms")).toBeInTheDocument();
+    // the OLD caveat is pinned ABSENT (failures are IN the ledger now)…
+    expect(screen.queryByText(/failures and rate-limit rejections appear in metrics and traces/i))
+        .not.toBeInTheDocument();
+    // …replaced by the narrower truth
+    expect(screen.getByText(/pre-auth failures \(bad or missing keys\) appear in metrics and logs/i))
         .toBeInTheDocument();
+  });
+
+  it("the status filter sends outcome=failure to the API", async () => {
+    fetchMock.mockResolvedValue(json(200, pageOf([ROW_FAILED])));
+    await observe.requests("org1", { outcome: "failure" });
+    const url = fetchMock.mock.calls.at(-1)![0] as string;
+    expect(url).toContain("outcome=failure");
+  });
+
+  it("a failure's detail: status + error + latency, NO token/cost lines (only-present rule)", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByText("mock-flaky"));
+    expect(await screen.findByText(/503 · all_allowed_models_unavailable/)).toBeInTheDocument();
+    expect(screen.getByText("Requested model")).toBeInTheDocument();
+    expect(screen.getByText("Latency", { selector: "dt" })).toBeInTheDocument();
+    // no invented billed amounts on an error
+    expect(screen.queryByText("Tokens", { selector: "dt" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/cost/i, { selector: "dt" })).not.toBeInTheDocument();
   });
 
   it("detail with a trace: the handle + 'the routing narrative lives in this request's trace'", async () => {

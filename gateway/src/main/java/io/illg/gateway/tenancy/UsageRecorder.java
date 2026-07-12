@@ -38,7 +38,14 @@ public class UsageRecorder {
     /** Pre-tracing signature (tests, callers without a trace) — records with no trace correlation. */
     @Async
     public void recordNewPath(IdentityBundle bundle, String model, Usage usage, BigDecimal cost, boolean cacheHit) {
-        recordNewPath(bundle, model, usage, cost, cacheHit, null);
+        recordNewPath(bundle, model, usage, cost, cacheHit, null, null);
+    }
+
+    /** Pre-Phase-A signature (existing tests/callers) — success row, no latency. */
+    @Async
+    public void recordNewPath(IdentityBundle bundle, String model, Usage usage, BigDecimal cost,
+                              boolean cacheHit, String traceId) {
+        recordNewPath(bundle, model, usage, cost, cacheHit, traceId, null);
     }
 
     /**
@@ -49,7 +56,7 @@ public class UsageRecorder {
      */
     @Async
     public void recordNewPath(IdentityBundle bundle, String model, Usage usage, BigDecimal cost,
-                              boolean cacheHit, String traceId) {
+                              boolean cacheHit, String traceId, Long latencyMs) {
         if (bundle == null) {
             return;
         }
@@ -61,9 +68,34 @@ public class UsageRecorder {
             usageEvents.save(new UsageEvent(
                     bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
                     model, providerName(model),
-                    prompt, completion, total, spend, cacheHit, traceId));
+                    prompt, completion, total, spend, cacheHit, traceId,
+                    200, null, latencyMs));
         } catch (Exception e) {
             log.warn("Usage recording failed (non-fatal): {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Phase A: ONE row per terminally-FAILED client request — final status, the existing error
+     * grammar (envelope code → type), the uniform latency. Tokens 0 and cost 0 (ruled: billed
+     * amounts — a failure billed nothing; never invented usage). Same {@link Async @Async}
+     * fail-safe as the success path: recording can never affect the response (P99 untouched).
+     * Pre-identity failures never reach here — no bundle, no org, not recorded (the boundary).
+     */
+    @Async
+    public void recordFailure(IdentityBundle bundle, String model, int status, String errorType,
+                              Long latencyMs, String traceId) {
+        if (bundle == null) {
+            return;
+        }
+        try {
+            usageEvents.save(new UsageEvent(
+                    bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
+                    model, model == null ? null : providerName(model),
+                    0, 0, 0, BigDecimal.ZERO, false, traceId,
+                    status, errorType, latencyMs));
+        } catch (Exception e) {
+            log.warn("Failure recording failed (non-fatal): {}", e.getMessage());
         }
     }
 

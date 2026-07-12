@@ -63,12 +63,17 @@ public class RequestCorrelationFilter extends OncePerRequestFilter {
     /** MDC key for the tenant ID (matches {@code %X{tenantId}} in the log pattern). */
     public static final String MDC_TENANT_ID = "tenantId";
 
+    /** Request attribute: receipt time (epoch ms) — read by the success path AND the exception
+     *  handler so the ledger's latency_ms is one uniform measure (receipt → response committed). */
+    public static final String REQUEST_START_MS = "illg.requestStartMs";
+
     @Override
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
                                     FilterChain filterChain)
             throws ServletException, IOException {
 
+        request.setAttribute(REQUEST_START_MS, System.currentTimeMillis());
         String requestId = request.getHeader(REQUEST_ID_HEADER);
         if (requestId == null || requestId.isBlank()) {
             requestId = generateRequestId();

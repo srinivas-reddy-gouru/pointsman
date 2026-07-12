@@ -151,7 +151,7 @@ class ExactlyOnceAccountingTest {
     }
 
     @Test
-    void aFailedRequestWritesNoLedgerRow() {
+    void aFailedRequestWritesOneUnbilledRow() {
         openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse()
                 .withStatus(500).withHeader("Content-Type", "application/json")
                 .withBody("{\"error\":{\"message\":\"boom\"}}")));
@@ -165,9 +165,16 @@ class ExactlyOnceAccountingTest {
                         resp.getStatusCode(), resp.getBody())
                 .isTrue();
 
-        // Errored requests are not billed: zero rows, not a partial/duplicate write.
+        // Phase A changed the SHAPE, not the invariant: a failed request now writes exactly ONE
+        // row (final status, error grammar) — but it still BILLS nothing: tokens 0, cost 0.
+        // Exactly-once accounting = one row, zero money; never a partial/duplicate billed write.
         sleepBriefly();
-        assertThat(usageEvents.count()).isZero();
+        assertThat(usageEvents.count()).isEqualTo(1);
+        var row = usageEvents.findAll().get(0);
+        assertThat(row.getStatus()).isGreaterThanOrEqualTo(400);
+        assertThat(row.getErrorType()).isNotBlank();
+        assertThat(row.getTotalTokens()).isZero();
+        assertThat(row.getCostUsd()).isEqualByComparingTo("0");
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────

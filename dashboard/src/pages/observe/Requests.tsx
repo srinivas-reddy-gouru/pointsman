@@ -13,10 +13,11 @@ import { observe, type LedgerRequest, type RequestFilters } from "@/lib/observe"
 import { orgs } from "@/lib/orgs";
 
 /**
- * Observe → Requests (P4a): SERVED requests from the usage ledger — every field real,
- * recorded at serve time. Failures/rejections produce no ledger row (the info line says so).
- * The routing narrative (resolution, rung path, attempts) lives in the request's TRACE —
- * this page shows the trace id as the handle (P4c wires the waterfall).
+ * Observe → Requests (P4a, widened by Phase A): EVERY client request from the usage ledger —
+ * successes AND terminal failures (one row, final status, the error grammar the client saw).
+ * The one remaining boundary: pre-auth failures (401s, bad keys) have no org to attribute to
+ * and live in metrics/logs (the info line says exactly that). The routing narrative lives in
+ * the request's TRACE — this page shows the trace id as the handle (P4c wires the waterfall).
  */
 export default function Requests() {
   const { me } = useAuth();
@@ -28,15 +29,17 @@ export default function Requests() {
 
   const [model, setModel] = useState("");
   const [cache, setCache] = useState<"any" | "hit" | "miss">("any");
+  const [outcome, setOutcome] = useState<"any" | "success" | "failure">("any");
   const [page, setPage] = useState(0);
   const [detail, setDetail] = useState<LedgerRequest | null>(null);
 
   const filters = useMemo<RequestFilters>(() => ({
     model: model.trim() || undefined,
     cache_hit: cache === "any" ? undefined : cache === "hit",
+    outcome: outcome === "any" ? undefined : outcome,
     page,
     size: 25,
-  }), [model, cache, page]);
+  }), [model, cache, outcome, page]);
 
   const list = useQuery({
     queryKey: ["observe-requests", orgId, filters],
@@ -52,7 +55,7 @@ export default function Requests() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink">Requests</h1>
-          <p className="mt-1 text-sm text-ink-soft">Every served request, from the usage ledger — what ran, what it cost.</p>
+          <p className="mt-1 text-sm text-ink-soft">Every request, from the usage ledger — what ran, what it cost, what failed.</p>
         </div>
         {me?.orgId == null && (orgList.data?.length ?? 0) > 1 && (
           <div className="w-56">
@@ -85,9 +88,20 @@ export default function Requests() {
             </SelectContent>
           </Select>
         </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="rq-outcome">Status</Label>
+          <Select value={outcome} onValueChange={(v) => { setOutcome(v as typeof outcome); setPage(0); }}>
+            <SelectTrigger id="rq-outcome" className="h-9 w-36"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="any">Any</SelectItem>
+              <SelectItem value="success">Succeeded</SelectItem>
+              <SelectItem value="failure">Failed</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
         <p className="flex items-center gap-1.5 pb-2 text-xs text-ink-faint">
           <Info className="size-3.5 shrink-0" aria-hidden />
-          This list shows served requests from the usage ledger. Failures and rate-limit rejections appear in metrics and traces.
+          Every request lands here, success or failure. Pre-auth failures (bad or missing keys) appear in metrics and logs.
         </p>
       </div>
 
@@ -97,19 +111,27 @@ export default function Requests() {
         </div>
       ) : (
         <RegistryTable className="mt-4" head={
-          <><Th>When</Th><Th>Model</Th><Th>Provider</Th><Th className="text-right">Tokens</Th><Th className="text-right">Cost</Th><Th>Cache</Th><Th>Trace</Th></>
+          <><Th>When</Th><Th>Status</Th><Th>Model</Th><Th className="text-right">Latency</Th><Th className="text-right">Tokens</Th><Th className="text-right">Cost</Th><Th>Cache</Th><Th>Trace</Th></>
         }>
-          {rows.map((r) => (
+          {rows.map((r) => {
+            const failed = (r.status ?? 200) >= 400;
+            return (
             <tr key={r.id} className="cursor-pointer hover:bg-surface/50" onClick={() => setDetail(r)}>
               <Td className="font-data text-ink-soft">{new Date(r.created_at).toLocaleString()}</Td>
-              <Td><span className="font-data text-ink">{r.model}</span></Td>
-              <Td className="text-ink-soft">{r.provider}</Td>
-              <Td className="text-right font-data text-ink-soft">{r.total_tokens}</Td>
-              <Td className="text-right font-data text-ink">{r.cache_hit ? "—" : `$${Number(r.cost_usd).toFixed(6)}`}</Td>
-              <Td>{r.cache_hit ? <Badge variant="ok">hit</Badge> : <Badge variant="neutral">miss</Badge>}</Td>
+              <Td>
+                {failed
+                  ? <Badge variant="danger"><span className="font-data">{r.status} {r.error_type ?? ""}</span></Badge>
+                  : <Badge variant="ok"><span className="font-data">{r.status ?? 200}</span></Badge>}
+              </Td>
+              <Td><span className="font-data text-ink">{r.model ?? "—"}</span></Td>
+              <Td className="text-right font-data text-ink-soft">{r.latency_ms != null ? `${r.latency_ms} ms` : "—"}</Td>
+              <Td className="text-right font-data text-ink-soft">{failed ? "—" : r.total_tokens}</Td>
+              <Td className="text-right font-data text-ink">{failed || r.cache_hit ? "—" : `$${Number(r.cost_usd).toFixed(6)}`}</Td>
+              <Td>{failed ? <span className="text-ink-faint">—</span> : r.cache_hit ? <Badge variant="ok">hit</Badge> : <Badge variant="neutral">miss</Badge>}</Td>
               <Td className="font-data text-xs text-ink-faint">{r.trace_id ? r.trace_id.slice(0, 12) : "—"}</Td>
             </tr>
-          ))}
+            );
+          })}
         </RegistryTable>
       )}
 
@@ -133,16 +155,23 @@ export default function Requests() {
 
 /** The ledger row's story — only-present fields, and BOTH trace states designed. */
 function RequestDetail({ r }: { r: LedgerRequest }) {
-  const fields: [string, React.ReactNode][] = [
-    ["Served model", <span className="font-data">{r.model}</span>],
-    ["Provider", r.provider],
-    ["When", <span className="font-data">{new Date(r.created_at).toLocaleString()}</span>],
-    ["Tokens", <span className="font-data">{r.total_tokens} ({r.prompt_tokens} in / {r.completion_tokens} out)</span>],
-    [r.cache_hit ? "Cost" : "Cost (real spend)",
+  const failed = (r.status ?? 200) >= 400;
+  const fields: [string, React.ReactNode][] = [];
+  fields.push(["Status", failed
+    ? <span className="font-data text-danger">{r.status} · {r.error_type ?? "error"}</span>
+    : <span className="font-data text-ok">{r.status ?? 200}</span>]);
+  if (r.model) fields.push([failed ? "Requested model" : "Served model", <span className="font-data">{r.model}</span>]);
+  if (!failed && r.provider) fields.push(["Provider", r.provider]);
+  fields.push(["When", <span className="font-data">{new Date(r.created_at).toLocaleString()}</span>]);
+  if (r.latency_ms != null) fields.push(["Latency", <span className="font-data">{r.latency_ms} ms</span>]);
+  // tokens/cost: only on successes — a "0 tokens" line on an error is noise (P3 only-present rule)
+  if (!failed) {
+    fields.push(["Tokens", <span className="font-data">{r.total_tokens} ({r.prompt_tokens} in / {r.completion_tokens} out)</span>]);
+    fields.push([r.cache_hit ? "Cost" : "Cost (real spend)",
       r.cache_hit
         ? <span>none — <span className="text-ok">served from the semantic cache</span></span>
-        : <span className="font-data">${Number(r.cost_usd).toFixed(6)}</span>],
-  ];
+        : <span className="font-data">${Number(r.cost_usd).toFixed(6)}</span>]);
+  }
   // only-present scope fields (null = the scope doesn't apply to the key)
   if (r.api_key_id) fields.push(["API key", <span className="font-data text-xs">{r.api_key_id}</span>]);
   if (r.app_id) fields.push(["App", <span className="font-data text-xs">{r.app_id}</span>]);

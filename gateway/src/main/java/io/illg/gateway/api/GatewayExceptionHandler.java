@@ -52,6 +52,52 @@ public class GatewayExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GatewayExceptionHandler.class);
 
+    // ObjectProvider: the ledger hook is ADDITIVE — MVC slice tests (and any context without
+    // the tenancy layer) must still boot the advice; absent beans mean the hook no-ops.
+    private final org.springframework.beans.factory.ObjectProvider<io.illg.gateway.tenancy.UsageRecorder> usageRecorder;
+    private final org.springframework.beans.factory.ObjectProvider<io.illg.gateway.observability.GatewayTracing> tracing;
+
+    public GatewayExceptionHandler(
+            org.springframework.beans.factory.ObjectProvider<io.illg.gateway.tenancy.UsageRecorder> usageRecorder,
+            org.springframework.beans.factory.ObjectProvider<io.illg.gateway.observability.GatewayTracing> tracing) {
+        this.usageRecorder = usageRecorder;
+        this.tracing = tracing;
+    }
+
+    /**
+     * Phase A: a terminally-failed DATA-PLANE request lands in the usage ledger — ONE row, the
+     * FINAL status the client received, the existing error grammar (envelope code → type), the
+     * uniform latency from the correlation filter's receipt stamp. Gated on (a) a {@code /v1}
+     * request and (b) an established identity — pre-identity failures (401s, bad keys) have no
+     * org to attribute to and stay in metrics/logs (the ruled boundary). Same fail-safe as the
+     * recorder itself: never affects the response being written.
+     */
+    private void recordFailureToLedger(jakarta.servlet.http.HttpServletRequest request,
+                                       int status, String type, String code, String model) {
+        try {
+            if (request == null || !request.getRequestURI().startsWith("/v1/")) {
+                return;
+            }
+            var auth = org.springframework.security.core.context.SecurityContextHolder
+                    .getContext().getAuthentication();
+            if (!(auth instanceof io.illg.gateway.identity.ApiKeyAuthentication apiKey)) {
+                return;   // the boundary: no identity, no row
+            }
+            var recorder = usageRecorder.getIfAvailable();
+            if (recorder == null) {
+                return;   // slice context without the tenancy layer — the hook is additive
+            }
+            Object start = request.getAttribute(
+                    io.illg.gateway.observability.RequestCorrelationFilter.REQUEST_START_MS);
+            Long latency = start instanceof Long s ? System.currentTimeMillis() - s : null;
+            var trace = tracing.getIfAvailable();
+            recorder.recordFailure(apiKey.identity(), model, status,
+                    code != null ? code : type, latency, trace == null ? null : trace.currentTraceId());
+        } catch (Exception e) {
+            log.warn("Failure-ledger recording skipped (non-fatal): {}", e.getMessage());
+        }
+    }
+
     // ── Typed provider exceptions ──────────────────────────────────────────────
 
     /**
@@ -62,8 +108,11 @@ public class GatewayExceptionHandler {
      * return the remainder first.
      */
     @ExceptionHandler(RateLimitDeniedException.class)
-    public ResponseEntity<Map<String, Object>> handleRateLimitDenied(RateLimitDeniedException ex) {
+    public ResponseEntity<Map<String, Object>> handleRateLimitDenied(RateLimitDeniedException ex,
+            jakarta.servlet.http.HttpServletRequest request) {
         log.warn("Rate limit denied: dimension={} scope={}", ex.dimension(), ex.scope());
+        recordFailureToLedger(request, 429, "rate_limit_error",
+                io.illg.gateway.exception.ErrorCodes.RATE_LIMIT_EXCEEDED, null);
         HttpHeaders headers = new HttpHeaders();
         headers.set(HttpHeaders.RETRY_AFTER, Integer.toString(jitteredRetryAfter(ex.dimension())));   // bare header
         headers.set("X-RateLimit-Dimension", ex.dimension());
@@ -115,7 +164,18 @@ public class GatewayExceptionHandler {
      * This handler just serialises them — no status-code logic here.
      */
     @ExceptionHandler(GatewayException.class)
-    public ResponseEntity<Map<String, Object>> handleGatewayException(GatewayException ex) {
+    public ResponseEntity<Map<String, Object>> handleGatewayException(GatewayException ex,
+            jakarta.servlet.http.HttpServletRequest request) {
+        // Ledger model enrichment rides the same instanceof mechanism as the header enrichment
+        // below: exhaustion doesn't set the base model field, but its FIRST attempted model IS
+        // the request's primary (the per-attempt story stays in traces).
+        String ledgerModel = ex.getModel();
+        if (ledgerModel == null
+                && ex instanceof io.illg.gateway.exception.AllModelsUnavailableException amu
+                && !amu.attemptedModels().isEmpty()) {
+            ledgerModel = amu.attemptedModels().get(0);
+        }
+        recordFailureToLedger(request, ex.getHttpStatus(), ex.getErrorType(), ex.getCode(), ledgerModel);
         // Log at WARN for retryable (transient), ERROR for non-retryable (client/auth issues)
         if (ex.isRetryable()) {
             log.warn("Provider error [{}]: {}", ex.getClass().getSimpleName(), ex.getMessage());
@@ -263,8 +323,10 @@ public class GatewayExceptionHandler {
     }
 
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<Map<String, Object>> handleGeneric(Exception ex) {
+    public ResponseEntity<Map<String, Object>> handleGeneric(Exception ex,
+            jakarta.servlet.http.HttpServletRequest request) {
         log.error("Unexpected gateway exception — provider layer should have mapped this", ex);
+        recordFailureToLedger(request, 502, "provider_error", null, null);
         return errorResponse(HttpStatus.BAD_GATEWAY,
                 "The upstream provider returned an error: " + ex.getMessage(),
                 "provider_error", null, null);
