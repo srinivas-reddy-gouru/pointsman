@@ -136,6 +136,13 @@ management:
   otlp:
     tracing:
       endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+    # ── OTLP LOGS (the third signal; OtlpLogExportConfig attaches the logback bridge) ──
+    # Same collector, same absence story as tracing: collector-absent degrades to a bounded
+    # per-batch WARN, never blocks (BatchLogRecordProcessor drops on overflow). The export is
+    # gated by illg.observability.otel.enabled — OFF (the test profile) means the appender is
+    # never attached and this endpoint is never dialed. Console logging is untouched.
+    logging:
+      endpoint: ${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:http://localhost:4318/v1/logs}
   opentelemetry:
     resource-attributes:
       # The GenAI semantic conventions are DEVELOPMENT status upstream — we pin and declare what

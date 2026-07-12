@@ -29,9 +29,22 @@ exporters:
     tls:
       insecure: true   # in-network compose traffic; terminate TLS here for anything external
 
+  # LOGS (the third signal): the compose default proves EMISSION — Tempo doesn't accept logs,
+  # so `debug` prints received records to the collector's stdout. This exporter line is the
+  # operator's control point: swap in ClickHouse / Loki / SigNoz / Datadog (or fan out to
+  # several) and list them in the logs pipeline below — a config edit, never a gateway change.
+  # The same REDACTION doctrine applies: drop/hash log-record attributes (e.g. tenantId) HERE
+  # before they leave the box.
+  debug:
+    verbosity: normal
+
 service:
   pipelines:
     traces:
       receivers: [otlp]
       processors: [batch]
       exporters: [otlp/tempo]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug]
