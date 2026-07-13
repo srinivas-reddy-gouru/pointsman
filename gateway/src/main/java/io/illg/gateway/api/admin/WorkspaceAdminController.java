@@ -11,6 +11,9 @@ import io.illg.gateway.tenancy.WorkspaceScope;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -19,12 +22,14 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -72,11 +77,25 @@ public class WorkspaceAdminController {
                 new IdentityAdminService.LimitSpec(null, null, request.maxBudget(), null, null)));
     }
 
+    /** Slice 1a — an org's apps: paginated, name-searched, sorted (name / created_at), with the
+     *  batched per-page keys count. Same org-scope gate as the keys list (403 on cross-org). */
+    private static final Map<String, String> APP_SORT = Map.of("name", "name", "created_at", "createdAt");
+
     @GetMapping("/organizations/{orgId}/apps")
     @PreAuthorize("hasRole('ADMIN') or "
             + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #orgId)")
-    public List<AppResponse> listApps(@PathVariable UUID orgId) {
-        return identityAdmin.listApps(orgId).stream().map(AppResponse::from).toList();
+    public PageResponse<AppResponse> listApps(
+            @PathVariable UUID orgId,
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) String sort,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "" + AdminPaging.DEFAULT_PAGE_SIZE) int size) {
+        Pageable pageable = AdminPaging.of(page, size, sort, APP_SORT,
+                Sort.by(Sort.Direction.DESC, "createdAt"));
+        Page<App> result = identityAdmin.pageApps(orgId, search, pageable);
+        Map<UUID, Long> keyCounts = identityAdmin.keyCountsByApp(
+                result.getContent().stream().map(App::getId).toList());
+        return PageResponse.of(result, a -> AppResponse.from(a, keyCounts.getOrDefault(a.getId(), 0L)));
     }
 
     // ── Id-probed workspace endpoints (requireVisible → 404-as-missing FIRST) ───
@@ -141,9 +160,19 @@ public class WorkspaceAdminController {
         return IssuedKeyResponse.from(issued.key(), issued.rawKey());
     }
 
+    /** Slice 1a — an app's keys: id-probed (404-as-missing), then paginated + searched. */
+    private static final Map<String, String> KEY_SORT = Map.of("created_at", "createdAt");
+
     @GetMapping("/apps/{appId}/keys")
-    public List<KeyResponse> listKeys(@PathVariable UUID appId) {
-        App workspace = workspaceScope.requireVisible(appId);          // 404 probe guard
-        return apiKeys.findByAppId(workspace.getId()).stream().map(KeyResponse::from).toList();
+    public PageResponse<KeyResponse> listKeys(
+            @PathVariable UUID appId,
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) String sort,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "" + AdminPaging.DEFAULT_PAGE_SIZE) int size) {
+        App workspace = workspaceScope.requireVisible(appId);          // 404 probe guard FIRST
+        Pageable pageable = AdminPaging.of(page, size, sort, KEY_SORT,
+                Sort.by(Sort.Direction.DESC, "createdAt"));
+        return PageResponse.of(identityAdmin.pageKeysByApp(workspace.getId(), search, pageable), KeyResponse::from);
     }
 }

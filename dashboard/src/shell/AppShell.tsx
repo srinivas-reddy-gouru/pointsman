@@ -55,7 +55,7 @@ export default function AppShell() {
                         )
                       }
                     >
-                      {page.label}
+                      {page.labelFor ? page.labelFor(me) : page.label}
                     </NavLink>
                   </li>
                 ))}

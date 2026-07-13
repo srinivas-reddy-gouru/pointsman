@@ -131,8 +131,9 @@ class WorkspaceScopeSecurityTest {
                 Map.of("name", "intruder"), String.class).getStatusCode())
                 .isEqualTo(HttpStatus.FORBIDDEN);
         // and the happy path works, so the 403 above is the scope check, not a broken endpoint
-        assertThat(as("ta-a").getForEntity(url("/admin/organizations/" + orgA + "/apps"), List.class)
-                .getBody()).hasSize(2);
+        // (Slice 1a: the apps list is now the paginated page envelope — rows under "items")
+        assertThat((List<?>) as("ta-a").getForEntity(url("/admin/organizations/" + orgA + "/apps"), Map.class)
+                .getBody().get("items")).hasSize(2);
     }
 
     // ── Id-probes never confirm existence (404-as-missing) ─────────────────────
@@ -206,7 +207,7 @@ class WorkspaceScopeSecurityTest {
         assertThat((String) issued.getBody().get("key")).startsWith("sk-illg-");
 
         // use: read the workspace + its keys + its member list
-        assertThat(as("member-x").getForEntity(url("/admin/apps/" + wsX + "/keys"), List.class)
+        assertThat(as("member-x").getForEntity(url("/admin/apps/" + wsX + "/keys"), Map.class)
                 .getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(as("member-x").getForEntity(url("/admin/apps/" + wsX + "/members"), List.class)
                 .getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -229,7 +230,7 @@ class WorkspaceScopeSecurityTest {
     void anOrgViewerSeesWorkspacesButEveryWriteIs403() {
         assertThat(as("viewer-a").getForEntity(url("/admin/apps/" + wsX), Map.class).getStatusCode())
                 .isEqualTo(HttpStatus.OK);
-        assertThat(as("viewer-a").getForEntity(url("/admin/organizations/" + orgA + "/apps"), List.class)
+        assertThat(as("viewer-a").getForEntity(url("/admin/organizations/" + orgA + "/apps"), Map.class)
                 .getStatusCode()).isEqualTo(HttpStatus.OK);
 
         assertThat(as("viewer-a").postForEntity(url("/admin/apps/" + wsX + "/keys"),

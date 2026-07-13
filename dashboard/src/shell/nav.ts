@@ -21,6 +21,8 @@ import { Plug, SlidersHorizontal, Telescope, ShieldCheck, type LucideIcon } from
 export interface NavPage {
   label: string;
   path: string;
+  /** Slice 1a — a role-scoped label (the hierarchy root reads Organizations / Apps / Keys by role). */
+  labelFor?: (me: Me) => string;
   /** Per-item visibility (D1). Absent = inherits the section's visibility. */
   visible?: (me: Me) => boolean;
 }
@@ -96,8 +98,11 @@ export const NAV_SECTIONS: NavSection[] = [
     icon: ShieldCheck,
     visible: (me) => isOrgManager(me) || managesAWorkspace(me),
     pages: [
-      { label: "Organizations", path: "/admin-area/organizations" },
-      { label: "Workspaces", path: "/admin-area/workspaces" },
+      // Slice 1a — the hierarchy drill root. One entry, role-scoped: an ADMIN enters at the org
+      // roster, a TENANT_ADMIN at their org's Apps, a WORKSPACE_ADMIN at their app's Keys. Apps
+      // are reached by drilling, not a separate top-level page. /admin-area resolves the root.
+      { label: "Organizations", path: "/admin-area",
+        labelFor: (me) => me.role === "ADMIN" ? "Organizations" : me.role === "TENANT_ADMIN" ? "Apps" : "Keys" },
       { label: "Accounts", path: "/admin-area/accounts" },
       { label: "Audit log", path: "/admin-area/audit" },
     ],

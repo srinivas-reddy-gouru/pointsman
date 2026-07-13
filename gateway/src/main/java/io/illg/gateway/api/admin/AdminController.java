@@ -5,7 +5,10 @@ import io.illg.gateway.tenancy.AdminAccountService;
 import io.illg.gateway.tenancy.AdminAuditEventRepository;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -24,6 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -83,10 +87,33 @@ public class AdminController {
                 new IdentityAdminService.LimitSpec(null, null, request.maxBudget(), null, null)));
     }
 
+    /** Slice 1a — the tenant roster: paginated, name-searched, sorted (name / created_at), with
+     *  batched per-page apps/keys counts. ADMIN-only: it is the one list that spans all tenants. */
+    private static final Map<String, String> ORG_SORT = Map.of("name", "name", "created_at", "createdAt");
+
     @GetMapping("/organizations")
     @PreAuthorize("hasRole('ADMIN')")
-    public List<OrganizationResponse> listOrganizations() {
-        return identityAdmin.listOrganizations().stream().map(OrganizationResponse::from).toList();
+    public PageResponse<OrganizationResponse> listOrganizations(
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) String sort,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "" + AdminPaging.DEFAULT_PAGE_SIZE) int size) {
+        Pageable pageable = AdminPaging.of(page, size, sort, ORG_SORT,
+                Sort.by(Sort.Direction.DESC, "createdAt"));
+        Page<io.illg.gateway.identity.Organization> result = identityAdmin.pageOrganizations(search, pageable);
+        List<UUID> ids = result.getContent().stream().map(io.illg.gateway.identity.Organization::getId).toList();
+        Map<UUID, Long> apps = identityAdmin.appCountsByOrg(ids);
+        Map<UUID, Long> keys = identityAdmin.keyCountsByOrg(ids);
+        return PageResponse.of(result, o ->
+                OrganizationResponse.from(o, apps.getOrDefault(o.getId(), 0L), keys.getOrDefault(o.getId(), 0L)));
+    }
+
+    /** One org (breadcrumb name lookup). ADMIN, or a TENANT_ADMIN/VIEWER reading their OWN org. */
+    @GetMapping("/organizations/{orgId}")
+    @PreAuthorize("hasRole('ADMIN') or "
+            + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #orgId)")
+    public OrganizationResponse getOrganization(@PathVariable UUID orgId) {
+        return OrganizationResponse.from(identityAdmin.getOrganization(orgId));
     }
 
     /** P5a: the FULL five-field limit replace ({@code null} = uncapped) — the one Control editor.
@@ -122,11 +149,21 @@ public class AdminController {
         return IssuedKeyResponse.from(issued.key(), issued.rawKey());
     }
 
+    /** Slice 1a — an org's keys: paginated, searched (prefix/label), sorted by created_at. */
+    private static final Map<String, String> KEY_SORT = Map.of("created_at", "createdAt");
+
     @GetMapping("/organizations/{orgId}/keys")
     @PreAuthorize("hasRole('ADMIN') or "
             + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #orgId)")
-    public List<KeyResponse> listKeys(@PathVariable UUID orgId) {
-        return identityAdmin.listKeys(orgId).stream().map(KeyResponse::from).toList();
+    public PageResponse<KeyResponse> listKeys(
+            @PathVariable UUID orgId,
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) String sort,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "" + AdminPaging.DEFAULT_PAGE_SIZE) int size) {
+        Pageable pageable = AdminPaging.of(page, size, sort, KEY_SORT,
+                Sort.by(Sort.Direction.DESC, "createdAt"));
+        return PageResponse.of(identityAdmin.pageKeysByOrg(orgId, search, pageable), KeyResponse::from);
     }
 
     // ── S2 allow-policy writes (Spine ①) ────────────────────────────────────────

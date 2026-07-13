@@ -30,6 +30,8 @@ export interface Key {
   id: string;
   key_prefix: string;
   label: string | null;
+  /** ACTIVE | SUSPENDED | REVOKED | EXPIRED (from KeyResponse) — shown in the key detail panel. */
+  status: string;
   allowed_models: string[] | null;
   budget_usd: number | null;
   rate_limit_rpm: number | null;
@@ -60,6 +62,10 @@ export const keys = {
   list: (orgId: string) => api<Key[]>(`/admin/organizations/${orgId}/keys`),
   create: (orgId: string, body: IssueKeyRequest) =>
     api<IssuedKey>(`/admin/organizations/${orgId}/keys`, { method: "POST", body }),
+  /** Slice 1a — issue a key under a specific app (the drill leaf). Server attributes it to the
+   *  app + its org (standalone service key; user attribution arrives with the 1b Users tier). */
+  createInApp: (appId: string, body: IssueKeyRequest) =>
+    api<IssuedKey>(`/admin/apps/${appId}/keys`, { method: "POST", body }),
   /** New raw key returned ONCE; old key rides a grace window server-side. */
   rotate: (keyId: string) =>
     api<IssuedKey>(`/admin/keys/${keyId}/rotate`, { method: "POST" }),

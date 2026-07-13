@@ -1,0 +1,76 @@
+import { api } from "@/lib/api";
+import type { PageData } from "@/components/hierarchy/PaginatedTable";
+import type { Key } from "@/lib/keys";
+
+/**
+ * Slice 1a — the hierarchy drill client (Organizations → Apps → Keys). Every list is server-side:
+ * page/size/search/sort ride the query string, the response is the one shared page shape
+ * ({items, page, size, total_items, total_pages}) — identical to /admin/observe/requests, so the
+ * PaginatedTable consumes every level the same way. snake_case, through api<T>() like the rest.
+ *
+ * Role-scoped roots are the SERVER's job (every endpoint carries the org/membership SpEL gate);
+ * this client just addresses the level. A TENANT_ADMIN calling another org's apps gets a 403.
+ */
+
+export interface ListParams {
+  page?: number;
+  size?: number;
+  search?: string;
+  /** Wire sort: "created_at" (asc) / "-created_at" (desc) / "name" / "". */
+  sort?: string;
+}
+
+export type OrgStatus = "ACTIVE" | "SUSPENDED";
+
+/** Roster row — carries batched per-page child counts (users_count arrives with the 1b tier). */
+export interface OrgRow {
+  id: string;
+  name: string;
+  status: OrgStatus;
+  created_at: string;
+  apps_count: number | null;
+  keys_count: number | null;
+  // the full limit truth rides along (view-only in 1a; Slice 2 edits it)
+  max_budget: number | null;
+  rpm_limit: number | null;
+  tpm_limit: number | null;
+  concurrency_limit: number | null;
+  budget_window: string | null;
+}
+
+export interface AppRow {
+  id: string;
+  org_id: string;
+  name: string;
+  status: OrgStatus;
+  created_at: string;
+  keys_count: number | null;
+  max_budget: number | null;
+}
+
+function qs(p: ListParams): string {
+  const q = new URLSearchParams();
+  if (p.page !== undefined) q.set("page", String(p.page));
+  if (p.size !== undefined) q.set("size", String(p.size));
+  if (p.search && p.search.trim()) q.set("search", p.search.trim());
+  if (p.sort) q.set("sort", p.sort);
+  const s = q.toString();
+  return s ? `?${s}` : "";
+}
+
+export const hierarchy = {
+  // ── Organizations (roster — ADMIN only server-side) ──
+  orgs: (p: ListParams = {}) => api<PageData<OrgRow>>(`/admin/organizations${qs(p)}`),
+  org: (orgId: string) => api<OrgRow>(`/admin/organizations/${orgId}`),
+
+  // ── Apps under an org (ADMIN or own-org TENANT_ADMIN/VIEWER) ──
+  apps: (orgId: string, p: ListParams = {}) =>
+    api<PageData<AppRow>>(`/admin/organizations/${orgId}/apps${qs(p)}`),
+  app: (appId: string) => api<AppRow>(`/admin/apps/${appId}`),
+  createApp: (orgId: string, name: string) =>
+    api<AppRow>(`/admin/organizations/${orgId}/apps`, { method: "POST", body: { name } }),
+
+  // ── Keys under an app (the drill leaf) ──
+  keysByApp: (appId: string, p: ListParams = {}) =>
+    api<PageData<Key>>(`/admin/apps/${appId}/keys${qs(p)}`),
+};

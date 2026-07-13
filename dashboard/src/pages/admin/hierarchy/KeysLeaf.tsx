@@ -1,0 +1,178 @@
+import { useMemo, useState } from "react";
+import { useParams } from "react-router-dom";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ConfirmDialog } from "@/components/registry/ConfirmDialog";
+import { KeyReveal } from "@/components/registry/KeyReveal";
+import { KeyForm } from "@/pages/connect/KeyForm";
+import { SendFirstRequest } from "@/pages/connect/SendFirstRequest";
+import { Breadcrumbs, type Crumb } from "@/components/hierarchy/Breadcrumbs";
+import { PaginatedTable, type Column } from "@/components/hierarchy/PaginatedTable";
+import { ModelsSummary } from "@/components/hierarchy/cells";
+import { KeyDetail } from "@/components/hierarchy/KeyDetail";
+import { useAuth } from "@/auth/AuthContext";
+import { hierarchy } from "@/lib/hierarchy";
+import { keys as keysClient, type IssuedKey, type Key } from "@/lib/keys";
+import { models as modelsClient } from "@/lib/registry";
+
+/**
+ * Admin › … › Keys — the drill LEAF, an app's keys. Reuses the actual Keys-page pieces (KeyForm,
+ * KeyReveal, SendFirstRequest, ConfirmDialog, the keys client) but server-paginated and app-scoped,
+ * so the list is scale-ready and the action cell no longer overflows (the prototype's one flaw).
+ * The reveal-once contract is intact: a raw key lives only in React state, sent to no endpoint but
+ * the real /v1 test call.
+ */
+export default function KeysLeaf() {
+  const { orgId = "", appId = "" } = useParams();
+  const { me } = useAuth();
+  const qc = useQueryClient();
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState("");
+  const [page, setPage] = useState(0);
+  const [creating, setCreating] = useState(false);
+  const [issued, setIssued] = useState<IssuedKey | null>(null);         // reveal-once, state ONLY
+  const [testKey, setTestKey] = useState<{ raw?: string; allowed: string[] | null } | null>(null);
+  const [revoking, setRevoking] = useState<Key | null>(null);
+  const [detail, setDetail] = useState<Key | null>(null);               // the row → detail panel
+
+  const appQ = useQuery({ queryKey: ["hier-app", appId], queryFn: () => hierarchy.app(appId) });
+  const orgQ = useQuery({ queryKey: ["hier-org", orgId], queryFn: () => hierarchy.org(orgId), enabled: !!orgId });
+  const modelQ = useQuery({ queryKey: ["models"], queryFn: modelsClient.list });
+  const modelOptions = useMemo(
+    () => (modelQ.data ?? []).filter((m) => m.enabled).map((m) => m.model_id), [modelQ.data]);
+
+  const listKey = ["hier-keys", appId, { page, search, sort }] as const;
+  const q = useQuery({
+    queryKey: listKey,
+    queryFn: () => hierarchy.keysByApp(appId, { page, search, sort }),
+    placeholderData: keepPreviousData,
+  });
+  const invalidate = () => qc.invalidateQueries({ queryKey: ["hier-keys", appId] });
+
+  const rotate = useMutation({
+    mutationFn: (k: Key) => keysClient.rotate(k.id),
+    onSuccess: (fresh) => { invalidate(); setIssued(fresh); },
+  });
+  const revoke = useMutation({
+    mutationFn: (k: Key) => keysClient.revoke(k.id),
+    onSuccess: () => { invalidate(); setRevoking(null); },
+  });
+
+  const appName = appQ.data?.name ?? "…";
+  const orgName = orgQ.data?.name ?? "…";
+  const orgApps = `/admin-area/orgs/${orgId}/apps`;
+  const crumbs: Crumb[] =
+    me?.role === "ADMIN"
+      ? [{ label: "Organizations", to: "/admin-area/orgs" }, { label: orgName, to: orgApps }, { label: appName }, { label: "Keys" }]
+      : me?.role === "TENANT_ADMIN"
+        ? [{ label: orgName, to: orgApps, locked: true }, { label: appName }, { label: "Keys" }]
+        : [{ label: appName, locked: true }, { label: "Keys" }];
+
+  const columns: Column<Key>[] = [
+    { key: "key", label: "Key", render: (k) => (
+      <div>
+        <div className="font-data text-[12.5px] text-ink">{k.key_prefix}…</div>
+        {k.label && <div className="mt-0.5 text-[11px] text-ink-faint">{k.label}</div>}
+      </div>
+    ) },
+    // BOUNDED summary only — the full allow-list (may be thousands) lives in the detail panel.
+    { key: "models", label: "Models", render: (k) => <ModelsSummary models={k.allowed_models} /> },
+    { key: "budget", label: "Budget", align: "right", render: (k) =>
+      <span className="font-data text-ink-soft">{k.budget_usd != null ? `$${k.budget_usd}` : "—"}</span> },
+    { key: "rate", label: "RPM / TPM", align: "right", render: (k) =>
+      <span className="font-data text-ink-soft">{k.rate_limit_rpm ?? "—"} / {k.rate_limit_tpm ?? "—"}</span> },
+    { key: "util", label: "", headClassName: "w-8", render: () => <span aria-hidden /> },   // Slice 2 slot
+    { key: "expires", label: "Expires", render: (k) =>
+      <span className="text-[12.5px] text-ink-soft">{k.expires_at ? new Date(k.expires_at).toLocaleDateString() : "never"}</span> },
+    { key: "drill", label: "", align: "right", render: () => <span className="text-ink-faint">›</span> },
+  ];
+
+  const header = (
+    <div className="mb-5 flex items-end justify-between">
+      <div>
+        <h1 className="text-[23px] font-semibold tracking-tight text-ink">API keys</h1>
+        <p className="mt-1 text-[13.5px] text-ink-soft">Keys under <b className="text-ink">{appName}</b> — scoped, budgeted, revocable.</p>
+      </div>
+      {!issued && !testKey && <Button onClick={() => setCreating(true)}><Plus aria-hidden /> Create key</Button>}
+    </div>
+  );
+
+  // reveal-once (create or rotate returned a raw key)
+  if (issued) {
+    return (
+      <div className="mx-auto max-w-[1180px]">
+        <Breadcrumbs crumbs={crumbs} />{header}
+        <KeyReveal issued={issued} exampleModel={modelOptions[0]}
+          onTest={(raw) => { setTestKey({ raw, allowed: issued.allowed_models }); setIssued(null); }}
+          onDone={() => setIssued(null)} />
+      </div>
+    );
+  }
+  // the send-first-request payoff
+  if (testKey) {
+    return (
+      <div className="mx-auto max-w-[1180px]">
+        <Breadcrumbs crumbs={crumbs} />{header}
+        <SendFirstRequest rawKey={testKey.raw} allowedModels={testKey.allowed}
+          modelOptions={modelOptions} onClose={() => setTestKey(null)} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto max-w-[1180px]">
+      <Breadcrumbs crumbs={crumbs} />{header}
+      <PaginatedTable
+        data={q.data}
+        isLoading={q.isLoading || q.isFetching}
+        columns={columns}
+        rowKey={(k) => k.id}
+        onRowClick={(k) => setDetail(k)}
+        search={search} onSearch={setSearch} searchPlaceholder="Search keys by prefix or label…"
+        sort={sort} onSort={setSort}
+        page={page} onPage={setPage}
+        noun="keys"
+        empty={
+          <div className="px-6 py-16 text-center">
+            <h3 className="text-lg font-semibold text-ink">No keys yet</h3>
+            <p className="mx-auto mt-1.5 max-w-sm text-sm leading-relaxed text-ink-soft">
+              A virtual key is how this app reaches the gateway — scoped to models, budget, and rate limits. Create one to start.
+            </p>
+            <Button className="mx-auto mt-4" onClick={() => setCreating(true)}><Plus aria-hidden /> Create key</Button>
+          </div>
+        }
+      />
+
+      <Dialog open={creating} onOpenChange={setCreating}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Create a key</DialogTitle></DialogHeader>
+          <KeyForm orgId={orgId} appId={appId} modelOptions={modelOptions}
+            onIssued={(k) => { setCreating(false); invalidate(); setIssued(k); }}
+            onCancel={() => setCreating(false)} />
+        </DialogContent>
+      </Dialog>
+
+      {/* the row → detail panel: full facts + the searchable/scrollable allow-list + actions */}
+      <KeyDetail
+        keyRow={detail}
+        rotating={rotate.isPending}
+        onClose={() => setDetail(null)}
+        onTest={(k) => { setDetail(null); setTestKey({ allowed: k.allowed_models }); }}
+        onRotate={(k) => { setDetail(null); rotate.mutate(k); }}
+        onRevoke={(k) => { setDetail(null); setRevoking(k); }}
+      />
+
+      <ConfirmDialog
+        open={!!revoking}
+        onOpenChange={(o) => { if (!o) setRevoking(null); }}
+        title={`Revoke ${revoking?.key_prefix}…?`}
+        description="Apps using this key stop working immediately. This can't be undone — rotate instead if you just need a fresh secret."
+        confirmLabel="Revoke key"
+        busy={revoke.isPending}
+        onConfirm={() => revoking && revoke.mutate(revoking)}
+      />
+    </div>
+  );
+}

@@ -108,9 +108,10 @@ class AdminApiIntegrationTest {
         String keyId = (String) issued.get("id");
 
         // 3. List keys — the raw secret is NEVER present in a listing, only the display prefix.
-        var listResp = admin.getForEntity(url("/admin/organizations/" + orgId + "/keys"), List.class);
+        //    Slice 1a: the keys list is now the paginated page envelope; rows live under "items".
+        var listResp = admin.getForEntity(url("/admin/organizations/" + orgId + "/keys"), Map.class);
         assertThat(listResp.getStatusCode()).isEqualTo(HttpStatus.OK);
-        List<Map<String, Object>> listed = listResp.getBody();
+        List<Map<String, Object>> listed = (List<Map<String, Object>>) listResp.getBody().get("items");
         assertThat(listed).hasSize(1);
         assertThat(listed.get(0)).containsKey("key_prefix").doesNotContainKey("key");
         assertThat(listed.get(0).get("status")).isEqualTo("ACTIVE");
@@ -119,8 +120,8 @@ class AdminApiIntegrationTest {
         var deleteResp = admin.exchange(url("/admin/keys/" + keyId),
                 org.springframework.http.HttpMethod.DELETE, null, Void.class);
         assertThat(deleteResp.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
-        List<Map<String, Object>> afterRevoke =
-                admin.getForEntity(url("/admin/organizations/" + orgId + "/keys"), List.class).getBody();
+        List<Map<String, Object>> afterRevoke = (List<Map<String, Object>>)
+                admin.getForEntity(url("/admin/organizations/" + orgId + "/keys"), Map.class).getBody().get("items");
         assertThat(afterRevoke.get(0).get("status")).isEqualTo("REVOKED");
 
         // 5. Create a second admin account — the listing never exposes a password hash.
@@ -183,10 +184,10 @@ class AdminApiIntegrationTest {
                 Map.of("label", "my-key"), Map.class);
         assertThat(keyResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
 
-        // TENANT_ADMIN can list keys for their own org.
-        var listResp = taAlice.getForEntity(url("/admin/organizations/" + orgId + "/keys"), List.class);
+        // TENANT_ADMIN can list keys for their own org (paginated page envelope).
+        var listResp = taAlice.getForEntity(url("/admin/organizations/" + orgId + "/keys"), Map.class);
         assertThat(listResp.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(listResp.getBody()).hasSize(1);
+        assertThat((List<?>) listResp.getBody().get("items")).hasSize(1);
     }
 
     @Test
@@ -227,8 +228,8 @@ class AdminApiIntegrationTest {
 
         TestRestTemplate bob = rest.withBasicAuth("viewer-bob", "bob-pw");
 
-        // VIEWER can list keys for their org.
-        var listResp = bob.getForEntity(url("/admin/organizations/" + orgId + "/keys"), List.class);
+        // VIEWER can list keys for their org (paginated page envelope).
+        var listResp = bob.getForEntity(url("/admin/organizations/" + orgId + "/keys"), Map.class);
         assertThat(listResp.getStatusCode()).isEqualTo(HttpStatus.OK);
 
         // VIEWER cannot issue keys.

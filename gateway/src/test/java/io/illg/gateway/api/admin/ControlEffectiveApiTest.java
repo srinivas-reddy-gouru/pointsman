@@ -204,9 +204,10 @@ class ControlEffectiveApiTest {
         assertThat(((Number) updated.get("rpm_limit")).intValue()).isEqualTo(42);
         assertThat(updated.get("budget_window")).isEqualTo("WEEKLY");
 
-        // the widened GET carries all five
-        List<Map<String, Object>> orgs = rest.withBasicAuth("admin", "pw")
-                .getForEntity(url("/admin/organizations"), List.class).getBody();
+        // the widened GET carries all five (Slice 1a: the roster is now the paginated page envelope)
+        Map<String, Object> rosterBody = rest.withBasicAuth("admin", "pw")
+                .getForEntity(url("/admin/organizations?size=100"), Map.class).getBody();
+        List<Map<String, Object>> orgs = (List<Map<String, Object>>) rosterBody.get("items");
         Map<String, Object> mine = orgs.stream()
                 .filter(o -> orgId.toString().equals(o.get("id"))).findFirst().orElseThrow();
         assertThat(((Number) mine.get("tpm_limit")).intValue()).isEqualTo(9000);

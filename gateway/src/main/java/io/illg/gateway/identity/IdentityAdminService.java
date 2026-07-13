@@ -3,6 +3,8 @@ package io.illg.gateway.identity;
 import io.illg.gateway.tenancy.AdminAuditor;
 import io.illg.gateway.tenancy.AdminException;
 import io.illg.gateway.tenancy.BudgetReset;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -131,6 +133,72 @@ public class IdentityAdminService {
     public List<App> listApps(UUID orgId) {
         requireOrg(orgId);
         return apps.findByOrgId(orgId);
+    }
+
+    // ── Slice 1a: the scale-ready paginated reads (search + whitelisted sort ride the Pageable) ──
+
+    /** One org by id, or 404 (the breadcrumb name lookup). Org-scope authz is at the REST layer. */
+    @Transactional(readOnly = true)
+    public Organization getOrganization(UUID orgId) {
+        return requireOrg(orgId);
+    }
+
+    /** The tenant roster — paginated + name-searched (ADMIN only, the one unscoped list). */
+    @Transactional(readOnly = true)
+    public Page<Organization> pageOrganizations(String search, Pageable pageable) {
+        return organizations.search(searchTerm(search), pageable);
+    }
+
+    /** Apps under one org — paginated + searched. 404 for an unknown org (before any read). */
+    @Transactional(readOnly = true)
+    public Page<App> pageApps(UUID orgId, String search, Pageable pageable) {
+        requireOrg(orgId);
+        return apps.pageByOrgId(orgId, searchTerm(search), pageable);
+    }
+
+    /** Keys under one org — paginated + searched (prefix/label). 404 for an unknown org. */
+    @Transactional(readOnly = true)
+    public Page<ApiKey> pageKeysByOrg(UUID orgId, String search, Pageable pageable) {
+        requireOrg(orgId);
+        return apiKeys.pageByOrgId(orgId, searchTerm(search), pageable);
+    }
+
+    /** Keys under one app — paginated + searched. App visibility is checked at the REST layer
+     *  (WorkspaceScope.requireVisible → 404-as-missing) before this runs. */
+    @Transactional(readOnly = true)
+    public Page<ApiKey> pageKeysByApp(UUID appId, String search, Pageable pageable) {
+        return apiKeys.pageByAppId(appId, searchTerm(search), pageable);
+    }
+
+    /** Batched apps-count for the roster page's orgs — one grouped scan, never per-row. */
+    @Transactional(readOnly = true)
+    public Map<UUID, Long> appCountsByOrg(java.util.Collection<UUID> orgIds) {
+        return groupCounts(apps.countByOrgIdIn(orgIds));
+    }
+
+    /** Batched keys-count grouped by org — the roster's Keys column. */
+    @Transactional(readOnly = true)
+    public Map<UUID, Long> keyCountsByOrg(java.util.Collection<UUID> orgIds) {
+        return groupCounts(apiKeys.countByOrgIdIn(orgIds));
+    }
+
+    /** Batched keys-count grouped by app — the apps list's Keys column. */
+    @Transactional(readOnly = true)
+    public Map<UUID, Long> keyCountsByApp(java.util.Collection<UUID> appIds) {
+        return groupCounts(apiKeys.countByAppIdIn(appIds));
+    }
+
+    /** Never bind null into a LIKE (Postgres infers bytea → lower(bytea) fails); "" matches all. */
+    private static String searchTerm(String search) {
+        return search == null ? "" : search.trim();
+    }
+
+    private static Map<UUID, Long> groupCounts(List<Object[]> rows) {
+        Map<UUID, Long> out = new java.util.HashMap<>();
+        for (Object[] row : rows) {
+            out.put((UUID) row[0], ((Number) row[1]).longValue());
+        }
+        return out;
     }
 
     /**

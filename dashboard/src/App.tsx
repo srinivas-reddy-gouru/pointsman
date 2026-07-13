@@ -16,6 +16,10 @@ import ControlCache from "@/pages/control/Cache";
 import Requests from "@/pages/observe/Requests";
 import Overview from "@/pages/observe/Overview";
 import Analytics from "@/pages/observe/Analytics";
+import AdminHierarchyHome from "@/pages/admin/hierarchy/AdminHierarchyHome";
+import OrganizationsRoster from "@/pages/admin/hierarchy/OrganizationsRoster";
+import AppsList from "@/pages/admin/hierarchy/AppsList";
+import KeysLeaf from "@/pages/admin/hierarchy/KeysLeaf";
 
 /** Real pages by path; every other nav path falls through to the placeholder. */
 const PAGES: Record<string, React.ComponentType> = {
@@ -30,6 +34,9 @@ const PAGES: Record<string, React.ComponentType> = {
   "/observe/requests": Requests,
   "/observe/overview": Overview,
   "/observe/analytics": Analytics,
+  // Slice 1a — /admin-area resolves the role-scoped root; the drill levels are explicit nested
+  // routes (below), outside the NAV loop, so breadcrumbs + deep-linking work.
+  "/admin-area": AdminHierarchyHome,
 };
 
 /**
@@ -62,6 +69,11 @@ function Routed() {
           const Page = PAGES[p.path] ?? PlaceholderPage;
           return <Route key={p.path} path={p.path} element={<Page />} />;
         })}
+        {/* Slice 1a — the hierarchy drill's nested, deep-linkable levels (breadcrumbs read the
+            params). Kept outside the NAV loop, which stays flat for every other section. */}
+        <Route path="/admin-area/orgs" element={<OrganizationsRoster />} />
+        <Route path="/admin-area/orgs/:orgId/apps" element={<AppsList />} />
+        <Route path="/admin-area/orgs/:orgId/apps/:appId/keys" element={<KeysLeaf />} />
         <Route path="*" element={<Navigate to={homePath(me!)} replace />} />
       </Route>
     </Routes>

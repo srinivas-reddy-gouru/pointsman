@@ -15,10 +15,18 @@ public record AppResponse(
         String name,
         @JsonProperty("max_budget") BigDecimal maxBudget,
         AccountStatus status,
-        @JsonProperty("created_at") Instant createdAt
+        @JsonProperty("created_at") Instant createdAt,
+        // Slice 1a — batched keys-count (null outside the list; users_count is 1b).
+        @JsonProperty("keys_count") Long keysCount
 ) {
+    /** Single-entity view (create/get) — no list count. */
     public static AppResponse from(App app) {
+        return from(app, null);
+    }
+
+    /** List-row view — carries the batched keys count. */
+    public static AppResponse from(App app, Long keysCount) {
         return new AppResponse(app.getId(), app.getOrgId(), app.getName(), app.getMaxBudget(),
-                app.getStatus(), app.getCreatedAt());
+                app.getStatus(), app.getCreatedAt(), keysCount);
     }
 }

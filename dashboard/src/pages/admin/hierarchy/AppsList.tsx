@@ -1,0 +1,116 @@
+import { useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Breadcrumbs, type Crumb } from "@/components/hierarchy/Breadcrumbs";
+import { PaginatedTable, type Column } from "@/components/hierarchy/PaginatedTable";
+import { CountCell, DeferredCell, NameCell, ReservedCell, StatusChip } from "@/components/hierarchy/cells";
+import { useAuth } from "@/auth/AuthContext";
+import { hierarchy, type AppRow } from "@/lib/hierarchy";
+
+/**
+ * Admin › Apps — the apps under one org (drill level 2, and the TENANT_ADMIN root). Same scale-ready
+ * table; a row drills into that app's Keys. The breadcrumb root carries the [your root] lock for a
+ * TENANT_ADMIN (no Organizations link above them); an ADMIN gets the full Organizations › Org › Apps.
+ */
+export default function AppsList() {
+  const { orgId = "" } = useParams();
+  const { me } = useAuth();
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState("");
+  const [page, setPage] = useState(0);
+  const [creating, setCreating] = useState(false);
+
+  const isGlobalAdmin = me?.role === "ADMIN";
+  const orgQ = useQuery({ queryKey: ["hier-org", orgId], queryFn: () => hierarchy.org(orgId) });
+  const q = useQuery({
+    queryKey: ["hier-apps", orgId, { page, search, sort }],
+    queryFn: () => hierarchy.apps(orgId, { page, search, sort }),
+    placeholderData: keepPreviousData,
+  });
+
+  const orgName = orgQ.data?.name ?? "…";
+  const crumbs: Crumb[] = isGlobalAdmin
+    ? [{ label: "Organizations", to: "/admin-area/orgs" }, { label: orgName }, { label: "Apps" }]
+    : [{ label: orgName, locked: true }, { label: "Apps" }];
+
+  const columns: Column<AppRow>[] = [
+    { key: "name", label: "App", sortKey: "name", render: (a) => <NameCell name={a.name} id={a.id} /> },
+    { key: "users", label: "Users", align: "right", render: () => <DeferredCell /> },
+    { key: "keys", label: "Keys", align: "right", render: (a) => <CountCell n={a.keys_count} /> },
+    { key: "util", label: "", headClassName: "w-8", render: () => <ReservedCell /> },
+    { key: "created", label: "Created", sortKey: "created_at",
+      render: (a) => <span className="text-[12.5px] text-ink-soft">{a.created_at.slice(0, 10)}</span> },
+    { key: "status", label: "Status", render: (a) => <StatusChip status={a.status} /> },
+    { key: "drill", label: "", align: "right", render: () => <span className="text-ink-faint">›</span> },
+  ];
+
+  return (
+    <div className="mx-auto max-w-[1180px]">
+      <Breadcrumbs crumbs={crumbs} />
+      <div className="mb-5 flex items-end justify-between">
+        <div>
+          <h1 className="text-[23px] font-semibold tracking-tight text-ink">Apps</h1>
+          <p className="mt-1 text-[13.5px] text-ink-soft">
+            Apps under <b className="text-ink">{orgName}</b>. Each app groups the users and keys of one product surface.
+          </p>
+        </div>
+        <Button onClick={() => setCreating(true)}><Plus aria-hidden /> New app</Button>
+      </div>
+
+      <PaginatedTable
+        data={q.data}
+        isLoading={q.isLoading || q.isFetching}
+        columns={columns}
+        rowKey={(a) => a.id}
+        onRowClick={(a) => nav(`/admin-area/orgs/${orgId}/apps/${a.id}/keys`)}
+        search={search} onSearch={setSearch} searchPlaceholder="Search apps by name or id…"
+        sort={sort} onSort={setSort}
+        page={page} onPage={setPage}
+        noun="apps"
+        empty={
+          <div className="px-6 py-16 text-center">
+            <h3 className="text-lg font-semibold text-ink">No apps yet</h3>
+            <p className="mx-auto mt-1.5 max-w-sm text-sm leading-relaxed text-ink-soft">
+              An app is a product surface within this org — a website, a mobile client, a batch job. Create one to scope its keys.
+            </p>
+            <Button className="mx-auto mt-4" onClick={() => setCreating(true)}><Plus aria-hidden /> New app</Button>
+          </div>
+        }
+      />
+
+      <CreateAppDialog open={creating} onOpenChange={setCreating} orgId={orgId}
+        onCreated={() => { qc.invalidateQueries({ queryKey: ["hier-apps", orgId] }); setCreating(false); }} />
+    </div>
+  );
+}
+
+function CreateAppDialog({ open, onOpenChange, orgId, onCreated }: {
+  open: boolean; onOpenChange: (o: boolean) => void; orgId: string; onCreated: () => void;
+}) {
+  const [name, setName] = useState("");
+  const create = useMutation({ mutationFn: () => hierarchy.createApp(orgId, name.trim()), onSuccess: () => { setName(""); onCreated(); } });
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>New app</DialogTitle></DialogHeader>
+        <form className="mt-2 space-y-4" onSubmit={(e) => { e.preventDefault(); if (name.trim()) create.mutate(); }}>
+          <label className="block text-sm text-ink-soft">
+            Name
+            <Input className="mt-1.5" value={name} onChange={(e) => setName(e.target.value)}
+              placeholder="Billing Service" aria-label="App name" autoFocus />
+          </label>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
+            <Button type="submit" disabled={!name.trim() || create.isPending}>{create.isPending ? "Creating…" : "Create"}</Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
