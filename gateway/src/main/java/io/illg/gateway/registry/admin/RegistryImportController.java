@@ -33,7 +33,8 @@ public class RegistryImportController {
 
     public record ImportResponse(@JsonProperty("dry_run") boolean dryRun,
                                  boolean applied,
-                                 ImportPlan plan) { }
+                                 ImportPlan plan,
+                                 @JsonProperty("registry_version") long registryVersion) { }
 
     @PostMapping(value = "/import", consumes = {"application/json", "application/yaml",
             "application/x-yaml", "text/yaml", "text/plain"})
@@ -42,10 +43,12 @@ public class RegistryImportController {
             @RequestParam(name = "dry_run", defaultValue = "false") boolean dryRun) {
         ImportDocument doc = imports.parse(raw);
         if (dryRun) {
-            return ResponseEntity.ok(new ImportResponse(true, false, imports.plan(doc)));
+            return ResponseEntity.ok(new ImportResponse(true, false, imports.plan(doc),
+                    imports.currentVersion()));
         }
         ImportResult result = imports.apply(doc, "api");
-        ImportResponse body = new ImportResponse(false, result.applied(), result.plan());
+        ImportResponse body = new ImportResponse(false, result.applied(), result.plan(),
+                result.registryVersion());
         return result.applied() ? ResponseEntity.ok(body) : ResponseEntity.badRequest().body(body);
     }
 

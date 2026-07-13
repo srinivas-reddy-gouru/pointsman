@@ -85,7 +85,10 @@ public class RegistryImportService {
         }
     }
 
-    public record ImportResult(ImportPlan plan, boolean applied) { }
+    /** {@code registryVersion}: the version the plan was computed against (dry-run / rejected
+     *  apply) or the post-bump version (applied) — the operator's convergence fact, the same
+     *  number the metrics gauge and the audit detail speak. */
+    public record ImportResult(ImportPlan plan, boolean applied, long registryVersion) { }
 
     private final RegistryModelRepository models;
     private final RegistryProviderRepository providers;
@@ -144,6 +147,12 @@ public class RegistryImportService {
     @Transactional(readOnly = true)
     public ImportPlan plan(ImportDocument doc) {
         return planInternal(doc);
+    }
+
+    /** The version a dry-run's plan is computed against (plans are versioned facts). */
+    @Transactional(readOnly = true)
+    public long currentVersion() {
+        return versions.currentVersion().orElse(0L);
     }
 
     private ImportPlan planInternal(ImportDocument doc) {
@@ -247,7 +256,8 @@ public class RegistryImportService {
     public ImportResult apply(ImportDocument doc, String source) {
         ImportPlan plan = planInternal(doc);
         if (plan.errors() > 0) {
-            return new ImportResult(plan, false);   // nothing was written — all-or-nothing
+            // nothing was written — all-or-nothing; the version is the state the plan saw
+            return new ImportResult(plan, false, versions.currentVersion().orElse(0L));
         }
         int created = 0;
         int updated = 0;
@@ -304,7 +314,7 @@ public class RegistryImportService {
         auditor.record("registry.import", "registry", null, detail);
         reloadLocalAfterCommit();
         publisher.ifPresent(p -> p.publishChanged(version));
-        return new ImportResult(plan, true);
+        return new ImportResult(plan, true, version);
     }
 
     // ── export: live rows → the canonical REQUEST shapes (round-trip by design) ──

@@ -8,6 +8,7 @@ import Login from "@/pages/Login";
 import Providers from "@/pages/connect/Providers";
 import Models from "@/pages/connect/Models";
 import Keys from "@/pages/connect/Keys";
+import Import from "@/pages/connect/Import";
 import Requests from "@/pages/observe/Requests";
 import Overview from "@/pages/observe/Overview";
 import Analytics from "@/pages/observe/Analytics";
@@ -17,6 +18,7 @@ const PAGES: Record<string, React.ComponentType> = {
   "/connect/providers": Providers,
   "/connect/models": Models,
   "/connect/keys": Keys,
+  "/connect/import": Import,
   "/observe/requests": Requests,
   "/observe/overview": Overview,
   "/observe/analytics": Analytics,

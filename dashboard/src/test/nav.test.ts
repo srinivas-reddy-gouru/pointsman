@@ -20,7 +20,7 @@ const labels = (me: Me) => visiblePages(connect, me).map((p) => p.label);
 
 describe("D1 — registry nav items are ADMIN-only", () => {
   it("ADMIN sees Providers, Models, and API keys", () => {
-    expect(labels(ADMIN)).toEqual(["Providers", "Models", "API keys"]);
+    expect(labels(ADMIN)).toEqual(["Providers", "Models", "API keys", "Import"]);
   });
 
   it("a TENANT_ADMIN does NOT see Providers/Models but DOES see API keys", () => {

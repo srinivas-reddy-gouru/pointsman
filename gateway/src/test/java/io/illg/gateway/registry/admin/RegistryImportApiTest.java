@@ -79,9 +79,16 @@ class RegistryImportApiTest {
             """;
 
     @BeforeEach
-    void clean() {
+    void clean() throws Exception {
         models.deleteAll();
         providers.deleteAll();
+        // the single-row version counter (V6 seeds it in prod; the H2 context needs it seeded
+        // here or bump() updates nothing and the convergence assertions read a fiction)
+        if (versions.findById(1).isEmpty()) {
+            var ctor = RegistryVersion.class.getDeclaredConstructor();
+            ctor.setAccessible(true);
+            versions.save(ctor.newInstance());
+        }
         users.deleteAll();
         users.save(new AdminAccount("admin", passwordEncoder.encode("pw"), Role.ADMIN));
         users.save(new AdminAccount("viewer", passwordEncoder.encode("pw"), Role.VIEWER));
@@ -98,6 +105,8 @@ class RegistryImportApiTest {
                 MediaType.APPLICATION_JSON, HttpStatus.OK);
         assertThat(body.get("dry_run")).isEqualTo(true);
         assertThat(body.get("applied")).isEqualTo(false);
+        // C2: the plan is a versioned fact — the response names the state it was computed against
+        assertThat(((Number) body.get("registry_version")).longValue()).isEqualTo(versionBefore);
         Map<String, Object> plan = plan(body);
         assertThat(((Number) plan.get("creates")).intValue()).isEqualTo(5);   // 2 providers + 3 models
         assertThat(((Number) plan.get("errors")).intValue()).isZero();
@@ -135,6 +144,18 @@ class RegistryImportApiTest {
     }
 
     // ── M-PLAN-LIES' target ───────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("apply responses carry the POST-BUMP registry_version (the convergence fact)")
+    void applyCarriesTheBumpedVersion() {
+        long before = versions.currentVersion().orElse(0L);
+        Map<String, Object> body = post("/admin/registry/import", EXAMPLE_JSON,
+                MediaType.APPLICATION_JSON, HttpStatus.OK);
+        assertThat(body.get("applied")).isEqualTo(true);
+        assertThat(((Number) body.get("registry_version")).longValue())
+                .as("one import = one bump").isEqualTo(before + 1)
+                .isEqualTo(versions.currentVersion().orElse(0L));
+    }
 
     @Test
     @DisplayName("the plan's diff IS what apply does — exactly those fields change (M-PLAN-LIES' target)")

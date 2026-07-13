@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Import — plan review (wow reference prototype)</title>
+<style>
+  :root{
+    --ground:#ffffff; --surface:#fafbfc; --hairline:#e9ebf0;
+    --ink:#0a0a0a; --ink-soft:#5a5e6e; --ink-faint:#8f93a3;
+    --primary:#3565f0; --primary-deep:#2b55d9; --primary-wash:#eef3fe;
+    --ok:#17b389; --ok-wash:#e7f7f2; --ok-deep:#0c8a67;
+    --danger:#e5484d; --danger-wash:#fdeeee; --danger-deep:#c4373d;
+    --warn-deep:#b57717;
+    --sky:#74c7ff; --mint:#5fe3c0; --violet:#a177ff;
+    --radius:14px;
+    --shadow:0 1px 2px rgb(20 24 60/.04), 0 12px 32px -20px rgb(40 50 120/.16);
+    --sans:'Inter',system-ui,sans-serif;
+    --mono:ui-monospace,'SF Mono',Menlo,monospace;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{background:var(--ground);color:var(--ink);font-family:var(--sans);font-size:14px;
+       -webkit-font-smoothing:antialiased}
+  .mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+
+  .app{display:grid;grid-template-columns:220px 1fr;min-height:100vh}
+  .side{border-right:1px solid var(--hairline);padding:20px 12px;background:var(--ground);z-index:2}
+  .brand{display:flex;align-items:center;gap:8px;font-weight:650;font-size:15px;padding:0 10px 18px}
+  .brand .mark{width:22px;height:22px;border-radius:7px;border:2px solid var(--primary);
+    display:inline-flex;align-items:center;justify-content:center}
+  .brand .mark::after{content:'';width:6px;height:6px;border-radius:2px;background:var(--primary)}
+  .nav-sec{font-size:10.5px;letter-spacing:.09em;color:var(--ink-faint);font-weight:600;
+    padding:14px 10px 6px;text-transform:uppercase}
+  .nav-item{padding:7px 10px;border-radius:8px;color:var(--ink-soft);font-size:13.5px}
+  .nav-item.active{background:var(--primary-wash);color:var(--primary-deep);font-weight:550;
+    box-shadow:0 0 0 1px rgb(59 110 246/.10),0 2px 12px -4px rgb(116 199 255/.45),0 4px 16px -6px rgb(161 119 255/.28)}
+
+  /* ── the moment: aurora field behind the header ── */
+  .main{position:relative;padding:0 40px 120px;overflow:hidden}
+  .aurora{position:absolute;inset:0 0 auto 0;height:260px;pointer-events:none;
+    -webkit-mask-image:linear-gradient(#000 25%,transparent 92%);mask-image:linear-gradient(#000 25%,transparent 92%)}
+  .blob{position:absolute;border-radius:50%;filter:blur(90px);opacity:.22}
+  .b1{width:480px;height:300px;left:-80px;top:-140px;background:var(--sky)}
+  .b2{width:420px;height:280px;left:34%;top:-160px;background:var(--mint);opacity:.15}
+  .b3{width:520px;height:320px;right:-120px;top:-130px;background:var(--violet);opacity:.14}
+  .content{position:relative;max-width:980px;margin:0 auto}
+
+  .toolbar{display:flex;justify-content:space-between;align-items:flex-end;padding:44px 0 8px}
+  h1{font-size:26px;font-weight:680;letter-spacing:-.02em}
+  .sub{color:var(--ink-soft);font-size:13.5px;margin-top:5px}
+  .tools{display:flex;gap:10px}
+  .btn{border:1px solid var(--hairline);background:rgb(255 255 255/.75);backdrop-filter:blur(8px);
+    border-radius:10px;padding:8px 15px;font-size:13px;font-weight:520;color:var(--ink);cursor:pointer}
+  .btn:hover{background:#fff}
+
+  /* ── the progress rail ── */
+  .rail{display:flex;align-items:center;gap:0;margin:26px 0 26px}
+  .node{display:flex;align-items:center;gap:9px;font-size:12.5px;color:var(--ink-faint);white-space:nowrap}
+  .node .n{width:24px;height:24px;border-radius:50%;display:inline-flex;align-items:center;
+    justify-content:center;font-size:11px;font-weight:650;border:1.5px solid var(--hairline);background:#fff}
+  .node.done{color:var(--ink-soft)}
+  .node.done .n{background:linear-gradient(135deg,var(--mint),#3fd4ab);border-color:transparent;color:#fff}
+  .node.on{color:var(--primary-deep);font-weight:600}
+  .node.on .n{background:linear-gradient(135deg,var(--primary),var(--violet));border-color:transparent;
+    color:#fff;box-shadow:0 4px 14px -4px rgb(53 101 240/.55)}
+  .seg{flex:1;height:2px;margin:0 14px;background:var(--hairline);border-radius:2px;position:relative;overflow:hidden}
+  .seg.fill::after{content:'';position:absolute;inset:0;
+    background:linear-gradient(90deg,var(--mint),var(--primary))}
+
+  .source{display:flex;align-items:center;gap:10px;border:1px solid var(--hairline);
+    border-radius:12px;padding:11px 16px;margin-bottom:22px;background:rgb(255 255 255/.7);
+    backdrop-filter:blur(8px);font-size:13px;color:var(--ink-soft);box-shadow:var(--shadow)}
+  .source b{color:var(--ink);font-weight:560}
+  .source .swap{margin-left:auto;color:var(--primary-deep);font-weight:550;font-size:12.5px;cursor:pointer}
+
+  /* ── the plan bar: the wow centerpiece ── */
+  .eyebrow{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;font-weight:650;color:var(--ink-faint)}
+  .planbar{margin:10px 0 26px}
+  .bar{display:flex;height:14px;border-radius:8px;overflow:hidden;margin-top:10px;
+    box-shadow:inset 0 0 0 1px rgb(0 0 0/.04)}
+  .bar i{display:block;height:100%}
+  .bar .c{width:25%;background:linear-gradient(180deg,#2bd3a4,var(--ok))}
+  .bar .u{width:25%;background:linear-gradient(180deg,#5b84f5,var(--primary))}
+  .bar .s{width:25%;background:#dfe2ea}
+  .bar .e{width:25%;background:linear-gradient(180deg,#f0666b,var(--danger))}
+  .legend{display:flex;gap:22px;margin-top:12px;font-size:12.5px;color:var(--ink-soft)}
+  .legend b{font-family:var(--mono);color:var(--ink);font-size:14px;margin-right:5px}
+  .legend .sw{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:7px;vertical-align:-1px}
+
+  /* ── review card ── */
+  .card{background:var(--ground);border:1px solid var(--hairline);border-radius:var(--radius);
+    box-shadow:var(--shadow);overflow:hidden}
+  .row{position:relative;display:grid;grid-template-columns:84px 1fr auto;gap:14px;align-items:center;
+    padding:15px 20px 15px 24px;border-bottom:1px solid var(--hairline)}
+  .row::before{content:'';position:absolute;left:0;top:0;bottom:0;width:3px}
+  .row.r-create::before{background:var(--ok)}
+  .row.r-update::before{background:var(--primary)}
+  .row.r-same::before{background:transparent}
+  .row.r-error::before{background:var(--danger)}
+  .row:last-child{border-bottom:none}
+  .kind{font-size:10.5px;color:var(--ink-faint);font-family:var(--mono);letter-spacing:.04em}
+  .key{font-weight:560;font-size:13.5px}
+  .key small{color:var(--ink-faint);font-weight:450;margin-left:8px;font-size:11px;font-family:var(--mono)}
+  .chip{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:620;
+    border-radius:20px;padding:3.5px 12px;justify-self:end}
+  .chip.create{background:var(--ok-wash);color:var(--ok-deep);box-shadow:0 2px 10px -4px rgb(23 179 137/.5)}
+  .chip.update{background:var(--primary-wash);color:var(--primary-deep);box-shadow:0 2px 10px -4px rgb(53 101 240/.5)}
+  .chip.same{background:var(--surface);color:var(--ink-faint);font-weight:500}
+  .chip.error{background:var(--danger-wash);color:var(--danger-deep);box-shadow:0 2px 10px -4px rgb(229 72 77/.5)}
+
+  /* github-style diff panel */
+  .diff{grid-column:1/-1;margin:6px 0 2px 84px;border:1px solid var(--hairline);border-radius:10px;
+    overflow:hidden;font-family:var(--mono);font-size:12px;max-width:520px}
+  .diff .dh{padding:6px 12px;background:var(--surface);color:var(--ink-faint);font-size:10.5px;
+    letter-spacing:.05em;border-bottom:1px solid var(--hairline)}
+  .dl{display:flex;gap:10px;padding:5px 12px}
+  .dl .sign{width:10px;flex:none}
+  .dl.minus{background:#fff5f5;color:#a3383d}
+  .dl.minus .sign{color:#d4696d}
+  .dl.plus{background:#f0fbf7;color:#0b7a5c}
+  .dl.plus .sign{color:#2bb890}
+
+  /* error callout */
+  .err{grid-column:1/-1;margin:6px 0 2px 84px;max-width:560px;border:1px solid #f6d5d6;
+    border-radius:10px;overflow:hidden;font-size:12.5px}
+  .err .msg{padding:9px 14px;background:var(--danger-wash);color:var(--danger-deep);font-weight:500}
+  .err .fix{padding:9px 14px;background:#fffdf7;color:var(--ink-soft);border-top:1px solid #f6e7cf}
+  .err .fix b{color:var(--ink);font-weight:560}
+  .err .fix::before{content:'→  fix: ';color:var(--warn-deep);font-weight:600}
+
+  /* ── the floating glass dock ── */
+  .dock{position:fixed;left:calc(220px + 40px);right:40px;bottom:22px;z-index:5;
+    max-width:980px;margin:0 auto;display:flex;align-items:center;gap:16px;
+    padding:13px 16px 13px 20px;border-radius:16px;
+    background:rgb(255 255 255/.72);backdrop-filter:blur(14px);
+    border:1px solid rgb(233 235 240/.9);
+    box-shadow:0 2px 6px rgb(20 24 60/.05), 0 24px 60px -24px rgb(40 50 120/.35)}
+  .dock .note{font-size:12.5px;color:var(--ink-soft)}
+  .dock .note b{color:var(--danger-deep);font-weight:600}
+  .dock .spacer{flex:1}
+  .ghost{font-size:12px;color:var(--ink-faint)}
+  .btn.apply{background:linear-gradient(135deg,#8ea8f7,#b9a4f2);border:none;color:#fff;
+    font-weight:600;padding:9px 20px;border-radius:11px;cursor:not-allowed;opacity:.85}
+  .btn.recheck{background:#fff}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><span class="mark"></span> Gateway</div>
+    <div class="nav-sec">Connect</div>
+    <div class="nav-item">Providers</div><div class="nav-item">Models</div>
+    <div class="nav-item">API keys</div><div class="nav-item active">Import</div>
+    <div class="nav-sec">Observe</div>
+    <div class="nav-item">Overview</div><div class="nav-item">Analytics</div><div class="nav-item">Requests</div>
+  </aside>
+
+  <main class="main">
+    <div class="aurora"><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span></div>
+
+    <div class="content">
+      <div class="toolbar">
+        <div>
+          <h1>Import</h1>
+          <div class="sub">A whole registry from one file — reviewed line by line before anything applies.</div>
+        </div>
+        <div class="tools">
+          <button class="btn">Download template</button>
+          <button class="btn">Export current</button>
+        </div>
+      </div>
+
+      <div class="rail">
+        <span class="node done"><span class="n">✓</span> Provide a file</span>
+        <span class="seg fill"></span>
+        <span class="node on"><span class="n">2</span> Review the plan</span>
+        <span class="seg"></span>
+        <span class="node"><span class="n">3</span> Apply</span>
+      </div>
+
+      <div class="source">
+        <b>import.yaml</b> · 4 entries · YAML
+        <span class="swap">Change file</span>
+      </div>
+
+      <div class="planbar">
+        <span class="eyebrow">The plan</span>
+        <div class="bar"><i class="c"></i><i class="u"></i><i class="s"></i><i class="e"></i></div>
+        <div class="legend">
+          <span><span class="sw" style="background:var(--ok)"></span><b>1</b> create</span>
+          <span><span class="sw" style="background:var(--primary)"></span><b>1</b> update</span>
+          <span><span class="sw" style="background:#dfe2ea"></span><b>1</b> unchanged</span>
+          <span><span class="sw" style="background:var(--danger)"></span><b>1</b> error</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row r-same">
+          <span class="kind">provider</span>
+          <span class="key">mockai</span>
+          <span class="chip same">＝ unchanged</span>
+        </div>
+
+        <div class="row r-update">
+          <span class="kind">model</span>
+          <span class="key">mockai / mock-chat</span>
+          <span class="chip update">✎ update · 1 field</span>
+          <div class="diff">
+            <div class="dh">output_per1k</div>
+            <div class="dl minus"><span class="sign">−</span>output_per1k: 0.0015</div>
+            <div class="dl plus"><span class="sign">+</span>output_per1k: 0.0009</div>
+          </div>
+        </div>
+
+        <div class="row r-create">
+          <span class="kind">model</span>
+          <span class="key">mockai / mock-demo <small>new</small></span>
+          <span class="chip create">✚ create</span>
+        </div>
+
+        <div class="row r-error">
+          <span class="kind">model</span>
+          <span class="key">grok / grok-beta</span>
+          <span class="chip error">✖ error</span>
+          <div class="err">
+            <div class="msg">unknown provider_name 'grok' — must name an existing providers row</div>
+            <div class="fix">add a <b>grok</b> provider entry to this file, or create the provider first</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="dock">
+      <span class="note"><b>1 error</b> — imports apply all-or-nothing; fix the file and re-check.</span>
+      <span class="spacer"></span>
+      <span class="ghost">Nothing has been changed yet</span>
+      <button class="btn recheck">Re-check file</button>
+      <button class="btn apply" disabled>Apply 2 changes</button>
+    </div>
+  </main>
+</div>
+</body>
+</html>
