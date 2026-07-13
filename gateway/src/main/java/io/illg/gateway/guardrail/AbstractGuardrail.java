@@ -1,5 +1,6 @@
 package io.illg.gateway.guardrail;
 
+import io.illg.gateway.guardrail.settings.GuardrailResolver;
 import io.illg.gateway.guardrail.settings.GuardrailSettings;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -23,6 +24,8 @@ public abstract class AbstractGuardrail implements Guardrail {
     private final GuardrailMode bootMode;
     /** Injected by Spring on every @Component rule; null in bare unit fixtures → pure boot. */
     private GuardrailSettings settings;
+    /** P5c: the tenant clamp — null in bare fixtures (no tenant layer → global only). */
+    private GuardrailResolver resolver;
 
     protected AbstractGuardrail(boolean enabled, GuardrailMode mode) {
         this.bootEnabled = enabled;
@@ -34,9 +37,19 @@ public abstract class AbstractGuardrail implements Guardrail {
         this.settings = settings;
     }
 
+    @Autowired(required = false)
+    void setGuardrailResolver(GuardrailResolver resolver) {
+        this.resolver = resolver;
+    }
+
     /** The live-settings holder, or {@code null} in a bare unit fixture (read boot defaults). */
     protected GuardrailSettings settings() {
         return settings;
+    }
+
+    /** The tenant clamp, or {@code null} in a bare fixture (no tenant overrides → global only). */
+    protected GuardrailResolver resolver() {
+        return resolver;
     }
 
     @Override

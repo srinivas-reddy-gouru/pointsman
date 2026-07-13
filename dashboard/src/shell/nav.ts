@@ -68,7 +68,9 @@ export const NAV_SECTIONS: NavSection[] = [
       // P7-polish note: a TENANT_ADMIN's own-org limits should eventually surface read-only
       // on a page they DO see.
       { label: "Routing", path: "/control/routing", visible: isGlobalAdmin },
-      { label: "Guardrails", path: "/control/guardrails", visible: isGlobalAdmin },
+      // P5c: Guardrails is the one Control page a TENANT_ADMIN reaches — the RESTRICT-ONLY tenant
+      // panel (own-org). ADMIN gets the global editor at the same path (the page branches by role).
+      { label: "Guardrails", path: "/control/guardrails", visible: isOrgManager },
       { label: "Budgets & limits", path: "/control/budgets", visible: isGlobalAdmin },
       { label: "Cache", path: "/control/cache", visible: isGlobalAdmin },
     ],

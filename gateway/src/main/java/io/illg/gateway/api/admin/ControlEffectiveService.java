@@ -76,6 +76,8 @@ public class ControlEffectiveService {
     private final List<io.illg.gateway.guardrail.Guardrail> guardrailBeans;
     /** P5b: live guardrail DB-truth — the effective endpoint must show CURRENT values, not boot. */
     private final io.illg.gateway.guardrail.settings.GuardrailSettings guardrailSettings;
+    private final io.illg.gateway.guardrail.settings.GuardrailTenantSettings guardrailTenant;
+    private final io.illg.gateway.guardrail.settings.GuardrailResolver guardrailResolver;
 
     public ControlEffectiveService(RoutingProperties routing, RateLimitProperties rateLimit,
                                    CacheProperties cache, CacheThresholds thresholds,
@@ -86,7 +88,9 @@ public class ControlEffectiveService {
                                    PiiProperties pii, ResponsePiiProperties responsePii,
                                    Environment env,
                                    List<io.illg.gateway.guardrail.Guardrail> guardrailBeans,
-                                   io.illg.gateway.guardrail.settings.GuardrailSettings guardrailSettings) {
+                                   io.illg.gateway.guardrail.settings.GuardrailSettings guardrailSettings,
+                                   io.illg.gateway.guardrail.settings.GuardrailTenantSettings guardrailTenant,
+                                   io.illg.gateway.guardrail.settings.GuardrailResolver guardrailResolver) {
         this.routing = routing;
         this.rateLimit = rateLimit;
         this.cache = cache;
@@ -100,6 +104,8 @@ public class ControlEffectiveService {
         this.env = env;
         this.guardrailBeans = guardrailBeans;
         this.guardrailSettings = guardrailSettings;
+        this.guardrailTenant = guardrailTenant;
+        this.guardrailResolver = guardrailResolver;
     }
 
     public EffectiveConfig collect() {
@@ -223,7 +229,7 @@ public class ControlEffectiveService {
             case "max-messages" -> p.put("max", guardrailSettings.intParam(name, "max",
                     env.getProperty("illg.guardrails.rules.max-messages.max", Integer.class, 100)));
             case "max-response-tokens" -> p.put("max", guardrailSettings.intParam(name, "max",
-                    env.getProperty("illg.guardrails.rules.max-response-tokens.max", Integer.class, 0)));
+                    env.getProperty("illg.guardrails.rules.max-response-tokens.max", Integer.class, 32768)));
             default -> { }
         }
         return p;
@@ -252,7 +258,7 @@ public class ControlEffectiveService {
             case "secrets" -> "API-key/token shapes in prompts (the paste-a-secret accident)";
             case "prompt-injection-heuristic" -> "rule-based injection tells — heuristic, monitor-first";
             case "max-messages" -> "conversation length ceiling";
-            case "max-response-tokens" -> "cap on requested max_tokens (0 = uncapped)";
+            case "max-response-tokens" -> "response token ceiling — lower is stricter; 0 blocks all responses (strictest, NOT uncapped); default 32768";
             default -> "a guardrail rule";
         };
     }
@@ -329,6 +335,69 @@ public class ControlEffectiveService {
                 env.getProperty("illg.cache.refresh-on-hit", Boolean.class, false), "boot",
                 "does a hit extend the entry's life"));
         return out;
+    }
+
+    // ── P5c: the tenant view (global floor → tenant override → effective, per rule) ──
+
+    public record FacetView(boolean enabled, String mode, Map<String, Object> params) { }
+
+    public record TenantRuleView(String rule, String stage, int order, String tenant_policy,
+                                 FacetView global, FacetView tenant, FacetView effective,
+                                 @JsonProperty("patterns_source") String patternsSource) { }
+
+    /** For one org: each rule's global floor, the org's raw override (or null), and the clamped
+     *  effective — computed through the SAME resolver the eval loop uses (one source of truth). */
+    public List<TenantRuleView> tenantGuardrails(String orgId) {
+        List<io.illg.gateway.guardrail.Guardrail> ordered = guardrailBeans.stream()
+                .sorted(java.util.Comparator
+                        .comparing((io.illg.gateway.guardrail.Guardrail g) ->
+                                g.stages().contains(io.illg.gateway.guardrail.Stage.INPUT) ? 0 : 1)
+                        .thenComparingInt(io.illg.gateway.guardrail.Guardrail::order))
+                .toList();
+        List<TenantRuleView> out = new ArrayList<>();
+        for (io.illg.gateway.guardrail.Guardrail g : ordered) {
+            String name = g.name();
+            String stage = g.stages().contains(io.illg.gateway.guardrail.Stage.INPUT) ? "input" : "output";
+            Map<String, Object> globalParams = ruleParams(name);
+            FacetView global = new FacetView(g.enabled(), modeStr(g.mode()), globalParams);
+
+            var override = guardrailTenant.forRule(orgId, name);
+            FacetView tenant = override == null ? null
+                    : new FacetView(override.enabled(), modeStr(override.mode()), override.params());
+
+            FacetView effective = new FacetView(
+                    guardrailResolver.effectiveEnabled(g, g.enabled(), orgId),
+                    modeStr(guardrailResolver.effectiveMode(g, g.mode(), orgId)),
+                    effectiveParams(name, globalParams, orgId));
+            out.add(new TenantRuleView(name, stage, g.order(),
+                    guardrailSettings.tenantPolicyFor(name), global, tenant, effective,
+                    globalParams.get("patterns_source") == null ? null : "gateway-config"));
+        }
+        return out;
+    }
+
+    private static String modeStr(io.illg.gateway.guardrail.GuardrailMode m) {
+        return m.name().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** The clamped params for the tenant view — caps via MIN, allow-list via INTERSECTION. */
+    private Map<String, Object> effectiveParams(String name, Map<String, Object> globalParams, String orgId) {
+        Map<String, Object> eff = new LinkedHashMap<>(globalParams);
+        switch (name) {
+            case "max-messages", "max-response-tokens" -> {
+                int gv = globalParams.get("max") instanceof Number n ? n.intValue() : 0;
+                eff.put("max", guardrailResolver.effectiveIntParam(name, "max", gv, orgId));
+            }
+            case "allowed-models" -> {
+                @SuppressWarnings("unchecked")
+                List<String> gm = globalParams.get("models") instanceof List<?> l
+                        ? (List<String>) l : List.of();
+                eff.put("models", java.util.List.copyOf(guardrailResolver.effectiveStringSetParam(
+                        name, "models", new java.util.LinkedHashSet<>(gm), orgId)));
+            }
+            default -> { }
+        }
+        return eff;
     }
 
     // ── provenance ─────────────────────────────────────────────────────────────

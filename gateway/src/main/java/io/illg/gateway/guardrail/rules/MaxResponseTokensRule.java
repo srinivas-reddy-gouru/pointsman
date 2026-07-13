@@ -38,7 +38,9 @@ public class MaxResponseTokensRule extends AbstractGuardrail {
         if (response == null || response.usage() == null) {
             return GuardrailDecision.ALLOW;
         }
-        int liveMax = settings() == null ? maxTokens : settings().intParam(name(), "max", maxTokens);
+        int globalMax = settings() == null ? maxTokens : settings().intParam(name(), "max", maxTokens);
+        int liveMax = resolver() == null ? globalMax
+                : resolver().effectiveIntParam(name(), "max", globalMax, ctx.tenantId());
         int total = response.usage().totalTokens();
         if (total > liveMax) {
             return new GuardrailDecision.Block("guardrail_violation",

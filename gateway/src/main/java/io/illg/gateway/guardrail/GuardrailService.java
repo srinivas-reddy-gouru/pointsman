@@ -39,15 +39,19 @@ public class GuardrailService {
     private final GuardrailAuditor auditor;
     private final io.illg.gateway.observability.GatewayTracing tracing;
 
+    private final io.illg.gateway.guardrail.settings.GuardrailResolver resolver;
+
     public GuardrailService(List<Guardrail> guardrails,
                             MeterRegistry metrics,
                             GuardrailAuditor auditor,
                             io.illg.gateway.observability.GatewayTracing tracing,
+                            io.illg.gateway.guardrail.settings.GuardrailResolver resolver,
                             @Value("${illg.guardrails.enabled:true}") boolean enabled,
                             @Value("${illg.guardrails.allow-request-override:false}") boolean allowRequestOverride) {
         this.metrics = metrics;
         this.auditor = auditor;
         this.tracing = tracing;
+        this.resolver = resolver;
         this.enabled = enabled;
         this.allowRequestOverride = allowRequestOverride;
         this.inputChain = sortedFor(guardrails, Stage.INPUT);
@@ -79,9 +83,14 @@ public class GuardrailService {
         return raw;
     }
 
-    /** {@link #requiresStreamBuffering(GuardrailOverride)} with no override. */
+    /** {@link #requiresStreamBuffering(GuardrailOverride, String)} with no override / no tenant. */
     public boolean requiresStreamBuffering() {
-        return requiresStreamBuffering(GuardrailOverride.NONE);
+        return requiresStreamBuffering(GuardrailOverride.NONE, null);
+    }
+
+    /** {@link #requiresStreamBuffering(GuardrailOverride, String)} with no tenant scope. */
+    public boolean requiresStreamBuffering(GuardrailOverride override) {
+        return requiresStreamBuffering(override, null);
     }
 
     /**
@@ -90,9 +99,21 @@ public class GuardrailService {
      * the only output guardrails are metadata-only backstops (or are skipped by {@code override}), so
      * normal streaming stays live.
      */
-    public boolean requiresStreamBuffering(GuardrailOverride override) {
-        return enabled && outputChain.stream().anyMatch(g -> g.enabled()
-                && g.mode() == GuardrailMode.ENFORCE && g.requiresBufferedStream() && !override.shouldSkip(g.name()));
+    public boolean requiresStreamBuffering(GuardrailOverride override, String tenantId) {
+        // P5c: a tenant tightening an OUTPUT rule monitor→enforce (or enabling it) must trigger
+        // buffering — so this reads the EFFECTIVE enabled/mode for the request's org, not global.
+        return enabled && outputChain.stream().anyMatch(g -> effEnabled(g, tenantId)
+                && effMode(g, tenantId) == GuardrailMode.ENFORCE
+                && g.requiresBufferedStream() && !override.shouldSkip(g.name()));
+    }
+
+    /** P5c effective enabled/mode = the global-effective (P5b accessors) clamped by the tenant layer. */
+    private boolean effEnabled(Guardrail g, String tenantId) {
+        return resolver.effectiveEnabled(g, g.enabled(), tenantId);
+    }
+
+    private GuardrailMode effMode(Guardrail g, String tenantId) {
+        return resolver.effectiveMode(g, g.mode(), tenantId);
     }
 
     private static List<Guardrail> sortedFor(List<Guardrail> all, Stage stage) {
@@ -126,26 +147,27 @@ public class GuardrailService {
                                                   GuardrailOverride override) {
         ChatCompletionRequest current = request;
         for (Guardrail g : inputChain) {
-            if (!g.enabled()) {
+            if (!effEnabled(g, tenantId)) {
                 continue;
             }
             if (override.shouldSkip(g.name())) {
                 metrics.counter("gateway.guardrail.overridden", "name", g.name(), "stage", "input").increment();
                 continue;
             }
+            GuardrailMode mode = effMode(g, tenantId);
             GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.INPUT, current, null, tenantId));
             metrics.counter("gateway.guardrail.evaluations", "name", g.name(), "stage", "input").increment();
             switch (decision) {
                 case GuardrailDecision.Allow ignored -> { }
-                case GuardrailDecision.Block block -> enforceOrFlag(g, block, "input", tenantId);
+                case GuardrailDecision.Block block -> enforceOrFlag(g, block, "input", tenantId, mode);
                 case GuardrailDecision.Redact redact -> {
-                    if (g.mode() == GuardrailMode.ENFORCE && redact.request() != null) {
+                    if (mode == GuardrailMode.ENFORCE && redact.request() != null) {
                         metrics.counter("gateway.guardrail.redactions", "name", g.name(), "stage", "input").increment();
-                        auditor.record(tenantId, g.name(), "input", "redact", g.mode(), java.util.Map.of());
-                        emitEvaluation(g, "redacted");
+                        auditor.record(tenantId, g.name(), "input", "redact", mode, java.util.Map.of());
+                        emitEvaluation(g, "redacted", mode);
                         current = redact.request();
                     } else {
-                        flag(g, "input", tenantId);
+                        flag(g, "input", tenantId, mode);
                     }
                 }
             }
@@ -178,26 +200,27 @@ public class GuardrailService {
                                                     GuardrailOverride override) {
         ChatCompletionResponse current = response;
         for (Guardrail g : outputChain) {
-            if (!g.enabled()) {
+            if (!effEnabled(g, tenantId)) {
                 continue;
             }
             if (override.shouldSkip(g.name())) {
                 metrics.counter("gateway.guardrail.overridden", "name", g.name(), "stage", "output").increment();
                 continue;
             }
+            GuardrailMode mode = effMode(g, tenantId);
             GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.OUTPUT, request, current, tenantId));
             metrics.counter("gateway.guardrail.evaluations", "name", g.name(), "stage", "output").increment();
             switch (decision) {
                 case GuardrailDecision.Allow ignored -> { }
-                case GuardrailDecision.Block block -> enforceOrFlag(g, block, "output", tenantId);
+                case GuardrailDecision.Block block -> enforceOrFlag(g, block, "output", tenantId, mode);
                 case GuardrailDecision.Redact redact -> {
-                    if (g.mode() == GuardrailMode.ENFORCE && redact.response() != null) {
+                    if (mode == GuardrailMode.ENFORCE && redact.response() != null) {
                         metrics.counter("gateway.guardrail.redactions", "name", g.name(), "stage", "output").increment();
                         current = redact.response();
-                        auditor.record(tenantId, g.name(), "output", "redact", g.mode(), java.util.Map.of());
-                        emitEvaluation(g, "redacted");
+                        auditor.record(tenantId, g.name(), "output", "redact", mode, java.util.Map.of());
+                        emitEvaluation(g, "redacted", mode);
                     } else {
-                        flag(g, "output", tenantId);
+                        flag(g, "output", tenantId, mode);
                     }
                 }
             }
@@ -205,27 +228,28 @@ public class GuardrailService {
         return current;
     }
 
-    private void enforceOrFlag(Guardrail g, GuardrailDecision.Block block, String stage, String tenantId) {
-        if (g.mode() == GuardrailMode.ENFORCE) {
+    private void enforceOrFlag(Guardrail g, GuardrailDecision.Block block, String stage, String tenantId,
+                               GuardrailMode mode) {
+        if (mode == GuardrailMode.ENFORCE) {
             metrics.counter("gateway.guardrail.blocks", "name", g.name(), "stage", stage).increment();
             log.warn("guardrail [{}] blocked {}: {}", g.name(), stage, block.message());
             // Durable evidence BEFORE the throw — the block itself must appear in the trail. The
             // Block message/code are content-safe by contract (never the offending content).
-            auditor.record(tenantId, g.name(), stage, "block", g.mode(),
+            auditor.record(tenantId, g.name(), stage, "block", mode,
                     java.util.Map.of("code", block.code(), "message", block.message()));
             // O-4: the block as an evaluation signal BEFORE the throw (eventCurrent attaches to the
             // guardrail span synchronously; the same throw then error-marks that span via in()).
-            emitEvaluation(g, "blocked");
+            emitEvaluation(g, "blocked", mode);
             throw new GuardrailViolationException(g.name(), block.message());
         }
         log.warn("guardrail [{}] would block {} (monitor): {}", g.name(), stage, block.message());
-        flag(g, stage, tenantId);
+        flag(g, stage, tenantId, mode);
     }
 
-    private void flag(Guardrail g, String stage, String tenantId) {
+    private void flag(Guardrail g, String stage, String tenantId, GuardrailMode mode) {
         metrics.counter("gateway.guardrail.flags", "name", g.name(), "stage", stage, "mode", "monitor").increment();
-        auditor.record(tenantId, g.name(), stage, "flag", g.mode(), java.util.Map.of());
-        emitEvaluation(g, "flagged");
+        auditor.record(tenantId, g.name(), stage, "flag", mode, java.util.Map.of());
+        emitEvaluation(g, "flagged", mode);
     }
 
     /**
@@ -249,11 +273,11 @@ public class GuardrailService {
      * span's scope ({@code in()} uses {@code withSpan}), so {@code eventCurrent} attaches to the right
      * span. Null-safe: tracing off → no event, exactly as today.
      */
-    private void emitEvaluation(Guardrail g, String label) {
+    private void emitEvaluation(Guardrail g, String label, GuardrailMode mode) {
         tracing.eventCurrent("gen_ai.evaluation.result",
                 "gen_ai.evaluation.name", g.name(),
                 "gen_ai.evaluation.score.label", label,
-                "illg.guardrail.mode", g.mode().name().toLowerCase(java.util.Locale.ROOT));
+                "illg.guardrail.mode", mode.name().toLowerCase(java.util.Locale.ROOT));
     }
 
     private GuardrailDecision safeInspect(Guardrail g, GuardrailContext ctx) {
@@ -272,7 +296,7 @@ public class GuardrailService {
                     "illg.guardrail.degraded.why", e.getClass().getSimpleName());
             // O-4: the fail-open "couldn't run" case reads as an evaluation signal too (label=skipped),
             // so an operator charting gen_ai.evaluation outcomes sees the not-enforced case, not a gap.
-            emitEvaluation(g, "skipped");
+            emitEvaluation(g, "skipped", g.mode());
             return GuardrailDecision.ALLOW;
         }
     }

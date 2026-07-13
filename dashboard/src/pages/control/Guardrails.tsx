@@ -4,6 +4,8 @@ import { control, type GuardrailWrite } from "@/lib/control";
 import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { useAuth } from "@/auth/AuthContext";
+import TenantGuardrails from "@/pages/control/TenantGuardrails";
 
 /**
  * Control › Guardrails — the flow (P5a amendment; reference:
@@ -47,6 +49,16 @@ const GUARDS: Record<string, React.ReactNode> = {
 };
 
 export default function ControlGuardrails() {
+  const { me } = useAuth();
+  // P5c: a TENANT_ADMIN sees the RESTRICT-ONLY tenant panel for their own org; a global ADMIN
+  // keeps the operator's live-edit flow below. (Cosmetic split — the server clamp/gate is real.)
+  if (me?.role === "TENANT_ADMIN" && me.orgId) {
+    return <TenantGuardrails orgId={me.orgId} />;
+  }
+  return <GlobalGuardrails />;
+}
+
+function GlobalGuardrails() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["control-effective"], queryFn: control.effective });
   const [savedRule, setSavedRule] = useState<string | null>(null);

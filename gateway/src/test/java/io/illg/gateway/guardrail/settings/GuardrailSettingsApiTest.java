@@ -131,7 +131,7 @@ class GuardrailSettingsApiTest {
     void rollbackSwapsNothing() {
         new TransactionTemplate(txm).execute(status -> {
             service.update("pii", new GuardrailSettingsService.SettingWrite(
-                    true, "enforce", Map.of("action", "block")));
+                    true, "enforce", Map.of("action", "block"), null));
             status.setRollbackOnly();   // the write never commits
             return null;
         });

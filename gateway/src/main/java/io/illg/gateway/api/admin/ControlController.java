@@ -1,9 +1,10 @@
 package io.illg.gateway.api.admin;
 
-import com.fasterxml.jackson.annotation.JsonProperty;
 import io.illg.gateway.api.admin.ControlEffectiveService.EffectiveConfig;
 import io.illg.gateway.guardrail.settings.GuardrailSettingsService;
 import io.illg.gateway.guardrail.settings.GuardrailSettingsService.SettingWrite;
+import io.illg.gateway.guardrail.settings.GuardrailTenantSettingsService;
+import io.illg.gateway.guardrail.settings.GuardrailTenantSettingsService.TenantWrite;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -11,45 +12,78 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
- * {@code /admin/control/*} (ADMIN-only): the honest control surface.
+ * {@code /admin/control/*}: the honest control surface.
  * <ul>
- *   <li>{@code GET /effective} (P5a) — the four domains' live effective config with provenance
- *       and mutability; read-only by design.</li>
- *   <li>{@code PUT /guardrails/{rule_key}} (P5b) — write a guardrail rule's DB-truth cheap facets
- *       (enabled / mode / params). Validated, one transaction + one audit, snapshot swaps after
- *       commit → the next request sees it (no restart). Regex patterns are NOT writable here.</li>
+ *   <li>{@code GET /effective} (P5a) — the four domains' live effective config; read-only.</li>
+ *   <li>{@code PUT /guardrails/{rule}} (P5b) — write a rule's GLOBAL DB-truth (enabled / mode /
+ *       params / the operator's {@code tenant_policy}); ADMIN-only.</li>
+ *   <li>{@code GET /guardrails/tenant?org=} + {@code PUT /guardrails/{rule}/tenant?org=} (P5c) —
+ *       an org's RESTRICT-ONLY overrides; a TENANT_ADMIN writes ONLY their own org, and cannot
+ *       set the operator's per-rule policy. The clamp (not the write) is the security boundary.</li>
  * </ul>
  */
 @RestController
 @RequestMapping("/admin/control")
-@PreAuthorize("hasRole('ADMIN')")
 public class ControlController {
+
+    private static final String OWN_ORG = "hasRole('ADMIN') or "
+            + "(hasRole('TENANT_ADMIN') and authentication.principal.orgId == #org)";
 
     private final ControlEffectiveService effective;
     private final GuardrailSettingsService guardrails;
+    private final GuardrailTenantSettingsService tenantGuardrails;
 
-    public ControlController(ControlEffectiveService effective, GuardrailSettingsService guardrails) {
+    public ControlController(ControlEffectiveService effective, GuardrailSettingsService guardrails,
+                             GuardrailTenantSettingsService tenantGuardrails) {
         this.effective = effective;
         this.guardrails = guardrails;
+        this.tenantGuardrails = tenantGuardrails;
     }
 
     @GetMapping("/effective")
+    @PreAuthorize("hasRole('ADMIN')")
     public EffectiveConfig effective() {
         return effective.collect();
     }
 
-    public record GuardrailSettingRequest(boolean enabled, String mode,
-                                          Map<String, Object> params) { }
+    // ── the GLOBAL guardrail write (ADMIN — includes the operator's tenant_policy lever) ──
+
+    public record GuardrailSettingRequest(boolean enabled, String mode, Map<String, Object> params,
+                                          String tenant_policy) { }
 
     @PutMapping("/guardrails/{ruleKey}")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Void> updateGuardrail(@PathVariable("ruleKey") String ruleKey,
                                                 @RequestBody GuardrailSettingRequest req) {
-        guardrails.update(ruleKey, new SettingWrite(req.enabled(), req.mode(), req.params()));
+        guardrails.update(ruleKey, new SettingWrite(req.enabled(), req.mode(), req.params(), req.tenant_policy()));
+        return ResponseEntity.noContent().build();
+    }
+
+    // ── the TENANT guardrail surface (TENANT_ADMIN own-org, or ADMIN) ──
+
+    /** NO {@code tenant_policy} field — the operator's lever is ADMIN-only, structurally absent here. */
+    public record TenantGuardrailRequest(boolean enabled, String mode, Map<String, Object> params) { }
+
+    @GetMapping("/guardrails/tenant")
+    @PreAuthorize(OWN_ORG)
+    public List<ControlEffectiveService.TenantRuleView> tenantView(@RequestParam("org") UUID org) {
+        return effective.tenantGuardrails(org.toString());
+    }
+
+    @PutMapping("/guardrails/{ruleKey}/tenant")
+    @PreAuthorize(OWN_ORG)
+    public ResponseEntity<Void> updateTenantGuardrail(@PathVariable("ruleKey") String ruleKey,
+                                                      @RequestParam("org") UUID org,
+                                                      @RequestBody TenantGuardrailRequest req) {
+        tenantGuardrails.update(org, ruleKey, new TenantWrite(req.enabled(), req.mode(), req.params()));
         return ResponseEntity.noContent().build();
     }
 }

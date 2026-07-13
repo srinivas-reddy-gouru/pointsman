@@ -38,8 +38,10 @@ public class AllowedModelsRule extends AbstractGuardrail {
     @Override
     public GuardrailDecision inspect(GuardrailContext ctx) {
         // P5b: the allow-list is live DB-truth (boot Set is the fallback when no row exists)
-        Set<String> live = settings() == null ? allowed
+        Set<String> globalSet = settings() == null ? allowed
                 : settings().stringSetParam(name(), "models", allowed);
+        Set<String> live = resolver() == null ? globalSet
+                : resolver().effectiveStringSetParam(name(), "models", globalSet, ctx.tenantId());
         if (live.isEmpty()) {
             return GuardrailDecision.ALLOW; // no allowlist configured → no restriction
         }

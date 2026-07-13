@@ -28,7 +28,8 @@ class GuardrailServiceTest {
     private GuardrailService service(boolean enabled, boolean allowOverride, Guardrail... guardrails) {
         registry = new SimpleMeterRegistry();
         return new GuardrailService(List.of(guardrails), registry, GuardrailAuditor.disabled(),
-                io.illg.gateway.observability.GatewayTracing.disabled(), enabled, allowOverride);
+                io.illg.gateway.observability.GatewayTracing.disabled(),
+                io.illg.gateway.guardrail.settings.GuardrailResolver.globalOnly(), enabled, allowOverride);
     }
 
     private static ChatCompletionRequest req() {

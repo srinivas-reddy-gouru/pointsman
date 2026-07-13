@@ -30,7 +30,10 @@ public class MaxMessagesRule extends AbstractGuardrail {
 
     @Override
     public GuardrailDecision inspect(GuardrailContext ctx) {
-        int liveMax = settings() == null ? max : settings().intParam(name(), "max", max);
+        // P5c: global-effective cap (P5b), then the tenant clamp (min = tighten-only)
+        int globalMax = settings() == null ? max : settings().intParam(name(), "max", max);
+        int liveMax = resolver() == null ? globalMax
+                : resolver().effectiveIntParam(name(), "max", globalMax, ctx.tenantId());
         int count = ctx.request().messages().size();
         if (count > liveMax) {
             return new GuardrailDecision.Block("guardrail_violation",

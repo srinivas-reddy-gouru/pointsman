@@ -16,6 +16,15 @@ import ControlCache from "@/pages/control/Cache";
 import { visibleSections } from "@/shell/nav";
 import type { Me } from "@/lib/api";
 
+// The Guardrails page branches on role (P5c): ADMIN → global editor, TENANT_ADMIN → tenant panel.
+// Mock the auth store so a test can pick the role; default ADMIN keeps the global-page tests intact.
+const mockAuth: { me: Me | null } = { me: null };
+vi.mock("@/auth/AuthContext", () => ({
+  useAuth: () => ({ status: "authenticated", me: mockAuth.me, login: vi.fn(), logout: vi.fn() }),
+}));
+const ADMIN_ME = { accountId: "a", username: "admin", workspaces: [], role: "ADMIN", orgId: null } as unknown as Me;
+const TENANT_ME = { accountId: "t", username: "ta", workspaces: [], role: "TENANT_ADMIN", orgId: "o1" } as unknown as Me;
+
 const entry = (key: string, value: unknown, mutability: string, source = "yaml",
                description = "a calm teaching line") => ({ key, value, source, mutability, description });
 
@@ -72,6 +81,30 @@ const ORGS = [
     concurrency_limit: null, budget_window: "MONTHLY", status: "ACTIVE", created_at: "2026-07-01T00:00:00Z" },
 ];
 
+// P5c — the tenant view (TenantRuleView[]): each rule's operator floor (global), the org's raw
+// override (tenant), and the CLAMPED effective. Chosen to exercise every clamp shape.
+const facet = (enabled: boolean, mode: string, params: Record<string, unknown> = {}) =>
+  ({ enabled, mode, params });
+const TENANT_VIEW = [
+  // enforce floor, no override → effective enforce; the UI must forbid disable + downgrade
+  { rule: "allowed-models", stage: "input", order: 50, tenant_policy: "tenant_may_relax",
+    global: facet(true, "enforce", { models: ["gpt-4o"] }), tenant: null,
+    effective: facet(true, "enforce", { models: ["gpt-4o"] }), patterns_source: null },
+  { rule: "max-messages", stage: "input", order: 150, tenant_policy: "tighten_only",
+    global: facet(true, "enforce", { max: 200 }), tenant: facet(true, "enforce", { max: 50 }),
+    effective: facet(true, "enforce", { max: 50 }), patterns_source: null },
+  { rule: "prompt-injection-heuristic", stage: "input", order: 220, tenant_policy: "tighten_only",
+    global: facet(false, "monitor"), tenant: null, effective: facet(false, "monitor"), patterns_source: null },
+  { rule: "pii", stage: "input", order: 250, tenant_policy: "tighten_only",
+    global: facet(true, "enforce", { action: "redact", types: ["email"] }), tenant: null,
+    effective: facet(true, "enforce", { action: "redact", types: ["email"] }), patterns_source: null },
+  { rule: "secrets", stage: "input", order: 300, tenant_policy: "locked",
+    global: facet(true, "enforce"), tenant: null, effective: facet(true, "enforce"), patterns_source: null },
+  { rule: "response-pii", stage: "output", order: 200, tenant_policy: "tighten_only",
+    global: facet(true, "monitor", { types: ["email"] }), tenant: null,
+    effective: facet(true, "monitor", { types: ["email"] }), patterns_source: null },
+];
+
 const fetchMock = vi.fn();
 function json(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -79,6 +112,9 @@ function json(status: number, body: unknown) {
 
 function stub() {
   fetchMock.mockImplementation((url: string) => {
+    // the tenant GET (P5c) — matched before the generic guardrails 204; the tenant PUT is
+    // .../guardrails/{rule}/tenant which does NOT contain "/guardrails/tenant" and falls through.
+    if (url.includes("/admin/control/guardrails/tenant")) return Promise.resolve(json(200, TENANT_VIEW));
     if (url.includes("/admin/control/guardrails/")) return Promise.resolve(new Response(null, { status: 204 }));
     if (url.includes("/admin/control/effective")) return Promise.resolve(json(200, EFFECTIVE));
     if (url.includes("/limits")) return Promise.resolve(json(200, { ...ORGS[0], rpm_limit: 42 }));
@@ -97,6 +133,7 @@ function renderPage(Page: React.ComponentType) {
 beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
   document.cookie = "XSRF-TOKEN=tok; path=/";
+  mockAuth.me = ADMIN_ME;   // default: the global editor (P5c tenant tests override this)
   stub();
 });
 afterEach(() => { fetchMock.mockReset(); vi.unstubAllGlobals(); });
@@ -240,15 +277,107 @@ describe("the four pages", () => {
   });
 });
 
-describe("the nav gate (the §5 ruling)", () => {
+describe("the nav gate (the §5 ruling + P5c amendment)", () => {
   const base = { accountId: "a", username: "u", workspaces: [] };
-  it("ADMIN sees the four Control pages; TENANT_ADMIN loses the section ENTIRELY", () => {
+  it("ADMIN sees the four Control pages; TENANT_ADMIN sees ONLY Guardrails (P5c)", () => {
     const admin = visibleSections({ ...base, role: "ADMIN", orgId: null } as unknown as Me);
     const controlSection = admin.find((s) => s.key === "control");
     expect(controlSection?.pages.map((p) => p.label)).toEqual(
       ["Routing", "Guardrails", "Budgets & limits", "Cache"]);
 
+    // P5c: the tenant no longer loses Control entirely — it keeps exactly one page, Guardrails.
     const ta = visibleSections({ ...base, role: "TENANT_ADMIN", orgId: "o1" } as unknown as Me);
-    expect(ta.find((s) => s.key === "control")).toBeUndefined();
+    expect(ta.find((s) => s.key === "control")?.pages.map((p) => p.label)).toEqual(["Guardrails"]);
+  });
+});
+
+describe("P5c — the tenant guardrail panel (RESTRICT-ONLY, no-lying-controls)", () => {
+  const renderTenant = () => { mockAuth.me = TENANT_ME; return renderPage(ControlGuardrails); };
+
+  it("the role branch: a TENANT_ADMIN gets the tenant panel (tenant-rule cards), not the global flow", async () => {
+    renderTenant();
+    expect(await screen.findAllByTestId("tenant-rule")).not.toHaveLength(0);
+    expect(screen.queryByTestId("gate-card")).toBeNull();     // NOT the operator's flow
+    expect(screen.queryByTestId("model-marker")).toBeNull();
+  });
+
+  it("M-FLOOR-SHOWN: the floor line reports the OPERATOR's global, distinct from the effective", async () => {
+    renderTenant();
+    const cards = await screen.findAllByTestId("tenant-rule");
+    const maxMsg = cards.find((c) => c.dataset.rule === "max-messages")!;
+    // the floor shows the operator ceiling (200); the control below holds the org's tightened 50
+    expect(within(maxMsg).getByTestId("floor")).toHaveTextContent("max 200");
+    expect((within(maxMsg).getByLabelText(/max cap/i) as HTMLInputElement).value).toBe("50");
+  });
+
+  it("M-LOCKED-NO-CONTROLS: a locked rule shows the lock badge and NO editable controls", async () => {
+    renderTenant();
+    const cards = await screen.findAllByTestId("tenant-rule");
+    const secrets = cards.find((c) => c.dataset.rule === "secrets")!;
+    expect(within(secrets).getByTestId("locked-badge")).toBeInTheDocument();
+    expect(within(secrets).queryByRole("switch")).toBeNull();
+    expect(within(secrets).queryAllByRole("button")).toHaveLength(0);
+    expect(within(secrets).queryByRole("textbox")).toBeNull();
+  });
+
+  it("M-CANT-LOOSEN-UI: an operator-ENFORCED rule forces enable on and disables monitor (can't loosen)", async () => {
+    renderTenant();
+    const cards = await screen.findAllByTestId("tenant-rule");
+    const pii = cards.find((c) => c.dataset.rule === "pii")!;   // global enforce, tighten_only
+    expect(within(pii).getByRole("switch", { name: /pii enabled/i })).toBeDisabled();
+    expect(within(pii).getByRole("button", { name: "monitor" })).toBeDisabled();
+    expect(within(pii).getByRole("button", { name: "enforce" })).toBeEnabled();   // may match/exceed
+
+    // contrast: a MONITOR floor leaves monitor selectable AND enforce (a tighten) available
+    const rpii = cards.find((c) => c.dataset.rule === "response-pii")!;
+    expect(within(rpii).getByRole("button", { name: "monitor" })).toBeEnabled();
+    expect(within(rpii).getByRole("button", { name: "enforce" })).toBeEnabled();
+    // and an OFF floor leaves the enable switch free (turning on is a tighten)
+    const inj = cards.find((c) => c.dataset.rule === "prompt-injection-heuristic")!;
+    expect(within(inj).getByRole("switch", { name: /enabled/i })).toBeEnabled();
+  });
+
+  it("M-EFFECTIVE-TRUTH: the effective badge is the clamped truth (enforce for pii, disabled when off)", async () => {
+    renderTenant();
+    const cards = await screen.findAllByTestId("tenant-rule");
+    const pii = cards.find((c) => c.dataset.rule === "pii")!;
+    expect(within(pii).getByTestId("effective-badge")).toHaveTextContent("enforce");
+    const inj = cards.find((c) => c.dataset.rule === "prompt-injection-heuristic")!;
+    expect(inj.dataset.ghost).toBe("true");
+    expect(within(inj).getByTestId("effective-badge")).toHaveTextContent("disabled");
+  });
+
+  it("M-TENANT-ENDPOINT: a tighten PUTs to the tenant endpoint for the org, with NO tenant_policy field", async () => {
+    renderTenant();
+    const cards = await screen.findAllByTestId("tenant-rule");
+    const user = userEvent.setup();
+    const rpii = cards.find((c) => c.dataset.rule === "response-pii")!;   // monitor floor → tighten to enforce
+    await user.click(within(rpii).getByRole("button", { name: "enforce" }));
+    const put = fetchMock.mock.calls.find(([u, init]) =>
+      String(u).includes("/admin/control/guardrails/response-pii/tenant") &&
+      (init as RequestInit)?.method === "PUT");
+    expect(put).toBeDefined();
+    expect(String(put![0])).toContain("org=o1");
+    const body = JSON.parse((put![1] as RequestInit).body as string);
+    expect(body).toMatchObject({ enabled: true, mode: "enforce" });
+    expect(body).not.toHaveProperty("tenant_policy");   // the operator lever is absent from the tenant surface
+  });
+
+  it("M-CAP-CEILING: the cap input is bounded by the floor — a raise past it clamps down, never loosens", async () => {
+    renderTenant();
+    const cards = await screen.findAllByTestId("tenant-rule");
+    const user = userEvent.setup();
+    const maxMsg = cards.find((c) => c.dataset.rule === "max-messages")!;   // floor 200
+    expect(maxMsg).toHaveTextContent("≤ 200 (floor)");
+    const input = within(maxMsg).getByLabelText(/max cap/i);
+    await user.clear(input);
+    await user.type(input, "9000");     // try to loosen above the operator ceiling
+    await user.tab();                   // commit on blur
+    const put = fetchMock.mock.calls.find(([u, init]) =>
+      String(u).includes("/admin/control/guardrails/max-messages/tenant") &&
+      (init as RequestInit)?.method === "PUT");
+    expect(put).toBeDefined();
+    const body = JSON.parse((put![1] as RequestInit).body as string);
+    expect(body.params.max).toBe(200);   // clamped to the floor, not 9000
   });
 });

@@ -35,6 +35,10 @@ public class GuardrailSetting {
     @Column(name = "params", nullable = false)
     private Map<String, Object> params = Map.of();
 
+    /** P5c: the operator's per-rule lever over tenant autonomy (locked | tighten_only | tenant_may_relax). */
+    @Column(name = "tenant_policy", nullable = false)
+    private String tenantPolicy = "tighten_only";
+
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt = Instant.now();
 
@@ -51,6 +55,8 @@ public class GuardrailSetting {
     public String getRuleKey()          { return ruleKey; }
     public boolean isEnabled()          { return enabled; }
     public String getMode()             { return mode; }
+    public String getTenantPolicy()     { return tenantPolicy; }
+    public void setTenantPolicy(String p) { this.tenantPolicy = p == null ? "tighten_only" : p; }
     public Map<String, Object> getParams() { return params; }
     public Instant getUpdatedAt()       { return updatedAt; }
 

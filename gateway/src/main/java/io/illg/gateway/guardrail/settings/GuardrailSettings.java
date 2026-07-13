@@ -34,7 +34,8 @@ public class GuardrailSettings {
     private static final Logger log = LoggerFactory.getLogger(GuardrailSettings.class);
 
     /** One rule's DB-truth view: absent from the map means "no row — use boot". */
-    public record RuleView(boolean enabled, GuardrailMode mode, Map<String, Object> params) { }
+    public record RuleView(boolean enabled, GuardrailMode mode, Map<String, Object> params,
+                           String tenantPolicy) { }
 
     private final AtomicReference<Map<String, RuleView>> snapshot = new AtomicReference<>(Map.of());
     private final GuardrailSettingRepository repo;
@@ -60,13 +61,19 @@ public class GuardrailSettings {
         Map<String, RuleView> fresh = new LinkedHashMap<>();
         for (GuardrailSetting row : repo.findAll()) {
             fresh.put(row.getRuleKey(), new RuleView(row.isEnabled(),
-                    GuardrailMode.parse(row.getMode()), row.getParams()));
+                    GuardrailMode.parse(row.getMode()), row.getParams(), row.getTenantPolicy()));
         }
         snapshot.set(Map.copyOf(fresh));
     }
 
     private RuleView view(String rule) {
         return snapshot.get().get(rule);
+    }
+
+    /** P5c: the operator's per-rule tenant policy — absent row defaults to {@code tighten_only}. */
+    public String tenantPolicyFor(String rule) {
+        RuleView v = view(rule);
+        return v == null || v.tenantPolicy() == null ? "tighten_only" : v.tenantPolicy();
     }
 
     // ── the boot-fallback accessors (read every evaluation) ─────────────────────

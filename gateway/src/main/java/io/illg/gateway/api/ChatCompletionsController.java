@@ -386,7 +386,7 @@ public class ChatCompletionsController {
 
             // A-G3: an enforcing OUTPUT guardrail that redacts/blocks can't run on a live stream — so
             // buffer the full (guarded) response and replay it as SSE instead of streaming live.
-            if (guardrailService.requiresStreamBuffering(gOverride)) {
+            if (guardrailService.requiresStreamBuffering(gOverride, tenantId)) {
                 log.debug("enforcing output guardrail active → buffer-and-replay this stream");
                 ChatCompletionResponse full;
                 try {

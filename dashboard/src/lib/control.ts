@@ -42,8 +42,51 @@ export interface GuardrailWrite {
   params: Record<string, unknown>;
 }
 
+/** P5c — the operator's per-rule lever, ADMIN-only. Rides on the GLOBAL guardrail write.
+ *  `locked` → tenants can't touch this rule; `tighten_only` (default) → tenants may only make it
+ *  stricter; `tenant_may_relax` → the operator lets tenants override freely (even looser). */
+export type TenantPolicy = "locked" | "tighten_only" | "tenant_may_relax";
+
+export interface GuardrailWriteWithPolicy extends GuardrailWrite {
+  tenant_policy?: TenantPolicy;
+}
+
+/** P5c — one facet's values (the tenant view shows global / tenant / effective side by side). */
+export interface FacetView {
+  enabled: boolean;
+  mode: "enforce" | "monitor";
+  params: Record<string, unknown>;
+}
+
+/** P5c — a rule as one org sees it: the operator's floor (global), the org's own override (or
+ *  null), and the CLAMPED effective — computed through the same resolver the eval loop uses. */
+export interface TenantRuleView {
+  rule: string;
+  stage: "input" | "output";
+  order: number;
+  tenant_policy: TenantPolicy;
+  global: FacetView;
+  tenant: FacetView | null;
+  effective: FacetView;
+  patterns_source: string | null;
+}
+
+/** P5c — the tenant write body. NO `tenant_policy`: the operator's lever is structurally absent
+ *  here (the surface can't express it; the clamp is the real restrict-only boundary). */
+export interface TenantGuardrailWrite {
+  enabled: boolean;
+  mode: "enforce" | "monitor";
+  params: Record<string, unknown>;
+}
+
 export const control = {
   effective: () => api<EffectiveConfig>("/admin/control/effective"),
-  updateGuardrail: (ruleKey: string, body: GuardrailWrite) =>
+  updateGuardrail: (ruleKey: string, body: GuardrailWriteWithPolicy) =>
     api<void>(`/admin/control/guardrails/${ruleKey}`, { method: "PUT", body }),
+
+  // P5c — the tenant surface (own-org for a TENANT_ADMIN; any org for ADMIN)
+  tenantGuardrails: (orgId: string) =>
+    api<TenantRuleView[]>(`/admin/control/guardrails/tenant?org=${orgId}`),
+  updateTenantGuardrail: (ruleKey: string, orgId: string, body: TenantGuardrailWrite) =>
+    api<void>(`/admin/control/guardrails/${ruleKey}/tenant?org=${orgId}`, { method: "PUT", body }),
 };
