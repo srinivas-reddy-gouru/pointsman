@@ -204,7 +204,8 @@ public class RegistryProviderAdminService {
 
     // ── Validation — refuse at write what the adapter would refuse at build ──
 
-    private void validate(RegistryProviderRequest req) {
+    /** Pure (no instance state) — the import pipeline calls it verbatim for file entries. */
+    static void validate(RegistryProviderRequest req) {
         if (req.name() == null || !NAME.matcher(req.name()).matches()) {
             throw AdminException.badRequest("malformed provider name '" + req.name()
                     + "' — lowercase letters/digits then [a-z0-9_-], max 64 chars");
@@ -242,7 +243,7 @@ public class RegistryProviderAdminService {
         }
     }
 
-    private static void apply(RegistryProvider row, RegistryProviderRequest req) {
+    static void apply(RegistryProvider row, RegistryProviderRequest req) {
         row.setBaseUrl(req.baseUrl());
         row.setCredentialRef(req.credentialRef());
         row.setQuirks(req.quirks() == null ? Map.of() : req.quirks());

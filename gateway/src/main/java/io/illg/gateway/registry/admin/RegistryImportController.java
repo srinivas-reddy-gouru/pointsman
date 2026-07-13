@@ -1,0 +1,56 @@
+package io.illg.gateway.registry.admin;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+import io.illg.gateway.registry.admin.RegistryImportService.ImportDocument;
+import io.illg.gateway.registry.admin.RegistryImportService.ImportPlan;
+import io.illg.gateway.registry.admin.RegistryImportService.ImportResult;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * The API/UI door onto {@link RegistryImportService} — ADMIN-only like the rest of the registry
+ * control plane. {@code dry_run=true} returns the PLAN and changes nothing; {@code dry_run=false}
+ * applies atomically or (any error entry) applies NOTHING and returns the plan with 400.
+ * {@code GET /export} is the same canonical document from live rows — credential REFS only,
+ * by grammar.
+ */
+@RestController
+@RequestMapping("/admin/registry")
+@PreAuthorize("hasRole('ADMIN')")
+public class RegistryImportController {
+
+    private final RegistryImportService imports;
+
+    public RegistryImportController(RegistryImportService imports) {
+        this.imports = imports;
+    }
+
+    public record ImportResponse(@JsonProperty("dry_run") boolean dryRun,
+                                 boolean applied,
+                                 ImportPlan plan) { }
+
+    @PostMapping(value = "/import", consumes = {"application/json", "application/yaml",
+            "application/x-yaml", "text/yaml", "text/plain"})
+    public ResponseEntity<ImportResponse> importDocument(
+            @RequestBody String raw,
+            @RequestParam(name = "dry_run", defaultValue = "false") boolean dryRun) {
+        ImportDocument doc = imports.parse(raw);
+        if (dryRun) {
+            return ResponseEntity.ok(new ImportResponse(true, false, imports.plan(doc)));
+        }
+        ImportResult result = imports.apply(doc, "api");
+        ImportResponse body = new ImportResponse(false, result.applied(), result.plan());
+        return result.applied() ? ResponseEntity.ok(body) : ResponseEntity.badRequest().body(body);
+    }
+
+    @GetMapping("/export")
+    public ImportDocument export() {
+        return imports.export();
+    }
+}

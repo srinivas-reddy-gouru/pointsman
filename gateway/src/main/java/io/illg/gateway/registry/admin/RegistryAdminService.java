@@ -156,14 +156,33 @@ public class RegistryAdminService {
 
     // ── Validation — the write-time fail-fast ─────────────────────────────────
 
+    /**
+     * The validation CONTEXT: where provider names resolve and which "other" models exist.
+     * The normal write path builds it from the DB; the import pipeline builds the post-apply
+     * UNION (DB overlaid with the file's entries) so a plan validates "the state the DB would
+     * be in after this file applies" — the only truthful reading for all-or-nothing.
+     */
+    record ModelValidationContext(java.util.function.Function<String, Optional<RegistryProvider>> providerByName,
+                                  List<RegistryModel> otherModels) { }
+
     /** @return the resolved provider row — every model must bind to an existing {@code providers} row. */
     private RegistryProvider validate(RegistryModelRequest req, UUID selfId) {
+        List<RegistryModel> others = models.findAll().stream()
+                .filter(m -> selfId == null || !Objects.equals(m.getId(), selfId))   // create: no self
+                .toList();
+        return validate(req, new ModelValidationContext(
+                name -> name == null ? Optional.empty() : providers.findByName(name), others),
+                budgetEnforcementOn);
+    }
+
+    /** The context-parameterized core — identical rules for the write path and the import plan. */
+    static RegistryProvider validate(RegistryModelRequest req, ModelValidationContext ctx,
+                                     boolean budgetEnforcementOn) {
         if (req.modelId() == null || !MODEL_ID.matcher(req.modelId()).matches()) {
             throw AdminException.badRequest("malformed model_id '" + req.modelId()
                     + "' — letters/digits then [A-Za-z0-9._:/-], max 200 chars");
         }
-        RegistryProvider provider = req.providerName() == null ? null
-                : providers.findByName(req.providerName()).orElse(null);
+        RegistryProvider provider = ctx.providerByName().apply(req.providerName()).orElse(null);
         if (provider == null) {
             throw AdminException.badRequest("unknown provider_name '" + req.providerName()
                     + "' — must name an existing providers row (register the provider first)");
@@ -184,9 +203,7 @@ public class RegistryAdminService {
                     + "is on — a null-priced model silently bypasses budgets. Set explicit rates "
                     + "(0 for a deliberately free model).");
         }
-        List<RegistryModel> others = models.findAll().stream()
-                .filter(m -> selfId == null || !Objects.equals(m.getId(), selfId))   // create: no self
-                .toList();
+        List<RegistryModel> others = ctx.otherModels();
         if (req.fallbackModel() != null) {
             if (req.fallbackModel().equals(req.modelId())) {
                 throw AdminException.badRequest("fallback_model must not reference the model itself");
@@ -226,7 +243,7 @@ public class RegistryAdminService {
         return provider;
     }
 
-    private static RegistryModel apply(RegistryModel row, RegistryModelRequest req) {
+    static RegistryModel apply(RegistryModel row, RegistryModelRequest req) {
         row.setAliases(req.aliases());
         row.setInputPer1k(req.inputPer1k());
         row.setOutputPer1k(req.outputPer1k());
@@ -295,7 +312,7 @@ public class RegistryAdminService {
     /** REQ-REG-03/04: RETIRED needs a successor or the explicit ack; DEPRECATED needs a
      *  retirement date; the successor edge must reference an existing NON-RETIRED model
      *  (kills dangling and chained successors at the source), never itself. */
-    private void validateLifecycle(RegistryModelRequest req, List<RegistryModel> others) {
+    private static void validateLifecycle(RegistryModelRequest req, List<RegistryModel> others) {
         io.illg.gateway.registry.Lifecycle lifecycle = req.effectiveLifecycle();
         if (lifecycle == io.illg.gateway.registry.Lifecycle.DEPRECATED && req.retirementDate() == null) {
             throw AdminException.badRequest("lifecycle=DEPRECATED requires retirement_date "
