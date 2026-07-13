@@ -92,7 +92,8 @@ class FlywayValidateBootTest {
                 String.class);
         assertThat(applied).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
                 "13",    // V13 workspace_memberships (P1a)
-                "14");   // V14 usage_events failures + latency (ledger Phase A)
+                "14",    // V14 usage_events failures + latency (ledger Phase A)
+                "15");   // V15 guardrail_settings (P5b — guardrails DB-truth)
 
         // The migrated schema serves the real path: exotic column types round-trip.
         Organization org = admin.createOrganization("boot-proof",

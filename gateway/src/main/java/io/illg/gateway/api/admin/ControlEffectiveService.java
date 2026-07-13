@@ -74,6 +74,8 @@ public class ControlEffectiveService {
     /** THE chain's beans — stage/order/enabled/mode come from here, so the flow page renders
      *  the sequence the pipeline actually walks (a rule added or reordered appears automatically). */
     private final List<io.illg.gateway.guardrail.Guardrail> guardrailBeans;
+    /** P5b: live guardrail DB-truth — the effective endpoint must show CURRENT values, not boot. */
+    private final io.illg.gateway.guardrail.settings.GuardrailSettings guardrailSettings;
 
     public ControlEffectiveService(RoutingProperties routing, RateLimitProperties rateLimit,
                                    CacheProperties cache, CacheThresholds thresholds,
@@ -83,7 +85,8 @@ public class ControlEffectiveService {
                                    ResponseBlockedPatternProperties responseBlockedPattern,
                                    PiiProperties pii, ResponsePiiProperties responsePii,
                                    Environment env,
-                                   List<io.illg.gateway.guardrail.Guardrail> guardrailBeans) {
+                                   List<io.illg.gateway.guardrail.Guardrail> guardrailBeans,
+                                   io.illg.gateway.guardrail.settings.GuardrailSettings guardrailSettings) {
         this.routing = routing;
         this.rateLimit = rateLimit;
         this.cache = cache;
@@ -96,6 +99,7 @@ public class ControlEffectiveService {
         this.responsePii = responsePii;
         this.env = env;
         this.guardrailBeans = guardrailBeans;
+        this.guardrailSettings = guardrailSettings;
     }
 
     public EffectiveConfig collect() {
@@ -185,25 +189,57 @@ public class ControlEffectiveService {
             value.put("stage", g.stages().contains(io.illg.gateway.guardrail.Stage.INPUT) ? "input" : "output");
             value.put("order", g.order());
             value.putAll(ruleParams(g.name()));
-            out.add(entry("illg.guardrails.rules." + g.name(), value, "boot", ruleDescription(g.name())));
+            // P5b: the rule's cheap facets are DB-editable → live; enabled/mode already read the
+            // snapshot via g.enabled()/g.mode(). The two regex rules mark their patterns boot
+            // (M-REGEX-BADGED): editable where safe, badged where not.
+            out.add(entry("illg.guardrails.rules." + g.name(), value, "live", ruleDescription(g.name())));
         }
         return out;
     }
 
-    /** rule-specific params (from the bound properties — the beans compiled them at construction). */
+    /** rule-specific params — LIVE from the snapshot (P5b), boot {@code *Properties} as fallback.
+     *  Regex patterns are the exception: read from gateway config and marked boot ({@code
+     *  patterns_source}) so the UI badges that one field read-only. */
     private Map<String, Object> ruleParams(String name) {
-        return switch (name) {
-            case "allowed-models" -> Map.of("models", allowedModels.models());
-            case "blocked-pattern" -> Map.of("patterns", blockedPattern.patterns());
-            case "response-blocked-pattern" -> Map.of("patterns", responseBlockedPattern.patterns());
-            case "pii" -> Map.of("action", pii.action(), "types", pii.types());
-            case "response-pii" -> Map.of("types", responsePii.types());
-            case "max-messages" -> Map.of("max",
-                    env.getProperty("illg.guardrails.rules.max-messages.max", Integer.class, 100));
-            case "max-response-tokens" -> Map.of("max",
-                    env.getProperty("illg.guardrails.rules.max-response-tokens.max", Integer.class, 0));
-            default -> Map.of();
-        };
+        Map<String, Object> p = new LinkedHashMap<>();
+        switch (name) {
+            case "allowed-models" -> p.put("models", guardrailSettings.stringSetParam(name, "models",
+                    new java.util.LinkedHashSet<>(allowedModels.models())));
+            case "blocked-pattern" -> {
+                p.put("patterns", blockedPattern.patterns());
+                p.put("patterns_source", "gateway-config");
+            }
+            case "response-blocked-pattern" -> {
+                p.put("patterns", responseBlockedPattern.patterns());
+                p.put("patterns_source", "gateway-config");
+            }
+            case "pii" -> {
+                p.put("action", guardrailSettings.stringParam(name, "action", pii.action()));
+                p.put("types", piiTypeNames(guardrailSettings.typesParam(name, "types",
+                        typeSet(pii.types()))));
+            }
+            case "response-pii" -> p.put("types", piiTypeNames(guardrailSettings.typesParam(name, "types",
+                    typeSet(responsePii.types()))));
+            case "max-messages" -> p.put("max", guardrailSettings.intParam(name, "max",
+                    env.getProperty("illg.guardrails.rules.max-messages.max", Integer.class, 100)));
+            case "max-response-tokens" -> p.put("max", guardrailSettings.intParam(name, "max",
+                    env.getProperty("illg.guardrails.rules.max-response-tokens.max", Integer.class, 0)));
+            default -> { }
+        }
+        return p;
+    }
+
+    private static java.util.Set<io.illg.gateway.guardrail.detect.PiiPatterns.Type> typeSet(List<String> raw) {
+        java.util.EnumSet<io.illg.gateway.guardrail.detect.PiiPatterns.Type> set =
+                java.util.EnumSet.noneOf(io.illg.gateway.guardrail.detect.PiiPatterns.Type.class);
+        for (String t : raw) {
+            io.illg.gateway.guardrail.detect.PiiPatterns.parseType(t).ifPresent(set::add);
+        }
+        return set.isEmpty() ? io.illg.gateway.guardrail.detect.PiiPatterns.DEFAULT_TYPES : set;
+    }
+
+    private static List<String> piiTypeNames(java.util.Set<io.illg.gateway.guardrail.detect.PiiPatterns.Type> types) {
+        return types.stream().map(t -> t.name().toLowerCase(java.util.Locale.ROOT)).sorted().toList();
     }
 
     private static String ruleDescription(String name) {

@@ -25,12 +25,13 @@ import java.util.Set;
 @Component
 public class PiiRule extends AbstractGuardrail {
 
-    private final boolean redactAction;
+    /** boot fallbacks (P5b): the DB snapshot overrides both when a row exists. */
+    private final String bootAction;
     private final Set<PiiPatterns.Type> types;
 
     public PiiRule(PiiProperties props) {
         super(props.enabled(), GuardrailMode.parse(props.mode()));
-        this.redactAction = !"block".equalsIgnoreCase(props.action());
+        this.bootAction = props.action();
         this.types = resolveTypes(props.types());
     }
 
@@ -49,9 +50,14 @@ public class PiiRule extends AbstractGuardrail {
     @Override
     public GuardrailDecision inspect(GuardrailContext ctx) {
         ChatCompletionRequest request = ctx.request();
+        // P5b: action + types are live DB-truth (boot values are the fallback)
+        String action = settings() == null ? bootAction : settings().stringParam(name(), "action", bootAction);
+        boolean redactAction = !"block".equalsIgnoreCase(action);
+        Set<PiiPatterns.Type> live = settings() == null ? types
+                : settings().typesParam(name(), "types", types);
         if (!redactAction) {
             for (ChatMessage m : request.messages()) {
-                var hit = PiiPatterns.detect(m.content(), types);
+                var hit = PiiPatterns.detect(m.content(), live);
                 if (hit.isPresent()) {
                     return new GuardrailDecision.Block("guardrail_violation",
                             "detected PII in the prompt (" + hit.get().name().toLowerCase(Locale.ROOT) + ")");
@@ -64,7 +70,7 @@ public class PiiRule extends AbstractGuardrail {
         List<ChatMessage> redacted = new ArrayList<>(request.messages().size());
         boolean changed = false;
         for (ChatMessage m : request.messages()) {
-            PiiPatterns.RedactionResult r = PiiPatterns.redact(m.content(), types);
+            PiiPatterns.RedactionResult r = PiiPatterns.redact(m.content(), live);
             redacted.add(r.changed() ? new ChatMessage(m.role(), r.text()) : m);
             changed |= r.changed();
         }

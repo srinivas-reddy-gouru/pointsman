@@ -34,6 +34,16 @@ export interface GroupValue {
   learned_weights: boolean | null;
 }
 
+/** P5b — a guardrail rule's DB-truth cheap facets (enabled/mode/params). Regex patterns are
+ *  NOT writable here (gateway config in v1). */
+export interface GuardrailWrite {
+  enabled: boolean;
+  mode: "enforce" | "monitor";
+  params: Record<string, unknown>;
+}
+
 export const control = {
   effective: () => api<EffectiveConfig>("/admin/control/effective"),
+  updateGuardrail: (ruleKey: string, body: GuardrailWrite) =>
+    api<void>(`/admin/control/guardrails/${ruleKey}`, { method: "PUT", body }),
 };

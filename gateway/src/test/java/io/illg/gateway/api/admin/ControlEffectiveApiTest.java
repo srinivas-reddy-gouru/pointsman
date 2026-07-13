@@ -121,7 +121,13 @@ class ControlEffectiveApiTest {
         assertThat(budgets.stream().anyMatch(e -> "refreshable".equals(e.get("mutability")))).isTrue();
         List<Map<String, Object>> guardrails = (List<Map<String, Object>>) body.get("guardrails");
         assertThat(guardrails).hasSize(12);   // chain 3 + the 9 rules
-        assertThat(guardrails.stream().allMatch(e -> "boot".equals(e.get("mutability")))).isTrue();
+        // P5b: chain-level entries stay boot; the 9 rule entries flip to live (DB-editable)
+        assertThat(guardrails.stream()
+                .filter(e -> !((String) e.get("key")).contains(".rules."))
+                .allMatch(e -> "boot".equals(e.get("mutability")))).isTrue();
+        assertThat(guardrails.stream()
+                .filter(e -> ((String) e.get("key")).contains(".rules."))
+                .allMatch(e -> "live".equals(e.get("mutability")))).isTrue();
     }
 
     @Autowired List<io.illg.gateway.guardrail.Guardrail> guardrailBeans;

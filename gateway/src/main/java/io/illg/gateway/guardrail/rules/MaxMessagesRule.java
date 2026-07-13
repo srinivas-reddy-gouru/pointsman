@@ -30,10 +30,11 @@ public class MaxMessagesRule extends AbstractGuardrail {
 
     @Override
     public GuardrailDecision inspect(GuardrailContext ctx) {
+        int liveMax = settings() == null ? max : settings().intParam(name(), "max", max);
         int count = ctx.request().messages().size();
-        if (count > max) {
+        if (count > liveMax) {
             return new GuardrailDecision.Block("guardrail_violation",
-                    "request has " + count + " messages, exceeding the limit of " + max);
+                    "request has " + count + " messages, exceeding the limit of " + liveMax);
         }
         return GuardrailDecision.ALLOW;
     }

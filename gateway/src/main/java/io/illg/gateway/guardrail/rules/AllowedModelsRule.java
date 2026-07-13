@@ -37,11 +37,14 @@ public class AllowedModelsRule extends AbstractGuardrail {
 
     @Override
     public GuardrailDecision inspect(GuardrailContext ctx) {
-        if (allowed.isEmpty()) {
+        // P5b: the allow-list is live DB-truth (boot Set is the fallback when no row exists)
+        Set<String> live = settings() == null ? allowed
+                : settings().stringSetParam(name(), "models", allowed);
+        if (live.isEmpty()) {
             return GuardrailDecision.ALLOW; // no allowlist configured → no restriction
         }
         String model = ctx.request().model();
-        if (model == null || !allowed.contains(model.trim().toLowerCase(Locale.ROOT))) {
+        if (model == null || !live.contains(model.trim().toLowerCase(Locale.ROOT))) {
             return new GuardrailDecision.Block("guardrail_violation",
                     "model '" + model + "' is not in the allowed-models list");
         }

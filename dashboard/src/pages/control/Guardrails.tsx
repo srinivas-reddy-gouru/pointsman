@@ -1,5 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
-import { control } from "@/lib/control";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { control, type GuardrailWrite } from "@/lib/control";
+import { Switch } from "@/components/ui/switch";
+import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
 /**
@@ -14,10 +17,12 @@ import { cn } from "@/lib/utils";
  * order()=175 lands in the right slot here with zero frontend change. A flow diagram in the
  * wrong order is a lying diagram.
  *
- * Read surface only: NO toggles (boot-bound rules; a toggle here would be a lying control —
- * P5b's DB migration earns the real ones). Monochrome: white, the one blue, hairlines.
- * 3D lives on the cards; threads are static; hover lifts under the motion tokens;
- * reduced-motion collapses transitions globally.
+ * P5b — the cheap facets are now LIVE-EDITABLE (enabled / mode / numeric caps / PII action+types /
+ * allowed-models list): a control's change PUTs to the settings endpoint and takes effect on the
+ * next request, no restart. The two regex rules' pattern lists stay gateway-config and render
+ * read-only-badged — no-lying-controls at FACET granularity (editable where safe, badged where not).
+ * Monochrome: white, the one blue, hairlines. 3D on cards; threads static; hover under the motion
+ * tokens; reduced-motion collapses transitions globally.
  */
 
 interface RuleValue {
@@ -42,9 +47,21 @@ const GUARDS: Record<string, React.ReactNode> = {
 };
 
 export default function ControlGuardrails() {
+  const qc = useQueryClient();
   const q = useQuery({ queryKey: ["control-effective"], queryFn: control.effective });
+  const [savedRule, setSavedRule] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: ({ rule, write }: { rule: string; write: GuardrailWrite }) =>
+      control.updateGuardrail(rule, write),
+    onSuccess: (_r, { rule }) => {
+      setSavedRule(rule);
+      window.setTimeout(() => setSavedRule((s) => (s === rule ? null : s)), 1600);
+      qc.invalidateQueries({ queryKey: ["control-effective"] });
+    },
+  });
   if (q.isLoading || !q.data) return <div className="h-40" aria-busy="true" />;
   const entries = q.data.guardrails;
+  const onSave = (rule: string, write: GuardrailWrite) => save.mutate({ rule, write });
 
   const chain = Object.fromEntries(entries
     .filter((e) => !e.key.includes(".rules."))
@@ -67,8 +84,8 @@ export default function ControlGuardrails() {
           <b className="font-semibold text-ink">enforce</b> gates can stop it;{" "}
           <b className="font-semibold text-ink">monitor</b> gates watch and log, never block; a{" "}
           <b className="font-semibold text-ink">disabled</b> gate steps aside and the flow routes
-          past it. All of this is gateway config today — a restart changes it, this page tells
-          the truth about it.
+          past it. Toggle a gate or change its mode and it takes effect on the very next request —
+          no restart. Regex pattern lists stay in gateway config.
         </p>
 
         {/* the chainbar: the three chain-level entries */}
@@ -105,7 +122,7 @@ export default function ControlGuardrails() {
         {request.map((r, i) => (
           <span key={r.name} className="contents">
             {i > 0 && <Thread dashed={!request[i - 1].v.enabled || !r.v.enabled} />}
-            <GateCard name={r.name} v={r.v} />
+            <GateCard name={r.name} v={r.v} onSave={onSave} saved={savedRule === r.name} />
           </span>
         ))}
 
@@ -129,7 +146,7 @@ export default function ControlGuardrails() {
         {response.map((r, i) => (
           <span key={r.name} className="contents">
             {i > 0 && <Thread dashed={!response[i - 1].v.enabled || !r.v.enabled} />}
-            <GateCard name={r.name} v={r.v} />
+            <GateCard name={r.name} v={r.v} onSave={onSave} saved={savedRule === r.name} />
           </span>
         ))}
 
@@ -170,11 +187,39 @@ function Thread({ big, small, dashed }: { big?: boolean; small?: boolean; dashed
   );
 }
 
-/** The 3D gate card — NO toggles, no inputs; provenance + the live truth only. */
-function GateCard({ name, v }: { name: string; v: RuleValue }) {
+const PII_TYPES = ["email", "ssn", "credit_card", "phone"] as const;
+
+/** The editable params a rule exposes (regex patterns are NOT here — gateway config in v1). */
+function editableParamKeys(name: string): string[] {
+  switch (name) {
+    case "max-messages":
+    case "max-response-tokens": return ["max"];
+    case "pii": return ["action", "types"];
+    case "response-pii": return ["types"];
+    case "allowed-models": return ["models"];
+    default: return [];
+  }
+}
+
+/** Build the full write from the card's current live values + a facet patch. */
+function buildWrite(name: string, v: RuleValue, patch: Partial<GuardrailWrite> & { param?: Record<string, unknown> }): GuardrailWrite {
+  const params: Record<string, unknown> = {};
+  for (const k of editableParamKeys(name)) {
+    if (v[k] !== undefined) params[k] = v[k];
+  }
+  Object.assign(params, patch.param ?? {});
+  return { enabled: patch.enabled ?? v.enabled, mode: patch.mode ?? v.mode, params };
+}
+
+/** The 3D gate card — P5b: live controls for the cheap facets, regex patterns read-only-badged. */
+function GateCard({ name, v, onSave, saved }: {
+  name: string; v: RuleValue; onSave: (rule: string, write: GuardrailWrite) => void; saved: boolean;
+}) {
   const ghost = !v.enabled;
-  const params = Object.entries(v)
-    .filter(([k]) => !["enabled", "mode", "stage", "order"].includes(k));
+  const readonlyParams = Object.entries(v)
+    .filter(([k]) => !["enabled", "mode", "stage", "order", "patterns_source", ...editableParamKeys(name)].includes(k));
+  const save = (patch: Partial<GuardrailWrite> & { param?: Record<string, unknown> }) =>
+    onSave(name, buildWrite(name, v, patch));
   return (
     <div className="[perspective:1100px]">
       <div data-testid="gate-card" data-rule={name} data-ghost={ghost || undefined}
@@ -211,7 +256,9 @@ function GateCard({ name, v }: { name: string; v: RuleValue }) {
               : <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-[0.02em]",
                   v.mode === "enforce" ? "bg-primary text-white"
                     : "border border-[var(--color-blue-soft)] bg-white text-primary-deep")}>{v.mode}</span>}
-            <span className="ml-auto text-[10px] text-ink-faint">gateway config</span>
+            <span aria-live="polite" className="ml-auto text-[10px] font-medium text-[#0c8a67]">
+              {saved ? "✓ saved" : ""}
+            </span>
           </div>
           <div className="relative mt-2.5 text-[13px] leading-snug text-ink">
             <span className="mb-0.5 block text-[9.5px] font-semibold uppercase tracking-[0.09em] text-ink-faint">
@@ -219,21 +266,132 @@ function GateCard({ name, v }: { name: string; v: RuleValue }) {
             </span>
             {GUARDS[name] ?? <>a class of unwanted request.</>}
           </div>
-          {params.length > 0 && (
-            <div className="relative mt-2 font-data text-[11px] text-ink-faint">
-              {params.map(([k, val]) => `${k}: ${fmtParam(val)}`).join(" · ")}
+
+          {/* read-only facets: the regex patterns stay gateway config (M-REGEX-BADGED) */}
+          {readonlyParams.map(([k, val]) => (
+            <div key={k} data-testid={k === "patterns" ? "regex-readonly" : undefined}
+              className="relative mt-2 flex items-center gap-2 font-data text-[11px] text-ink-faint">
+              <span>{k}: {fmtParam(val)}</span>
+              {k === "patterns" && (
+                <span className="rounded-full border border-hairline bg-surface px-2 py-0.5 text-[9.5px] font-medium text-ink-faint">
+                  gateway config
+                </span>
+              )}
             </div>
-          )}
-          {!ghost && (
-            <div className="relative mt-2.5 border-t border-hairline pt-2 text-[11.5px] text-ink-soft">
-              {v.mode === "enforce"
-                ? <>on violation: <b className="font-semibold text-primary-deep">blocked</b></>
-                : <>on match: <b className="font-semibold text-primary-deep">logged &amp; counted</b> — flow continues</>}
+          ))}
+
+          {/* the live controls — the P5b edit surface (enabled / mode / cheap params) */}
+          <div className="relative mt-3 space-y-2 border-t border-hairline pt-3">
+            <div className="flex items-center gap-3">
+              <label className="flex items-center gap-2 text-[11.5px] text-ink-soft">
+                <Switch checked={v.enabled} onCheckedChange={(on) => save({ enabled: on })}
+                  aria-label={`${name} enabled`} />
+                enabled
+              </label>
+              <div className="ml-auto inline-flex overflow-hidden rounded-lg border border-hairline">
+                {(["monitor", "enforce"] as const).map((m) => (
+                  <button key={m} type="button" onClick={() => save({ mode: m })}
+                    aria-pressed={v.mode === m}
+                    className={cn("px-2.5 py-1 text-[11px] font-medium",
+                      v.mode === m ? "bg-primary text-white" : "bg-white text-ink-soft hover:bg-surface")}>
+                    {m}
+                  </button>
+                ))}
+              </div>
             </div>
-          )}
+            <RuleParamControls name={name} v={v} save={save} />
+          </div>
         </div>
       </div>
     </div>
+  );
+}
+
+type SaveFn = (patch: Partial<GuardrailWrite> & { param?: Record<string, unknown> }) => void;
+
+/** The per-rule cheap-param controls (regex patterns handled read-only in the card body). */
+function RuleParamControls({ name, v, save }: { name: string; v: RuleValue; save: SaveFn }) {
+  if (name === "max-messages" || name === "max-response-tokens") {
+    return <CapInput label="max" value={Number(v.max ?? 0)}
+      onCommit={(n) => save({ param: { max: n } })} />;
+  }
+  if (name === "allowed-models") {
+    const models = Array.isArray(v.models) ? (v.models as string[]) : [];
+    return <ListInput label="models" value={models}
+      onCommit={(list) => save({ param: { models: list } })} placeholder="gpt-4o, claude-…" />;
+  }
+  if (name === "pii" || name === "response-pii") {
+    const types = new Set(Array.isArray(v.types) ? (v.types as string[]) : []);
+    return (
+      <div className="space-y-1.5">
+        {name === "pii" && (
+          <div className="flex items-center gap-2 text-[11.5px] text-ink-soft">
+            action
+            <div className="inline-flex overflow-hidden rounded-lg border border-hairline">
+              {(["redact", "block"] as const).map((a) => (
+                <button key={a} type="button" onClick={() => save({ param: { action: a } })}
+                  aria-pressed={v.action === a}
+                  className={cn("px-2.5 py-1 text-[11px] font-medium",
+                    v.action === a ? "bg-primary text-white" : "bg-white text-ink-soft hover:bg-surface")}>
+                  {a}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-soft">
+          types
+          {PII_TYPES.map((t) => {
+            const on = types.has(t);
+            return (
+              <button key={t} type="button"
+                onClick={() => {
+                  const next = new Set(types);
+                  if (on) next.delete(t); else next.add(t);
+                  save({ param: { types: [...next] } });
+                }}
+                aria-pressed={on}
+                className={cn("rounded-full px-2 py-0.5 font-data text-[10px] font-medium",
+                  on ? "bg-primary-wash text-primary-deep" : "bg-surface text-ink-faint")}>
+                {t}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+  return null;
+}
+
+function CapInput({ label, value, onCommit }: { label: string; value: number; onCommit: (n: number) => void }) {
+  const [text, setText] = useState(String(value));
+  const commit = () => { const n = Number(text); if (!Number.isNaN(n) && n !== value) onCommit(Math.max(0, Math.round(n))); };
+  return (
+    <label className="flex items-center gap-2 text-[11.5px] text-ink-soft">
+      {label}
+      <Input value={text} inputMode="numeric" onChange={(e) => setText(e.target.value)}
+        onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()}
+        className="h-7 w-24 font-data text-xs" aria-label={`${label} cap`} />
+    </label>
+  );
+}
+
+function ListInput({ label, value, onCommit, placeholder }: {
+  label: string; value: string[]; onCommit: (list: string[]) => void; placeholder?: string;
+}) {
+  const [text, setText] = useState(value.join(", "));
+  const commit = () => {
+    const list = text.split(",").map((s) => s.trim()).filter(Boolean);
+    if (list.join("") !== value.join("")) onCommit(list);
+  };
+  return (
+    <label className="flex items-center gap-2 text-[11.5px] text-ink-soft">
+      {label}
+      <Input value={text} onChange={(e) => setText(e.target.value)} placeholder={placeholder}
+        onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()}
+        className="h-7 flex-1 font-data text-xs" aria-label={`${label} list`} />
+    </label>
   );
 }
 

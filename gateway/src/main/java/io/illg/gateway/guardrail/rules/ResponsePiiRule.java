@@ -49,12 +49,14 @@ public class ResponsePiiRule extends AbstractGuardrail {
         if (response == null || response.choices() == null) {
             return GuardrailDecision.ALLOW;
         }
+        Set<PiiPatterns.Type> live = settings() == null ? types
+                : settings().typesParam(name(), "types", types);
         List<ChatChoice> redacted = new ArrayList<>(response.choices().size());
         boolean changed = false;
         for (ChatChoice choice : response.choices()) {
             ChatMessage msg = choice.message();
             String content = msg == null ? null : msg.content();
-            PiiPatterns.RedactionResult r = PiiPatterns.redact(content, types);
+            PiiPatterns.RedactionResult r = PiiPatterns.redact(content, live);
             if (r.changed()) {
                 redacted.add(new ChatChoice(choice.index(), new ChatMessage(msg.role(), r.text()), choice.finishReason()));
                 changed = true;

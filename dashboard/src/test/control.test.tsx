@@ -36,20 +36,22 @@ const EFFECTIVE = {
     entry("illg.guardrails.enabled", true, "boot", "default"),
     entry("illg.guardrails.allow-request-override", false, "boot", "default"),
     entry("illg.guardrails.audit-sample-rate", 1.0, "boot", "default"),
-    // DELIBERATELY SHUFFLED — the page must sort by (stage, order), the data, never the array
+    // DELIBERATELY SHUFFLED — the page must sort by (stage, order), the data, never the array.
+    // P5b: rule entries are mutability "live"; cheap params (max/types) present; regex rules
+    // carry a boot `patterns` facet.
     ...([
-      ["secrets", "input", 300, true, "enforce"],
-      ["response-pii", "output", 200, false, "monitor"],
-      ["allowed-models", "input", 50, true, "enforce"],
-      ["max-response-tokens", "output", 100, true, "enforce"],
-      ["pii", "input", 250, false, "monitor"],
-      ["blocked-pattern", "input", 200, true, "enforce"],
-      ["max-messages", "input", 150, true, "enforce"],
-      ["response-blocked-pattern", "output", 150, true, "enforce"],
-      ["prompt-injection-heuristic", "input", 220, true, "monitor"],
-    ] as [string, string, number, boolean, string][])
-      .map(([r, stage, order, enabled, mode]) => entry(`illg.guardrails.rules.${r}`,
-        { enabled, mode, stage, order }, "boot", "default")),
+      ["secrets", "input", 300, true, "enforce", {}],
+      ["response-pii", "output", 200, false, "monitor", { types: ["email", "ssn"] }],
+      ["allowed-models", "input", 50, true, "enforce", { models: [] }],
+      ["max-response-tokens", "output", 100, true, "enforce", { max: 32768 }],
+      ["pii", "input", 250, false, "monitor", { action: "redact", types: ["email"] }],
+      ["blocked-pattern", "input", 200, true, "enforce", { patterns: [], patterns_source: "gateway-config" }],
+      ["max-messages", "input", 150, true, "enforce", { max: 200 }],
+      ["response-blocked-pattern", "output", 150, true, "enforce", { patterns: [], patterns_source: "gateway-config" }],
+      ["prompt-injection-heuristic", "input", 220, true, "monitor", {}],
+    ] as [string, string, number, boolean, string, Record<string, unknown>][])
+      .map(([r, stage, order, enabled, mode, params]) => entry(`illg.guardrails.rules.${r}`,
+        { enabled, mode, stage, order, ...params }, "live", "default")),
   ],
   budgets: [
     entry("illg.ratelimit.strategy", "token-bucket", "refreshable", "default"),
@@ -77,6 +79,7 @@ function json(status: number, body: unknown) {
 
 function stub() {
   fetchMock.mockImplementation((url: string) => {
+    if (url.includes("/admin/control/guardrails/")) return Promise.resolve(new Response(null, { status: 204 }));
     if (url.includes("/admin/control/effective")) return Promise.resolve(json(200, EFFECTIVE));
     if (url.includes("/limits")) return Promise.resolve(json(200, { ...ORGS[0], rpm_limit: 42 }));
     if (url.includes("/admin/organizations")) return Promise.resolve(json(200, ORGS));
@@ -159,13 +162,34 @@ describe("the four pages", () => {
     expect(after).toEqual(["max-response-tokens", "response-blocked-pattern", "response-pii"]);
   });
 
-  it("Guardrails no-lying-controls: the flow page has ZERO interactive controls", async () => {
+  it("Guardrails M-REGEX-BADGED: enabled/mode toggle on the regex rules, but patterns is read-only-badged", async () => {
     renderPage(ControlGuardrails);
-    await screen.findAllByTestId("gate-card");
-    expect(screen.queryAllByRole("button")).toHaveLength(0);
-    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
-    expect(screen.queryAllByRole("switch")).toHaveLength(0);
-    expect(screen.queryAllByRole("textbox")).toHaveLength(0);
+    const cards = await screen.findAllByTestId("gate-card");
+    const blocked = cards.find((c) => c.dataset.rule === "blocked-pattern")!;
+    // enabled/mode ARE editable even on a regex rule
+    expect(within(blocked).getByRole("switch", { name: /blocked-pattern enabled/i })).toBeInTheDocument();
+    expect(within(blocked).getByRole("button", { name: "enforce" })).toBeInTheDocument();
+    // but patterns render read-only-badged — no input/toggle for that facet
+    const patterns = within(blocked).getByTestId("regex-readonly");
+    expect(patterns).toHaveTextContent(/gateway config/i);
+    expect(within(patterns).queryByRole("textbox")).toBeNull();
+    expect(within(patterns).queryByRole("switch")).toBeNull();
+    // a cheap rule exposes its cap as a real control
+    const maxMsg = cards.find((c) => c.dataset.rule === "max-messages")!;
+    expect(within(maxMsg).getByRole("textbox", { name: /max cap/i })).toBeInTheDocument();
+  });
+
+  it("Guardrails live-save: flipping a rule's mode PUTs the write to the settings endpoint", async () => {
+    renderPage(ControlGuardrails);
+    const cards = await screen.findAllByTestId("gate-card");
+    const user = userEvent.setup();
+    const secrets = cards.find((c) => c.dataset.rule === "secrets")!;   // enforce → click monitor
+    await user.click(within(secrets).getByRole("button", { name: "monitor" }));
+    const put = fetchMock.mock.calls.find(([u, init]) =>
+      String(u).includes("/admin/control/guardrails/secrets") && (init as RequestInit)?.method === "PUT");
+    expect(put).toBeDefined();
+    const body = JSON.parse((put![1] as RequestInit).body as string);
+    expect(body).toMatchObject({ enabled: true, mode: "monitor" });
   });
 
   it("Guardrails disabled-routing: a disabled rule is GHOSTED and the flow routes past on dashed threads", async () => {

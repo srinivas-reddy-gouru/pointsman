@@ -38,10 +38,11 @@ public class MaxResponseTokensRule extends AbstractGuardrail {
         if (response == null || response.usage() == null) {
             return GuardrailDecision.ALLOW;
         }
+        int liveMax = settings() == null ? maxTokens : settings().intParam(name(), "max", maxTokens);
         int total = response.usage().totalTokens();
-        if (total > maxTokens) {
+        if (total > liveMax) {
             return new GuardrailDecision.Block("guardrail_violation",
-                    "response exceeds the " + maxTokens + " token limit (" + total + ")");
+                    "response exceeds the " + liveMax + " token limit (" + total + ")");
         }
         return GuardrailDecision.ALLOW;
     }
