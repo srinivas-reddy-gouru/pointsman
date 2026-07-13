@@ -89,9 +89,9 @@ function GlobalGuardrails() {
 
   return (
     <div className="pb-16">
-      <div className="mx-auto max-w-[640px] text-center">
-        <h1 className="text-[21px] font-semibold tracking-[-0.01em] text-ink">Guardrails</h1>
-        <p className="mt-2 text-[13.5px] leading-relaxed text-ink-soft">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-ink">Guardrails</h1>
+        <p className="mt-1 max-w-3xl text-sm leading-relaxed text-ink-soft">
           One request, flowing top to bottom through the chain.{" "}
           <b className="font-semibold text-ink">enforce</b> gates can stop it;{" "}
           <b className="font-semibold text-ink">monitor</b> gates watch and log, never block; a{" "}
@@ -261,7 +261,7 @@ function GateCard({ name, v, onSave, saved }: {
             <span aria-hidden className={cn("size-2 flex-none rounded-full",
               ghost ? "bg-[#dfe2ea]"
                 : v.mode === "enforce" ? "bg-primary" : "bg-white shadow-[inset_0_0_0_1.5px_var(--color-primary)]")} />
-            <span className={cn("font-data text-[13px] font-semibold", ghost ? "text-ink-soft" : "text-ink")}>{name}</span>
+            <span className={cn("text-[13px] font-semibold", ghost ? "text-ink-soft" : "text-ink")}>{name}</span>
             {ghost
               ? <><span className="rounded-full bg-[#f2f3f6] px-2 py-0.5 text-[10px] font-medium text-ink-faint">disabled</span>
                   <span className="rounded-full border border-[var(--color-blue-soft)] bg-white px-2 py-0.5 text-[10px] font-semibold text-primary-deep">{v.mode}</span></>

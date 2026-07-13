@@ -67,9 +67,9 @@ export default function TenantGuardrails({ orgId }: { orgId: string }) {
 
   return (
     <div className="mx-auto max-w-[720px] pb-16">
-      <div className="text-center">
-        <h1 className="text-[21px] font-semibold tracking-[-0.01em] text-ink">Your guardrails</h1>
-        <p className="mx-auto mt-2 max-w-[560px] text-[13.5px] leading-relaxed text-ink-soft">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-ink">Your guardrails</h1>
+        <p className="mt-1 max-w-2xl text-sm leading-relaxed text-ink-soft">
           You start from your operator's baseline — the <b className="text-ink">floor</b> — and can
           only make a rule <b className="text-ink">stricter</b>, never looser. A rule the operator{" "}
           <b className="text-ink">enforces</b> you can match or exceed but not switch off; a rule
@@ -142,7 +142,7 @@ function TenantCard({ r, onSave, saved }: {
           ghost ? "bg-[#dfe2ea]"
             : eff.mode === "enforce" ? "bg-primary"
               : "bg-white shadow-[inset_0_0_0_1.5px_var(--color-primary)]")} />
-        <span className={cn("font-data text-[13px] font-semibold", ghost ? "text-ink-soft" : "text-ink")}>
+        <span className={cn("text-[13px] font-semibold", ghost ? "text-ink-soft" : "text-ink")}>
           {r.rule}
         </span>
         {/* the effective badge — the truth of what runs for this org */}
