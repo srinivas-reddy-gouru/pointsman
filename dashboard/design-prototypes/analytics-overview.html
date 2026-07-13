@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Analytics — Overview (reference prototype)</title>
+<style>
+  /* ── the locked tokens (Geist → Inter/mono stand-ins for this standalone file) ── */
+  :root{
+    --ground:#ffffff; --surface:#fafbfc; --hairline:#e9ebf0;
+    --ink:#0a0a0a; --ink-soft:#5a5e6e; --ink-faint:#8f93a3;
+    --primary:#3565f0; --primary-deep:#2b55d9; --primary-wash:#eef3fe;
+    --blue-soft:#a9c3fb;
+    --ok:#17b389; --ok-wash:#e7f7f2; --danger:#e5484d; --danger-wash:#fdeeee; --warn:#e8a13c;
+    --radius:12px;
+    --shadow:0 1px 2px rgb(20 24 60 / .04), 0 10px 28px -18px rgb(40 50 120 / .14);
+    --sans:'Inter',system-ui,-apple-system,sans-serif;
+    --mono:ui-monospace,'SF Mono','Cascadia Mono',Menlo,monospace;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{background:var(--ground);color:var(--ink);font-family:var(--sans);font-size:14px;
+       -webkit-font-smoothing:antialiased}
+  .num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+
+  /* ── frame ── */
+  .app{display:grid;grid-template-columns:220px 1fr;min-height:100vh}
+  .side{border-right:1px solid var(--hairline);padding:20px 12px;background:var(--ground)}
+  .brand{display:flex;align-items:center;gap:8px;font-weight:650;font-size:15px;padding:0 10px 18px}
+  .brand .mark{width:22px;height:22px;border-radius:7px;border:2px solid var(--primary);
+    display:inline-flex;align-items:center;justify-content:center}
+  .brand .mark::after{content:'';width:6px;height:6px;border-radius:2px;background:var(--primary)}
+  .nav-sec{font-size:10.5px;letter-spacing:.09em;color:var(--ink-faint);font-weight:600;
+    padding:14px 10px 6px;text-transform:uppercase}
+  .nav-item{padding:7px 10px;border-radius:8px;color:var(--ink-soft);font-size:13.5px;cursor:pointer}
+  .nav-item:hover{background:var(--surface)}
+  .nav-item.active{background:var(--primary-wash);color:var(--primary-deep);font-weight:550;
+    box-shadow:0 0 0 1px rgb(59 110 246/.10),0 2px 12px -4px rgb(116 199 255/.40),0 4px 16px -6px rgb(161 119 255/.25)}
+  .main{position:relative;padding:26px 32px 48px;max-width:1240px}
+  .main::before{content:'';position:absolute;inset:0 0 auto 0;height:2px;
+    background:linear-gradient(90deg,#74c7ff33,#5fe3c033 45%,#a177ff33);pointer-events:none}
+
+  /* ── toolbar ── */
+  .toolbar{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:18px}
+  h1{font-size:21px;font-weight:650;letter-spacing:-.01em}
+  .sub{color:var(--ink-faint);font-size:13px;margin-top:3px}
+  .controls{display:flex;gap:10px;align-items:center}
+  .select{border:1px solid var(--hairline);border-radius:9px;padding:7px 12px;font-size:13px;
+    color:var(--ink);background:var(--ground);display:flex;gap:6px;align-items:center;cursor:pointer}
+  .select b{font-weight:550}
+  .seg{display:flex;border:1px solid var(--hairline);border-radius:9px;overflow:hidden}
+  .seg span{padding:7px 13px;font-size:12.5px;color:var(--ink-soft);cursor:pointer;font-weight:500}
+  .seg span+span{border-left:1px solid var(--hairline)}
+  .seg .on{background:var(--primary-wash);color:var(--primary-deep);font-weight:600}
+  .tabs{display:flex;gap:22px;border-bottom:1px solid var(--hairline);margin-bottom:20px}
+  .tab{padding:9px 2px;font-size:13.5px;color:var(--ink-soft);cursor:pointer}
+  .tab.on{color:var(--primary-deep);font-weight:560;box-shadow:inset 0 -2px 0 var(--primary)}
+
+  /* ── grid & cards ── */
+  .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:16px}
+  .card{background:var(--ground);border:1px solid var(--hairline);border-radius:var(--radius);
+    box-shadow:var(--shadow);padding:18px 20px 14px;grid-column:span 12}
+  .kpi{grid-column:span 12}
+  @media(min-width:900px){.kpi{grid-column:span 4}}
+  @media(min-width:1150px){.kpi{grid-column:span 2}.kpi:first-child{grid-column:span 4}}
+  .co-8{grid-column:span 12}.co-4{grid-column:span 12}.co-6{grid-column:span 12}
+  @media(min-width:1000px){.co-8{grid-column:span 8}.co-4{grid-column:span 4}.co-6{grid-column:span 6}}
+
+  /* ── the ONE kpi anatomy: eyebrow · number · delta chip · sparkline ── */
+  .eyebrow{font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;font-weight:600;
+    color:var(--ink-faint)}
+  .kpi .big{font-size:27px;font-weight:640;letter-spacing:-.015em;margin:7px 0 6px}
+  .chip{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:560;
+    border-radius:20px;padding:2.5px 9px}
+  .chip .vs{font-weight:450;color:var(--ink-faint)}
+  .chip.up-good{background:var(--ok-wash);color:#0c8a67}
+  .chip.down-good{background:var(--ok-wash);color:#0c8a67}
+  .chip.up-bad{background:var(--danger-wash);color:#c4373d}
+  .chip.flat{background:var(--surface);color:var(--ink-soft)}
+  .spark{margin-top:10px;height:30px;width:100%}
+
+  /* ── the differentiator strip (the signature — one quiet sentence) ── */
+  .strip{grid-column:span 12;display:flex;align-items:center;gap:10px;padding:11px 18px;
+    border:1px solid var(--hairline);border-radius:var(--radius);background:
+    linear-gradient(90deg,#f4f9ff, #f3fcf9 55%, #faf7ff);font-size:13px;color:var(--ink-soft)}
+  .strip b{color:var(--ink);font-weight:560}
+  .strip .dot{width:6px;height:6px;border-radius:50%;background:var(--primary);flex:none}
+
+  /* ── panels ── */
+  .panel-head{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:12px}
+  .panel-head .eyebrow{font-size:11px}
+  .legend{display:flex;gap:14px;font-size:11.5px;color:var(--ink-soft)}
+  .legend i{display:inline-block;width:8px;height:8px;border-radius:2.5px;margin-right:5px;vertical-align:0}
+  .kfig{font-family:var(--mono);font-variant-numeric:tabular-nums;color:var(--primary-deep);
+    font-size:12px;font-weight:560}
+  .axis{font-family:var(--mono);font-size:10px;fill:var(--ink-faint)}
+
+  /* ── table ── */
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  thead th{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-faint);
+    font-weight:600;text-align:right;padding:4px 12px 10px;border-bottom:1px solid var(--hairline)}
+  thead th:first-child{text-align:left;padding-left:2px}
+  tbody td{padding:11px 12px;border-bottom:1px solid var(--hairline);text-align:right;
+    font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:12.5px;color:var(--ink)}
+  tbody tr:last-child td{border-bottom:none}
+  tbody tr:hover td{background:var(--surface)}
+  td.model{text-align:left;font-family:var(--sans);font-weight:550;padding-left:2px;font-size:13px}
+  td.model small{display:block;color:var(--ink-faint);font-weight:450;font-size:11px;margin-top:1px;
+    font-family:var(--mono)}
+  .okpct{color:#0c8a67}.badpct{color:#c4373d}
+  .share{position:relative;display:block;margin-top:5px;height:3px;border-radius:2px;
+    background:var(--hairline);overflow:hidden}
+  .share i{position:absolute;inset:0 auto 0 0;background:var(--primary);border-radius:2px}
+  .rowspark{vertical-align:middle}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- ───────────── sidebar (context only) ───────────── -->
+  <aside class="side">
+    <div class="brand"><span class="mark"></span> Gateway</div>
+    <div class="nav-sec">Connect</div>
+    <div class="nav-item">Providers</div><div class="nav-item">Models</div><div class="nav-item">API keys</div>
+    <div class="nav-sec">Observe</div>
+    <div class="nav-item">Overview</div>
+    <div class="nav-item active">Analytics</div>
+    <div class="nav-item">Requests</div>
+    <div class="nav-sec">Admin</div>
+    <div class="nav-item">Organizations</div><div class="nav-item">Audit log</div>
+  </aside>
+
+  <!-- ───────────── main ───────────── -->
+  <main class="main">
+    <div class="toolbar">
+      <div>
+        <h1>Analytics</h1>
+        <div class="sub">Your organization's traffic, from the usage ledger — no external backend required.</div>
+      </div>
+      <div class="controls">
+        <div class="select"><b>Acme Corp</b> ▾</div>
+        <div class="seg"><span>24h</span><span class="on">7d</span><span>30d</span></div>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <div class="tab on">Overview</div><div class="tab">Models</div>
+      <div class="tab">Cache</div><div class="tab">Errors</div>
+    </div>
+
+    <div class="grid">
+
+      <!-- ── KPI strip: ONE anatomy × 5 ── -->
+      <div class="card kpi">
+        <div class="eyebrow">Requests</div>
+        <div class="big num">48.2K</div>
+        <span class="chip up-good">▲ 12.4% <span class="vs">vs prior 7d</span></span>
+        <svg class="spark" viewBox="0 0 220 30" preserveAspectRatio="none">
+          <defs><linearGradient id="g1" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#3565f0" stop-opacity=".18"/><stop offset="1" stop-color="#3565f0" stop-opacity="0"/></linearGradient></defs>
+          <path d="M0,24 C20,22 34,18 52,19 S86,25 104,20 138,8 158,10 200,15 220,7" fill="none" stroke="#3565f0" stroke-width="1.8"/>
+          <path d="M0,24 C20,22 34,18 52,19 S86,25 104,20 138,8 158,10 200,15 220,7 L220,30 L0,30 Z" fill="url(#g1)"/>
+        </svg>
+      </div>
+
+      <div class="card kpi">
+        <div class="eyebrow">Success</div>
+        <div class="big num">99.2%</div>
+        <span class="chip flat">— steady</span>
+        <svg class="spark" viewBox="0 0 220 30" preserveAspectRatio="none">
+          <path d="M0,9 L30,9 L60,10 L90,8 L120,12 L150,9 L180,9 L220,8" fill="none" stroke="#17b389" stroke-width="1.8"/>
+        </svg>
+      </div>
+
+      <div class="card kpi">
+        <div class="eyebrow">Spend</div>
+        <div class="big num">$384.60</div>
+        <span class="chip up-bad">▲ 8.9% <span class="vs">vs prior 7d</span></span>
+        <svg class="spark" viewBox="0 0 220 30" preserveAspectRatio="none">
+          <path d="M0,25 C30,24 50,21 75,20 S120,17 145,14 190,10 220,9" fill="none" stroke="#3565f0" stroke-width="1.8"/>
+        </svg>
+      </div>
+
+      <div class="card kpi">
+        <div class="eyebrow">P95 latency</div>
+        <div class="big num">912<span style="font-size:15px;color:var(--ink-soft)"> ms</span></div>
+        <span class="chip down-good">▼ 6.2% <span class="vs">vs prior 7d</span></span>
+        <svg class="spark" viewBox="0 0 220 30" preserveAspectRatio="none">
+          <path d="M0,8 C30,10 55,14 80,13 S130,18 160,19 200,22 220,21" fill="none" stroke="#3565f0" stroke-width="1.8"/>
+        </svg>
+      </div>
+
+      <div class="card kpi">
+        <div class="eyebrow">Tokens</div>
+        <div class="big num">61.4M</div>
+        <span class="chip up-good">▲ 10.1% <span class="vs">vs prior 7d</span></span>
+        <svg class="spark" viewBox="0 0 220 30" preserveAspectRatio="none">
+          <path d="M0,23 C25,22 45,20 70,19 S115,15 140,13 195,9 220,8" fill="none" stroke="#3565f0" stroke-width="1.8"/>
+        </svg>
+      </div>
+
+      <!-- ── the signature: one quiet sentence no other gateway can say ── -->
+      <div class="strip"><span class="dot"></span>
+        <span>This week the cache paid back <b>~$3.84</b> and saved <b>21 min</b> of cumulative latency
+        · the router made <b class="num">1,240</b> learning decisions across <b class="num">5</b> models.</span>
+      </div>
+
+      <!-- ── hero: requests over time ── -->
+      <div class="card co-8">
+        <div class="panel-head">
+          <span class="eyebrow">Requests over time</span>
+          <div class="legend">
+            <span><i style="background:#3565f0"></i>served</span>
+            <span><i style="background:#e5484d"></i>failed</span>
+            <span class="kfig">48.2K in 7d</span>
+          </div>
+        </div>
+        <svg viewBox="0 0 760 210" width="100%" style="display:block">
+          <defs><linearGradient id="hero" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#3565f0" stop-opacity=".16"/><stop offset="1" stop-color="#3565f0" stop-opacity="0"/></linearGradient></defs>
+          <g stroke="#eef0f4" stroke-width="1">
+            <line x1="0" y1="40" x2="760" y2="40"/><line x1="0" y1="105" x2="760" y2="105"/><line x1="0" y1="170" x2="760" y2="170"/>
+          </g>
+          <text class="axis" x="0" y="36">12K</text><text class="axis" x="0" y="101">6K</text><text class="axis" x="0" y="166">0</text>
+          <path d="M30,150 C80,142 120,128 170,120 S260,96 320,88 420,60 480,66 580,52 640,58 720,48 745,44"
+                fill="none" stroke="#3565f0" stroke-width="2.2" stroke-linecap="round"/>
+          <path d="M30,150 C80,142 120,128 170,120 S260,96 320,88 420,60 480,66 580,52 640,58 720,48 745,44 L745,170 L30,170 Z"
+                fill="url(#hero)"/>
+          <path d="M30,168 C120,167 240,166 320,167 S480,164 560,166 700,165 745,166"
+                fill="none" stroke="#e5484d" stroke-width="1.4" opacity=".85"/>
+          <circle cx="745" cy="44" r="3.2" fill="#3565f0"/>
+          <circle cx="745" cy="44" r="7" fill="#3565f0" opacity=".15"/>
+          <g class="axis" text-anchor="middle">
+            <text x="60" y="196">Jul 5</text><text x="290" y="196">Jul 8</text>
+            <text x="520" y="196">Jul 10</text><text x="730" y="196">today</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- ── latency band ── -->
+      <div class="card co-4">
+        <div class="panel-head">
+          <span class="eyebrow">Latency</span>
+          <div class="legend"><span><i style="background:#3565f0"></i>p95</span>
+            <span><i style="background:#c6cad6"></i>p50</span></div>
+        </div>
+        <svg viewBox="0 0 340 210" width="100%" style="display:block">
+          <g stroke="#eef0f4" stroke-width="1">
+            <line x1="0" y1="40" x2="340" y2="40"/><line x1="0" y1="105" x2="340" y2="105"/><line x1="0" y1="170" x2="340" y2="170"/>
+          </g>
+          <text class="axis" x="0" y="36">1.2K ms</text><text class="axis" x="0" y="101">600</text><text class="axis" x="0" y="166">0</text>
+          <path d="M20,70 C70,66 110,74 160,70 S250,60 325,64 L325,132 C260,128 200,134 160,132 S70,128 20,130 Z"
+                fill="#3565f0" opacity=".07"/>
+          <path d="M20,70 C70,66 110,74 160,70 S250,60 325,64" fill="none" stroke="#3565f0" stroke-width="2"/>
+          <path d="M20,130 C70,128 110,134 160,132 S250,128 325,128" fill="none" stroke="#c6cad6" stroke-width="1.6"/>
+          <g class="axis" text-anchor="middle">
+            <text x="40" y="196">Jul 5</text><text x="170" y="196">Jul 8</text><text x="305" y="196">today</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- ── spend by model ── -->
+      <div class="card co-6">
+        <div class="panel-head"><span class="eyebrow">Spend by model</span><span class="kfig">$384.60 total</span></div>
+        <svg viewBox="0 0 560 190" width="100%" style="display:block;font-family:var(--sans)">
+          <g font-size="12" fill="#0a0a0a">
+            <text x="0" y="22">gpt-4o</text>
+            <text x="0" y="58">claude-sonnet-4-5</text>
+            <text x="0" y="94">deepseek-chat</text>
+            <text x="0" y="130">llama-3.3-70b</text>
+            <text x="0" y="166">gemini-2.0-flash</text>
+          </g>
+          <g>
+            <rect x="150" y="12" width="330" height="12" rx="4" fill="#3565f0"/>
+            <rect x="150" y="48" width="220" height="12" rx="4" fill="#3565f0" opacity=".78"/>
+            <rect x="150" y="84" width="120" height="12" rx="4" fill="#3565f0" opacity=".56"/>
+            <rect x="150" y="120" width="72" height="12" rx="4" fill="#3565f0" opacity=".40"/>
+            <rect x="150" y="156" width="38" height="12" rx="4" fill="#3565f0" opacity=".28"/>
+          </g>
+          <g font-size="11.5" fill="#5a5e6e" font-family="ui-monospace,monospace">
+            <text x="488" y="22">$171.20</text><text x="378" y="58">$114.90</text>
+            <text x="278" y="94">$62.30</text><text x="230" y="130">$27.10</text><text x="196" y="166">$9.10</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- ── tokens in / out ── -->
+      <div class="card co-6">
+        <div class="panel-head">
+          <span class="eyebrow">Tokens</span>
+          <div class="legend"><span><i style="background:#2b55d9"></i>in · 42.1M</span>
+            <span><i style="background:#a9c3fb"></i>out · 19.3M</span></div>
+        </div>
+        <svg viewBox="0 0 560 190" width="100%" style="display:block">
+          <g stroke="#eef0f4" stroke-width="1"><line x1="0" y1="30" x2="560" y2="30"/>
+            <line x1="0" y1="95" x2="560" y2="95"/><line x1="0" y1="160" x2="560" y2="160"/></g>
+          <text class="axis" x="0" y="26">12M</text><text class="axis" x="0" y="91">6M</text><text class="axis" x="0" y="156">0</text>
+          <!-- 7 day-buckets, stacked: in (deep) under, out (soft) on top -->
+          <g>
+            <rect x="60"  y="118" width="34" height="42" rx="3" fill="#2b55d9"/><rect x="60"  y="100" width="34" height="18" rx="3" fill="#a9c3fb"/>
+            <rect x="126" y="110" width="34" height="50" rx="3" fill="#2b55d9"/><rect x="126" y="90"  width="34" height="20" rx="3" fill="#a9c3fb"/>
+            <rect x="192" y="104" width="34" height="56" rx="3" fill="#2b55d9"/><rect x="192" y="82"  width="34" height="22" rx="3" fill="#a9c3fb"/>
+            <rect x="258" y="92"  width="34" height="68" rx="3" fill="#2b55d9"/><rect x="258" y="66"  width="34" height="26" rx="3" fill="#a9c3fb"/>
+            <rect x="324" y="86"  width="34" height="74" rx="3" fill="#2b55d9"/><rect x="324" y="58"  width="34" height="28" rx="3" fill="#a9c3fb"/>
+            <rect x="390" y="96"  width="34" height="64" rx="3" fill="#2b55d9"/><rect x="390" y="72"  width="34" height="24" rx="3" fill="#a9c3fb"/>
+            <rect x="456" y="78"  width="34" height="82" rx="3" fill="#2b55d9"/><rect x="456" y="46"  width="34" height="32" rx="3" fill="#a9c3fb"/>
+          </g>
+          <g class="axis" text-anchor="middle">
+            <text x="77" y="182">Jul 5</text><text x="275" y="182">Jul 8</text><text x="473" y="182">Jul 11</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- ── the workhorse: group-by table ── -->
+      <div class="card" style="padding-bottom:6px">
+        <div class="panel-head" style="margin-bottom:8px">
+          <span class="eyebrow">By model</span>
+          <div class="select" style="padding:5px 10px;font-size:12px">Group by <b>Model</b> ▾</div>
+        </div>
+        <table>
+          <thead><tr>
+            <th>Model</th><th style="width:110px">Trend</th><th>Requests</th><th>Success</th>
+            <th>Tokens in</th><th>Tokens out</th><th>Spend</th><th>P95</th>
+          </tr></thead>
+          <tbody>
+            <tr>
+              <td class="model">gpt-4o<small>openai</small></td>
+              <td class="rowspark"><svg width="90" height="22" viewBox="0 0 90 22"><path d="M0,16 C15,15 25,12 40,11 S70,7 90,5" fill="none" stroke="#3565f0" stroke-width="1.5"/></svg></td>
+              <td>18.4K</td><td class="okpct">99.6%</td><td>16.2M</td><td>7.1M</td>
+              <td>$171.20<span class="share"><i style="width:45%"></i></span></td><td>1,040 ms</td>
+            </tr>
+            <tr>
+              <td class="model">claude-sonnet-4-5<small>anthropic</small></td>
+              <td class="rowspark"><svg width="90" height="22" viewBox="0 0 90 22"><path d="M0,14 C18,14 30,11 45,12 S72,9 90,8" fill="none" stroke="#3565f0" stroke-width="1.5"/></svg></td>
+              <td>11.9K</td><td class="okpct">99.4%</td><td>11.8M</td><td>5.6M</td>
+              <td>$114.90<span class="share"><i style="width:30%"></i></span></td><td>1,180 ms</td>
+            </tr>
+            <tr>
+              <td class="model">deepseek-chat<small>deepseek</small></td>
+              <td class="rowspark"><svg width="90" height="22" viewBox="0 0 90 22"><path d="M0,17 C20,16 32,13 48,12 S75,10 90,9" fill="none" stroke="#3565f0" stroke-width="1.5"/></svg></td>
+              <td>9.6K</td><td class="okpct">99.1%</td><td>8.4M</td><td>4.0M</td>
+              <td>$62.30<span class="share"><i style="width:16%"></i></span></td><td>760 ms</td>
+            </tr>
+            <tr>
+              <td class="model">llama-3.3-70b<small>groq</small></td>
+              <td class="rowspark"><svg width="90" height="22" viewBox="0 0 90 22"><path d="M0,12 C18,13 32,15 48,14 S72,12 90,12" fill="none" stroke="#3565f0" stroke-width="1.5"/></svg></td>
+              <td>6.1K</td><td class="badpct">96.8%</td><td>4.4M</td><td>2.1M</td>
+              <td>$27.10<span class="share"><i style="width:7%"></i></span></td><td>310 ms</td>
+            </tr>
+            <tr>
+              <td class="model">gemini-2.0-flash<small>gemini-compat</small></td>
+              <td class="rowspark"><svg width="90" height="22" viewBox="0 0 90 22"><path d="M0,15 C20,15 35,14 50,13 S75,12 90,11" fill="none" stroke="#3565f0" stroke-width="1.5"/></svg></td>
+              <td>2.2K</td><td class="okpct">99.8%</td><td>1.3M</td><td>0.5M</td>
+              <td>$9.10<span class="share"><i style="width:2.5%"></i></span></td><td>420 ms</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+    </div>
+  </main>
+</div>
+</body>
+</html>

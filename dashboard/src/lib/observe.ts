@@ -91,17 +91,28 @@ export type AnalyticsWindow = "24h" | "7d" | "30d";
 
 export interface AnalyticsPoint {
   t: number; requests: number; failures: number; spend: number; tokens: number;
+  /** success-only split for the stacked tokens panel */
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  /** null = no measured latency in the bucket (pre-V14) — a gap, never 0. */
+  mean_latency_ms?: number | null;
+  p50_latency_ms?: number | null;
+  p95_latency_ms?: number | null;
+}
+
+export interface AnalyticsTotals {
+  requests: number; failures: number; success_rate_pct: number | null;
+  spend: number; tokens: number;
+  mean_latency_ms: number | null; p95_latency_ms: number | null;
 }
 
 export interface AnalyticsOverview {
   window_hours: number;
   bucket_unit: string;
   series: AnalyticsPoint[];
-  totals: {
-    requests: number; failures: number; success_rate_pct: number | null;
-    spend: number; tokens: number;
-    mean_latency_ms: number | null; p95_latency_ms: number | null;
-  };
+  totals: AnalyticsTotals;
+  /** B.1: the same-length window immediately before — null when it had no traffic (no delta). */
+  prior_totals: AnalyticsTotals | null;
 }
 
 export interface GroupRow {
@@ -110,6 +121,8 @@ export interface GroupRow {
   prompt_tokens: number; completion_tokens: number; cost: number;
   avg_tokens: number | null; mean_latency_ms: number | null; p95_latency_ms: number | null;
   last_seen: string;
+  /** B.1: per-group request trend, [epochSec, count] pairs — the inline sparkline. */
+  spark: [number, number][];
 }
 
 export interface CacheAnalytics {

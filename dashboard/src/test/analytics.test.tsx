@@ -20,17 +20,39 @@ function json(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
+const SERIES = [
+  { t: 1760000000, requests: 10, failures: 1, spend: 0.05, tokens: 300,
+    prompt_tokens: 150, completion_tokens: 150, mean_latency_ms: 120, p50_latency_ms: 90, p95_latency_ms: 480 },
+  { t: 1760003600, requests: 52, failures: 0, spend: 0.06, tokens: 340,
+    prompt_tokens: 170, completion_tokens: 170, mean_latency_ms: 130, p50_latency_ms: 95, p95_latency_ms: 470 },
+];
 const OVERVIEW = {
   window_hours: 24, bucket_unit: "hour",
-  series: [{ t: 1760000000, requests: 10, failures: 1, spend: 0.05, tokens: 300 }],
-  totals: { requests: 10, failures: 1, success_rate_pct: 90, spend: 0.05, tokens: 300,
+  series: SERIES,
+  totals: { requests: 62, failures: 1, success_rate_pct: 90, spend: 0.05, tokens: 300,
             mean_latency_ms: 120.4, p95_latency_ms: 480.2 },
+  prior_totals: null as unknown,   // empty prior window → NO chips (the honesty pin)
+};
+// a MEANINGFUL prior (requests ≥ 10): every chip renders its percentage with the ruled
+// direction — requests ▲ ok, success ▼ danger, spend ▲ danger, p95 ▲ danger, tokens ▲ ok.
+const OVERVIEW_WITH_PRIOR = {
+  ...OVERVIEW,
+  prior_totals: { requests: 31, failures: 0, success_rate_pct: 95, spend: 0.025, tokens: 150,
+                  mean_latency_ms: 100, p95_latency_ms: 400 },
+};
+// THE PIN: a tiny prior (3 requests) makes every ratio absurd — chips must say
+// "new traffic window", never a bare huge percentage ("1975%" can never render again).
+const OVERVIEW_TINY_PRIOR = {
+  ...OVERVIEW,
+  prior_totals: { requests: 3, failures: 0, success_rate_pct: 100, spend: 0.002, tokens: 20,
+                  mean_latency_ms: null, p95_latency_ms: null },
 };
 const EMPTY_OVERVIEW = { ...OVERVIEW, series: [], totals: { ...OVERVIEW.totals, requests: 0 } };
 const GROUP_MODEL = [{
   value: "gpt-4o", requests: 8, failures: 1, success_rate_pct: 87.5,
   prompt_tokens: 150, completion_tokens: 150, cost: 0.05, avg_tokens: 42.9,
   mean_latency_ms: 120, p95_latency_ms: 480, last_seen: "2026-07-12T10:00:00Z",
+  spark: [[1760000000, 4], [1760003600, 4]],
 }];
 const GROUP_KEY = [{ ...GROUP_MODEL[0], value: "6527275f-8285-4696-b37e-5b0af36aecc9" }];
 const CACHE = {
@@ -39,6 +61,13 @@ const CACHE = {
   series: [{ t: 1760000000, hits: 4, misses: 6 }],
   saved_estimate_usd: 0.1234,
 };
+const MODELS = [{
+  id: "m1", provider_name: "mockai", model_id: "gpt-4o", aliases: [],
+  input_per1k: 0.005, output_per1k: 0.015, context_window: null, max_output: null,
+  capabilities: null, fallback_model: null, routing_patterns: null, enabled: true,
+  deprecated_at: null, tags: null, lifecycle: "ACTIVE", retirement_date: null,
+  successor_model: null, family: null, created_at: "2026-07-01T00:00:00Z", updated_at: "2026-07-01T00:00:00Z",
+}];
 const KEYS = [{
   id: "6527275f-8285-4696-b37e-5b0af36aecc9", key_prefix: "a5d6d9d5", label: "checkout-bot",
   allowed_models: [], budget_usd: null, rate_limit_rpm: null, rate_limit_tpm: null,
@@ -54,6 +83,7 @@ function stub(overview = OVERVIEW) {
     if (url.includes("/analytics/errors")) return Promise.resolve(json(200,
       { series: [], by_type: [{ key: "rate_limit_exceeded", count: 3 }], by_status: [{ key: "429", count: 3 }], by_model: [{ key: "gpt-4o", count: 3 }] }));
     if (url.includes("/admin/organizations") && url.includes("/keys")) return Promise.resolve(json(200, KEYS));
+    if (url.includes("/admin/registry/models")) return Promise.resolve(json(200, MODELS));
     return Promise.resolve(json(200, []));
   });
 }
@@ -74,9 +104,10 @@ describe("the Analytics tabs", () => {
   it("Overview renders the totals + the group-by workhorse from shaped data", async () => {
     renderPage();
     expect(await screen.findByText("90.0%")).toBeInTheDocument();       // success rate
-    expect(screen.getByText("$0.0500")).toBeInTheDocument();            // spend
-    expect(screen.getByText("480 ms")).toBeInTheDocument();             // p95
-    expect(await screen.findByText("gpt-4o")).toBeInTheDocument();      // the table
+    const values = screen.getAllByTestId("kpi-value").map((el) => el.textContent);
+    expect(values).toContain("$0.050");                                 // spend (compact)
+    expect(values).toContain("480 ms");                                 // p95 number + spaced unit
+    expect((await screen.findAllByText("gpt-4o")).length).toBeGreaterThan(0);   // the table
   });
 
   it("an empty window renders the honest empty state, never broken charts", async () => {
@@ -91,11 +122,12 @@ describe("the Analytics tabs", () => {
     renderPage();
     const user = userEvent.setup();
     await user.click(await screen.findByRole("tab", { name: /cache/i }));
-    expect(await screen.findByText("~$0.1234")).toBeInTheDocument();
+    expect(await screen.findByText("~$0.123")).toBeInTheDocument();
     expect(screen.getByTestId("cache-estimate-label"))
         .toHaveTextContent(/estimated at current prices/i);
-    // the estimate-free number: miss mean − hit mean = 234ms
-    expect(screen.getByText("234 ms")).toBeInTheDocument();
+    // the estimate-free number: miss mean − hit mean = 234ms (number + spaced unit)
+    const values = screen.getAllByTestId("kpi-value").map((el) => el.textContent);
+    expect(values).toContain("234 ms");
   });
 
   it("Errors: the breakdown carries the grammar", async () => {
@@ -107,12 +139,61 @@ describe("the Analytics tabs", () => {
 
   it("the key dimension renders label + prefix, never a raw UUID", async () => {
     renderPage();
-    await screen.findByText("gpt-4o");
+    await screen.findAllByText("gpt-4o");
     const user = userEvent.setup();
     await user.click(screen.getByLabelText(/group by/i));
     await user.click(await screen.findByRole("option", { name: /api key/i }));
     expect(await screen.findByText(/checkout-bot · a5d6d9d5…/)).toBeInTheDocument();
     expect(screen.queryByText("6527275f-8285-4696-b37e-5b0af36aecc9")).not.toBeInTheDocument();
+  });
+
+  it("chips: an EMPTY prior window renders NO chips — never '+\u221e%'", async () => {
+    renderPage();   // OVERVIEW carries prior_totals: null
+    await screen.findByText("90.0%");
+    expect(screen.queryAllByTestId("delta-chip")).toHaveLength(0);
+  });
+
+  it("chips THE PIN: a tiny prior renders 'new traffic window' on every card — never a bare huge %", async () => {
+    stub(OVERVIEW_TINY_PRIOR);
+    renderPage();   // prior has 3 requests; current 62 → a bare chip would scream "1966%"
+    await screen.findByText("90.0%");
+    const chips = screen.getAllByTestId("delta-chip");
+    expect(chips).toHaveLength(5);
+    for (const c of chips) {
+      expect(c).toHaveTextContent("new traffic window");
+      expect(c.textContent).not.toMatch(/%/);
+    }
+  });
+
+  it("chip direction semantics (prototype-ruled): requests/tokens \u25b2 ok, spend/p95 \u25b2 danger, success \u25bc danger", async () => {
+    stub(OVERVIEW_WITH_PRIOR);
+    renderPage();
+    await screen.findByText("90.0%");
+    const chips = screen.getAllByTestId("delta-chip");
+    // card order: requests, success, spend, p95, tokens
+    expect(chips).toHaveLength(5);
+    expect(chips[0].dataset.tone).toContain("ok");        // requests UP (62 vs 31): good
+    expect(chips[1].dataset.tone).toContain("danger");    // success DOWN (90 vs 95): bad
+    expect(chips[2].dataset.tone).toContain("danger");    // spend UP (0.05 vs 0.025): bad
+    expect(chips[3].dataset.tone).toContain("danger");    // p95 UP (480 vs 400): bad
+    expect(chips[4].dataset.tone).toContain("ok");        // tokens UP (300 vs 150): good
+  });
+
+  it("the differentiator strip: ledger-true, and the payback carries its 'est.' label", async () => {
+    renderPage();
+    await screen.findByText("90.0%");
+    const strip = await screen.findByTestId("differentiator-strip");
+    expect(strip).toHaveTextContent(/est\. at current prices/);   // the ~ label rule, inline
+    expect(strip).toHaveTextContent(/model/);                      // the org-scoped tail
+    expect(strip.textContent).not.toMatch(/learning decisions/);   // decision counts are NOT org-scopable
+  });
+
+  it("the workhorse table splits tokens in/out (prototype columns)", async () => {
+    renderPage();
+    await screen.findAllByText("gpt-4o");
+    expect(screen.getByRole("columnheader", { name: "Tokens in" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Tokens out" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Trend" })).toBeInTheDocument();
   });
 
   it("color discipline: the one blue for data; aurora never (the P4b pin, extended)", async () => {

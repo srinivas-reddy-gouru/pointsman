@@ -58,11 +58,19 @@ public class ObserveAnalyticsController {
                                      @RequestParam(required = false) String window) {
         Window w = Window.of(window);
         Totals t = analytics.totals(org, w.from());
+        // B.1: the SAME-length window immediately before — the Stripe-card deltas' baseline.
+        // The frontend renders NO delta when the prior window is empty (honest absence).
+        Instant priorFrom = w.from().minus(w.hours(), ChronoUnit.HOURS);
+        Totals p = analytics.totals(org, priorFrom, w.from());
         return new OverviewResponse(w.hours(), w.unit(),
                 analytics.overviewSeries(org, w.from(), w.unit()).stream().map(SeriesPoint::from).toList(),
-                new TotalsDto(t.requests(), t.failures(),
-                        t.requests() == 0 ? null : (1 - (double) t.failures() / t.requests()) * 100,
-                        t.spend(), t.tokens(), t.meanLatencyMs(), t.p95LatencyMs()));
+                toDto(t), p.requests() == 0 ? null : toDto(p));
+    }
+
+    private static TotalsDto toDto(Totals t) {
+        return new TotalsDto(t.requests(), t.failures(),
+                t.requests() == 0 ? null : (1 - (double) t.failures() / t.requests()) * 100,
+                t.spend(), t.tokens(), t.meanLatencyMs(), t.p95LatencyMs());
     }
 
     @GetMapping("/groupby")
@@ -71,7 +79,10 @@ public class ObserveAnalyticsController {
                                      @RequestParam(required = false) String window,
                                      @RequestParam(defaultValue = "model") String dimension) {
         Window w = Window.of(window);
-        return analytics.groupBy(org, w.from(), dimension).stream().map(GroupRowDto::from).toList();
+        var sparks = analytics.groupSparklines(org, w.from(), w.unit(), dimension);
+        return analytics.groupBy(org, w.from(), dimension).stream()
+                .map(r -> GroupRowDto.from(r, sparks.get(r.value())))
+                .toList();
     }
 
     @GetMapping("/cache")
@@ -105,9 +116,17 @@ public class ObserveAnalyticsController {
 
     // ── shaped DTOs (snake_case) ───────────────────────────────────────────────
 
-    public record SeriesPoint(long t, long requests, long failures, BigDecimal spend, long tokens) {
+    public record SeriesPoint(long t, long requests, long failures, BigDecimal spend, long tokens,
+                              @JsonProperty("prompt_tokens") long promptTokens,
+                              @JsonProperty("completion_tokens") long completionTokens,
+                              /** null when the bucket has no measured latency (pre-V14) — a gap, not 0. */
+                              @JsonProperty("mean_latency_ms") Double meanLatencyMs,
+                              @JsonProperty("p50_latency_ms") Double p50LatencyMs,
+                              @JsonProperty("p95_latency_ms") Double p95LatencyMs) {
         static SeriesPoint from(Bucket b) {
-            return new SeriesPoint(b.t().getEpochSecond(), b.requests(), b.failures(), b.spend(), b.tokens());
+            return new SeriesPoint(b.t().getEpochSecond(), b.requests(), b.failures(), b.spend(), b.tokens(),
+                    b.promptTokens(), b.completionTokens(),
+                    b.meanLatencyMs(), b.p50LatencyMs(), b.p95LatencyMs());
         }
     }
 
@@ -119,7 +138,9 @@ public class ObserveAnalyticsController {
 
     public record OverviewResponse(@JsonProperty("window_hours") int windowHours,
                                    @JsonProperty("bucket_unit") String bucketUnit,
-                                   List<SeriesPoint> series, TotalsDto totals) { }
+                                   List<SeriesPoint> series, TotalsDto totals,
+                                   /** null when the prior window had no traffic — no delta shown. */
+                                   @JsonProperty("prior_totals") TotalsDto priorTotals) { }
 
     public record GroupRowDto(String value, long requests, long failures,
                               @JsonProperty("success_rate_pct") Double successRatePct,
@@ -129,12 +150,15 @@ public class ObserveAnalyticsController {
                               @JsonProperty("avg_tokens") Double avgTokens,
                               @JsonProperty("mean_latency_ms") Double meanLatencyMs,
                               @JsonProperty("p95_latency_ms") Double p95LatencyMs,
-                              @JsonProperty("last_seen") Instant lastSeen) {
-        static GroupRowDto from(GroupRow r) {
+                              @JsonProperty("last_seen") Instant lastSeen,
+                              /** per-group request trend for the inline sparkline (t, v pairs). */
+                              List<long[]> spark) {
+        static GroupRowDto from(GroupRow r, List<long[]> spark) {
             return new GroupRowDto(r.value(), r.requests(), r.failures(),
                     r.requests() == 0 ? null : (1 - (double) r.failures() / r.requests()) * 100,
                     r.promptTokens(), r.completionTokens(), r.cost(), r.avgTokens(),
-                    r.meanLatencyMs(), r.p95LatencyMs(), r.lastSeen());
+                    r.meanLatencyMs(), r.p95LatencyMs(), r.lastSeen(),
+                    spark == null ? List.of() : spark);
         }
     }
 

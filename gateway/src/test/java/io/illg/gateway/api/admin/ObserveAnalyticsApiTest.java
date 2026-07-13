@@ -79,6 +79,14 @@ class ObserveAnalyticsApiTest {
         for (int i = 0; i < 10; i++) {
             save(orgB, "claude-sonnet", 10_000, new BigDecimal("9.000000"), false, 200, null, 9_000L);
         }
+
+        // PRIOR window (B.1): org A had 2 requests ~30h ago; org B had 20 — the delta baseline
+        // must count A's 2, never B's 20 (M-AGG-LEAK's prior-window extension).
+        saveAt(orgA, "gpt-4o", 80, new BigDecimal("0.008000"), 200, hoursAgo(30));
+        saveAt(orgA, "gpt-4o", 90, new BigDecimal("0.009000"), 200, hoursAgo(31));
+        for (int i = 0; i < 20; i++) {
+            saveAt(orgB, "claude-sonnet", 5_000, new BigDecimal("4.000000"), 200, hoursAgo(30));
+        }
     }
 
     // ── the load-bearing one ───────────────────────────────────────────────────
@@ -93,6 +101,13 @@ class ObserveAnalyticsApiTest {
                 .as("6 own rows — org B's 10 must not inflate this").isEqualTo(6);
         assertThat(new BigDecimal(String.valueOf(totals.get("spend"))))
                 .as("own spend only — org B's $90 must not leak in").isEqualByComparingTo("0.06");
+
+        // B.1: the prior window (the delta baseline) is org-scoped too — a leaked prior
+        // corrupts every delta silently. A's prior: exactly the 2 rows seeded ~30h ago.
+        Map<String, Object> prior = (Map<String, Object>) body.get("prior_totals");
+        assertThat(prior).as("prior window exists (A had traffic 30h ago)").isNotNull();
+        assertThat(((Number) prior.get("requests")).longValue())
+                .as("A's 2 prior rows — org B's 20 must not corrupt the baseline").isEqualTo(2);
 
         // and the path contract: a foreign ?org= is 403 (the /admin/usage rule)
         assertThat(rest.withBasicAuth("ta-a", "pw")
@@ -124,6 +139,44 @@ class ObserveAnalyticsApiTest {
         // non-null latencies: 100, 300, 8, 5, 6 → mean 83.8. Coalescing the NULL row to 0
         // would drag it to 69.83 — the mutation's visible signature.
         assertThat(((Number) totals.get("mean_latency_ms")).doubleValue()).isEqualTo(83.8, offset(0.01));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("B.1 latency band: per-BUCKET mean AND p50 obey the same NULL-excluded rule as the totals")
+    void bucketLatencyExcludesNullToo() {
+        // The series carries mean/p50/p95 per bucket for the latency band. Same honesty rule:
+        // the pre-V14 NULL row is a GAP in the bucket, never a zero that drags the lines down.
+        List<Map<String, Object>> series = (List<Map<String, Object>>)
+                get("ta-a", "/admin/observe/analytics/overview?org=" + orgA).get("series");
+        double mean = series.stream()
+                .map(pt -> pt.get("mean_latency_ms")).filter(java.util.Objects::nonNull)
+                .mapToDouble(v -> ((Number) v).doubleValue()).max().orElseThrow();
+        assertThat(mean).as("bucket mean over 100,300,8,5,6 — the NULL row is absent, not 0")
+                .isEqualTo(83.8, offset(0.01));
+        // p50 over {5,6,8,100,300} = 8. Coalescing the NULL row to 0 → {0,5,6,8,100,300} → 7.
+        double p50 = series.stream()
+                .map(pt -> pt.get("p50_latency_ms")).filter(java.util.Objects::nonNull)
+                .mapToDouble(v -> ((Number) v).doubleValue()).max().orElseThrow();
+        assertThat(p50).as("bucket p50 — the NULL row is absent, not a zero (M-COALESCE-BUCKET's p50 arm)")
+                .isEqualTo(8.0, offset(0.01));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("B.1 tokens panel: the per-bucket IN/OUT split is SUCCESS-ONLY, like every money/token sum")
+    void bucketTokenSplitIsSuccessOnly() {
+        List<Map<String, Object>> series = (List<Map<String, Object>>)
+                get("ta-a", "/admin/observe/analytics/overview?org=" + orgA).get("series");
+        long prompt = series.stream().mapToLong(pt -> ((Number) pt.get("prompt_tokens")).longValue()).sum();
+        long completion = series.stream().mapToLong(pt -> ((Number) pt.get("completion_tokens")).longValue()).sum();
+        // the seeded split writes half/half per row; the 429 failure's tokens must not appear
+        Map<String, Object> totals = (Map<String, Object>)
+                get("ta-a", "/admin/observe/analytics/overview?org=" + orgA).get("totals");
+        assertThat(prompt + completion).as("bucket split sums to the success-only total")
+                .isEqualTo(((Number) totals.get("tokens")).longValue());
+        assertThat(prompt).isGreaterThan(0);
+        assertThat(completion).isGreaterThan(0);
     }
 
     @Test
@@ -197,5 +250,25 @@ class ObserveAnalyticsApiTest {
         usageEvents.save(new UsageEvent(org, null, null, UUID.randomUUID(), model, "openai",
                 tokens / 2, tokens - tokens / 2, tokens, cost, hit, null,
                 status, errorType, latencyMs));
+    }
+
+    private static java.time.Instant hoursAgo(int h) {
+        return java.time.Instant.now().minus(h, java.time.temporal.ChronoUnit.HOURS);
+    }
+
+    /** A row back-dated into the PRIOR window (created_at is normally now(); set via reflection —
+     *  the column is updatable=false by design, so the test writes the field pre-persist). */
+    private void saveAt(UUID org, String model, int tokens, BigDecimal cost, int status,
+                        java.time.Instant at) {
+        UsageEvent e = new UsageEvent(org, null, null, UUID.randomUUID(), model, "openai",
+                tokens / 2, tokens - tokens / 2, tokens, cost, false, null, status, null, 100L);
+        try {
+            var f = UsageEvent.class.getDeclaredField("createdAt");
+            f.setAccessible(true);
+            f.set(e, at);
+        } catch (ReflectiveOperationException ex) {
+            throw new IllegalStateException(ex);
+        }
+        usageEvents.save(e);
     }
 }

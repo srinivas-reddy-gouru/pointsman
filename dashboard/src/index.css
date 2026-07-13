@@ -47,6 +47,7 @@
   --color-primary: #3565f0;         /* buttons, active states, focus rings */
   --color-primary-deep: #2b55d9;    /* links on white, hover (6.2:1) */
   --color-primary-wash: #eef3fe;    /* selected/hover fills */
+  --color-blue-soft: #a9c3fb;       /* the OUT half of stacked token bars — data only */
 
   /* ── status (working-page semantics; used sparingly) ── */
   --color-ok: #17b389;

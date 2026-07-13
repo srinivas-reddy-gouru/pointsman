@@ -57,7 +57,9 @@ public class AnalyticsQueryService {
 
     // ── Overview ───────────────────────────────────────────────────────────────
 
-    public record Bucket(Instant t, long requests, long failures, BigDecimal spend, long tokens) { }
+    public record Bucket(Instant t, long requests, long failures, BigDecimal spend, long tokens,
+                         long promptTokens, long completionTokens,
+                         Double meanLatencyMs, Double p50LatencyMs, Double p95LatencyMs) { }
 
     public List<Bucket> overviewSeries(UUID org, Instant from, String unit) {
         return jdbc.query("""
@@ -65,12 +67,20 @@ public class AnalyticsQueryService {
                        count(*) as requests,
                        count(*) filter (where status >= 400) as failures,
                        coalesce(sum(cost_usd) filter (where status < 400), 0) as spend,
-                       coalesce(sum(total_tokens) filter (where status < 400), 0) as tokens
+                       coalesce(sum(total_tokens) filter (where status < 400), 0) as tokens,
+                       coalesce(sum(prompt_tokens) filter (where status < 400), 0) as prompt_tokens,
+                       coalesce(sum(completion_tokens) filter (where status < 400), 0) as completion_tokens,
+                       avg(latency_ms) filter (where latency_ms is not null) as mean_latency,
+                       percentile_cont(0.5) within group (order by latency_ms)
+                           filter (where latency_ms is not null) as p50_latency,
+                       percentile_cont(0.95) within group (order by latency_ms)
+                           filter (where latency_ms is not null) as p95_latency
                 from usage_events
                 where org_id = ? and created_at >= ?
                 group by 1 order by 1""".formatted(unit),
                 (rs, i) -> new Bucket(rs.getTimestamp(1).toInstant(), rs.getLong(2), rs.getLong(3),
-                        rs.getBigDecimal(4), rs.getLong(5)),
+                        rs.getBigDecimal(4), rs.getLong(5), rs.getLong(6), rs.getLong(7),
+                        dbl(rs.getObject(8)), dbl(rs.getObject(9)), dbl(rs.getObject(10))),
                 org, Timestamp.from(from));
     }
 
@@ -78,6 +88,16 @@ public class AnalyticsQueryService {
                          Double meanLatencyMs, Double p95LatencyMs) { }
 
     public Totals totals(UUID org, Instant from) {
+        return totals(org, from, Instant.now().plusSeconds(60));
+    }
+
+    /**
+     * B.1: the bounded {@code [from, to)} shape — called twice per Overview (current window and
+     * the SAME-LENGTH window immediately before, for the Stripe-card deltas). The org predicate
+     * guards BOTH calls: a leaked prior window corrupts every delta silently (M-AGG-LEAK's
+     * prior-window extension).
+     */
+    public Totals totals(UUID org, Instant from, Instant to) {
         return jdbc.queryForObject("""
                 select count(*) as requests,
                        count(*) filter (where status >= 400) as failures,
@@ -87,10 +107,34 @@ public class AnalyticsQueryService {
                        percentile_cont(0.95) within group (order by latency_ms)
                            filter (where latency_ms is not null) as p95_latency
                 from usage_events
-                where org_id = ? and created_at >= ?""",
+                where org_id = ? and created_at >= ? and created_at < ?""",
                 (rs, i) -> new Totals(rs.getLong(1), rs.getLong(2), rs.getBigDecimal(3), rs.getLong(4),
                         dbl(rs.getObject(5)), dbl(rs.getObject(6))),
+                org, Timestamp.from(from), Timestamp.from(to));
+    }
+
+    /**
+     * B.1: per-group request sparklines — ONE query for every group × bucket (never N+1),
+     * joined into the group rows by the controller. Same org predicate, same whitelist.
+     */
+    public Map<String, List<long[]>> groupSparklines(UUID org, Instant from, String unit, String dimension) {
+        String column = switch (dimension) {
+            case "provider" -> "provider";
+            case "key" -> "cast(api_key_id as varchar)";
+            default -> "model";
+        };
+        Map<String, List<long[]>> out = new java.util.LinkedHashMap<>();
+        jdbc.query("""
+                select %s as dim, date_trunc('%s', created_at) as bucket, count(*) as requests
+                from usage_events
+                where org_id = ? and created_at >= ?
+                group by 1, 2 order by 1, 2""".formatted(column, unit),
+                rs -> {
+                    out.computeIfAbsent(rs.getString(1), k -> new java.util.ArrayList<>())
+                       .add(new long[] { rs.getTimestamp(2).toInstant().getEpochSecond(), rs.getLong(3) });
+                },
                 org, Timestamp.from(from));
+        return out;
     }
 
     // ── The group-by workhorse (model / provider / api_key_id) ────────────────
@@ -155,7 +199,7 @@ public class AnalyticsQueryService {
                 where org_id = ? and created_at >= ?
                 group by 1 order by 1""".formatted(unit),
                 (rs, i) -> new Bucket(rs.getTimestamp(1).toInstant(), rs.getLong(2), rs.getLong(3),
-                        rs.getBigDecimal(4), rs.getLong(5)),
+                        rs.getBigDecimal(4), rs.getLong(5), 0, 0, null, null, null),
                 org, Timestamp.from(from));
 
         return new CacheStats((Long) row[0], (Long) row[1], dbl(row[2]), dbl(row[3]),
