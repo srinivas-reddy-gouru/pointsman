@@ -63,10 +63,14 @@ export const NAV_SECTIONS: NavSection[] = [
     icon: SlidersHorizontal,
     visible: isOrgManager,
     pages: [
-      { label: "Routing", path: "/control/routing" },
-      { label: "Guardrails", path: "/control/guardrails" },
-      { label: "Budgets & limits", path: "/control/budgets" },
-      { label: "Cache", path: "/control/cache" },
+      // P5a (RULED): engine config is operator-global — the P4b Overview logic. All four are
+      // ADMIN-only (D1 cosmetic; the server gate is real); the section auto-drops for others.
+      // P7-polish note: a TENANT_ADMIN's own-org limits should eventually surface read-only
+      // on a page they DO see.
+      { label: "Routing", path: "/control/routing", visible: isGlobalAdmin },
+      { label: "Guardrails", path: "/control/guardrails", visible: isGlobalAdmin },
+      { label: "Budgets & limits", path: "/control/budgets", visible: isGlobalAdmin },
+      { label: "Cache", path: "/control/cache", visible: isGlobalAdmin },
     ],
   },
   {

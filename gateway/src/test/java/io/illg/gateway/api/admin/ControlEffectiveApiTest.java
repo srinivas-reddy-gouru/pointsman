@@ -1,0 +1,244 @@
+package io.illg.gateway.api.admin;
+
+import io.illg.gateway.identity.IdentityResolver;
+import io.illg.gateway.tenancy.AdminAccount;
+import io.illg.gateway.tenancy.AdminAccountRepository;
+import io.illg.gateway.tenancy.Role;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.test.context.ActiveProfiles;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * P5a — the honest read surface. The load-bearing pins:
+ * <ul>
+ *   <li><b>M-STALE-EFFECTIVE</b>: the endpoint must report the CURRENT Environment value for
+ *       live entries (this context overrides the cache threshold to 0.95) — serving the bound
+ *       yaml/record default (0.92) instead reddens the effective-values-are-effective test.</li>
+ *   <li><b>M-CONTROL-OPEN</b>: widen the gate → the viewer-403 test reddens.</li>
+ *   <li>the secret/namespace pin: every key is {@code illg.*} (spring.* excluded wholesale),
+ *       nothing credential-adjacent rides along (the export secret-grep pattern).</li>
+ *   <li><b>M-NO-INVALIDATE</b> (org limits): the after-commit key-hash fan-out is what makes a
+ *       limit change bite immediately — dropping it leaves the resolver serving the STALE bundle
+ *       for a full cache TTL → the immediate-bite assertion reddens.</li>
+ * </ul>
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "illg.test.context-fork=control-effective")
+@ActiveProfiles("test")
+class ControlEffectiveApiTest {
+
+    @LocalServerPort int port;
+    @Autowired TestRestTemplate rest;
+    @Autowired AdminAccountRepository users;
+    @Autowired IdentityResolver resolver;
+    @Autowired org.springframework.core.env.ConfigurableEnvironment environment;
+    @Autowired io.illg.gateway.tenancy.AdminAuditEventRepository audits;
+    @Autowired org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
+
+    @BeforeEach
+    void seed() {
+        users.deleteAll();
+        users.save(new AdminAccount("admin", passwordEncoder.encode("pw"), Role.ADMIN));
+        users.save(new AdminAccount("viewer", passwordEncoder.encode("pw"), Role.VIEWER));
+    }
+
+    @Test
+    @DisplayName("ADMIN-only (M-CONTROL-OPEN's target): a VIEWER gets 403")
+    void adminOnly() {
+        var res = rest.withBasicAuth("viewer", "pw").getForEntity(url("/admin/control/effective"), Map.class);
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        var ok = rest.withBasicAuth("admin", "pw").getForEntity(url("/admin/control/effective"), Map.class);
+        assertThat(ok.getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("effective values ARE effective (M-STALE-EFFECTIVE's target): a RUNTIME Environment write shows, the bound default can't")
+    void effectiveValuesAreEffective() {
+        // simulate the operator's actuator flow: a runtime write into the writable "manager"
+        // source — AFTER binding, so CacheProperties still holds the startup default (0.92).
+        // Serving the bound record's value instead of the live Environment read is the lie.
+        var sources = environment.getPropertySources();
+        sources.addFirst(new org.springframework.core.env.MapPropertySource("manager",
+                Map.of("illg.cache.modalities.text.threshold", "0.95")));
+        try {
+            Map<String, Object> body = get("/admin/control/effective");
+            List<Map<String, Object>> cache = (List<Map<String, Object>>) body.get("cache");
+            Map<String, Object> threshold = cache.stream()
+                    .filter(e -> "illg.cache.modalities.text.threshold".equals(e.get("key")))
+                    .findFirst().orElseThrow();
+            assertThat(((Number) threshold.get("value")).doubleValue()).isEqualTo(0.95);
+            assertThat(threshold.get("mutability")).isEqualTo("live");
+            assertThat(threshold.get("source")).isEqualTo("env-override");
+        } finally {
+            sources.remove("manager");   // never leak the override into the sibling tests
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("the four blocks arrive with provenance + mutability on every entry")
+    void fourBlocksWithTags() {
+        Map<String, Object> body = get("/admin/control/effective");
+        for (String domain : List.of("routing", "guardrails", "budgets", "cache")) {
+            List<Map<String, Object>> entries = (List<Map<String, Object>>) body.get(domain);
+            assertThat(entries).as(domain).isNotEmpty();
+            for (Map<String, Object> e : entries) {
+                assertThat((String) e.get("key")).startsWith("illg.");
+                assertThat(e.get("source")).isIn("yaml", "default", "env-override");
+                assertThat(e.get("mutability")).isIn("boot", "refreshable", "live");
+                assertThat((String) e.get("description")).isNotBlank();
+            }
+        }
+        // source classification is REAL, not membership theater (the live-found aggregator bug):
+        // a yaml-set key reports yaml; the untouched live threshold reports default
+        List<Map<String, Object>> cacheEntries = (List<Map<String, Object>>) body.get("cache");
+        Map<String, Object> enabled = cacheEntries.stream()
+                .filter(e -> "illg.cache.enabled".equals(e.get("key"))).findFirst().orElseThrow();
+        assertThat(enabled.get("source")).as("illg.cache.enabled is set in application.yml").isEqualTo("yaml");
+        Map<String, Object> th = cacheEntries.stream()
+                .filter(e -> "illg.cache.modalities.text.threshold".equals(e.get("key"))).findFirst().orElseThrow();
+        assertThat(th.get("source")).as("the threshold is yaml-set (0.92) until an operator writes the manager source")
+                .isEqualTo("yaml");
+
+        // the Phase-0 vocabulary, present: budgets carry refreshable (the rebindable bean),
+        // guardrails are all boot (constructor-compiled rules)
+        List<Map<String, Object>> budgets = (List<Map<String, Object>>) body.get("budgets");
+        assertThat(budgets.stream().anyMatch(e -> "refreshable".equals(e.get("mutability")))).isTrue();
+        List<Map<String, Object>> guardrails = (List<Map<String, Object>>) body.get("guardrails");
+        assertThat(guardrails).hasSize(12);   // chain 3 + the 9 rules
+        assertThat(guardrails.stream().allMatch(e -> "boot".equals(e.get("mutability")))).isTrue();
+    }
+
+    @Autowired List<io.illg.gateway.guardrail.Guardrail> guardrailBeans;
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("THE SEQUENCE PIN (M-CHAIN-ORDER's target): the endpoint's rule order IS the bean chain's order — asserted against the beans, never a literal list")
+    void guardrailSequenceEqualsTheChains() {
+        // the truth: the same sort GuardrailService.sortedFor walks — INPUT then OUTPUT, order() asc
+        List<String> chainSequence = guardrailBeans.stream()
+                .sorted(java.util.Comparator
+                        .comparing((io.illg.gateway.guardrail.Guardrail g) ->
+                                g.stages().contains(io.illg.gateway.guardrail.Stage.INPUT) ? 0 : 1)
+                        .thenComparingInt(io.illg.gateway.guardrail.Guardrail::order))
+                .map(io.illg.gateway.guardrail.Guardrail::name)
+                .toList();
+
+        Map<String, Object> body = get("/admin/control/effective");
+        List<Map<String, Object>> entries = (List<Map<String, Object>>) body.get("guardrails");
+        List<String> endpointSequence = entries.stream()
+                .filter(e -> ((String) e.get("key")).contains(".rules."))
+                .map(e -> ((String) e.get("key")).replace("illg.guardrails.rules.", ""))
+                .toList();
+        assertThat(endpointSequence).as("a diagram in the wrong order is a lying diagram")
+                .containsExactlyElementsOf(chainSequence);
+
+        // and every rule entry carries the flow's data: stage + order, straight from the bean
+        for (Map<String, Object> e : entries) {
+            if (!((String) e.get("key")).contains(".rules.")) continue;
+            Map<String, Object> v = (Map<String, Object>) e.get("value");
+            assertThat(v.get("stage")).isIn("input", "output");
+            assertThat(v.get("order")).isInstanceOf(Number.class);
+        }
+    }
+
+    @Test
+    @DisplayName("the namespace/secret pin: illg.* only, nothing credential-adjacent (the export grep pattern)")
+    void secretAndNamespaceClean() {
+        String raw = rest.withBasicAuth("admin", "pw").getForEntity(url("/admin/control/effective"), String.class).getBody();
+        assertThat(raw).doesNotContain("spring.");
+        assertThat(raw).doesNotContainIgnoringCase("password");
+        assertThat(raw).doesNotContainIgnoringCase("credential");
+        assertThat(raw).doesNotContain("sk-");
+        String pathValue = System.getenv("PATH");
+        assertThat(pathValue).isNotBlank();
+        assertThat(raw).as("no env VALUE rides along").doesNotContain(pathValue);
+        // the routing groups arrive as the explicit snake_case DTO, never the raw record
+        assertThat(raw).doesNotContain("downgradeTo");
+        assertThat(raw).doesNotContain("learnedWeights");
+    }
+
+    // ── the org-limits editor's backend ────────────────────────────────────────
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("org limits: the five-field replace round-trips, audits, and BITES IMMEDIATELY (M-NO-INVALIDATE's target)")
+    void orgLimitsRoundTripAndImmediateBite() {
+        // create an org + a key, and warm the identity cache with the OLD limits
+        Map<String, Object> created = rest.withBasicAuth("admin", "pw").postForEntity(
+                url("/admin/organizations"), Map.of("name", "Limits Co"), Map.class).getBody();
+        UUID orgId = UUID.fromString((String) created.get("id"));
+        Map<String, Object> issued = rest.withBasicAuth("admin", "pw").postForEntity(
+                url("/admin/organizations/" + orgId + "/keys"), Map.of("label", "bite"), Map.class).getBody();
+        String rawKey = (String) issued.get("key");
+        assertThat(resolver.resolve(rawKey)).isPresent();   // cached now, org limits all null
+
+        Map<String, Object> updated = rest.withBasicAuth("admin", "pw").exchange(
+                url("/admin/organizations/" + orgId + "/limits"),
+                HttpMethod.PUT,
+                new HttpEntity<>(Map.of(
+                        "rpm_limit", 42, "tpm_limit", 9000, "max_budget", 12.5,
+                        "concurrency_limit", 3, "budget_window", "WEEKLY")),
+                Map.class).getBody();
+        assertThat(((Number) updated.get("rpm_limit")).intValue()).isEqualTo(42);
+        assertThat(updated.get("budget_window")).isEqualTo("WEEKLY");
+
+        // the widened GET carries all five
+        List<Map<String, Object>> orgs = rest.withBasicAuth("admin", "pw")
+                .getForEntity(url("/admin/organizations"), List.class).getBody();
+        Map<String, Object> mine = orgs.stream()
+                .filter(o -> orgId.toString().equals(o.get("id"))).findFirst().orElseThrow();
+        assertThat(((Number) mine.get("tpm_limit")).intValue()).isEqualTo(9000);
+        assertThat(((Number) mine.get("concurrency_limit")).intValue()).isEqualTo(3);
+
+        // IMMEDIATE BITE: the after-commit fan-out evicted the cached bundle — the next resolve
+        // sees the new org limits NOW, not after a cache TTL (the quiet-lie failure mode)
+        var bundle = resolver.resolve(rawKey).orElseThrow();
+        assertThat(bundle.orgLimits().rpm()).as("limit changes must bite immediately").isEqualTo(42);
+
+        // and the write audits (the ruling's second rider)
+        assertThat(audits.findAll().stream()
+                .anyMatch(a -> "org.update_limits".equals(a.getAction()))).isTrue();
+    }
+
+    @Test
+    @DisplayName("org limits PUT is ADMIN-only, like the rest of the org surface")
+    void orgLimitsAdminOnly() {
+        Map<String, Object> created = rest.withBasicAuth("admin", "pw").postForEntity(
+                url("/admin/organizations"), Map.of("name", "Gate Co"), Map.class).getBody();
+        var res = rest.withBasicAuth("viewer", "pw").exchange(
+                url("/admin/organizations/" + created.get("id") + "/limits"),
+                HttpMethod.PUT,
+                new HttpEntity<>(Map.of("rpm_limit", 1)),
+                Map.class);
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
+    // ── helpers ────────────────────────────────────────────────────────────────
+
+    private String url(String p) {
+        return "http://localhost:" + port + p;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> get(String path) {
+        var res = rest.withBasicAuth("admin", "pw").getForEntity(url(path), Map.class);
+        assertThat(res.getStatusCode()).as("GET %s → %s", path, res.getBody()).isEqualTo(HttpStatus.OK);
+        return res.getBody();
+    }
+}

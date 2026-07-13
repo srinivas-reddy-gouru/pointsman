@@ -89,6 +89,26 @@ public class AdminController {
         return identityAdmin.listOrganizations().stream().map(OrganizationResponse::from).toList();
     }
 
+    /** P5a: the FULL five-field limit replace ({@code null} = uncapped) — the one Control editor.
+     *  Rides {@link IdentityAdminService#updateOrganizationLimits}: same-tx audit
+     *  ({@code org.update_limits}) + after-commit key-hash fan-out, so changes bite immediately
+     *  (a limit change that waits out a cache TTL would be a quiet lie). */
+    public record OrgLimitsRequest(
+            @com.fasterxml.jackson.annotation.JsonProperty("rpm_limit") Integer rpmLimit,
+            @com.fasterxml.jackson.annotation.JsonProperty("tpm_limit") Integer tpmLimit,
+            @com.fasterxml.jackson.annotation.JsonProperty("max_budget") java.math.BigDecimal maxBudget,
+            @com.fasterxml.jackson.annotation.JsonProperty("concurrency_limit") Integer concurrencyLimit,
+            @com.fasterxml.jackson.annotation.JsonProperty("budget_window") io.illg.gateway.tenancy.BudgetReset budgetWindow) { }
+
+    @PutMapping("/organizations/{orgId}/limits")
+    @PreAuthorize("hasRole('ADMIN')")
+    public OrganizationResponse updateOrganizationLimits(@PathVariable UUID orgId,
+                                                         @RequestBody OrgLimitsRequest request) {
+        return OrganizationResponse.from(identityAdmin.updateOrganizationLimits(orgId,
+                new IdentityAdminService.LimitSpec(request.rpmLimit(), request.tpmLimit(),
+                        request.maxBudget(), request.concurrencyLimit(), request.budgetWindow())));
+    }
+
     // ── API keys ────────────────────────────────────────────────────────────────
 
     @PostMapping("/organizations/{orgId}/keys")

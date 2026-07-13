@@ -1,0 +1,328 @@
+package io.illg.gateway.api.admin;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+import io.illg.gateway.cache.CacheProperties;
+import io.illg.gateway.cache.CacheThresholds;
+import io.illg.gateway.cache.Modality;
+import io.illg.gateway.config.RoutingProperties;
+import io.illg.gateway.guardrail.rules.AllowedModelsProperties;
+import io.illg.gateway.guardrail.rules.BlockedPatternProperties;
+import io.illg.gateway.guardrail.rules.PiiProperties;
+import io.illg.gateway.guardrail.rules.ResponseBlockedPatternProperties;
+import io.illg.gateway.guardrail.rules.ResponsePiiProperties;
+import io.illg.gateway.ratelimit.RateLimitProperties;
+import io.illg.gateway.routing.bandit.ExplorationProperties;
+import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.PropertySource;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * P5a — the honest read surface: the four control domains' LIVE effective configuration, each
+ * entry carrying its provenance ({@code source}) and the Phase-0 three-valued mutability column
+ * ({@code boot} = constructor-bound, restart to change; {@code refreshable} = rebinds on the
+ * operator's {@code POST /actuator/refresh}; {@code live} = read from the Environment per call).
+ *
+ * <p>The design law this serves: <b>no editable control that lies</b>. The UI renders these as
+ * values with badges — editing exists only where the DB is truth (org/key limits, the registry).
+ *
+ * <p>{@code spring.*} is excluded wholesale; every key here is {@code illg.*} (the Phase-0 sweep
+ * found nothing credential-adjacent in that namespace — pinned by test).
+ *
+ * <p><b>Source detection is best-effort.</b> The property-source walk classifies: spring-cloud's
+ * writable {@code manager} source (what {@code POST /actuator/env} writes) → {@code env-override};
+ * {@code applicationConfig} resources → {@code yaml}; system env/properties and any other
+ * explicit source → {@code env-override}; found nowhere → {@code default}. OS-env relaxed
+ * bindings ({@code ILLG_CACHE_…}) are matched through the SystemEnvironmentPropertySource's own
+ * relaxed-name handling — good, not exhaustive; a miss reports {@code default}, never a wrong
+ * value (values always come from the beans/Environment, not the walk).
+ */
+@Service
+public class ControlEffectiveService {
+
+    public record Entry(String key, Object value, String source, String mutability, String description) { }
+
+    public record EffectiveConfig(List<Entry> routing, List<Entry> guardrails,
+                                  List<Entry> budgets, List<Entry> cache) { }
+
+    /** The wire shape for a model group — explicit snake_case, never the raw record. */
+    public record GroupDto(String strategy,
+                           List<CandidateDto> candidates,
+                           @JsonProperty("downgrade_to") String downgradeTo,
+                           String when,
+                           String description,
+                           @JsonProperty("learned_weights") Boolean learnedWeights) { }
+
+    public record CandidateDto(String provider, String model, Integer weight) { }
+
+    private final RoutingProperties routing;
+    private final RateLimitProperties rateLimit;
+    private final CacheProperties cache;
+    private final CacheThresholds thresholds;
+    private final ExplorationProperties exploration;
+    private final AllowedModelsProperties allowedModels;
+    private final BlockedPatternProperties blockedPattern;
+    private final ResponseBlockedPatternProperties responseBlockedPattern;
+    private final PiiProperties pii;
+    private final ResponsePiiProperties responsePii;
+    private final Environment env;
+    /** THE chain's beans — stage/order/enabled/mode come from here, so the flow page renders
+     *  the sequence the pipeline actually walks (a rule added or reordered appears automatically). */
+    private final List<io.illg.gateway.guardrail.Guardrail> guardrailBeans;
+
+    public ControlEffectiveService(RoutingProperties routing, RateLimitProperties rateLimit,
+                                   CacheProperties cache, CacheThresholds thresholds,
+                                   ExplorationProperties exploration,
+                                   AllowedModelsProperties allowedModels,
+                                   BlockedPatternProperties blockedPattern,
+                                   ResponseBlockedPatternProperties responseBlockedPattern,
+                                   PiiProperties pii, ResponsePiiProperties responsePii,
+                                   Environment env,
+                                   List<io.illg.gateway.guardrail.Guardrail> guardrailBeans) {
+        this.routing = routing;
+        this.rateLimit = rateLimit;
+        this.cache = cache;
+        this.thresholds = thresholds;
+        this.exploration = exploration;
+        this.allowedModels = allowedModels;
+        this.blockedPattern = blockedPattern;
+        this.responseBlockedPattern = responseBlockedPattern;
+        this.pii = pii;
+        this.responsePii = responsePii;
+        this.env = env;
+        this.guardrailBeans = guardrailBeans;
+    }
+
+    public EffectiveConfig collect() {
+        return new EffectiveConfig(routingBlock(), guardrailsBlock(), budgetsBlock(), cacheBlock());
+    }
+
+    // ── routing ────────────────────────────────────────────────────────────────
+
+    private List<Entry> routingBlock() {
+        List<Entry> out = new ArrayList<>();
+        out.add(entry("illg.routing.default-strategy",
+                env.getProperty("illg.routing.default-strategy", "weighted-random"), "refreshable",
+                "strategy used when a group names none — rebinds on operator refresh"));
+        Map<String, RoutingProperties.ModelGroup> groups = routing.groups();
+        if (groups != null) {
+            for (var g : groups.entrySet()) {
+                out.add(entry("illg.routing.groups." + g.getKey(), toDto(g.getValue()), "boot",
+                        "model group — the strategy ladder's unit of routing"));
+            }
+        }
+        out.add(entry("illg.routing.smart-routing-enabled", routing.smartRoutingEnabled(), "boot",
+                "blank-model requests route by tier (default/balanced/quality)"));
+        out.add(entry("illg.routing.provider-limits",
+                routing.providerLimits() == null ? Map.of() : routing.providerLimits(), "boot",
+                "outbound capacity thresholds per provider (ProviderHealthRegistry)"));
+        out.add(entry("illg.routing.cooldown-seconds",
+                env.getProperty("illg.routing.cooldown-seconds", Long.class, 30L), "boot",
+                "provider bench time after repeated failures"));
+        out.add(entry("illg.fallback.max-attempts",
+                env.getProperty("illg.fallback.max-attempts", Integer.class, 3), "boot",
+                "fallback ladder walk bound per request"));
+        out.add(entry("illg.fallback.allow-tier-up",
+                env.getProperty("illg.fallback.allow-tier-up", Boolean.class, false), "boot",
+                "may the ladder escalate to a pricier tier"));
+        out.add(entry("illg.resolution.unknown-model",
+                env.getProperty("illg.resolution.unknown-model", "reject"), "boot",
+                "what an unknown model name resolves to"));
+        out.add(entry("illg.bandit.policy-service-url",
+                env.getProperty("illg.bandit.policy-service-url", "http://localhost:8081"), "boot",
+                "the Thompson-sampling sidecar — 50ms budget, fail-static to yaml weights"));
+        out.add(entry("illg.bandit.exploration.floor", exploration.floor(), "boot",
+                "ε floor — a drifted arm is never permanently abandoned"));
+        // honest legacy: these survive ONLY as RegistrySeed's cold-boot snapshot patterns
+        out.add(entry("illg.routing.default-provider",
+                routing.defaultProvider() == null ? "—" : routing.defaultProvider(), "boot",
+                "cold-boot seed patterns — not live routing (the registry routes)"));
+        out.add(entry("illg.routing.rules",
+                routing.rules() == null ? List.of() : routing.rules(), "boot",
+                "cold-boot seed patterns — not live routing (the registry routes)"));
+        return out;
+    }
+
+    private static GroupDto toDto(RoutingProperties.ModelGroup g) {
+        List<CandidateDto> candidates = g.candidates() == null ? List.of()
+                : g.candidates().stream().map(c -> new CandidateDto(c.provider(), c.model(), c.weight())).toList();
+        return new GroupDto(g.strategy(), candidates, g.downgradeTo(), g.when(), g.description(),
+                g.learnedWeights());
+    }
+
+    // ── guardrails ─────────────────────────────────────────────────────────────
+
+    private List<Entry> guardrailsBlock() {
+        List<Entry> out = new ArrayList<>();
+        out.add(entry("illg.guardrails.enabled",
+                env.getProperty("illg.guardrails.enabled", Boolean.class, true), "boot",
+                "the whole chain's master switch"));
+        out.add(entry("illg.guardrails.allow-request-override",
+                env.getProperty("illg.guardrails.allow-request-override", Boolean.class, false), "boot",
+                "may a request header skip named rules (off = never)"));
+        out.add(entry("illg.guardrails.audit-sample-rate",
+                env.getProperty("illg.guardrails.audit-sample-rate", Double.class, 1.0), "boot",
+                "share of guardrail verdicts written to the audit log"));
+        // the rules, FROM THE CHAIN'S BEANS in the chain's own sequence: INPUT stage first,
+        // then OUTPUT, each ascending by order() — exactly GuardrailService.sortedFor's walk.
+        // The flow page renders this sequence verbatim; sorting by anything else makes the
+        // diagram lie about what runs (M-CHAIN-ORDER's target).
+        List<io.illg.gateway.guardrail.Guardrail> ordered = guardrailBeans.stream()
+                .sorted(java.util.Comparator
+                        .comparing((io.illg.gateway.guardrail.Guardrail g) ->
+                                g.stages().contains(io.illg.gateway.guardrail.Stage.INPUT) ? 0 : 1)
+                        .thenComparingInt(io.illg.gateway.guardrail.Guardrail::order))
+                .toList();
+        for (io.illg.gateway.guardrail.Guardrail g : ordered) {
+            Map<String, Object> value = new LinkedHashMap<>();
+            value.put("enabled", g.enabled());
+            value.put("mode", g.mode().name().toLowerCase(java.util.Locale.ROOT));
+            value.put("stage", g.stages().contains(io.illg.gateway.guardrail.Stage.INPUT) ? "input" : "output");
+            value.put("order", g.order());
+            value.putAll(ruleParams(g.name()));
+            out.add(entry("illg.guardrails.rules." + g.name(), value, "boot", ruleDescription(g.name())));
+        }
+        return out;
+    }
+
+    /** rule-specific params (from the bound properties — the beans compiled them at construction). */
+    private Map<String, Object> ruleParams(String name) {
+        return switch (name) {
+            case "allowed-models" -> Map.of("models", allowedModels.models());
+            case "blocked-pattern" -> Map.of("patterns", blockedPattern.patterns());
+            case "response-blocked-pattern" -> Map.of("patterns", responseBlockedPattern.patterns());
+            case "pii" -> Map.of("action", pii.action(), "types", pii.types());
+            case "response-pii" -> Map.of("types", responsePii.types());
+            case "max-messages" -> Map.of("max",
+                    env.getProperty("illg.guardrails.rules.max-messages.max", Integer.class, 100));
+            case "max-response-tokens" -> Map.of("max",
+                    env.getProperty("illg.guardrails.rules.max-response-tokens.max", Integer.class, 0));
+            default -> Map.of();
+        };
+    }
+
+    private static String ruleDescription(String name) {
+        return switch (name) {
+            case "allowed-models" -> "request models must be on this list (empty = allow all)";
+            case "blocked-pattern" -> "request body regex denylist";
+            case "response-blocked-pattern" -> "response body regex denylist";
+            case "pii" -> "regex PII on requests — opt-in, shadow-first (false positives are real)";
+            case "response-pii" -> "regex PII on responses — opt-in, shadow-first";
+            case "secrets" -> "API-key/token shapes in prompts (the paste-a-secret accident)";
+            case "prompt-injection-heuristic" -> "rule-based injection tells — heuristic, monitor-first";
+            case "max-messages" -> "conversation length ceiling";
+            case "max-response-tokens" -> "cap on requested max_tokens (0 = uncapped)";
+            default -> "a guardrail rule";
+        };
+    }
+
+    /** stable field order for the UI (enabled, mode, then params). */
+    private static Map<String, Object> ruleMap(Map<String, Object> m) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (m.containsKey("enabled")) out.put("enabled", m.get("enabled"));
+        if (m.containsKey("mode"))    out.put("mode", m.get("mode"));
+        for (var e : m.entrySet()) {
+            out.putIfAbsent(e.getKey(), e.getValue());
+        }
+        return out;
+    }
+
+    // ── budgets & limits ───────────────────────────────────────────────────────
+
+    private List<Entry> budgetsBlock() {
+        List<Entry> out = new ArrayList<>();
+        // bean getters, deliberately: RateLimitProperties is the one MUTABLE properties bean —
+        // spring-cloud REBINDS it on refresh, so bean state IS the effective value.
+        out.add(entry("illg.ratelimit.strategy", rateLimit.getStrategy(), "refreshable",
+                "RPM/TPM window strategy (budget is always fixed-window)"));
+        out.add(entry("illg.ratelimit.rpm-window-millis", rateLimit.getRpmWindowMillis(), "refreshable",
+                "the requests-per-minute window"));
+        out.add(entry("illg.ratelimit.tpm-window-millis", rateLimit.getTpmWindowMillis(), "refreshable",
+                "the tokens-per-minute window"));
+        out.add(entry("illg.ratelimit.budget-window-millis", rateLimit.getBudgetWindowMillis(), "refreshable",
+                "the spend reset window"));
+        out.add(entry("illg.ratelimit.global-rpm", rateLimit.getGlobalRpm(), "refreshable",
+                "tenant-wide RPM ceiling — null means uncapped"));
+        out.add(entry("illg.ratelimit.global-tpm", rateLimit.getGlobalTpm(), "refreshable",
+                "tenant-wide TPM ceiling — null means uncapped"));
+        out.add(entry("illg.ratelimit.global-budget-micros", rateLimit.getGlobalBudgetMicros(), "refreshable",
+                "tenant-wide spend ceiling in micro-dollars — null means uncapped"));
+        out.add(entry("illg.ratelimit.global-concurrency", rateLimit.getGlobalConcurrency(), "refreshable",
+                "tenant-wide in-flight ceiling — null means uncapped"));
+        out.add(entry("illg.ratelimit.tpm.default-output-estimate",
+                env.getProperty("illg.ratelimit.tpm.default-output-estimate", Integer.class, 500), "boot",
+                "assumed output tokens for TPM admission when max_tokens is absent"));
+        out.add(entry("illg.budget.image-estimate-multiplier",
+                env.getProperty("illg.budget.image-estimate-multiplier", Double.class, 1.0), "boot",
+                "pre-admission cost multiplier for image inputs"));
+        return out;
+    }
+
+    // ── cache ──────────────────────────────────────────────────────────────────
+
+    private List<Entry> cacheBlock() {
+        List<Entry> out = new ArrayList<>();
+        out.add(entry("illg.cache.enabled", cache.enabled(), "boot",
+                "the two-tier semantic cache master switch"));
+        out.add(entry("illg.cache.model-key", cache.modelKey(), "boot",
+                "cache identity per exact model or per family"));
+        out.add(entry("illg.cache.version", cache.version(), "boot",
+                "the key salt — bump to invalidate everything at once"));
+        out.add(entry("illg.cache.min-prompt-chars", cache.minPromptChars(), "boot",
+                "prompts shorter than this never cache (too ambiguous)"));
+        out.add(entry("illg.cache.l1.max-size", cache.l1().maxSize(), "boot",
+                "L1 (in-process, exact) entry ceiling"));
+        out.add(entry("illg.cache.l1.ttl-minutes", cache.l1().ttlMinutes(), "boot",
+                "L1 entry lifetime"));
+        out.add(entry("illg.cache.l2.ttl-hours", cache.l2().ttlHours(), "boot",
+                "L2 (semantic) entry lifetime — per-model overrides may differ"));
+        // THE live one: read through CacheThresholds (the Environment, per call) — the value an
+        // operator retunes at runtime via the documented actuator flow. Serving the bound yaml
+        // default here would be the exact lie this endpoint exists to kill (M-STALE-EFFECTIVE).
+        out.add(entry("illg.cache.modalities.text.threshold", thresholds.thresholdFor(Modality.TEXT), "live",
+                "L2 cosine match floor — tunable at runtime via the operator's actuator flow"));
+        out.add(entry("illg.cache.model-ttl-hours",
+                cache.modelTtlHours() == null ? Map.of() : cache.modelTtlHours(), "boot",
+                "per-model L2 lifetime overrides (volatile models cache briefly)"));
+        out.add(entry("illg.cache.refresh-on-hit",
+                env.getProperty("illg.cache.refresh-on-hit", Boolean.class, false), "boot",
+                "does a hit extend the entry's life"));
+        return out;
+    }
+
+    // ── provenance ─────────────────────────────────────────────────────────────
+
+    private Entry entry(String key, Object value, String mutability, String description) {
+        return new Entry(key, value, sourceOf(key), mutability, description);
+    }
+
+    /** The best-effort property-source walk (see class javadoc for the honest limits). */
+    private String sourceOf(String key) {
+        if (!(env instanceof ConfigurableEnvironment configurable)) {
+            return "default";
+        }
+        for (PropertySource<?> source : configurable.getPropertySources()) {
+            String name = source.getName() == null ? "" : source.getName();
+            // Boot's aggregating view ("configurationProperties") sits FIRST and answers for
+            // every key that exists ANYWHERE — walking through it misclassifies all yaml as
+            // an override (found live in P5a). Skip aggregators; classify concrete sources.
+            if ("configurationProperties".equals(name)) {
+                continue;
+            }
+            if (!source.containsProperty(key)) {
+                continue;
+            }
+            if (name.contains("applicationConfig") || name.contains("Config resource")
+                    || name.contains("application.yml") || name.contains("application.properties")) {
+                return "yaml";
+            }
+            return "env-override";   // manager (actuator writes), system env/props, test overrides
+        }
+        return "default";
+    }
+}

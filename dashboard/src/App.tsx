@@ -9,6 +9,10 @@ import Providers from "@/pages/connect/Providers";
 import Models from "@/pages/connect/Models";
 import Keys from "@/pages/connect/Keys";
 import Import from "@/pages/connect/Import";
+import ControlRouting from "@/pages/control/Routing";
+import ControlGuardrails from "@/pages/control/Guardrails";
+import ControlBudgets from "@/pages/control/Budgets";
+import ControlCache from "@/pages/control/Cache";
 import Requests from "@/pages/observe/Requests";
 import Overview from "@/pages/observe/Overview";
 import Analytics from "@/pages/observe/Analytics";
@@ -19,6 +23,10 @@ const PAGES: Record<string, React.ComponentType> = {
   "/connect/models": Models,
   "/connect/keys": Keys,
   "/connect/import": Import,
+  "/control/routing": ControlRouting,
+  "/control/guardrails": ControlGuardrails,
+  "/control/budgets": ControlBudgets,
+  "/control/cache": ControlCache,
   "/observe/requests": Requests,
   "/observe/overview": Overview,
   "/observe/analytics": Analytics,
