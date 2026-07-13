@@ -59,7 +59,10 @@ export interface KeyPolicyRequest {
 }
 
 export const keys = {
-  list: (orgId: string) => api<Key[]>(`/admin/organizations/${orgId}/keys`),
+  // Slice 1a made this endpoint paginated ({items,…}); unwrap the first page to keep the Key[]
+  // contract for the existing Connect-keys / Analytics consumers (size=100 bound, same as orgs.list).
+  list: (orgId: string) =>
+    api<{ items: Key[] }>(`/admin/organizations/${orgId}/keys?size=100`).then((p) => p.items),
   create: (orgId: string, body: IssueKeyRequest) =>
     api<IssuedKey>(`/admin/organizations/${orgId}/keys`, { method: "POST", body }),
   /** Slice 1a — issue a key under a specific app (the drill leaf). Server attributes it to the

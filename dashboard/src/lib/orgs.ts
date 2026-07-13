@@ -30,7 +30,11 @@ export interface OrgLimits {
 }
 
 export const orgs = {
-  list: () => api<Organization[]>("/admin/organizations"),
+  // Slice 1a made GET /admin/organizations a paginated envelope ({items,…}). This client keeps its
+  // Organization[] contract for the org-PICKERS that consume it (Connect keys, Budgets, Requests,
+  // Analytics) by unwrapping the first page. size=100 is the picker's bound; a searchable picker for
+  // 100+ orgs is a Slice-2/3 follow-up — but it never renders {items} as if it were an array again.
+  list: () => api<{ items: Organization[] }>("/admin/organizations?size=100").then((p) => p.items),
   create: (name: string) =>
     api<Organization>("/admin/organizations", { method: "POST", body: { name } }),
   updateLimits: (orgId: string, limits: OrgLimits) =>

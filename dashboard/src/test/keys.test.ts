@@ -44,9 +44,9 @@ afterEach(() => {
 
 describe("keys client", () => {
   it("list → GET /admin/organizations/{orgId}/keys", async () => {
-    respond(200, []);
+    respond(200, { items: [] });   // Slice 1a: the keys list is the paginated envelope
     await keys.list("org1");
-    expect(lastCall().url).toBe("/admin/organizations/org1/keys");
+    expect(lastCall().url).toBe("/admin/organizations/org1/keys?size=100");
     expect((lastCall().init.method ?? "GET").toUpperCase()).toBe("GET");
   });
 
@@ -105,9 +105,9 @@ describe("keys client", () => {
 
 describe("orgs client (org resolution for key issuance)", () => {
   it("list → GET /admin/organizations; create → POST with name", async () => {
-    respond(200, []);
+    respond(200, { items: [] });   // Slice 1a: paginated roster envelope
     await orgs.list();
-    expect(lastCall().url).toBe("/admin/organizations");
+    expect(lastCall().url).toBe("/admin/organizations?size=100");
 
     respond(201, { id: "org1", name: "Acme" });
     const o = await orgs.create("Acme");

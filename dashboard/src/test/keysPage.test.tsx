@@ -58,8 +58,8 @@ function stubKeysWorld(rows: unknown[] = [KEY_ROW]) {
   fetchMock.mockImplementation((url: string, init: RequestInit = {}) => {
     const method = (init.method ?? "GET").toUpperCase();
     if (url.endsWith("/admin/registry/models")) return Promise.resolve(json(200, [MODEL_ROW]));
-    if (url.endsWith("/admin/organizations/org1/keys") && method === "GET")
-      return Promise.resolve(json(200, rows));
+    if (url.includes("/admin/organizations/org1/keys") && method === "GET")
+      return Promise.resolve(json(200, { items: rows }));   // Slice 1a: paginated envelope (+?size=100)
     if (url.endsWith("/admin/organizations/org1/keys") && method === "POST")
       return Promise.resolve(json(201, { ...KEY_ROW, id: "k2", key: RAW_KEY, key_prefix: "sk-illg-cd34", label: null, allowed_models: [] }));
     if (url.endsWith("/rotate") && method === "POST")

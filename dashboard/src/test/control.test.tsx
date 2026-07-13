@@ -118,7 +118,8 @@ function stub() {
     if (url.includes("/admin/control/guardrails/")) return Promise.resolve(new Response(null, { status: 204 }));
     if (url.includes("/admin/control/effective")) return Promise.resolve(json(200, EFFECTIVE));
     if (url.includes("/limits")) return Promise.resolve(json(200, { ...ORGS[0], rpm_limit: 42 }));
-    if (url.includes("/admin/organizations")) return Promise.resolve(json(200, ORGS));
+    // Slice 1a: GET /admin/organizations is the paginated envelope; orgs.list unwraps .items
+    if (url.includes("/admin/organizations")) return Promise.resolve(json(200, { items: ORGS }));
     return Promise.resolve(json(200, []));
   });
 }
