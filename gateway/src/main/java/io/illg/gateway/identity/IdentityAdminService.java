@@ -163,11 +163,13 @@ public class IdentityAdminService {
         return apiKeys.pageByOrgId(orgId, searchTerm(search), pageable);
     }
 
-    /** Keys under one app — paginated + searched. App visibility is checked at the REST layer
+    /** An app's STANDALONE (user-less) keys — paginated + searched. Slice 1b: attributed keys have
+     *  their one home under their user, so the app-keys leaf shows only {@code user_id IS NULL} keys
+     *  (the "Standalone keys" affordance). App visibility is checked at the REST layer
      *  (WorkspaceScope.requireVisible → 404-as-missing) before this runs. */
     @Transactional(readOnly = true)
-    public Page<ApiKey> pageKeysByApp(UUID appId, String search, Pageable pageable) {
-        return apiKeys.pageByAppId(appId, searchTerm(search), pageable);
+    public Page<ApiKey> pageStandaloneKeysByApp(UUID appId, String search, Pageable pageable) {
+        return apiKeys.pageStandaloneByAppId(appId, searchTerm(search), pageable);
     }
 
     /** Batched apps-count for the roster page's orgs — one grouped scan, never per-row. */
@@ -186,6 +188,53 @@ public class IdentityAdminService {
     @Transactional(readOnly = true)
     public Map<UUID, Long> keyCountsByApp(java.util.Collection<UUID> appIds) {
         return groupCounts(apiKeys.countByAppIdIn(appIds));
+    }
+
+    // ── Slice 1b: the Users tier (app-scoped + org-direct), paginated ──
+
+    /** Users under one app — paginated + email-searched. App visibility is checked at the REST
+     *  layer (WorkspaceScope.requireVisible → 404-as-missing) before this runs. */
+    @Transactional(readOnly = true)
+    public Page<User> pageUsersByApp(UUID appId, String search, Pageable pageable) {
+        return users.pageByAppId(appId, searchTerm(search), pageable);
+    }
+
+    /** Users under one org — app-scoped AND org-direct. 404 for an unknown org (before any read). */
+    @Transactional(readOnly = true)
+    public Page<User> pageUsersByOrg(UUID orgId, String search, Pageable pageable) {
+        requireOrg(orgId);
+        return users.pageByOrgId(orgId, searchTerm(search), pageable);
+    }
+
+    /** One user by id, or 404 (the breadcrumb lookup + the keys-leaf scope resolution). */
+    @Transactional(readOnly = true)
+    public User getUser(UUID userId) {
+        return requireUser(userId);
+    }
+
+    /** Keys attributed to one user — paginated + searched. The user's visibility is checked at the
+     *  REST layer (requireUser → requireVisible(user.appId) / org SpEL) before this runs. */
+    @Transactional(readOnly = true)
+    public Page<ApiKey> pageKeysByUser(UUID userId, String search, Pageable pageable) {
+        return apiKeys.pageByUserId(userId, searchTerm(search), pageable);
+    }
+
+    /** Batched keys-count grouped by user — the users list's Keys column. */
+    @Transactional(readOnly = true)
+    public Map<UUID, Long> keyCountsByUser(java.util.Collection<UUID> userIds) {
+        return groupCounts(apiKeys.countByUserIdIn(userIds));
+    }
+
+    /** Batched users-count grouped by app — the apps list's live Users column (1a's placeholder). */
+    @Transactional(readOnly = true)
+    public Map<UUID, Long> userCountsByApp(java.util.Collection<UUID> appIds) {
+        return groupCounts(users.countByAppIdIn(appIds));
+    }
+
+    /** Batched users-count grouped by org — the org roster's live Users column. */
+    @Transactional(readOnly = true)
+    public Map<UUID, Long> userCountsByOrg(java.util.Collection<UUID> orgIds) {
+        return groupCounts(users.countByOrgIdIn(orgIds));
     }
 
     /** Never bind null into a LIKE (Postgres infers bytea → lower(bytea) fails); "" matches all. */

@@ -25,7 +25,10 @@ import { models as modelsClient } from "@/lib/registry";
  * the real /v1 test call.
  */
 export default function KeysLeaf() {
-  const { orgId = "", appId = "" } = useParams();
+  const { orgId = "", appId = "", userId = "" } = useParams();
+  // The leaf serves TWO parents: an app (standalone/service keys, user_id null) or a user
+  // (attributed keys). The route's :userId presence is the discriminator.
+  const parent: "app" | "user" = userId ? "user" : "app";
   const { me } = useAuth();
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
@@ -39,17 +42,20 @@ export default function KeysLeaf() {
 
   const appQ = useQuery({ queryKey: ["hier-app", appId], queryFn: () => hierarchy.app(appId) });
   const orgQ = useQuery({ queryKey: ["hier-org", orgId], queryFn: () => hierarchy.org(orgId), enabled: !!orgId });
+  const userQ = useQuery({ queryKey: ["hier-user", userId], queryFn: () => hierarchy.user(userId), enabled: parent === "user" });
   const modelQ = useQuery({ queryKey: ["models"], queryFn: modelsClient.list });
   const modelOptions = useMemo(
     () => (modelQ.data ?? []).filter((m) => m.enabled).map((m) => m.model_id), [modelQ.data]);
 
-  const listKey = ["hier-keys", appId, { page, search, sort }] as const;
+  const parentId = parent === "user" ? userId : appId;
   const q = useQuery({
-    queryKey: listKey,
-    queryFn: () => hierarchy.keysByApp(appId, { page, search, sort }),
+    queryKey: ["hier-keys", parent, parentId, { page, search, sort }],
+    queryFn: () => parent === "user"
+      ? hierarchy.keysByUser(userId, { page, search, sort })
+      : hierarchy.keysByApp(appId, { page, search, sort }),
     placeholderData: keepPreviousData,
   });
-  const invalidate = () => qc.invalidateQueries({ queryKey: ["hier-keys", appId] });
+  const invalidate = () => qc.invalidateQueries({ queryKey: ["hier-keys", parent, parentId] });
 
   const rotate = useMutation({
     mutationFn: (k: Key) => keysClient.rotate(k.id),
@@ -62,13 +68,21 @@ export default function KeysLeaf() {
 
   const appName = appQ.data?.name ?? "…";
   const orgName = orgQ.data?.name ?? "…";
+  const userEmail = userQ.data?.email ?? "…";
   const orgApps = `/admin-area/orgs/${orgId}/apps`;
-  const crumbs: Crumb[] =
+  const appUsers = `/admin-area/orgs/${orgId}/apps/${appId}/users`;
+  // The leaf label: "Keys" under a user; "Standalone keys" under an app (the un-attributed service keys).
+  const leafLabel = parent === "user" ? "Keys" : "Standalone keys";
+  // Root chain by role; then the app→users hop; then (for a user) the user; then the leaf.
+  const rootChain: Crumb[] =
     me?.role === "ADMIN"
-      ? [{ label: "Organizations", to: "/admin-area/orgs" }, { label: orgName, to: orgApps }, { label: appName }, { label: "Keys" }]
+      ? [{ label: "Organizations", to: "/admin-area/orgs" }, { label: orgName, to: orgApps }, { label: appName, to: appUsers }]
       : me?.role === "TENANT_ADMIN"
-        ? [{ label: orgName, to: orgApps, locked: true }, { label: appName }, { label: "Keys" }]
-        : [{ label: appName, locked: true }, { label: "Keys" }];
+        ? [{ label: orgName, to: orgApps, locked: true }, { label: appName, to: appUsers }]
+        : [{ label: appName, to: appUsers, locked: true }];
+  const crumbs: Crumb[] = parent === "user"
+    ? [...rootChain, { label: userEmail }, { label: leafLabel }]
+    : [...rootChain, { label: leafLabel }];
 
   const columns: Column<Key>[] = [
     { key: "key", label: "Key", render: (k) => (
@@ -92,8 +106,14 @@ export default function KeysLeaf() {
   const header = (
     <div className="mb-5 flex items-end justify-between">
       <div>
-        <h1 className="text-[23px] font-semibold tracking-tight text-ink">API keys</h1>
-        <p className="mt-1 text-[13.5px] text-ink-soft">Keys under <b className="text-ink">{appName}</b> — scoped, budgeted, revocable.</p>
+        <h1 className="text-2xl font-semibold tracking-tight text-ink">
+          {parent === "user" ? "Keys" : "Standalone keys"}
+        </h1>
+        <p className="mt-1 text-[13.5px] text-ink-soft">
+          {parent === "user"
+            ? <>Keys <b className="text-ink">attributed to {userEmail}</b> — they inherit the user's limits.</>
+            : <>Service keys under <b className="text-ink">{appName}</b> with no user — scoped, budgeted, revocable.</>}
+        </p>
       </div>
       {!issued && !testKey && <Button onClick={() => setCreating(true)}><Plus aria-hidden /> Create key</Button>}
     </div>
@@ -148,7 +168,8 @@ export default function KeysLeaf() {
       <Dialog open={creating} onOpenChange={setCreating}>
         <DialogContent>
           <DialogHeader><DialogTitle>Create a key</DialogTitle></DialogHeader>
-          <KeyForm orgId={orgId} appId={appId} modelOptions={modelOptions}
+          <KeyForm orgId={orgId} appId={parent === "app" ? appId : undefined}
+            userId={parent === "user" ? userId : undefined} modelOptions={modelOptions}
             onIssued={(k) => { setCreating(false); invalidate(); setIssued(k); }}
             onCancel={() => setCreating(false)} />
         </DialogContent>

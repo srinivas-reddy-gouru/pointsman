@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Breadcrumbs } from "@/components/hierarchy/Breadcrumbs";
 import { PaginatedTable, type Column } from "@/components/hierarchy/PaginatedTable";
-import { CountCell, DeferredCell, NameCell, ReservedCell, StatusChip } from "@/components/hierarchy/cells";
+import { CountCell, NameCell, ReservedCell, StatusChip } from "@/components/hierarchy/cells";
 import { hierarchy, type OrgRow } from "@/lib/hierarchy";
 import { orgs as orgsClient } from "@/lib/orgs";
 
@@ -33,7 +33,7 @@ export default function OrganizationsRoster() {
   const columns: Column<OrgRow>[] = [
     { key: "name", label: "Organization", sortKey: "name", render: (o) => <NameCell name={o.name} id={o.id} /> },
     { key: "apps", label: "Apps", align: "right", render: (o) => <CountCell n={o.apps_count} /> },
-    { key: "users", label: "Users", align: "right", render: () => <DeferredCell /> },
+    { key: "users", label: "Users", align: "right", render: (o) => <CountCell n={o.users_count} /> },
     { key: "keys", label: "Keys", align: "right", render: (o) => <CountCell n={o.keys_count} /> },
     { key: "util", label: "", headClassName: "w-8", render: () => <ReservedCell /> },   // Slice 2 fills this
     { key: "created", label: "Created", sortKey: "created_at",

@@ -20,20 +20,21 @@ public record OrganizationResponse(
         @JsonProperty("budget_window") io.illg.gateway.tenancy.BudgetReset budgetWindow,
         AccountStatus status,
         @JsonProperty("created_at") Instant createdAt,
-        // Slice 1a — batched per-page child counts (null outside the roster listing; users_count
-        // arrives with the Users tier in 1b). Display-only, never a sort key.
+        // Batched per-page child counts (null outside the roster listing). Display-only, never a
+        // sort key. Slice 1b makes users_count live (was a dimmed placeholder in 1a).
         @JsonProperty("apps_count") Long appsCount,
-        @JsonProperty("keys_count") Long keysCount
+        @JsonProperty("keys_count") Long keysCount,
+        @JsonProperty("users_count") Long usersCount
 ) {
     /** Single-entity view (create/update/get) — no list counts. */
     public static OrganizationResponse from(Organization org) {
-        return from(org, null, null);
+        return from(org, null, null, null);
     }
 
     /** Roster-row view — carries the batched child counts. */
-    public static OrganizationResponse from(Organization org, Long appsCount, Long keysCount) {
+    public static OrganizationResponse from(Organization org, Long appsCount, Long keysCount, Long usersCount) {
         return new OrganizationResponse(org.getId(), org.getName(), org.getMaxBudget(),
                 org.getRpmLimit(), org.getTpmLimit(), org.getConcurrencyLimit(),
-                org.getBudgetWindow(), org.getStatus(), org.getCreatedAt(), appsCount, keysCount);
+                org.getBudgetWindow(), org.getStatus(), org.getCreatedAt(), appsCount, keysCount, usersCount);
     }
 }

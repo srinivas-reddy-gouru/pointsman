@@ -65,10 +65,12 @@ export const keys = {
     api<{ items: Key[] }>(`/admin/organizations/${orgId}/keys?size=100`).then((p) => p.items),
   create: (orgId: string, body: IssueKeyRequest) =>
     api<IssuedKey>(`/admin/organizations/${orgId}/keys`, { method: "POST", body }),
-  /** Slice 1a — issue a key under a specific app (the drill leaf). Server attributes it to the
-   *  app + its org (standalone service key; user attribution arrives with the 1b Users tier). */
+  /** Slice 1a — issue a STANDALONE key under an app (no user attribution; server sets app + org). */
   createInApp: (appId: string, body: IssueKeyRequest) =>
     api<IssuedKey>(`/admin/apps/${appId}/keys`, { method: "POST", body }),
+  /** Slice 1b — issue a key ATTRIBUTED to a user; the server derives app + org from the user. */
+  createForUser: (userId: string, body: IssueKeyRequest) =>
+    api<IssuedKey>(`/admin/users/${userId}/keys`, { method: "POST", body }),
   /** New raw key returned ONCE; old key rides a grace window server-side. */
   rotate: (keyId: string) =>
     api<IssuedKey>(`/admin/keys/${keyId}/rotate`, { method: "POST" }),

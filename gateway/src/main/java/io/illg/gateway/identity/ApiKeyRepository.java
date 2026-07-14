@@ -42,11 +42,26 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, UUID> {
             + "or lower(k.label) like lower(concat('%', :search, '%')))")
     Page<ApiKey> pageByOrgId(@Param("orgId") UUID orgId, @Param("search") String search, Pageable pageable);
 
-    /** Slice 1a — keys under one app (workspace), paginated + searched. Rides {@code idx_api_keys_app}. */
-    @Query("select k from ApiKey k where k.appId = :appId "
+    /**
+     * Slice 1b — an app's STANDALONE (service) keys: scoped to the app AND {@code user_id IS NULL}.
+     * A key attributed to a user has its one home under that user (D3 chain sets app_id too), so it
+     * must NOT also surface in the app's "standalone keys" view — that would show a key with a user
+     * under a "no user" heading and give it two homes in the drill. Rides the partial index
+     * {@code idx_api_keys_app_standalone_created (app_id, created_at) WHERE user_id IS NULL} (V19), so
+     * the ordered page stays O(page) even when the app has 100k attributed keys and a handful of
+     * standalone ones — a plain {@code (app_id, created_at)} scan would filesort past every attributed row.
+     */
+    @Query("select k from ApiKey k where k.appId = :appId and k.userId is null "
             + "and (lower(k.keyPrefix) like lower(concat('%', :search, '%')) "
             + "or lower(k.label) like lower(concat('%', :search, '%')))")
-    Page<ApiKey> pageByAppId(@Param("appId") UUID appId, @Param("search") String search, Pageable pageable);
+    Page<ApiKey> pageStandaloneByAppId(@Param("appId") UUID appId, @Param("search") String search, Pageable pageable);
+
+    /** Slice 1b — keys attributed to one user (the user's keys leaf), paginated + searched. Rides
+     *  {@code idx_api_keys_user}; created_at sort proven by the probe (composite in V19). */
+    @Query("select k from ApiKey k where k.userId = :userId "
+            + "and (lower(k.keyPrefix) like lower(concat('%', :search, '%')) "
+            + "or lower(k.label) like lower(concat('%', :search, '%')))")
+    Page<ApiKey> pageByUserId(@Param("userId") UUID userId, @Param("search") String search, Pageable pageable);
 
     /** Batched per-page key count grouped by org — the roster's Keys column (one grouped scan). */
     @Query("select k.orgId, count(k) from ApiKey k where k.orgId in :orgIds group by k.orgId")
@@ -55,6 +70,10 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, UUID> {
     /** Batched per-page key count grouped by app — the apps list's Keys column. */
     @Query("select k.appId, count(k) from ApiKey k where k.appId in :appIds group by k.appId")
     List<Object[]> countByAppIdIn(@Param("appIds") Collection<UUID> appIds);
+
+    /** Batched per-page key count grouped by user — the users list's Keys column (Slice 1b). */
+    @Query("select k.userId, count(k) from ApiKey k where k.userId in :userIds group by k.userId")
+    List<Object[]> countByUserIdIn(@Param("userIds") Collection<UUID> userIds);
 
     /** Hashes of every key under an organization (any status) — the org-mutation fan-out set. */
     @Query("select k.keyHash from ApiKey k where k.orgId = :orgId")

@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Breadcrumbs, type Crumb } from "@/components/hierarchy/Breadcrumbs";
 import { PaginatedTable, type Column } from "@/components/hierarchy/PaginatedTable";
-import { CountCell, DeferredCell, NameCell, ReservedCell, StatusChip } from "@/components/hierarchy/cells";
+import { CountCell, NameCell, ReservedCell, StatusChip } from "@/components/hierarchy/cells";
 import { useAuth } from "@/auth/AuthContext";
 import { hierarchy, type AppRow } from "@/lib/hierarchy";
 
@@ -41,7 +41,7 @@ export default function AppsList() {
 
   const columns: Column<AppRow>[] = [
     { key: "name", label: "App", sortKey: "name", render: (a) => <NameCell name={a.name} id={a.id} /> },
-    { key: "users", label: "Users", align: "right", render: () => <DeferredCell /> },
+    { key: "users", label: "Users", align: "right", render: (a) => <CountCell n={a.users_count} /> },
     { key: "keys", label: "Keys", align: "right", render: (a) => <CountCell n={a.keys_count} /> },
     { key: "util", label: "", headClassName: "w-8", render: () => <ReservedCell /> },
     { key: "created", label: "Created", sortKey: "created_at",
@@ -68,7 +68,7 @@ export default function AppsList() {
         isLoading={q.isLoading || q.isFetching}
         columns={columns}
         rowKey={(a) => a.id}
-        onRowClick={(a) => nav(`/admin-area/orgs/${orgId}/apps/${a.id}/keys`)}
+        onRowClick={(a) => nav(`/admin-area/orgs/${orgId}/apps/${a.id}/users`)}
         search={search} onSearch={setSearch} searchPlaceholder="Search apps by name or id…"
         sort={sort} onSort={setSort}
         page={page} onPage={setPage}

@@ -93,9 +93,11 @@ public class WorkspaceAdminController {
         Pageable pageable = AdminPaging.of(page, size, sort, APP_SORT,
                 Sort.by(Sort.Direction.DESC, "createdAt"));
         Page<App> result = identityAdmin.pageApps(orgId, search, pageable);
-        Map<UUID, Long> keyCounts = identityAdmin.keyCountsByApp(
-                result.getContent().stream().map(App::getId).toList());
-        return PageResponse.of(result, a -> AppResponse.from(a, keyCounts.getOrDefault(a.getId(), 0L)));
+        List<UUID> appIds = result.getContent().stream().map(App::getId).toList();
+        Map<UUID, Long> keyCounts = identityAdmin.keyCountsByApp(appIds);
+        Map<UUID, Long> userCounts = identityAdmin.userCountsByApp(appIds);   // Slice 1b: live Users column
+        return PageResponse.of(result, a -> AppResponse.from(a,
+                keyCounts.getOrDefault(a.getId(), 0L), userCounts.getOrDefault(a.getId(), 0L)));
     }
 
     // ── Id-probed workspace endpoints (requireVisible → 404-as-missing FIRST) ───
@@ -160,11 +162,12 @@ public class WorkspaceAdminController {
         return IssuedKeyResponse.from(issued.key(), issued.rawKey());
     }
 
-    /** Slice 1a — an app's keys: id-probed (404-as-missing), then paginated + searched. */
+    /** An app's STANDALONE keys: id-probed (404-as-missing), then paginated + searched. Slice 1b —
+     *  attributed keys live under their user (one home), so this leaf shows only user-less keys. */
     private static final Map<String, String> KEY_SORT = Map.of("created_at", "createdAt");
 
     @GetMapping("/apps/{appId}/keys")
-    public PageResponse<KeyResponse> listKeys(
+    public PageResponse<KeyResponse> listStandaloneKeys(
             @PathVariable UUID appId,
             @RequestParam(required = false) String search,
             @RequestParam(required = false) String sort,
@@ -173,6 +176,6 @@ public class WorkspaceAdminController {
         App workspace = workspaceScope.requireVisible(appId);          // 404 probe guard FIRST
         Pageable pageable = AdminPaging.of(page, size, sort, KEY_SORT,
                 Sort.by(Sort.Direction.DESC, "createdAt"));
-        return PageResponse.of(identityAdmin.pageKeysByApp(workspace.getId(), search, pageable), KeyResponse::from);
+        return PageResponse.of(identityAdmin.pageStandaloneKeysByApp(workspace.getId(), search, pageable), KeyResponse::from);
     }
 }

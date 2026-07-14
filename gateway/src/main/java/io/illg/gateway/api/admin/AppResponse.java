@@ -16,17 +16,18 @@ public record AppResponse(
         @JsonProperty("max_budget") BigDecimal maxBudget,
         AccountStatus status,
         @JsonProperty("created_at") Instant createdAt,
-        // Slice 1a — batched keys-count (null outside the list; users_count is 1b).
-        @JsonProperty("keys_count") Long keysCount
+        // batched per-page child counts (null outside the list). Slice 1b makes users_count live.
+        @JsonProperty("keys_count") Long keysCount,
+        @JsonProperty("users_count") Long usersCount
 ) {
-    /** Single-entity view (create/get) — no list count. */
+    /** Single-entity view (create/get) — no list counts. */
     public static AppResponse from(App app) {
-        return from(app, null);
+        return from(app, null, null);
     }
 
-    /** List-row view — carries the batched keys count. */
-    public static AppResponse from(App app, Long keysCount) {
+    /** List-row view — carries the batched keys + users counts. */
+    public static AppResponse from(App app, Long keysCount, Long usersCount) {
         return new AppResponse(app.getId(), app.getOrgId(), app.getName(), app.getMaxBudget(),
-                app.getStatus(), app.getCreatedAt(), keysCount);
+                app.getStatus(), app.getCreatedAt(), keysCount, usersCount);
     }
 }

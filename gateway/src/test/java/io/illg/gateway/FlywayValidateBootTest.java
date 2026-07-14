@@ -96,7 +96,8 @@ class FlywayValidateBootTest {
                 "15",    // V15 guardrail_settings (P5b — guardrails DB-truth)
                 "16",    // V16 guardrail_settings.tenant_policy (P5c — operator's per-rule lever)
                 "17",    // V17 guardrail_tenant_settings (P5c — per-org restrict-only overrides)
-                "18");   // V18 hierarchy list composite indexes (Slice 1a — scale-ready drill)
+                "18",    // V18 hierarchy list composite indexes (Slice 1a — scale-ready drill)
+                "19");   // V19 user-tier list composite indexes (Slice 1b — Users tier)
 
         // The migrated schema serves the real path: exotic column types round-trip.
         Organization org = admin.createOrganization("boot-proof",

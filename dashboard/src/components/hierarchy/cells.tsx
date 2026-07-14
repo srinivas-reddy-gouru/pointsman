@@ -27,11 +27,6 @@ export function CountCell({ n }: { n: number | null }) {
   return <span className="font-data text-ink-soft">{n == null ? "—" : n.toLocaleString()}</span>;
 }
 
-/** The Users column, deferred to the 1b tier — dimmed, honest about why it's blank. */
-export function DeferredCell({ label = "with the Users tier (1b)" }: { label?: string }) {
-  return <span title={`arrives ${label}`} className="font-data text-ink-faint/50">—</span>;
-}
-
 /** The reserved utilization slot — Slice 2 fills it; empty (not "0") in 1a so it never lies. */
 export function ReservedCell() {
   return <span aria-hidden />;

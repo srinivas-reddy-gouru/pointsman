@@ -22,7 +22,7 @@ export interface ListParams {
 
 export type OrgStatus = "ACTIVE" | "SUSPENDED";
 
-/** Roster row — carries batched per-page child counts (users_count arrives with the 1b tier). */
+/** Roster row — carries batched per-page child counts (users_count went live in Slice 1b). */
 export interface OrgRow {
   id: string;
   name: string;
@@ -30,7 +30,8 @@ export interface OrgRow {
   created_at: string;
   apps_count: number | null;
   keys_count: number | null;
-  // the full limit truth rides along (view-only in 1a; Slice 2 edits it)
+  users_count: number | null;
+  // the full limit truth rides along (view-only; Slice 2 edits it)
   max_budget: number | null;
   rpm_limit: number | null;
   tpm_limit: number | null;
@@ -45,7 +46,25 @@ export interface AppRow {
   status: OrgStatus;
   created_at: string;
   keys_count: number | null;
+  users_count: number | null;   // Slice 1b: live
   max_budget: number | null;
+}
+
+/** Slice 1b — a limit-bearing hierarchy user (NOT an admin-account login). */
+export interface UserRow {
+  id: string;
+  org_id: string | null;
+  app_id: string | null;
+  email: string | null;
+  status: OrgStatus;
+  created_at: string;
+  keys_count: number | null;
+  // view-only limit context (Slice 2 edits it)
+  rpm_limit: number | null;
+  tpm_limit: number | null;
+  max_budget: number | null;
+  concurrency_limit: number | null;
+  budget_window: string | null;
 }
 
 function qs(p: ListParams): string {
@@ -70,7 +89,18 @@ export const hierarchy = {
   createApp: (orgId: string, name: string) =>
     api<AppRow>(`/admin/organizations/${orgId}/apps`, { method: "POST", body: { name } }),
 
-  // ── Keys under an app (the drill leaf) ──
+  // ── Users under a parent (Slice 1b — the tier between Apps and Keys) ──
+  usersByApp: (appId: string, p: ListParams = {}) =>
+    api<PageData<UserRow>>(`/admin/apps/${appId}/users${qs(p)}`),
+  usersByOrg: (orgId: string, p: ListParams = {}) =>
+    api<PageData<UserRow>>(`/admin/organizations/${orgId}/users${qs(p)}`),
+  user: (userId: string) => api<UserRow>(`/admin/users/${userId}`),
+  createUser: (appId: string, email: string) =>
+    api<UserRow>(`/admin/apps/${appId}/users`, { method: "POST", body: { email } }),
+
+  // ── Keys under a parent (the drill leaf) — standalone under an app OR attributed to a user ──
   keysByApp: (appId: string, p: ListParams = {}) =>
     api<PageData<Key>>(`/admin/apps/${appId}/keys${qs(p)}`),
+  keysByUser: (userId: string, p: ListParams = {}) =>
+    api<PageData<Key>>(`/admin/users/${userId}/keys${qs(p)}`),
 };

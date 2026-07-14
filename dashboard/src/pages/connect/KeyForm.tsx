@@ -15,13 +15,16 @@ import { keys, type IssuedKey, type IssueKeyRequest } from "@/lib/keys";
 export function KeyForm({
   orgId,
   appId,
+  userId,
   modelOptions,
   onIssued,
   onCancel,
 }: {
   orgId: string;
-  /** Slice 1a — when set, the key is issued under this app (the drill leaf); else under the org. */
+  /** Slice 1a — when set, the key is issued STANDALONE under this app; else under the org. */
   appId?: string;
+  /** Slice 1b — when set, the key is ATTRIBUTED to this user (takes precedence over app/org). */
+  userId?: string;
   modelOptions: string[];
   onIssued: (issued: IssuedKey) => void;
   onCancel: () => void;
@@ -43,7 +46,9 @@ export function KeyForm({
         rate_limit_tpm: tpm.trim() ? Number(tpm) : null,
         expires_at: expires ? new Date(`${expires}T00:00:00Z`).toISOString() : null,
       };
-      return appId ? keys.createInApp(appId, body) : keys.create(orgId, body);
+      return userId ? keys.createForUser(userId, body)
+           : appId ? keys.createInApp(appId, body)
+           : keys.create(orgId, body);
     },
     onSuccess: onIssued,
   });

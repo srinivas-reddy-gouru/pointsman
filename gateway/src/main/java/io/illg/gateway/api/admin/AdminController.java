@@ -104,8 +104,10 @@ public class AdminController {
         List<UUID> ids = result.getContent().stream().map(io.illg.gateway.identity.Organization::getId).toList();
         Map<UUID, Long> apps = identityAdmin.appCountsByOrg(ids);
         Map<UUID, Long> keys = identityAdmin.keyCountsByOrg(ids);
-        return PageResponse.of(result, o ->
-                OrganizationResponse.from(o, apps.getOrDefault(o.getId(), 0L), keys.getOrDefault(o.getId(), 0L)));
+        Map<UUID, Long> usersC = identityAdmin.userCountsByOrg(ids);   // Slice 1b: the Users column goes live
+        return PageResponse.of(result, o -> OrganizationResponse.from(o,
+                apps.getOrDefault(o.getId(), 0L), keys.getOrDefault(o.getId(), 0L),
+                usersC.getOrDefault(o.getId(), 0L)));
     }
 
     /** One org (breadcrumb name lookup). ADMIN, or a TENANT_ADMIN/VIEWER reading their OWN org. */

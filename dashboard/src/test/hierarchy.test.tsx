@@ -1,7 +1,7 @@
 /**
  * Slice 1a — the scale-ready hierarchy drill. Pins:
  *  · M-DRILL-NAV: clicking an org row drills into its apps (route push). Mutation: drop onRowClick → red.
- *  · M-DEFERRED-USERS: the Users column is a dimmed placeholder, never a count (honest 1b deferral).
+ *  · M-USERS-LIVE: the Users column is a live batched count (Slice 1b made it real).
  *  · M-SEARCH-RESET: searching resets to page 0 (else you land on an out-of-range page). Mutation: drop it → red.
  *  · M-SORT-WIRE: a sortable header emits the wire sort key ("name" → "-name" → ""). Non-sortable headers don't.
  *  · M-ROOT-LOCK: a scoped admin's root crumb shows the [your root] lock (cosmetic half of isolation).
@@ -16,18 +16,20 @@ import type { Me } from "@/lib/api";
 const { navSpy, mockAuth, hier } = vi.hoisted(() => ({
   navSpy: vi.fn(),
   mockAuth: { me: null as Me | null },
-  hier: { orgs: vi.fn(), org: vi.fn(), apps: vi.fn(), createApp: vi.fn() },
+  hier: { orgs: vi.fn(), org: vi.fn(), apps: vi.fn(), app: vi.fn(), usersByApp: vi.fn(), createApp: vi.fn() },
 }));
 vi.mock("react-router-dom", async (orig) => ({
   ...(await orig<typeof import("react-router-dom")>()),
   useNavigate: () => navSpy,
-  useParams: () => ({ orgId: "org-a" }),
+  useParams: () => ({ orgId: "org-a", appId: "app-1" }),
 }));
 vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ status: "authenticated", me: mockAuth.me }) }));
 vi.mock("@/lib/hierarchy", () => ({ hierarchy: hier }));
 vi.mock("@/lib/orgs", () => ({ orgs: { create: vi.fn() } }));
 
 import OrganizationsRoster from "@/pages/admin/hierarchy/OrganizationsRoster";
+import AppsList from "@/pages/admin/hierarchy/AppsList";
+import UsersList from "@/pages/admin/hierarchy/UsersList";
 import { PaginatedTable, type Column } from "@/components/hierarchy/PaginatedTable";
 import { Breadcrumbs } from "@/components/hierarchy/Breadcrumbs";
 import { ModelsSummary } from "@/components/hierarchy/cells";
@@ -41,7 +43,17 @@ function page(items: unknown[], extra: Record<string, unknown> = {}) {
 }
 const ORG_ROWS = [
   { id: "org-a", name: "Acme", status: "ACTIVE", created_at: "2026-06-16T00:00:00Z",
-    apps_count: 41, keys_count: 621, max_budget: null, rpm_limit: null, tpm_limit: null, concurrency_limit: null, budget_window: null },
+    apps_count: 41, keys_count: 621, users_count: 533, max_budget: null, rpm_limit: null, tpm_limit: null, concurrency_limit: null, budget_window: null },
+];
+
+const APP_ROWS = [
+  { id: "app-1", org_id: "org-a", name: "Billing", status: "ACTIVE", created_at: "2026-06-16T00:00:00Z",
+    users_count: 24, keys_count: 88, max_budget: null, rpm_limit: null, tpm_limit: null, concurrency_limit: null, budget_window: null },
+];
+const USER_ROWS = [
+  { id: "user-9", org_id: "org-a", app_id: "app-1", email: "dev@acme.com", status: "ACTIVE",
+    created_at: "2026-06-16T00:00:00Z", keys_count: 7,
+    max_budget: null, rpm_limit: null, tpm_limit: null, concurrency_limit: null, budget_window: null },
 ];
 
 function renderPage(ui: React.ReactElement) {
@@ -54,7 +66,9 @@ beforeEach(() => {
   navSpy.mockReset();
   hier.orgs.mockResolvedValue(page(ORG_ROWS, { total_items: 43, total_pages: 5 }));
   hier.org.mockResolvedValue(ORG_ROWS[0]);
-  hier.apps.mockResolvedValue(page([]));
+  hier.apps.mockResolvedValue(page(APP_ROWS));
+  hier.app.mockResolvedValue(APP_ROWS[0]);
+  hier.usersByApp.mockResolvedValue(page(USER_ROWS));
 });
 afterEach(() => vi.clearAllMocks());
 
@@ -70,12 +84,12 @@ describe("Organizations roster", () => {
     expect(navSpy).toHaveBeenCalledWith("/admin-area/orgs/org-a/apps");
   });
 
-  it("M-DEFERRED-USERS: the Users column is a dimmed placeholder, not a count", async () => {
+  it("M-USERS-LIVE: the roster Users column is a live batched count (Slice 1b), not a placeholder", async () => {
     renderPage(<OrganizationsRoster />);
     const cell = (await screen.findByText("Acme")).closest("tr")!;
-    // there is a '—' with the 1b title, and no users number is invented
-    const dash = within(cell).getByTitle(/Users tier/i);
-    expect(dash).toHaveTextContent("—");
+    // Slice 1b: the Users column shows the real count, and the 1a dimmed placeholder is gone
+    expect(within(cell).getByText("533")).toBeInTheDocument();
+    expect(within(cell).queryByTitle(/Users tier/i)).toBeNull();
   });
 });
 
@@ -156,6 +170,37 @@ describe("Key models — bounded in the row, full in the detail (the 1000-model 
     render(<KeyDetail keyRow={{ ...keyRow, allowed_models: null }} onClose={vi.fn()} onTest={vi.fn()} onRotate={vi.fn()} onRevoke={vi.fn()} rotating={false} />);
     expect(screen.getByText(/any enabled model/i)).toBeInTheDocument();
     expect(screen.queryByTestId("models-list")).toBeNull();
+  });
+});
+
+describe("Apps list (Slice 1b — the primary drill lands on Users, not Keys)", () => {
+  it("M-APP-DRILL-USERS: a row drills to the app's Users, and the live Users count shows", async () => {
+    const user = userEvent.setup();
+    renderPage(<AppsList />);
+    const row = await screen.findByText("Billing");
+    expect(screen.getByText("24")).toBeInTheDocument();   // live users_count (was a placeholder in 1a)
+    expect(screen.getByText("88")).toBeInTheDocument();   // keys_count
+    await user.click(row);
+    // the spine goes org → app → USERS (not straight to keys, which is now a secondary affordance)
+    expect(navSpy).toHaveBeenCalledWith("/admin-area/orgs/org-a/apps/app-1/users");
+  });
+});
+
+describe("Users list (Slice 1b — the tier between Apps and Keys)", () => {
+  it("M-USER-DRILL-KEYS: a row renders email + batched keys count and drills to that user's keys", async () => {
+    const user = userEvent.setup();
+    renderPage(<UsersList />);
+    const row = await screen.findByText("dev@acme.com");
+    expect(screen.getByText("7")).toBeInTheDocument();    // batched keys_count, never a per-row query
+    await user.click(row);
+    expect(navSpy).toHaveBeenCalledWith("/admin-area/orgs/org-a/apps/app-1/users/user-9/keys");
+  });
+
+  it("M-STANDALONE-AFFORDANCE: the app's user-less keys stay reachable via a labelled secondary link", async () => {
+    renderPage(<UsersList />);
+    await screen.findByText("dev@acme.com");
+    const link = screen.getByRole("link", { name: /standalone keys/i });
+    expect(link).toHaveAttribute("href", "/admin-area/orgs/org-a/apps/app-1/keys");
   });
 });
 

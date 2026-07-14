@@ -19,6 +19,7 @@ import Analytics from "@/pages/observe/Analytics";
 import AdminHierarchyHome from "@/pages/admin/hierarchy/AdminHierarchyHome";
 import OrganizationsRoster from "@/pages/admin/hierarchy/OrganizationsRoster";
 import AppsList from "@/pages/admin/hierarchy/AppsList";
+import UsersList from "@/pages/admin/hierarchy/UsersList";
 import KeysLeaf from "@/pages/admin/hierarchy/KeysLeaf";
 
 /** Real pages by path; every other nav path falls through to the placeholder. */
@@ -73,7 +74,10 @@ function Routed() {
             params). Kept outside the NAV loop, which stays flat for every other section. */}
         <Route path="/admin-area/orgs" element={<OrganizationsRoster />} />
         <Route path="/admin-area/orgs/:orgId/apps" element={<AppsList />} />
+        <Route path="/admin-area/orgs/:orgId/apps/:appId/users" element={<UsersList />} />
+        {/* the Keys leaf serves BOTH parents — an app (standalone keys) and a user (attributed) */}
         <Route path="/admin-area/orgs/:orgId/apps/:appId/keys" element={<KeysLeaf />} />
+        <Route path="/admin-area/orgs/:orgId/apps/:appId/users/:userId/keys" element={<KeysLeaf />} />
         <Route path="*" element={<Navigate to={homePath(me!)} replace />} />
       </Route>
     </Routes>

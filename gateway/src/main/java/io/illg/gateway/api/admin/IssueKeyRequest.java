@@ -44,4 +44,15 @@ public record IssueKeyRequest(
                 new LimitSpec(rateLimitRpm, rateLimitTpm, budgetUsd, null, null),
                 allowedModels, Map.of(), expiresAt, defaultModel);
     }
+
+    /**
+     * Slice 1b — the spec for a USER-ATTRIBUTED key: only {@code userId} is set; {@code issueKey}
+     * resolves the app + org authoritatively from the user (D3 chain), so app/org stay null here.
+     * This is what distinguishes an attributed key from 1a's standalone (user_id-null) path.
+     */
+    public IdentityAdminService.KeySpec toSpecForUser(UUID userId) {
+        return new IdentityAdminService.KeySpec(label, userId, null, null,
+                new LimitSpec(rateLimitRpm, rateLimitTpm, budgetUsd, null, null),
+                allowedModels, Map.of(), expiresAt, defaultModel);
+    }
 }
