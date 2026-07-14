@@ -81,6 +81,10 @@ const ORGS = [
     concurrency_limit: null, budget_window: "MONTHLY", status: "ACTIVE", created_at: "2026-07-01T00:00:00Z" },
 ];
 
+// Slice 2b — the org's effective-read (the editor prefills + caps from THIS; no global caps → no ceilings).
+const mv = (set: number | null) => ({ set, effective: set, ceiling: null, ceiling_source: null });
+const EFFECTIVE_LIMITS = { rpm: mv(null), tpm: mv(9000), budget_usd: mv(null), concurrency: mv(null) };
+
 // P5c — the tenant view (TenantRuleView[]): each rule's operator floor (global), the org's raw
 // override (tenant), and the CLAMPED effective. Chosen to exercise every clamp shape.
 const facet = (enabled: boolean, mode: string, params: Record<string, unknown> = {}) =>
@@ -117,6 +121,7 @@ function stub() {
     if (url.includes("/admin/control/guardrails/tenant")) return Promise.resolve(json(200, TENANT_VIEW));
     if (url.includes("/admin/control/guardrails/")) return Promise.resolve(new Response(null, { status: 204 }));
     if (url.includes("/admin/control/effective")) return Promise.resolve(json(200, EFFECTIVE));
+    if (url.includes("/effective-limits")) return Promise.resolve(json(200, EFFECTIVE_LIMITS));
     if (url.includes("/limits")) return Promise.resolve(json(200, { ...ORGS[0], rpm_limit: 42 }));
     // Slice 1a: GET /admin/organizations is the paginated envelope; orgs.list unwraps .items
     if (url.includes("/admin/organizations")) return Promise.resolve(json(200, { items: ORGS }));
@@ -256,24 +261,30 @@ describe("the four pages", () => {
     expect(screen.getByText("9000")).toBeInTheDocument();
   });
 
-  it("Budgets: the org editor carries ALL FIVE fields and PUTs the full replace", async () => {
+  it("Budgets: the shared editor prefills the four magnitudes from the effective-read, badges the window read-only, and PUTs the full replace", async () => {
     renderPage(ControlBudgets);
     const user = userEvent.setup();
     await user.click(await screen.findByTestId("edit-limits-Acme"));
 
-    for (const id of ["RPM limit", "TPM limit", "Budget (USD)", "Concurrency", "Budget window"]) {
-      expect(screen.getByLabelText(id)).toBeInTheDocument();
+    // the four magnitude fields load from the effective-read (async); the window is NOT an editable field
+    for (const id of ["RPM limit", "TPM limit", "Budget (USD)", "Concurrency"]) {
+      expect(await screen.findByLabelText(id)).toBeInTheDocument();
     }
+    expect(screen.getByLabelText("TPM limit")).toHaveValue("9000");     // prefilled from effective_limits.tpm.set
+    // M-WINDOW-READONLY: the window renders as a read-only provenance badge, never an editable control
+    expect(screen.getByTestId("window-readonly")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Budget window")).toBeNull();
+
     await user.type(screen.getByLabelText("RPM limit"), "42");
     await user.click(screen.getByTestId("save-limits"));
 
     const put = fetchMock.mock.calls.find(([u, init]) =>
-      String(u).includes("/limits") && (init as RequestInit)?.method === "PUT");
+      String(u).includes("/organizations/o1/limits") && (init as RequestInit)?.method === "PUT");
     expect(put).toBeDefined();
     const body = JSON.parse((put![1] as RequestInit).body as string);
     expect(body).toEqual({
       rpm_limit: 42, tpm_limit: 9000, max_budget: null,
-      concurrency_limit: null, budget_window: "MONTHLY",
+      concurrency_limit: null, budget_window: "MONTHLY",   // preserved unchanged (read-only)
     });
   });
 });

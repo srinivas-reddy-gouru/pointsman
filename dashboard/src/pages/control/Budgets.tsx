@@ -1,15 +1,12 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { control } from "@/lib/control";
-import { orgs, type BudgetWindow, type Organization, type OrgLimits } from "@/lib/orgs";
+import { orgs, type Organization } from "@/lib/orgs";
 import { ConfigCard } from "@/components/control/ConfigEntry";
+import { LimitsEditor } from "@/components/control/LimitsEditor";
 import { RegistryTable, Td, Th } from "@/components/registry/RegistryTable";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 /**
  * Control › Budgets & limits — three layers, honestly separated (P5a):
@@ -19,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
  *  3. per-key limits — DB-truth too, already editable on the Keys page (linked, not duplicated).
  */
 export default function ControlBudgets() {
+  const qc = useQueryClient();
   const q = useQuery({ queryKey: ["control-effective"], queryFn: control.effective });
   const orgList = useQuery({ queryKey: ["orgs"], queryFn: orgs.list });
   const [editing, setEditing] = useState<Organization | null>(null);
@@ -64,7 +62,11 @@ export default function ControlBudgets() {
 
       <ConfigCard title="Engine globals — gateway config" entries={q.data.budgets} />
 
-      {editing && <LimitsDialog org={editing} onClose={() => setEditing(null)} />}
+      {editing && (
+        <LimitsEditor level="org" id={editing.id} name={editing.name} budgetWindow={editing.budget_window}
+          onClose={() => setEditing(null)}
+          onSaved={() => qc.invalidateQueries({ queryKey: ["orgs"] })} />
+      )}
     </div>
   );
 }
@@ -76,79 +78,3 @@ function uncapped() {
   return <span className="text-ink-faint">uncapped</span>;
 }
 
-/** The five-field editor over the five-field truth — a partial editor edits blind. */
-function LimitsDialog({ org, onClose }: { org: Organization; onClose: () => void }) {
-  const qc = useQueryClient();
-  const [rpm, setRpm] = useState(org.rpm_limit?.toString() ?? "");
-  const [tpm, setTpm] = useState(org.tpm_limit?.toString() ?? "");
-  const [budget, setBudget] = useState(org.max_budget?.toString() ?? "");
-  const [concurrency, setConcurrency] = useState(org.concurrency_limit?.toString() ?? "");
-  const [window, setWindow] = useState<BudgetWindow>(org.budget_window ?? "MONTHLY");
-
-  const save = useMutation({
-    mutationFn: () => {
-      const limits: OrgLimits = {
-        rpm_limit: rpm.trim() ? Number(rpm) : null,
-        tpm_limit: tpm.trim() ? Number(tpm) : null,
-        max_budget: budget.trim() ? Number(budget) : null,
-        concurrency_limit: concurrency.trim() ? Number(concurrency) : null,
-        budget_window: window,
-      };
-      return orgs.updateLimits(org.id, limits);
-    },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["orgs"] });
-      onClose();
-    },
-  });
-
-  const num = (label: string, id: string, value: string, set: (s: string) => void) => (
-    <div className="space-y-1.5">
-      <Label htmlFor={id}>{label}</Label>
-      <Input id={id} inputMode="numeric" value={value} onChange={(e) => set(e.target.value)}
-        placeholder="uncapped" />
-    </div>
-  );
-
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-md">
-        <DialogHeader>
-          <DialogTitle>Limits — {org.name}</DialogTitle>
-        </DialogHeader>
-        <p className="text-[12.5px] text-ink-soft">
-          Blank means uncapped. Changes audit and take effect immediately — cached identities
-          are invalidated on save.
-        </p>
-        <div className="grid grid-cols-2 gap-3">
-          {num("RPM limit", "ol-rpm", rpm, setRpm)}
-          {num("TPM limit", "ol-tpm", tpm, setTpm)}
-          {num("Budget (USD)", "ol-budget", budget, setBudget)}
-          {num("Concurrency", "ol-conc", concurrency, setConcurrency)}
-          <div className="col-span-2 space-y-1.5">
-            <Label htmlFor="ol-window">Budget window</Label>
-            <Select value={window} onValueChange={(v) => setWindow(v as BudgetWindow)}>
-              <SelectTrigger id="ol-window"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="DAILY">Daily (resets 00:00 UTC)</SelectItem>
-                <SelectItem value="WEEKLY">Weekly (resets Monday)</SelectItem>
-                <SelectItem value="MONTHLY">Monthly (resets the 1st)</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-        {save.isError && (
-          <p className="text-[12.5px] font-medium text-[#c4373d]">
-            {(save.error as Error).message}
-          </p>
-        )}
-        <div className="flex justify-end gap-2 pt-1">
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button data-testid="save-limits" onClick={() => save.mutate()} disabled={save.isPending}>
-            {save.isPending ? "Saving…" : "Save limits"}
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}

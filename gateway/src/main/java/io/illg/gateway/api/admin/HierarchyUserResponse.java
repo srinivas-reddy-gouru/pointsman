@@ -29,17 +29,20 @@ public record HierarchyUserResponse(
         @JsonProperty("concurrency_limit") Integer concurrencyLimit,
         @JsonProperty("budget_window") BudgetReset budgetWindow,
         // batched keys-count (null outside the list)
-        @JsonProperty("keys_count") Long keysCount
+        @JsonProperty("keys_count") Long keysCount,
+        // Slice 2b: server-resolved set/effective per metric (null outside the users listing). M-EFFECTIVE-FROM-SERVER.
+        @JsonProperty("effective_limits") io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits
 ) {
-    /** Single-entity view (create/get) — no list count. */
+    /** Single-entity view (create/get) — no list count, no effective. */
     public static HierarchyUserResponse from(User u) {
-        return from(u, null);
+        return from(u, null, null);
     }
 
-    /** List-row view — carries the batched keys count. */
-    public static HierarchyUserResponse from(User u, Long keysCount) {
+    /** List-row view — carries the batched keys count + the server-resolved effective limits. */
+    public static HierarchyUserResponse from(User u, Long keysCount,
+                                             io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits) {
         return new HierarchyUserResponse(u.getId(), u.getOrgId(), u.getAppId(), u.getEmail(),
                 u.getStatus(), u.getCreatedAt(), u.getRpmLimit(), u.getTpmLimit(), u.getMaxBudget(),
-                u.getConcurrencyLimit(), u.getBudgetWindow(), keysCount);
+                u.getConcurrencyLimit(), u.getBudgetWindow(), keysCount, effectiveLimits);
     }
 }

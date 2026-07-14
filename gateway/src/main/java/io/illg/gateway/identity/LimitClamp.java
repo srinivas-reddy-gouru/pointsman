@@ -115,12 +115,25 @@ public class LimitClamp {
     /** Resolve a node's own limits against its parent chain: set + ceiling + effective (min-wins) per metric. */
     public EffectiveLimits effectiveFor(LimitSpec own,
                                         java.util.UUID parentUserId, java.util.UUID parentAppId, java.util.UUID parentOrgId) {
-        Ceilings c = ceilingFor(parentUserId, parentAppId, parentOrgId);
+        return effectiveWith(ceilingFor(parentUserId, parentAppId, parentOrgId), own);
+    }
+
+    /**
+     * Resolve one row's own limits against an ALREADY-COMPUTED parent ceiling. This is the O(page) seam for
+     * the list endpoints: a page of children shares one parent, so the controller walks {@link #ceilingFor}
+     * ONCE for the page and calls this per row — never a chain walk per row. The column reads this server
+     * value; it is the single source, so the displayed effective cannot drift from what enforces.
+     */
+    public EffectiveLimits effectiveWith(Ceilings c, Integer rpm, Integer tpm, BigDecimal budget, Integer concurrency) {
         return new EffectiveLimits(
-                view(bd(own.rpm()), c.rpm()),
-                view(bd(own.tpm()), c.tpm()),
-                view(own.budget(), c.budget()),
-                view(bd(own.concurrency()), c.concurrency()));
+                view(bd(rpm), c.rpm()),
+                view(bd(tpm), c.tpm()),
+                view(budget, c.budget()),
+                view(bd(concurrency), c.concurrency()));
+    }
+
+    public EffectiveLimits effectiveWith(Ceilings c, LimitSpec own) {
+        return effectiveWith(c, own.rpm(), own.tpm(), own.budget(), own.concurrency());
     }
 
     private static MetricView view(BigDecimal set, MetricCeiling ceiling) {

@@ -55,13 +55,16 @@ public class WorkspaceAdminController {
     private final WorkspaceScope workspaceScope;
     private final WorkspaceMembershipService members;
     private final ApiKeyRepository apiKeys;
+    private final io.illg.gateway.identity.LimitClamp limitClamp;
 
     public WorkspaceAdminController(IdentityAdminService identityAdmin, WorkspaceScope workspaceScope,
-                                    WorkspaceMembershipService members, ApiKeyRepository apiKeys) {
+                                    WorkspaceMembershipService members, ApiKeyRepository apiKeys,
+                                    io.illg.gateway.identity.LimitClamp limitClamp) {
         this.identityAdmin = identityAdmin;
         this.workspaceScope = workspaceScope;
         this.members = members;
         this.apiKeys = apiKeys;
+        this.limitClamp = limitClamp;
     }
 
     // ── Workspaces under an org (path-scoped → 403 on mismatch) ─────────────────
@@ -97,8 +100,11 @@ public class WorkspaceAdminController {
         List<UUID> appIds = result.getContent().stream().map(App::getId).toList();
         Map<UUID, Long> keyCounts = identityAdmin.keyCountsByApp(appIds);
         Map<UUID, Long> userCounts = identityAdmin.userCountsByApp(appIds);   // Slice 1b: live Users column
+        // Slice 2b: every app on this page shares the org ceiling — resolved ONCE (O(page)).
+        var ceiling = limitClamp.ceilingFor(null, null, orgId);
         return PageResponse.of(result, a -> AppResponse.from(a,
-                keyCounts.getOrDefault(a.getId(), 0L), userCounts.getOrDefault(a.getId(), 0L)));
+                keyCounts.getOrDefault(a.getId(), 0L), userCounts.getOrDefault(a.getId(), 0L),
+                limitClamp.effectiveWith(ceiling, a.getRpmLimit(), a.getTpmLimit(), a.getMaxBudget(), a.getConcurrencyLimit())));
     }
 
     // ── Id-probed workspace endpoints (requireVisible → 404-as-missing FIRST) ───
@@ -193,6 +199,10 @@ public class WorkspaceAdminController {
         App workspace = workspaceScope.requireVisible(appId);          // 404 probe guard FIRST
         Pageable pageable = AdminPaging.of(page, size, sort, KEY_SORT,
                 Sort.by(Sort.Direction.DESC, "createdAt"));
-        return PageResponse.of(identityAdmin.pageStandaloneKeysByApp(workspace.getId(), search, pageable), KeyResponse::from);
+        // Slice 2b: every standalone key shares this app's ceiling (app → org → global) — resolved ONCE.
+        var ceiling = limitClamp.ceilingFor(null, workspace.getId(), workspace.getOrgId());
+        return PageResponse.of(identityAdmin.pageStandaloneKeysByApp(workspace.getId(), search, pageable),
+                k -> KeyResponse.from(k, limitClamp.effectiveWith(ceiling,
+                        k.getRpmLimit(), k.getTpmLimit(), k.getMaxBudget(), k.getConcurrencyLimit())));
     }
 }

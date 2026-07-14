@@ -1,4 +1,5 @@
 import { api } from "@/lib/api";
+import type { EffectiveLimits, NodeLimits } from "@/lib/hierarchy";
 
 /**
  * Typed client for virtual keys (/admin/organizations/{orgId}/keys, /admin/keys/{id}/*),
@@ -38,6 +39,8 @@ export interface Key {
   rate_limit_tpm: number | null;
   expires_at: string | null;
   created_at: string;
+  // Slice 2b — server-resolved set/effective per metric (keys-leaf listings only). The column reads this.
+  effective_limits?: EffectiveLimits | null;
 }
 
 export interface IssueKeyRequest {
@@ -78,4 +81,7 @@ export const keys = {
     api<void>(`/admin/keys/${keyId}`, { method: "DELETE" }),
   updatePolicy: (keyId: string, body: KeyPolicyRequest) =>
     api<Key>(`/admin/keys/${keyId}/policy`, { method: "PUT", body }),
+  /** Slice 2b — the restrict-only key limit write (clamped server-side; no budget window at the key level). */
+  updateLimits: (keyId: string, body: NodeLimits) =>
+    api<Key>(`/admin/keys/${keyId}/limits`, { method: "PUT", body }),
 };

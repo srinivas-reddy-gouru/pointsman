@@ -22,6 +22,47 @@ export interface ListParams {
 
 export type OrgStatus = "ACTIVE" | "SUSPENDED";
 
+/** The four nodes a limit can hang off — the drill spine. */
+export type LimitLevel = "org" | "app" | "user" | "key";
+
+/** Slice 2b — one metric's server-resolved picture. The column and the editor read THIS; the client
+ *  never recomputes a min (M-EFFECTIVE-FROM-SERVER / M-CAP-FROM-SERVER). {@code ceiling == null} → no cap. */
+export interface MetricView {
+  set: number | null;
+  effective: number | null;
+  ceiling: number | null;
+  ceiling_source: string | null;   // "app" | "org" | "user" | "global" | null
+}
+
+export interface EffectiveLimits {
+  rpm: MetricView;
+  tpm: MetricView;
+  budget_usd: MetricView;
+  concurrency: MetricView;
+}
+
+/** The PUT body for a limit write (blank field = inherit). Key level ignores budget_window. */
+export interface NodeLimits {
+  rpm_limit: number | null;
+  tpm_limit: number | null;
+  max_budget: number | null;
+  concurrency_limit: number | null;
+  budget_window?: string | null;
+}
+
+const EFFECTIVE_PATH: Record<LimitLevel, (id: string) => string> = {
+  org: (id) => `/admin/organizations/${id}/effective-limits`,
+  app: (id) => `/admin/apps/${id}/effective-limits`,
+  user: (id) => `/admin/users/${id}/effective-limits`,
+  key: (id) => `/admin/keys/${id}/effective-limits`,
+};
+const LIMITS_PATH: Record<LimitLevel, (id: string) => string> = {
+  org: (id) => `/admin/organizations/${id}/limits`,
+  app: (id) => `/admin/apps/${id}/limits`,
+  user: (id) => `/admin/users/${id}/limits`,
+  key: (id) => `/admin/keys/${id}/limits`,
+};
+
 /** Roster row — carries batched per-page child counts (users_count went live in Slice 1b). */
 export interface OrgRow {
   id: string;
@@ -37,6 +78,8 @@ export interface OrgRow {
   tpm_limit: number | null;
   concurrency_limit: number | null;
   budget_window: string | null;
+  // Slice 2b — server-resolved set/effective per metric (roster rows only). The column reads this.
+  effective_limits: EffectiveLimits | null;
 }
 
 export interface AppRow {
@@ -48,6 +91,8 @@ export interface AppRow {
   keys_count: number | null;
   users_count: number | null;   // Slice 1b: live
   max_budget: number | null;
+  budget_window: string | null;               // Slice 2b: carried so the editor preserves it on save
+  effective_limits: EffectiveLimits | null;   // Slice 2b
 }
 
 /** Slice 1b — a limit-bearing hierarchy user (NOT an admin-account login). */
@@ -65,6 +110,7 @@ export interface UserRow {
   max_budget: number | null;
   concurrency_limit: number | null;
   budget_window: string | null;
+  effective_limits: EffectiveLimits | null;   // Slice 2b (app-scoped users list only)
 }
 
 function qs(p: ListParams): string {
@@ -103,4 +149,10 @@ export const hierarchy = {
     api<PageData<Key>>(`/admin/apps/${appId}/keys${qs(p)}`),
   keysByUser: (userId: string, p: ListParams = {}) =>
     api<PageData<Key>>(`/admin/users/${userId}/keys${qs(p)}`),
+
+  // ── Slice 2b — limits: the node's set/effective/ceiling per metric, and the restrict-only write.
+  //    The editor prefills + caps from effectiveLimits (one source); updateLimits hits the clamp.
+  effectiveLimits: (level: LimitLevel, id: string) => api<EffectiveLimits>(EFFECTIVE_PATH[level](id)),
+  updateLimits: (level: Exclude<LimitLevel, "org">, id: string, body: NodeLimits) =>
+    api<unknown>(LIMITS_PATH[level](id), { method: "PUT", body }),
 };

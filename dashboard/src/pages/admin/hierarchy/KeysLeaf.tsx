@@ -10,8 +10,9 @@ import { KeyForm } from "@/pages/connect/KeyForm";
 import { SendFirstRequest } from "@/pages/connect/SendFirstRequest";
 import { Breadcrumbs, type Crumb } from "@/components/hierarchy/Breadcrumbs";
 import { PaginatedTable, type Column } from "@/components/hierarchy/PaginatedTable";
-import { ModelsSummary } from "@/components/hierarchy/cells";
+import { LimitCell, ModelsSummary } from "@/components/hierarchy/cells";
 import { KeyDetail } from "@/components/hierarchy/KeyDetail";
+import { LimitsEditor } from "@/components/control/LimitsEditor";
 import { useAuth } from "@/auth/AuthContext";
 import { hierarchy } from "@/lib/hierarchy";
 import { keys as keysClient, type IssuedKey, type Key } from "@/lib/keys";
@@ -39,6 +40,7 @@ export default function KeysLeaf() {
   const [testKey, setTestKey] = useState<{ raw?: string; allowed: string[] | null } | null>(null);
   const [revoking, setRevoking] = useState<Key | null>(null);
   const [detail, setDetail] = useState<Key | null>(null);               // the row → detail panel
+  const [editingLimits, setEditingLimits] = useState<Key | null>(null); // Slice 2b — key limit editor
 
   const appQ = useQuery({ queryKey: ["hier-app", appId], queryFn: () => hierarchy.app(appId) });
   const orgQ = useQuery({ queryKey: ["hier-org", orgId], queryFn: () => hierarchy.org(orgId), enabled: !!orgId });
@@ -93,11 +95,11 @@ export default function KeysLeaf() {
     ) },
     // BOUNDED summary only — the full allow-list (may be thousands) lives in the detail panel.
     { key: "models", label: "Models", render: (k) => <ModelsSummary models={k.allowed_models} /> },
-    { key: "budget", label: "Budget", align: "right", render: (k) =>
-      <span className="font-data text-ink-soft">{k.budget_usd != null ? `$${k.budget_usd}` : "—"}</span> },
+    // Slice 2b: Budget shows set → effective (the key's cap after its user/app/org bind); RPM/TPM keep
+    // their own columns, so the cell's secondary metric line is suppressed here.
+    { key: "budget", label: "Budget", render: (k) => <LimitCell eff={k.effective_limits ?? null} showSecondary={false} /> },
     { key: "rate", label: "RPM / TPM", align: "right", render: (k) =>
       <span className="font-data text-ink-soft">{k.rate_limit_rpm ?? "—"} / {k.rate_limit_tpm ?? "—"}</span> },
-    { key: "util", label: "", headClassName: "w-8", render: () => <span aria-hidden /> },   // Slice 2 slot
     { key: "expires", label: "Expires", render: (k) =>
       <span className="text-[12.5px] text-ink-soft">{k.expires_at ? new Date(k.expires_at).toLocaleDateString() : "never"}</span> },
     { key: "drill", label: "", align: "right", render: () => <span className="text-ink-faint">›</span> },
@@ -183,7 +185,13 @@ export default function KeysLeaf() {
         onTest={(k) => { setDetail(null); setTestKey({ allowed: k.allowed_models }); }}
         onRotate={(k) => { setDetail(null); rotate.mutate(k); }}
         onRevoke={(k) => { setDetail(null); setRevoking(k); }}
+        onEditLimits={(k) => { setDetail(null); setEditingLimits(k); }}
       />
+
+      {editingLimits && (
+        <LimitsEditor level="key" id={editingLimits.id} name={`${editingLimits.key_prefix}…`}
+          onClose={() => setEditingLimits(null)} onSaved={invalidate} />
+      )}
 
       <ConfirmDialog
         open={!!revoking}

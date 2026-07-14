@@ -7,7 +7,8 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Breadcrumbs, type Crumb } from "@/components/hierarchy/Breadcrumbs";
 import { PaginatedTable, type Column } from "@/components/hierarchy/PaginatedTable";
-import { CountCell, NameCell, ReservedCell, StatusChip } from "@/components/hierarchy/cells";
+import { CountCell, EditLimitsButton, LimitCell, NameCell, StatusChip } from "@/components/hierarchy/cells";
+import { LimitsEditor } from "@/components/control/LimitsEditor";
 import { useAuth } from "@/auth/AuthContext";
 import { hierarchy, type AppRow } from "@/lib/hierarchy";
 
@@ -25,6 +26,7 @@ export default function AppsList() {
   const [sort, setSort] = useState("");
   const [page, setPage] = useState(0);
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<AppRow | null>(null);
 
   const isGlobalAdmin = me?.role === "ADMIN";
   const orgQ = useQuery({ queryKey: ["hier-org", orgId], queryFn: () => hierarchy.org(orgId) });
@@ -43,7 +45,8 @@ export default function AppsList() {
     { key: "name", label: "App", sortKey: "name", render: (a) => <NameCell name={a.name} id={a.id} /> },
     { key: "users", label: "Users", align: "right", render: (a) => <CountCell n={a.users_count} /> },
     { key: "keys", label: "Keys", align: "right", render: (a) => <CountCell n={a.keys_count} /> },
-    { key: "util", label: "", headClassName: "w-8", render: () => <ReservedCell /> },
+    { key: "limits", label: "Limits", render: (a) => <LimitCell eff={a.effective_limits} /> },
+    { key: "edit", label: "", align: "right", render: (a) => <EditLimitsButton onEdit={() => setEditing(a)} /> },
     { key: "created", label: "Created", sortKey: "created_at",
       render: (a) => <span className="text-[12.5px] text-ink-soft">{a.created_at.slice(0, 10)}</span> },
     { key: "status", label: "Status", render: (a) => <StatusChip status={a.status} /> },
@@ -86,6 +89,12 @@ export default function AppsList() {
 
       <CreateAppDialog open={creating} onOpenChange={setCreating} orgId={orgId}
         onCreated={() => { qc.invalidateQueries({ queryKey: ["hier-apps", orgId] }); setCreating(false); }} />
+
+      {editing && (
+        <LimitsEditor level="app" id={editing.id} name={editing.name} budgetWindow={editing.budget_window}
+          onClose={() => setEditing(null)}
+          onSaved={() => qc.invalidateQueries({ queryKey: ["hier-apps", orgId] })} />
+      )}
     </div>
   );
 }

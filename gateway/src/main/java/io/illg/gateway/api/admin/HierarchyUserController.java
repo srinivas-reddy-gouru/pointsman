@@ -54,9 +54,13 @@ public class HierarchyUserController {
     private final IdentityAdminService identityAdmin;
     private final WorkspaceScope workspaceScope;
 
-    public HierarchyUserController(IdentityAdminService identityAdmin, WorkspaceScope workspaceScope) {
+    private final io.illg.gateway.identity.LimitClamp limitClamp;
+
+    public HierarchyUserController(IdentityAdminService identityAdmin, WorkspaceScope workspaceScope,
+                                   io.illg.gateway.identity.LimitClamp limitClamp) {
         this.identityAdmin = identityAdmin;
         this.workspaceScope = workspaceScope;
+        this.limitClamp = limitClamp;
     }
 
     // ── Users under an app (id-probed → 404-as-missing FIRST) ────────────────────
@@ -68,9 +72,11 @@ public class HierarchyUserController {
             @RequestParam(required = false) String sort,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "" + AdminPaging.DEFAULT_PAGE_SIZE) int size) {
-        workspaceScope.requireVisible(appId);                       // 404 probe guard
+        App app = workspaceScope.requireVisible(appId);             // 404 probe guard
         Pageable pageable = AdminPaging.of(page, size, sort, USER_SORT, Sort.by(Sort.Direction.DESC, "createdAt"));
-        return usersPage(identityAdmin.pageUsersByApp(appId, search, pageable));
+        // Slice 2b: every user on this page shares the app ceiling (app → org → global) — resolved ONCE (O(page)).
+        var ceiling = limitClamp.ceilingFor(null, app.getId(), app.getOrgId());
+        return usersPage(identityAdmin.pageUsersByApp(appId, search, pageable), ceiling);
     }
 
     @PostMapping("/apps/{appId}/users")
@@ -95,7 +101,9 @@ public class HierarchyUserController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "" + AdminPaging.DEFAULT_PAGE_SIZE) int size) {
         Pageable pageable = AdminPaging.of(page, size, sort, USER_SORT, Sort.by(Sort.Direction.DESC, "createdAt"));
-        return usersPage(identityAdmin.pageUsersByOrg(orgId, search, pageable));
+        // The org-users list spans many apps → no single shared parent, and it has no set/effective column
+        // consumer (the drill's Users tier is app-scoped). So effective is omitted here (null), never guessed.
+        return usersPage(identityAdmin.pageUsersByOrg(orgId, search, pageable), null);
     }
 
     // ── One user (breadcrumb lookup) — same visibility inheritance as the keys leaf ──
@@ -119,7 +127,11 @@ public class HierarchyUserController {
         User user = identityAdmin.getUser(userId);                 // 404 if unknown
         requireUserVisible(user);                                  // 404 if the user's scope is foreign
         Pageable pageable = AdminPaging.of(page, size, sort, KEY_SORT, Sort.by(Sort.Direction.DESC, "createdAt"));
-        return PageResponse.of(identityAdmin.pageKeysByUser(userId, search, pageable), KeyResponse::from);
+        // Slice 2b: every attributed key shares this user's ceiling (user → app → org → global) — resolved ONCE.
+        var ceiling = limitClamp.ceilingFor(user.getId(), user.getAppId(), user.getOrgId());
+        return PageResponse.of(identityAdmin.pageKeysByUser(userId, search, pageable),
+                k -> KeyResponse.from(k, limitClamp.effectiveWith(ceiling,
+                        k.getRpmLimit(), k.getTpmLimit(), k.getMaxBudget(), k.getConcurrencyLimit())));
     }
 
     @PostMapping("/users/{userId}/keys")
@@ -154,10 +166,13 @@ public class HierarchyUserController {
 
     // ── helpers ──────────────────────────────────────────────────────────────────
 
-    private PageResponse<HierarchyUserResponse> usersPage(Page<User> result) {
+    private PageResponse<HierarchyUserResponse> usersPage(Page<User> result,
+                                                          io.illg.gateway.identity.LimitClamp.Ceilings ceiling) {
         Map<UUID, Long> keyCounts = identityAdmin.keyCountsByUser(
                 result.getContent().stream().map(User::getId).toList());
-        return PageResponse.of(result, u -> HierarchyUserResponse.from(u, keyCounts.getOrDefault(u.getId(), 0L)));
+        return PageResponse.of(result, u -> HierarchyUserResponse.from(u, keyCounts.getOrDefault(u.getId(), 0L),
+                ceiling == null ? null : limitClamp.effectiveWith(ceiling,
+                        u.getRpmLimit(), u.getTpmLimit(), u.getMaxBudget(), u.getConcurrencyLimit())));
     }
 
     /** The user's-keys leaf visibility: an app-scoped user inherits its app's 404-probe; an

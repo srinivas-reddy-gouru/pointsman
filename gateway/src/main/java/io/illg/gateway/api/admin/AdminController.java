@@ -65,15 +65,18 @@ public class AdminController {
     private final AdminAccountService accounts;
     private final AdminAuditEventRepository audits;
     private final io.illg.gateway.identity.KeyScope keyScope;
+    private final io.illg.gateway.identity.LimitClamp limitClamp;
     private final long defaultRotationGraceHours;
 
     public AdminController(IdentityAdminService identityAdmin, AdminAccountService accounts,
                            AdminAuditEventRepository audits, io.illg.gateway.identity.KeyScope keyScope,
+                           io.illg.gateway.identity.LimitClamp limitClamp,
                            @Value("${illg.auth.rotation.default-grace-hours:24}") long defaultRotationGraceHours) {
         this.identityAdmin = identityAdmin;
         this.accounts = accounts;
         this.audits = audits;
         this.keyScope = keyScope;
+        this.limitClamp = limitClamp;
         this.defaultRotationGraceHours = defaultRotationGraceHours;
     }
 
@@ -105,9 +108,12 @@ public class AdminController {
         Map<UUID, Long> apps = identityAdmin.appCountsByOrg(ids);
         Map<UUID, Long> keys = identityAdmin.keyCountsByOrg(ids);
         Map<UUID, Long> usersC = identityAdmin.userCountsByOrg(ids);   // Slice 1b: the Users column goes live
+        // Slice 2b: an org's only ceiling is the engine global — resolved ONCE for the page (O(page)).
+        var ceiling = limitClamp.ceilingFor(null, null, null);
         return PageResponse.of(result, o -> OrganizationResponse.from(o,
                 apps.getOrDefault(o.getId(), 0L), keys.getOrDefault(o.getId(), 0L),
-                usersC.getOrDefault(o.getId(), 0L)));
+                usersC.getOrDefault(o.getId(), 0L),
+                limitClamp.effectiveWith(ceiling, o.getRpmLimit(), o.getTpmLimit(), o.getMaxBudget(), o.getConcurrencyLimit())));
     }
 
     /** One org (breadcrumb name lookup). ADMIN, or a TENANT_ADMIN/VIEWER reading their OWN org. */

@@ -7,7 +7,8 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Breadcrumbs, type Crumb } from "@/components/hierarchy/Breadcrumbs";
 import { PaginatedTable, type Column } from "@/components/hierarchy/PaginatedTable";
-import { CountCell, NameCell, ReservedCell, StatusChip } from "@/components/hierarchy/cells";
+import { CountCell, EditLimitsButton, LimitCell, NameCell, StatusChip } from "@/components/hierarchy/cells";
+import { LimitsEditor } from "@/components/control/LimitsEditor";
 import { useAuth } from "@/auth/AuthContext";
 import { hierarchy, type UserRow } from "@/lib/hierarchy";
 
@@ -27,6 +28,7 @@ export default function UsersList() {
   const [sort, setSort] = useState("");
   const [page, setPage] = useState(0);
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<UserRow | null>(null);
 
   const isGlobalAdmin = me?.role === "ADMIN";
   const orgQ = useQuery({ queryKey: ["hier-org", orgId], queryFn: () => hierarchy.org(orgId), enabled: !!orgId });
@@ -48,7 +50,8 @@ export default function UsersList() {
     { key: "email", label: "User", sortKey: "email",
       render: (u) => <NameCell name={u.email ?? "(service account — no email)"} id={u.id} /> },
     { key: "keys", label: "Keys", align: "right", render: (u) => <CountCell n={u.keys_count} /> },
-    { key: "util", label: "", headClassName: "w-8", render: () => <ReservedCell /> },
+    { key: "limits", label: "Limits", render: (u) => <LimitCell eff={u.effective_limits} /> },
+    { key: "edit", label: "", align: "right", render: (u) => <EditLimitsButton onEdit={() => setEditing(u)} /> },
     { key: "created", label: "Created", sortKey: "created_at",
       render: (u) => <span className="text-[12.5px] text-ink-soft">{u.created_at.slice(0, 10)}</span> },
     { key: "status", label: "Status", render: (u) => <StatusChip status={u.status} /> },
@@ -99,6 +102,12 @@ export default function UsersList() {
 
       <CreateUserDialog open={creating} onOpenChange={setCreating} appId={appId}
         onCreated={() => { qc.invalidateQueries({ queryKey: ["hier-users", appId] }); setCreating(false); }} />
+
+      {editing && (
+        <LimitsEditor level="user" id={editing.id} name={editing.email ?? "(service account)"} budgetWindow={editing.budget_window}
+          onClose={() => setEditing(null)}
+          onSaved={() => qc.invalidateQueries({ queryKey: ["hier-users", appId] })} />
+      )}
     </div>
   );
 }

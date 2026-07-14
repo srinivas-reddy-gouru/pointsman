@@ -23,9 +23,16 @@ public record KeyResponse(
         @JsonProperty("rate_limit_rpm") Integer rateLimitRpm,
         @JsonProperty("rate_limit_tpm") Integer rateLimitTpm,
         @JsonProperty("expires_at") Instant expiresAt,
-        @JsonProperty("created_at") Instant createdAt
+        @JsonProperty("created_at") Instant createdAt,
+        // Slice 2b: server-resolved set/effective per metric (null outside the key listings). M-EFFECTIVE-FROM-SERVER.
+        @JsonProperty("effective_limits") io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits
 ) {
     public static KeyResponse from(ApiKey key) {
+        return from(key, null);
+    }
+
+    /** List-row view — carries the server-resolved effective limits (the keys-leaf set/effective column). */
+    public static KeyResponse from(ApiKey key, io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits) {
         return new KeyResponse(
                 key.getId(),
                 key.getKeyPrefix(),
@@ -36,6 +43,7 @@ public record KeyResponse(
                 key.getRpmLimit(),
                 key.getTpmLimit(),
                 key.getExpiresAt(),
-                key.getCreatedAt());
+                key.getCreatedAt(),
+                effectiveLimits);
     }
 }

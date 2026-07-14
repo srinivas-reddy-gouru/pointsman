@@ -13,12 +13,13 @@ import type { Key } from "@/lib/keys";
  * glanceable; the complete detail lives here, one click deep. Lifecycle actions (Test / Rotate /
  * Revoke) move here too, so the list row is uncluttered.
  */
-export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, rotating }: {
+export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, onEditLimits, rotating }: {
   keyRow: Key | null;
   onClose: () => void;
   onTest: (k: Key) => void;
   onRotate: (k: Key) => void;
   onRevoke: (k: Key) => void;
+  onEditLimits?: (k: Key) => void;   // Slice 2b — opens the shared limit editor at the key level
   rotating: boolean;
 }) {
   const [filter, setFilter] = useState("");
@@ -95,6 +96,10 @@ export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, rotatin
 
             {/* lifecycle actions */}
             <div className="mt-5 flex items-center justify-end gap-2 border-t border-hairline pt-4">
+              {onEditLimits && (
+                <Button variant="outline" size="sm" className="mr-auto" data-testid="edit-limits"
+                  onClick={() => onEditLimits(keyRow)}>Edit limits</Button>
+              )}
               <Button variant="outline" size="sm" onClick={() => onTest(keyRow)}>Test</Button>
               <Button variant="outline" size="sm" disabled={rotating} onClick={() => onRotate(keyRow)}>Rotate</Button>
               <Button variant="ghost" size="sm" className="text-danger hover:text-danger" onClick={() => onRevoke(keyRow)}>Revoke</Button>

@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Gateway · Limit editor + set/effective column (Slice 2b prototype)</title>
+
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+
+<script crossorigin src="react.js"></script>
+<script crossorigin src="react-dom.js"></script>
+<script src="babel.js"></script>
+
+<style>
+  :root{
+    /* real shipped tokens (src/index.css @theme) */
+    --ground:#ffffff; --surface:#fafbfc; --hairline:#e9ebf0;
+    --ink:#0a0a0a; --ink-soft:#5a5e6e; --ink-faint:#8f93a3;
+    --primary:#3565f0; --primary-deep:#2b55d9; --primary-wash:#eef3fe; --blue-soft:#a9c3fb;
+    --ok:#17b389; --warn:#e8a13c; --danger:#e5484d;
+    --radius-card:1rem; --radius-control:.625rem;
+    --font-sans:"Geist","Inter",system-ui,-apple-system,sans-serif;
+    --font-mono:"Geist Mono",ui-monospace,"SF Mono",Menlo,monospace;
+    --shadow-card:0 1px 2px rgb(20 24 60 / .04), 0 12px 32px -16px rgb(40 50 120 / .16);
+    --shadow-pop:0 2px 4px rgb(20 24 60 / .05), 0 20px 48px -20px rgb(40 50 120 / .28);
+    --ease-out:cubic-bezier(.16,1,.3,1);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{font-family:var(--font-sans);color:var(--ink);background:var(--ground);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+  .mono{font-family:var(--font-mono)}
+  button{font-family:inherit;cursor:pointer}
+  input{font-family:inherit}
+
+  .wrap{max-width:1120px;margin:0 auto;padding:34px 30px 80px}
+  .kicker{font-size:11px;font-weight:600;letter-spacing:.11em;text-transform:uppercase;color:var(--primary-deep)}
+  h1{font-size:24px;font-weight:600;letter-spacing:-.01em;margin:8px 0 0}
+  .lede{margin:8px 0 0;font-size:14px;color:var(--ink-soft);max-width:70ch;line-height:1.55}
+  .note{font-size:12.5px;color:var(--ink-faint)}
+
+  /* the three "what's new" callouts */
+  .newrow{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:22px 0 30px}
+  .newcard{border:1px solid var(--hairline);border-radius:12px;padding:13px 15px;background:var(--surface)}
+  .newcard .n{font-size:11px;font-weight:600;color:var(--primary-deep);letter-spacing:.02em}
+  .newcard .t{font-size:13px;font-weight:600;margin-top:3px}
+  .newcard .d{font-size:12px;color:var(--ink-soft);margin-top:4px;line-height:1.5}
+
+  .sectitle{display:flex;align-items:baseline;gap:10px;margin:0 0 12px}
+  .sectitle h2{font-size:15px;font-weight:600;margin:0}
+  .sectitle .hint{font-size:12px;color:var(--ink-faint)}
+
+  /* breadcrumbs (shipped) */
+  .crumbs{display:flex;align-items:center;gap:7px;font-size:12.5px;margin-bottom:12px;flex-wrap:wrap}
+  .crumbs a{color:var(--primary-deep);text-decoration:none;cursor:pointer;padding:2px 4px;border-radius:6px}
+  .crumbs a:hover{background:var(--primary-wash)}
+  .crumbs .sep{color:var(--ink-faint);opacity:.6}
+  .crumbs .cur{color:var(--ink);font-weight:500;padding:2px 4px}
+
+  /* table (shipped drill density) */
+  .tablewrap{border:1px solid var(--hairline);border-radius:var(--radius-card);overflow:hidden;position:relative}
+  table{width:100%;border-collapse:collapse;font-size:13.5px}
+  thead tr{background:var(--surface);border-bottom:1px solid var(--hairline)}
+  th{text-align:left;font-size:11px;font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-faint);padding:10px 16px;white-space:nowrap}
+  th.num,td.num{text-align:right}
+  tbody tr{border-top:1px solid var(--hairline);transition:background .12s var(--ease-out)}
+  tbody tr:first-child{border-top:0}
+  tbody tr.clickable{cursor:pointer}
+  tbody tr.clickable:hover{background:rgba(250,251,252,.9)}
+  td{padding:11px 16px;vertical-align:middle;color:var(--ink)}
+  .nm{font-weight:500}
+  .id{font-family:var(--font-mono);font-size:11px;color:var(--ink-faint);margin-top:2px}
+  .num.data{font-family:var(--font-mono);color:var(--ink-soft)}
+  .chip{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:500;padding:2px 9px;border-radius:20px}
+  .chip.active{background:rgba(23,179,137,.1);color:#0c7a5c}
+  .chip.active::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ok)}
+  .drill{color:var(--ink-faint);opacity:0}
+  tr:hover .drill{opacity:1}
+
+  /* NEW ① — the set/effective limit cell */
+  .lim{display:flex;flex-direction:column;gap:2px;line-height:1.2}
+  .lim .primary{display:flex;align-items:center;gap:6px;font-family:var(--font-mono);font-size:12.5px}
+  .lim .set{color:var(--ink)}
+  .lim .set.struck{color:var(--ink-faint)}
+  .lim .arrow{color:var(--ink-faint)}
+  .lim .eff{color:var(--ink);font-weight:600}
+  /* provenance, NOT an attention tone — a parent binding a child is the normal, expected state (change 1) */
+  .lim .src{font-family:var(--font-sans);font-size:10px;color:var(--ink-faint);border:1px solid var(--hairline);background:var(--surface);border-radius:20px;padding:0 6px;font-weight:500}
+  .lim .inherit{color:var(--ink-soft);font-style:normal}
+  .lim .none{color:var(--ink-faint)}
+  .lim .more{font-family:var(--font-sans);font-size:10.5px;color:var(--ink-faint)}
+
+  /* NEW ③ — the per-row edit affordance (does NOT trigger the row drill).
+     Hover-revealed like the drill chevron so a 25-row table stays scannable; focus-visible reveals it
+     for keyboard users (change 2). */
+  .rowedit{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--hairline);background:var(--ground);color:var(--ink-soft);
+     font-size:11.5px;font-weight:500;padding:4px 9px;border-radius:8px;opacity:0;transition:opacity .12s var(--ease-out)}
+  tr:hover .rowedit{opacity:1}
+  .rowedit:focus-visible{opacity:1}
+  .rowedit:hover{background:var(--surface);color:var(--ink);border-color:#dfe2ea}
+
+  /* legend of the four cell states */
+  .legend{display:flex;flex-wrap:wrap;gap:9px;margin-top:12px}
+  .legend .lchip{display:flex;align-items:center;gap:8px;border:1px solid var(--hairline);border-radius:10px;padding:7px 11px;font-size:12px;background:var(--surface)}
+  .legend .lchip .lbl{color:var(--ink-faint);font-size:11px}
+
+  /* toast for the interaction proof */
+  .toast{margin-top:12px;min-height:20px;font-size:12.5px}
+  .toast .drilltoast{color:var(--primary-deep)}
+  .toast .edittoast{color:#0c7a5c}
+
+  /* NEW ② — the editor, opened for one node (reused P5a five-field) */
+  .editorcard{max-width:452px;border:1px solid var(--hairline);border-radius:var(--radius-card);box-shadow:var(--shadow-pop);background:var(--ground);overflow:hidden}
+  .editorcard .ehead{padding:16px 18px 4px}
+  .editorcard .etitle{font-size:15px;font-weight:600}
+  .editorcard .esub{font-size:12px;color:var(--ink-soft);margin-top:3px}
+  .editorcard .ebody{padding:12px 18px 4px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:13px}
+  .field label{display:block;font-size:12px;font-weight:500;color:var(--ink-soft);margin-bottom:5px}
+  .field input{width:100%;border:1px solid var(--hairline);border-radius:var(--radius-control);padding:8px 10px;font-size:13.5px;color:var(--ink);background:var(--ground)}
+  .field input:focus{outline:2px solid var(--primary);outline-offset:0;border-color:transparent}
+  .field input::placeholder{color:var(--ink-faint)}
+  .field input.over{border-color:rgba(232,161,60,.7)}
+  .field input.err{border-color:var(--danger)}
+  .cap{font-size:11px;color:var(--ink-faint);margin-top:5px;font-family:var(--font-mono)}
+  .cap.warn{color:#9a6516}
+  .fielderr{font-size:11.5px;color:var(--danger);margin-top:5px;font-weight:500;line-height:1.35}
+
+  /* window read-only badge (guardrail-regex-badge standard) */
+  .windowro{grid-column:1 / -1;border:1px dashed var(--hairline);border-radius:var(--radius-control);padding:10px 12px;background:var(--surface);display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .windowro .wl{font-size:12px;font-weight:500;color:var(--ink-soft)}
+  .windowro .wv{font-family:var(--font-mono);font-size:12px;color:var(--ink)}
+  .robadge{font-size:10px;font-weight:600;letter-spacing:.02em;color:var(--ink-faint);border:1px solid var(--hairline);border-radius:20px;padding:1px 8px;background:var(--ground);white-space:nowrap}
+
+  .efoot{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:14px 18px 16px}
+  .efoot .lo{font-size:11.5px;color:var(--ink-faint)}
+  .btn{display:inline-flex;align-items:center;gap:7px;background:var(--primary);color:#fff;border:0;font-size:13px;font-weight:500;padding:9px 15px;border-radius:var(--radius-control);box-shadow:var(--shadow-card)}
+  .btn:hover{background:var(--primary-deep)}
+  .btn.outline{background:transparent;color:var(--ink-soft);box-shadow:none;border:1px solid var(--hairline)}
+  .btn.outline:hover{background:var(--surface);color:var(--ink)}
+
+  .twocol{display:grid;grid-template-columns:1fr 480px;gap:26px;align-items:start}
+  @media(max-width:980px){.twocol{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+const {useState} = React;
+
+/* ── NEW ① — the set/effective limit cell ─────────────────────────────────────
+   Reads the server's per-row effective (Slice 2a's LimitClamp, added to the list
+   endpoints). NEVER recomputes a min in TS. Four states. */
+function LimitCell({set, effective, ceilingSource, more}){
+  let body;
+  if (set == null && effective == null) {
+    body = <span className="none">—</span>;                                   // uncapped all the way up
+  } else if (set == null) {
+    body = <><span className="inherit">inherit</span><span className="arrow">→</span>
+           <span className="eff">${effective}</span>
+           {ceilingSource && <span className="src">{ceilingSource}</span>}</>; // inherits the ancestor cap
+  } else if (effective < set) {
+    body = <><span className="set struck">${set}</span><span className="arrow">→</span>
+           <span className="eff">${effective}</span>
+           <span className="src">↓ {ceilingSource}</span></>;                 // parent binds — show both
+  } else {
+    body = <span className="set">${set}</span>;                               // set == effective, no tightening
+  }
+  return (
+    <div className="lim">
+      <div className="primary">{body}</div>
+      {more && <div className="more">{more}</div>}
+    </div>
+  );
+}
+
+const APPS = [
+  {id:"a1", name:"Billing",       sid:"723e8bc8", set:200,  eff:200,  src:null,   more:"rpm 500 · tpm inherit"},
+  {id:"a2", name:"Mobile API",    sid:"9baec7f3", set:500,  eff:300,  src:"Acme", more:"rpm inherit · conc 20"},
+  {id:"a3", name:"Batch Jobs",    sid:"f2223f72", set:null, eff:300,  src:"Acme", more:"rpm inherit"},
+  {id:"a4", name:"Internal Tools",sid:"1a1f4dd8", set:null, eff:null, src:null,   more:"no limits set"},
+];
+
+function Row({app, onDrill, onEdit}){
+  return (
+    <tr className="clickable" onClick={()=>onDrill(app)}>
+      <td>
+        <div className="nm">{app.name}</div>
+        <div className="id">{app.sid}…</div>
+      </td>
+      <td className="num data">24</td>
+      <td className="num data">88</td>
+      <td><LimitCell set={app.set} effective={app.eff} ceilingSource={app.src} more={app.more} /></td>
+      <td><span className="chip active">active</span></td>
+      <td className="num">
+        <button className="rowedit" onClick={(e)=>{e.stopPropagation(); onEdit(app);}}>
+          <span>✎</span> Edit limits
+        </button>
+      </td>
+      <td className="num"><span className="drill">›</span></td>
+    </tr>
+  );
+}
+
+/* ── NEW ② — the editor, opened for Mobile API (reused P5a five-field) ─────────
+   Caps + prefilled values come from ONE source: GET /apps/{id}/effective-limits.
+   ceiling==null → no cap shown. Over-ceiling → soft inline hint, server 400 the
+   authority. Window is read-only badged (enforcement-inert). */
+function Editor(){
+  const [budget, setBudget] = useState("500");   // set above the $300 org ceiling on purpose
+  const [forced, setForced] = useState(false);
+  const overBudget = budget.trim() !== "" && Number(budget) > 300;
+
+  const field = (label, id, value, onChange, ceiling, opts={}) => {
+    const over = opts.check && value.trim() !== "" && Number(value) > opts.check;
+    const err = opts.serverErr;
+    return (
+      <div className="field">
+        <label htmlFor={id}>{label}</label>
+        <input id={id} inputMode="numeric" value={value}
+               onChange={onChange ? (e)=>onChange(e.target.value) : undefined}
+               readOnly={!onChange}
+               className={err ? "err" : over ? "over" : ""} placeholder="uncapped" />
+        {ceiling
+          ? <div className={"cap" + (over ? " warn" : "")}>{over ? "above the " + ceiling.label + " ceiling" : "≤ " + ceiling.label}</div>
+          : <div className="cap">no cap — uncapped</div>}
+        {err && <div className="fielderr">{err}</div>}
+      </div>
+    );
+  };
+
+  return (
+    <div className="editorcard">
+      <div className="ehead">
+        <div className="etitle">Limits — Mobile API</div>
+        <div className="esub">Blank means inherit the parent. A child limit can’t exceed its parent’s effective ceiling.</div>
+      </div>
+      <div className="ebody">
+        <div className="grid2">
+          {field("RPM limit", "f-rpm", "", null, {label:"1,000 (engine global)"})}
+          {field("TPM limit", "f-tpm", "", ()=>{}, null)}
+          {field("Budget (USD)", "f-budget", budget, setBudget, {label:"$300 (org Acme)"},
+                 {check:300, serverErr: forced ? "Budget $500 exceeds the effective ceiling $300 (org Acme)." : null})}
+          {field("Concurrency", "f-conc", "20", ()=>{}, {label:"50 (org Acme)"}, {check:50})}
+          <div className="windowro">
+            <div>
+              <div className="wl">Budget window</div>
+              <div className="wv">resets every 24h</div>
+            </div>
+            <span className="robadge" title="The per-entity window isn’t enforced yet — the engine-global window applies. (Slice 2a verified: carried in the bundle, never read at enforcement.)">
+              engine-global window applies · read-only
+            </span>
+          </div>
+        </div>
+      </div>
+      <div className="efoot">
+        <span className="lo">{overBudget ? "Server is the authority — it will reject on save." : "Within all ceilings."}</span>
+        <div style={{display:"flex",gap:8}}>
+          <button className="btn outline" onClick={()=>{setForced(false); setBudget("500");}}>Reset</button>
+          <button className="btn" onClick={()=>setForced(overBudget)}>{forced ? "Rejected (400)" : "Save limits"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function App(){
+  const [toast, setToast] = useState(null);
+  const drill = (a)=> setToast({kind:"drill", text:"→ Row click drills into " + a.name + " › Users (navigates — does not open the editor)."});
+  const edit  = (a)=> setToast({kind:"edit",  text:"✎ “Edit limits” opened the editor for " + a.name + " (stopped the row drill — the two don’t fight)."});
+
+  return (
+    <div className="wrap">
+      <div className="kicker">Slice 2b · prototype for approval</div>
+      <h1>Budgets on the hierarchy — the editor &amp; the set/effective column</h1>
+      <p className="lede">The three <b>new</b> presentations 2b adds on top of the shipped drill. The editor
+        widget itself is the P5a five-field editor, reused verbatim — not re-prototyped. Everything here reads
+        the server’s effective values (Slice 2a’s one resolver); nothing recomputes a limit on the client.</p>
+
+      <div className="newrow">
+        <div className="newcard"><div className="n">NEW ①</div><div className="t">Set / effective column</div>
+          <div className="d">The reserved 1a column, now the limit picture — what you set vs. what actually applies after the parent binds.</div></div>
+        <div className="newcard"><div className="n">NEW ②</div><div className="t">Inline per-field caps</div>
+          <div className="d">Each field shows its ceiling from the effective-read (“≤ $300 · org Acme”); over-ceiling → soft hint, the 400 is the backstop.</div></div>
+        <div className="newcard"><div className="n">NEW ③</div><div className="t">Edit vs. drill</div>
+          <div className="d">“Edit limits” opens the editor from a row that also navigates on click — without the two fighting.</div></div>
+      </div>
+
+      <div className="twocol">
+        <div>
+          <div className="sectitle"><h2>① + ③ &nbsp;Apps under Acme</h2>
+            <span className="hint">org budget ceiling $300 · click a row to drill · “Edit limits” to edit</span></div>
+          <div className="crumbs">
+            <a>Organizations</a><span className="sep">›</span><a>Acme</a><span className="sep">›</span><span className="cur">Apps</span>
+          </div>
+          <div className="tablewrap">
+            <table>
+              <thead><tr>
+                <th>App</th><th className="num">Users</th><th className="num">Keys</th>
+                <th>Budget (set → effective)</th><th>Status</th><th className="num">Limits</th><th className="num"></th>
+              </tr></thead>
+              <tbody>
+                {APPS.map(a => <Row key={a.id} app={a} onDrill={drill} onEdit={edit} />)}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="legend">
+            <div className="lchip"><span className="lbl">set&lt;ceiling</span><span className="lim"><span className="primary"><span className="set">$200</span></span></span></div>
+            <div className="lchip"><span className="lbl">parent binds</span><span className="lim"><span className="primary"><span className="set struck">$500</span><span className="arrow">→</span><span className="eff">$300</span><span className="src">↓ Acme</span></span></span></div>
+            <div className="lchip"><span className="lbl">inherit</span><span className="lim"><span className="primary"><span className="inherit">inherit</span><span className="arrow">→</span><span className="eff">$300</span><span className="src">Acme</span></span></span></div>
+            <div className="lchip"><span className="lbl">uncapped</span><span className="lim"><span className="primary"><span className="none">—</span></span></span></div>
+          </div>
+
+          <div className="toast">
+            {toast && <span className={toast.kind==="drill"?"drilltoast":"edittoast"}>{toast.text}</span>}
+            {!toast && <span className="note">↑ Try a row click vs. the “Edit limits” button — the interaction proof.</span>}
+          </div>
+        </div>
+
+        <div>
+          <div className="sectitle"><h2>② &nbsp;The editor, opened for Mobile API</h2></div>
+          <Editor/>
+          <p className="note" style={{marginTop:12,lineHeight:1.5}}>
+            Budget is set to <b>$500</b> — above the <b>$300</b> org ceiling. The field shows the soft hint;
+            it does <b>not</b> block save. Press <b>Save limits</b> to see the server’s authoritative 400
+            anchored under the field (the message names the binding ancestor). RPM is capped by the engine
+            global; TPM has no ceiling (no cap shown); the window is read-only with its provenance badge.
+            At the <b>key level</b> the window field is omitted entirely.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>

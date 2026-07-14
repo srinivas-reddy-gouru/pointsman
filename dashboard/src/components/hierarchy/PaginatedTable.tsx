@@ -136,7 +136,7 @@ export function PaginatedTable<T>({
                 {items.map((row) => (
                   <tr key={rowKey(row)}
                     data-testid="hier-row"
-                    className={cn("transition-colors duration-(--duration-fast) ease-(--ease-out)",
+                    className={cn("group transition-colors duration-(--duration-fast) ease-(--ease-out)",
                       onRowClick && "cursor-pointer hover:bg-surface/70")}
                     onClick={onRowClick ? () => onRowClick(row) : undefined}>
                     {columns.map((c) => (

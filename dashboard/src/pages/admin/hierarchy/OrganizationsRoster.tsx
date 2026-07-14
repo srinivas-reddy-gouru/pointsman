@@ -7,7 +7,8 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Breadcrumbs } from "@/components/hierarchy/Breadcrumbs";
 import { PaginatedTable, type Column } from "@/components/hierarchy/PaginatedTable";
-import { CountCell, NameCell, ReservedCell, StatusChip } from "@/components/hierarchy/cells";
+import { CountCell, EditLimitsButton, LimitCell, NameCell, StatusChip } from "@/components/hierarchy/cells";
+import { LimitsEditor } from "@/components/control/LimitsEditor";
 import { hierarchy, type OrgRow } from "@/lib/hierarchy";
 import { orgs as orgsClient } from "@/lib/orgs";
 
@@ -23,6 +24,7 @@ export default function OrganizationsRoster() {
   const [sort, setSort] = useState("");   // server default: created_at desc
   const [page, setPage] = useState(0);
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<OrgRow | null>(null);
 
   const q = useQuery({
     queryKey: ["hier-orgs", { page, search, sort }],
@@ -35,7 +37,8 @@ export default function OrganizationsRoster() {
     { key: "apps", label: "Apps", align: "right", render: (o) => <CountCell n={o.apps_count} /> },
     { key: "users", label: "Users", align: "right", render: (o) => <CountCell n={o.users_count} /> },
     { key: "keys", label: "Keys", align: "right", render: (o) => <CountCell n={o.keys_count} /> },
-    { key: "util", label: "", headClassName: "w-8", render: () => <ReservedCell /> },   // Slice 2 fills this
+    { key: "limits", label: "Limits", render: (o) => <LimitCell eff={o.effective_limits} /> },
+    { key: "edit", label: "", align: "right", render: (o) => <EditLimitsButton onEdit={() => setEditing(o)} /> },
     { key: "created", label: "Created", sortKey: "created_at",
       render: (o) => <span className="text-[12.5px] text-ink-soft">{o.created_at.slice(0, 10)}</span> },
     { key: "status", label: "Status", render: (o) => <StatusChip status={o.status} /> },
@@ -76,6 +79,12 @@ export default function OrganizationsRoster() {
 
       <CreateOrgDialog open={creating} onOpenChange={setCreating}
         onCreated={() => { qc.invalidateQueries({ queryKey: ["hier-orgs"] }); setCreating(false); }} />
+
+      {editing && (
+        <LimitsEditor level="org" id={editing.id} name={editing.name} budgetWindow={editing.budget_window}
+          onClose={() => setEditing(null)}
+          onSaved={() => qc.invalidateQueries({ queryKey: ["hier-orgs"] })} />
+      )}
     </div>
   );
 }
