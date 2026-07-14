@@ -91,7 +91,8 @@ class IdentityFanOutTest {
                 Optional.of(new IdentityInvalidator(authRedis)),
                 org.mockito.Mockito.mock(IdentityResolver.class),
                 org.mockito.Mockito.mock(io.illg.gateway.registry.ModelRegistry.class),
-                new EffectiveAllowSetCalculator(true));
+                new EffectiveAllowSetCalculator(true),
+                new LimitClamp(orgs, apps, users, new io.illg.gateway.ratelimit.RateLimitProperties()));
     }
 
     @AfterEach

@@ -58,6 +58,7 @@ public class IdentityAdminService {
     private final IdentityResolver resolver;         // local L1 evict â works with or without Redis
     private final io.illg.gateway.registry.ModelRegistry modelRegistry;   // dangling-name warnings (REQ-S2-11)
     private final EffectiveAllowSetCalculator allowSetCalculator;         // shadowed-grant preview (one-function rule)
+    private final LimitClamp limitClamp;                                  // Slice 2a: the restrict-only write clamp + effective read
 
     public IdentityAdminService(OrganizationRepository organizations, AppRepository apps,
                                 UserRepository users, ApiKeyRepository apiKeys, ApiKeyFactory keyFactory,
@@ -65,7 +66,8 @@ public class IdentityAdminService {
                                 Optional<IdentityInvalidator> invalidator,
                                 IdentityResolver resolver,
                                 io.illg.gateway.registry.ModelRegistry modelRegistry,
-                                EffectiveAllowSetCalculator allowSetCalculator) {
+                                EffectiveAllowSetCalculator allowSetCalculator,
+                                LimitClamp limitClamp) {
         this.organizations = organizations;
         this.apps = apps;
         this.users = users;
@@ -77,6 +79,7 @@ public class IdentityAdminService {
         this.resolver = resolver;
         this.modelRegistry = modelRegistry;
         this.allowSetCalculator = allowSetCalculator;
+        this.limitClamp = limitClamp;
     }
 
     /** Per-level limits for a create call ({@code null} field = no limit at that level). */
@@ -112,6 +115,7 @@ public class IdentityAdminService {
     public Organization createOrganization(String name, LimitSpec limits) {
         Organization org = new Organization(name);
         LimitSpec l = orNone(limits);
+        limitClamp.clamp("organization", l, null, null, null);   // org's only ceiling is the engine global
         org.setRpmLimit(l.rpm());
         org.setTpmLimit(l.tpm());
         org.setMaxBudget(l.budget());
@@ -286,6 +290,7 @@ public class IdentityAdminService {
     public Organization updateOrganizationLimits(UUID orgId, LimitSpec limits) {
         Organization org = requireOrg(orgId);
         LimitSpec l = orNone(limits);
+        limitClamp.clamp("organization", l, null, null, null);   // ceiling: engine global only
         org.setRpmLimit(l.rpm());
         org.setTpmLimit(l.tpm());
         org.setMaxBudget(l.budget());
@@ -316,6 +321,7 @@ public class IdentityAdminService {
         requireOrg(orgId);
         App app = new App(name, orgId);
         LimitSpec l = orNone(limits);
+        limitClamp.clamp("app", l, null, null, orgId);           // ceiling: org → global
         app.setRpmLimit(l.rpm());
         app.setTpmLimit(l.tpm());
         app.setMaxBudget(l.budget());
@@ -343,6 +349,7 @@ public class IdentityAdminService {
     public App updateAppLimits(UUID appId, LimitSpec limits) {
         App app = requireApp(appId);
         LimitSpec l = orNone(limits);
+        limitClamp.clamp("app " + app.getName(), l, null, null, app.getOrgId());   // ceiling: org → global
         app.setRpmLimit(l.rpm());
         app.setTpmLimit(l.tpm());
         app.setMaxBudget(l.budget());
@@ -382,6 +389,7 @@ public class IdentityAdminService {
         }
         User user = new User(email, orgId, appId);
         LimitSpec l = orNone(limits);
+        limitClamp.clamp("user", l, null, appId, orgId);         // ceiling: app? → org → global (chain resolved above)
         user.setRpmLimit(l.rpm());
         user.setTpmLimit(l.tpm());
         user.setMaxBudget(l.budget());
@@ -410,6 +418,7 @@ public class IdentityAdminService {
     public User updateUserLimits(UUID userId, LimitSpec limits) {
         User user = requireUser(userId);
         LimitSpec l = orNone(limits);
+        limitClamp.clamp("user " + user.getEmail(), l, null, user.getAppId(), user.getOrgId());   // ceiling: app? → org → global
         user.setRpmLimit(l.rpm());
         user.setTpmLimit(l.tpm());
         user.setMaxBudget(l.budget());
@@ -471,6 +480,7 @@ public class IdentityAdminService {
         key.setAppId(appId);
         key.setOrgId(orgId);
         LimitSpec o = orNone(spec.overrides());
+        limitClamp.clamp("key", o, userId, appId, orgId);        // ceiling: user? → app? → org → global (chain resolved above)
         key.setRpmLimit(o.rpm());
         key.setTpmLimit(o.tpm());
         key.setMaxBudget(o.budget());
@@ -606,6 +616,7 @@ public class IdentityAdminService {
     public ApiKey updateKeyLimits(UUID keyId, LimitSpec limits) {
         ApiKey key = requireKey(keyId);
         LimitSpec l = orNone(limits);
+        limitClamp.clamp("key", l, key.getUserId(), key.getAppId(), key.getOrgId());   // ceiling: user? → app? → org → global
         key.setRpmLimit(l.rpm());
         key.setTpmLimit(l.tpm());
         key.setMaxBudget(l.budget());
@@ -876,6 +887,46 @@ public class IdentityAdminService {
     private static Map<String, Object> limitsDetail(LimitSpec l) {
         return detail("rpm", l.rpm(), "tpm", l.tpm(), "budget", l.budget(),
                 "concurrency", l.concurrency(), "budget_window", l.budgetWindow());
+    }
+
+    // ── Slice 2a: the effective-limits read (set vs. effective per metric, resolved through the same
+    //    LimitClamp the write path uses). Cheap — a node + its ≤3 ancestors, all by primary key. ──
+
+    /** An org's effective limits (its only ceiling is the engine global). */
+    @Transactional(readOnly = true)
+    public LimitClamp.EffectiveLimits effectiveOrgLimits(UUID orgId) {
+        Organization o = requireOrg(orgId);
+        return limitClamp.effectiveFor(own(o.getRpmLimit(), o.getTpmLimit(), o.getMaxBudget(), o.getConcurrencyLimit()),
+                null, null, null);
+    }
+
+    /** An app's effective limits (ceiling: its org → global). */
+    @Transactional(readOnly = true)
+    public LimitClamp.EffectiveLimits effectiveAppLimits(UUID appId) {
+        App a = requireApp(appId);
+        return limitClamp.effectiveFor(own(a.getRpmLimit(), a.getTpmLimit(), a.getMaxBudget(), a.getConcurrencyLimit()),
+                null, null, a.getOrgId());
+    }
+
+    /** A user's effective limits (ceiling: its app? → org → global). */
+    @Transactional(readOnly = true)
+    public LimitClamp.EffectiveLimits effectiveUserLimits(UUID userId) {
+        User u = requireUser(userId);
+        return limitClamp.effectiveFor(own(u.getRpmLimit(), u.getTpmLimit(), u.getMaxBudget(), u.getConcurrencyLimit()),
+                null, u.getAppId(), u.getOrgId());
+    }
+
+    /** A key's effective limits (ceiling: its user? → app? → org → global). Keys carry no budget window. */
+    @Transactional(readOnly = true)
+    public LimitClamp.EffectiveLimits effectiveKeyLimits(UUID keyId) {
+        ApiKey k = requireKey(keyId);
+        return limitClamp.effectiveFor(own(k.getRpmLimit(), k.getTpmLimit(), k.getMaxBudget(), k.getConcurrencyLimit()),
+                k.getUserId(), k.getAppId(), k.getOrgId());
+    }
+
+    /** A node's own limits as a spec (budget window is not part of the magnitude resolution). */
+    private static LimitSpec own(Integer rpm, Integer tpm, BigDecimal budget, Integer concurrency) {
+        return new LimitSpec(rpm, tpm, budget, concurrency, null);
     }
 
     private static String str(UUID id) {

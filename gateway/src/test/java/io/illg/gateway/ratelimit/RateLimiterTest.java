@@ -128,6 +128,27 @@ class RateLimiterTest {
         assertThat(scopes).extracting(ScopeRule::label).containsExactly("key", "global");
     }
 
+    @Test
+    void safeByDefault_childAboveParentIsStillBoundedByTheParentScope() {
+        // Slice 2a documentation: the write clamp is honesty, not security. Even if a child were stored
+        // ABOVE its parent (rpm key=1000 under app=100), enforcement is independent-per-level — BOTH become
+        // their own scope and a request must pass both, so the parent's tighter cap (100) binds. Min-wins is
+        // structural: the high child value loosens nothing. (Contrast P5c, where a loosening row DID loosen.)
+        UUID keyId = UUID.randomUUID();
+        UUID appId = UUID.randomUUID();
+        UUID orgId = UUID.randomUUID();
+        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(keyId, true, orgId, appId, null,
+                rpm(1000), Limits.NONE, rpm(100), Limits.NONE, Map.of(), List.of());
+
+        List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm", "gpt-4", "chat",
+                RateLimiter.RPM, null, 60_000, StubStrategy.allowing("token-bucket"));
+
+        // both the high child and the low parent are enforced independently — the min (app=100) is the floor
+        assertThat(scopes).extracting(ScopeRule::label).containsExactly("key", "app");
+        assertThat(scopes.get(0).limit().count()).isEqualTo(1000);   // key's own (high) cap
+        assertThat(scopes.get(1).limit().count()).isEqualTo(100);    // app's tighter cap — the binding one
+    }
+
     // ---- helpers ---------------------------------------------------------------------------------
 
     private static ScopeRule rule(String label, RateLimitStrategy strategy) {

@@ -1,0 +1,195 @@
+package io.illg.gateway.identity;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+import io.illg.gateway.identity.IdentityAdminService.LimitSpec;
+import io.illg.gateway.ratelimit.RateLimitProperties;
+import io.illg.gateway.tenancy.AdminException;
+import org.springframework.stereotype.Component;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Function;
+
+/**
+ * Slice 2a — the single chokepoint for hierarchy limits. It resolves a node's <b>parent effective
+ * ceiling</b> (the tightest positive cap walking parent → … → org → engine-global) and is the ONE place
+ * two things live:
+ * <ul>
+ *   <li>{@link #clamp} — the write-time restrict-only rule: a node's positive limit may not be SET above
+ *       its parent effective ceiling; a violation is a {@code 400} naming the binding ancestor. Called by
+ *       every limit-writing path in {@link IdentityAdminService} (the 4 updates + the 3 create paths + the
+ *       org create, all before the row is persisted).</li>
+ *   <li>{@link #effectiveFor} — the read-time resolution the editor shows: per metric, the node's own set
+ *       value, the parent ceiling, and the effective (min-wins) value.</li>
+ * </ul>
+ *
+ * <h2>Why the direction is safe and uniform (the load-bearing invariant)</h2>
+ * Enforcement skips a level whose cap is {@code null} or {@code <= 0} and enforces every remaining level
+ * INDEPENDENTLY (key ∩ user ∩ app ∩ org ∩ global — a request must pass all). So {@code null = inherit},
+ * {@code 0 = unlimited}, and <b>lower positive = stricter</b>, identically for rpm/tpm/budget/concurrency.
+ * The clamp mirrors that exactly: it compares only <b>positive</b> proposed values, and a positive child
+ * value is bounded by the min positive ancestor cap.
+ *
+ * <h2>The clamp is honesty, not security (the Slice-2 insight)</h2>
+ * Because enforcement is independent-per-level (min-wins by construction), a child stored above its parent
+ * is already harmless — the parent's own scope still rejects at the parent cap. Unlike the P5c guardrail
+ * clamp (where a loosening row WOULD have loosened enforcement, so a resolve-time clamp was load-bearing
+ * security), this clamp exists purely so the UI can't lie: no one sets $500, sees it saved, and believes
+ * it applies when $300 actually enforces. The pin is therefore a write-rejection property, not a
+ * resolve-time guarantee.
+ *
+ * <h2>Units</h2>
+ * All comparison is normalized to {@link BigDecimal}: rpm/tpm/concurrency as whole numbers, budget in
+ * dollars. The engine-global budget cap is stored in micros and divided to dollars here so the whole chain
+ * compares in one unit.
+ */
+@Component
+public class LimitClamp {
+
+    private static final BigDecimal MICROS = new BigDecimal(1_000_000);
+
+    private final OrganizationRepository organizations;
+    private final AppRepository apps;
+    private final UserRepository users;
+    private final RateLimitProperties props;
+
+    public LimitClamp(OrganizationRepository organizations, AppRepository apps, UserRepository users,
+                      RateLimitProperties props) {
+        this.organizations = organizations;
+        this.apps = apps;
+        this.users = users;
+        this.props = props;
+    }
+
+    /** One metric's ceiling: the tightest positive ancestor cap and which level set it ({@code value}
+     *  null = the chain caps this metric nowhere). Budget in dollars; rpm/tpm/concurrency whole numbers. */
+    public record MetricCeiling(BigDecimal value, String level, String name) {
+        static final MetricCeiling NONE = new MetricCeiling(null, null, null);
+        boolean caps() { return value != null; }
+    }
+
+    /** The parent chain's ceiling for all four metrics. */
+    public record Ceilings(MetricCeiling rpm, MetricCeiling tpm, MetricCeiling budget, MetricCeiling concurrency) {}
+
+    /** One metric's resolved view for the editor: the node's own set value, the parent ceiling, and the
+     *  effective (min-wins) value that actually bounds a request at this node. */
+    public record MetricView(BigDecimal set, BigDecimal effective, BigDecimal ceiling,
+                             @JsonProperty("ceiling_source") String ceilingSource) {}
+
+    /** A node's per-metric resolution (the effective-limits read the editor renders). */
+    public record EffectiveLimits(MetricView rpm, MetricView tpm,
+                                  @JsonProperty("budget_usd") MetricView budget, MetricView concurrency) {}
+
+    // ── the write clamp ────────────────────────────────────────────────────────────
+
+    /**
+     * Reject {@code proposed} if any positive value exceeds its parent effective ceiling. The parent ids
+     * are the node's PARENTS (never the node's own row): clamping a user passes its app+org; a key passes
+     * its user+app+org; an app passes its org; an org passes none (→ engine-global only). A {@code null}/
+     * {@code 0}/negative proposed value is "inherit / no own cap" and is always allowed.
+     */
+    public void clamp(String nodeLabel, LimitSpec proposed,
+                      java.util.UUID parentUserId, java.util.UUID parentAppId, java.util.UUID parentOrgId) {
+        Ceilings c = ceilingFor(parentUserId, parentAppId, parentOrgId);
+        check(nodeLabel, "RPM", bd(proposed.rpm()), c.rpm(), false);
+        check(nodeLabel, "TPM", bd(proposed.tpm()), c.tpm(), false);
+        check(nodeLabel, "budget", proposed.budget(), c.budget(), true);
+        check(nodeLabel, "concurrency", bd(proposed.concurrency()), c.concurrency(), false);
+    }
+
+    private static void check(String node, String metric, BigDecimal proposed, MetricCeiling ceiling, boolean money) {
+        if (proposed == null || proposed.compareTo(BigDecimal.ZERO) <= 0) {
+            return;   // null / 0 / negative = no own cap (inherit) → always allowed, mirrors enforcement
+        }
+        if (!ceiling.caps() || proposed.compareTo(ceiling.value()) <= 0) {
+            return;   // no parent cap, or within it
+        }
+        throw AdminException.badRequest(node + " " + metric + " " + fmt(proposed, money)
+                + " exceeds the effective ceiling " + fmt(ceiling.value(), money)
+                + " (" + ceiling.level() + " " + ceiling.name() + ")");
+    }
+
+    // ── the effective-limits read ────────────────────────────────────────────────────
+
+    /** Resolve a node's own limits against its parent chain: set + ceiling + effective (min-wins) per metric. */
+    public EffectiveLimits effectiveFor(LimitSpec own,
+                                        java.util.UUID parentUserId, java.util.UUID parentAppId, java.util.UUID parentOrgId) {
+        Ceilings c = ceilingFor(parentUserId, parentAppId, parentOrgId);
+        return new EffectiveLimits(
+                view(bd(own.rpm()), c.rpm()),
+                view(bd(own.tpm()), c.tpm()),
+                view(own.budget(), c.budget()),
+                view(bd(own.concurrency()), c.concurrency()));
+    }
+
+    private static MetricView view(BigDecimal set, MetricCeiling ceiling) {
+        BigDecimal own = (set != null && set.compareTo(BigDecimal.ZERO) > 0) ? set : null;   // ≤0 = no own cap
+        BigDecimal ceil = ceiling.value();
+        BigDecimal effective;
+        if (own == null) {
+            effective = ceil;                       // inherit → whatever the parent chain caps at (may be null)
+        } else if (ceil == null) {
+            effective = own;                        // own cap, no ancestor cap
+        } else {
+            effective = own.min(ceil);              // min-wins — the tighter of own and the ceiling
+        }
+        return new MetricView(set, effective, ceil, ceiling.caps() ? ceiling.level() : null);
+    }
+
+    // ── the shared chain walk ──────────────────────────────────────────────────────
+
+    /** The parent chain's ceiling per metric: the tightest POSITIVE cap over {user?, app?, org?, global}. */
+    public Ceilings ceilingFor(java.util.UUID parentUserId, java.util.UUID parentAppId, java.util.UUID parentOrgId) {
+        List<Level> levels = ancestors(parentUserId, parentAppId, parentOrgId);
+        return new Ceilings(fold(levels, Level::rpm), fold(levels, Level::tpm),
+                fold(levels, Level::budget), fold(levels, Level::concurrency));
+    }
+
+    /** One ancestor's positive caps (null where that ancestor sets no cap for the metric). */
+    private record Level(String type, String name, BigDecimal rpm, BigDecimal tpm, BigDecimal budget, BigDecimal concurrency) {}
+
+    private List<Level> ancestors(java.util.UUID parentUserId, java.util.UUID parentAppId, java.util.UUID parentOrgId) {
+        List<Level> levels = new ArrayList<>(4);
+        if (parentUserId != null) {
+            users.findById(parentUserId).ifPresent(u -> levels.add(new Level("user", u.getEmail(),
+                    bd(u.getRpmLimit()), bd(u.getTpmLimit()), u.getMaxBudget(), bd(u.getConcurrencyLimit()))));
+        }
+        if (parentAppId != null) {
+            apps.findById(parentAppId).ifPresent(a -> levels.add(new Level("app", a.getName(),
+                    bd(a.getRpmLimit()), bd(a.getTpmLimit()), a.getMaxBudget(), bd(a.getConcurrencyLimit()))));
+        }
+        if (parentOrgId != null) {
+            organizations.findById(parentOrgId).ifPresent(o -> levels.add(new Level("org", o.getName(),
+                    bd(o.getRpmLimit()), bd(o.getTpmLimit()), o.getMaxBudget(), bd(o.getConcurrencyLimit()))));
+        }
+        // engine-global is the top of every chain (null caps = no global scope, harmlessly skipped)
+        levels.add(new Level("global", "engine global",
+                bd(props.getGlobalRpm()), bd(props.getGlobalTpm()),
+                micros(props.getGlobalBudgetMicros()), bd(props.getGlobalConcurrency())));
+        return levels;
+    }
+
+    /** min-of-positive across the chain: a level caps the metric only if its value is {@code > 0}
+     *  (mirrors enforcement's skip of null/≤0); the tightest such value wins, carrying its source. */
+    private static MetricCeiling fold(List<Level> levels, Function<Level, BigDecimal> pick) {
+        MetricCeiling best = MetricCeiling.NONE;
+        for (Level lvl : levels) {
+            BigDecimal v = pick.apply(lvl);
+            if (v != null && v.compareTo(BigDecimal.ZERO) > 0 && (!best.caps() || v.compareTo(best.value()) < 0)) {
+                best = new MetricCeiling(v, lvl.type(), lvl.name());
+            }
+        }
+        return best;
+    }
+
+    // ── unit helpers ────────────────────────────────────────────────────────────────
+
+    private static BigDecimal bd(Integer v) { return v == null ? null : BigDecimal.valueOf(v); }
+    private static BigDecimal bd(Long v) { return v == null ? null : BigDecimal.valueOf(v); }
+    private static BigDecimal micros(Long m) { return m == null ? null : new BigDecimal(m).divide(MICROS); }
+
+    private static String fmt(BigDecimal v, boolean money) {
+        return money ? "$" + v.stripTrailingZeros().toPlainString() : v.toBigInteger().toString();
+    }
+}

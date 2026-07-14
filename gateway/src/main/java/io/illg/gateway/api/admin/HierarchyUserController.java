@@ -20,6 +20,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -133,6 +134,24 @@ public class HierarchyUserController {
         return IssuedKeyResponse.from(issued.key(), issued.rawKey());
     }
 
+    // ── A user's limits (Slice 2a): visible (404-probe) → manage (403); the clamp is in the service ──
+
+    @PutMapping("/users/{userId}/limits")
+    public HierarchyUserResponse updateUserLimits(@PathVariable UUID userId, @RequestBody LimitsRequest request) {
+        User user = identityAdmin.getUser(userId);                 // 404 if unknown
+        App app = requireUserVisible(user);                        // 404 if foreign
+        requireCanManage(user, app);                               // 403: VIEWER/MEMBER never manage config
+        return HierarchyUserResponse.from(identityAdmin.updateUserLimits(userId, request.toSpec()));
+    }
+
+    /** The user's set + effective limits (resolved through its app? → org → global chain). Visible = readable. */
+    @GetMapping("/users/{userId}/effective-limits")
+    public io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveUserLimits(@PathVariable UUID userId) {
+        User user = identityAdmin.getUser(userId);                 // 404 if unknown
+        requireUserVisible(user);                                  // 404 if foreign
+        return identityAdmin.effectiveUserLimits(userId);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────────
 
     private PageResponse<HierarchyUserResponse> usersPage(Page<User> result) {
@@ -169,6 +188,24 @@ public class HierarchyUserController {
             return;
         }
         throw new AccessDeniedException("not allowed to create keys for user " + user.getId());
+    }
+
+    /** Who may change a user's limits (a manage/config action): an app-scoped user uses the app's
+     *  {@code requireManage} (WORKSPACE_ADMIN+/TENANT_ADMIN, never MEMBER/VIEWER); an org-direct user
+     *  needs ADMIN or its org's TENANT_ADMIN. Stricter than {@code requireCanCreate} — MEMBERs mint keys
+     *  but never re-tune limits. */
+    private void requireCanManage(User user, App app) {
+        if (app != null) {
+            workspaceScope.requireManage(app);
+            return;
+        }
+        GatewayUserPrincipal actor = principal();
+        if (actor != null && (actor.getRole() == Role.ADMIN
+                || (actor.getRole() == Role.TENANT_ADMIN
+                    && actor.getOrgId() != null && actor.getOrgId().equals(user.getOrgId())))) {
+            return;
+        }
+        throw new AccessDeniedException("not allowed to manage limits for user " + user.getId());
     }
 
     private static GatewayUserPrincipal principal() {

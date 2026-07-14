@@ -138,6 +138,14 @@ public class AdminController {
                         request.maxBudget(), request.concurrencyLimit(), request.budgetWindow())));
     }
 
+    /** The org's set + effective limits (its only ceiling is the engine global). Same read scope as GET org. */
+    @GetMapping("/organizations/{orgId}/effective-limits")
+    @PreAuthorize("hasRole('ADMIN') or "
+            + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #orgId)")
+    public io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveOrgLimits(@PathVariable UUID orgId) {
+        return identityAdmin.effectiveOrgLimits(orgId);
+    }
+
     // ── API keys ────────────────────────────────────────────────────────────────
 
     @PostMapping("/organizations/{orgId}/keys")
@@ -247,6 +255,27 @@ public class AdminController {
         long hours = body.graceHours() != null ? body.graceHours() : defaultRotationGraceHours;
         IdentityAdminService.IssuedKey issued = identityAdmin.rotateKey(keyId, Duration.ofHours(hours));
         return IssuedKeyResponse.from(issued.key(), issued.rawKey());
+    }
+
+    /**
+     * Slice 2a — a key's limit overrides. Scoped like rotation: ADMIN or a TENANT_ADMIN of the key's own
+     * org ({@code keyScope} resolves the org since the URL has no org path variable) — a foreign-org key
+     * 404s exactly like a missing one. The restrict-only clamp (child ≤ parent effective ceiling) is in
+     * the service. A key carries no budget window (it comes from a parent), so that field is ignored.
+     */
+    @PutMapping("/keys/{keyId}/limits")
+    @PreAuthorize("hasAnyRole('ADMIN', 'TENANT_ADMIN')")
+    public KeyResponse updateKeyLimits(@PathVariable UUID keyId, @RequestBody LimitsRequest request) {
+        keyScope.requireVisibleToPrincipal(keyId);   // 404-not-403: foreign and missing keys look identical
+        return KeyResponse.from(identityAdmin.updateKeyLimits(keyId, request.toSpec()));
+    }
+
+    /** A key's set + effective limits (resolved through its user? → app? → org → global chain). Visible = readable. */
+    @GetMapping("/keys/{keyId}/effective-limits")
+    @PreAuthorize("hasAnyRole('ADMIN', 'TENANT_ADMIN', 'VIEWER')")
+    public io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveKeyLimits(@PathVariable UUID keyId) {
+        keyScope.requireVisibleToPrincipal(keyId);   // 404-as-missing for a foreign-org key
+        return identityAdmin.effectiveKeyLimits(keyId);
     }
 
     // ── Usage ─────────────────────────────────────────────────────────────────

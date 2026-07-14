@@ -89,7 +89,8 @@ class IdentityAdminServiceTest {
                 new io.illg.gateway.tenancy.AdminAuditor(auditEvents), Optional.of(recording),
                 freshResolver(),
                 org.mockito.Mockito.mock(io.illg.gateway.registry.ModelRegistry.class),
-                new EffectiveAllowSetCalculator(true));
+                new EffectiveAllowSetCalculator(true),
+                new LimitClamp(orgs, apps, users, new io.illg.gateway.ratelimit.RateLimitProperties()));
     }
 
     private IdentityResolver freshResolver() {

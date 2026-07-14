@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -160,6 +161,22 @@ public class WorkspaceAdminController {
         IdentityAdminService.IssuedKey issued =
                 identityAdmin.issueKey(body.toSpec(workspace.getOrgId(), workspace.getId()));
         return IssuedKeyResponse.from(issued.key(), issued.rawKey());
+    }
+
+    // ── An app's limits (Slice 2a): id-probed (404), then manage (403 for VIEWER/MEMBER); clamp is in the service ──
+
+    @PutMapping("/apps/{appId}/limits")
+    public AppResponse updateAppLimits(@PathVariable UUID appId, @RequestBody LimitsRequest request) {
+        App app = workspaceScope.requireVisible(appId);   // 404 probe guard FIRST
+        workspaceScope.requireManage(app);                // then 403: config is a manage action
+        return AppResponse.from(identityAdmin.updateAppLimits(appId, request.toSpec()));
+    }
+
+    /** The app's set + effective limits (resolved through its org → global chain). Visible = readable. */
+    @GetMapping("/apps/{appId}/effective-limits")
+    public io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveAppLimits(@PathVariable UUID appId) {
+        workspaceScope.requireVisible(appId);             // 404 probe guard
+        return identityAdmin.effectiveAppLimits(appId);
     }
 
     /** An app's STANDALONE keys: id-probed (404-as-missing), then paginated + searched. Slice 1b —
