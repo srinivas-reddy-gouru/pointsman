@@ -35,6 +35,11 @@ spring:
       api-key: test-key
 
 illg:
+  # The spend-rollup @Scheduled job is idle in the fast suite: a 1h interval (with matching initial delay)
+  # means it never fires mid-test, so the H2 contexts (which have no budget_rollup table) never hit it.
+  # BudgetRollupServiceTest runs on a real Postgres and drives rebuild() directly.
+  rollup:
+    interval-ms: 3600000
   auth:
     # Existing /v1 tests send no key and must keep working as the "_anon" tenant. Auth-specific tests
     # opt back into enforcement with @SpringBootTest(properties = "illg.auth.require-virtual-key=true").

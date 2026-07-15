@@ -137,17 +137,28 @@ public class LimitClamp {
     }
 
     private static MetricView view(BigDecimal set, MetricCeiling ceiling) {
-        BigDecimal own = (set != null && set.compareTo(BigDecimal.ZERO) > 0) ? set : null;   // ≤0 = no own cap
-        BigDecimal ceil = ceiling.value();
-        BigDecimal effective;
+        return new MetricView(set, tighterOf(set, ceiling.value()), ceiling.value(),
+                ceiling.caps() ? ceiling.level() : null);
+    }
+
+    /**
+     * The min-wins effective of a node's OWN cap against its parent's already-resolved effective ceiling —
+     * the single budget-resolution primitive used by BOTH the per-entity resolver ({@link #view}) and
+     * Slice 3's bulk topological sweep. Because a node's ceiling equals its nearest present parent's
+     * <em>effective</em> (which already folds that parent's chain), composing this over org→app→user→key is
+     * byte-identical to a full per-entity walk — so the ops view can never disagree with the drill column
+     * (M-SWEEP-MATCHES-CLAMP). A non-positive own value (null/≤0) means "no own cap → inherit the parent";
+     * a {@code null} result = uncapped.
+     */
+    public static BigDecimal tighterOf(BigDecimal ownSet, BigDecimal parentEffective) {
+        BigDecimal own = (ownSet != null && ownSet.compareTo(BigDecimal.ZERO) > 0) ? ownSet : null;   // ≤0 = no own cap
         if (own == null) {
-            effective = ceil;                       // inherit → whatever the parent chain caps at (may be null)
-        } else if (ceil == null) {
-            effective = own;                        // own cap, no ancestor cap
-        } else {
-            effective = own.min(ceil);              // min-wins — the tighter of own and the ceiling
+            return parentEffective;   // inherit → whatever the parent chain caps at (may be null → uncapped)
         }
-        return new MetricView(set, effective, ceil, ceiling.caps() ? ceiling.level() : null);
+        if (parentEffective == null) {
+            return own;               // own cap, no ancestor cap
+        }
+        return own.min(parentEffective);   // min-wins — the tighter of own and the parent's effective
     }
 
     // ── the shared chain walk ──────────────────────────────────────────────────────
