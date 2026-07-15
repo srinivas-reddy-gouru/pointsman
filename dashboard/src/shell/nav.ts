@@ -88,6 +88,8 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Overview", path: "/observe/overview", visible: isGlobalAdmin },
       // Phase B: the LEDGER-backed dashboard — org-labeled data, so every role sees their own
       { label: "Analytics", path: "/observe/analytics" },
+      // Slice 3b: the flat spend-vs-budget ops view — org-scoped for a tenant, cross-tenant for an operator
+      { label: "Budget usage", path: "/observe/budget-usage" },
       { label: "Requests", path: "/observe/requests" },
       { label: "Learning", path: "/observe/learning" },
     ],

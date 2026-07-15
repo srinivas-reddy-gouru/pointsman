@@ -53,11 +53,14 @@ interface Props<T> {
   empty: React.ReactNode;
   /** Noun for the no-match copy, e.g. "apps". */
   noun: string;
+  /** Optional controls rendered at the START of the toolbar, before the search box (e.g. an entity-type
+   *  switcher + filter chips). Omitted by every 1a/1b/2b consumer, so their toolbar is unchanged. */
+  toolbarStart?: React.ReactNode;
 }
 
 export function PaginatedTable<T>({
   data, isLoading, columns, rowKey, onRowClick,
-  search, onSearch, searchPlaceholder, sort, onSort, page, onPage, empty, noun,
+  search, onSearch, searchPlaceholder, sort, onSort, page, onPage, empty, noun, toolbarStart,
 }: Props<T>) {
   const items = data?.items ?? [];
   const total = data?.total_items ?? 0;
@@ -81,7 +84,8 @@ export function PaginatedTable<T>({
   return (
     <div>
       {/* toolbar */}
-      <div className="mb-3 flex items-center gap-3">
+      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+        {toolbarStart}
         <div className="relative max-w-[340px] flex-1">
           <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-[15px] -translate-y-1/2 text-ink-faint" />
           <Input
