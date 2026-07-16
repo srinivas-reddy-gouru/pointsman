@@ -27,19 +27,29 @@ public record OrganizationResponse(
         @JsonProperty("users_count") Long usersCount,
         // Slice 2b: server-resolved set/effective/ceiling per metric (null outside the roster listing).
         // The reserved column reads THIS — never a client-side min (M-EFFECTIVE-FROM-SERVER).
-        @JsonProperty("effective_limits") io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits
+        @JsonProperty("effective_limits") io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits,
+        // Slice 3c: the rollup's as-of-consistent spend triple (null = no rollup row this window). The bar's
+        // denominator is THIS effective, never the clamp's current one (M-BAR-DENOMINATOR-IS-ROLLUP).
+        @JsonProperty("rollup") io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup
 ) {
-    /** Single-entity view (create/update/get) — no list counts, no effective. */
+    /** Single-entity view (create/update/get) — no list counts, no effective, no rollup. */
     public static OrganizationResponse from(Organization org) {
-        return from(org, null, null, null, null);
+        return from(org, null, null, null, null, null);
     }
 
-    /** Roster-row view — carries the batched child counts + the server-resolved effective limits. */
+    /** Roster-row view (Slice 2b) — counts + effective limits; no rollup (pre-3c callers). */
     public static OrganizationResponse from(Organization org, Long appsCount, Long keysCount, Long usersCount,
                                             io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits) {
+        return from(org, appsCount, keysCount, usersCount, effectiveLimits, null);
+    }
+
+    /** Roster-row view (Slice 3c) — counts + effective limits + the rollup spend triple. */
+    public static OrganizationResponse from(Organization org, Long appsCount, Long keysCount, Long usersCount,
+                                            io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits,
+                                            io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup) {
         return new OrganizationResponse(org.getId(), org.getName(), org.getMaxBudget(),
                 org.getRpmLimit(), org.getTpmLimit(), org.getConcurrencyLimit(),
                 org.getBudgetWindow(), org.getStatus(), org.getCreatedAt(), appsCount, keysCount, usersCount,
-                effectiveLimits);
+                effectiveLimits, rollup);
     }
 }

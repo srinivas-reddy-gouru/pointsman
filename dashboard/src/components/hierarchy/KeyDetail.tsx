@@ -4,6 +4,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { LimitCell } from "@/components/hierarchy/cells";
 import type { Key } from "@/lib/keys";
 
 /**
@@ -13,7 +14,7 @@ import type { Key } from "@/lib/keys";
  * glanceable; the complete detail lives here, one click deep. Lifecycle actions (Test / Rotate /
  * Revoke) move here too, so the list row is uncluttered.
  */
-export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, onEditLimits, rotating }: {
+export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, onEditLimits, rotating, jobRan = false }: {
   keyRow: Key | null;
   onClose: () => void;
   onTest: (k: Key) => void;
@@ -21,6 +22,7 @@ export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, onEditL
   onRevoke: (k: Key) => void;
   onEditLimits?: (k: Key) => void;   // Slice 2b — opens the shared limit editor at the key level
   rotating: boolean;
+  jobRan?: boolean;                  // Slice 3c — did the rollup run this window (page-level)
 }) {
   const [filter, setFilter] = useState("");
   const models = keyRow?.allowed_models ?? null;
@@ -45,9 +47,16 @@ export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, onEditL
             </DialogHeader>
             {keyRow.label && <p className="-mt-1 text-sm text-ink-soft">{keyRow.label}</p>}
 
+            {/* Slice 3c — the spend picture: the same recomposed cell the list row shows (free — the row
+                is already hydrated with the rollup). Leads the drawer; the scalar Budget fact drops (the
+                cell carries it, once). */}
+            <div className="mt-4 rounded-(--radius-control) border border-hairline bg-surface px-3.5 py-3">
+              <div className="mb-1.5 text-[10.5px] font-medium uppercase tracking-[0.07em] text-ink-faint">Budget usage</div>
+              <LimitCell eff={keyRow.effective_limits ?? null} rollup={keyRow.rollup} jobRan={jobRan} />
+            </div>
+
             {/* scalar facts — a compact definition grid */}
             <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-3">
-              <Fact label="Budget" value={keyRow.budget_usd != null ? `$${keyRow.budget_usd}` : "—"} />
               <Fact label="RPM" value={keyRow.rate_limit_rpm ?? "—"} />
               <Fact label="TPM" value={keyRow.rate_limit_tpm != null ? keyRow.rate_limit_tpm.toLocaleString() : "—"} />
               <Fact label="Expires" value={keyRow.expires_at ? new Date(keyRow.expires_at).toLocaleDateString() : "never"} />

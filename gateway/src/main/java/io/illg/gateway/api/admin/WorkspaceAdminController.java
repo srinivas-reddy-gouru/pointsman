@@ -56,15 +56,18 @@ public class WorkspaceAdminController {
     private final WorkspaceMembershipService members;
     private final ApiKeyRepository apiKeys;
     private final io.illg.gateway.identity.LimitClamp limitClamp;
+    private final io.illg.gateway.tenancy.BudgetRollupReader rollupReader;
 
     public WorkspaceAdminController(IdentityAdminService identityAdmin, WorkspaceScope workspaceScope,
                                     WorkspaceMembershipService members, ApiKeyRepository apiKeys,
-                                    io.illg.gateway.identity.LimitClamp limitClamp) {
+                                    io.illg.gateway.identity.LimitClamp limitClamp,
+                                    io.illg.gateway.tenancy.BudgetRollupReader rollupReader) {
         this.identityAdmin = identityAdmin;
         this.workspaceScope = workspaceScope;
         this.members = members;
         this.apiKeys = apiKeys;
         this.limitClamp = limitClamp;
+        this.rollupReader = rollupReader;
     }
 
     // ── Workspaces under an org (path-scoped → 403 on mismatch) ─────────────────
@@ -102,9 +105,13 @@ public class WorkspaceAdminController {
         Map<UUID, Long> userCounts = identityAdmin.userCountsByApp(appIds);   // Slice 1b: live Users column
         // Slice 2b: every app on this page shares the org ceiling — resolved ONCE (O(page)).
         var ceiling = limitClamp.ceilingFor(null, null, orgId);
+        // Slice 3c: batched rollup spend for the page (O(page)), same window anchor as the ops view.
+        var pr = rollupReader.pageRollup("APP", appIds, java.time.Instant.now());
         return PageResponse.of(result, a -> AppResponse.from(a,
                 keyCounts.getOrDefault(a.getId(), 0L), userCounts.getOrDefault(a.getId(), 0L),
-                limitClamp.effectiveWith(ceiling, a.getRpmLimit(), a.getTpmLimit(), a.getMaxBudget(), a.getConcurrencyLimit())));
+                limitClamp.effectiveWith(ceiling, a.getRpmLimit(), a.getTpmLimit(), a.getMaxBudget(), a.getConcurrencyLimit()),
+                pr.of(a.getId())),
+                pr.asOf(), pr.staleWindow());
     }
 
     // ── Id-probed workspace endpoints (requireVisible → 404-as-missing FIRST) ───
@@ -201,8 +208,14 @@ public class WorkspaceAdminController {
                 Sort.by(Sort.Direction.DESC, "createdAt"));
         // Slice 2b: every standalone key shares this app's ceiling (app → org → global) — resolved ONCE.
         var ceiling = limitClamp.ceilingFor(null, workspace.getId(), workspace.getOrgId());
-        return PageResponse.of(identityAdmin.pageStandaloneKeysByApp(workspace.getId(), search, pageable),
-                k -> KeyResponse.from(k, limitClamp.effectiveWith(ceiling,
-                        k.getRpmLimit(), k.getTpmLimit(), k.getMaxBudget(), k.getConcurrencyLimit())));
+        var result = identityAdmin.pageStandaloneKeysByApp(workspace.getId(), search, pageable);
+        // Slice 3c: batched rollup spend for the page (O(page)).
+        var pr = rollupReader.pageRollup("KEY",
+                result.getContent().stream().map(io.illg.gateway.identity.ApiKey::getId).toList(),
+                java.time.Instant.now());
+        return PageResponse.of(result, k -> KeyResponse.from(k, limitClamp.effectiveWith(ceiling,
+                        k.getRpmLimit(), k.getTpmLimit(), k.getMaxBudget(), k.getConcurrencyLimit()),
+                        pr.of(k.getId())),
+                pr.asOf(), pr.staleWindow());
     }
 }

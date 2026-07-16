@@ -1,6 +1,7 @@
 import { Pencil } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { EffectiveLimits } from "@/lib/hierarchy";
+import { UtilizationBar } from "@/components/hierarchy/UtilizationBar";
+import type { EffectiveLimits, RollupView } from "@/lib/hierarchy";
 
 /** active / suspended status chip (working-page semantics, used sparingly). */
 export function StatusChip({ status }: { status: string }) {
@@ -60,38 +61,117 @@ function SourceChip({ source, down }: { source: string | null; down?: boolean })
 }
 
 /**
- * Slice 2b — the limit picture in the reserved column: the BUDGET set vs. effective (min-wins), read
- * straight from the server's per-row {@code effective_limits} (never a client-side min), with a muted
- * secondary line for the other set metrics. Four states — set ($200) / parent-binds ($500 → $300, the
- * superseded set dimmed, the source neutral) / inherit (inherit → $300 · org) / uncapped (—). No spend
- * bar — utilization waits for Slice 3's rollup.
+ * Slice 3c — the recomposed limit cell: 3b's spend bar folded into 2b's limit picture. ONE structure across
+ * every state — line 1 is the spend picture (the bar / $0 / — / uncapped), line 2 is the limit context via
+ * {@link limitContext}, the SAME renderer for every line-1 branch so the clamp/inherit/divergence vocabulary
+ * can't fork between paths (M-CELL-ONE-VOCABULARY). Effective renders exactly once (the bar's denominator, or
+ * line 2's value when there's no bar — M-NO-DOUBLE-PRINT). The bar's denominator is the ROLLUP's as-of
+ * effective, never the clamp's current one (M-BAR-DENOMINATOR-IS-ROLLUP); when they differ (a limit changed
+ * since the last rollup) the divergence note discloses the current limit, reachable from EVERY path including
+ * uncapped (M-DIVERGENCE-REACHABLE).
+ *
+ * @param eff the current limit (2b clamp) — drives line 2. @param rollup the as-of spend triple (null = no
+ *   rollup row this window). @param jobRan whether the rollup ran this window (page-level) — distinguishes a
+ *   genuine $0 from an unknown "—".
  */
-export function LimitCell({ eff, showSecondary = true }: { eff: EffectiveLimits | null; showSecondary?: boolean }) {
-  if (!eff) return <span aria-hidden />;   // absent (never "0") — the org-users list doesn't resolve it
-  const b = eff.budget_usd;
-  // the muted secondary line (other set metrics) — suppressed where rpm/tpm already have their own columns (keys leaf)
-  const others = !showSecondary ? [] : (["rpm", "tpm", "concurrency"] as const)
-    .filter((k) => eff[k].set != null)
-    .map((k) => `${k === "concurrency" ? "conc" : k} ${eff[k].set!.toLocaleString()}`);
+export function LimitCell({ eff, rollup, jobRan = false }:
+  { eff: EffectiveLimits | null; rollup?: RollupView | null; jobRan?: boolean }) {
+  const hasRollup = rollup != null;
+  if (!eff && !hasRollup) return <span aria-hidden />;   // neither a limit nor spend → nothing to show
 
-  let primary: React.ReactNode;
-  if (b.set == null && b.effective == null) {
-    primary = <span className="text-ink-faint">—</span>;
-  } else if (b.set == null) {
-    primary = <><span className="text-ink-soft">inherit</span><span className="text-ink-faint">→</span>
-      <span className="font-semibold text-ink">${b.effective}</span><SourceChip source={b.ceiling_source} /></>;
-  } else if (b.effective != null && b.effective < b.set) {
-    primary = <><span className="text-ink-faint">${b.set}</span><span className="text-ink-faint">→</span>
-      <span className="font-semibold text-ink">${b.effective}</span><SourceChip source={b.ceiling_source} down /></>;
+  const b = eff?.budget_usd;
+  const limitSet = b?.set ?? null;
+  const limitEffective = b?.effective ?? null;
+  const limitSource = b?.ceiling_source ?? null;
+  const rollupEffective = rollup?.effective_usd ?? null;
+  // the current limit differs from what the rollup measured against → a limit change since as_of
+  const diverged = hasRollup && (rollupEffective ?? null) !== (limitEffective ?? null);
+
+  let line1: React.ReactNode;
+  let ceilingShownOnLine1: boolean;
+  if (!hasRollup) {
+    line1 = jobRan
+      ? <span className="font-data text-[12px] text-ink-faint" data-testid="cell-zero">$0 · no spend</span>
+      : <span className="text-ink-faint" data-testid="cell-unknown">—</span>;
+    ceilingShownOnLine1 = false;                              // no bar → line 2 must carry the limit value
+  } else if (rollupEffective == null) {
+    // uncapped at as_of → NO bar; tense the tag when a budget has since been set (the tweak)
+    line1 = (
+      <span className="font-data text-[12px] text-ink-soft" data-testid="cell-uncapped">
+        ${rollup!.spend_usd}
+        <span className="ml-1.5 rounded-full border border-hairline px-1.5 py-px font-sans text-[10px] text-ink-faint">
+          {diverged ? "was uncapped" : "no budget"}
+        </span>
+      </span>
+    );
+    ceilingShownOnLine1 = true;
   } else {
-    primary = <span className="text-ink">${b.set}</span>;
+    line1 = <UtilizationBar spend={rollup!.spend_usd} effective={rollupEffective} utilization={rollup!.utilization} />;
+    ceilingShownOnLine1 = true;
   }
 
+  const line2 = limitContext(limitSet, limitEffective, limitSource, diverged, !ceilingShownOnLine1);
   return (
-    <div className="flex flex-col gap-0.5 leading-tight">
-      <div className="flex items-center gap-1.5 font-data text-[12.5px]" data-testid="limit-primary">{primary}</div>
-      {others.length > 0 && <div className="font-sans text-[10.5px] text-ink-faint">{others.join(" · ")}</div>}
+    <div className="flex flex-col gap-0.5 leading-tight" data-testid="limit-cell">
+      <div className="flex min-h-[18px] items-center">{line1}</div>
+      {line2}
     </div>
+  );
+}
+
+/**
+ * Line 2 — the limit context. ONE vocabulary, called by every {@link LimitCell} line-1 branch. Pure over the
+ * limit config + the divergence flag; {@code showValue} prints the effective NUMBER only when no bar carries
+ * it (so it's never printed twice). Returns null when there's nothing to add.
+ */
+function limitContext(set: number | null, effective: number | null, source: string | null,
+                      diverged: boolean, showValue: boolean): React.ReactNode {
+  if (diverged) {
+    // NEUTRAL (a divergence needs no action; "changed since" carries the meaning, not a colour)
+    const now = effective == null ? "no budget" : `$${effective}`;
+    return <Line data-testid="cell-diverged"><span className="text-ink-soft">limit now {now}</span><SourceChip source="changed since" /></Line>;
+  }
+  if (effective == null) {
+    return showValue ? <Line><span className="text-ink-soft">no budget</span></Line> : null;
+  }
+  if (set == null) {
+    return <Line data-testid="cell-inherit">
+      <span className="text-ink-soft">{showValue ? `inherit → $${effective}` : "inherit"}</span>
+      <SourceChip source={source} />
+    </Line>;
+  }
+  if (set !== effective) {
+    return <Line data-testid="cell-clamped">
+      <span className="text-ink-soft">{showValue ? `set $${set} → $${effective}` : `set $${set}`}</span>
+      <SourceChip source={source} down />
+    </Line>;
+  }
+  return showValue ? <Line><span className="text-ink-soft">limit ${effective}</span></Line> : null;
+}
+
+/** The muted line-2 shell. */
+function Line({ children, ...rest }: { children: React.ReactNode } & Record<string, unknown>) {
+  return <div className="flex items-center gap-1.5 font-data text-[11px] text-ink-faint" {...rest}>{children}</div>;
+}
+
+/**
+ * Slice 3c — the drill's spend-freshness chip: when the spend on this page was computed, plus the window
+ * disclosure. {@code as of 11:59 pm · window of Jul 14} appears only when the displayed window is behind the
+ * current one (a no-traffic window carried under a fresh {@code as_of}); the common case stays just the time.
+ * Renders nothing until the rollup has run (the cells show "—").
+ */
+export function RollupFreshness({ asOf, staleWindow }: { asOf?: string | null; staleWindow?: string | null }) {
+  if (!asOf) return null;
+  const time = new Date(asOf).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const win = staleWindow
+    ? ` · window of ${new Date(staleWindow).toLocaleDateString([], { month: "short", day: "numeric" })}`
+    : "";
+  return (
+    <span data-testid="rollup-freshness"
+      className="inline-flex flex-none items-center gap-1.5 whitespace-nowrap rounded-full border border-hairline bg-surface px-2.5 py-1 text-[11.5px] text-ink-faint">
+      <span aria-hidden className="size-1.5 rounded-full bg-ok" />
+      spend as of {time}{win}
+    </span>
   );
 }
 

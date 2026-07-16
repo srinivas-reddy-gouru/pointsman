@@ -33,6 +33,10 @@ export interface PageData<T> {
   size: number;
   total_items: number;
   total_pages: number;
+  // Slice 3c (rollup lists only) — when the spend on this page was computed, and the displayed window's
+  // start when it's behind the current wall-clock window (a stale, no-traffic window). Omitted otherwise.
+  rollup_as_of?: string | null;
+  rollup_stale_window?: string | null;
 }
 
 interface Props<T> {

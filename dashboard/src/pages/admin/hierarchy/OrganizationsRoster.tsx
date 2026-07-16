@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Breadcrumbs } from "@/components/hierarchy/Breadcrumbs";
 import { PaginatedTable, type Column } from "@/components/hierarchy/PaginatedTable";
-import { CountCell, EditLimitsButton, LimitCell, NameCell, StatusChip } from "@/components/hierarchy/cells";
+import { CountCell, EditLimitsButton, LimitCell, NameCell, RollupFreshness, StatusChip } from "@/components/hierarchy/cells";
 import { LimitsEditor } from "@/components/control/LimitsEditor";
 import { hierarchy, type OrgRow } from "@/lib/hierarchy";
 import { orgs as orgsClient } from "@/lib/orgs";
@@ -37,7 +37,7 @@ export default function OrganizationsRoster() {
     { key: "apps", label: "Apps", align: "right", render: (o) => <CountCell n={o.apps_count} /> },
     { key: "users", label: "Users", align: "right", render: (o) => <CountCell n={o.users_count} /> },
     { key: "keys", label: "Keys", align: "right", render: (o) => <CountCell n={o.keys_count} /> },
-    { key: "limits", label: "Limits", render: (o) => <LimitCell eff={o.effective_limits} /> },
+    { key: "limits", label: "Limits", render: (o) => <LimitCell eff={o.effective_limits} rollup={o.rollup} jobRan={!!q.data?.rollup_as_of} /> },
     { key: "edit", label: "", align: "right", render: (o) => <EditLimitsButton onEdit={() => setEditing(o)} /> },
     { key: "created", label: "Created", sortKey: "created_at",
       render: (o) => <span className="text-[12.5px] text-ink-soft">{o.created_at.slice(0, 10)}</span> },
@@ -52,6 +52,7 @@ export default function OrganizationsRoster() {
         <div>
           <h1 className="text-[23px] font-semibold tracking-tight text-ink">Organizations</h1>
           <p className="mt-1 text-[13.5px] text-ink-soft">Every tenant on this gateway. Drill in to manage its apps and keys.</p>
+          <div className="mt-2"><RollupFreshness asOf={q.data?.rollup_as_of} staleWindow={q.data?.rollup_stale_window} /></div>
         </div>
         <Button onClick={() => setCreating(true)}><Plus aria-hidden /> New organization</Button>
       </div>

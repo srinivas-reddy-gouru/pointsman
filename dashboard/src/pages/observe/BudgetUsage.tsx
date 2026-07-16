@@ -38,6 +38,7 @@ export default function BudgetUsage() {
   });
 
   const asOf = q.data?.rollup_as_of ?? null;
+  const staleWindow = q.data?.rollup_stale_window ?? null;
   const isOperator = me?.role === "ADMIN";
 
   function pick(t: OpsEntityType) { setType(t); setFilter("all"); setSearch(""); setPage(0); }
@@ -73,7 +74,7 @@ export default function BudgetUsage() {
             {isOperator ? " Cross-tenant for an operator." : " Scoped to your organization."}
           </p>
         </div>
-        <FreshnessChip asOf={asOf} loading={q.isLoading} />
+        <FreshnessChip asOf={asOf} staleWindow={staleWindow} loading={q.isLoading} />
       </div>
 
       <PaginatedTable
@@ -134,10 +135,14 @@ function SortHead({ active, onClick, children }: { active: boolean; onClick: () 
   );
 }
 
-/** "as of HH:MM" — the rollup's freshness; a hollow state until the first run. */
-function FreshnessChip({ asOf, loading }: { asOf: string | null; loading: boolean }) {
+/** "as of HH:MM" — the rollup's freshness; " · window of <date>" only when the shown window is stale
+ *  (behind the current wall-clock window). A hollow state until the first run. */
+function FreshnessChip({ asOf, staleWindow, loading }: { asOf: string | null; staleWindow: string | null; loading: boolean }) {
+  const win = staleWindow
+    ? ` · window of ${new Date(staleWindow).toLocaleDateString([], { month: "short", day: "numeric" })}`
+    : "";
   const label = asOf
-    ? "as of " + new Date(asOf).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+    ? "as of " + new Date(asOf).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + win
     : loading ? "loading…" : "not yet run";
   return (
     <span className="inline-flex flex-none items-center gap-1.5 whitespace-nowrap rounded-full border border-hairline bg-surface px-2.5 py-1 text-[12px] text-ink-faint">

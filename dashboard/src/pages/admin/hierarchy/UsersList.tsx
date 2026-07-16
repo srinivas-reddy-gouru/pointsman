@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Breadcrumbs, type Crumb } from "@/components/hierarchy/Breadcrumbs";
 import { PaginatedTable, type Column } from "@/components/hierarchy/PaginatedTable";
-import { CountCell, EditLimitsButton, LimitCell, NameCell, StatusChip } from "@/components/hierarchy/cells";
+import { CountCell, EditLimitsButton, LimitCell, NameCell, RollupFreshness, StatusChip } from "@/components/hierarchy/cells";
 import { LimitsEditor } from "@/components/control/LimitsEditor";
 import { useAuth } from "@/auth/AuthContext";
 import { hierarchy, type UserRow } from "@/lib/hierarchy";
@@ -50,7 +50,7 @@ export default function UsersList() {
     { key: "email", label: "User", sortKey: "email",
       render: (u) => <NameCell name={u.email ?? "(service account — no email)"} id={u.id} /> },
     { key: "keys", label: "Keys", align: "right", render: (u) => <CountCell n={u.keys_count} /> },
-    { key: "limits", label: "Limits", render: (u) => <LimitCell eff={u.effective_limits} /> },
+    { key: "limits", label: "Limits", render: (u) => <LimitCell eff={u.effective_limits} rollup={u.rollup} jobRan={!!q.data?.rollup_as_of} /> },
     { key: "edit", label: "", align: "right", render: (u) => <EditLimitsButton onEdit={() => setEditing(u)} /> },
     { key: "created", label: "Created", sortKey: "created_at",
       render: (u) => <span className="text-[12.5px] text-ink-soft">{u.created_at.slice(0, 10)}</span> },
@@ -67,6 +67,7 @@ export default function UsersList() {
           <p className="mt-1 text-[13.5px] text-ink-soft">
             Users under <b className="text-ink">{appName}</b> — the identities whose limits a key inherits.
           </p>
+          <div className="mt-2"><RollupFreshness asOf={q.data?.rollup_as_of} staleWindow={q.data?.rollup_stale_window} /></div>
         </div>
         <div className="flex items-center gap-2">
           {/* the secondary path: app-level keys with no user (1a's standalone/service keys) */}

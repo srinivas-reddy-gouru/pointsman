@@ -25,14 +25,22 @@ public record KeyResponse(
         @JsonProperty("expires_at") Instant expiresAt,
         @JsonProperty("created_at") Instant createdAt,
         // Slice 2b: server-resolved set/effective per metric (null outside the key listings). M-EFFECTIVE-FROM-SERVER.
-        @JsonProperty("effective_limits") io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits
+        @JsonProperty("effective_limits") io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits,
+        // Slice 3c: the rollup's as-of-consistent spend triple (null = no rollup row this window).
+        @JsonProperty("rollup") io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup
 ) {
     public static KeyResponse from(ApiKey key) {
-        return from(key, null);
+        return from(key, null, null);
     }
 
-    /** List-row view — carries the server-resolved effective limits (the keys-leaf set/effective column). */
+    /** List-row view (Slice 2b) — effective limits only; no rollup (pre-3c callers). */
     public static KeyResponse from(ApiKey key, io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits) {
+        return from(key, effectiveLimits, null);
+    }
+
+    /** List-row view (Slice 3c) — effective limits + the rollup spend triple (the keys-leaf bar). */
+    public static KeyResponse from(ApiKey key, io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits,
+                                   io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup) {
         return new KeyResponse(
                 key.getId(),
                 key.getKeyPrefix(),
@@ -44,6 +52,7 @@ public record KeyResponse(
                 key.getTpmLimit(),
                 key.getExpiresAt(),
                 key.getCreatedAt(),
-                effectiveLimits);
+                effectiveLimits,
+                rollup);
     }
 }

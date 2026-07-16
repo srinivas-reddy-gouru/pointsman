@@ -1,5 +1,5 @@
 import { api } from "@/lib/api";
-import type { EffectiveLimits, NodeLimits } from "@/lib/hierarchy";
+import type { EffectiveLimits, NodeLimits, RollupView } from "@/lib/hierarchy";
 
 /**
  * Typed client for virtual keys (/admin/organizations/{orgId}/keys, /admin/keys/{id}/*),
@@ -41,6 +41,8 @@ export interface Key {
   created_at: string;
   // Slice 2b — server-resolved set/effective per metric (keys-leaf listings only). The column reads this.
   effective_limits?: EffectiveLimits | null;
+  // Slice 3c — the rollup spend triple (null = no rollup row this window). The bar + KeyDetail read this.
+  rollup?: RollupView | null;
 }
 
 export interface IssueKeyRequest {

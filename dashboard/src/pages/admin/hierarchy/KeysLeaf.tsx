@@ -10,7 +10,7 @@ import { KeyForm } from "@/pages/connect/KeyForm";
 import { SendFirstRequest } from "@/pages/connect/SendFirstRequest";
 import { Breadcrumbs, type Crumb } from "@/components/hierarchy/Breadcrumbs";
 import { PaginatedTable, type Column } from "@/components/hierarchy/PaginatedTable";
-import { LimitCell, ModelsSummary } from "@/components/hierarchy/cells";
+import { LimitCell, ModelsSummary, RollupFreshness } from "@/components/hierarchy/cells";
 import { KeyDetail } from "@/components/hierarchy/KeyDetail";
 import { LimitsEditor } from "@/components/control/LimitsEditor";
 import { useAuth } from "@/auth/AuthContext";
@@ -95,9 +95,9 @@ export default function KeysLeaf() {
     ) },
     // BOUNDED summary only — the full allow-list (may be thousands) lives in the detail panel.
     { key: "models", label: "Models", render: (k) => <ModelsSummary models={k.allowed_models} /> },
-    // Slice 2b: Budget shows set → effective (the key's cap after its user/app/org bind); RPM/TPM keep
-    // their own columns, so the cell's secondary metric line is suppressed here.
-    { key: "budget", label: "Budget", render: (k) => <LimitCell eff={k.effective_limits ?? null} showSecondary={false} /> },
+    // Slice 3c: Budget shows the spend bar against the key's effective, with the set→effective / divergence
+    // context on line 2. RPM/TPM keep their own columns.
+    { key: "budget", label: "Budget", render: (k) => <LimitCell eff={k.effective_limits ?? null} rollup={k.rollup} jobRan={!!q.data?.rollup_as_of} /> },
     { key: "rate", label: "RPM / TPM", align: "right", render: (k) =>
       <span className="font-data text-ink-soft">{k.rate_limit_rpm ?? "—"} / {k.rate_limit_tpm ?? "—"}</span> },
     { key: "expires", label: "Expires", render: (k) =>
@@ -116,6 +116,7 @@ export default function KeysLeaf() {
             ? <>Keys <b className="text-ink">attributed to {userEmail}</b> — they inherit the user's limits.</>
             : <>Service keys under <b className="text-ink">{appName}</b> with no user — scoped, budgeted, revocable.</>}
         </p>
+        <div className="mt-2"><RollupFreshness asOf={q.data?.rollup_as_of} staleWindow={q.data?.rollup_stale_window} /></div>
       </div>
       {!issued && !testKey && <Button onClick={() => setCreating(true)}><Plus aria-hidden /> Create key</Button>}
     </div>
@@ -181,6 +182,7 @@ export default function KeysLeaf() {
       <KeyDetail
         keyRow={detail}
         rotating={rotate.isPending}
+        jobRan={!!q.data?.rollup_as_of}
         onClose={() => setDetail(null)}
         onTest={(k) => { setDetail(null); setTestKey({ allowed: k.allowed_models }); }}
         onRotate={(k) => { setDetail(null); rotate.mutate(k); }}

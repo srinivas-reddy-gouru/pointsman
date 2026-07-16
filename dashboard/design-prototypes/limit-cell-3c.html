@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Gateway · Limits cell (Slice 3c prototype)</title>
+
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+
+<!-- Self-contained (CDN) — opens on a double-click outside the repo. -->
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+
+<style>
+  :root{
+    /* real shipped tokens (src/index.css @theme) */
+    --ground:#ffffff; --surface:#fafbfc; --hairline:#e9ebf0;
+    --ink:#0a0a0a; --ink-soft:#5a5e6e; --ink-faint:#8f93a3;
+    --primary:#3565f0; --primary-deep:#2b55d9; --primary-wash:#eef3fe;
+    --ok:#17b389; --warn:#e8a13c; --danger:#e5484d;
+    --radius-card:1rem; --radius-control:.625rem;
+    --font-sans:"Geist","Inter",system-ui,-apple-system,sans-serif;
+    --font-mono:"Geist Mono",ui-monospace,"SF Mono",Menlo,monospace;
+    --shadow-card:0 1px 2px rgb(20 24 60 / .04), 0 12px 32px -16px rgb(40 50 120 / .16);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{font-family:var(--font-sans);color:var(--ink);background:var(--ground);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+  .mono{font-family:var(--font-mono)}
+
+  .wrap{max-width:1080px;margin:0 auto;padding:30px 30px 80px}
+  .kicker{font-size:11px;font-weight:600;letter-spacing:.11em;text-transform:uppercase;color:var(--primary-deep)}
+  .crumbs{display:flex;align-items:center;gap:7px;font-size:12.5px;margin:14px 0 12px;color:var(--ink-faint)}
+  .crumbs b{color:var(--ink);font-weight:500}
+  .head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:8px}
+  h1{font-size:24px;font-weight:600;letter-spacing:-.01em;margin:0}
+  .sub{margin:6px 0 0;font-size:13.5px;color:var(--ink-soft);max-width:70ch;line-height:1.5}
+  .asof{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--ink-faint);white-space:nowrap;border:1px solid var(--hairline);border-radius:20px;padding:5px 11px;background:var(--surface)}
+  .asof .dot{width:6px;height:6px;border-radius:50%;background:var(--ok)}
+  .asof .win{color:var(--ink-soft)}
+
+  /* table — shipped drill density */
+  .tablewrap{border:1px solid var(--hairline);border-radius:var(--radius-card);overflow:hidden;margin-top:18px}
+  table{width:100%;border-collapse:collapse;font-size:13.5px}
+  thead tr{background:var(--surface);border-bottom:1px solid var(--hairline)}
+  th{text-align:left;font-size:11px;font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-faint);padding:10px 16px;white-space:nowrap}
+  tbody tr{border-top:1px solid var(--hairline)}
+  tbody tr:first-child{border-top:0}
+  td{padding:13px 16px;vertical-align:middle;color:var(--ink)}
+  .nm{font-weight:500}
+  .id{font-family:var(--font-mono);font-size:11px;color:var(--ink-faint);margin-top:2px}
+  .when{font-size:12px;color:var(--ink-faint);max-width:34ch;line-height:1.45}
+  .when b{color:var(--ink-soft);font-weight:500}
+
+  /* ── the recomposed LIMITS cell ─────────────────────────────────────────────── */
+  .cell{display:flex;flex-direction:column;gap:3px;line-height:1.25}
+  .cell .p1{display:flex;align-items:center;gap:11px;min-height:18px}
+  /* the utilization bar (reused 3b component, same look) */
+  .util{display:flex;align-items:center;gap:10px}
+  .track{position:relative;width:110px;height:7px;border-radius:20px;background:#eef0f4;overflow:hidden;flex:none}
+  .track.over{box-shadow:inset 0 0 0 1px rgba(229,72,77,.35)}
+  .fill{position:absolute;left:0;top:0;height:100%;border-radius:20px}
+  .fill.under{background:#c2c7d2} .fill.near{background:var(--warn)} .fill.over{background:var(--danger)}
+  .ulabel{font-family:var(--font-mono);font-size:12px;white-space:nowrap}
+  .ulabel .spent{color:var(--ink)} .ulabel .of{color:var(--ink-faint)}
+  .pct{font-weight:600}
+  .pct.under{color:var(--ink-soft)} .pct.near{color:#9a6516} .pct.over{color:var(--danger)}
+  /* honest non-bar spend states */
+  .spend{font-family:var(--font-mono);font-size:12.5px}
+  .spend .zero{color:var(--ink-faint)} .spend .dash{color:var(--ink-faint)}
+  .tag{font-family:var(--font-sans);font-size:10px;color:var(--ink-faint);border:1px solid var(--hairline);border-radius:20px;padding:1px 7px;margin-left:2px}
+  /* line 2 — the limit context, muted, spoken ONLY when it adds information */
+  .p2{font-family:var(--font-mono);font-size:11px;color:var(--ink-faint);display:flex;align-items:center;gap:5px}
+  .p2 .src{font-family:var(--font-sans);font-size:10px;border:1px solid var(--hairline);border-radius:20px;padding:1px 6px}
+  .p2 .lim{color:var(--ink-soft)}
+  /* the divergence note is NEUTRAL — amber means "act"; a divergence needs no action (resolves in ≤60s).
+     "changed since" distinguishes transient-from-permanent in WORDS, not another colour. */
+
+  .callout{margin-top:26px;border:1px solid var(--hairline);border-left:3px solid var(--warn);border-radius:12px;background:var(--surface);padding:16px 18px}
+  .callout h2{font-size:13px;font-weight:600;margin:0 0 8px;letter-spacing:.01em}
+  .callout p{margin:6px 0 0;font-size:12.5px;color:var(--ink-soft);line-height:1.55;max-width:82ch}
+  .callout .mono{color:var(--ink)}
+  .sectitle{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-faint);margin:26px 0 2px}
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+const {Fragment} = React;
+
+/* The utilization bar — the exact 3b component's five states, reused unchanged. Denominator is ALWAYS the
+   ROLLUP's as-of effective (never the clamp's current effective). */
+function Bar({spend, effective, util}){
+  const ratio = util != null ? util : (effective ? spend/effective : 0);
+  const pct = Math.round(ratio*100);
+  const state = ratio>=1 ? "over" : ratio>=0.8 ? "near" : "under";
+  return (
+    <div className="util">
+      <div className={"track "+(state==="over"?"over":"")}>
+        <div className={"fill "+state} style={{width:Math.min(pct,100)+"%"}}/>
+      </div>
+      <div className="ulabel">
+        <span className="spent">${spend}</span> <span className="of">/ ${effective}</span>
+        {" · "}<span className={"pct "+state}>{pct}%</span>
+      </div>
+    </div>
+  );
+}
+
+/* Line 2 — the limit context. ONE renderer, ONE vocabulary, called by EVERY line-1 branch (bar / no-rollup /
+   uncapped). A pure function of the limit config (set, effective, source) + the divergence flag; `showValue`
+   controls whether it prints the effective NUMBER (true when no bar carries it, so it's never printed twice).
+   Returns null when there's nothing to add. */
+function limitContext({set, effective, source, diverged, showValue}){
+  if (diverged){
+    // the current limit differs from what the rollup measured against — disclose it so the value you just set
+    // is never hidden. NEUTRAL treatment (a divergence needs no action; "changed since" carries the meaning).
+    const now = effective == null ? "no budget" : "$" + effective;
+    return <div className="p2"><span className="lim">limit now {now}</span><span className="src">changed since</span></div>;
+  }
+  if (effective == null){
+    // uncapped. When a bar/tag already showed it on line 1 (showValue false), nothing to add.
+    return showValue ? <div className="p2"><span className="lim">no budget</span></div> : null;
+  }
+  if (set == null){
+    // inherited — no own set; effective comes from an ancestor. Provenance, with the value only when unshown.
+    return <div className="p2"><span className="lim">{showValue ? "inherit → $" + effective : "inherit"}</span><span className="src">{source}</span></div>;
+  }
+  if (set !== effective){
+    // clamped — own set superseded by a tighter ancestor (compared to the limit's OWN effective, not spend).
+    return <div className="p2"><span className="lim">{showValue ? "set $" + set + " → $" + effective : "set $" + set}</span><span className="src">↓ {source}</span></div>;
+  }
+  // own set == effective — the bar's denominator already says it; show it only when there's no bar.
+  return showValue ? <div className="p2"><span className="lim">limit ${effective}</span></div> : null;
+}
+
+/* The recomposed Limits cell. ONE structure: line 1 = the spend picture; line 2 = limitContext(), the SAME
+   renderer for every branch. Effective is printed exactly once (the bar's denominator, or line 2's value). */
+function LimitCell({r}){
+  const {hasRollup, jobRan, spend, rollupEffective, util, limitSet, limitEffective, limitSource} = r;
+
+  // divergence: the current limit differs from what the rollup measured against (a limit change since as_of).
+  // Reachable from EVERY path with a rollup row — including uncapped-at-rollup (null) → since-capped.
+  const diverged = hasRollup && (rollupEffective ?? null) !== (limitEffective ?? null);
+
+  // line 1 — the spend picture; also tells line 2 whether the ceiling is already shown up here (no double-print)
+  let line1, ceilingShownOnLine1;
+  if (!hasRollup){
+    line1 = jobRan
+      ? <span className="spend"><span className="zero">$0 · no spend</span></span>
+      : <span className="spend"><span className="dash">—</span></span>;
+    ceilingShownOnLine1 = false;                       // no bar/tag → line 2 must carry the limit value
+  } else if (rollupEffective == null){
+    line1 = <span className="spend"><span className="spent" style={{color:"var(--ink-soft)"}}>${spend}</span><span className="tag">no budget</span></span>;
+    ceilingShownOnLine1 = true;                         // the "no budget" tag conveys the (uncapped) ceiling
+  } else {
+    line1 = <Bar spend={spend} effective={rollupEffective} util={util}/>;
+    ceilingShownOnLine1 = true;                         // the bar's denominator conveys the ceiling
+  }
+
+  const line2 = limitContext({set:limitSet, effective:limitEffective, source:limitSource,
+                              diverged, showValue:!ceilingShownOnLine1});
+  return <div className="cell"><div className="p1">{line1}</div>{line2}</div>;
+}
+
+/* Each row is ONE cell state, with a plain-language "when" on the right. */
+const ROWS = [
+  {key:"billing-prod", id:"5eaaa49b", when:<Fragment><b>over</b> — rollup row, set == effective. Just the bar; nothing to add.</Fragment>,
+   cell:{hasRollup:true, spend:340, rollupEffective:300, util:1.133, limitSet:300, limitEffective:300, limitSource:"key"}},
+  {key:"checkout-svc", id:"9baec7f3", when:<Fragment><b>near</b> — 80–100%, --warn earns its keep.</Fragment>,
+   cell:{hasRollup:true, spend:258, rollupEffective:300, util:0.86, limitSet:300, limitEffective:300, limitSource:"key"}},
+  {key:"mobile-ios", id:"1a1f4dd8", when:<Fragment><b>under</b> — neutral fill, no alarm colour.</Fragment>,
+   cell:{hasRollup:true, spend:47, rollupEffective:300, util:0.157, limitSet:300, limitEffective:300, limitSource:"key"}},
+  {key:"reports-api", id:"77c1e0a2", when:<Fragment><b>clamped</b> — own set $500, but the org ceiling binds it to $300. Bar denominator is the effective; the note shows the superseded set.</Fragment>,
+   cell:{hasRollup:true, spend:258, rollupEffective:300, util:0.86, limitSet:500, limitEffective:300, limitSource:"org"}},
+  {key:"batch-worker", id:"b3a4c9f1", when:<Fragment><b>inherited</b> — no own budget; effective comes from the app. A neutral provenance whisper.</Fragment>,
+   cell:{hasRollup:true, spend:110, rollupEffective:300, util:0.367, limitSet:null, limitEffective:300, limitSource:"app"}},
+  {key:"data-export", id:"a0dd9041", when:<Fragment><b>uncapped</b> — no budget anywhere → <b>no bar</b> (a bar implies a ceiling). Not 0%, not full.</Fragment>,
+   cell:{hasRollup:true, spend:92, rollupEffective:null, util:null, limitSet:null, limitEffective:null, limitSource:null}},
+  {key:"webhook-legacy", id:"f2223f72", when:<Fragment><b>$0 · job ran</b> — no rollup row, but the sweep ran this window → a genuine zero. The limit (own $300) still renders.</Fragment>,
+   cell:{hasRollup:false, jobRan:true, limitSet:300, limitEffective:300, limitSource:"key"}},
+  {key:"provisioning-key", id:"c40b7e18", when:<Fragment><b>no-rollup, clamped</b> (the branch that was broken) — set $500, org binds to $300, and no spend yet. Must say <span className="mono">set $500 → $300 ↓ org</span>, NOT “inherit”. Same vocabulary as the bar path now.</Fragment>,
+   cell:{hasRollup:false, jobRan:true, limitSet:500, limitEffective:300, limitSource:"org"}},
+  {key:"staging-key", id:"0e91bb7d", when:<Fragment><b>— · job never ran</b>, inherited — spend unknown, never a fake $0. Provenance restored: the $300 comes from the org, so it says <span className="mono">inherit → $300 · org</span> (was a bare “limit $300”).</Fragment>,
+   cell:{hasRollup:false, jobRan:false, limitSet:null, limitEffective:300, limitSource:"org"}},
+  {key:"payments-prod", id:"2c7f5a10", when:<Fragment><b>divergence</b> (the headline) — the limit was tightened to $200 <b>after</b> the last rollup. The bar stays honest against its as-of $300; the neutral note discloses the limit you just set, so the cell never hides it.</Fragment>,
+   cell:{hasRollup:true, spend:340, rollupEffective:300, util:1.133, limitSet:200, limitEffective:200, limitSource:"key"}},
+  {key:"archive-key", id:"9f1d2b60", when:<Fragment><b>divergence, from uncapped</b> — the rollup ran while this was uncapped ($92, no bar); a $200 budget has since been set. The disclosure is reachable from the uncapped path too, so the new limit never vanishes.</Fragment>,
+   cell:{hasRollup:true, spend:92, rollupEffective:null, util:null, limitSet:200, limitEffective:200, limitSource:"key"}},
+];
+
+function App(){
+  return (
+    <div className="wrap">
+      <div className="kicker">Slice 3c · prototype for approval</div>
+      <div className="crumbs">Organizations <span>›</span> Acme <span>›</span> Billing <span>›</span> <b>Keys</b></div>
+      <div className="head">
+        <div>
+          <h1>The Limits cell, recomposed</h1>
+          <p className="sub">3b’s spend bar folded into 2b’s limit cell. One structure across every state:
+            line 1 is the spend picture, line 2 is the limit context — spoken only when it adds information.
+            The bar’s denominator is always the <b>rollup’s as-of effective</b>, never the current clamp.</p>
+        </div>
+        <span className="asof"><span className="dot" /> as of 3:42 pm <span className="win">· window of Jul 14</span></span>
+      </div>
+
+      <div className="sectitle">Keys · Limits column (every state)</div>
+      <div className="tablewrap">
+        <table>
+          <thead><tr><th>Key</th><th style={{width:"320px"}}>Limits</th><th>State · when</th></tr></thead>
+          <tbody>
+            {ROWS.map(r => (
+              <tr key={r.id}>
+                <td><div className="nm">{r.key}</div><div className="id">{r.id}…</div></td>
+                <td><LimitCell r={r.cell}/></td>
+                <td><div className="when">{r.when}</div></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="callout">
+        <h2>The divergence — how the cell speaks it (the row you asked for)</h2>
+        <p>When a limit is tightened <span className="mono">after</span> the last rollup, the rollup’s
+          effective ($300) and the current limit ($200) disagree for up to one window (~60s) — rare in time,
+          but exactly when someone looks (you check the screen right after changing a limit). The bar is
+          computed against the <b>as-of $300</b> it was actually measured against — showing
+          <span className="mono"> $340 / $300 · 113% </span> is honest; recomputing against $200 would mix a
+          numerator and denominator from different moments (a lying ratio). The current limit doesn’t vanish:
+          a muted <span className="mono">limit now $200 · changed since</span> discloses it, so you always see
+          the value you just set. Same “speak it only when it’s true” rule as the clamp note — it appears only
+          on divergence, never in the common case. <b>Neutral</b>, same muted treatment as the clamp note: amber
+          is reserved for “act”, and a divergence needs no action (it resolves itself in ≤60s) — two alarm
+          colours in one cell for one no-action situation would cheapen the over-bar’s red. “changed since”
+          distinguishes transient-from-permanent in words, not another colour. And it’s <b>one renderer now</b>:
+          the same limit-context function drives every line-1 branch (bar, no-rollup, uncapped), so the clamp /
+          inherit / divergence vocabulary can’t diverge between paths.</p>
+      </div>
+    </div>
+  );
+}
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>

@@ -166,6 +166,53 @@ public class LimitClamp {
     /** The parent chain's ceiling per metric: the tightest POSITIVE cap over {user?, app?, org?, global}. */
     public Ceilings ceilingFor(java.util.UUID parentUserId, java.util.UUID parentAppId, java.util.UUID parentOrgId) {
         List<Level> levels = ancestors(parentUserId, parentAppId, parentOrgId);
+        return foldAll(levels);
+    }
+
+    /**
+     * As {@link #ceilingFor} but folding PRE-FETCHED ancestors — no repository lookups. For the Slice 3c
+     * org-users resolution, where a page of users spans many apps: the caller batch-fetches the distinct
+     * parents ONCE, then folds each user's chain in memory. Nullable levels are skipped; global always caps.
+     */
+    public Ceilings ceilingFrom(User parentUser, App parentApp, Organization parentOrg) {
+        List<Level> levels = new ArrayList<>(4);
+        if (parentUser != null) {
+            levels.add(new Level("user", parentUser.getEmail(), bd(parentUser.getRpmLimit()),
+                    bd(parentUser.getTpmLimit()), parentUser.getMaxBudget(), bd(parentUser.getConcurrencyLimit())));
+        }
+        if (parentApp != null) {
+            levels.add(new Level("app", parentApp.getName(), bd(parentApp.getRpmLimit()),
+                    bd(parentApp.getTpmLimit()), parentApp.getMaxBudget(), bd(parentApp.getConcurrencyLimit())));
+        }
+        if (parentOrg != null) {
+            levels.add(new Level("org", parentOrg.getName(), bd(parentOrg.getRpmLimit()),
+                    bd(parentOrg.getTpmLimit()), parentOrg.getMaxBudget(), bd(parentOrg.getConcurrencyLimit())));
+        }
+        levels.add(globalLevel());
+        return foldAll(levels);
+    }
+
+    /**
+     * Slice 3c — per-user ceilings for a page of ORG-scoped users that hang off many different apps, in
+     * O(page): batch-fetch the distinct apps + the one org ONCE, then fold each user's chain in memory
+     * ({@link #ceilingFrom}). Two queries for the whole page, zero per-row. An org-direct user (no app)
+     * folds org → global; an app-scoped user folds app → org → global.
+     */
+    public java.util.Map<java.util.UUID, Ceilings> ceilingsForOrgUsers(List<User> pageUsers, java.util.UUID orgId) {
+        List<java.util.UUID> appIds = pageUsers.stream()
+                .map(User::getAppId).filter(java.util.Objects::nonNull).distinct().toList();
+        java.util.Map<java.util.UUID, App> appMap = new java.util.HashMap<>();
+        apps.findAllById(appIds).forEach(a -> appMap.put(a.getId(), a));
+        Organization org = organizations.findById(orgId).orElse(null);
+        java.util.Map<java.util.UUID, Ceilings> out = new java.util.HashMap<>();
+        for (User u : pageUsers) {
+            App parentApp = u.getAppId() != null ? appMap.get(u.getAppId()) : null;
+            out.put(u.getId(), ceilingFrom(null, parentApp, org));
+        }
+        return out;
+    }
+
+    private Ceilings foldAll(List<Level> levels) {
         return new Ceilings(fold(levels, Level::rpm), fold(levels, Level::tpm),
                 fold(levels, Level::budget), fold(levels, Level::concurrency));
     }
@@ -188,10 +235,15 @@ public class LimitClamp {
                     bd(o.getRpmLimit()), bd(o.getTpmLimit()), o.getMaxBudget(), bd(o.getConcurrencyLimit()))));
         }
         // engine-global is the top of every chain (null caps = no global scope, harmlessly skipped)
-        levels.add(new Level("global", "engine global",
-                bd(props.getGlobalRpm()), bd(props.getGlobalTpm()),
-                micros(props.getGlobalBudgetMicros()), bd(props.getGlobalConcurrency())));
+        levels.add(globalLevel());
         return levels;
+    }
+
+    /** The engine-global level — the top of every chain (Slice 3c: shared by {@link #ancestors} + {@link #ceilingFrom}). */
+    private Level globalLevel() {
+        return new Level("global", "engine global",
+                bd(props.getGlobalRpm()), bd(props.getGlobalTpm()),
+                micros(props.getGlobalBudgetMicros()), bd(props.getGlobalConcurrency()));
     }
 
     /** min-of-positive across the chain: a level caps the metric only if its value is {@code > 0}

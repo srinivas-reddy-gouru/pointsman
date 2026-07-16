@@ -21,17 +21,27 @@ public record AppResponse(
         @JsonProperty("keys_count") Long keysCount,
         @JsonProperty("users_count") Long usersCount,
         // Slice 2b: server-resolved set/effective per metric (null outside the apps listing). M-EFFECTIVE-FROM-SERVER.
-        @JsonProperty("effective_limits") io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits
+        @JsonProperty("effective_limits") io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits,
+        // Slice 3c: the rollup's as-of-consistent spend triple (null = no rollup row this window).
+        @JsonProperty("rollup") io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup
 ) {
-    /** Single-entity view (create/get) — no list counts, no effective. */
+    /** Single-entity view (create/get) — no list counts, no effective, no rollup. */
     public static AppResponse from(App app) {
-        return from(app, null, null, null);
+        return from(app, null, null, null, null);
     }
 
-    /** List-row view — carries the batched keys + users counts + the server-resolved effective limits. */
+    /** List-row view (Slice 2b) — counts + effective limits; no rollup (pre-3c callers). */
     public static AppResponse from(App app, Long keysCount, Long usersCount,
                                    io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits) {
+        return from(app, keysCount, usersCount, effectiveLimits, null);
+    }
+
+    /** List-row view (Slice 3c) — counts + effective limits + the rollup spend triple. */
+    public static AppResponse from(App app, Long keysCount, Long usersCount,
+                                   io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits,
+                                   io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup) {
         return new AppResponse(app.getId(), app.getOrgId(), app.getName(), app.getMaxBudget(),
-                app.getBudgetWindow(), app.getStatus(), app.getCreatedAt(), keysCount, usersCount, effectiveLimits);
+                app.getBudgetWindow(), app.getStatus(), app.getCreatedAt(), keysCount, usersCount,
+                effectiveLimits, rollup);
     }
 }

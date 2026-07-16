@@ -9,6 +9,7 @@ import io.illg.gateway.identity.Organization;
 import io.illg.gateway.identity.OrganizationRepository;
 import io.illg.gateway.identity.User;
 import io.illg.gateway.identity.UserRepository;
+import io.illg.gateway.tenancy.BudgetRollupReader;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -51,29 +52,21 @@ public class OpsSpendQueryService {
     private static final BigDecimal MICROS = new BigDecimal(1_000_000);
 
     private final JdbcTemplate jdbc;
+    private final BudgetRollupReader rollupReader;
     private final OrganizationRepository orgs;
     private final AppRepository apps;
     private final UserRepository users;
     private final ApiKeyRepository apiKeys;
 
-    public OpsSpendQueryService(JdbcTemplate jdbc, OrganizationRepository orgs, AppRepository apps,
+    public OpsSpendQueryService(JdbcTemplate jdbc, BudgetRollupReader rollupReader,
+                                OrganizationRepository orgs, AppRepository apps,
                                 UserRepository users, ApiKeyRepository apiKeys) {
         this.jdbc = jdbc;
+        this.rollupReader = rollupReader;
         this.orgs = orgs;
         this.apps = apps;
         this.users = users;
         this.apiKeys = apiKeys;
-    }
-
-    /** The most recent rolled-up window and its freshness — {@code null} when the job has never run. */
-    private record Freshness(Instant windowStart, Instant asOf) { }
-
-    /** O(1): index-scan-backward on {@code idx_rollup_window}, one row. All rows of a window share as_of. */
-    private Freshness latestWindow() {
-        return jdbc.query("select window_start, as_of from budget_rollup order by window_start desc limit 1",
-                rs -> rs.next()
-                        ? new Freshness(rs.getTimestamp(1).toInstant(), rs.getTimestamp(2).toInstant())
-                        : null);
     }
 
     /**
@@ -83,11 +76,13 @@ public class OpsSpendQueryService {
      */
     public OpsSpendPage page(String entityType, UUID orgScope, String filter, String sort,
                              String search, int page, int size) {
-        Freshness fresh = latestWindow();
+        BudgetRollupReader.Freshness fresh = rollupReader.latestWindow();
         if (fresh == null) {
-            return new OpsSpendPage(List.of(), page, size, 0, 0, null);   // job never ran → empty state
+            return new OpsSpendPage(List.of(), page, size, 0, 0, null, null);   // job never ran → empty state
         }
         Instant asOf = fresh.asOf();
+        // Slice 3c: the window-disclosure — set only when the shown window is behind the current wall-clock one.
+        Instant staleWindow = rollupReader.isStale(fresh.windowStart(), Instant.now()) ? fresh.windowStart() : null;
 
         // id-search is an EXACT entity_id match (a PK point lookup) — the rollup has no name column, so a
         // non-uuid search matches nothing (honest: the box says "by id"), never a table-scanning LIKE.
@@ -95,7 +90,7 @@ public class OpsSpendQueryService {
         if (search != null && !search.isBlank()) {
             searchId = parseUuid(search.trim());
             if (searchId == null) {
-                return new OpsSpendPage(List.of(), page, size, 0, 0, asOf);
+                return new OpsSpendPage(List.of(), page, size, 0, 0, asOf, staleWindow);
             }
         }
 
@@ -122,7 +117,7 @@ public class OpsSpendQueryService {
         long totalItems = total == null ? 0 : total;
         int totalPages = (int) ((totalItems + size - 1) / size);
         if (totalItems == 0) {
-            return new OpsSpendPage(List.of(), page, size, 0, 0, asOf);
+            return new OpsSpendPage(List.of(), page, size, 0, 0, asOf, staleWindow);
         }
 
         String order = "spend".equals(sort)
@@ -140,7 +135,7 @@ public class OpsSpendQueryService {
                 pageArgs.toArray());
 
         List<OpsSpendRow> rows = hydrate(entityType, raws);
-        return new OpsSpendPage(rows, page, size, totalItems, totalPages, asOf);
+        return new OpsSpendPage(rows, page, size, totalItems, totalPages, asOf, staleWindow);
     }
 
     private record Raw(UUID entityId, long spendMicros, Long effectiveMicros, Double utilization) { }
@@ -236,5 +231,7 @@ public class OpsSpendQueryService {
             int size,
             @JsonProperty("total_items") long totalItems,
             @JsonProperty("total_pages") int totalPages,
-            @JsonProperty("rollup_as_of") Instant rollupAsOf) { }
+            @JsonProperty("rollup_as_of") Instant rollupAsOf,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            @JsonProperty("rollup_stale_window") Instant rollupStaleWindow) { }
 }

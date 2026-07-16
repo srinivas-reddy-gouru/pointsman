@@ -48,7 +48,7 @@ describe("LimitCell reads the server's effective (M-EFFECTIVE-FROM-SERVER)", () 
     const eff = { rpm: view(null, null, null, null), tpm: view(null, null, null, null),
       budget_usd: view(500, 300, 300, "org"), concurrency: view(null, null, null, null) } as EffectiveLimits;
     renderWithQC(<table><tbody><tr><td><LimitCell eff={eff} /></td></tr></tbody></table>);
-    const cell = screen.getByTestId("limit-primary");
+    const cell = screen.getByTestId("limit-cell");
     expect(cell).toHaveTextContent("$500");   // the (dimmed) set
     expect(cell).toHaveTextContent("$300");   // the server's effective — the bound value
     expect(cell).toHaveTextContent("org");    // the binding ancestor (neutral chip)
@@ -58,14 +58,14 @@ describe("LimitCell reads the server's effective (M-EFFECTIVE-FROM-SERVER)", () 
     const inherit = { rpm: view(null, null, null, null), tpm: view(null, null, null, null),
       budget_usd: view(null, 300, 300, "org"), concurrency: view(null, null, null, null) } as EffectiveLimits;
     const { rerender } = renderWithQC(<table><tbody><tr><td><LimitCell eff={inherit} /></td></tr></tbody></table>);
-    expect(screen.getByTestId("limit-primary")).toHaveTextContent("inherit");
-    expect(screen.getByTestId("limit-primary")).toHaveTextContent("$300");
+    expect(screen.getByTestId("limit-cell")).toHaveTextContent("inherit");
+    expect(screen.getByTestId("limit-cell")).toHaveTextContent("$300");
 
     const uncapped = { rpm: view(null, null, null, null), tpm: view(null, null, null, null),
       budget_usd: view(null, null, null, null), concurrency: view(null, null, null, null) } as EffectiveLimits;
     rerender(<table><tbody><tr><td><LimitCell eff={uncapped} /></td></tr></tbody></table>);
-    expect(screen.getByTestId("limit-primary")).toHaveTextContent("—");
-    expect(screen.getByTestId("limit-primary")).not.toHaveTextContent("0");
+    expect(screen.getByTestId("limit-cell")).toHaveTextContent("—");
+    expect(screen.getByTestId("limit-cell")).not.toHaveTextContent("0");
   });
 });
 

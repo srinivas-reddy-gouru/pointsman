@@ -31,18 +31,27 @@ public record HierarchyUserResponse(
         // batched keys-count (null outside the list)
         @JsonProperty("keys_count") Long keysCount,
         // Slice 2b: server-resolved set/effective per metric (null outside the users listing). M-EFFECTIVE-FROM-SERVER.
-        @JsonProperty("effective_limits") io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits
+        @JsonProperty("effective_limits") io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits,
+        // Slice 3c: the rollup's as-of-consistent spend triple (null = no rollup row this window).
+        @JsonProperty("rollup") io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup
 ) {
-    /** Single-entity view (create/get) — no list count, no effective. */
+    /** Single-entity view (create/get) — no list count, no effective, no rollup. */
     public static HierarchyUserResponse from(User u) {
-        return from(u, null, null);
+        return from(u, null, null, null);
     }
 
-    /** List-row view — carries the batched keys count + the server-resolved effective limits. */
+    /** List-row view (Slice 2b) — keys count + effective limits; no rollup (pre-3c callers). */
     public static HierarchyUserResponse from(User u, Long keysCount,
                                              io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits) {
+        return from(u, keysCount, effectiveLimits, null);
+    }
+
+    /** List-row view (Slice 3c) — keys count + effective limits + the rollup spend triple. */
+    public static HierarchyUserResponse from(User u, Long keysCount,
+                                             io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits,
+                                             io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup) {
         return new HierarchyUserResponse(u.getId(), u.getOrgId(), u.getAppId(), u.getEmail(),
                 u.getStatus(), u.getCreatedAt(), u.getRpmLimit(), u.getTpmLimit(), u.getMaxBudget(),
-                u.getConcurrencyLimit(), u.getBudgetWindow(), keysCount, effectiveLimits);
+                u.getConcurrencyLimit(), u.getBudgetWindow(), keysCount, effectiveLimits, rollup);
     }
 }

@@ -55,12 +55,15 @@ public class HierarchyUserController {
     private final WorkspaceScope workspaceScope;
 
     private final io.illg.gateway.identity.LimitClamp limitClamp;
+    private final io.illg.gateway.tenancy.BudgetRollupReader rollupReader;
 
     public HierarchyUserController(IdentityAdminService identityAdmin, WorkspaceScope workspaceScope,
-                                   io.illg.gateway.identity.LimitClamp limitClamp) {
+                                   io.illg.gateway.identity.LimitClamp limitClamp,
+                                   io.illg.gateway.tenancy.BudgetRollupReader rollupReader) {
         this.identityAdmin = identityAdmin;
         this.workspaceScope = workspaceScope;
         this.limitClamp = limitClamp;
+        this.rollupReader = rollupReader;
     }
 
     // ── Users under an app (id-probed → 404-as-missing FIRST) ────────────────────
@@ -101,9 +104,20 @@ public class HierarchyUserController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "" + AdminPaging.DEFAULT_PAGE_SIZE) int size) {
         Pageable pageable = AdminPaging.of(page, size, sort, USER_SORT, Sort.by(Sort.Direction.DESC, "createdAt"));
-        // The org-users list spans many apps → no single shared parent, and it has no set/effective column
-        // consumer (the drill's Users tier is app-scoped). So effective is omitted here (null), never guessed.
-        return usersPage(identityAdmin.pageUsersByOrg(orgId, search, pageable), null);
+        Page<User> result = identityAdmin.pageUsersByOrg(orgId, search, pageable);
+        List<User> content = result.getContent();
+        List<UUID> ids = content.stream().map(User::getId).toList();
+        // Slice 3c: the org-users list spans many apps, so there's no single shared parent — resolve effective
+        // PER USER via batched distinct parents (O(page): 2 queries for the distinct apps + the org, folded in
+        // memory), so this list's limit column is populated like the other four. Zero per-row queries.
+        var ceilings = limitClamp.ceilingsForOrgUsers(content, orgId);
+        Map<UUID, Long> keyCounts = identityAdmin.keyCountsByUser(ids);
+        var pr = rollupReader.pageRollup("USER", ids, java.time.Instant.now());
+        return PageResponse.of(result, u -> HierarchyUserResponse.from(u, keyCounts.getOrDefault(u.getId(), 0L),
+                limitClamp.effectiveWith(ceilings.get(u.getId()),
+                        u.getRpmLimit(), u.getTpmLimit(), u.getMaxBudget(), u.getConcurrencyLimit()),
+                pr.of(u.getId())),
+                pr.asOf(), pr.staleWindow());
     }
 
     // ── One user (breadcrumb lookup) — same visibility inheritance as the keys leaf ──
@@ -129,9 +143,14 @@ public class HierarchyUserController {
         Pageable pageable = AdminPaging.of(page, size, sort, KEY_SORT, Sort.by(Sort.Direction.DESC, "createdAt"));
         // Slice 2b: every attributed key shares this user's ceiling (user → app → org → global) — resolved ONCE.
         var ceiling = limitClamp.ceilingFor(user.getId(), user.getAppId(), user.getOrgId());
-        return PageResponse.of(identityAdmin.pageKeysByUser(userId, search, pageable),
-                k -> KeyResponse.from(k, limitClamp.effectiveWith(ceiling,
-                        k.getRpmLimit(), k.getTpmLimit(), k.getMaxBudget(), k.getConcurrencyLimit())));
+        var result = identityAdmin.pageKeysByUser(userId, search, pageable);
+        // Slice 3c: batched KEY rollup for this page (O(page)).
+        var pr = rollupReader.pageRollup("KEY",
+                result.getContent().stream().map(ApiKey::getId).toList(), java.time.Instant.now());
+        return PageResponse.of(result, k -> KeyResponse.from(k, limitClamp.effectiveWith(ceiling,
+                        k.getRpmLimit(), k.getTpmLimit(), k.getMaxBudget(), k.getConcurrencyLimit()),
+                        pr.of(k.getId())),
+                pr.asOf(), pr.staleWindow());
     }
 
     @PostMapping("/users/{userId}/keys")
@@ -168,11 +187,15 @@ public class HierarchyUserController {
 
     private PageResponse<HierarchyUserResponse> usersPage(Page<User> result,
                                                           io.illg.gateway.identity.LimitClamp.Ceilings ceiling) {
-        Map<UUID, Long> keyCounts = identityAdmin.keyCountsByUser(
-                result.getContent().stream().map(User::getId).toList());
+        List<UUID> ids = result.getContent().stream().map(User::getId).toList();
+        Map<UUID, Long> keyCounts = identityAdmin.keyCountsByUser(ids);
+        // Slice 3c: batched USER rollup for this page (O(page)), same window anchor as the ops view.
+        var pr = rollupReader.pageRollup("USER", ids, java.time.Instant.now());
         return PageResponse.of(result, u -> HierarchyUserResponse.from(u, keyCounts.getOrDefault(u.getId(), 0L),
                 ceiling == null ? null : limitClamp.effectiveWith(ceiling,
-                        u.getRpmLimit(), u.getTpmLimit(), u.getMaxBudget(), u.getConcurrencyLimit())));
+                        u.getRpmLimit(), u.getTpmLimit(), u.getMaxBudget(), u.getConcurrencyLimit()),
+                pr.of(u.getId())),
+                pr.asOf(), pr.staleWindow());
     }
 
     /** The user's-keys leaf visibility: an app-scoped user inherits its app's 404-probe; an

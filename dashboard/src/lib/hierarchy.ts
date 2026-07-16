@@ -41,6 +41,14 @@ export interface EffectiveLimits {
   concurrency: MetricView;
 }
 
+/** Slice 3c — the rollup's as-of-consistent spend triple for one row. {@code null} on a row = no rollup row
+ *  this window (the cell's honest-$0 / unknown branch); {@code effective_usd == null} = uncapped at as_of. */
+export interface RollupView {
+  spend_usd: number;
+  effective_usd: number | null;
+  utilization: number | null;
+}
+
 /** The PUT body for a limit write (blank field = inherit). Key level ignores budget_window. */
 export interface NodeLimits {
   rpm_limit: number | null;
@@ -80,6 +88,8 @@ export interface OrgRow {
   budget_window: string | null;
   // Slice 2b — server-resolved set/effective per metric (roster rows only). The column reads this.
   effective_limits: EffectiveLimits | null;
+  // Slice 3c — the rollup spend triple (null = no rollup row this window). The bar reads this.
+  rollup?: RollupView | null;
 }
 
 export interface AppRow {
@@ -93,6 +103,7 @@ export interface AppRow {
   max_budget: number | null;
   budget_window: string | null;               // Slice 2b: carried so the editor preserves it on save
   effective_limits: EffectiveLimits | null;   // Slice 2b
+  rollup?: RollupView | null;                  // Slice 3c
 }
 
 /** Slice 1b — a limit-bearing hierarchy user (NOT an admin-account login). */
@@ -111,6 +122,7 @@ export interface UserRow {
   concurrency_limit: number | null;
   budget_window: string | null;
   effective_limits: EffectiveLimits | null;   // Slice 2b (app-scoped users list only)
+  rollup?: RollupView | null;                  // Slice 3c
 }
 
 function qs(p: ListParams): string {

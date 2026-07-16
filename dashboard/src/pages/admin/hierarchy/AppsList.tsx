@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Breadcrumbs, type Crumb } from "@/components/hierarchy/Breadcrumbs";
 import { PaginatedTable, type Column } from "@/components/hierarchy/PaginatedTable";
-import { CountCell, EditLimitsButton, LimitCell, NameCell, StatusChip } from "@/components/hierarchy/cells";
+import { CountCell, EditLimitsButton, LimitCell, NameCell, RollupFreshness, StatusChip } from "@/components/hierarchy/cells";
 import { LimitsEditor } from "@/components/control/LimitsEditor";
 import { useAuth } from "@/auth/AuthContext";
 import { hierarchy, type AppRow } from "@/lib/hierarchy";
@@ -45,7 +45,7 @@ export default function AppsList() {
     { key: "name", label: "App", sortKey: "name", render: (a) => <NameCell name={a.name} id={a.id} /> },
     { key: "users", label: "Users", align: "right", render: (a) => <CountCell n={a.users_count} /> },
     { key: "keys", label: "Keys", align: "right", render: (a) => <CountCell n={a.keys_count} /> },
-    { key: "limits", label: "Limits", render: (a) => <LimitCell eff={a.effective_limits} /> },
+    { key: "limits", label: "Limits", render: (a) => <LimitCell eff={a.effective_limits} rollup={a.rollup} jobRan={!!q.data?.rollup_as_of} /> },
     { key: "edit", label: "", align: "right", render: (a) => <EditLimitsButton onEdit={() => setEditing(a)} /> },
     { key: "created", label: "Created", sortKey: "created_at",
       render: (a) => <span className="text-[12.5px] text-ink-soft">{a.created_at.slice(0, 10)}</span> },
@@ -62,6 +62,7 @@ export default function AppsList() {
           <p className="mt-1 text-[13.5px] text-ink-soft">
             Apps under <b className="text-ink">{orgName}</b>. Each app groups the users and keys of one product surface.
           </p>
+          <div className="mt-2"><RollupFreshness asOf={q.data?.rollup_as_of} staleWindow={q.data?.rollup_stale_window} /></div>
         </div>
         <Button onClick={() => setCreating(true)}><Plus aria-hidden /> New app</Button>
       </div>
