@@ -153,14 +153,10 @@ class ApiKeyAuthFilterTest {
     }
 
     private static IdentityBundle bundle(boolean active) {
-        return io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), active, null, null, null,
-                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
-                IdentityBundle.Limits.NONE, null, null);
+        return io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), active, null, null, null, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, null);
     }
 
     private static IdentityBundle anonBundle() {
-        return io.illg.gateway.identity.TestBundles.bundle(null, true, null, null, null,
-                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
-                IdentityBundle.Limits.NONE, null, null);
+        return io.illg.gateway.identity.TestBundles.bundle(null, true, null, null, null, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, null);
     }
 }

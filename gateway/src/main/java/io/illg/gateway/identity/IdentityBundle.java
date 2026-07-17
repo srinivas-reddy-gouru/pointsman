@@ -1,9 +1,6 @@
 package io.illg.gateway.identity;
 
-import io.illg.gateway.tenancy.BudgetReset;
-
 import java.math.BigDecimal;
-import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -46,7 +43,6 @@ public record IdentityBundle(
         Limits userLimits,
         Limits appLimits,
         Limits orgLimits,
-        Map<String, ModelLimit> modelLimits,
         AllowPolicy orgAllow,
         AllowPolicy appAllow,
         AllowPolicy userAllow,
@@ -70,27 +66,27 @@ public record IdentityBundle(
     /** Pre-V12 shape (existing producers/tests): no per-key fallback directives. */
     public IdentityBundle(UUID keyId, boolean active, UUID orgId, UUID appId, UUID userId,
                           Limits keyLimits, Limits userLimits, Limits appLimits, Limits orgLimits,
-                          Map<String, ModelLimit> modelLimits,
                           AllowPolicy orgAllow, AllowPolicy appAllow, AllowPolicy userAllow,
                           AllowPolicy keyAllow, String defaultModel, String resolutionUnknownModel,
                           String resolutionOnDenied, Boolean successorInheritsAllowlist) {
         this(keyId, active, orgId, appId, userId, keyLimits, userLimits, appLimits, orgLimits,
-                modelLimits, orgAllow, appAllow, userAllow, keyAllow, defaultModel,
+                orgAllow, appAllow, userAllow, keyAllow, defaultModel,
                 resolutionUnknownModel, resolutionOnDenied, successorInheritsAllowlist, null, null);
     }
 
-    /** Per-level limits; any field {@code null} = no limit at that level. */
-    public record Limits(Integer rpm, Integer tpm, BigDecimal budget, Integer concurrency,
-                         BudgetReset budgetWindow) {
+    /** Per-level limits; any field {@code null} = no limit at that level. (The per-level budget window
+     *  was dropped in the V21 cleanup — it was resolved but never read; every budget counter buckets on
+     *  the ONE engine-global window.) */
+    public record Limits(Integer rpm, Integer tpm, BigDecimal budget, Integer concurrency) {
         /** A level that contributes no limits (an absent parent, or a key with no overrides). */
-        public static final Limits NONE = new Limits(null, null, null, null, null);
+        public static final Limits NONE = new Limits(null, null, null, null);
     }
 
     /** An all-INHERIT chain with the given limits — the anonymous identity's shape (REQ-S3-12)
      *  and the standalone-key baseline: "no key" never means "no filter". */
     public static IdentityBundle allInherit(UUID keyId, boolean active, Limits keyLimits) {
         return new IdentityBundle(keyId, active, null, null, null, keyLimits,
-                Limits.NONE, Limits.NONE, Limits.NONE, null,
+                Limits.NONE, Limits.NONE, Limits.NONE,
                 AllowPolicy.inherit(), AllowPolicy.inherit(), AllowPolicy.inherit(),
                 AllowPolicy.inherit(), null, null, null, null);
     }

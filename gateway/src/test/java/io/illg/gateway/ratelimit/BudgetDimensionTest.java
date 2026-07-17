@@ -117,7 +117,6 @@ class BudgetDimensionTest extends AbstractRedisStrategyTest {
     }
 
     private static IdentityBundle keyBudget(UUID keyId, BigDecimal budget) {
-        return io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null,
-                new Limits(null, null, budget, null, null), Limits.NONE, Limits.NONE, Limits.NONE, Map.of(), List.of());
+        return io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null, new Limits(null, null, budget, null), Limits.NONE, Limits.NONE, Limits.NONE, List.of());
     }
 }

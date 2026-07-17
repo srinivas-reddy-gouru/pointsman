@@ -232,10 +232,7 @@ class BudgetEndToEndTest {
 
     /** A standalone key (no org/app/user) whose only limit is a budget cap. */
     private static IdentityBundle keyBudget(UUID keyId, String budget) {
-        return io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null,
-                new IdentityBundle.Limits(null, null, new BigDecimal(budget), null, null),
-                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
-                Map.of(), List.of());
+        return io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null, new IdentityBundle.Limits(null, null, new BigDecimal(budget), null), IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of());
     }
 
     /** Stubs the provider to answer every call with a 100-token (40 prompt / 60 completion) response

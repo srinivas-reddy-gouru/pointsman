@@ -93,8 +93,7 @@ class RateLimiterTest {
     void scopesForSkipsNullParents() {
         UUID keyId = UUID.randomUUID();
         UUID orgId = UUID.randomUUID();
-        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(keyId, true, orgId, null, null,
-                rpm(100), Limits.NONE, Limits.NONE, rpm(1000), Map.of(), List.of());
+        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(keyId, true, orgId, null, null, rpm(100), Limits.NONE, Limits.NONE, rpm(1000), List.of());
 
         List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm", "gpt-4", "chat",
                 RateLimiter.RPM, 5000L, 60_000, StubStrategy.allowing("token-bucket"));
@@ -107,8 +106,7 @@ class RateLimiterTest {
 
     @Test
     void standaloneKeyResolvesToKeyAndGlobalOnly() {
-        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), true, null, null, null,
-                rpm(50), Limits.NONE, Limits.NONE, Limits.NONE, Map.of(), List.of());
+        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), true, null, null, null, rpm(50), Limits.NONE, Limits.NONE, Limits.NONE, List.of());
 
         List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm", "gpt-4", "chat",
                 RateLimiter.RPM, 5000L, 60_000, StubStrategy.allowing("token-bucket"));
@@ -119,8 +117,7 @@ class RateLimiterTest {
     @Test
     void aPresentLevelWithNoLimitForTheMetricIsSkipped() {
         // org is present but has no rpm cap (Limits.NONE) → its scope is omitted; only key + global remain.
-        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), true, UUID.randomUUID(), null, null,
-                rpm(100), Limits.NONE, Limits.NONE, Limits.NONE, Map.of(), List.of());
+        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), true, UUID.randomUUID(), null, null, rpm(100), Limits.NONE, Limits.NONE, Limits.NONE, List.of());
 
         List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm", "gpt-4", "chat",
                 RateLimiter.RPM, 5000L, 60_000, StubStrategy.allowing("token-bucket"));
@@ -137,8 +134,7 @@ class RateLimiterTest {
         UUID keyId = UUID.randomUUID();
         UUID appId = UUID.randomUUID();
         UUID orgId = UUID.randomUUID();
-        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(keyId, true, orgId, appId, null,
-                rpm(1000), Limits.NONE, rpm(100), Limits.NONE, Map.of(), List.of());
+        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(keyId, true, orgId, appId, null, rpm(1000), Limits.NONE, rpm(100), Limits.NONE, List.of());
 
         List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm", "gpt-4", "chat",
                 RateLimiter.RPM, null, 60_000, StubStrategy.allowing("token-bucket"));
@@ -156,7 +152,7 @@ class RateLimiterTest {
     }
 
     private static Limits rpm(int rpm) {
-        return new Limits(rpm, null, null, null, null);
+        return new Limits(rpm, null, null, null);
     }
 
     /** A deterministic strategy: always-allow or always-deny, optionally throwing on release. */

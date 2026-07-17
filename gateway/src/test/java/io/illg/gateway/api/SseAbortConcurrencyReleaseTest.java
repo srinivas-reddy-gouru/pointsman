@@ -110,10 +110,7 @@ class SseAbortConcurrencyReleaseTest {
     void setUp() {
         // A bundle with ONLY a concurrency limit → RPM/TPM/budget scopes are empty (admit trivially), and the
         // concurrency admit creates exactly the ZSET entry this test observes.
-        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(KEY_ID, true, null, null, null,
-                new IdentityBundle.Limits(null, null, null, 5, null),
-                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
-                Map.of(), List.of());
+        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(KEY_ID, true, null, null, null, new IdentityBundle.Limits(null, null, null, 5), IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of());
         when(identityResolver.resolve(anyString())).thenReturn(Optional.of(bundle));
 
         openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(
@@ -247,10 +244,7 @@ class SseAbortConcurrencyReleaseTest {
     @Tag("hardening")   // launch-gate soak (~100s): pre-release tier, kept out of the inner-loop estate
     void sustainedMidStreamAbortsDoNotLeakTheConcurrencySlot() {
         // A generous concurrency limit so a (mutated) leak grows linearly instead of capping at the limit.
-        IdentityBundle wide = io.illg.gateway.identity.TestBundles.bundle(KEY_ID, true, null, null, null,
-                new IdentityBundle.Limits(null, null, null, 100, null),
-                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
-                Map.of(), List.of());
+        IdentityBundle wide = io.illg.gateway.identity.TestBundles.bundle(KEY_ID, true, null, null, null, new IdentityBundle.Limits(null, null, null, 100), IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of());
         when(identityResolver.resolve(anyString())).thenReturn(Optional.of(wide));
 
         assertThat(zcard()).as("baseline before the soak").isZero();

@@ -57,9 +57,7 @@ class FeedbackControllerTest {
             } catch (IllegalArgumentException e) {
                 return Optional.empty();
             }
-            return Optional.of(io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null,
-                    IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
-                    IdentityBundle.Limits.NONE, Map.of(), List.of()));
+            return Optional.of(io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of()));
         });
     }
 

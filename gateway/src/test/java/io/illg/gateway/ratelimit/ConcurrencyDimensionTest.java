@@ -53,8 +53,7 @@ class ConcurrencyDimensionTest extends AbstractRedisStrategyTest {
         UUID keyId = UUID.randomUUID();
         UUID orgId = UUID.randomUUID();
         // key concurrency 5 (headroom), org concurrency 1 (the mid-scope that fills).
-        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(keyId, true, orgId, null, null,
-                conc(5), Limits.NONE, Limits.NONE, conc(1), Map.of(), List.of());
+        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(keyId, true, orgId, null, null, conc(5), Limits.NONE, Limits.NONE, conc(1), List.of());
 
         ConcurrencySlot a = dim.admit(bundle, "gpt-4", "chat", "reqA");   // fills org (limit 1)
         ConcurrencySlot b = dim.admit(bundle, "gpt-4", "chat", "reqB");   // org full → key admit rolled back
@@ -82,11 +81,10 @@ class ConcurrencyDimensionTest extends AbstractRedisStrategyTest {
     }
 
     private static IdentityBundle keyConc(UUID keyId, int concurrency) {
-        return io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null,
-                conc(concurrency), Limits.NONE, Limits.NONE, Limits.NONE, Map.of(), List.of());
+        return io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null, conc(concurrency), Limits.NONE, Limits.NONE, Limits.NONE, List.of());
     }
 
     private static Limits conc(int concurrency) {
-        return new Limits(null, null, null, concurrency, null);
+        return new Limits(null, null, null, concurrency);
     }
 }

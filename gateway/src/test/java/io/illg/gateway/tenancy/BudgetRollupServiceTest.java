@@ -96,10 +96,10 @@ class BudgetRollupServiceTest {
         userWithApp = identityAdmin.createUser(orgA, appA, "u1@a.dev", budget("50")).getId();   // → $50
         userOrgDirect = identityAdmin.createUser(orgA, null, "u2@a.dev", NONE).getId();          // org-direct → $100
 
-        keyOfUser = issue(new KeySpec("k-user", userWithApp, null, null, NONE, null, Map.of(), null));      // → $50
-        keyStandalone = issue(new KeySpec("k-svc", null, appA, null, NONE, null, Map.of(), null));          // app → $100
-        keyOrgDirect = issue(new KeySpec("k-org", null, null, orgA, NONE, null, Map.of(), null));           // org → $100
-        keyOfOrgDirectUser = issue(new KeySpec("k-u2", userOrgDirect, null, null, NONE, null, Map.of(), null)); // → $100
+        keyOfUser = issue(new KeySpec("k-user", userWithApp, null, null, NONE, null, null));      // → $50
+        keyStandalone = issue(new KeySpec("k-svc", null, appA, null, NONE, null, null));          // app → $100
+        keyOrgDirect = issue(new KeySpec("k-org", null, null, orgA, NONE, null, null));           // org → $100
+        keyOfOrgDirectUser = issue(new KeySpec("k-u2", userOrgDirect, null, null, NONE, null, null)); // → $100
 
         // spend so every level is active (each key event carries the key's resolved chain).
         spend(keyOfUser);

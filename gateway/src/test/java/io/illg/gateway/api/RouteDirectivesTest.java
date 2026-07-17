@@ -15,10 +15,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class RouteDirectivesTest {
 
     private static IdentityBundle keyWith(String fallbackMode, String routePreference) {
-        return new IdentityBundle(null, true, null, null, null,
-                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
-                IdentityBundle.Limits.NONE, null, null, null, null, null,
-                null, null, null, null, fallbackMode, routePreference);
+        return new IdentityBundle(null, true, null, null, null, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, null, null, null, null, null, null, null, null, fallbackMode, routePreference);
     }
 
     @Test

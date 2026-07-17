@@ -92,7 +92,7 @@ export default function AppsList() {
         onCreated={() => { qc.invalidateQueries({ queryKey: ["hier-apps", orgId] }); setCreating(false); }} />
 
       {editing && (
-        <LimitsEditor level="app" id={editing.id} name={editing.name} budgetWindow={editing.budget_window}
+        <LimitsEditor level="app" id={editing.id} name={editing.name}
           onClose={() => setEditing(null)}
           onSaved={() => qc.invalidateQueries({ queryKey: ["hier-apps", orgId] })} />
       )}

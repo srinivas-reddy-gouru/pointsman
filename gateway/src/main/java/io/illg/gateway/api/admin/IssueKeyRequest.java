@@ -35,14 +35,14 @@ public record IssueKeyRequest(
     public IdentityAdminService.KeySpec toSpec(UUID orgId) {
         return new IdentityAdminService.KeySpec(label, null, null, orgId,
                 new LimitSpec(rateLimitRpm, rateLimitTpm, budgetUsd, null, null),
-                allowedModels, Map.of(), expiresAt, defaultModel);
+                allowedModels, expiresAt, defaultModel);
     }
 
     /** The spec for a workspace-scoped key: hangs off the app AND its org (the full scope chain). */
     public IdentityAdminService.KeySpec toSpec(UUID orgId, UUID appId) {
         return new IdentityAdminService.KeySpec(label, null, appId, orgId,
                 new LimitSpec(rateLimitRpm, rateLimitTpm, budgetUsd, null, null),
-                allowedModels, Map.of(), expiresAt, defaultModel);
+                allowedModels, expiresAt, defaultModel);
     }
 
     /**
@@ -53,6 +53,6 @@ public record IssueKeyRequest(
     public IdentityAdminService.KeySpec toSpecForUser(UUID userId) {
         return new IdentityAdminService.KeySpec(label, userId, null, null,
                 new LimitSpec(rateLimitRpm, rateLimitTpm, budgetUsd, null, null),
-                allowedModels, Map.of(), expiresAt, defaultModel);
+                allowedModels, expiresAt, defaultModel);
     }
 }

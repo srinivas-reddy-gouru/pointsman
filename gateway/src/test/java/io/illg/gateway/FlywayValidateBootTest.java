@@ -5,7 +5,6 @@ import io.illg.gateway.identity.IdentityAdminService.KeySpec;
 import io.illg.gateway.identity.IdentityAdminService.LimitSpec;
 import io.illg.gateway.identity.IdentityBundle;
 import io.illg.gateway.identity.IdentityResolver;
-import io.illg.gateway.identity.ModelLimit;
 import io.illg.gateway.identity.Organization;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -33,8 +32,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * context refuses to start and the suite goes red.
  *
  * <p>Beyond booting, it proves the Flyway-created schema actually <em>serves</em> the identity path:
- * an org + a key with the exotic column types (JSONB {@code model_limits}, {@code TEXT[]}
- * {@code allowed_models}, {@code NUMERIC(18,6)} budget, {@code TIMESTAMPTZ}) round-trip through
+ * an org + a key with the exotic column types ({@code TEXT[]} {@code allowed_models},
+ * {@code NUMERIC(18,6)} budget, {@code TIMESTAMPTZ}) round-trip through
  * {@link IdentityAdminService} → {@link IdentityResolver} on the migrated tables.
  */
 @SpringBootTest
@@ -98,15 +97,13 @@ class FlywayValidateBootTest {
                 "17",    // V17 guardrail_tenant_settings (P5c — per-org restrict-only overrides)
                 "18",    // V18 hierarchy list composite indexes (Slice 1a — scale-ready drill)
                 "19",    // V19 user-tier list composite indexes (Slice 1b — Users tier)
-                "20");   // V20 budget_rollup (Slice 3a — the spend rollup)
+                "20",    // V20 budget_rollup (Slice 3a — the spend rollup)
+                "21");   // V21 config cleanup (model_limits dropped; budget_window documented reserved)
 
         // The migrated schema serves the real path: exotic column types round-trip.
         Organization org = admin.createOrganization("boot-proof",
                 new LimitSpec(100, 10_000, new BigDecimal("12.50"), 5, null));
-        var issued = admin.issueKey(new KeySpec("boot-key", null, null, org.getId(),
-                new LimitSpec(10, null, new BigDecimal("0.123456"), null, null),
-                List.of("gpt-4o-mini", "claude-haiku-4-5"),
-                Map.of("gpt-4o-mini", new ModelLimit(80, 20_000)), null));
+        var issued = admin.issueKey(new KeySpec("boot-key", null, null, org.getId(), new LimitSpec(10, null, new BigDecimal("0.123456"), null, null), List.of("gpt-4o-mini", "claude-haiku-4-5"), null));
 
         IdentityBundle bundle = resolver.resolve(issued.rawKey()).orElseThrow();
         assertThat(bundle.active()).isTrue();
@@ -116,7 +113,6 @@ class FlywayValidateBootTest {
         // TEXT[] + the V11 allow_policy: a populated list resolves as the key level's EXPLICIT set.
         assertThat(bundle.keyAllow()).isEqualTo(new io.illg.gateway.identity.AllowPolicy.Explicit(
                 java.util.Set.of("gpt-4o-mini", "claude-haiku-4-5")));
-        assertThat(bundle.modelLimits()).containsEntry("gpt-4o-mini", new ModelLimit(80, 20_000)); // JSONB
         assertThat(issued.key().getLabel()).isEqualTo("boot-key");
         assertThat(issued.key().getCreatedAt()).isNotNull();                        // TIMESTAMPTZ
 
@@ -193,7 +189,7 @@ class FlywayValidateBootTest {
         Organization org = admin.createOrganization("restrict-org", LimitSpec.NONE);
         var app = admin.createApp(org.getId(), "restrict-app", LimitSpec.NONE);
         var user = admin.createUser(null, app.getId(), "restrict@x.com", LimitSpec.NONE);
-        admin.issueKey(new KeySpec("restrict-key", user.getId(), null, null, null, null, Map.of(), null));
+        admin.issueKey(new KeySpec("restrict-key", user.getId(), null, null, null, null, null));
 
         assertThatThrownBy(() -> orgs.deleteById(org.getId()))
                 .as("org with live keys/apps/users must be undeletable")
@@ -204,5 +200,28 @@ class FlywayValidateBootTest {
         assertThatThrownBy(() -> users.deleteById(user.getId()))
                 .as("user with live keys must be undeletable")
                 .isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    void v21DroppedModelLimitsAndDocumentedTheReservedWindowColumns() {
+        // M-NO-MODEL-LIMITS: the dead column is GONE on the migrated schema (the record/bundle/service
+        // pieces are compile-enforced; this pins the schema half).
+        Integer modelLimitsCols = jdbc.queryForObject(
+                "select count(*) from information_schema.columns "
+                        + "where table_name = 'api_keys' and column_name = 'model_limits'",
+                Integer.class);
+        assertThat(modelLimitsCols).as("api_keys.model_limits must be dropped (V21)").isZero();
+
+        // The kept-but-reserved budget_window columns carry the V21 comment (a documented inert column
+        // isn't a trap; an undocumented one is).
+        for (String table : java.util.List.of("organizations", "apps", "users")) {
+            String comment = jdbc.queryForObject(
+                    "select col_description(c.oid, a.attnum) from pg_class c "
+                            + "join pg_attribute a on a.attrelid = c.oid "
+                            + "where c.relname = ? and a.attname = 'budget_window'",
+                    String.class, table);
+            assertThat(comment).as("%s.budget_window must be documented reserved", table)
+                    .isNotNull().contains("RESERVED").contains("illg.ratelimit.budget-window-millis");
+        }
     }
 }

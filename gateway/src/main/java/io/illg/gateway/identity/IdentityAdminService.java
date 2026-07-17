@@ -92,16 +92,15 @@ public class IdentityAdminService {
      * Everything needed to mint a key. Which parent id is set implies the key's shape (user- / app- / org-
      * level, or fully standalone when all are null); {@link #issueKey} validates + fills in the rest of the
      * chain. {@code label} is operator-facing display metadata; {@code overrides} are optional per-key
-     * limits; {@code allowedModels}/{@code modelLimits} are the allow-list + per-model buckets.
+     * limits; {@code allowedModels} is the allow-list.
      */
     public record KeySpec(String label, UUID userId, UUID appId, UUID orgId, LimitSpec overrides,
-                          List<String> allowedModels, Map<String, ModelLimit> modelLimits, Instant expiresAt,
-                          String defaultModel) {
+                          List<String> allowedModels, Instant expiresAt, String defaultModel) {
 
         /** Pre-V11 shape (existing callers/tests): no default model. */
         public KeySpec(String label, UUID userId, UUID appId, UUID orgId, LimitSpec overrides,
-                       List<String> allowedModels, Map<String, ModelLimit> modelLimits, Instant expiresAt) {
-            this(label, userId, appId, orgId, overrides, allowedModels, modelLimits, expiresAt, null);
+                       List<String> allowedModels, Instant expiresAt) {
+            this(label, userId, appId, orgId, overrides, allowedModels, expiresAt, null);
         }
     }
 
@@ -290,12 +289,12 @@ public class IdentityAdminService {
     public Organization updateOrganizationLimits(UUID orgId, LimitSpec limits) {
         Organization org = requireOrg(orgId);
         LimitSpec l = orNone(limits);
+        rejectPerLevelWindow(l);                                  // V21: reserved, never written
         limitClamp.clamp("organization", l, null, null, null);   // ceiling: engine global only
         org.setRpmLimit(l.rpm());
         org.setTpmLimit(l.tpm());
         org.setMaxBudget(l.budget());
         org.setConcurrencyLimit(l.concurrency());
-        org.setBudgetWindow(l.budgetWindow());
         organizations.save(org);
         invalidateAfterCommit(apiKeys.findKeyHashesByOrgId(orgId));
         auditor.record("org.update_limits", "ORGANIZATION", orgId, limitsDetail(l));
@@ -349,12 +348,12 @@ public class IdentityAdminService {
     public App updateAppLimits(UUID appId, LimitSpec limits) {
         App app = requireApp(appId);
         LimitSpec l = orNone(limits);
+        rejectPerLevelWindow(l);                                  // V21: reserved, never written
         limitClamp.clamp("app " + app.getName(), l, null, null, app.getOrgId());   // ceiling: org → global
         app.setRpmLimit(l.rpm());
         app.setTpmLimit(l.tpm());
         app.setMaxBudget(l.budget());
         app.setConcurrencyLimit(l.concurrency());
-        app.setBudgetWindow(l.budgetWindow());
         apps.save(app);
         invalidateAfterCommit(apiKeys.findKeyHashesByAppId(appId));
         auditor.record("app.update_limits", "APP", appId, limitsDetail(l));
@@ -418,12 +417,12 @@ public class IdentityAdminService {
     public User updateUserLimits(UUID userId, LimitSpec limits) {
         User user = requireUser(userId);
         LimitSpec l = orNone(limits);
+        rejectPerLevelWindow(l);                                  // V21: reserved, never written
         limitClamp.clamp("user " + user.getEmail(), l, null, user.getAppId(), user.getOrgId());   // ceiling: app? → org → global
         user.setRpmLimit(l.rpm());
         user.setTpmLimit(l.tpm());
         user.setMaxBudget(l.budget());
         user.setConcurrencyLimit(l.concurrency());
-        user.setBudgetWindow(l.budgetWindow());
         users.save(user);
         invalidateAfterCommit(apiKeys.findKeyHashesByUserId(userId));
         auditor.record("user.update_limits", "USER", userId, limitsDetail(l));
@@ -491,7 +490,6 @@ public class IdentityAdminService {
         key.setAllowPolicy(spec.allowedModels() != null && !spec.allowedModels().isEmpty()
                 ? AllowPolicyKind.EXPLICIT : AllowPolicyKind.INHERIT);
         key.setDefaultModel(spec.defaultModel());
-        key.setModelLimits(spec.modelLimits());
         key.setExpiresAt(spec.expiresAt());
         apiKeys.save(key);
         auditor.record("key.issue", "API_KEY", key.getId(), detail("label", spec.label(),
@@ -537,7 +535,6 @@ public class IdentityAdminService {
         fresh.setMaxBudget(old.getMaxBudget());
         fresh.setConcurrencyLimit(old.getConcurrencyLimit());
         fresh.setAllowedModels(old.getAllowedModels());
-        fresh.setModelLimits(old.getModelLimits());
         // V11 policy fields are part of the key's contract â a rotation is a NEW SECRET for the
         // SAME contract, so they copy like limits and the allow-list do.
         fresh.setAllowPolicy(old.getAllowPolicy());
@@ -616,6 +613,7 @@ public class IdentityAdminService {
     public ApiKey updateKeyLimits(UUID keyId, LimitSpec limits) {
         ApiKey key = requireKey(keyId);
         LimitSpec l = orNone(limits);
+        rejectPerLevelWindow(l);                                  // V21: a key never had a window column
         limitClamp.clamp("key", l, key.getUserId(), key.getAppId(), key.getOrgId());   // ceiling: user? → app? → org → global
         key.setRpmLimit(l.rpm());
         key.setTpmLimit(l.tpm());
@@ -626,27 +624,6 @@ public class IdentityAdminService {
         invalidateAfterCommit(List.of(key.getKeyHash()));
         auditor.record("key.update_limits", "API_KEY", keyId, limitsDetail(l));
         return key;
-    }
-
-    /** Replaces the key's model allow-list + per-model buckets. Policy is DERIVED like the D-S2-2
-     *  backfill: a non-empty list is EXPLICIT, null/empty is INHERIT (the legacy "all" shape) â
-     *  the dedicated {@link #updateAllowPolicy} API is where EXPLICIT is authored deliberately. */
-    @Transactional
-    public PolicyWrite<ApiKey> updateKeyModels(UUID keyId, List<String> allowedModels,
-                                               Map<String, ModelLimit> modelLimits) {
-        ApiKey key = requireKey(keyId);
-        key.setAllowedModels(allowedModels);
-        key.setAllowPolicy(allowedModels != null && !allowedModels.isEmpty()
-                ? AllowPolicyKind.EXPLICIT : AllowPolicyKind.INHERIT);
-        key.setModelLimits(modelLimits);
-        apiKeys.save(key);
-        invalidateAfterCommit(List.of(key.getKeyHash()));   // REQ-S2-10: allow writes invalidate like limits
-        List<String> warnings = policyWarnings("key", allowedModels,
-                chainAbove(key.getOrgId(), key.getAppId(), key.getUserId()));
-        auditor.record("key.update_models", "API_KEY", keyId, detail("allowed_models", allowedModels,
-                "model_limits", modelLimits == null ? null : modelLimits.keySet().stream().sorted().toList(),
-                "warnings", warnings.isEmpty() ? null : warnings));
-        return new PolicyWrite<>(key, warnings);
     }
 
     // ââ S2 allow-policy writes (REQ-S2-04/09/10/11) ââââââââââââââââââââââââââââ
@@ -884,9 +861,27 @@ public class IdentityAdminService {
         return m;
     }
 
+
+    /**
+     * V21 (config-surface cleanup): the per-level {@code budget_window} is RESERVED and never read —
+     * every budget counter buckets on the ONE engine-global window
+     * ({@code illg.ratelimit.budget-window-millis}). Accepting-and-storing it was the residual half of
+     * the 2a lying control, so a present value is rejected loudly (a 200 that does nothing IS the lie),
+     * and the stored column is never touched by a limits write (preserved by omission). Per-level
+     * windows would break the clamp's cross-level budget comparison (only valid under one shared
+     * window), so it returns only as a designed feature that reaches the clamp.
+     */
+    private static void rejectPerLevelWindow(LimitSpec l) {
+        if (l.budgetWindow() != null) {
+            throw new AdminException(HttpStatus.BAD_REQUEST, "invalid_request_error",
+                    "budget_window is not configurable per level — the engine budget window is global "
+                            + "(illg.ratelimit.budget-window-millis); remove the field from the request");
+        }
+    }
+
     private static Map<String, Object> limitsDetail(LimitSpec l) {
         return detail("rpm", l.rpm(), "tpm", l.tpm(), "budget", l.budget(),
-                "concurrency", l.concurrency(), "budget_window", l.budgetWindow());
+                "concurrency", l.concurrency());
     }
 
     // ── Slice 2a: the effective-limits read (set vs. effective per metric, resolved through the same

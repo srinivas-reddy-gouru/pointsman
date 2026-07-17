@@ -20,13 +20,13 @@ export interface Organization {
   created_at: string;
 }
 
-/** The five-field REPLACE (null = uncapped) — rides the audited, fan-out-invalidating service. */
+/** The four-metric REPLACE (null = uncapped) — rides the audited, fan-out-invalidating service.
+ *  budget_window is NOT part of the body — the API rejects it (V21: the engine window is global). */
 export interface OrgLimits {
   rpm_limit: number | null;
   tpm_limit: number | null;
   max_budget: number | null;
   concurrency_limit: number | null;
-  budget_window: BudgetWindow | null;
 }
 
 export const orgs = {

@@ -282,10 +282,12 @@ describe("the four pages", () => {
       String(u).includes("/organizations/o1/limits") && (init as RequestInit)?.method === "PUT");
     expect(put).toBeDefined();
     const body = JSON.parse((put![1] as RequestInit).body as string);
+    // V21: budget_window is NEVER sent — the API rejects it; the stored column is preserved by
+    // not being touched (which retired 2b's thread-it-through-to-avoid-nulling workaround).
     expect(body).toEqual({
-      rpm_limit: 42, tpm_limit: 9000, max_budget: null,
-      concurrency_limit: null, budget_window: "MONTHLY",   // preserved unchanged (read-only)
+      rpm_limit: 42, tpm_limit: 9000, max_budget: null, concurrency_limit: null,
     });
+    expect(Object.keys(body)).not.toContain("budget_window");
   });
 });
 

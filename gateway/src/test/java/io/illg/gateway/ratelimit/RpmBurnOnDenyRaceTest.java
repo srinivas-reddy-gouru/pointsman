@@ -128,9 +128,7 @@ class RpmBurnOnDenyRaceTest extends AbstractRedisStrategyTest {
     }
 
     private static IdentityBundle keyLimits(UUID keyId, int rpm, int tpm, BigDecimal budget, int concurrency) {
-        return TestBundles.bundle(keyId, true, null, null, null,
-                new Limits(rpm, tpm, budget, concurrency, null),
-                Limits.NONE, Limits.NONE, Limits.NONE, Map.of(), List.of());
+        return TestBundles.bundle(keyId, true, null, null, null, new Limits(rpm, tpm, budget, concurrency), Limits.NONE, Limits.NONE, Limits.NONE, List.of());
     }
 
     private double tokens(String scope) {

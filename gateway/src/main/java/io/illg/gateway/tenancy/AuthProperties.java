@@ -60,7 +60,6 @@ public record AuthProperties(Bootstrap bootstrap, DefaultKey defaultKey) {
      */
     public record DefaultKey(
             BigDecimal budgetUsd,
-            BudgetReset budgetReset,
             Integer rateLimitRpm,
             Integer rateLimitTpm,
             List<String> allowedModels

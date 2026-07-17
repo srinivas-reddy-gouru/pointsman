@@ -204,10 +204,7 @@ public final class PipelineFixtures {
                 userId = endUser.getId();
                 applyPolicy(admin, IdentityAdminService.Level.USER, userId, user);
             }
-            var issued = admin.issueKey(new IdentityAdminService.KeySpec(
-                    "case-key", userId, appId, orgId, IdentityAdminService.LimitSpec.NONE,
-                    key != null && key.kind() == AllowPolicyKind.EXPLICIT ? key.models() : null,
-                    Map.of(), null, defaultModel));
+            var issued = admin.issueKey(new IdentityAdminService.KeySpec("case-key", userId, appId, orgId, IdentityAdminService.LimitSpec.NONE, key != null && key.kind() == AllowPolicyKind.EXPLICIT ? key.models() : null, null, defaultModel));
             return issued.rawKey();
         }
 

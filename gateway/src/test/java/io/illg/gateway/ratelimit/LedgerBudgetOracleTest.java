@@ -115,17 +115,10 @@ class LedgerBudgetOracleTest {
     }
 
     private static IdentityBundle orgBudget(UUID orgId, String orgBudget) {
-        return io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), true, orgId, null, null,
-                Limits.NONE, Limits.NONE, Limits.NONE,
-                new Limits(null, null, new BigDecimal(orgBudget), null, null),
-                Map.of(), List.of());
+        return io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), true, orgId, null, null, Limits.NONE, Limits.NONE, Limits.NONE, new Limits(null, null, new BigDecimal(orgBudget), null), List.of());
     }
 
     private static IdentityBundle keyAndOrgBudget(UUID keyId, UUID orgId, String keyBudget, String orgBudget) {
-        return io.illg.gateway.identity.TestBundles.bundle(keyId, true, orgId, null, null,
-                new Limits(null, null, new BigDecimal(keyBudget), null, null),
-                Limits.NONE, Limits.NONE,
-                new Limits(null, null, new BigDecimal(orgBudget), null, null),
-                Map.of(), List.of());
+        return io.illg.gateway.identity.TestBundles.bundle(keyId, true, orgId, null, null, new Limits(null, null, new BigDecimal(keyBudget), null), Limits.NONE, Limits.NONE, new Limits(null, null, new BigDecimal(orgBudget), null), List.of());
     }
 }

@@ -1,7 +1,6 @@
 package io.illg.gateway.identity;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -19,13 +18,10 @@ public final class TestBundles {
     public static IdentityBundle bundle(UUID keyId, boolean active, UUID orgId, UUID appId, UUID userId,
                                         IdentityBundle.Limits keyLimits, IdentityBundle.Limits userLimits,
                                         IdentityBundle.Limits appLimits, IdentityBundle.Limits orgLimits,
-                                        Map<String, ModelLimit> modelLimits, List<String> allowedModels) {
+                                        List<String> allowedModels) {
         AllowPolicy keyAllow = allowedModels == null || allowedModels.isEmpty()
                 ? AllowPolicy.inherit()
                 : new AllowPolicy.Explicit(Set.copyOf(allowedModels));
-        return new IdentityBundle(keyId, active, orgId, appId, userId,
-                keyLimits, userLimits, appLimits, orgLimits, modelLimits,
-                AllowPolicy.inherit(), AllowPolicy.inherit(), AllowPolicy.inherit(), keyAllow,
-                null, null, null, null);
+        return new IdentityBundle(keyId, active, orgId, appId, userId, keyLimits, userLimits, appLimits, orgLimits, AllowPolicy.inherit(), AllowPolicy.inherit(), AllowPolicy.inherit(), keyAllow, null, null, null, null);
     }
 }

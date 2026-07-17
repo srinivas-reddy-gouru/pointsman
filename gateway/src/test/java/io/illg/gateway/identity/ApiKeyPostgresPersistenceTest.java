@@ -13,16 +13,16 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.math.BigDecimal;
 import java.util.List;
-import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Fix-4 fidelity test: {@link ApiKey}'s Postgres-native columns — {@code model_limits} (JSONB) and
- * {@code allowed_models} ({@code text[]}) — must round-trip on a <em>real</em> Postgres, not H2. H2
- * accepts the Hibernate {@code SqlTypes.JSON}/{@code ARRAY} DDL, but its JSON/array semantics differ,
- * so a mapping bug could pass on H2 and break on Postgres. Booting the full entity model on the
- * container also confirms every entity generates valid Postgres DDL ahead of the cutover.
+ * Fix-4 fidelity test: {@link ApiKey}'s Postgres-native column — {@code allowed_models}
+ * ({@code text[]}) — must round-trip on a <em>real</em> Postgres, not H2. H2 accepts the Hibernate
+ * {@code SqlTypes.ARRAY} DDL, but its array semantics differ, so a mapping bug could pass on H2 and
+ * break on Postgres. Booting the full entity model on the container also confirms every entity
+ * generates valid Postgres DDL ahead of the cutover. (The JSONB {@code model_limits} half of this
+ * test went with the column — dead schema, dropped in V21.)
  *
  * <p>Runs under Testcontainers; {@code disabledWithoutDocker} skips it gracefully where Docker is absent.
  */
@@ -54,12 +54,9 @@ class ApiKeyPostgresPersistenceTest {
     TestEntityManager em;
 
     @Test
-    void roundTripsModelLimitsJsonbAndAllowedModelsArrayOnPostgres() {
+    void roundTripsAllowedModelsArrayOnPostgres() {
         ApiKey key = new ApiKey("sha-fix4", "ab12cd34");
         key.setAllowedModels(List.of("gpt-4o-mini", "claude-haiku-4-5"));
-        key.setModelLimits(Map.of(
-                "gpt-4o", new ModelLimit(80, 20000),
-                "claude-sonnet-4-6", new ModelLimit(40, null)));   // null inner field must survive JSONB
         key.setMaxBudget(new BigDecimal("123.456789"));            // numeric(18,6): 6 decimals preserved
         ApiKey saved = keys.save(key);
 
@@ -69,15 +66,12 @@ class ApiKeyPostgresPersistenceTest {
         ApiKey loaded = keys.findById(saved.getId()).orElseThrow();
         assertThat(loaded.getAllowedModels())
                 .containsExactly("gpt-4o-mini", "claude-haiku-4-5");   // text[] order preserved
-        assertThat(loaded.getModelLimits()).containsOnlyKeys("gpt-4o", "claude-sonnet-4-6");
-        assertThat(loaded.getModelLimits().get("gpt-4o")).isEqualTo(new ModelLimit(80, 20000));
-        assertThat(loaded.getModelLimits().get("claude-sonnet-4-6").tpm()).isNull();
         assertThat(loaded.getMaxBudget()).isEqualByComparingTo("123.456789");
     }
 
     @Test
     void findsByKeyHashAndTreatsAbsentAllowListAsAllModels() {
-        ApiKey key = new ApiKey("sha-nolist", "ffff0000");   // no allowed_models / model_limits set
+        ApiKey key = new ApiKey("sha-nolist", "ffff0000");   // no allowed_models set
         keys.save(key);
         em.flush();
         em.clear();

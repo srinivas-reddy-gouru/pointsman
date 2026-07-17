@@ -63,7 +63,7 @@ export default function ControlBudgets() {
       <ConfigCard title="Engine globals — gateway config" entries={q.data.budgets} />
 
       {editing && (
-        <LimitsEditor level="org" id={editing.id} name={editing.name} budgetWindow={editing.budget_window}
+        <LimitsEditor level="org" id={editing.id} name={editing.name}
           onClose={() => setEditing(null)}
           onSaved={() => qc.invalidateQueries({ queryKey: ["orgs"] })} />
       )}

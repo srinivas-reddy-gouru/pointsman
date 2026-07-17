@@ -227,7 +227,7 @@ illg:
     # All fields optional (absent = no limit). Ignored when require-virtual-key=true.
     # default-key:
     #   budget-usd: 200
-    #   budget-reset: MONTHLY
+    #   # budget-reset was removed in V21 — the engine budget window is global (illg.ratelimit.budget-window-millis)
     #   rate-limit-rpm: 600
     #   rate-limit-tpm: 200000
     #   allowed-models: []          # empty = all models

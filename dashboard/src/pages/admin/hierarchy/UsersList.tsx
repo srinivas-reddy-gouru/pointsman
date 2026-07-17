@@ -105,7 +105,7 @@ export default function UsersList() {
         onCreated={() => { qc.invalidateQueries({ queryKey: ["hier-users", appId] }); setCreating(false); }} />
 
       {editing && (
-        <LimitsEditor level="user" id={editing.id} name={editing.email ?? "(service account)"} budgetWindow={editing.budget_window}
+        <LimitsEditor level="user" id={editing.id} name={editing.email ?? "(service account)"}
           onClose={() => setEditing(null)}
           onSaved={() => qc.invalidateQueries({ queryKey: ["hier-users", appId] })} />
       )}

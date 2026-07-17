@@ -45,9 +45,7 @@ class EffectiveAllowSetCalculatorTest {
 
     private static IdentityBundle bundle(AllowPolicy org, AllowPolicy app, AllowPolicy user,
                                          AllowPolicy key) {
-        return new IdentityBundle(null, true, null, null, null,
-                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
-                IdentityBundle.Limits.NONE, null, org, app, user, key, null, null, null, null);
+        return new IdentityBundle(null, true, null, null, null, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, org, app, user, key, null, null, null, null);
     }
 
     private static AllowPolicy explicit(String... models) {

@@ -183,7 +183,7 @@ class ControlEffectiveApiTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    @DisplayName("org limits: the five-field replace round-trips, audits, and BITES IMMEDIATELY (M-NO-INVALIDATE's target)")
+    @DisplayName("org limits: the four-metric replace round-trips, audits, and BITES IMMEDIATELY (M-NO-INVALIDATE's target)")
     void orgLimitsRoundTripAndImmediateBite() {
         // create an org + a key, and warm the identity cache with the OLD limits
         Map<String, Object> created = rest.withBasicAuth("admin", "pw").postForEntity(
@@ -199,10 +199,9 @@ class ControlEffectiveApiTest {
                 HttpMethod.PUT,
                 new HttpEntity<>(Map.of(
                         "rpm_limit", 42, "tpm_limit", 9000, "max_budget", 12.5,
-                        "concurrency_limit", 3, "budget_window", "WEEKLY")),
+                        "concurrency_limit", 3)),   // V21: budget_window is rejected, not accepted
                 Map.class).getBody();
         assertThat(((Number) updated.get("rpm_limit")).intValue()).isEqualTo(42);
-        assertThat(updated.get("budget_window")).isEqualTo("WEEKLY");
 
         // the widened GET carries all five (Slice 1a: the roster is now the paginated page envelope)
         Map<String, Object> rosterBody = rest.withBasicAuth("admin", "pw")

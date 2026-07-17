@@ -106,8 +106,7 @@ class ApiKeyAuthIntegrationTest {
     /** Creates an org + a key under it with the given model allow-list; returns the raw key. */
     private String issueKey(String orgName, List<String> allowedModels) {
         Organization org = admin.createOrganization(orgName, IdentityAdminService.LimitSpec.NONE);
-        return admin.issueKey(new KeySpec(orgName, null, null, org.getId(),
-                null, allowedModels, Map.of(), null)).rawKey();
+        return admin.issueKey(new KeySpec(orgName, null, null, org.getId(), null, allowedModels, null)).rawKey();
     }
 
     private ResponseEntity<Map> chat(String rawKey, String model, String prompt) {

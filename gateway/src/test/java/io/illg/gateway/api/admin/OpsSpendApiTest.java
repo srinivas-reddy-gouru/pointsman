@@ -118,12 +118,12 @@ class OpsSpendApiTest {
 
         // Org A: a full spread across the bands (so a broken filter mapping is observable), all under a $300
         // key cap, plus one genuinely uncapped key ($92, no cap anywhere).
-        keyOver = issue(new KeySpec("billing-prod", null, appA, null, budget("300"), null, Map.of(), null));   // 113%
-        keyNear = issue(new KeySpec("payments-api", null, appA, null, budget("300"), null, Map.of(), null));   // 86%
-        keyUnder = issue(new KeySpec("mobile-ios", null, appA, null, budget("300"), null, Map.of(), null));    // 16%
-        keyUncapped = issue(new KeySpec("data-export", null, appA, null, NONE, null, Map.of(), null));         // uncapped
+        keyOver = issue(new KeySpec("billing-prod", null, appA, null, budget("300"), null, null));   // 113%
+        keyNear = issue(new KeySpec("payments-api", null, appA, null, budget("300"), null, null));   // 86%
+        keyUnder = issue(new KeySpec("mobile-ios", null, appA, null, budget("300"), null, null));    // 16%
+        keyUncapped = issue(new KeySpec("data-export", null, appA, null, NONE, null, null));         // uncapped
         // Org B: a near-budget key ($258 / $300 → 86%) — the cross-tenant row tenantA must NOT see.
-        keyNearB = issue(new KeySpec("checkout-svc", null, appB, null, budget("300"), null, Map.of(), null));
+        keyNearB = issue(new KeySpec("checkout-svc", null, appB, null, budget("300"), null, null));
 
         spend(keyOver, "340");
         spend(keyNear, "258");

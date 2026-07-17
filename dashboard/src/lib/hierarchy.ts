@@ -49,13 +49,13 @@ export interface RollupView {
   utilization: number | null;
 }
 
-/** The PUT body for a limit write (blank field = inherit). Key level ignores budget_window. */
+/** The PUT body for a limit write (blank field = inherit). budget_window is NOT part of the body —
+ *  the API rejects it (V21: the engine window is global; the stored column is reserved, untouched). */
 export interface NodeLimits {
   rpm_limit: number | null;
   tpm_limit: number | null;
   max_budget: number | null;
   concurrency_limit: number | null;
-  budget_window?: string | null;
 }
 
 const EFFECTIVE_PATH: Record<LimitLevel, (id: string) => string> = {

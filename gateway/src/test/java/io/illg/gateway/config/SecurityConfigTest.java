@@ -19,19 +19,19 @@ class SecurityConfigTest {
     @Test
     void unlimitedWhenDefaultKeyCarriesNoCaps() {
         assertThat(SecurityConfig.anonymousModeIsUnlimited(false,
-                new DefaultKey(null, null, null, null, List.of()))).isTrue();
+                new DefaultKey(null, null, null, List.of()))).isTrue();
     }
 
     @Test
     void notUnlimitedWhenAnyCapIsConfigured() {
         assertThat(SecurityConfig.anonymousModeIsUnlimited(false,
-                new DefaultKey(new BigDecimal("5.00"), null, null, null, null))).isFalse();   // budget
+                new DefaultKey(new BigDecimal("5.00"), null, null, null))).isFalse();   // budget
         assertThat(SecurityConfig.anonymousModeIsUnlimited(false,
-                new DefaultKey(null, null, 100, null, null))).isFalse();                      // rpm
+                new DefaultKey(null, 100, null, null))).isFalse();                      // rpm
         assertThat(SecurityConfig.anonymousModeIsUnlimited(false,
-                new DefaultKey(null, null, null, 10_000, null))).isFalse();                   // tpm
+                new DefaultKey(null, null, 10_000, null))).isFalse();                   // tpm
         assertThat(SecurityConfig.anonymousModeIsUnlimited(false,
-                new DefaultKey(null, null, null, null, List.of("gpt-4o-mini")))).isFalse();   // allow-list
+                new DefaultKey(null, null, null, List.of("gpt-4o-mini")))).isFalse();   // allow-list
     }
 
     @Test

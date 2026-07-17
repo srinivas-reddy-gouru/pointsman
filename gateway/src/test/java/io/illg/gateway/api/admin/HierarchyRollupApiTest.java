@@ -149,7 +149,7 @@ class HierarchyRollupApiTest {
         identityAdmin.createUser(org, freeApp, "u-free@acme.dev", NONE);
         identityAdmin.createUser(org, null, "u-orgdirect@acme.dev", NONE);
 
-        keyUnderCappedApp = issue(new KeySpec("svc-capped", null, cappedApp, null, NONE, null, Map.of(), null));
+        keyUnderCappedApp = issue(new KeySpec("svc-capped", null, cappedApp, null, NONE, null, null));
         spend(keyUnderCappedApp, "40");   // $40 / $100 → 40%
         rollup.rebuild(Instant.now());
     }

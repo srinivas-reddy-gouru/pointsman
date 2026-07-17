@@ -7,11 +7,12 @@ import io.illg.gateway.tenancy.BudgetReset;
 import java.math.BigDecimal;
 
 /**
- * Slice 2a — the shared body for the hierarchy limit PUTs ({@code /apps|/users|/keys/{id}/limits}). Same
- * five-field shape as the org-limits editor (P5a): {@code null} field = "no limit at this level" (inherit
- * the parent), enforced restrict-only by {@code LimitClamp} before the write. {@code budget_window} is
- * accepted for org/app/user; the key path ignores it (a key carries no window — the window comes from a
- * parent at enforcement time).
+ * Slice 2a — the shared body for the hierarchy limit PUTs ({@code /apps|/users|/keys/{id}/limits}).
+ * {@code null} field = "no limit at this level" (inherit the parent), enforced restrict-only by
+ * {@code LimitClamp} before the write. {@code budget_window} is kept on the wire ONLY so a present value
+ * can be rejected loudly (V21: the per-level window is reserved and never read — the engine budget window
+ * is global). Jackson would silently drop an unknown field; a named field lets the service return the
+ * honest 400 instead of a 200 that does nothing.
  */
 public record LimitsRequest(
         @JsonProperty("rpm_limit") Integer rpmLimit,

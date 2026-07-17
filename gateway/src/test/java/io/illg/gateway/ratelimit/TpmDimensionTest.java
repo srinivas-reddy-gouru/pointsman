@@ -23,9 +23,8 @@ class TpmDimensionTest extends AbstractRedisStrategyTest {
                 new RateLimitStrategyRegistry(List.of(new TokenBucketStrategy(executor)), "token-bucket"), props);
 
         UUID keyId = UUID.randomUUID();
-        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null,
-                new Limits(null, 10_000, null, null, null),   // key tpm = 10 000
-                Limits.NONE, Limits.NONE, Limits.NONE, Map.of(), List.of());
+        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null, new Limits(null, 10_000, null, null), // key tpm = 10 000
+                Limits.NONE, Limits.NONE, Limits.NONE, List.of());
 
         TpmReservation reservation = tpm.reserve(bundle, "gpt-4", "chat", 500);   // estimate 500
         assertThat(reservation.allowed()).isTrue();
@@ -43,9 +42,8 @@ class TpmDimensionTest extends AbstractRedisStrategyTest {
         props.setTpmWindowMillis(86_400_000);   // no refill during the test
         TpmDimension tpm = new TpmDimension(new RateLimiter(),
                 new RateLimitStrategyRegistry(List.of(new TokenBucketStrategy(executor)), "token-bucket"), props);
-        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), true, null, null, null,
-                new Limits(null, 1_000, null, null, null),   // key tpm = 1 000
-                Limits.NONE, Limits.NONE, Limits.NONE, Map.of(), List.of());
+        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), true, null, null, null, new Limits(null, 1_000, null, null), // key tpm = 1 000
+                Limits.NONE, Limits.NONE, Limits.NONE, List.of());
 
         assertThat(tpm.reserve(bundle, "gpt-4", "chat", 800).allowed()).isTrue();    // 800 ≤ 1000
         assertThat(tpm.reserve(bundle, "gpt-4", "chat", 800).allowed()).isFalse();   // 1600 > 1000 → deny
@@ -57,8 +55,7 @@ class TpmDimensionTest extends AbstractRedisStrategyTest {
         props.setStrategy("throwing");
         TpmDimension tpm = new TpmDimension(new RateLimiter(),
                 new RateLimitStrategyRegistry(List.of(new ThrowingStrategy()), "throwing"), props);
-        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), true, null, null, null,
-                new Limits(null, 10_000, null, null, null), Limits.NONE, Limits.NONE, Limits.NONE, Map.of(), List.of());
+        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), true, null, null, null, new Limits(null, 10_000, null, null), Limits.NONE, Limits.NONE, Limits.NONE, List.of());
 
         TpmReservation reservation = tpm.reserve(bundle, "gpt-4", "chat", 500);
 

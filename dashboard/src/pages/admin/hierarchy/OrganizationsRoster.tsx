@@ -82,7 +82,7 @@ export default function OrganizationsRoster() {
         onCreated={() => { qc.invalidateQueries({ queryKey: ["hier-orgs"] }); setCreating(false); }} />
 
       {editing && (
-        <LimitsEditor level="org" id={editing.id} name={editing.name} budgetWindow={editing.budget_window}
+        <LimitsEditor level="org" id={editing.id} name={editing.name}
           onClose={() => setEditing(null)}
           onSaved={() => qc.invalidateQueries({ queryKey: ["hier-orgs"] })} />
       )}

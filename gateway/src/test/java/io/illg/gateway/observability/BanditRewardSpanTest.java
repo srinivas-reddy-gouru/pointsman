@@ -84,8 +84,7 @@ class BanditRewardSpanTest {
         OtelTestSpanConfig.reset();
         String orgName = "Reward Span IT " + System.nanoTime();
         Organization org = admin.createOrganization(orgName, IdentityAdminService.LimitSpec.NONE);
-        rawKey = admin.issueKey(new KeySpec(orgName, null, null, org.getId(),
-                null, List.of(), Map.of(), null)).rawKey();
+        rawKey = admin.issueKey(new KeySpec(orgName, null, null, org.getId(), null, List.of(), null)).rawKey();
         providerMock.resetAll();
         policyMock.resetAll();
         policyMock.stubFor(post(urlPathEqualTo("/policy/reward"))

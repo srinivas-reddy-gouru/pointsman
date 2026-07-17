@@ -334,10 +334,11 @@ public class ChatCompletionsController {
         TemperatureMode tempMode = TemperatureMode.parse(temperatureModeHeader);
         ContextMode ctxMode = ContextMode.parse(contextModeHeader);
 
-        // ── Stage 4: admission. model_limits and pricing bind to the RESOLVED id (REQ-S3-11) —
-        // a typo'd or alias name cannot escape its target's per-model limit. (For a RouteSet the
-        // group name binds, as today; the concrete-member timing is the S4 slice.) With Redis
-        // disabled the gateway bean is absent: rate limits are skipped (single-instance dev / H2).
+        // ── Stage 4: admission. Pricing binds to the RESOLVED id (REQ-S3-11) — a typo'd or alias
+        // name cannot escape its target's price — and counters partition by (scope, model, type).
+        // (Per-model LIMIT overrides do not exist: the old model_limits column was dead schema,
+        // dropped in V21; per-level caps are the four Limits metrics.) With Redis disabled the
+        // gateway bean is absent: rate limits are skipped (single-instance dev / H2).
         RateLimitLease lease = null;
         if (bundle != null) {
             RateLimitGateway gateway = rateLimitGateway.getIfAvailable();

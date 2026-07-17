@@ -96,10 +96,7 @@ class CacheHitBudgetRefundTest {
 
     @Test
     void cacheHitDrawsNoBudget() throws Exception {
-        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(KEY_ID, true, null, null, null,
-                new IdentityBundle.Limits(null, null, new BigDecimal("0.25"), null, null),
-                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
-                Map.of(), List.of());
+        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(KEY_ID, true, null, null, null, new IdentityBundle.Limits(null, null, new BigDecimal("0.25"), null), IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of());
         when(identityResolver.resolve(anyString())).thenReturn(Optional.of(bundle));
 
         // Force every lookup to hit with a $0.10-worth response — no provider is called on this path.

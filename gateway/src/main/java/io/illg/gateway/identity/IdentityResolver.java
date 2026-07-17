@@ -5,7 +5,6 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Expiry;
 import io.illg.gateway.identity.IdentityBundle.Limits;
-import io.illg.gateway.tenancy.BudgetReset;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -199,14 +198,13 @@ public class IdentityResolver {
                 limitsOfKey(key),
                 user == null ? Limits.NONE
                         : limitsOf(user.getRpmLimit(), user.getTpmLimit(), user.getMaxBudget(),
-                                   user.getConcurrencyLimit(), user.getBudgetWindow()),
+                                   user.getConcurrencyLimit()),
                 app == null ? Limits.NONE
                         : limitsOf(app.getRpmLimit(), app.getTpmLimit(), app.getMaxBudget(),
-                                   app.getConcurrencyLimit(), app.getBudgetWindow()),
+                                   app.getConcurrencyLimit()),
                 org == null ? Limits.NONE
                         : limitsOf(org.getRpmLimit(), org.getTpmLimit(), org.getMaxBudget(),
-                                   org.getConcurrencyLimit(), org.getBudgetWindow()),
-                key.getModelLimits(),
+                                   org.getConcurrencyLimit()),
                 // The scope chain (S2): an ABSENT parent is Inherit — the twin of Limits.NONE.
                 org == null ? AllowPolicy.inherit()
                         : AllowPolicy.of(org.getAllowPolicy(), org.getAllowedModels()),
@@ -233,17 +231,16 @@ public class IdentityResolver {
     }
 
     private static Limits limitsOfKey(ApiKey k) {
-        // The key carries no budget_window column; the budget window comes from a parent (or a default)
-        // at enforcement time, so the key level leaves it null.
-        return limitsOf(k.getRpmLimit(), k.getTpmLimit(), k.getMaxBudget(), k.getConcurrencyLimit(), null);
+        return limitsOf(k.getRpmLimit(), k.getTpmLimit(), k.getMaxBudget(), k.getConcurrencyLimit());
     }
 
-    private static Limits limitsOf(Integer rpm, Integer tpm, BigDecimal budget, Integer concurrency,
-                                   BudgetReset window) {
-        if (rpm == null && tpm == null && budget == null && concurrency == null && window == null) {
+    private static Limits limitsOf(Integer rpm, Integer tpm, BigDecimal budget, Integer concurrency) {
+        // The per-level budget window is NOT resolved: enforcement buckets every budget counter on the
+        // ONE engine-global window (V21 cleanup — the per-level column is reserved, unread).
+        if (rpm == null && tpm == null && budget == null && concurrency == null) {
             return Limits.NONE;
         }
-        return new Limits(rpm, tpm, budget, concurrency, window);
+        return new Limits(rpm, tpm, budget, concurrency);
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────────

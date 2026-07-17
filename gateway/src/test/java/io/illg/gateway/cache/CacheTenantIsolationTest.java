@@ -81,8 +81,7 @@ class CacheTenantIsolationTest {
 
     private String issueKey(String orgName) {
         Organization org = admin.createOrganization(orgName, IdentityAdminService.LimitSpec.NONE);
-        return admin.issueKey(new KeySpec(orgName, null, null, org.getId(),
-                null, List.of(), Map.of(), null)).rawKey();
+        return admin.issueKey(new KeySpec(orgName, null, null, org.getId(), null, List.of(), null)).rawKey();
     }
 
     private ResponseEntity<Map> chat(String rawKey, String prompt) {

@@ -110,10 +110,7 @@ class RateLimitHeadersAndBodyIsolationTest {
         // methods don't share rate-limit state (no Redis flush, no test-side Redis connection churn).
         when(identityResolver.resolve(anyString())).thenAnswer(inv -> {
             UUID keyId = UUID.nameUUIDFromBytes(((String) inv.getArgument(0)).getBytes());
-            return Optional.of(io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null,
-                    new IdentityBundle.Limits(3, 10_000, null, null, null),
-                    IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
-                    Map.of(), List.of()));
+            return Optional.of(io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null, new IdentityBundle.Limits(3, 10_000, null, null), IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of()));
         });
 
         openAiMock.resetAll();

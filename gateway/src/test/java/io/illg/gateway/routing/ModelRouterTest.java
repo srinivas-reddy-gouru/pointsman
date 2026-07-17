@@ -139,9 +139,7 @@ class ModelRouterTest {
 
     /** The anon all-INHERIT chain: A\* = the full serviceable catalog (REQ-S3-12). */
     private static IdentityBundle anonBundle() {
-        return io.illg.gateway.identity.TestBundles.bundle(null, true, null, null, null,
-                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
-                IdentityBundle.Limits.NONE, null, null);
+        return io.illg.gateway.identity.TestBundles.bundle(null, true, null, null, null, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, null);
     }
 
     /** A production-shaped context: pinned snapshot + computed A\* + a Gate-1 Target outcome. */

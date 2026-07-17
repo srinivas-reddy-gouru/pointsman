@@ -15,7 +15,6 @@ import org.hibernate.type.SqlTypes;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -34,9 +33,10 @@ import java.util.UUID;
  *
  * <h2>Optional per-key overrides</h2>
  * {@code rpm_limit}/{@code tpm_limit}/{@code max_budget}/{@code concurrency_limit} are {@code null} =
- * inherit from parents. {@link #modelLimits} (the {@code model_limits} JSONB) carries per-model overrides
- * that bind the {@code (scope=key, model)} bucket; {@link #allowedModels} (the {@code allowed_models}
- * TEXT[]) is an optional allow-list (null/empty = all models).
+ * inherit from parents. {@link #allowedModels} (the {@code allowed_models} TEXT[]) is an optional
+ * allow-list (null/empty = all models). (The old {@code model_limits} JSONB was dead schema — never read
+ * at enforcement, no write surface — and was dropped in V21; per-model caps return as a designed,
+ * clamp-composing feature if wanted.)
  */
 @Entity
 @Table(name = "api_keys", indexes = {
@@ -85,11 +85,6 @@ public class ApiKey {
 
     @Column(name = "concurrency_limit")
     private Integer concurrencyLimit;
-
-    /** Per-model overrides, e.g. {@code {"gpt-4":{"rpm":80,"tpm":20000}}}. Native JSONB on Postgres. */
-    @JdbcTypeCode(SqlTypes.JSON)
-    @Column(name = "model_limits")
-    private Map<String, ModelLimit> modelLimits;
 
     /** The EXPLICIT set when {@link #allowPolicy}=EXPLICIT (never empty then â REQ-S2-04);
      *  irrelevant under INHERIT. Native {@code text[]} on Postgres. */
@@ -172,8 +167,6 @@ public class ApiKey {
     public void setMaxBudget(BigDecimal maxBudget) { this.maxBudget = maxBudget; }
     public Integer getConcurrencyLimit() { return concurrencyLimit; }
     public void setConcurrencyLimit(Integer concurrencyLimit) { this.concurrencyLimit = concurrencyLimit; }
-    public Map<String, ModelLimit> getModelLimits() { return modelLimits; }
-    public void setModelLimits(Map<String, ModelLimit> modelLimits) { this.modelLimits = modelLimits; }
     public List<String> getAllowedModels() { return allowedModels; }
     public void setAllowedModels(List<String> allowedModels) { this.allowedModels = allowedModels; }
     public AllowPolicyKind getAllowPolicy() { return allowPolicy; }

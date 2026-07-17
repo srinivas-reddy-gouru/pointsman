@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { control } from "@/lib/control";
-import { orgs, type BudgetWindow } from "@/lib/orgs";
+import { orgs } from "@/lib/orgs";
 import { hierarchy, type EffectiveLimits, type LimitLevel, type MetricView, type NodeLimits } from "@/lib/hierarchy";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -15,8 +15,8 @@ import { Button } from "@/components/ui/button";
  *    source, never a client recomputation (M-CAP-FROM-SERVER). A metric with no ceiling shows no cap.
  *  · a value above its ceiling shows a soft hint but does NOT block submit — the server's 400 (naming the
  *    binding ancestor) is the authority, anchored under the offending field (M-REJECT-SURFACED).
- *  · budget_window is read-only with the "engine-global window applies" badge (enforcement-inert); the key
- *    level omits it entirely (a key has no window column).
+ *  · budget_window is display-only (the engine-global window badge) and is NEVER sent on save — the API
+ *    rejects it (V21); the key level omits the badge entirely (a key has no window column).
  */
 
 type Metric = { key: keyof EffectiveLimits; label: string; field: keyof NodeLimits; money: boolean; token: string };
@@ -37,8 +37,8 @@ function windowLabel(ms: number | null): string {
   return `resets every ${h}h`;
 }
 
-export function LimitsEditor({ level, id, name, budgetWindow = null, onClose, onSaved }: {
-  level: LimitLevel; id: string; name: string; budgetWindow?: string | null;
+export function LimitsEditor({ level, id, name, onClose, onSaved }: {
+  level: LimitLevel; id: string; name: string;
   onClose: () => void; onSaved?: () => void;
 }) {
   const effQ = useQuery({ queryKey: ["effective-limits", level, id], queryFn: () => hierarchy.effectiveLimits(level, id) });
@@ -53,14 +53,14 @@ export function LimitsEditor({ level, id, name, budgetWindow = null, onClose, on
         {effQ.isLoading || !effQ.data
           ? <div className="h-52" aria-busy="true" />
           : <LimitsForm level={level} id={id} eff={effQ.data} windowMs={windowMs ?? null}
-              budgetWindow={budgetWindow} onClose={onClose} onSaved={onSaved} />}
+              onClose={onClose} onSaved={onSaved} />}
       </DialogContent>
     </Dialog>
   );
 }
 
-function LimitsForm({ level, id, eff, windowMs, budgetWindow, onClose, onSaved }: {
-  level: LimitLevel; id: string; eff: EffectiveLimits; windowMs: number | null; budgetWindow: string | null;
+function LimitsForm({ level, id, eff, windowMs, onClose, onSaved }: {
+  level: LimitLevel; id: string; eff: EffectiveLimits; windowMs: number | null;
   onClose: () => void; onSaved?: () => void;
 }) {
   const qc = useQueryClient();
@@ -76,12 +76,12 @@ function LimitsForm({ level, id, eff, windowMs, budgetWindow, onClose, onSaved }
         rpm_limit: num(vals.rpm_limit), tpm_limit: num(vals.tpm_limit),
         max_budget: num(vals.max_budget), concurrency_limit: num(vals.concurrency_limit),
       };
-      // The window is inert + read-only — preserve the node's stored value unchanged (never silently null it).
+      // V21: budget_window is never sent — the API rejects it (the engine window is global), and the
+      // stored column is preserved by NOT being touched (which retires 2b's silent-nulling concern).
       if (level === "org") {
-        return orgs.updateLimits(id, { ...mags, budget_window: (budgetWindow ?? "MONTHLY") as BudgetWindow });
+        return orgs.updateLimits(id, mags);
       }
-      const body: NodeLimits = level === "key" ? mags : { ...mags, budget_window: budgetWindow };
-      return hierarchy.updateLimits(level, id, body);
+      return hierarchy.updateLimits(level, id, mags);
     },
     onSuccess: () => {
       // refresh the row lists (the set/effective column) + this node's effective read
@@ -132,7 +132,7 @@ function LimitsForm({ level, id, eff, windowMs, budgetWindow, onClose, onSaved }
           );
         })}
 
-        {/* budget_window: read-only + provenance badge (enforcement-inert). Omitted entirely at the key level. */}
+        {/* budget_window: display-only badge showing the GLOBAL window (V21: never sent, API rejects it). */}
         {level !== "key" && (
           <div className="col-span-2 flex items-center justify-between gap-2 rounded-control border border-dashed border-hairline bg-surface px-3 py-2.5">
             <div>

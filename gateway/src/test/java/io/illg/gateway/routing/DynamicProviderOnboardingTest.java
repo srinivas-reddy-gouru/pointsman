@@ -239,11 +239,7 @@ class DynamicProviderOnboardingTest {
     private PipelineContext pipeline(String model) {
         var snapshot = registry.snapshot();
         var allowSet = new io.illg.gateway.identity.EffectiveAllowSetCalculator(true).compute(
-                io.illg.gateway.identity.TestBundles.bundle(null, true, null, null, null,
-                        io.illg.gateway.identity.IdentityBundle.Limits.NONE,
-                        io.illg.gateway.identity.IdentityBundle.Limits.NONE,
-                        io.illg.gateway.identity.IdentityBundle.Limits.NONE,
-                        io.illg.gateway.identity.IdentityBundle.Limits.NONE, null, null),
+                io.illg.gateway.identity.TestBundles.bundle(null, true, null, null, null, io.illg.gateway.identity.IdentityBundle.Limits.NONE, io.illg.gateway.identity.IdentityBundle.Limits.NONE, io.illg.gateway.identity.IdentityBundle.Limits.NONE, io.illg.gateway.identity.IdentityBundle.Limits.NONE, null),
                 snapshot);
         return new PipelineContext(snapshot, allowSet, Requirements.none(),
                 new ResolutionOutcome.Target(model, ResolutionOutcome.Reason.EXACT,

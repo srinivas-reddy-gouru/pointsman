@@ -106,8 +106,7 @@ class IdentityAdminServiceTest {
         User user = admin.createUser(org.getId(), app.getId(), "u@acme.com",
                 new LimitSpec(50, null, null, null, null));
 
-        IssuedKey issued = admin.issueKey(new KeySpec(null, user.getId(), null, null,
-                new LimitSpec(10, null, null, null, null), List.of("gpt-4o-mini"), Map.of(), null));
+        IssuedKey issued = admin.issueKey(new KeySpec(null, user.getId(), null, null, new LimitSpec(10, null, null, null, null), List.of("gpt-4o-mini"), null));
 
         // D3: the key row carries the validated chain, copied from the user (org + app filled in).
         ApiKey saved = apiKeys.findById(issued.key().getId()).orElseThrow();
@@ -135,16 +134,14 @@ class IdentityAdminServiceTest {
         Organization org2 = admin.createOrganization("org2", LimitSpec.NONE);
         User user = admin.createUser(org1.getId(), null, "u@org1", LimitSpec.NONE);
 
-        assertThatThrownBy(() -> admin.issueKey(new KeySpec(null, user.getId(), null, org2.getId(),
-                null, null, Map.of(), null)))
+        assertThatThrownBy(() -> admin.issueKey(new KeySpec(null, user.getId(), null, org2.getId(), null, null, null)))
                 .isInstanceOf(AdminException.class)
                 .hasMessageContaining("Inconsistent identity chain");
     }
 
     @Test
     void standaloneKeyHasAllNullParentsAndResolves() {
-        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, null,
-                new LimitSpec(5, null, null, null, null), null, Map.of(), null));
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, null, new LimitSpec(5, null, null, null, null), null, null));
 
         ApiKey saved = apiKeys.findById(issued.key().getId()).orElseThrow();
         assertThat(saved.getOrgId()).isNull();
@@ -160,7 +157,7 @@ class IdentityAdminServiceTest {
     @Test
     void revokedKeyIsNotUsable() {
         Organization org = admin.createOrganization("acme", LimitSpec.NONE);
-        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, Map.of(), null));
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, null));
         assertThat(freshResolver().resolve(issued.rawKey()).orElseThrow().active()).isTrue();
 
         admin.revokeKey(issued.key().getId());
@@ -177,7 +174,7 @@ class IdentityAdminServiceTest {
     @Test
     void suspendAndReactivateOrganizationFlipTheResolvedBundle() {
         Organization org = admin.createOrganization("flip-org", LimitSpec.NONE);
-        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, Map.of(), null));
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, null));
 
         admin.suspendOrganization(org.getId());
         assertThat(freshResolver().resolve(issued.rawKey()).orElseThrow().active())
@@ -190,7 +187,7 @@ class IdentityAdminServiceTest {
 
     @Test
     void suspendAndReactivateKeyFlipTheResolvedBundle() {
-        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, null, null, null, Map.of(), null));
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, null, null, null, null));
 
         admin.suspendKey(issued.key().getId());
         assertThat(freshResolver().resolve(issued.rawKey()).orElseThrow().active()).isFalse();
@@ -201,7 +198,7 @@ class IdentityAdminServiceTest {
 
     @Test
     void aRevokedKeyCanNeverBeReactivated() {
-        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, null, null, null, Map.of(), null));
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, null, null, null, null));
         admin.revokeKey(issued.key().getId());
 
         assertThatThrownBy(() -> admin.reactivateKey(issued.key().getId()))
@@ -216,9 +213,9 @@ class IdentityAdminServiceTest {
         Organization org = admin.createOrganization("fanout-org", LimitSpec.NONE);
         App app = admin.createApp(org.getId(), "fanout-app", LimitSpec.NONE);
         User user = admin.createUser(null, app.getId(), "fan@x.com", LimitSpec.NONE);
-        IssuedKey viaUser = admin.issueKey(new KeySpec(null, user.getId(), null, null, null, null, Map.of(), null));
-        IssuedKey viaOrg = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, Map.of(), null));
-        IssuedKey unrelated = admin.issueKey(new KeySpec(null, null, null, null, null, null, Map.of(), null));
+        IssuedKey viaUser = admin.issueKey(new KeySpec(null, user.getId(), null, null, null, null, null));
+        IssuedKey viaOrg = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, null));
+        IssuedKey unrelated = admin.issueKey(new KeySpec(null, null, null, null, null, null, null));
 
         admin.suspendOrganization(org.getId());
 
@@ -241,9 +238,7 @@ class IdentityAdminServiceTest {
         Organization org = admin.createOrganization("rot-org", LimitSpec.NONE);
         App app = admin.createApp(org.getId(), "rot-app", LimitSpec.NONE);
         User user = admin.createUser(null, app.getId(), "rot@x.com", LimitSpec.NONE);
-        IssuedKey old = admin.issueKey(new KeySpec("rot-key", user.getId(), null, null,
-                new LimitSpec(11, 2_000, new java.math.BigDecimal("3.50"), 2, null),
-                List.of("gpt-4o-mini"), Map.of("gpt-4o-mini", new ModelLimit(5, 500)), null));
+        IssuedKey old = admin.issueKey(new KeySpec("rot-key", user.getId(), null, null, new LimitSpec(11, 2_000, new java.math.BigDecimal("3.50"), 2, null), List.of("gpt-4o-mini"), null));
 
         IssuedKey fresh = admin.rotateKey(old.key().getId(), java.time.Duration.ofHours(1));
 
@@ -260,7 +255,6 @@ class IdentityAdminServiceTest {
         assertThat(bundle.keyLimits().concurrency()).isEqualTo(2);
         assertThat(bundle.keyAllow())
                 .isEqualTo(new AllowPolicy.Explicit(java.util.Set.of("gpt-4o-mini")));
-        assertThat(bundle.modelLimits()).containsEntry("gpt-4o-mini", new ModelLimit(5, 500));
         assertThat(fresh.key().getLabel()).isEqualTo("rot-key");
 
         // The old key still authenticates during the grace window (expiry set, not yet reached).
@@ -272,7 +266,7 @@ class IdentityAdminServiceTest {
 
     @Test
     void zeroGraceExpiresTheOldKeyImmediately() {
-        IssuedKey old = admin.issueKey(new KeySpec("zero-grace", null, null, null, null, null, Map.of(), null));
+        IssuedKey old = admin.issueKey(new KeySpec("zero-grace", null, null, null, null, null, null));
         assertThat(freshResolver().resolve(old.rawKey()).orElseThrow().active()).isTrue();
 
         admin.rotateKey(old.key().getId(), java.time.Duration.ZERO);
@@ -283,13 +277,13 @@ class IdentityAdminServiceTest {
 
     @Test
     void onlyActiveKeysRotate() {
-        IssuedKey revoked = admin.issueKey(new KeySpec("r1", null, null, null, null, null, Map.of(), null));
+        IssuedKey revoked = admin.issueKey(new KeySpec("r1", null, null, null, null, null, null));
         admin.revokeKey(revoked.key().getId());
         assertThatThrownBy(() -> admin.rotateKey(revoked.key().getId(), java.time.Duration.ofHours(1)))
                 .isInstanceOf(AdminException.class)
                 .hasMessageContaining("cannot rotate a REVOKED key");
 
-        IssuedKey suspended = admin.issueKey(new KeySpec("r2", null, null, null, null, null, Map.of(), null));
+        IssuedKey suspended = admin.issueKey(new KeySpec("r2", null, null, null, null, null, null));
         admin.suspendKey(suspended.key().getId());
         assertThatThrownBy(() -> admin.rotateKey(suspended.key().getId(), java.time.Duration.ofHours(1)))
                 .isInstanceOf(AdminException.class)
@@ -298,7 +292,7 @@ class IdentityAdminServiceTest {
 
     @Test
     void rotationWritesTwoLinkedAuditRows() {
-        IssuedKey old = admin.issueKey(new KeySpec("audit-rot", null, null, null, null, null, Map.of(), null));
+        IssuedKey old = admin.issueKey(new KeySpec("audit-rot", null, null, null, null, null, null));
         IssuedKey fresh = admin.rotateKey(old.key().getId(), java.time.Duration.ofHours(2));
 
         TestTransaction.flagForCommit();
@@ -323,8 +317,7 @@ class IdentityAdminServiceTest {
         Organization org = admin.createOrganization("audit-org", LimitSpec.NONE);
         App app = admin.createApp(org.getId(), "audit-app", LimitSpec.NONE);
         User user = admin.createUser(null, app.getId(), "audit@x.com", LimitSpec.NONE);
-        IssuedKey key = admin.issueKey(new KeySpec("audit-key", user.getId(), null, null,
-                null, null, Map.of(), null));
+        IssuedKey key = admin.issueKey(new KeySpec("audit-key", user.getId(), null, null, null, null, null));
         admin.suspendOrganization(org.getId());
         admin.reactivateOrganization(org.getId());
         admin.updateKeyLimits(key.key().getId(), new LimitSpec(9, null, null, null, null));
@@ -385,8 +378,8 @@ class IdentityAdminServiceTest {
     @Test
     void keyMutationInvalidatesOnlyItsOwnHashAfterCommit() {
         Organization org = admin.createOrganization("one-key-org", LimitSpec.NONE);
-        IssuedKey target = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, Map.of(), null));
-        IssuedKey sibling = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, Map.of(), null));
+        IssuedKey target = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, null));
+        IssuedKey sibling = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, null));
 
         admin.updateKeyLimits(target.key().getId(), new LimitSpec(99, null, null, null, null));
 
@@ -426,8 +419,7 @@ class IdentityAdminServiceTest {
         admin.updateAllowPolicy(IdentityAdminService.Level.ORG, org.getId(),
                 AllowPolicyKind.EXPLICIT, List.of("m-allowed"));
         User user = admin.createUser(org.getId(), null, "shadowed@t.io", LimitSpec.NONE);
-        IssuedKey key = admin.issueKey(new KeySpec(null, user.getId(), null, null,
-                null, null, Map.of(), null));
+        IssuedKey key = admin.issueKey(new KeySpec(null, user.getId(), null, null, null, null, null));
         recording.hashes.clear();
 
         var write = admin.updateAllowPolicy(IdentityAdminService.Level.USER, user.getId(),

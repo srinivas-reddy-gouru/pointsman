@@ -109,8 +109,8 @@ class IdentityFanOutTest {
         Organization org = admin.createOrganization("fanout-org", LimitSpec.NONE);
         App app = admin.createApp(org.getId(), "fanout-app", LimitSpec.NONE);
         User user = admin.createUser(null, app.getId(), "fan@x.com", LimitSpec.NONE);
-        IssuedKey viaUser = admin.issueKey(new KeySpec(null, user.getId(), null, null, null, null, Map.of(), null));
-        IssuedKey viaOrg = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, Map.of(), null));
+        IssuedKey viaUser = admin.issueKey(new KeySpec(null, user.getId(), null, null, null, null, null));
+        IssuedKey viaOrg = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, null));
 
         // "Instance B": own L1 with a 5-MINUTE TTL (a flip within seconds can only be the push, not
         // expiry) + its own invalidation listener — exactly what a second gateway process runs.
