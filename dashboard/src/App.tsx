@@ -23,8 +23,10 @@ import AppsList from "@/pages/admin/hierarchy/AppsList";
 import UsersList from "@/pages/admin/hierarchy/UsersList";
 import KeysLeaf from "@/pages/admin/hierarchy/KeysLeaf";
 
-/** Real pages by path; every other nav path falls through to the placeholder. */
-const PAGES: Record<string, React.ComponentType> = {
+/** Real pages by path. Exported for the M-NAV-NO-DEAD-ITEMS pin: every nav path must resolve here —
+ *  a nav item without a page is a lying control, and the pin makes that structural (the Placeholder
+ *  fallback below stays as defense-in-depth, but the pin ensures it never renders for a nav item). */
+export const PAGES: Record<string, React.ComponentType> = {
   "/connect/providers": Providers,
   "/connect/models": Models,
   "/connect/keys": Keys,

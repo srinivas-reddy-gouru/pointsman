@@ -243,10 +243,18 @@ public class AdminController {
                 request.fallbackMode(), request.routePreference()));
     }
 
+    /**
+     * Revokes a key. Scoped like rotation and the limit write: ADMIN, or a TENANT_ADMIN revoking a key
+     * of their OWN org — a key inside a tenant's boundary is theirs to issue, rotate, limit, and revoke
+     * (the operator-only gate was the anomaly: rotation already destroys the working secret, so
+     * withholding revoke protected nothing). {@code keyScope} resolves the key's org since the URL has
+     * no org path variable; a foreign-org key 404s exactly like a missing one (no cross-tenant probe).
+     */
     @DeleteMapping("/keys/{keyId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'TENANT_ADMIN')")
     public void revokeKey(@PathVariable UUID keyId) {
+        keyScope.requireVisibleToPrincipal(keyId);   // 404-not-403: foreign and missing keys look identical
         identityAdmin.revokeKey(keyId);
     }
 

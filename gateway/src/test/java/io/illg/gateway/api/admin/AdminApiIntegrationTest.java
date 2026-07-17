@@ -285,6 +285,46 @@ class AdminApiIntegrationTest {
         assertThat(conflict.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
     }
 
+    /**
+     * M-REVOKE-TENANT-SCOPED (UI-honesty cleanup): revoke is scoped like rotation — a key inside a
+     * tenant's org is inside their boundary (they issue, rotate, and limit it; operator-only revoke was
+     * the anomaly the drill's Revoke button exposed as a lying control). Own-org → 204; a foreign-org
+     * key → 404 byte-identical to a missing one (no cross-tenant probe). Mutation: drop the
+     * {@code keyScope.requireVisibleToPrincipal} check → the cross-org revoke succeeds → red.
+     */
+    @Test
+    void revokeIsTenantScopedLikeRotation() {
+        var orgResp = asAdmin().postForEntity(url("/admin/organizations"), Map.of("name", "Revoke Co"), Map.class);
+        String orgId = (String) orgResp.getBody().get("id");
+        var keyResp = asAdmin().postForEntity(url("/admin/organizations/" + orgId + "/keys"),
+                Map.of("label", "revoke-me"), Map.class);
+        String keyId = (String) keyResp.getBody().get("id");
+        asAdmin().postForEntity(url("/admin/users"),
+                Map.of("username", "ta-rev", "password", "pw", "role", "TENANT_ADMIN", "org_id", orgId),
+                Map.class);
+        asAdmin().postForEntity(url("/admin/users"),
+                Map.of("username", "ta-other-rev", "password", "pw",
+                        "role", "TENANT_ADMIN", "org_id", UUID.randomUUID().toString()),
+                Map.class);
+
+        // A TENANT_ADMIN of ANOTHER org: 404, identical in shape to a nonexistent key.
+        var foreign = rest.withBasicAuth("ta-other-rev", "pw").exchange(
+                url("/admin/keys/" + keyId), org.springframework.http.HttpMethod.DELETE, null, Map.class);
+        assertThat(foreign.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        var missing = rest.withBasicAuth("ta-other-rev", "pw").exchange(
+                url("/admin/keys/" + UUID.randomUUID()), org.springframework.http.HttpMethod.DELETE, null, Map.class);
+        assertThat(missing.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+
+        // The org's OWN TENANT_ADMIN revokes it — 204, and the key is gone for real (a re-revoke 409s
+        // under the status model, proving the first call bit).
+        var own = rest.withBasicAuth("ta-rev", "pw").exchange(
+                url("/admin/keys/" + keyId), org.springframework.http.HttpMethod.DELETE, null, Void.class);
+        assertThat(own.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        var again = rest.withBasicAuth("ta-rev", "pw").postForEntity(
+                url("/admin/keys/" + keyId + "/rotate"), Map.of(), Map.class);
+        assertThat(again.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);   // REVOKED → rotation refuses
+    }
+
     @Test
     void usageSummaryIsOrgScoped() {
         var orgResp = asAdmin().postForEntity(url("/admin/organizations"),

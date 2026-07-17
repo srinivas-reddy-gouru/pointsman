@@ -1,5 +1,5 @@
 import { api } from "@/lib/api";
-import type { EffectiveLimits, NodeLimits, RollupView } from "@/lib/hierarchy";
+import type { EffectiveLimits, RollupView } from "@/lib/hierarchy";
 
 /**
  * Typed client for virtual keys (/admin/organizations/{orgId}/keys, /admin/keys/{id}/*),
@@ -83,7 +83,6 @@ export const keys = {
     api<void>(`/admin/keys/${keyId}`, { method: "DELETE" }),
   updatePolicy: (keyId: string, body: KeyPolicyRequest) =>
     api<Key>(`/admin/keys/${keyId}/policy`, { method: "PUT", body }),
-  /** Slice 2b — the restrict-only key limit write (clamped server-side; no budget window at the key level). */
-  updateLimits: (keyId: string, body: NodeLimits) =>
-    api<Key>(`/admin/keys/${keyId}/limits`, { method: "PUT", body }),
+  // (The key limit write goes through hierarchy.updateLimits("key", …) — one client for the one
+  // endpoint. A duplicate updateLimits here had zero callers and was removed in the honesty cleanup.)
 };

@@ -91,7 +91,8 @@ export const NAV_SECTIONS: NavSection[] = [
       // Slice 3b: the flat spend-vs-budget ops view — org-scoped for a tenant, cross-tenant for an operator
       { label: "Budget usage", path: "/observe/budget-usage" },
       { label: "Requests", path: "/observe/requests" },
-      { label: "Learning", path: "/observe/learning" },
+      // "Learning" returns with P6 (the bandit showcase) — a nav item without a page is a lying control
+      // (M-NAV-NO-DEAD-ITEMS), so it left the nav until the page exists.
     ],
   },
   {
@@ -105,8 +106,8 @@ export const NAV_SECTIONS: NavSection[] = [
       // are reached by drilling, not a separate top-level page. /admin-area resolves the root.
       { label: "Organizations", path: "/admin-area",
         labelFor: (me) => me.role === "ADMIN" ? "Organizations" : me.role === "TENANT_ADMIN" ? "Apps" : "Keys" },
-      { label: "Accounts", path: "/admin-area/accounts" },
-      { label: "Audit log", path: "/admin-area/audit" },
+      // "Accounts" and "Audit log" return when their pages land (audit is captured on every mutation —
+      // admin_audit_events — and awaits a reader). Dead nav items are lying controls (M-NAV-NO-DEAD-ITEMS).
     ],
   },
 ];
