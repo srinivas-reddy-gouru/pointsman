@@ -98,7 +98,8 @@ class FlywayValidateBootTest {
                 "18",    // V18 hierarchy list composite indexes (Slice 1a — scale-ready drill)
                 "19",    // V19 user-tier list composite indexes (Slice 1b — Users tier)
                 "20",    // V20 budget_rollup (Slice 3a — the spend rollup)
-                "21");   // V21 config cleanup (model_limits dropped; budget_window documented reserved)
+                "21",    // V21 config cleanup (model_limits dropped; budget_window documented reserved)
+                "22");   // V22 decision_log (tenant, ts DESC) — the P6a feed's tenant-scoped index
 
         // The migrated schema serves the real path: exotic column types round-trip.
         Organization org = admin.createOrganization("boot-proof",

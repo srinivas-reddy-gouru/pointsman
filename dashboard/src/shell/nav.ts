@@ -91,8 +91,9 @@ export const NAV_SECTIONS: NavSection[] = [
       // Slice 3b: the flat spend-vs-budget ops view — org-scoped for a tenant, cross-tenant for an operator
       { label: "Budget usage", path: "/observe/budget-usage" },
       { label: "Requests", path: "/observe/requests" },
-      // "Learning" returns with P6 (the bandit showcase) — a nav item without a page is a lying control
-      // (M-NAV-NO-DEAD-ITEMS), so it left the nav until the page exists.
+      // P6a: the bandit decision feed — org-labeled (the tenant column is the org), so every role sees
+      // their own learning-routed decisions; an operator sees cross-tenant.
+      { label: "Learning", path: "/observe/learning" },
     ],
   },
   {

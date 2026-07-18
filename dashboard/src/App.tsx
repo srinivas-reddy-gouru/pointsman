@@ -17,6 +17,7 @@ import Requests from "@/pages/observe/Requests";
 import Overview from "@/pages/observe/Overview";
 import Analytics from "@/pages/observe/Analytics";
 import BudgetUsage from "@/pages/observe/BudgetUsage";
+import Learning from "@/pages/observe/Learning";
 import AdminHierarchyHome from "@/pages/admin/hierarchy/AdminHierarchyHome";
 import OrganizationsRoster from "@/pages/admin/hierarchy/OrganizationsRoster";
 import AppsList from "@/pages/admin/hierarchy/AppsList";
@@ -39,6 +40,7 @@ export const PAGES: Record<string, React.ComponentType> = {
   "/observe/overview": Overview,
   "/observe/analytics": Analytics,
   "/observe/budget-usage": BudgetUsage,
+  "/observe/learning": Learning,
   // Slice 1a — /admin-area resolves the role-scoped root; the drill levels are explicit nested
   // routes (below), outside the NAV loop, so breadcrumbs + deep-linking work.
   "/admin-area": AdminHierarchyHome,

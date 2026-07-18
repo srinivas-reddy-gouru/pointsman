@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P6a — decision feed (prototype)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ground:#ffffff; --card:#ffffff; --fill:#f5f6f8; --fill-2:#eef0f3;
+    --primary:#3565f0; --primary-tint:#eef2fe; --primary-ink:#2348c9;
+    --text:#171a20; --text-2:#5b6270; --text-3:#9aa1ac;
+    --border:#e6e8ec; --border-2:#d6d9df;
+    --danger:#d1453b; --danger-tint:#fdecea; --danger-ink:#a5342c;
+    --success:#12855f;
+    --radius:8px;
+    --sonnet:#2563c9; --opus:#7c4dcc; --haiku:#0e8060; --gpt:#c2571f;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--ground);color:var(--text);font-family:'Geist',system-ui,-apple-system,sans-serif;line-height:1.5;-webkit-font-smoothing:antialiased;}
+  .mono{font-family:'Geist Mono','SF Mono',monospace;}
+  .wrap{max-width:1000px;margin:0 auto;padding:32px 24px 80px;}
+  h1{font-size:20px;font-weight:500;margin:0;}
+  .sub{font-size:13px;color:var(--text-3);}
+  .scope{font-size:13px;color:var(--text-2);display:inline-flex;align-items:center;gap:6px;margin-top:4px;}
+  .disc{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;}
+  .badge{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;padding:5px 11px;border-radius:var(--radius);}
+  .seg{display:inline-flex;gap:2px;background:var(--fill);padding:3px;border-radius:var(--radius);margin-top:16px;}
+  .seg button{all:unset;cursor:pointer;font-size:13px;padding:6px 13px;border-radius:6px;color:var(--text-2);}
+  .seg button[aria-pressed="true"]{background:var(--card);color:var(--text);box-shadow:0 1px 2px rgba(20,26,40,.06);}
+  .seg-note{font-size:12px;color:var(--text-3);margin-left:8px;display:inline-flex;align-items:center;gap:5px;}
+  .feed{margin-top:18px;border:1px solid var(--border);border-radius:12px;overflow:hidden;background:var(--card);}
+  .fhead{display:grid;grid-template-columns:70px 78px 1fr 56px 108px 128px;gap:12px;padding:10px 16px;border-bottom:1px solid var(--border);background:var(--fill);font-size:11.5px;color:var(--text-3);letter-spacing:.02em;}
+  .row{all:unset;cursor:pointer;display:grid;grid-template-columns:70px 78px 1fr 56px 108px 128px;gap:12px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--border);width:100%;}
+  .row:last-child{border-bottom:none;}
+  .row:hover{background:var(--fill);}
+  .row:focus-visible{outline:2px solid var(--primary);outline-offset:-2px;}
+  .arm{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .tt{font-size:11.5px;color:var(--text-2);background:var(--fill);padding:2px 8px;border-radius:var(--radius);text-align:center;}
+  .chip{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;padding:3px 9px;border-radius:var(--radius);}
+  .rc{display:inline-flex;align-items:center;gap:8px;justify-content:flex-end;}
+  .rc-bar{width:40px;height:4px;border-radius:2px;background:var(--fill-2);overflow:hidden;}
+  .rc-bar>span{display:block;height:100%;background:var(--success);}
+  .link-btn{all:unset;cursor:pointer;font-size:12.5px;color:var(--primary-ink);display:inline-flex;align-items:center;gap:5px;margin-top:16px;}
+  .empty{margin-top:12px;background:var(--fill);border-radius:12px;padding:24px 20px;text-align:center;}
+  .empty h3{font-size:15px;font-weight:500;margin:8px 0 4px;}
+  .empty p{font-size:12.5px;color:var(--text-2);max-width:440px;margin:0 auto;line-height:1.6;}
+  .backdrop{position:fixed;inset:0;background:rgba(20,26,40,.34);opacity:0;pointer-events:none;transition:opacity .18s;z-index:40;}
+  .backdrop.on{opacity:1;pointer-events:auto;}
+  .drawer{position:fixed;top:0;right:0;height:100vh;width:480px;max-width:92vw;background:var(--card);border-left:1px solid var(--border);transform:translateX(100%);transition:transform .2s ease;z-index:50;overflow-y:auto;}
+  .drawer.on{transform:translateX(0);}
+  .dhead{position:sticky;top:0;background:var(--card);border-bottom:1px solid var(--border);padding:16px 20px;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;}
+  .dclose{all:unset;cursor:pointer;color:var(--text-3);font-size:20px;line-height:1;padding:2px;}
+  .dclose:focus-visible{outline:2px solid var(--primary);outline-offset:2px;border-radius:4px;}
+  .dbody{padding:18px 20px 40px;}
+  .why-h{display:flex;align-items:center;gap:8px;margin-bottom:10px;}
+  .why-h .t{font-size:13.5px;font-weight:500;}
+  .cand{display:flex;align-items:center;gap:10px;padding:7px 0;}
+  .cand .nm{width:132px;flex:none;display:flex;align-items:center;gap:6px;font-size:12px;}
+  .comp{display:flex;align-items:center;gap:10px;padding:4px 0;}
+  .comp .cl{width:96px;flex:none;font-size:12px;color:var(--text-2);}
+  .comp .cbar{flex:1;height:6px;border-radius:3px;background:var(--fill-2);overflow:hidden;}
+  .comp .cv{width:36px;text-align:right;font-size:12px;}
+  .comp .cw{width:44px;text-align:right;font-size:11px;color:var(--text-3);}
+  .note{font-size:12px;color:var(--text-2);line-height:1.6;margin:8px 0 0;}
+  .divider{border-top:1px solid var(--border);margin:16px 0;}
+  .meta{display:flex;flex-wrap:wrap;gap:6px 16px;}
+  .meta span{font-size:11px;color:var(--text-3);}
+  code{font-family:'Geist Mono',monospace;font-size:.92em;}
+  @media (prefers-reduced-motion:reduce){.drawer,.backdrop{transition:none;}}
+  @media (max-width:680px){
+    .fhead,.row{grid-template-columns:58px 1fr 96px 108px;}
+    .fhead .h-task,.fhead .h-cand,.row .c-task,.row .c-cand{display:none;}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div>
+    <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;">
+      <h1>Decision feed</h1>
+      <span class="sub mono">GET /admin/ops/decisions</span>
+    </div>
+    <div class="scope"><span aria-hidden="true">&#128274;</span> Scope: org 7f3a…c21 · bandit-routed decisions only</div>
+    <div class="disc" id="disc"></div>
+    <div class="seg" id="seg" role="tablist" aria-label="Filter by provenance"></div>
+    <span class="seg-note"><span aria-hidden="true">&#9776;</span> task and algorithm also residual</span>
+  </div>
+
+  <div class="feed">
+    <div class="fhead">
+      <span>time</span><span class="h-task">task</span><span>chosen model</span><span class="h-cand">cands</span><span>provenance</span><span style="text-align:right;">reward</span>
+    </div>
+    <div id="rows"></div>
+  </div>
+
+  <button class="link-btn" id="emptyBtn"><span aria-hidden="true">&#128065;</span> Preview the static-strategy empty state</button>
+  <div class="empty" id="empty" hidden>
+    <div style="font-size:22px;color:var(--text-3);" aria-hidden="true">&#8709;</div>
+    <h3>Nothing to learn from yet</h3>
+    <p>Your traffic uses a static strategy, so there are no bandit-routed decisions to show. This view covers learning-routed traffic — switch a route to a bandit strategy to populate it.</p>
+  </div>
+</div>
+
+<div class="backdrop" id="backdrop"></div>
+<aside class="drawer" id="drawer" aria-label="Decision detail" aria-hidden="true">
+  <div class="dhead">
+    <div>
+      <div style="font-size:14px;font-weight:500;" id="dTitle">Decision</div>
+      <div class="sub mono" id="dSub" style="margin-top:2px;"></div>
+    </div>
+    <button class="dclose" id="dClose" aria-label="Close detail">&times;</button>
+  </div>
+  <div class="dbody" id="dBody"></div>
+</aside>
+
+<script>
+(function(){
+  var COMP_W = {latency:0.30, cost:0.20, explicit:0.30, length:0.20, error_penalty:1.0, judge:0.25};
+  var ARM = {'claude-sonnet-4-6':'var(--sonnet)','claude-opus-4-8':'var(--opus)','claude-haiku-4-5':'var(--haiku)','gpt-4o':'var(--gpt)'};
+  var PROV = {
+    posterior:{label:'exploit',bg:'var(--primary-tint)',fg:'var(--primary-ink)'},
+    exploration_floor:{label:'explore',bg:'#fbf0dc',fg:'#8a5300'},
+    uniform_prior:{label:'cold-start',bg:'#f0f1f4',fg:'#5b6270'}
+  };
+
+  var D = [
+    {id:'d1',ts:'14:32:07',task:'code',chosen:'claude-sonnet-4-6',provenance:'posterior',drew:0.83,reward:0.81,
+      posteriors:[{arm:'claude-sonnet-4-6',a:28,b:7,drew:0.83},{arm:'claude-opus-4-8',a:15,b:9,drew:0.71},{arm:'claude-haiku-4-5',a:9,b:14,drew:0.44},{arm:'gpt-4o',a:6,b:11,drew:0.39}],
+      components:{latency:0.90,cost:0.40,explicit:1.00,length:0.72}},
+    {id:'d2',ts:'14:31:58',task:'chat',chosen:'claude-opus-4-8',provenance:'posterior',drew:0.77,reward:null,
+      posteriors:[{arm:'claude-opus-4-8',a:19,b:8,drew:0.77},{arm:'claude-sonnet-4-6',a:22,b:11,drew:0.63},{arm:'claude-haiku-4-5',a:11,b:12,drew:0.48}],
+      components:null},
+    {id:'d3',ts:'14:31:44',task:'code',chosen:'claude-haiku-4-5',provenance:'exploration_floor',drew:0.44,reward:0.34,
+      posteriors:[{arm:'claude-haiku-4-5',a:9,b:14,drew:0.44},{arm:'claude-sonnet-4-6',a:28,b:7,drew:0.79},{arm:'claude-opus-4-8',a:15,b:9,drew:0.66}],
+      components:{latency:0.61,cost:0.88,explicit:0.10,length:0.44}},
+    {id:'d4',ts:'14:31:20',task:'extract',chosen:'gpt-4o',provenance:'posterior',drew:0.58,reward:0.00,
+      posteriors:[{arm:'gpt-4o',a:12,b:9,drew:0.58},{arm:'claude-sonnet-4-6',a:14,b:10,drew:0.55},{arm:'claude-haiku-4-5',a:7,b:8,drew:0.49}],
+      components:{error_penalty:0.00}},
+    {id:'d5',ts:'14:30:51',task:'summarize',chosen:'claude-sonnet-4-6',provenance:'uniform_prior',drew:0.50,reward:0.62,
+      posteriors:[{arm:'claude-sonnet-4-6',a:1,b:1,drew:0.50},{arm:'claude-opus-4-8',a:1,b:1,drew:0.41},{arm:'claude-haiku-4-5',a:1,b:1,drew:0.47}],
+      components:{latency:0.55,cost:0.70,length:0.60}},
+    {id:'d6',ts:'14:30:33',task:'code',chosen:'claude-sonnet-4-6',provenance:'posterior',drew:0.80,reward:0.78,
+      posteriors:[{arm:'claude-sonnet-4-6',a:27,b:7,drew:0.80},{arm:'claude-opus-4-8',a:15,b:9,drew:0.68},{arm:'gpt-4o',a:6,b:11,drew:0.36}],
+      components:{latency:0.84,cost:0.44,explicit:1.00,length:0.69}}
+  ];
+
+  function betaMean(a,b){return a/(a+b);}
+  function betaPath(a,b,w,h){
+    var N=48,xs=[],max=0;
+    for(var i=0;i<=N;i++){var x=i/N,xe=Math.min(Math.max(x,1e-4),1-1e-4);var d=Math.pow(xe,a-1)*Math.pow(1-xe,b-1);xs.push(d);if(d>max)max=d;}
+    if(max<=0)max=1;var pts=[];
+    for(var j=0;j<=N;j++){var px=(j/N)*w;var py=h-(xs[j]/max)*(h-2)-1;pts.push(px.toFixed(1)+','+py.toFixed(1));}
+    return 'M'+pts.join(' L');
+  }
+  function curve(p,chosen){
+    var w=128,h=34,stroke=chosen?'var(--sonnet)':'#b6bbc4',fill=chosen?'var(--primary-tint)':'transparent';
+    var mx=betaMean(p.a,p.b)*w,dx=p.drew*w,path=betaPath(p.a,p.b,w,h);
+    var s='<svg width="'+w+'" height="'+h+'" viewBox="0 0 '+w+' '+h+'" role="img" aria-label="belief for '+p.arm+'">';
+    if(chosen)s+='<path d="'+path+' L'+w+','+h+' L0,'+h+' Z" fill="'+fill+'" opacity="0.55"/>';
+    s+='<path d="'+path+'" fill="none" stroke="'+stroke+'" stroke-width="1.5"/>';
+    s+='<line x1="'+mx.toFixed(1)+'" y1="1" x2="'+mx.toFixed(1)+'" y2="'+h+'" stroke="'+stroke+'" stroke-width="1" stroke-dasharray="2 2" opacity="0.7"/>';
+    if(chosen)s+='<circle cx="'+dx.toFixed(1)+'" cy="4" r="2.5" fill="var(--sonnet)"/>';
+    return s+'</svg>';
+  }
+
+  function rewardCell(r){
+    if(r===null)return '<span class="rc"><span class="mono" style="font-size:15px;color:var(--text-3);">—</span><span style="font-size:11px;color:var(--text-3);">pending</span></span>';
+    if(r===0)return '<span class="rc"><span class="mono" style="font-size:15px;font-weight:500;color:var(--danger);">0.00</span><span style="font-size:11px;color:var(--danger);">failed</span></span>';
+    var pct=Math.round(r*100);
+    return '<span class="rc"><span class="rc-bar"><span style="width:'+pct+'%;"></span></span><span class="mono" style="font-size:15px;font-weight:500;">'+r.toFixed(2)+'</span></span>';
+  }
+
+  function rowHTML(d){
+    var pv=PROV[d.provenance];
+    return '<button class="row" data-id="'+d.id+'">'
+      +'<span class="mono" style="font-size:12px;color:var(--text-3);">'+d.ts+'</span>'
+      +'<span class="tt c-task">'+d.task+'</span>'
+      +'<span class="arm mono">'+d.chosen+'</span>'
+      +'<span class="c-cand" style="font-size:11.5px;color:var(--text-3);">from '+d.posteriors.length+'</span>'
+      +'<span><span class="chip" style="background:'+pv.bg+';color:'+pv.fg+';">'+pv.label+'</span></span>'
+      +'<span style="text-align:right;">'+rewardCell(d.reward)+'</span>'
+      +'</button>';
+  }
+
+  function detailHTML(d){
+    var pv=PROV[d.provenance];
+    var beliefRows=d.posteriors.map(function(p){
+      var ch=(p.arm===d.chosen),m=betaMean(p.a,p.b);
+      return '<div class="cand"><div class="nm">'+(ch?'<span style="color:var(--primary-ink);" aria-hidden="true">&#10003;</span>':'<span style="width:12px;display:inline-block;"></span>')
+        +'<span class="mono" style="color:'+(ch?'var(--text)':'var(--text-2)')+';">'+p.arm+'</span></div>'
+        +curve(p,ch)
+        +'<div class="mono" style="font-size:12px;color:var(--text-3);width:74px;flex:none;">β('+p.a+','+p.b+')</div>'
+        +'<div class="mono" style="font-size:12px;color:var(--text-2);width:52px;flex:none;">μ '+m.toFixed(2)+'</div></div>';
+    }).join('');
+    var note = d.provenance==='uniform_prior'
+      ? 'No belief yet for this workload — all arms sit at the flat β(1,1) prior, so the draw was effectively uniform.'
+      : (d.provenance==='exploration_floor'
+        ? 'The exploration floor forced a non-greedy pick: the router drew '+d.chosen+' even though its mean was not the highest, to keep learning.'
+        : 'The router sampled one draw per arm from its current belief and took the highest — '+d.chosen+' at '+d.drew.toFixed(2)+'.');
+    var belief='<div class="why-h"><span aria-hidden="true">&#9645;</span><span class="t">Why this model</span>'
+      +'<span class="chip" style="background:'+pv.bg+';color:'+pv.fg+';">'+pv.label+' · '+d.provenance+'</span></div>'
+      +beliefRows+'<p class="note">'+note+'</p>';
+
+    var reward;
+    if(d.components===null){
+      reward='<div class="why-h"><span aria-hidden="true">&#9203;</span><span class="t">Why this reward</span></div>'
+        +'<p class="note">Outcome has not landed yet. <code>reward_at IS NULL</code> — the decision is recorded, the reward UPDATE has not arrived. Shown as pending, never as a zero.</p>';
+    } else {
+      var keys=Object.keys(d.components);
+      var bars=keys.map(function(k){
+        var v=d.components[k],pct=Math.round(v*100),col=(k==='error_penalty')?'var(--danger)':'var(--primary)';
+        return '<div class="comp"><div class="cl">'+k+'</div><div class="cbar"><div style="height:100%;width:'+pct+'%;background:'+col+';"></div></div>'
+          +'<div class="cv mono">'+v.toFixed(2)+'</div><div class="cw mono">w '+(COMP_W[k]!==undefined?COMP_W[k].toFixed(2):'—')+'</div></div>';
+      }).join('');
+      var zero=d.reward===0;
+      var fnote = zero
+        ? 'The request failed, so <code>error_penalty</code> short-circuits the whole reward to a genuine 0.00 — a real settled value, not a pending gap.'
+        : 'Weighted mean over the components present. Absent components ('+['error_penalty','judge'].filter(function(c){return keys.indexOf(c)<0;}).join(', ')+') are not part of the average.';
+      reward='<div class="why-h"><span aria-hidden="true">&#9878;</span><span class="t">Why this reward</span></div>'
+        +bars
+        +'<div style="display:flex;align-items:center;justify-content:space-between;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">'
+        +'<span style="font-size:12px;color:var(--text-2);">reward = weighted mean</span>'
+        +'<span class="mono" style="font-size:15px;font-weight:500;color:'+(zero?'var(--danger)':'var(--text)')+';">'+d.reward.toFixed(2)+'</span></div>'
+        +'<p class="note">'+fnote+' Weights are read for this decision\'s tenant and labeled current — they reflect the active config, not necessarily the config at decision time.</p>';
+    }
+
+    var meta='<div class="meta"><span><code>candidates</code> '+d.posteriors.length+'</span>'
+      +'<span><code>propensity</code> '+(d.provenance==='uniform_prior'?(1/d.posteriors.length).toFixed(2):'null (posterior draw)')+'</span>'
+      +'<span><code>params_version</code> 412</span></div>';
+
+    return belief+'<div class="divider"></div>'+reward+'<div class="divider"></div>'+meta;
+  }
+
+  var rowsEl=document.getElementById('rows');
+  function render(list){
+    rowsEl.innerHTML = list.length ? list.map(rowHTML).join('')
+      : '<div style="padding:28px 16px;text-align:center;font-size:13px;color:var(--text-3);">No decisions match this filter in the window.</div>';
+    rowsEl.querySelectorAll('.row').forEach(function(b){b.addEventListener('click',function(){openDrawer(b.getAttribute('data-id'));});});
+  }
+
+  var drawer=document.getElementById('drawer'),backdrop=document.getElementById('backdrop');
+  function openDrawer(id){
+    var d=D.find(function(x){return x.id===id;});if(!d)return;
+    document.getElementById('dTitle').textContent=d.chosen;
+    document.getElementById('dSub').textContent=d.ts+' · '+d.task+' · '+d.id+'…9f';
+    document.getElementById('dBody').innerHTML=detailHTML(d);
+    drawer.classList.add('on');backdrop.classList.add('on');drawer.setAttribute('aria-hidden','false');
+    document.getElementById('dClose').focus();
+  }
+  function closeDrawer(){drawer.classList.remove('on');backdrop.classList.remove('on');drawer.setAttribute('aria-hidden','true');}
+  document.getElementById('dClose').addEventListener('click',closeDrawer);
+  backdrop.addEventListener('click',closeDrawer);
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeDrawer();});
+
+  var filters=[{k:'all',label:'All'},{k:'posterior',label:'Exploit'},{k:'exploration_floor',label:'Explore'},{k:'uniform_prior',label:'Cold-start'}];
+  var seg=document.getElementById('seg');
+  seg.innerHTML=filters.map(function(f,i){return '<button role="tab" data-k="'+f.k+'" aria-pressed="'+(i===0)+'">'+f.label+'</button>';}).join('');
+  seg.querySelectorAll('button').forEach(function(b){
+    b.addEventListener('click',function(){
+      var k=b.getAttribute('data-k');
+      seg.querySelectorAll('button').forEach(function(o){o.setAttribute('aria-pressed',String(o===b));});
+      render(k==='all'?D:D.filter(function(d){return d.provenance===k;}));
+    });
+  });
+
+  document.getElementById('disc').innerHTML=
+    '<span class="badge" style="background:#fbf0dc;color:#8a5300;"><span aria-hidden="true">&#9737;</span>25% sample · counts are estimates</span>'
+    +'<span class="badge" style="background:var(--danger-tint);color:var(--danger-ink);"><span aria-hidden="true">&#9888;</span>12 dropped this window (queue overflow)</span>'
+    +'<span class="badge" style="background:var(--fill);color:var(--text-2);"><span aria-hidden="true">&#8987;</span>orphan rewards discarded silently by design</span>';
+
+  var eb=document.getElementById('emptyBtn'),ep=document.getElementById('empty');
+  eb.addEventListener('click',function(){
+    var hidden=ep.hasAttribute('hidden');
+    if(hidden){ep.removeAttribute('hidden');eb.innerHTML='<span aria-hidden="true">&#128065;</span> Hide the empty state';}
+    else{ep.setAttribute('hidden','');eb.innerHTML='<span aria-hidden="true">&#128065;</span> Preview the static-strategy empty state';}
+  });
+
+  render(D);
+})();
+</script>
+</body>
+</html>

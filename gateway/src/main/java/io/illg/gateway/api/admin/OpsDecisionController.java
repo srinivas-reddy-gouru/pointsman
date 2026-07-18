@@ -1,0 +1,115 @@
+package io.illg.gateway.api.admin;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+import io.illg.gateway.api.admin.OpsDecisionQueryService.DecisionPage;
+import io.illg.gateway.api.admin.OpsDecisionQueryService.DecisionRow;
+import io.illg.gateway.tenancy.GatewayUserPrincipal;
+import io.illg.gateway.tenancy.Role;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * P6a — {@code GET /admin/ops/decisions}: the learning feed's data plane. One routing decision per
+ * row from {@code decision_log}, newest first, with the belief snapshot + reward breakdown the
+ * detail drawer renders. DISPLAY-ONLY — the propensity log is analytics, never operational state.
+ *
+ * <p><b>Scoping (Ruling A + M-CROSS-ORG-ISOLATION)</b>: an ADMIN reads all decisions — including
+ * the null-tenant static-strategy rows (an operator auditing all routing wants them) — or narrows
+ * with {@code ?org=}. A TENANT_ADMIN/VIEWER is pinned to their own {@code principal.orgId}
+ * (server-injected; a client-supplied {@code org} is ignored), which naturally scopes to
+ * bandit-routed traffic: static rows carry no tenant, and a tenant on a static strategy sees the
+ * designed empty state, not silently-dropped rows.
+ *
+ * <p><b>Disclosures (Ruling C — hard requirements)</b>: the page carries {@code sample_rate}
+ * (below 1.0 the table is a sample and counts are estimates) and {@code dropped_total} (the
+ * bounded-writer's counted drops, CUMULATIVE SINCE BOOT — the counter has no window, and the UI
+ * labels it that way rather than inventing one).
+ */
+@RestController
+@RequestMapping("/admin/ops")
+public class OpsDecisionController {
+
+    private static final Set<String> PROVENANCES = Set.of("posterior", "exploration_floor", "uniform_prior");
+    private static final Set<String> STRATEGIES = Set.of("bandit", "lints");
+
+    private final OpsDecisionQueryService query;
+    private final MeterRegistry meters;
+    private final double sampleRate;
+
+    public OpsDecisionController(OpsDecisionQueryService query, MeterRegistry meters,
+                                 @Value("${illg.decision-log.sample-rate:1.0}") double sampleRate) {
+        this.query = query;
+        this.meters = meters;
+        this.sampleRate = sampleRate;
+    }
+
+    @GetMapping("/decisions")
+    public DecisionFeedResponse decisions(
+            @RequestParam(required = false) String provenance,
+            @RequestParam(name = "task_type", required = false) String taskType,
+            @RequestParam(required = false) String strategy,
+            @RequestParam(required = false) UUID org,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "" + AdminPaging.DEFAULT_PAGE_SIZE) int size) {
+
+        // Whitelist the structural filters — an unknown value falls to "no filter", never into SQL.
+        String prov = provenance != null && PROVENANCES.contains(provenance) ? provenance : null;
+        String strat = strategy != null && STRATEGIES.contains(strategy) ? strategy : null;
+        String task = taskType != null && !taskType.isBlank() ? taskType.trim() : null;
+        int boundedPage = Math.max(0, page);
+        int boundedSize = Math.min(Math.max(1, size), AdminPaging.MAX_PAGE_SIZE);
+
+        DecisionPage result = query.page(resolveOrgScope(org), prov, task, strat, boundedPage, boundedSize);
+        return new DecisionFeedResponse(result.items(), result.page(), result.size(),
+                result.totalItems(), result.totalPages(),
+                new Disclosures(sampleRate, droppedTotal()));
+    }
+
+    /** The isolation chokepoint — identical to 3b's: ADMIN cross-tenant (or explicit narrow), others pinned. */
+    private UUID resolveOrgScope(UUID clientOrg) {
+        GatewayUserPrincipal actor = principal();
+        if (actor == null) {
+            throw new AccessDeniedException("unauthenticated");
+        }
+        if (actor.getRole() == Role.ADMIN) {
+            return clientOrg;
+        }
+        return actor.getOrgId();              // server-injected; a client-supplied org is ignored
+    }
+
+    /** The bounded-writer's counted drops, summed across reason tags. Cumulative since boot. */
+    private long droppedTotal() {
+        return (long) meters.find("gateway.decision_log.dropped").counters().stream()
+                .mapToDouble(io.micrometer.core.instrument.Counter::count).sum();
+    }
+
+    private static GatewayUserPrincipal principal() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.getPrincipal() instanceof GatewayUserPrincipal p ? p : null;
+    }
+
+    // ── wire shapes ──────────────────────────────────────────────────────────────
+
+    public record Disclosures(
+            @JsonProperty("sample_rate") double sampleRate,
+            @JsonProperty("dropped_total") long droppedTotal) { }
+
+    public record DecisionFeedResponse(
+            List<DecisionRow> items,
+            int page,
+            int size,
+            @JsonProperty("total_items") long totalItems,
+            @JsonProperty("total_pages") int totalPages,
+            Disclosures disclosures) { }
+}
