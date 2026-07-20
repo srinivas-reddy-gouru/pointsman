@@ -96,6 +96,8 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Learning", path: "/observe/learning" },
       // P6b: what the router believes right now, per workload — the in-memory registry read.
       { label: "Belief state", path: "/observe/belief" },
+      // P6c: the time view — share-of-traffic, settled-only reward, and the explore/exploit mix.
+      { label: "Convergence", path: "/observe/convergence" },
     ],
   },
   {

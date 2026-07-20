@@ -2,6 +2,7 @@ import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, CircleDot, Hourglass } from "lucide-react";
 import { PaginatedTable, type Column } from "@/components/hierarchy/PaginatedTable";
+import { Banner } from "@/components/observe/banners";
 import { RewardCell, ProvenanceChip } from "@/components/observe/reward";
 import { DecisionDetail } from "@/components/observe/DecisionDetail";
 import { useAuth } from "@/auth/AuthContext";
@@ -133,16 +134,7 @@ function Disclosures({ sampleRate, dropped }: { sampleRate: number; dropped: num
   );
 }
 
-function Banner({ tone, icon, children }: { tone: "warn" | "danger" | "mute"; icon: React.ReactNode; children: React.ReactNode }) {
-  const cls = tone === "warn" ? "bg-warn/12 text-[#9a6516]"
-    : tone === "danger" ? "bg-danger/10 text-danger"
-    : "bg-surface text-ink-soft";
-  return (
-    <span className={cn("inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-medium", cls)}>
-      {icon}{children}
-    </span>
-  );
-}
+// Banner extracted to components/observe/banners.tsx (P6c reuses the same disclosure vocabulary).
 
 /** The designed static-strategy empty state — "nothing to learn from yet", not an empty table. */
 function EmptyState({ isOperator }: { isOperator: boolean }) {
