@@ -444,12 +444,57 @@ public class ModelRouter {
     private io.illg.gateway.exception.AllModelsUnavailableException exhausted(
             FallbackLadder.LadderState ladder, io.illg.gateway.api.RouteDirectives dirs,
             Throwable lastFailure) {
+        // The 503 tells the CALLER which models were attempted (X-Attempted-Models + error.details),
+        // but until now nothing told the OPERATOR why the ladder ran out. On a real outage that is the
+        // first question asked, and the answer was only reconstructable by correlating per-rung logs.
+        // One WARN at the single point every exhaustion funnels through closes that gap.
+        // WARN, not ERROR: an exhausted ladder is a real 503 but an EXPECTED shape when upstreams are
+        // down — ERROR here would cry wolf through every provider outage.
+        log.warn("[ladder-exhausted] every candidate failed — attempted={} deployments={} terminalCause={}",
+                ladder.attemptedModels(), ladder.attemptedDeployments(), describeFailureChain(lastFailure));
+
         int retryAfter = fallbackLadder.retryAfterSeconds();
         return dirs.consistency()
                 ? io.illg.gateway.exception.AllModelsUnavailableException.consistency(
                         ladder.primary().model(), ladder.attemptedDeployments(), retryAfter, lastFailure)
                 : io.illg.gateway.exception.AllModelsUnavailableException.exhausted(
                         ladder.attemptedModels(), retryAfter, lastFailure);
+    }
+
+    /**
+     * A one-line, bounded description of the terminal failure behind an exhausted ladder.
+     *
+     * <p><b>Secret safety (invariant #5 — redact by default).</b> Only {@link
+     * io.illg.gateway.exception.GatewayException} messages are printed verbatim: those are FIXED and
+     * sanitized at mapping time by construction — {@code UpstreamAuthException} exists precisely
+     * because a provider's 401 body embeds a partially-redacted key fragment that must never be
+     * echoed. For every other throwable the CLASS NAME is logged and the message is DROPPED, because
+     * a raw upstream exception can carry the provider's response body verbatim. Never widen this to
+     * {@code t.getMessage()} unconditionally.
+     *
+     * <p>Depth-bounded (and self-reference guarded) so a pathological cause chain cannot produce an
+     * unbounded log line.
+     */
+    private static String describeFailureChain(Throwable failure) {
+        if (failure == null) {
+            return "none-recorded";
+        }
+        StringBuilder chain = new StringBuilder();
+        Throwable t = failure;
+        for (int depth = 0; t != null && depth < 5; depth++) {
+            if (depth > 0) {
+                chain.append(" <- ");
+            }
+            chain.append(t.getClass().getSimpleName());
+            if (t instanceof io.illg.gateway.exception.GatewayException) {
+                chain.append('(').append(t.getMessage()).append(')');   // fixed + sanitized by construction
+            }
+            if (t.getCause() == t) {
+                break;
+            }
+            t = t.getCause();
+        }
+        return chain.toString();
     }
 
     private static RuntimeException asRuntime(Throwable t) {

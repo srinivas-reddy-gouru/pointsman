@@ -76,7 +76,39 @@ class StreamingErrorEventTest {
     @Autowired
     TestRestTemplate restTemplate;
 
+    @Autowired
+    io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry circuitBreakers;
+
+    @Autowired
+    io.illg.gateway.routing.CooldownCache cooldownCache;
+
     private final ObjectMapper json = new ObjectMapper();
+
+    /**
+     * Resilience state is SHARED SINGLETON state within this class's Spring context, and these tests
+     * deliberately make providers fail — {@code upstream401…} fails EVERY ladder rung on purpose. Those
+     * failures feed the circuit breakers (a 5xx/4xx pattern trips the breaker; {@code cooldownsProvider()}
+     * covers only 429s, so cooldowns are belt-and-braces here). Left unreset, an opened breaker outlives
+     * the method that opened it — {@code wait-duration-in-open-state} is 10s — and the NEXT method in this
+     * class exhausts the ladder and sees {@code all_allowed_models_unavailable} instead of its own stub.
+     *
+     * <p>This is the established idiom (LadderIntegrationTest, TraceTruthTest, GoldenMetricsTest,
+     * ObservabilityO1SpanTest, ProviderSpanSemConvTest, …); this class was an omission from it. Pinned by
+     * {@link ResilienceStateIsolationTest}.
+     *
+     * <p><b>NOT the fix for this class's rare full-estate flake (KI-1).</b> That flake is NOT
+     * breaker-caused: every test class gets its OWN CircuitBreakerRegistry (proven by an identity
+     * experiment — 8 classes, 8 distinct identity hashes), so nothing can leak IN from a predecessor;
+     * and this class runs green standalone, which refutes leakage from WITHIN. This reset is
+     * convention-consistency and defence-in-depth against a real-but-separate hazard. The open issue,
+     * with the full elimination history, is {@code docs/known-issues.md} → KI-1.
+     */
+    @org.junit.jupiter.api.BeforeEach
+    void resetSharedResilienceState() {
+        circuitBreakers.getAllCircuitBreakers()
+                .forEach(io.github.resilience4j.circuitbreaker.CircuitBreaker::reset);
+        cooldownCache.clearAll();
+    }
 
     @Test
     void midStreamFailureDeliversAnInBandErrorEventAndNoDone() throws Exception {
