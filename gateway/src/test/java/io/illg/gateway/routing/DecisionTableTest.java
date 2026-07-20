@@ -162,6 +162,13 @@ class DecisionTableTest {
             ok("09 duplicate collapse: successor also granted directly",
                     retiredPair(), ScopeChainFixture.chain().key("m-old", "m-new"),
                     "m-old", "m-new", "retired->successor"),
+            // N-1: an ALIAS of the retired model must reach the successor exactly like the canonical
+            // id (row 08). Pre-fix, successorOf() read models().get(requested) RAW — the alias never
+            // resolved, so the same retired model 403'd or redirected depending only on which NAME the
+            // caller used. Mutation: make successorOf() read raw again → this row reddens.
+            ok("09b N-1: alias of the retired model serves the successor like its canonical id",
+                    retiredPairWithAlias(), ScopeChainFixture.chain().key("m-old"),
+                    "m-old-nick", "m-new", "retired->successor"),
 
             // ═══ Row 5 — RETIRED without applicable successor ═══
             err("10 all-retired key → 403 all_allowed_models_retired",
@@ -354,6 +361,14 @@ class DecisionTableTest {
         return RegistryFixture.registry()
                 .model("m-new").family("m-fam")
                 .model("m-old").lifecycle(Lifecycle.RETIRED).successor("m-new").family("m-fam")
+                .done();
+    }
+
+    /** N-1: the retired pair with an alias on the RETIRED model — the name shape that used to 403. */
+    private static RegistryFixture retiredPairWithAlias() {
+        return RegistryFixture.registry()
+                .model("m-new").family("m-fam")
+                .model("m-old").alias("m-old-nick").lifecycle(Lifecycle.RETIRED).successor("m-new").family("m-fam")
                 .done();
     }
 

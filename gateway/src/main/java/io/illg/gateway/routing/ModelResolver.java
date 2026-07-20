@@ -277,9 +277,21 @@ public class ModelResolver {
         return List.copyOf(chain);
     }
 
-    /** The requested name's one-hop successor when the name is a RETIRED catalog model. */
+    /**
+     * The requested name's one-hop successor when the name — canonical id OR alias — is a RETIRED
+     * catalog model.
+     *
+     * <p>N-1: this used to read {@code snapshot.models().get(requested)} RAW, while every other
+     * lifecycle read goes through the alias-resolving {@link RegistrySnapshot#entry}. The result was
+     * the same retired model producing two different outcomes depending only on which NAME the caller
+     * used: the canonical id redirected to the successor, its alias fell through to a 403 (whose
+     * message even alias-resolved — the ladder knew the alias, the redirect didn't). {@code entry()}
+     * is exactly {@code models.get(resolve(idOrAlias))}, so this reuses the ONE alias resolution
+     * rather than duplicating it. No over-redirect is possible: an alias of an ACTIVE model resolves
+     * at ladder step 2 before this runs, and a non-RETIRED entry returns null here regardless.
+     */
     private static String successorOf(String requested, RegistrySnapshot snapshot) {
-        RegistrySnapshot.ModelEntry entry = snapshot.models().get(requested);
+        RegistrySnapshot.ModelEntry entry = snapshot.entry(requested);
         if (entry == null || entry.lifecycle() != Lifecycle.RETIRED) {
             return null;
         }
