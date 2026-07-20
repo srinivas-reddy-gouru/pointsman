@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { betaMean } from "@/lib/decisions";
+import { betaMean, betaPath } from "@/lib/beta";
 
 /**
  * P6a — the client-side Beta(α,β) density curve. The router's belief about one arm's reward rate,
@@ -41,24 +41,5 @@ export function BetaCurve({ a, b, drew, chosen = false, width = 132, height = 34
   );
 }
 
-/** Sample the (unnormalized) Beta density on a grid, scale to the box height. Endpoints clamped off 0/1
- *  so the a<1 / b<1 singularities don't blow up the curve. */
-function betaPath(a: number, b: number, w: number, h: number): string {
-  const N = 48;
-  const ys: number[] = [];
-  let max = 0;
-  for (let i = 0; i <= N; i++) {
-    const x = Math.min(Math.max(i / N, 1e-4), 1 - 1e-4);
-    const d = Math.pow(x, a - 1) * Math.pow(1 - x, b - 1);
-    ys.push(d);
-    if (d > max) max = d;
-  }
-  if (max <= 0) max = 1;
-  const pts: string[] = [];
-  for (let j = 0; j <= N; j++) {
-    const px = (j / N) * w;
-    const py = h - (ys[j] / max) * (h - 2) - 1;
-    pts.push(`${px.toFixed(1)},${py.toFixed(1)}`);
-  }
-  return "M" + pts.join(" L");
-}
+// The density/path math lives in @/lib/beta — shared verbatim with P6b's overlay, so the single-arm
+// curve and the overlaid distributions can never drift apart.

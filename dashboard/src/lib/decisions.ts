@@ -82,7 +82,6 @@ export const decisions = {
   list: (p: DecisionParams = {}) => api<DecisionPage>(`/admin/ops/decisions${qs(p)}`),
 };
 
-/** The posterior mean of a Beta(a,b) — the arm's current believed reward rate. */
-export function betaMean(a: number, b: number): number {
-  return a + b > 0 ? a / (a + b) : 0.5;
-}
+/** The posterior mean of a Beta(a,b). Re-exported from @/lib/beta (P6b lifted the belief math into
+ *  one shared module); existing P6a imports keep working unchanged. */
+export { betaMean } from "@/lib/beta";

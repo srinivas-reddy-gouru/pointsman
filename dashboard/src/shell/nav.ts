@@ -94,6 +94,8 @@ export const NAV_SECTIONS: NavSection[] = [
       // P6a: the bandit decision feed — org-labeled (the tenant column is the org), so every role sees
       // their own learning-routed decisions; an operator sees cross-tenant.
       { label: "Learning", path: "/observe/learning" },
+      // P6b: what the router believes right now, per workload — the in-memory registry read.
+      { label: "Belief state", path: "/observe/belief" },
     ],
   },
   {
