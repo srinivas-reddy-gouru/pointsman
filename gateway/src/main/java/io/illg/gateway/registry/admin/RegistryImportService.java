@@ -61,12 +61,21 @@ public class RegistryImportService {
     public record FieldChange(Object from, Object to) { }
 
     public record PlanEntry(String kind, String key, Action action,
-                            Map<String, FieldChange> diff, String message, String suggestion) {
+                            Map<String, FieldChange> diff, String message, String suggestion,
+                            /** N-2a: successor-narrowing warnings, visible in the plan BEFORE apply —
+                             *  the same single derivation the read view and write response use.
+                             *  Null when none (additive wire field; the C2 wizard render is N-2b). */
+                            List<String> warnings) {
         static PlanEntry ok(String kind, String key, Action action, Map<String, FieldChange> diff) {
-            return new PlanEntry(kind, key, action, diff == null || diff.isEmpty() ? null : diff, null, null);
+            return ok(kind, key, action, diff, null);
+        }
+        static PlanEntry ok(String kind, String key, Action action, Map<String, FieldChange> diff,
+                            List<String> warnings) {
+            return new PlanEntry(kind, key, action, diff == null || diff.isEmpty() ? null : diff, null, null,
+                    warnings == null || warnings.isEmpty() ? null : warnings);
         }
         static PlanEntry error(String kind, String key, String message, String suggestion) {
-            return new PlanEntry(kind, key, Action.ERROR, null, message, suggestion);
+            return new PlanEntry(kind, key, Action.ERROR, null, message, suggestion, null);
         }
     }
 
@@ -242,7 +251,11 @@ public class RegistryImportService {
                         : modelDiff(fm.existing(), fm.req());
                 Action action = fm.existing() == null ? Action.CREATE
                         : diff.isEmpty() ? Action.UNCHANGED : Action.UPDATE;
-                entries.add(PlanEntry.ok("model", fm.key(), action, diff));
+                // N-2a: derive against the POST-APPLY union (ghosts included), so a narrowing edge is
+                // visible in the plan before the operator commits it — same derivation as every door.
+                entries.add(PlanEntry.ok("model", fm.key(), action, diff,
+                        RegistryAdminService.narrowingFor(modelUnion.get(fm.key()),
+                                List.copyOf(modelUnion.values()))));
             } catch (AdminException bad) {
                 entries.add(PlanEntry.error("model", fm.key(), bad.getMessage(), suggestFor(bad.getMessage())));
             }

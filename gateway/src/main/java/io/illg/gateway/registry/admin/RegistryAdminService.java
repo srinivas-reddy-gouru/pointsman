@@ -66,7 +66,35 @@ public class RegistryAdminService {
     @Transactional(readOnly = true)
     public List<RegistryModelResponse> list() {
         Map<UUID, String> names = providerNames();
-        return models.findAll().stream().map(m -> RegistryModelResponse.of(m, names)).toList();
+        List<RegistryModel> all = models.findAll();
+        return all.stream()
+                .map(m -> RegistryModelResponse.of(m, names.get(m.getProviderId()), narrowingFor(m, all)))
+                .toList();
+    }
+
+    /**
+     * N-2a: the successor-narrowing warnings for one row — non-empty only when the row is RETIRED
+     * with a resolvable successor that fails to cover its claims. Derived (never stored) via the
+     * single {@link SuccessorNarrowing} derivation, so the read view, the write response, and the
+     * import plan all speak the identical warning for the same edge, regardless of which door
+     * created it.
+     */
+    static List<String> narrowingFor(RegistryModel row, List<RegistryModel> all) {
+        if (row.getLifecycle() != io.illg.gateway.registry.Lifecycle.RETIRED
+                || row.getSuccessorModel() == null) {
+            return List.of();
+        }
+        RegistryModel successor = all.stream()
+                .filter(m -> row.getSuccessorModel().equals(m.getModelId()))
+                .findFirst().orElse(null);
+        if (successor == null) {
+            return List.of();   // dangling edge — REQ-REG-03/04's territory, not a capability fact
+        }
+        return io.illg.gateway.registry.SuccessorNarrowing.derive(
+                io.illg.gateway.registry.CapabilityVector.parse(
+                        row.getCapabilities(), row.getContextWindow(), row.getMaxOutput()),
+                io.illg.gateway.registry.CapabilityVector.parse(
+                        successor.getCapabilities(), successor.getContextWindow(), successor.getMaxOutput()));
     }
 
     @Transactional
@@ -123,7 +151,8 @@ public class RegistryAdminService {
         auditor.record(action, "registry_model", row.getId(), detail(row, providerName, version));
         reloadLocalAfterCommit();
         publisher.ifPresent(p -> p.publishChanged(version));
-        return RegistryModelResponse.of(row, providerName);
+        // N-2a: the write-response courtesy (D-S2-4 mirror) — same derivation as the read view.
+        return RegistryModelResponse.of(row, providerName, narrowingFor(row, models.findAll()));
     }
 
     private void reloadLocalAfterCommit() {
