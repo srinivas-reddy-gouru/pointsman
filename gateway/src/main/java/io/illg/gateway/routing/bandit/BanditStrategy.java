@@ -78,11 +78,33 @@ public class BanditStrategy implements RoutingStrategy {
     private final java.util.concurrent.atomic.AtomicBoolean servingBlind =
             new java.util.concurrent.atomic.AtomicBoolean(false);
 
+    /**
+     * Ruling T — the randomness seam, the twin of {@link LinTSStrategy}'s (the identical latent
+     * shape was found while building that seam: three ambient {@code ThreadLocalRandom.current()}
+     * sites, no injection point). A SUPPLIER, not a held instance — ThreadLocalRandom is
+     * per-thread-per-use by contract. The Spring constructor defaults to
+     * {@code ThreadLocalRandom::current}: production draws are call-for-call identical to the
+     * inline calls this replaces. Seamed for structural consistency + provable production
+     * invariance — Thompson's tests never flaked, so its pin proves the seeded draw is
+     * deterministic (the seam works), not a reproduction of a break that never happened.
+     */
+    private final java.util.function.Supplier<java.util.random.RandomGenerator> rng;
+
+    @org.springframework.beans.factory.annotation.Autowired
     public BanditStrategy(BanditParametersRegistry parameters, WeightedRandomStrategy fallback,
                           MeterRegistry meters, io.illg.gateway.routing.DecisionLogger decisionLogger,
                           ExplorationProperties exploration,
                           @org.springframework.beans.factory.annotation.Value(
                                   "${illg.routing.deprecated-weight-penalty:0.5}") double deprecatedPenalty) {
+        this(parameters, fallback, meters, decisionLogger, exploration, deprecatedPenalty,
+                ThreadLocalRandom::current);
+    }
+
+    public BanditStrategy(BanditParametersRegistry parameters, WeightedRandomStrategy fallback,
+                          MeterRegistry meters, io.illg.gateway.routing.DecisionLogger decisionLogger,
+                          ExplorationProperties exploration, double deprecatedPenalty,
+                          java.util.function.Supplier<java.util.random.RandomGenerator> rng) {
+        this.rng = rng;
         this.parameters = parameters;
         this.fallback = fallback;
         this.decisionLogger = decisionLogger;
@@ -144,8 +166,8 @@ public class BanditStrategy implements RoutingStrategy {
             RouteCandidate chosen;
             String tenant = context.tenantId();
             if (exploration != null
-                    && ThreadLocalRandom.current().nextDouble() < exploration.floorFor(tenant)) {
-                chosen = candidates.get(ThreadLocalRandom.current().nextInt(candidates.size()));
+                    && rng.get().nextDouble() < exploration.floorFor(tenant)) {
+                chosen = candidates.get(rng.get().nextInt(candidates.size()));
                 floorDecisions.increment();
                 String decisionId = UUID.randomUUID().toString();
                 if (decisionLogger != null) {
@@ -162,7 +184,7 @@ public class BanditStrategy implements RoutingStrategy {
             // REQ-S7-02: DEPRECATED arms carry a selection weight (< 1) applied AROUND the parity-tested
             // draw — deprioritized, never excluded, and the posterior is never touched (REQ-S7-01).
             ThompsonSampling.Selection selection = ThompsonSampling.select(
-                    ThreadLocalRandom.current(), armIds,
+                    rng.get(), armIds,
                     arm -> params == null ? Beta.UNIFORM : params.betaFor(samplingKey, arm),
                     DeprecationPenalty.selectionWeight(candidates, deprecatedPenalty));
 

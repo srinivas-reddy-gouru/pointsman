@@ -21,6 +21,14 @@ import static org.mockito.Mockito.mock;
  * R5 acceptance 1 at the strategy level: LinTS explores stochastically over comparable arms,
  * carries the 1c provenance vocabulary (posterior vs uniform_prior cold start), mints
  * reward-correlatable ids, and is pure opt-in.
+ *
+ * <p><b>Ruling T — DETERMINISTIC via the randomness seam.</b> These assertions used to ride an
+ * unseeded {@code ThreadLocalRandom} — the posterior-dominance check was a 300-draw statistical
+ * threshold that failed the estate on a genuine tail (157 &gt; 160 expected, ~1-in-4 runs). A test
+ * whose pass/fail rides the RNG's mood tests the RNG, not the code. The strategy now takes a
+ * {@code Supplier<RandomGenerator>}; this test seeds it, so the pick counts are CONSTANTS and the
+ * dominance assertion is exact. The proof the pin asserts real behavior (not just whatever the
+ * seed produces): swap the arms' published θ so B dominates → the exact count reddens on demand.
  */
 class LinTSStrategyTest {
 
@@ -32,8 +40,11 @@ class LinTSStrategyTest {
     private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
     private final BanditParametersRegistry parameters =
             new BanditParametersRegistry(mock(PolicyClient.class), meters);
+    /** One seeded generator per test instance (JUnit re-instantiates per method) — deterministic draws. */
+    private final java.util.Random seeded = new java.util.Random(42);
     private final LinTSStrategy strategy =
-            new LinTSStrategy(parameters, new WeightedRandomStrategy(), meters, null, 0.5, 0.5);
+            new LinTSStrategy(parameters, new WeightedRandomStrategy(), meters, null, 0.5, 0.5,
+                    () -> seeded);
 
     @Test
     void coldStartSamplesThePriorWithUniformPriorProvenance() {
@@ -70,7 +81,10 @@ class LinTSStrategyTest {
                 aPicks++;
             }
         }
-        assertThat(aPicks).isGreaterThan(160);                  // the better arm dominates…
+        assertThat(aPicks)
+                .as("seed-42 CONSTANT — deterministic dominance (A's θ strictly better); the θ-swap "
+                        + "mutation (B dominates) reddens this exactly, as does any ambient-RNG regression")
+                .isEqualTo(190);
         assertThat(picked).contains(B.id());                    // …but LinTS still explores B
     }
 }

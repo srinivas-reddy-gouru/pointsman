@@ -49,11 +49,31 @@ public class LinTSStrategy implements RoutingStrategy {
     private final double deprecatedPenalty;
     private final Counter posteriorDecisions;
     private final Counter uniformPriorDecisions;
+    /**
+     * Ruling T — the randomness seam, completing the pattern the math layer already documents
+     * ({@link LinTSSampling#select} takes a {@link java.util.random.RandomGenerator}; "production
+     * passes ThreadLocalRandom.current()"). A SUPPLIER, not a held instance: ThreadLocalRandom is
+     * per-thread-per-use by contract — holding one instance would silently break the production
+     * path's thread-safety while every test stayed green. The Spring constructor defaults to
+     * {@code ThreadLocalRandom::current}, so the production draw is call-for-call identical to the
+     * inline call it replaces; tests inject a seeded generator and become deterministic.
+     */
+    private final java.util.function.Supplier<java.util.random.RandomGenerator> rng;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public LinTSStrategy(BanditParametersRegistry parameters, WeightedRandomStrategy fallback,
                          MeterRegistry meters, io.illg.gateway.routing.DecisionLogger decisionLogger,
                          @Value("${illg.bandit.lints.v:0.5}") double v,
                          @Value("${illg.routing.deprecated-weight-penalty:0.5}") double deprecatedPenalty) {
+        this(parameters, fallback, meters, decisionLogger, v, deprecatedPenalty,
+                ThreadLocalRandom::current);
+    }
+
+    public LinTSStrategy(BanditParametersRegistry parameters, WeightedRandomStrategy fallback,
+                         MeterRegistry meters, io.illg.gateway.routing.DecisionLogger decisionLogger,
+                         double v, double deprecatedPenalty,
+                         java.util.function.Supplier<java.util.random.RandomGenerator> rng) {
+        this.rng = rng;
         this.parameters = parameters;
         this.fallback = fallback;
         this.decisionLogger = decisionLogger;
@@ -94,7 +114,7 @@ public class LinTSStrategy implements RoutingStrategy {
             List<String> armIds = candidates.stream().map(RouteCandidate::id).toList();
             // REQ-S7-02: DEPRECATED arms carry a selection penalty (additive in log-space for the
             // unbounded LinTS score) applied AROUND the parity-tested draw — the state is never touched.
-            String chosenId = LinTSSampling.select(ThreadLocalRandom.current(), armIds, published, x, v,
+            String chosenId = LinTSSampling.select(rng.get(), armIds, published, x, v,
                     DeprecationPenalty.selectionWeight(candidates, deprecatedPenalty));
             RouteCandidate chosen = candidates.stream()
                     .filter(c -> c.id().equals(chosenId))

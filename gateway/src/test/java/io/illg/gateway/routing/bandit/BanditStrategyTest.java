@@ -229,4 +229,48 @@ class BanditStrategyTest {
             banditLog.detachAppender(captured);
         }
     }
+    // ── Ruling T: the randomness seam ─────────────────────────────────────────
+
+    /**
+     * Ruling T — proves the SEAM works, deliberately NOT a flake reproduction (Thompson's tests
+     * never flaked; it is seamed as the proven-identical twin of LinTS's gap). Two identically
+     * seeded strategies must produce the IDENTICAL decision sequence across all three draw sites —
+     * the exploration-floor gate, the floor's uniform pick, and the posterior sampling. Any ambient
+     * randomness left behind any of the three breaks the equality.
+     */
+    @Test
+    void identicallySeededStrategiesProduceIdenticalDecisionSequences() {
+        // OVERLAPPING posteriors — deliberately, and load-bearing: with strongly separated Betas
+        // the posterior draw picks the same winner regardless of RNG, and this pin went GREEN under
+        // a seam-revert mutation of the sampling site (proven weak, then fixed). Near-50/50 Betas
+        // make every draw site's randomness drive the sequence, so ambient RNG at ANY of the three
+        // sites diverges the two sequences almost surely within 200 picks.
+        parameters.swap(new BanditParameters(1, Map.of(
+                "tenant-1:chat", Map.of(A.id(), new Beta(6, 5), B.id(), new Beta(5, 6))),
+                System.currentTimeMillis()));
+
+        java.util.Random seedOne = new java.util.Random(7);
+        java.util.Random seedTwo = new java.util.Random(7);
+        // floor 0.3 so the floor gate + uniform floor pick draw on every iteration too
+        BanditStrategy first = new BanditStrategy(parameters, new WeightedRandomStrategy(),
+                meters, null, new ExplorationProperties(0.3, null), 0.5, () -> seedOne);
+        BanditStrategy second = new BanditStrategy(parameters, new WeightedRandomStrategy(),
+                meters, null, new ExplorationProperties(0.3, null), 0.5, () -> seedTwo);
+
+        java.util.List<String> firstSeq = new java.util.ArrayList<>();
+        java.util.List<String> secondSeq = new java.util.ArrayList<>();
+        for (int i = 0; i < 200; i++) {
+            RoutingDecision d1 = first.select(CTX, List.of(A, B));
+            RoutingDecision d2 = second.select(CTX, List.of(A, B));
+            firstSeq.add(d1.candidate().id() + "|" + d1.provenance());
+            secondSeq.add(d2.candidate().id() + "|" + d2.provenance());
+        }
+        assertThat(firstSeq)
+                .as("same seed ⇒ same draws at ALL THREE seam sites (floor gate, floor pick, sampling)")
+                .containsExactlyElementsOf(secondSeq);
+        // sanity: the sequence genuinely exercises both provenance paths under floor 0.3
+        assertThat(firstSeq.stream().anyMatch(s -> s.endsWith(BanditStrategy.PROVENANCE_EXPLORATION_FLOOR))).isTrue();
+        assertThat(firstSeq.stream().anyMatch(s -> s.endsWith(BanditStrategy.PROVENANCE_POSTERIOR))).isTrue();
+    }
+
 }
