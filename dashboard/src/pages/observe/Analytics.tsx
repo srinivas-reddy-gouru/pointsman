@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { ChartBoundary } from "@/components/ErrorBoundary";
 import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, ComposedChart, Pie, PieChart,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -432,6 +433,7 @@ function lastPointDot(color: string, lastIndex: number) {
 function HeroChart({ data, height }: { data: AnalyticsPoint[]; height: number }) {
   const maxReq = Math.max(1, ...data.map((b) => b.requests));
   return (
+    <ChartBoundary height={height}>
     <ResponsiveContainer width="100%" height={height}>
       <ComposedChart data={data} margin={{ top: 8, right: 12, bottom: 0, left: -18 }}>
         <defs>
@@ -454,6 +456,7 @@ function HeroChart({ data, height }: { data: AnalyticsPoint[]; height: number })
           fill="none" opacity={0.85} isAnimationActive={false} />
       </ComposedChart>
     </ResponsiveContainer>
+    </ChartBoundary>
   );
 }
 
@@ -466,6 +469,7 @@ function LatencyBand({ data, height }: { data: AnalyticsPoint[]; height: number 
       ? [b.p50_latency_ms, b.p95_latency_ms] : [null, null],
   }));
   return (
+    <ChartBoundary height={height}>
     <ResponsiveContainer width="100%" height={height}>
       <ComposedChart data={band} margin={{ top: 8, right: 12, bottom: 0, left: -6 }}>
         <CartesianGrid stroke="#eef0f4" vertical={false} />
@@ -485,6 +489,7 @@ function LatencyBand({ data, height }: { data: AnalyticsPoint[]; height: number 
           fill="none" connectNulls={false} dot={{ r: 2, fill: P50_GRAY, strokeWidth: 0 }} isAnimationActive={false} />
       </ComposedChart>
     </ResponsiveContainer>
+    </ChartBoundary>
   );
 }
 
@@ -492,6 +497,7 @@ function LatencyBand({ data, height }: { data: AnalyticsPoint[]; height: number 
 
 function TokensStacked({ data, height }: { data: AnalyticsPoint[]; height: number }) {
   return (
+    <ChartBoundary height={height}>
     <ResponsiveContainer width="100%" height={height}>
       <BarChart data={data} margin={{ top: 8, right: 12, bottom: 0, left: -18 }}>
         <CartesianGrid stroke="#eef0f4" vertical={false} />
@@ -507,6 +513,7 @@ function TokensStacked({ data, height }: { data: AnalyticsPoint[]; height: numbe
           radius={[3, 3, 0, 0]} isAnimationActive={false} />
       </BarChart>
     </ResponsiveContainer>
+    </ChartBoundary>
   );
 }
 
@@ -707,6 +714,7 @@ function CacheTab({ orgId, window }: { orgId: string; window: AnalyticsWindow })
           </div>
         } />
       }>
+        <ChartBoundary height={200}>
         <ResponsiveContainer width="100%" height={200}>
           <AreaChart data={d.series} margin={{ top: 8, right: 12, bottom: 0, left: -18 }}>
             <defs>
@@ -724,6 +732,7 @@ function CacheTab({ orgId, window }: { orgId: string; window: AnalyticsWindow })
             <Area type="monotone" dataKey="misses" stroke={INK_SOFT} strokeWidth={1.4} fill={INK_SOFT} fillOpacity={0.04} isAnimationActive={false} />
           </AreaChart>
         </ResponsiveContainer>
+        </ChartBoundary>
       </Panel>
     </div>
   );
@@ -753,6 +762,7 @@ function ErrorsTab({ orgId, window }: { orgId: string; window: AnalyticsWindow }
           <span className="font-data text-xs font-medium text-primary-deep">{compactNumber(totalFailures)} in window</span>
         } />
       }>
+        <ChartBoundary height={190}>
         <ResponsiveContainer width="100%" height={190}>
           <AreaChart data={d.series} margin={{ top: 8, right: 12, bottom: 0, left: -18 }}>
             <defs>
@@ -770,6 +780,7 @@ function ErrorsTab({ orgId, window }: { orgId: string; window: AnalyticsWindow }
               fill="url(#grad-fail)" isAnimationActive={false} />
           </AreaChart>
         </ResponsiveContainer>
+        </ChartBoundary>
       </Panel>
 
       <Panel className="col-span-4 lg:col-span-4 xl:col-span-6" head={<PanelHead label="Error composition" />}>

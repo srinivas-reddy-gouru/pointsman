@@ -5,6 +5,7 @@ import {
 } from "recharts";
 import { AlertTriangle, CircleDot, Hourglass, Info } from "lucide-react";
 import { Banner } from "@/components/observe/banners";
+import { ChartBoundary } from "@/components/ErrorBoundary";
 import { useAuth } from "@/auth/AuthContext";
 import { cn } from "@/lib/utils";
 import {
@@ -214,6 +215,7 @@ function WorkloadCard({ w, granularity }: { w: Workload; granularity: "hour" | "
       <div className="mb-0.5 text-[11px] tracking-[0.02em] text-ink-faint">
         share of traffic over time — convergence reads as one band widening
       </div>
+      <ChartBoundary height={170}>
       <ResponsiveContainer width="100%" height={170}>
         <AreaChart data={w.shareRows} stackOffset="expand" margin={{ top: 6, right: 6, left: 0, bottom: 0 }}>
           <CartesianGrid stroke="#eef0f4" vertical={false} />
@@ -227,6 +229,7 @@ function WorkloadCard({ w, granularity }: { w: Workload; granularity: "hour" | "
           ))}
         </AreaChart>
       </ResponsiveContainer>
+      </ChartBoundary>
       <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1">
         {w.arms.map((a) => (
           <span key={a} className="inline-flex items-center gap-1.5 text-[12px]">
@@ -243,6 +246,7 @@ function WorkloadCard({ w, granularity }: { w: Workload; granularity: "hour" | "
       <div className="mt-3.5 mb-0.5 text-[11px] tracking-[0.02em] text-ink-faint">
         mean reward per arm — settled decisions only
       </div>
+      <ChartBoundary height={130}>
       <ResponsiveContainer width="100%" height={130}>
         <LineChart data={w.rewardRows} margin={{ top: 6, right: 6, left: 0, bottom: 0 }}>
           <CartesianGrid stroke="#eef0f4" vertical={false} />
@@ -265,6 +269,7 @@ function WorkloadCard({ w, granularity }: { w: Workload; granularity: "hour" | "
           ))}
         </LineChart>
       </ResponsiveContainer>
+      </ChartBoundary>
       {hasSettlingTail && (
         <div className="mt-1 flex items-start gap-1.5 text-[11px] leading-relaxed text-ink-faint">
           <span aria-hidden>┊</span>
@@ -301,6 +306,7 @@ function MixCard({ items, granularity }: { items: ConvergenceBucket[]; granulari
       <div className="mb-0.5 text-[11px] tracking-[0.02em] text-ink-faint">
         share of decisions by provenance, over time
       </div>
+      <ChartBoundary height={150}>
       <ResponsiveContainer width="100%" height={150}>
         <AreaChart data={rows} stackOffset="expand" margin={{ top: 6, right: 6, left: 0, bottom: 0 }}>
           <CartesianGrid stroke="#eef0f4" vertical={false} />
@@ -314,6 +320,7 @@ function MixCard({ items, granularity }: { items: ConvergenceBucket[]; granulari
           ))}
         </AreaChart>
       </ResponsiveContainer>
+      </ChartBoundary>
       <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[12px]">
         <LegendSwatch color={MIX_COLOR.exploit} label="exploit (posterior)" />
         <LegendSwatch color={MIX_COLOR.explore} label="explore (exploration floor)" />

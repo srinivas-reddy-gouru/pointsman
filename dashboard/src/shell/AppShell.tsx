@@ -1,4 +1,5 @@
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { ErrorBoundary, PageFallback } from "@/components/ErrorBoundary";
 import { LogOut } from "lucide-react";
 import { useAuth } from "@/auth/AuthContext";
 import { visibleSections } from "@/shell/nav";
@@ -85,9 +86,16 @@ export default function AppShell() {
         <main className="min-w-0 flex-1 overflow-y-auto bg-ground p-8">
           {/* the motion system: a route change is a quick fade + 4px settle,
               not an instant swap — the key remounts the page wrapper so
-              animate-page-in replays per navigation (reduced-motion: instant) */}
+              animate-page-in replays per navigation (reduced-motion: instant).
+              The PAGE-SEAM ERROR BOUNDARY rides the same key: a render crash
+              degrades THIS page to a named fallback while the shell and nav
+              stay alive, and navigating anywhere remounts a fresh boundary —
+              the nav IS the retry. (Render-phase errors only — see
+              components/ErrorBoundary for the scope-honesty note.) */}
           <div key={pathname} className="animate-page-in">
-            <Outlet />
+            <ErrorBoundary fallback={(caught) => <PageFallback caught={caught} pathname={pathname} />}>
+              <Outlet />
+            </ErrorBoundary>
           </div>
         </main>
       </div>
