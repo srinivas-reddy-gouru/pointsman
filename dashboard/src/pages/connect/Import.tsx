@@ -7,6 +7,7 @@ import {
   type ImportPlan, type ImportResponse, type PlanEntry,
 } from "@/lib/importer";
 import { cn } from "@/lib/utils";
+import { NarrowingChip } from "@/components/registry/NarrowingChip";
 
 /**
  * Connect › Import — the wizard over C1's proven pipeline (the approved reference:
@@ -264,6 +265,8 @@ function StepReview({ plan, source, busy, onChangeFile, onRecheck, onApply }: {
 }) {
   const changes = plan.creates + plan.updates;
   const applyDisabled = plan.errors > 0 || changes === 0;
+  // N-2b: entries whose successor edge narrows capability — surfaced at the Apply gate.
+  const narrowing = plan.entries.filter((e) => (e.warnings ?? []).length > 0).length;
 
   return (
     <>
@@ -310,6 +313,14 @@ function StepReview({ plan, source, busy, onChangeFile, onRecheck, onApply }: {
           )}
         </span>
         <span className="flex-1" />
+        {/* N-2b: the review gate — how many entries narrow capability, said before Apply. Absent
+            when none do (silence is the all-clear, same rule as the row chip). */}
+        {narrowing > 0 && (
+          <span data-testid="narrowing-gate" className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8a5300]">
+            <span aria-hidden>⚠</span>
+            {narrowing} {narrowing === 1 ? "entry narrows" : "entries narrow"} capability — review before applying
+          </span>
+        )}
         <span data-testid="nothing-changed-line" className="text-xs text-ink-faint">
           Nothing has been changed yet
         </span>
@@ -369,6 +380,14 @@ function PlanRow({ entry }: { entry: PlanEntry }) {
         {entry.action === "CREATE" && <small className="ml-2 font-data text-[11px] font-normal text-ink-faint">new</small>}
       </span>
       <Chip action={entry.action} fieldCount={diffFields.length} />
+
+      {/* N-2b: PlanEntry.warnings — a narrowing successor edge is visible BEFORE apply. Full list
+          inline (no cap, no expand): the plan review is exactly the moment to read all of it. */}
+      {(entry.warnings ?? []).length > 0 && (
+        <div className="col-span-full ml-[84px] mt-1.5" data-testid="plan-narrowing">
+          <NarrowingChip warnings={entry.warnings ?? []} capped={false} />
+        </div>
+      )}
 
       {entry.action === "UPDATE" && diffFields.length > 0 && (
         <div className="col-span-full mb-0.5 ml-[84px] mt-1.5 max-w-[520px] overflow-hidden rounded-[10px] border border-hairline font-data text-xs">

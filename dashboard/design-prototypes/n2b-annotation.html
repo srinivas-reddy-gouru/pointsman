@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>N-2b — successor-narrowing annotation (prototype)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ground:#ffffff; --card:#ffffff; --fill:#f5f6f8; --fill-2:#eef0f3;
+    --primary:#3565f0; --primary-tint:#eef2fe; --primary-ink:#2348c9;
+    --text:#171a20; --text-2:#5b6270; --text-3:#9aa1ac;
+    --border:#e6e8ec;
+    --success:#12855f;
+    --warn-bg:#fbf0dc; --warn-fg:#8a5300; --warn-line:#e8c98f;
+    --radius:8px;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--ground);color:var(--text);font-family:'Geist',system-ui,-apple-system,sans-serif;line-height:1.5;-webkit-font-smoothing:antialiased;}
+  .mono{font-family:'Geist Mono','SF Mono',monospace;}
+  .wrap{max-width:760px;margin:0 auto;padding:32px 24px 80px;}
+  h1{font-size:20px;font-weight:500;margin:0;}
+  .sub{font-size:13px;color:var(--text-3);}
+  .scope{font-size:13px;color:var(--text-2);display:inline-flex;align-items:center;gap:6px;margin-top:4px;}
+  .note{display:flex;align-items:flex-start;gap:8px;border-radius:var(--radius);padding:11px 14px;margin-top:14px;background:var(--fill);}
+  .note p{font-size:12px;margin:0;line-height:1.6;color:var(--text-2);}
+  .sectlabel{font-size:11px;color:var(--text-3);letter-spacing:.03em;text-transform:uppercase;margin:22px 2px 8px;}
+
+  .tbl{border:1px solid var(--border);border-radius:12px;overflow:hidden;}
+  .row{border-bottom:1px solid var(--border);padding:12px 15px;}
+  .row:last-child{border-bottom:none;}
+  .row-main{display:flex;align-items:center;justify-content:space-between;gap:10px;}
+  .mid{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap;}
+  .mid .name{font-size:14px;font-weight:500;}
+  .mid .alias{font-size:11px;color:var(--text-3);}
+  .status{font-size:11px;padding:2px 9px;border-radius:var(--radius);white-space:nowrap;}
+  .status.active{background:#e6f4ee;color:var(--success);}
+  .status.retired{background:var(--fill-2);color:var(--text-2);}
+  .row-detail{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:7px;font-size:12.5px;color:var(--text-2);}
+  .caps{color:var(--text-3);}
+  .arrow{display:inline-flex;align-items:center;gap:5px;color:var(--text-2);}
+  .arrow .succ{color:var(--primary-ink);}
+
+  .warn{display:inline-flex;align-items:center;gap:6px;background:var(--warn-bg);color:var(--warn-fg);border:1px solid var(--warn-line);border-radius:var(--radius);padding:3px 9px;font-size:12px;cursor:pointer;user-select:none;}
+  .warn .lost{font-weight:500;}
+  .warn .more{opacity:.8;}
+  .warn .chev{font-size:10px;transition:transform .15s;}
+  .warn.open .chev{transform:rotate(90deg);}
+
+  .panel{margin-top:10px;background:#fdf8ee;border:1px solid var(--warn-line);border-radius:var(--radius);padding:11px 13px;}
+  .panel h4{font-size:11.5px;font-weight:500;color:var(--warn-fg);margin:0 0 7px;letter-spacing:.01em;}
+  .lossrow{display:flex;align-items:baseline;gap:8px;font-size:12.5px;color:var(--text);padding:2px 0;}
+  .lossrow .b{color:var(--warn-fg);}
+  .lossrow .kind{font-size:10.5px;color:var(--text-3);margin-left:auto;white-space:nowrap;}
+  .paneltip{font-size:11px;color:var(--text-3);margin-top:8px;line-height:1.55;}
+
+  .plan{border:1px solid var(--border);border-radius:12px;overflow:hidden;}
+  .pe{border-bottom:1px solid var(--border);padding:11px 15px;display:flex;align-items:flex-start;gap:11px;}
+  .pe:last-of-type{border-bottom:none;}
+  .op{font-size:10.5px;font-weight:500;padding:2px 8px;border-radius:var(--radius);white-space:nowrap;margin-top:1px;}
+  .op.create{background:#e6f4ee;color:var(--success);}
+  .op.update{background:var(--primary-tint);color:var(--primary-ink);}
+  .pe-body{flex:1;min-width:0;}
+  .pe-title{font-size:13px;}
+  .pe-sub{font-size:12px;color:var(--text-3);margin-top:2px;}
+  .planbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 15px;background:var(--fill);}
+  .planbar .gate{font-size:11.5px;color:var(--warn-fg);display:inline-flex;align-items:center;gap:6px;}
+  .btns{display:flex;gap:8px;}
+  .btn{font-size:12.5px;padding:6px 14px;border-radius:var(--radius);border:1px solid var(--border);background:var(--card);color:var(--text-2);cursor:default;}
+  .btn.primary{background:var(--primary);border-color:var(--primary);color:#fff;}
+
+  code{font-family:'Geist Mono',monospace;font-size:.92em;}
+  em{font-style:italic;}
+  @media (prefers-reduced-motion:reduce){*{transition:none!important;}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div>
+    <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;">
+      <h1>Model registry</h1>
+      <span class="sub mono">effective view</span>
+    </div>
+    <div class="scope"><span aria-hidden="true">&#128274;</span> Scope: org 7f3a…c21 · resolved models and successor edges</div>
+  </div>
+
+  <div class="note">
+    <span aria-hidden="true">&#9432;</span>
+    <p>The narrowing flag is <em>derived from the edge</em> — a function of the retired model's capabilities and its successor's, so it reads the same whether the edge was created by the API, an import, or the boot seed. It fires only on a genuine loss and names exactly what's lost; a successor that matches or exceeds the retired model shows nothing (see <span class="mono">m-vision-2</span> below — silence is the signal that nothing narrowed).</p>
+  </div>
+
+  <div class="sectlabel">Models</div>
+  <div class="tbl" id="tbl"></div>
+
+  <div class="sectlabel">Import · dry-run plan</div>
+  <div class="plan" id="plan"></div>
+</div>
+
+<script>
+(function(){
+  // warnings[] is the wire N-2a exposes verbatim; `kind` here is prototype-only annotation for the expanded panel.
+  var MODELS=[
+    {id:'claude-sonnet-4-6',alias:'sonnet',status:'active',caps:'in: text, image · out: text · tools · streaming'},
+    {id:'m-vision-2',alias:'vision-2',status:'retired',successor:'m-vision-3',warnings:[]},
+    {id:'m-omni-1',alias:'omni, omni-1',status:'retired',successor:'m-text-2',warnings:[
+      {t:'image (input)',k:'modality'},{t:'tools',k:'feature'},{t:'streaming',k:'feature'}]},
+    {id:'m-multi-1',alias:'multi-1',status:'retired',successor:'m-basic-1',warnings:[
+      {t:'image (input)',k:'modality'},{t:'audio (input)',k:'modality'},{t:'tools',k:'feature'},
+      {t:'service tiers',k:'feature'},{t:'max output 8k → 4k',k:'window'}]},
+    {id:'m-longctx-1',alias:'longctx',status:'retired',successor:'m-longctx-2',warnings:[
+      {t:'max input guarantee dropped (was 200k)',k:'window'}]}
+  ];
+  var CAP_LIMIT=3;
+
+  function warnInline(w){
+    var names=w.map(function(x){return x.t;});
+    var shown=names.slice(0,CAP_LIMIT).join(', ');
+    var extra=names.length-CAP_LIMIT;
+    return '<span class="lost">successor narrows: '+shown+'</span>'
+      +(extra>0?'<span class="more">+'+extra+' more</span>':'')
+      +'<span class="chev" aria-hidden="true">&#9656;</span>';
+  }
+  function panel(m){
+    var rows=m.warnings.map(function(x){
+      return '<div class="lossrow"><span class="b" aria-hidden="true">&#8226;</span><span>'+x.t+'</span><span class="kind">'+x.k+'</span></div>';
+    }).join('');
+    return '<div class="panel" hidden>'
+      +'<h4>Callers routed to '+m.successor+' lose</h4>'+rows
+      +'<div class="paneltip">Derived from the capability delta at the edge. The write that set this successor <em>succeeded</em> — this is a standing property of the registry, not a rejection.</div>'
+      +'</div>';
+  }
+
+  document.getElementById('tbl').innerHTML=MODELS.map(function(m){
+    var detail;
+    if(m.status==='active'){
+      detail='<div class="row-detail"><span class="caps">'+m.caps+'</span></div>';
+    }else{
+      var arrow='<span class="arrow">&rarr; <span class="succ mono">'+m.successor+'</span></span>';
+      if(m.warnings.length){
+        detail='<div class="row-detail">'+arrow+'<span class="warn" role="button" tabindex="0">'+warnInline(m.warnings)+'</span></div>'+panel(m);
+      }else{
+        detail='<div class="row-detail">'+arrow+'</div>';
+      }
+    }
+    return '<div class="row">'
+      +'<div class="row-main"><div class="mid"><span class="name">'+m.id+'</span>'
+      +(m.alias?'<span class="alias mono">'+m.alias+'</span>':'')+'</div>'
+      +'<span class="status '+m.status+'">'+m.status+'</span></div>'
+      +detail+'</div>';
+  }).join('');
+
+  // expand toggles
+  document.querySelectorAll('.warn').forEach(function(w){
+    var p=w.closest('.row').querySelector('.panel');
+    function toggle(){
+      var hidden=p.hasAttribute('hidden');
+      if(hidden){p.removeAttribute('hidden');w.classList.add('open');}
+      else{p.setAttribute('hidden','');w.classList.remove('open');}
+    }
+    w.addEventListener('click',toggle);
+    w.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();toggle();}});
+  });
+
+  // import plan — PlanEntry.warnings surfaced before apply
+  var PLAN=[
+    {op:'create',title:'m-embed-3',sub:'new model · no successor edge',warnings:[]},
+    {op:'update',title:'m-omni-1',sub:'set successor → m-text-2',warnings:['image (input)','tools','streaming']},
+    {op:'update',title:'m-vision-2',sub:'set successor → m-vision-3',warnings:[]}
+  ];
+  var flagged=PLAN.filter(function(p){return p.warnings.length;}).length;
+  document.getElementById('plan').innerHTML=
+    PLAN.map(function(p){
+      var body='<div class="pe-title">'+p.title+'</div><div class="pe-sub">'+p.sub+'</div>';
+      if(p.warnings.length){
+        body+='<div style="margin-top:8px;"><span class="warn" style="cursor:default;"><span class="lost">successor narrows: '+p.warnings.join(', ')+'</span></span></div>';
+      }
+      return '<div class="pe"><span class="op '+p.op+'">'+p.op+'</span><div class="pe-body">'+body+'</div></div>';
+    }).join('')
+    +'<div class="planbar"><span class="gate">'+(flagged?'<span aria-hidden="true">&#9888;</span> '+flagged+' entry narrows capability — review before applying':'no capability narrowing in this plan')+'</span>'
+    +'<div class="btns"><span class="btn">Cancel</span><span class="btn primary">Apply plan</span></div></div>';
+})();
+</script>
+</body>
+</html>

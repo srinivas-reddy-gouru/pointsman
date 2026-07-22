@@ -84,6 +84,10 @@ export interface Model {
   family: string | null;
   created_at: string;
   updated_at: string;
+  /** N-2a/N-2b: the DERIVED successor-narrowing warnings — what this RETIRED model claimed that its
+   *  successor lacks. Absent/omitted when nothing narrowed (silence is the signal — no cry-wolf);
+   *  identical regardless of which door created the edge (API / import / seed). */
+  warnings?: string[] | null;
 }
 
 export interface ModelRequest {

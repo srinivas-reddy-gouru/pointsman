@@ -7,6 +7,7 @@ import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { RegistryTable, Td, Th } from "@/components/registry/RegistryTable";
 import { LifecycleBadge } from "@/components/registry/StatusChip";
+import { NarrowingDisclosure } from "@/components/registry/NarrowingChip";
 import { ConfirmDialog } from "@/components/registry/ConfirmDialog";
 import { ModelForm, emptyModelDraft, fromModel } from "@/pages/connect/ModelForm";
 import { draftToRequest, fromModel as draftFromModel } from "@/pages/connect/modelLifecycle";
@@ -101,6 +102,17 @@ export default function Models() {
                     </button>
                     {(m.aliases ?? []).length > 0 && (
                       <div className="font-data text-xs text-ink-faint">{(m.aliases ?? []).join(", ")}</div>
+                    )}
+                    {/* N-2b: the successor edge + the derived narrowing annotation. SILENCE when the
+                        successor fully covers — the bare arrow IS the all-clear (no cry-wolf). */}
+                    {m.successor_model && (
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-ink-soft">
+                        <span className="inline-flex items-center gap-1">
+                          <span aria-hidden>→</span>
+                          <span className="font-data text-primary-deep">{m.successor_model}</span>
+                        </span>
+                        <NarrowingDisclosure warnings={m.warnings ?? []} successor={m.successor_model} />
+                      </div>
                     )}
                   </Td>
                   <Td className="text-right font-data text-ink-soft">{m.input_per1k != null ? `$${m.input_per1k}` : "—"}</Td>

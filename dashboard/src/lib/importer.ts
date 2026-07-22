@@ -21,6 +21,9 @@ export interface PlanEntry {
   /** present only on ERROR */
   message: string | null;
   suggestion: string | null;
+  /** N-2a/N-2b: successor-narrowing warnings for this entry, visible BEFORE apply — the same single
+   *  derivation the read view speaks. Null/absent when nothing narrows. */
+  warnings?: string[] | null;
 }
 
 export interface ImportPlan {
