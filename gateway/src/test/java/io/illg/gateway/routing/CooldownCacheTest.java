@@ -33,14 +33,85 @@ class CooldownCacheTest {
         assertThat(c.isOnCooldown("openai")).isTrue();
     }
 
+    // ── 2b-tail: the TIME-axis boundary tests (TestClock — no sleeps, ever) ──────
+    //
+    // These SUPERSEDE the old cooldownExpiresAfterWindow (a 0-second window plus Thread.sleep(10)):
+    // a 0s window has no "still cooled" side to assert at all, and a sleep is exactly what the Clock
+    // seam exists to eliminate. Both tests pin BOTH sides of the boundary — asserting only the
+    // expired side would pass against a cooldown that never applied.
+    //
+    // Jitter is pinned to 0 via the 4-arg constructor: NEW-2's local-fallback jitter draws from
+    // ThreadLocalRandom, which would fuzz the boundary; the boundary contract is what's under test.
+
+    /** A deployment cooled by a 429 is cooled until the configured boundary and eligible just past it. */
     @Test
-    void cooldownExpiresAfterWindow() throws InterruptedException {
-        // Use a 0-second window so the expiry fires without sleeping.
-        CooldownCache c = cache(0);
-        c.cooldown("openai");
-        // The expiry instant is Instant.now() + 0s — already past on the next call.
-        Thread.sleep(10);
-        assertThat(c.isOnCooldown("openai")).isFalse();
+    void cooldownHoldsUntilTheBoundaryAndExpiresJustPast() {
+        io.illg.gateway.testkit.TestClock clock = io.illg.gateway.testkit.TestClock.atEpochMillis(1_000_000);
+        CooldownCache c = new CooldownCache(Optional.empty(), 5, 0L, clock);
+
+        c.cooldown("openai:gpt-4o-mini");
+        assertThat(c.isOnCooldown("openai:gpt-4o-mini")).as("cooled immediately").isTrue();
+
+        clock.advance(java.time.Duration.ofMillis(4_999));
+        assertThat(c.isOnCooldown("openai:gpt-4o-mini"))
+                .as("STILL cooled just before the 5s boundary — the half a sleep-based test cannot assert")
+                .isTrue();
+
+        clock.advance(java.time.Duration.ofMillis(2));   // now 5.001s past the trigger
+        assertThat(c.isOnCooldown("openai:gpt-4o-mini"))
+                .as("eligible again just past the boundary").isFalse();
+        assertThat(c.isOnCooldown("openai:gpt-4o-mini"))
+                .as("the expired entry is removed, not re-evaluated forever").isFalse();
+    }
+
+    /**
+     * NEW-2's ruled cap, kept covered after the sleep-based 0s test retired (it was the ONLY home of
+     * this property): a 0-second cooldown stays INSTANT because the local-fallback jitter is capped
+     * at the window itself. The jitter here is deliberately LARGE (2000ms) — if the cap ever broke,
+     * the jitter would stretch the "instant" cooldown and this reddens.
+     */
+    @Test
+    void aZeroSecondCooldownStaysInstantTheJitterIsCappedAtTheWindow() {
+        io.illg.gateway.testkit.TestClock clock = io.illg.gateway.testkit.TestClock.atEpochMillis(1_000_000);
+        CooldownCache c = new CooldownCache(Optional.empty(), 0, 2_000L, clock);
+
+        c.cooldown("openai:gpt-4o-mini");
+        clock.advance(java.time.Duration.ofMillis(1));
+        assertThat(c.isOnCooldown("openai:gpt-4o-mini"))
+                .as("0s window + 2000ms jitter must still be instant — the jitter is capped at the window")
+                .isFalse();
+    }
+
+    /**
+     * Retry-after elapse — pinning the ACTUAL contract, established at Phase-0: the gateway does not
+     * parse a provider's {@code Retry-After} anywhere (the 429 mapping —
+     * {@code AbstractProviderExceptionStrategy} — constructs {@code RateLimitException(provider,
+     * model, raw)} with no header capture, and {@code cooldown(deploymentId)} takes no duration).
+     * The pause that elapses after a provider 429 is the CONFIGURED {@code cooldown-seconds} window,
+     * regardless of any Retry-After the provider sent. Consuming the provider's hint is the BP-H1
+     * roadmap item; when it lands, THIS test is the one that changes.
+     *
+     * <p>Proven by a different window than the test above (30s vs 5s): together they show the
+     * boundary tracks the CONFIG knob, not a constant.
+     */
+    @Test
+    void theElapseWindowFollowsConfigTheProvidersRetryAfterIsNotConsumed() {
+        io.illg.gateway.testkit.TestClock clock = io.illg.gateway.testkit.TestClock.atEpochMillis(1_000_000);
+        CooldownCache c = new CooldownCache(Optional.empty(), 30, 0L, clock);
+
+        // The provider's 429 said "Retry-After: 7" — nothing reads it; the configured 30s governs.
+        c.cooldown("openai:gpt-4o-mini");
+
+        clock.advance(java.time.Duration.ofSeconds(7));   // the provider's hint elapses — still cooled
+        assertThat(c.isOnCooldown("openai:gpt-4o-mini"))
+                .as("a 7s Retry-After does NOT shorten the configured 30s window (unparsed today)")
+                .isTrue();
+
+        clock.advance(java.time.Duration.ofMillis(22_999));   // 29.999s total
+        assertThat(c.isOnCooldown("openai:gpt-4o-mini")).as("still cooled just before 30s").isTrue();
+
+        clock.advance(java.time.Duration.ofMillis(2));        // 30.001s total
+        assertThat(c.isOnCooldown("openai:gpt-4o-mini")).as("eligible just past the configured window").isFalse();
     }
 
     // ── Provider isolation ────────────────────────────────────────────────────
