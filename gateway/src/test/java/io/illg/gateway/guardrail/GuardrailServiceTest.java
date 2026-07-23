@@ -32,6 +32,67 @@ class GuardrailServiceTest {
                 io.illg.gateway.guardrail.settings.GuardrailResolver.globalOnly(), enabled, allowOverride);
     }
 
+    /** A service over a specific resolver (GR-1: the fail-behavior pins vary settings/tenant layers). */
+    private GuardrailService serviceWith(io.illg.gateway.guardrail.settings.GuardrailResolver resolver,
+                                         Guardrail... guardrails) {
+        registry = new SimpleMeterRegistry();
+        return new GuardrailService(List.of(guardrails), registry, GuardrailAuditor.disabled(),
+                io.illg.gateway.observability.GatewayTracing.disabled(), resolver, true, true);
+    }
+
+    /** A resolver over one global settings row and (optionally) one tenant override row. */
+    private static io.illg.gateway.guardrail.settings.GuardrailResolver resolverWithGlobal(
+            io.illg.gateway.guardrail.settings.GuardrailSetting globalRow,
+            io.illg.gateway.guardrail.settings.GuardrailTenantSetting tenantRow) {
+        var globalRepo = org.mockito.Mockito.mock(io.illg.gateway.guardrail.settings.GuardrailSettingRepository.class);
+        org.mockito.Mockito.when(globalRepo.findAll()).thenReturn(List.of(globalRow));
+        var settings = new io.illg.gateway.guardrail.settings.GuardrailSettings(globalRepo);
+        settings.reload();
+        var tenantRepo = org.mockito.Mockito.mock(io.illg.gateway.guardrail.settings.GuardrailTenantSettingRepository.class);
+        org.mockito.Mockito.when(tenantRepo.findAll())
+                .thenReturn(tenantRow == null ? List.of() : List.of(tenantRow));
+        var tenant = new io.illg.gateway.guardrail.settings.GuardrailTenantSettings(tenantRepo);
+        tenant.reload();
+        return new io.illg.gateway.guardrail.settings.GuardrailResolver(settings, tenant);
+    }
+
+    /** GR-1 observability pin: captures eventCurrent attrs (GatewayTracing is otherwise fire-and-forget). */
+    static class CapturingTracing extends io.illg.gateway.observability.GatewayTracing {
+        final List<String[]> events = new java.util.ArrayList<>();
+
+        CapturingTracing() {
+            super(new org.springframework.beans.factory.ObjectProvider<io.micrometer.tracing.Tracer>() {
+                @Override public io.micrometer.tracing.Tracer getObject(Object... args) { return null; }
+                @Override public io.micrometer.tracing.Tracer getIfAvailable() { return null; }
+                @Override public io.micrometer.tracing.Tracer getIfUnique() { return null; }
+                @Override public io.micrometer.tracing.Tracer getObject() { return null; }
+            }, false);
+        }
+
+        @Override
+        public void eventCurrent(String name, String... kv) {
+            String[] rec = new String[kv.length + 1];
+            rec[0] = name;
+            System.arraycopy(kv, 0, rec, 1, kv.length);
+            events.add(rec);
+        }
+
+        /** The value of {@code key} on the most recent {@code eventName} event, or null. */
+        String attr(String eventName, String key) {
+            for (int i = events.size() - 1; i >= 0; i--) {
+                String[] rec = events.get(i);
+                if (rec[0].equals(eventName)) {
+                    for (int k = 1; k + 1 < rec.length; k += 2) {
+                        if (rec[k].equals(key)) {
+                            return rec[k + 1];
+                        }
+                    }
+                }
+            }
+            return null;
+        }
+    }
+
     private static ChatCompletionRequest req() {
         return new ChatCompletionRequest("gpt-4o-mini", List.of(new ChatMessage("user", "hello")), 256, null, false);
     }
@@ -59,6 +120,11 @@ class GuardrailServiceTest {
 
     private double counter(String metric) {
         return registry.find(metric).counters().stream().mapToDouble(c -> c.count()).sum();
+    }
+
+    private double taggedCounter(String metric, String tagKey, String tagValue) {
+        return registry.find(metric).tag(tagKey, tagValue).counters().stream()
+                .mapToDouble(c -> c.count()).sum();
     }
 
     // ── block / monitor ──────────────────────────────────────────────────────────
@@ -114,12 +180,114 @@ class GuardrailServiceTest {
 
     @Test
     void aThrowingGuardrailFailsOpen() {
-        Guardrail boom = guard("boom", Stage.INPUT, GuardrailMode.ENFORCE, 1, ctx -> {
+        // GR-1 repurpose: fail-open is CORRECT here — in MONITOR (it was ENFORCE when this test
+        // pinned the pre-Ruling-R blanket fail-open; the enforce case now lives in
+        // enforceGuardrailFailsClosed, where it fails closed).
+        Guardrail boom = guard("boom", Stage.INPUT, GuardrailMode.MONITOR, 1, ctx -> {
             throw new RuntimeException("kaboom");
         });
         GuardrailService svc = service(true, boom);
         assertThatCode(() -> svc.applyInput(req(), "_anon")).doesNotThrowAnyException();
         assertThat(counter("gateway.guardrail.errors")).isEqualTo(1.0);
+        assertThat(taggedCounter("gateway.guardrail.errors", "failed", "open"))
+                .as("the degradation says it failed OPEN").isEqualTo(1.0);
+    }
+
+    // ── GR-1 (Ruling R): fail behavior follows the EFFECTIVE mode ────────────────
+
+    /**
+     * The reproduction pin: pre-GR-1, this exact scenario passed traffic through (the old
+     * aThrowingGuardrailFailsOpen asserted it, in ENFORCE — it went RED when the fix landed).
+     * An ENFORCE guardrail that cannot run must fail CLOSED, with the DISTINCT retryable code —
+     * "the safety check couldn't run", never "content blocked by policy".
+     */
+    @Test
+    void enforceGuardrailFailsClosed() {
+        Guardrail down = guard("pii-classifier", Stage.INPUT, GuardrailMode.ENFORCE, 1, ctx -> {
+            throw new IllegalStateException("classifier unavailable");
+        });
+        GuardrailService svc = service(true, down);
+        assertThatThrownBy(() -> svc.applyInput(req(), "_anon"))
+                .isInstanceOf(GuardrailUnavailableException.class)
+                .satisfies(e -> {
+                    var gu = (GuardrailUnavailableException) e;
+                    assertThat(gu.getCode()).as("distinct from guardrail_violation — retryable semantics")
+                            .isEqualTo(io.illg.gateway.exception.ErrorCodes.GUARDRAIL_UNAVAILABLE);
+                    assertThat(gu.getHttpStatus()).isEqualTo(503);
+                    assertThat(gu.isRetryable()).isTrue();
+                    assertThat(gu.getMessage()).contains("could not run")
+                            .doesNotContain("rejected by gateway guardrail")   // never reads as a policy block
+                            .doesNotContain("classifier unavailable");          // never the underlying message (content-safety)
+                });
+        assertThat(taggedCounter("gateway.guardrail.errors", "failed", "closed"))
+                .as("the degradation says it failed CLOSED").isEqualTo(1.0);
+        // the OUTPUT stage fails closed identically (the post-generation withholding wrinkle)
+        Guardrail downOut = guard("resp-check", Stage.OUTPUT, GuardrailMode.ENFORCE, 1, ctx -> {
+            throw new IllegalStateException("down");
+        });
+        GuardrailService svc2 = service(true, downOut);
+        assertThatThrownBy(() -> svc2.applyOutput(resp(), req(), "_anon"))
+                .isInstanceOf(GuardrailUnavailableException.class);
+    }
+
+    /** The per-rule operator opt-in: fail_open_on_error=true flips ONE enforce rule back to open. */
+    @Test
+    void failOpenOnErrorOverrideFlipsEnforceBackToOpen() {
+        Guardrail boom = guard("boom", Stage.INPUT, GuardrailMode.ENFORCE, 1, ctx -> {
+            throw new RuntimeException("kaboom");
+        });
+        GuardrailService svc = serviceWith(resolverWithGlobal(
+                new io.illg.gateway.guardrail.settings.GuardrailSetting(
+                        "boom", true, "enforce", java.util.Map.of("fail_open_on_error", true)), null), boom);
+        assertThatCode(() -> svc.applyInput(req(), "_anon"))
+                .as("the conscious operator opt-in fails open despite ENFORCE").doesNotThrowAnyException();
+        assertThat(taggedCounter("gateway.guardrail.errors", "failed", "open")).isEqualTo(1.0);
+    }
+
+    /**
+     * The effective-mode nuance: a rule MONITOR globally but tenant-tightened to ENFORCE fails
+     * CLOSED for that tenant (they asked for enforce; they get enforce's guarantee) while an
+     * unrelated tenant still gets MONITOR's fail-open. Raw g.mode() would fail open for both.
+     */
+    @Test
+    void tenantTightenedRuleFailsClosedForThatTenant() {
+        java.util.UUID org = java.util.UUID.fromString("11111111-1111-1111-1111-111111111111");
+        Guardrail boom = guard("boom", Stage.INPUT, GuardrailMode.MONITOR, 1, ctx -> {
+            throw new RuntimeException("kaboom");
+        });
+        GuardrailService svc = serviceWith(resolverWithGlobal(
+                new io.illg.gateway.guardrail.settings.GuardrailSetting("boom", true, "monitor", java.util.Map.of()),
+                new io.illg.gateway.guardrail.settings.GuardrailTenantSetting(
+                        org, "boom", true, "enforce", java.util.Map.of())), boom);
+        assertThatThrownBy(() -> svc.applyInput(req(), org.toString()))
+                .as("the tenant who tightened monitor→enforce gets fail-closed")
+                .isInstanceOf(GuardrailUnavailableException.class);
+        assertThatCode(() -> svc.applyInput(req(), "_anon"))
+                .as("an un-tightened tenant keeps monitor's fail-open").doesNotThrowAnyException();
+    }
+
+    /** Observability: the degraded trace event carries failed=open|closed, correct in both paths. */
+    @Test
+    void degradedEventCarriesTheFailedDirection() {
+        CapturingTracing tracing = new CapturingTracing();
+        Guardrail boomEnforce = guard("boom", Stage.INPUT, GuardrailMode.ENFORCE, 1, ctx -> {
+            throw new RuntimeException("kaboom");
+        });
+        registry = new SimpleMeterRegistry();
+        GuardrailService closed = new GuardrailService(List.of(boomEnforce), registry, GuardrailAuditor.disabled(),
+                tracing, io.illg.gateway.guardrail.settings.GuardrailResolver.globalOnly(), true, true);
+        assertThatThrownBy(() -> closed.applyInput(req(), "_anon"))
+                .isInstanceOf(GuardrailUnavailableException.class);
+        assertThat(tracing.attr("guardrail.degraded", "illg.guardrail.degraded.failed")).isEqualTo("closed");
+
+        tracing.events.clear();
+        Guardrail boomMonitor = guard("boom", Stage.INPUT, GuardrailMode.MONITOR, 1, ctx -> {
+            throw new RuntimeException("kaboom");
+        });
+        GuardrailService open = new GuardrailService(List.of(boomMonitor), registry, GuardrailAuditor.disabled(),
+                tracing, io.illg.gateway.guardrail.settings.GuardrailResolver.globalOnly(), true, true);
+        assertThatCode(() -> open.applyInput(req(), "_anon")).doesNotThrowAnyException();
+        assertThat(tracing.attr("guardrail.degraded", "illg.guardrail.degraded.failed")).isEqualTo("open");
     }
 
     @Test

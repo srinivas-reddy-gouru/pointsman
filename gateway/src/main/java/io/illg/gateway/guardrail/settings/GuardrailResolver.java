@@ -72,6 +72,17 @@ public class GuardrailResolver {
         return stricter(globalMode, o.mode());   // ENFORCE wins
     }
 
+    /**
+     * GR-1 (Ruling R): the per-rule {@code fail_open_on_error} override — an operator's conscious,
+     * per-rule risk acceptance that an ENFORCE rule which cannot run should fail open anyway.
+     * Read from the GLOBAL settings row ONLY, by design: fail behavior is the operator's risk
+     * decision, and letting a tenant row flip it would be a tenant LOOSENING enforcement — the exact
+     * direction the P5c clamp forbids. Default {@code false} (Ruling R: enforce fails closed).
+     */
+    public boolean failOpenOnError(String rule) {
+        return global.boolParam(rule, "fail_open_on_error", false);
+    }
+
     /** ENFORCE is stricter than MONITOR. */
     private static GuardrailMode stricter(GuardrailMode a, GuardrailMode b) {
         return (a == GuardrailMode.ENFORCE || b == GuardrailMode.ENFORCE)

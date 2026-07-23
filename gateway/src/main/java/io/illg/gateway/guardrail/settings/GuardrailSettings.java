@@ -98,6 +98,16 @@ public class GuardrailSettings {
         return raw instanceof Number n ? n.intValue() : bootDefault;
     }
 
+    /** A boolean param (e.g. GR-1 {@code fail_open_on_error}), boot default when the row/key is absent. */
+    public boolean boolParam(String rule, String key, boolean bootDefault) {
+        RuleView v = view(rule);
+        if (v == null) {
+            return bootDefault;
+        }
+        Object raw = v.params().get(key);
+        return raw instanceof Boolean b ? b : bootDefault;
+    }
+
     /** A string param (e.g. PII {@code action}), boot default when absent. */
     public String stringParam(String rule, String key, String bootDefault) {
         RuleView v = view(rule);

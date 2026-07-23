@@ -20,10 +20,17 @@ import java.util.List;
  * (→ existing OpenAI error envelope); in {@code MONITOR} it only logs + flags. A {@code Redact} in
  * {@code ENFORCE} swaps in the transformed request/response and feeds it to the next guardrail.
  *
- * <h2>Fail-open (invariant #1)</h2>
- * <p>A guardrail that throws an <em>unexpected</em> error degrades to {@code ALLOW} (plus an error
- * metric) — a buggy or unavailable guardrail must never take down traffic. A deliberate {@code Block}
- * is not an error and is honoured.
+ * <h2>Fail behavior follows mode (GR-1, Ruling R)</h2>
+ * <p>A guardrail that throws an <em>unexpected</em> error fails according to its EFFECTIVE mode:
+ * <b>MONITOR fails open</b> (non-blocking by design — degrade to {@code ALLOW}, count, trace);
+ * <b>ENFORCE fails closed</b> (throw {@link GuardrailUnavailableException}, the distinct retryable
+ * {@code guardrail_unavailable} code — "the safety check couldn't run" ≠ "content blocked").
+ * The old blanket fail-open misapplied invariant #1: that invariant covers a QUALITY degradation
+ * (routing falls back); silently dropping a declared-mandatory safety control is a different category.
+ * A per-rule operator override ({@code fail_open_on_error} in {@code guardrail_settings.params},
+ * default false) can consciously opt one enforce rule back into fail-open. Loud either way: the
+ * failure is observable in both modes because the original harm was the silence. A deliberate
+ * {@code Block} is not an error and is honoured.
  */
 @Service
 public class GuardrailService {
@@ -155,7 +162,7 @@ public class GuardrailService {
                 continue;
             }
             GuardrailMode mode = effMode(g, tenantId);
-            GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.INPUT, current, null, tenantId));
+            GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.INPUT, current, null, tenantId), mode);
             metrics.counter("gateway.guardrail.evaluations", "name", g.name(), "stage", "input").increment();
             switch (decision) {
                 case GuardrailDecision.Allow ignored -> { }
@@ -208,7 +215,7 @@ public class GuardrailService {
                 continue;
             }
             GuardrailMode mode = effMode(g, tenantId);
-            GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.OUTPUT, request, current, tenantId));
+            GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.OUTPUT, request, current, tenantId), mode);
             metrics.counter("gateway.guardrail.evaluations", "name", g.name(), "stage", "output").increment();
             switch (decision) {
                 case GuardrailDecision.Allow ignored -> { }
@@ -280,23 +287,43 @@ public class GuardrailService {
                 "illg.guardrail.mode", mode.name().toLowerCase(java.util.Locale.ROOT));
     }
 
-    private GuardrailDecision safeInspect(Guardrail g, GuardrailContext ctx) {
+    /**
+     * GR-1 (Ruling R): a throwing guardrail fails according to {@code effectiveMode} — the caller's
+     * already-resolved per-tenant mode, NOT {@code g.mode()}: the P5c clamp can tighten monitor→enforce
+     * per tenant, and a tenant who tightened deserves the fail-closed they asked for.
+     *
+     * <p>ENFORCE (no override) → fail-closed: {@link GuardrailUnavailableException}, the distinct
+     * retryable {@code guardrail_unavailable} code. On the OUTPUT stage this withholds a response the
+     * caller was billed for — correct (never leak un-checked content to save a generation), and the
+     * distinct code is what keeps it honest. MONITOR, or {@code fail_open_on_error=true} (the per-rule
+     * operator opt-in, global-settings-only — a tenant must not be able to loosen fail behavior) →
+     * fail-open as before. Both paths carry {@code failed=open|closed} on the errors counter and the
+     * degraded trace event; note the semantic shift for consumers: post-GR-1, {@code degraded} on an
+     * enforce rule can mean <em>traffic was blocked</em>, not only <em>skipped</em> — the tag is the
+     * disambiguator.
+     */
+    private GuardrailDecision safeInspect(Guardrail g, GuardrailContext ctx, GuardrailMode effectiveMode) {
         try {
             GuardrailDecision d = g.inspect(ctx);
             return d == null ? GuardrailDecision.ALLOW : d;
         } catch (RuntimeException e) {
-            // Fail open: a buggy/unavailable guardrail must never break traffic (invariant #1).
-            metrics.counter("gateway.guardrail.errors", "name", g.name()).increment();
-            log.warn("guardrail [{}] threw, failing open (allow): {}", g.name(), e.toString());
-            // O-1 (G-2 ruling): the degradation must be VISIBLE in the trace — this runs inside the
-            // guardrail.input/output span's scope, so the event lands on that span. Which rule was
-            // skipped + the failure class; never the exception message (content-safety).
+            boolean failClosed = effectiveMode == GuardrailMode.ENFORCE && !resolver.failOpenOnError(g.name());
+            String failed = failClosed ? "closed" : "open";
+            metrics.counter("gateway.guardrail.errors", "name", g.name(), "failed", failed).increment();
+            log.warn("guardrail [{}] threw, failing {}: {}", g.name(), failed, e.toString());
+            // O-1: the degradation must be VISIBLE in the trace — this runs inside the
+            // guardrail.input/output span's scope, so the event lands on that span. Which rule +
+            // the failure class + which way it failed; never the exception message (content-safety).
             tracing.eventCurrent("guardrail.degraded",
                     "illg.guardrail.degraded.rule", g.name(),
-                    "illg.guardrail.degraded.why", e.getClass().getSimpleName());
-            // O-4: the fail-open "couldn't run" case reads as an evaluation signal too (label=skipped),
-            // so an operator charting gen_ai.evaluation outcomes sees the not-enforced case, not a gap.
-            emitEvaluation(g, "skipped", g.mode());
+                    "illg.guardrail.degraded.why", e.getClass().getSimpleName(),
+                    "illg.guardrail.degraded.failed", failed);
+            // O-4: the couldn't-run case reads as an evaluation signal too (label=skipped, at the
+            // EFFECTIVE mode — the raw-mode read here was the same bug in miniature).
+            emitEvaluation(g, "skipped", effectiveMode);
+            if (failClosed) {
+                throw new GuardrailUnavailableException(g.name());
+            }
             return GuardrailDecision.ALLOW;
         }
     }

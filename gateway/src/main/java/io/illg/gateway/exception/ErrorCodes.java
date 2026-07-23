@@ -26,6 +26,11 @@ public final class ErrorCodes {
     /** The client's own virtual key failed at the gateway's auth filter. */
     public static final String INVALID_API_KEY             = "invalid_api_key";
     public static final String GUARDRAIL_VIOLATION         = "guardrail_violation";
+    /** GR-1 (Ruling R): an ENFORCE guardrail could not RUN and failed closed — an operational,
+     *  often-retryable condition, deliberately distinct from {@link #GUARDRAIL_VIOLATION} ("content
+     *  blocked by policy", terminal). A caller must be able to tell them apart or they retry policy
+     *  blocks forever and abandon transient outages. */
+    public static final String GUARDRAIL_UNAVAILABLE       = "guardrail_unavailable";
     public static final String NOT_FOUND                   = "not_found";
     public static final String PROVIDER_TIMEOUT            = "provider_timeout";
     public static final String PROVIDER_UNAVAILABLE        = "provider_unavailable";

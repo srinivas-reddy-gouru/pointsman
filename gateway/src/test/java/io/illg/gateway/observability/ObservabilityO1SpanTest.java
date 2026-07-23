@@ -4,6 +4,7 @@ import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import io.illg.gateway.guardrail.Guardrail;
 import io.illg.gateway.guardrail.GuardrailContext;
 import io.illg.gateway.guardrail.GuardrailDecision;
+import io.illg.gateway.guardrail.GuardrailMode;
 import io.illg.gateway.guardrail.Stage;
 import io.illg.gateway.identity.IdentityAdminService;
 import io.illg.gateway.registry.ModelRegistry;
@@ -97,6 +98,12 @@ class ObservabilityO1SpanTest {
             return new Guardrail() {
                 @Override public String name() { return "o1-degraded-probe"; }
                 @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }
+                // GR-1 (Ruling R): MONITOR explicitly — this probe's purpose is the DEGRADED EVENT
+                // with traffic unbroken, which post-Ruling-R is the monitor fail-open case (the
+                // default ENFORCE now fails closed and 503s every request in this context — it did,
+                // deterministically, when GR-1 landed: this probe was a second pin of the retired
+                // blanket fail-open).
+                @Override public GuardrailMode mode() { return GuardrailMode.MONITOR; }
                 @Override public GuardrailDecision inspect(GuardrailContext ctx) {
                     throw new IllegalStateException("dependency down (test probe)");
                 }
@@ -215,6 +222,8 @@ class ObservabilityO1SpanTest {
                 .as("the degradation is visible on the guardrail span").contains("guardrail.degraded");
         assertThat(str(guardrail, "illg.guardrail.degraded.rule")).isEqualTo("o1-degraded-probe");
         assertThat(str(guardrail, "illg.guardrail.degraded.why")).isEqualTo("IllegalStateException");
+        assertThat(str(guardrail, "illg.guardrail.degraded.failed"))
+                .as("GR-1: the degraded event says WHICH WAY it failed — monitor fails open").isEqualTo("open");
     }
 
     // ── helpers ────────────────────────────────────────────────────────────────
