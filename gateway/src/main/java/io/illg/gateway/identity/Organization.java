@@ -55,6 +55,12 @@ public class Organization {
     @Column(name = "concurrency_limit")
     private Integer concurrencyLimit;
 
+    /** V23 (retention-a): operational-data retention for this org's decision_log (capped by the operator
+     *  decision-log knob) + budget_rollup (uncapped). {@code null} = gateway default (365). API floor 30,
+     *  rejected below — never clamped. usage_events is deliberately NOT governed here (operator-only knob). */
+    @Column(name = "retention_days")
+    private Integer retentionDays;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private AccountStatus status = AccountStatus.ACTIVE;
@@ -103,6 +109,8 @@ public class Organization {
     public void setBudgetWindow(BudgetReset budgetWindow) { this.budgetWindow = budgetWindow; }
     public Integer getConcurrencyLimit() { return concurrencyLimit; }
     public void setConcurrencyLimit(Integer concurrencyLimit) { this.concurrencyLimit = concurrencyLimit; }
+    public Integer getRetentionDays() { return retentionDays; }
+    public void setRetentionDays(Integer retentionDays) { this.retentionDays = retentionDays; }
     public AccountStatus getStatus() { return status; }
     public void setStatus(AccountStatus status) { this.status = status; }
     public AllowPolicyKind getAllowPolicy() { return allowPolicy; }

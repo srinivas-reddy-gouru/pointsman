@@ -18,6 +18,9 @@ public record OrganizationResponse(
         @JsonProperty("tpm_limit") Integer tpmLimit,
         @JsonProperty("concurrency_limit") Integer concurrencyLimit,
         @JsonProperty("budget_window") io.illg.gateway.tenancy.BudgetReset budgetWindow,
+        // retention-a: the SET operational-data retention (null = gateway default, 365). decision_log is
+        // additionally operator-capped — surfacing that effective value is retention-b's job.
+        @JsonProperty("retention_days") Integer retentionDays,
         AccountStatus status,
         @JsonProperty("created_at") Instant createdAt,
         // Batched per-page child counts (null outside the roster listing). Display-only, never a
@@ -49,7 +52,7 @@ public record OrganizationResponse(
                                             io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup) {
         return new OrganizationResponse(org.getId(), org.getName(), org.getMaxBudget(),
                 org.getRpmLimit(), org.getTpmLimit(), org.getConcurrencyLimit(),
-                org.getBudgetWindow(), org.getStatus(), org.getCreatedAt(), appsCount, keysCount, usersCount,
-                effectiveLimits, rollup);
+                org.getBudgetWindow(), org.getRetentionDays(), org.getStatus(), org.getCreatedAt(),
+                appsCount, keysCount, usersCount, effectiveLimits, rollup);
     }
 }

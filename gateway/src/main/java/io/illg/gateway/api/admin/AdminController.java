@@ -151,6 +151,20 @@ public class AdminController {
                         request.maxBudget(), request.concurrencyLimit(), request.budgetWindow())));
     }
 
+    /** Retention-a: the org's operational-data retention. {@code null} = gateway default (365). Floor 30,
+     *  REJECTED below (400 naming the floor — never clamped; the V21 rule). Rides
+     *  {@link IdentityAdminService#updateOrganizationRetention}: same-tx audit ({@code org.update_retention}),
+     *  no key fan-out (read nightly by the retention job, never on the request path). */
+    public record OrgRetentionRequest(
+            @com.fasterxml.jackson.annotation.JsonProperty("retention_days") Integer retentionDays) { }
+
+    @PutMapping("/organizations/{orgId}/retention")
+    @PreAuthorize("hasRole('ADMIN')")
+    public OrganizationResponse updateOrganizationRetention(@PathVariable UUID orgId,
+                                                            @RequestBody OrgRetentionRequest request) {
+        return OrganizationResponse.from(identityAdmin.updateOrganizationRetention(orgId, request.retentionDays()));
+    }
+
     /** The org's set + effective limits (its only ceiling is the engine global). Same read scope as GET org. */
     @GetMapping("/organizations/{orgId}/effective-limits")
     @PreAuthorize("hasRole('ADMIN') or "

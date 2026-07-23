@@ -1,5 +1,6 @@
 package io.illg.gateway.identity;
 
+import io.illg.gateway.retention.RetentionService;
 import io.illg.gateway.tenancy.AdminAuditor;
 import io.illg.gateway.tenancy.AdminException;
 import io.illg.gateway.tenancy.BudgetReset;
@@ -298,6 +299,27 @@ public class IdentityAdminService {
         organizations.save(org);
         invalidateAfterCommit(apiKeys.findKeyHashesByOrgId(orgId));
         auditor.record("org.update_limits", "ORGANIZATION", orgId, limitsDetail(l));
+        return org;
+    }
+
+    /**
+     * Retention-a: sets the org's operational-data retention ({@code null} = gateway default, 365).
+     * Floor {@value io.illg.gateway.retention.RetentionService#TENANT_FLOOR_DAYS} days — REJECTED below,
+     * never clamped (the V21 rule: a clamped write is a lying write; configured must equal effective).
+     * No key-hash fan-out: retention is read by the nightly job, never on the request path.
+     */
+    @Transactional
+    public Organization updateOrganizationRetention(UUID orgId, Integer retentionDays) {
+        Organization org = requireOrg(orgId);
+        if (retentionDays != null && retentionDays < RetentionService.TENANT_FLOOR_DAYS) {
+            throw new AdminException(HttpStatus.BAD_REQUEST, "invalid_request_error",
+                    "retention_days " + retentionDays + " is below the " + RetentionService.TENANT_FLOOR_DAYS
+                            + "-day floor (the longest dashboard read window); omit or null for the gateway default");
+        }
+        org.setRetentionDays(retentionDays);
+        organizations.save(org);
+        auditor.record("org.update_retention", "ORGANIZATION", orgId,
+                detail("retention_days", retentionDays == null ? "default" : String.valueOf(retentionDays)));
         return org;
     }
 

@@ -13,7 +13,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.SmartLifecycle;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
@@ -50,7 +49,8 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p>Sampling (`illg.decision-log.sample-rate`, default 1.0) is an UNBIASED random gate —
  * a random sample, never a filtered one, so propensity-logged sampling stays valid; sampled-out
- * decisions are counted. Retention is pruned daily (`illg.decision-log.retention-days`).
+ * decisions are counted. Retention is owned by {@link io.illg.gateway.retention.RetentionService}
+ * (retention-a — one deleter per table; `illg.decision-log.retention-days` lives on as its operator cap).
  * Reward columns are filled by the 1d reward path via {@link #recordReward}/{@link #recordFeedback}
  * (updates for sampled-out or pruned rows match nothing — harmless by design).
  */
@@ -69,7 +69,6 @@ public class DecisionLogger implements SmartLifecycle {
     private final DecisionLogRepository repository;
     private final ObjectMapper objectMapper;
     private final double sampleRate;
-    private final int retentionDays;
     private final long drainTimeoutMs;
 
     private final ArrayBlockingQueue<Op> queue;
@@ -86,13 +85,11 @@ public class DecisionLogger implements SmartLifecycle {
                           MeterRegistry meters,
                           @Value("${illg.decision-log.sample-rate:1.0}") double sampleRate,
                           @Value("${illg.decision-log.queue-size:2048}") int queueSize,
-                          @Value("${illg.decision-log.retention-days:30}") int retentionDays,
                           @Value("${illg.decision-log.drain-timeout-ms:5000}") long drainTimeoutMs) {
         this.repository = repository;
         this.objectMapper = objectMapper;
         this.meters = meters;
         this.sampleRate = sampleRate;
-        this.retentionDays = retentionDays;
         this.drainTimeoutMs = drainTimeoutMs;
         this.queue = new ArrayBlockingQueue<>(queueSize);
         this.written = Counter.builder("gateway.decision_log.written")
@@ -270,21 +267,9 @@ public class DecisionLogger implements SmartLifecycle {
         }
     }
 
-    /** Daily retention prune — analytics data, prunable by design. Disabled when days ≤ 0. */
-    @Scheduled(fixedDelayString = "${illg.decision-log.prune-interval-ms:86400000}")
-    void prune() {
-        if (retentionDays <= 0) {
-            return;
-        }
-        try {
-            int removed = repository.deleteOlderThan(Instant.now().minus(Duration.ofDays(retentionDays)));
-            if (removed > 0) {
-                log.info("decision_log pruned: {} rows older than {} days", removed, retentionDays);
-            }
-        } catch (Exception e) {
-            log.debug("decision_log prune failed (non-fatal): {}", e.getMessage());
-        }
-    }
+    // Retention: the daily prune that lived here retired in retention-a — RetentionService is the one
+    // deleter for decision_log (per-tenant, capped by illg.decision-log.retention-days), same commit,
+    // so the table never had zero purge owners and never two.
 
     // ── Lifecycle + test seam (the 1d pattern) ────────────────────────────────
 

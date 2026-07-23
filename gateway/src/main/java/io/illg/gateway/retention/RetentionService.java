@@ -1,0 +1,278 @@
+package io.illg.gateway.retention;
+
+import io.illg.gateway.ratelimit.RateLimitProperties;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * Retention-a: the ONE owner of data retention across the three prunable tables. One job, one set of
+ * cutoff rules — the predecessor ({@code DecisionLogger.prune()}, a second independent deleter on
+ * {@code decision_log}) retired in the same commit, so the table never has two owners that can drift
+ * and never has zero.
+ *
+ * <p><b>The three tables, three rules</b> (ruled at Phase-0):
+ * <ul>
+ *   <li><b>{@code usage_events}</b> — the billable-request ledger. Operator-ONLY knob
+ *       ({@code illg.retention.usage-events-days}, default 730, hard floor 365 enforced at boot):
+ *       a tenant must not be able to shorten the operator's billing record. You can loosen retention
+ *       later; you cannot un-delete a billing row.</li>
+ *   <li><b>{@code decision_log}</b> — per-tenant via the {@code tenant} column (org uuid as text), but
+ *       CAPPED: effective = {@code min(tenant retention_days ?? default, illg.decision-log.retention-days)}.
+ *       The cap (default 30) is the repurposed knob of the retired prune, and it is load-bearing: the P6a
+ *       index ruling and the P6c probe were proven against a 30-day table (V22's comment says so). Raising
+ *       it is a deliberate operator act, never a tenant side effect. Cap ≤ 0 = uncapped (the old
+ *       "disabled" semantics, now meaning the tenant value governs alone).</li>
+ *   <li><b>{@code budget_rollup}</b> — per-tenant via the denormalized {@code org_id}, UNCAPPED (display
+ *       aggregates, bounded rows per window), with the live-period guard: the CURRENT tumbling window's
+ *       rows are never deleted regardless of cutoff. The guard is genuinely reachable — with a 30-day
+ *       retention and the floor of a ~31-day-old window boundary, {@code cutoff > windowStart} can hold
+ *       for the window the sweep is actively writing. Blast radius of an error here is honest-to-state:
+ *       a display gap, not an enforcement break (enforcement reads Redis counters, never this table).</li>
+ * </ul>
+ *
+ * <p><b>Rows belonging to no known org</b> (null tenant / null org_id / an org since deleted) are
+ * operator-scope: they take the gateway default (capped, for decision_log).
+ *
+ * <p><b>Mechanics:</b> deletes are batched ({@code id IN (SELECT … LIMIT n)} for the id-keyed tables,
+ * row-value {@code IN} on the composite PK for budget_rollup — both portable across the H2 test engine
+ * and Postgres), each batch its own short transaction, loop-until-empty — so a run is idempotent and a
+ * crash mid-run resumes harmlessly next night. Logs carry COUNTS only, never row contents (invariant #5).
+ * {@code report-only: true} runs the same predicates as {@code COUNT(*)} and deletes nothing.
+ */
+@Service
+public class RetentionService {
+
+    private static final Logger log = LoggerFactory.getLogger(RetentionService.class);
+
+    /** The tenant floor (reject below, never clamp): pinned to the longest dashboard read window
+     *  (the P6c convergence view reads 30 days). A semantic constant, not a knob. */
+    public static final int TENANT_FLOOR_DAYS = 30;
+
+    /** The operator billing floor: a misconfigured knob below this refuses to BOOT (fail-fast is the
+     *  config-time form of reject-not-clamp — a silently raised value would be configured ≠ effective). */
+    public static final int USAGE_EVENTS_FLOOR_DAYS = 365;
+
+    private final JdbcTemplate jdbc;
+    private final long windowMillis;
+    private final int tenantDefaultDays;
+    private final int usageEventsDays;
+    private final int decisionLogCapDays;
+    private final int batchSize;
+    private final boolean reportOnly;
+    private final MeterRegistry meters;
+
+    public RetentionService(JdbcTemplate jdbc, MeterRegistry meters,
+                            RateLimitProperties rateLimitProps,
+                            @Value("${illg.retention.tenant-default-days:365}") int tenantDefaultDays,
+                            @Value("${illg.retention.usage-events-days:730}") int usageEventsDays,
+                            @Value("${illg.decision-log.retention-days:30}") int decisionLogCapDays,
+                            @Value("${illg.retention.batch-size:10000}") int batchSize,
+                            @Value("${illg.retention.report-only:false}") boolean reportOnly) {
+        if (usageEventsDays < USAGE_EVENTS_FLOOR_DAYS) {
+            throw new IllegalStateException("illg.retention.usage-events-days=" + usageEventsDays
+                    + " is below the billing floor of " + USAGE_EVENTS_FLOOR_DAYS
+                    + " — refusing to boot rather than silently raising it (you can loosen retention later; "
+                    + "you cannot un-delete a billing record)");
+        }
+        if (tenantDefaultDays < TENANT_FLOOR_DAYS) {
+            throw new IllegalStateException("illg.retention.tenant-default-days=" + tenantDefaultDays
+                    + " is below the tenant floor of " + TENANT_FLOOR_DAYS
+                    + " (the longest dashboard read window) — refusing to boot rather than silently raising it");
+        }
+        this.jdbc = jdbc;
+        this.meters = meters;
+        this.windowMillis = rateLimitProps.getBudgetWindowMillis();
+        this.tenantDefaultDays = tenantDefaultDays;
+        this.usageEventsDays = usageEventsDays;
+        this.decisionLogCapDays = decisionLogCapDays;
+        this.batchSize = batchSize;
+        this.reportOnly = reportOnly;
+    }
+
+    /** Per-run counts (rows deleted, or rows that WOULD be deleted under report-only). */
+    public record RunReport(long usageEvents, long decisionLog, long budgetRollup, boolean reportOnly) {
+        public long total() { return usageEvents + decisionLog + budgetRollup; }
+    }
+
+    /** The nightly driver. Failures are logged and retried next night — retention is maintenance, and a
+     *  missed night costs one day of extra storage, never correctness (cutoffs are absolute, not relative
+     *  to the last run — that is what makes the job idempotent). */
+    @Scheduled(cron = "${illg.retention.cron:0 40 3 * * *}")
+    public void nightly() {
+        try {
+            purge(Instant.now());
+        } catch (RuntimeException e) {
+            log.warn("retention purge failed (maintenance; next night retries): {}", e.toString());
+        }
+    }
+
+    /**
+     * One purge pass at {@code now} (a parameter, not a clock read — the deterministic test seam).
+     * Order is deliberate: usage_events first (largest), then decision_log, then budget_rollup.
+     */
+    public RunReport purge(Instant now) {
+        long usage = purgeUsageEvents(now);
+        long decisions = purgeDecisionLog(now);
+        long rollup = purgeBudgetRollup(now);
+        RunReport report = new RunReport(usage, decisions, rollup, reportOnly);
+        log.info("retention {}: usage_events={} decision_log={} budget_rollup={} "
+                        + "(usage_events_days={} tenant_default_days={} decision_log_cap_days={})",
+                reportOnly ? "report-only (nothing deleted)" : "purged",
+                usage, decisions, rollup, usageEventsDays, tenantDefaultDays, decisionLogCapDays);
+        return report;
+    }
+
+    // ── usage_events: the operator-only billing knob ─────────────────────────
+
+    private long purgeUsageEvents(Instant now) {
+        Timestamp cutoff = ts(now, usageEventsDays);
+        return apply("usage_events",
+                "from usage_events where created_at < ?", new Object[]{cutoff});
+    }
+
+    /** One org's retention row, read natively (no JPA session in a maintenance job; also keeps the
+     *  retention package free of an identity-package dependency — identity depends on THIS package
+     *  for the floor constant, and a cycle would be the architecture lying about its layering). */
+    private record OrgRetention(UUID id, Integer days) { }
+
+    private List<OrgRetention> allOrgs() {
+        return jdbc.query("select id, retention_days from organizations",
+                (rs, i) -> new OrgRetention(rs.getObject("id", UUID.class),
+                        rs.getObject("retention_days", Integer.class)));
+    }
+
+    // ── decision_log: per-tenant, capped by the operator decision-log knob ───
+
+    private long purgeDecisionLog(Instant now) {
+        long total = 0;
+        List<OrgRetention> all = allOrgs();
+        for (OrgRetention org : all) {
+            int effective = capDecisionLog(daysFor(org));
+            total += apply("decision_log",
+                    "from decision_log where tenant = ? and ts < ?",
+                    new Object[]{org.id().toString(), ts(now, effective)});
+        }
+        // Rows owned by no known org (null-tenant static-strategy rows, orgs since deleted) are
+        // operator-scope: gateway default, capped like any tenant. With zero known orgs EVERY row is
+        // unknown, so the tenant restriction disappears entirely (an "not in ()" that silently matched
+        // nothing would make ghost rows immortal — caught by the unknown-org pin).
+        Timestamp cutoff = ts(now, capDecisionLog(tenantDefaultDays));
+        StringBuilder where = new StringBuilder("from decision_log where ts < ?");
+        List<Object> args = new ArrayList<>();
+        args.add(cutoff);
+        if (!all.isEmpty()) {
+            where.append(" and (tenant is null or tenant not in (")
+                    .append(placeholders(all.size())).append("))");
+            all.forEach(o -> args.add(o.id().toString()));
+        }
+        total += apply("decision_log", where.toString(), args.toArray());
+        return total;
+    }
+
+    /** The ruled cap interaction: effective = min(tenant value, operator cap); cap ≤ 0 = uncapped. */
+    private int capDecisionLog(int tenantDays) {
+        return decisionLogCapDays > 0 ? Math.min(tenantDays, decisionLogCapDays) : tenantDays;
+    }
+
+    // ── budget_rollup: per-tenant, uncapped, live-period-guarded ─────────────
+
+    private long purgeBudgetRollup(Instant now) {
+        // The SAME window definition as the sweep and the reader (M-WINDOW-CONSISTENT): the guard must
+        // protect exactly the window the sweep is writing, not a near-miss recomputation of it.
+        Timestamp currentWindowStart =
+                Timestamp.from(Instant.ofEpochMilli((now.toEpochMilli() / windowMillis) * windowMillis));
+        long total = 0;
+        List<OrgRetention> all = allOrgs();
+        for (OrgRetention org : all) {
+            // window_start < currentWindowStart is the LIVE-PERIOD GUARD — a short retention plus an
+            // old-enough window boundary makes cutoff > currentWindowStart genuinely reachable, and
+            // without the guard the purge would eat the row the sweep is actively rebuilding.
+            total += apply("budget_rollup",
+                    "from budget_rollup where org_id = ? and window_start < ? and window_start < ?",
+                    new Object[]{org.id(), ts(now, daysFor(org)), currentWindowStart});
+        }
+        // Same unknown-org rule as decision_log — and the live-period guard applies here too.
+        Timestamp cutoff = ts(now, tenantDefaultDays);
+        StringBuilder where = new StringBuilder(
+                "from budget_rollup where window_start < ? and window_start < ?");
+        List<Object> args = new ArrayList<>();
+        args.add(cutoff);
+        args.add(currentWindowStart);
+        if (!all.isEmpty()) {
+            where.append(" and (org_id is null or org_id not in (")
+                    .append(placeholders(all.size())).append("))");
+            all.forEach(o -> args.add(o.id()));
+        }
+        total += apply("budget_rollup", where.toString(), args.toArray());
+        return total;
+    }
+
+    // ── shared mechanics ─────────────────────────────────────────────────────
+
+    private int daysFor(OrgRetention org) {
+        return org.days() != null ? org.days() : tenantDefaultDays;
+    }
+
+    /** {@code ?, ?, …} for a parameterized IN list (org counts are small — the top of the hierarchy). */
+    private static String placeholders(int n) {
+        return String.join(", ", java.util.Collections.nCopies(n, "?"));
+    }
+
+    private Timestamp ts(Instant now, int days) {
+        return Timestamp.from(now.minus(Duration.ofDays(days)));
+    }
+
+    /** Report-only counts; otherwise batched-deletes until the predicate is empty. */
+    private long apply(String table, String fromWhere, Object[] args) {
+        if (reportOnly) {
+            Long n = jdbc.queryForObject("select count(*) " + fromWhere, Long.class, args);
+            return n == null ? 0 : n;
+        }
+        return batchedDelete(table, fromWhere, args);
+    }
+
+    /**
+     * Loop of bounded deletes, each its own short transaction (JdbcTemplate autocommit — a purge must
+     * never hold a long transaction against the hot path's tables). Portable across H2 and Postgres:
+     * id-keyed tables sub-select ids; budget_rollup (composite PK, no id) sub-selects the PK triple
+     * with a row-value {@code IN}.
+     */
+    private long batchedDelete(String table, String fromWhere, Object[] args) {
+        String delete = "budget_rollup".equals(table)
+                ? "delete from budget_rollup where (entity_type, entity_id, window_start) in "
+                        + "(select entity_type, entity_id, window_start " + fromWhere + " limit ?)"
+                : "delete from " + table + " where id in (select id " + fromWhere + " limit ?)";
+        Object[] withLimit = new Object[args.length + 1];
+        System.arraycopy(args, 0, withLimit, 0, args.length);
+        withLimit[args.length] = batchSize;
+
+        long total = 0;
+        int deleted;
+        do {
+            deleted = jdbc.update(delete, withLimit);
+            total += deleted;
+        } while (deleted == batchSize);
+        if (total > 0) {
+            Counter.builder("gateway.retention.purged_rows")
+                    .description("Rows removed by the nightly retention purge")
+                    .tag("table", table)
+                    .register(meters)
+                    .increment(total);
+        }
+        return total;
+    }
+}

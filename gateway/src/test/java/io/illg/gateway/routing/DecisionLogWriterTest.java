@@ -33,7 +33,7 @@ class DecisionLogWriterTest {
 
     private DecisionLogger logger() {
         logger = new DecisionLogger(repository, new ObjectMapper(), meters,
-                1.0, CAPACITY, 30, 1_000);
+                1.0, CAPACITY, 1_000);
         return logger;
     }
 

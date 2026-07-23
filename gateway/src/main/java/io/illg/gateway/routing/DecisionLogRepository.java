@@ -29,8 +29,6 @@ public interface DecisionLogRepository extends JpaRepository<DecisionLogEntry, L
     int updateFeedback(@Param("decisionId") String decisionId, @Param("score") double score,
                        @Param("at") Instant at);
 
-    @Modifying
-    @Transactional
-    @Query("DELETE FROM DecisionLogEntry d WHERE d.ts < :cutoff")
-    int deleteOlderThan(@Param("cutoff") Instant cutoff);
+    // deleteOlderThan retired with DecisionLogger.prune() (retention-a): RetentionService owns the
+    // per-tenant, operator-capped purge via batched native SQL.
 }
