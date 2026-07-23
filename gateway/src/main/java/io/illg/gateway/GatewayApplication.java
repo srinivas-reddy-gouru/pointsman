@@ -47,6 +47,8 @@ import org.springframework.scheduling.annotation.EnableScheduling;
         // GR-4, the external seam (enabled:false — Ruling G-C)
         io.illg.gateway.guardrail.rules.WebhookGuardrail.WebhookProperties.class,
         io.illg.gateway.guardrail.rules.LogGuardrail.LogProperties.class,
+        // GR-6 partner pack (enabled:false — Ruling G-C)
+        io.illg.gateway.guardrail.rules.OpenAiModerationGuardrail.OpenAiModerationProperties.class,
         AuthProperties.class, PricingProperties.class,
         CatalogProperties.class})
 public class GatewayApplication {

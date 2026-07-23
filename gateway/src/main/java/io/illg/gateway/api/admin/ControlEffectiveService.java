@@ -281,6 +281,8 @@ public class ControlEffectiveService {
                     + "ENFORCE fails closed on outage; NOTE: enforce on OUTPUT buffers streams — matched stream:true "
                     + "traffic is buffer-and-replayed, not streamed live — the price of an enforceable output verdict)";
             case "log" -> "fire the payload at a log URL — MONITOR-only by contract, never affects traffic";
+            // GR-6 partner pack (opt-in, enabled:false — Ruling G-C; MONITOR-first rollout)
+            case "openai-moderation" -> "OpenAI moderation verdicts (categories narrowable; monitor-first; enforce on OUTPUT buffers streams)";
             default -> "a guardrail rule";
         };
     }
