@@ -44,6 +44,9 @@ import org.springframework.scheduling.annotation.EnableScheduling;
         // GR-3 Pack 3, the mutators (enabled:false — Ruling G-C)
         io.illg.gateway.guardrail.rules.MutatorRules.RegexReplaceProperties.class,
         io.illg.gateway.guardrail.rules.MutatorRules.AddPrefixProperties.class,
+        // GR-4, the external seam (enabled:false — Ruling G-C)
+        io.illg.gateway.guardrail.rules.WebhookGuardrail.WebhookProperties.class,
+        io.illg.gateway.guardrail.rules.LogGuardrail.LogProperties.class,
         AuthProperties.class, PricingProperties.class,
         CatalogProperties.class})
 public class GatewayApplication {

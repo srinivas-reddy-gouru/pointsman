@@ -275,6 +275,11 @@ public class ControlEffectiveService {
             // GR-3 Pack 3, the mutators (opt-in, enabled:false — Ruling G-C; disclosure rides GR-2)
             case "regex-replace" -> "rewrite prompt text by operator regex (counted, disclosed as transformed)";
             case "add-prefix" -> "prepend operator content (system message or first-user prefix; disclosed)";
+            // GR-4, the external seam (opt-in, enabled:false — Ruling G-C)
+            case "webhook" -> "BYO external check: POST content to an operator URL, act on the verdict (timeout-bounded; "
+                    + "ENFORCE fails closed on outage; NOTE: enforce on OUTPUT buffers streams — matched stream:true "
+                    + "traffic is buffer-and-replayed, not streamed live — the price of an enforceable output verdict)";
+            case "log" -> "fire the payload at a log URL — MONITOR-only by contract, never affects traffic";
             default -> "a guardrail rule";
         };
     }

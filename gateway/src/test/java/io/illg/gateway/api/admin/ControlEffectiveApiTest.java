@@ -120,7 +120,7 @@ class ControlEffectiveApiTest {
         List<Map<String, Object>> budgets = (List<Map<String, Object>>) body.get("budgets");
         assertThat(budgets.stream().anyMatch(e -> "refreshable".equals(e.get("mutability")))).isTrue();
         List<Map<String, Object>> guardrails = (List<Map<String, Object>>) body.get("guardrails");
-        assertThat(guardrails).hasSize(25);   // chain 3 + the 9 v0.1 rules + 6 GR-3 Pack-1 + 5 Pack-2 + 2 Pack-3
+        assertThat(guardrails).hasSize(27);   // chain 3 + 9 v0.1 + 6 Pack-1 + 5 Pack-2 + 2 Pack-3 + 2 GR-4
         // P5b: chain-level entries stay boot; the 9 rule entries flip to live (DB-editable)
         assertThat(guardrails.stream()
                 .filter(e -> !((String) e.get("key")).contains(".rules."))

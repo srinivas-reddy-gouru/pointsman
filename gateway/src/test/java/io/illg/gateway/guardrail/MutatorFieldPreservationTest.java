@@ -121,6 +121,31 @@ class MutatorFieldPreservationTest {
                     assertThat(mutated.messages()).as("the shape change is real: one message added")
                             .hasSize(req.messages().size() + 1);
                     return mutated;
+                }),
+                // ── GR-4: the webhook's transform is content-level BY CONTRACT — this case is what
+                // keeps an EXTERNAL service from stripping service_tier from outside the codebase
+                // (the category Step 0 closed must not reopen through the seam). Fake transport:
+                // deterministic canned transform, no HTTP.
+                new MutatorCase("webhook (external transform, input)", req, Set.of("messages"), () -> {
+                    var rule = new io.illg.gateway.guardrail.rules.WebhookGuardrail(
+                            new io.illg.gateway.guardrail.rules.WebhookGuardrail.WebhookProperties(
+                                    true, "enforce", "https://hook.example/check", null, null, 1_000, false),
+                            (url, hn, hv, body, t) -> """
+                                    {"verdict":true,"data":{"count":1},
+                                     "transformed":{"messages":[{"role":"user","content":"[externally rewritten]"}]}}""");
+                    var d = rule.inspect(new GuardrailContext(Stage.INPUT, req, null, "_anon"));
+                    assertThat(d).isInstanceOf(GuardrailDecision.Redact.class);
+                    return ((GuardrailDecision.Redact) d).request();
+                }),
+                new MutatorCase("webhook (external transform, output)", resp, Set.of("choices"), () -> {
+                    var rule = new io.illg.gateway.guardrail.rules.WebhookGuardrail(
+                            new io.illg.gateway.guardrail.rules.WebhookGuardrail.WebhookProperties(
+                                    true, "enforce", "https://hook.example/check", null, null, 1_000, false),
+                            (url, hn, hv, body, t) -> """
+                                    {"verdict":true,"transformed":{"choices":["[externally rewritten]"]}}""");
+                    var d = rule.inspect(new GuardrailContext(Stage.OUTPUT, req, resp, "_anon"));
+                    assertThat(d).isInstanceOf(GuardrailDecision.Redact.class);
+                    return ((GuardrailDecision.Redact) d).response();
                 }));
     }
 
