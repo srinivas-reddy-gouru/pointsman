@@ -69,8 +69,9 @@ public class ResponsePiiRule extends AbstractGuardrail {
         if (!changed) {
             return GuardrailDecision.ALLOW;
         }
-        return GuardrailDecision.Redact.response(new ChatCompletionResponse(
-                response.id(), response.object(), response.created(), response.model(), redacted, response.usage()),
-                entities);
+        // Step 0: withChoices, never a positional rebuild — the 6-arg rebuild here was the GR-2
+        // Phase-0 finding (service_tier silently dropped on redaction); preservation pinned
+        // reflectively in MutatorFieldPreservationTest.
+        return GuardrailDecision.Redact.response(response.withChoices(redacted), entities);
     }
 }

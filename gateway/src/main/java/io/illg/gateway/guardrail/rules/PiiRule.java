@@ -80,8 +80,9 @@ public class PiiRule extends AbstractGuardrail {
         if (!changed) {
             return GuardrailDecision.ALLOW;
         }
-        return GuardrailDecision.Redact.request(new ChatCompletionRequest(
-                request.model(), redacted, request.maxTokens(), request.temperature(), request.stream()),
-                entities);
+        // Step 0: withMessages, never a positional rebuild — every untouched component survives by
+        // construction (the 5-arg rebuild here silently dropped service_tier; preservation pinned
+        // reflectively in MutatorFieldPreservationTest).
+        return GuardrailDecision.Redact.request(request.withMessages(redacted), entities);
     }
 }

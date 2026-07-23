@@ -1,0 +1,145 @@
+package io.illg.gateway.guardrail;
+
+import io.illg.gateway.api.dto.ChatChoice;
+import io.illg.gateway.api.dto.ChatCompletionRequest;
+import io.illg.gateway.api.dto.ChatCompletionResponse;
+import io.illg.gateway.api.dto.ChatMessage;
+import io.illg.gateway.api.dto.GuardrailResults;
+import io.illg.gateway.api.dto.Usage;
+import io.illg.gateway.guardrail.rules.PiiProperties;
+import io.illg.gateway.guardrail.rules.PiiRule;
+import io.illg.gateway.guardrail.rules.ResponsePiiProperties;
+import io.illg.gateway.guardrail.rules.ResponsePiiRule;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import java.lang.reflect.RecordComponent;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Supplier;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Step 0 (guardrails v0.2) — <b>a mutator must preserve every field it doesn't claim to touch</b>.
+ *
+ * <p>The category this closes: a mutator that hand-rebuilds a DTO through a positional constructor
+ * silently drops any component that ctor doesn't carry — the GR-2 Phase-0 finding was
+ * {@code ResponsePiiRule} × {@code service_tier} (the 6-arg rebuild), and this harness's first RED
+ * run showed {@code PiiRule} × {@code service_tier} on the request side too (the 5-arg rebuild —
+ * the request record's own Javadoc warns every copy site must carry the tier; the redactor was an
+ * uncounted copy site). The structural fix is the copy-with helper ({@code withMessages} /
+ * {@code withChoices}): omission becomes impossible because nothing is re-listed.
+ *
+ * <p><b>Deliberately reflective</b>: the assertion iterates {@link RecordComponent}s, not a named
+ * field list wearing a general name — so the NEXT component added to either DTO is covered the day
+ * it appears, for every registered mutator, including fields that don't exist yet. Each mutator
+ * declares its touched-set; the harness asserts the complement is {@code equals}-identical. An
+ * undeclared change fails loudly.
+ *
+ * <p><b>Fully-populated is load-bearing</b>: a half-populated fixture passes vacuously on the
+ * fields left null — so the harness first asserts every component of the fixture is non-null (the
+ * assert-your-precondition discipline). Fixture content must actually trip each mutator (a
+ * no-op mutation proves nothing); that too is asserted, not assumed.
+ *
+ * <p><b>GR-3 contract</b>: every new mutator (regex-replace, add-prefix, …) registers a case here —
+ * that registration IS its preservation integration. Hand-rebuilding a DTO in a mutator is a
+ * review-rejection.
+ */
+class MutatorFieldPreservationTest {
+
+    /** One mutator under contract: the DTO it mutates, what it CLAIMS to touch, and how to run it. */
+    record MutatorCase(String name, Record fixture, Set<String> touches,
+                       Supplier<Record> mutate) {
+        @Override public String toString() { return name; }
+    }
+
+    // ── the fully-populated fixtures (every component non-null and distinct) ──
+
+    private static ChatCompletionRequest populatedRequest() {
+        return new ChatCompletionRequest(
+                "gpt-4o-mini",
+                List.of(new ChatMessage("user", "mail me at jane@example.com please")),
+                256,
+                0.7,
+                Boolean.TRUE,
+                "flex");
+    }
+
+    private static ChatCompletionResponse populatedResponse() {
+        return new ChatCompletionResponse(
+                "resp-1",
+                "chat.completion",
+                1_234L,
+                "gpt-4o-mini",
+                List.of(new ChatChoice(0, new ChatMessage("assistant", "reach jane@example.com"), "stop")),
+                new Usage(3, 5, 8),
+                "flex",
+                new GuardrailResults(List.of("earlier-rule"), Map.of("earlier-rule", 1), List.of()));
+    }
+
+    // ── the registered mutators (GR-3's mutators add cases HERE — that's the integration) ──
+
+    static List<MutatorCase> mutators() {
+        ChatCompletionRequest req = populatedRequest();
+        ChatCompletionResponse resp = populatedResponse();
+        return List.of(
+                new MutatorCase("pii (input redaction)", req, Set.of("messages"), () -> {
+                    var rule = new PiiRule(new PiiProperties(true, "enforce", "redact", List.of("EMAIL")));
+                    var d = rule.inspect(new GuardrailContext(Stage.INPUT, req, null, "_anon"));
+                    assertThat(d).as("the fixture must actually trip the mutator — a no-op proves nothing")
+                            .isInstanceOf(GuardrailDecision.Redact.class);
+                    return ((GuardrailDecision.Redact) d).request();
+                }),
+                new MutatorCase("response-pii (output redaction)", resp, Set.of("choices"), () -> {
+                    var rule = new ResponsePiiRule(new ResponsePiiProperties(true, "enforce", List.of("EMAIL")));
+                    var d = rule.inspect(new GuardrailContext(Stage.OUTPUT, req, resp, "_anon"));
+                    assertThat(d).isInstanceOf(GuardrailDecision.Redact.class);
+                    return ((GuardrailDecision.Redact) d).response();
+                }));
+    }
+
+    // ── the contract ──────────────────────────────────────────────────────────
+
+    @ParameterizedTest(name = "{0} preserves every component outside its touched-set")
+    @MethodSource("mutators")
+    void mutatorPreservesEveryUntouchedComponent(MutatorCase c) throws Exception {
+        // Precondition: FULLY populated — a null component would make its preservation vacuous.
+        for (RecordComponent rc : c.fixture().getClass().getRecordComponents()) {
+            assertThat(rc.getAccessor().invoke(c.fixture()))
+                    .as("fixture component '%s' must be non-null or this pin is vacuous on it", rc.getName())
+                    .isNotNull();
+        }
+        // Sanity: the declared touched-set names real components (a typo would silently widen the sweep).
+        Set<String> componentNames = new java.util.HashSet<>();
+        for (RecordComponent rc : c.fixture().getClass().getRecordComponents()) {
+            componentNames.add(rc.getName());
+        }
+        assertThat(componentNames).containsAll(c.touches());
+
+        Record mutated = c.mutate().get();
+
+        int untouchedChecked = 0;
+        boolean touchedActuallyChanged = false;
+        for (RecordComponent rc : c.fixture().getClass().getRecordComponents()) {
+            Object before = rc.getAccessor().invoke(c.fixture());
+            Object after = rc.getAccessor().invoke(mutated);
+            if (c.touches().contains(rc.getName())) {
+                touchedActuallyChanged |= !before.equals(after);
+                continue;
+            }
+            assertThat(after)
+                    .as("[%s] component '%s' is OUTSIDE the declared touched-set %s and must survive "
+                            + "the mutation verbatim — a positional-ctor rebuild drops exactly this",
+                            c.name(), rc.getName(), c.touches())
+                    .isEqualTo(before);
+            untouchedChecked++;
+        }
+        assertThat(untouchedChecked).as("the complement must be non-empty or the pin checks nothing")
+                .isGreaterThan(0);
+        assertThat(touchedActuallyChanged)
+                .as("the declared touched-set must actually change — otherwise the mutation was a no-op "
+                        + "and preservation was proven on nothing").isTrue();
+    }
+}

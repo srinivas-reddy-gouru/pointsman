@@ -64,4 +64,12 @@ public record ChatCompletionRequest(
     public ChatCompletionRequest withServiceTier(String tier) {
         return new ChatCompletionRequest(model, messages, maxTokens, temperature, stream, tier);
     }
+
+    /** Step 0 (guardrails v0.2): a copy with the messages replaced, every other component verbatim —
+     *  the ONE way a mutator/redactor rebuilds a request. Hand-rebuilding through a positional ctor
+     *  is how {@code service_tier} silently dropped on redaction (the category this closes: a new
+     *  component is preserved here by construction, not by every mutator remembering it). */
+    public ChatCompletionRequest withMessages(List<ChatMessage> newMessages) {
+        return new ChatCompletionRequest(model, newMessages, maxTokens, temperature, stream, serviceTier);
+    }
 }

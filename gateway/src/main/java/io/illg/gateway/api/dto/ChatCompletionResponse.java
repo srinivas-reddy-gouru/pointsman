@@ -61,4 +61,12 @@ public record ChatCompletionResponse(
     public ChatCompletionResponse withGuardrailResults(GuardrailResults results) {
         return new ChatCompletionResponse(id, object, created, model, choices, usage, serviceTier, results);
     }
+
+    /** Step 0 (guardrails v0.2): a copy with the choices replaced, every other component verbatim —
+     *  the ONE way a mutator/redactor rebuilds a response. The 6-arg positional rebuild is how
+     *  {@code service_tier} silently dropped on output redaction; a new component is preserved here
+     *  by construction, not by every mutator remembering it. */
+    public ChatCompletionResponse withChoices(List<ChatChoice> newChoices) {
+        return new ChatCompletionResponse(id, object, created, model, newChoices, usage, serviceTier, guardrailResults);
+    }
 }
