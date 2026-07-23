@@ -272,6 +272,9 @@ public class ControlEffectiveService {
             case "contains-code" -> "response must (not) contain a fenced code block (language-narrowable)";
             case "json-schema" -> "response JSON validates against the boot-compiled schema (draft 2020-12, fence-aware)";
             case "valid-urls" -> "URLs in the response must parse and DNS-resolve (NO http probing — budgeted, capped)";
+            // GR-3 Pack 3, the mutators (opt-in, enabled:false — Ruling G-C; disclosure rides GR-2)
+            case "regex-replace" -> "rewrite prompt text by operator regex (counted, disclosed as transformed)";
+            case "add-prefix" -> "prepend operator content (system message or first-user prefix; disclosed)";
             default -> "a guardrail rule";
         };
     }

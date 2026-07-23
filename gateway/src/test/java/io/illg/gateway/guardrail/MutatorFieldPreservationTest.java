@@ -97,6 +97,30 @@ class MutatorFieldPreservationTest {
                     var d = rule.inspect(new GuardrailContext(Stage.OUTPUT, req, resp, "_anon"));
                     assertThat(d).isInstanceOf(GuardrailDecision.Redact.class);
                     return ((GuardrailDecision.Redact) d).response();
+                }),
+                // ── GR-3 Pack 3: registration here IS the preservation integration ──
+                new MutatorCase("regex-replace (input mutator)", req, Set.of("messages"), () -> {
+                    var rule = new io.illg.gateway.guardrail.rules.MutatorRules.RegexReplaceRule(
+                            new io.illg.gateway.guardrail.rules.MutatorRules.RegexReplaceProperties(
+                                    true, "enforce", "jane", "[MASKED]"));
+                    var d = rule.inspect(new GuardrailContext(Stage.INPUT, req, null, "_anon"));
+                    assertThat(d).isInstanceOf(GuardrailDecision.Redact.class);
+                    return ((GuardrailDecision.Redact) d).request();
+                }),
+                // add-prefix (system target) changes the message list's SHAPE — a message is ADDED,
+                // not just rewritten. The touched-set vocabulary is component-level, so "messages"
+                // honestly covers content AND count: the harness's touched-actually-changed assert
+                // sees the size change, and every OTHER component is still swept. No special case.
+                new MutatorCase("add-prefix (message-list shape change)", req, Set.of("messages"), () -> {
+                    var rule = new io.illg.gateway.guardrail.rules.MutatorRules.AddPrefixRule(
+                            new io.illg.gateway.guardrail.rules.MutatorRules.AddPrefixProperties(
+                                    true, "enforce", "Be concise.", "system"));
+                    var d = rule.inspect(new GuardrailContext(Stage.INPUT, req, null, "_anon"));
+                    assertThat(d).isInstanceOf(GuardrailDecision.Redact.class);
+                    var mutated = ((GuardrailDecision.Redact) d).request();
+                    assertThat(mutated.messages()).as("the shape change is real: one message added")
+                            .hasSize(req.messages().size() + 1);
+                    return mutated;
                 }));
     }
 
