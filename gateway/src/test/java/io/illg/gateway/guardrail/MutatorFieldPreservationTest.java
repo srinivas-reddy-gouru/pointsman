@@ -137,6 +137,43 @@ class MutatorFieldPreservationTest {
                     assertThat(d).isInstanceOf(GuardrailDecision.Redact.class);
                     return ((GuardrailDecision.Redact) d).request();
                 }),
+                // ── GR-5: the engine swap must not reopen the Step-0 category — presidio-engine
+                // variants of both PII cases, driven by a fake engine returning canned redactions
+                // (deterministic, no HTTP). The regex cases above stay untouched.
+                new MutatorCase("pii via presidio engine (input)", req, Set.of("messages"), () -> {
+                    io.illg.gateway.guardrail.detect.PiiEngine fake = new io.illg.gateway.guardrail.detect.PiiEngine() {
+                        @Override public io.illg.gateway.guardrail.detect.PiiPatterns.RedactionResult redact(
+                                String text, Set<io.illg.gateway.guardrail.detect.PiiPatterns.Type> types) {
+                            return new io.illg.gateway.guardrail.detect.PiiPatterns.RedactionResult(
+                                    "[REDACTED_EMAIL] canned", true, 1);
+                        }
+                        @Override public java.util.Optional<io.illg.gateway.guardrail.detect.PiiPatterns.Type> detect(
+                                String text, Set<io.illg.gateway.guardrail.detect.PiiPatterns.Type> types) {
+                            return java.util.Optional.empty();
+                        }
+                    };
+                    var rule = new PiiRule(new PiiProperties(true, "enforce", "redact", List.of("EMAIL")), fake);
+                    var d = rule.inspect(new GuardrailContext(Stage.INPUT, req, null, "_anon"));
+                    assertThat(d).isInstanceOf(GuardrailDecision.Redact.class);
+                    return ((GuardrailDecision.Redact) d).request();
+                }),
+                new MutatorCase("response-pii via presidio engine (output)", resp, Set.of("choices"), () -> {
+                    io.illg.gateway.guardrail.detect.PiiEngine fake = new io.illg.gateway.guardrail.detect.PiiEngine() {
+                        @Override public io.illg.gateway.guardrail.detect.PiiPatterns.RedactionResult redact(
+                                String text, Set<io.illg.gateway.guardrail.detect.PiiPatterns.Type> types) {
+                            return new io.illg.gateway.guardrail.detect.PiiPatterns.RedactionResult(
+                                    "[REDACTED_EMAIL] canned", true, 1);
+                        }
+                        @Override public java.util.Optional<io.illg.gateway.guardrail.detect.PiiPatterns.Type> detect(
+                                String text, Set<io.illg.gateway.guardrail.detect.PiiPatterns.Type> types) {
+                            return java.util.Optional.empty();
+                        }
+                    };
+                    var rule = new ResponsePiiRule(new ResponsePiiProperties(true, "enforce", List.of("EMAIL")), fake);
+                    var d = rule.inspect(new GuardrailContext(Stage.OUTPUT, req, resp, "_anon"));
+                    assertThat(d).isInstanceOf(GuardrailDecision.Redact.class);
+                    return ((GuardrailDecision.Redact) d).response();
+                }),
                 new MutatorCase("webhook (external transform, output)", resp, Set.of("choices"), () -> {
                     var rule = new io.illg.gateway.guardrail.rules.WebhookGuardrail(
                             new io.illg.gateway.guardrail.rules.WebhookGuardrail.WebhookProperties(

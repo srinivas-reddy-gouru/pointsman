@@ -29,8 +29,20 @@ public class ResponsePiiRule extends AbstractGuardrail {
 
     private final Set<PiiPatterns.Type> types;
 
+    /** GR-5: the shared engine seam (see {@link PiiRule} — the Ruling R lineage note applies to the
+     *  OUTPUT side identically; a down engine on this stage withholds a billed response under
+     *  effective-ENFORCE, the GR-1 wrinkle already ruled). */
+    private final io.illg.gateway.guardrail.detect.PiiEngine engine;
+
+    /** Pre-GR-5 shape (existing fixtures): the byte-identical regex engine. */
     public ResponsePiiRule(ResponsePiiProperties props) {
+        this(props, new io.illg.gateway.guardrail.detect.RegexEngine());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ResponsePiiRule(ResponsePiiProperties props, io.illg.gateway.guardrail.detect.PiiEngine engine) {
         super(props.enabled(), GuardrailMode.parse(props.mode()));
+        this.engine = engine;
         EnumSet<PiiPatterns.Type> set = EnumSet.noneOf(PiiPatterns.Type.class);
         for (String t : props.types()) {
             PiiPatterns.parseType(t).ifPresent(set::add);
@@ -57,7 +69,7 @@ public class ResponsePiiRule extends AbstractGuardrail {
         for (ChatChoice choice : response.choices()) {
             ChatMessage msg = choice.message();
             String content = msg == null ? null : msg.content();
-            PiiPatterns.RedactionResult r = PiiPatterns.redact(content, live);
+            PiiPatterns.RedactionResult r = engine.redact(content, live);
             entities += r.count();
             if (r.changed()) {
                 redacted.add(new ChatChoice(choice.index(), new ChatMessage(msg.role(), r.text()), choice.finishReason()));

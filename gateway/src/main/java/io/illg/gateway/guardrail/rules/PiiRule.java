@@ -28,11 +28,23 @@ public class PiiRule extends AbstractGuardrail {
     /** boot fallbacks (P5b): the DB snapshot overrides both when a row exists. */
     private final String bootAction;
     private final Set<PiiPatterns.Type> types;
+    /** GR-5: the engine seam — Ruling R's founding hypothetical made literal. "A failing PII
+     *  redactor currently lets traffic through" was G-2's motivating case; with an engine that can
+     *  genuinely be down (Presidio), GR-1's fail-behavior is the answer: an engine throw propagates
+     *  from inspect() — effective-ENFORCE fails closed, MONITOR fails open with the disclosure. */
+    private final io.illg.gateway.guardrail.detect.PiiEngine engine;
 
+    /** Pre-GR-5 shape (existing fixtures): the byte-identical regex engine. */
     public PiiRule(PiiProperties props) {
+        this(props, new io.illg.gateway.guardrail.detect.RegexEngine());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public PiiRule(PiiProperties props, io.illg.gateway.guardrail.detect.PiiEngine engine) {
         super(props.enabled(), GuardrailMode.parse(props.mode()));
         this.bootAction = props.action();
         this.types = resolveTypes(props.types());
+        this.engine = engine;
     }
 
     private static Set<PiiPatterns.Type> resolveTypes(List<String> raw) {
@@ -57,7 +69,7 @@ public class PiiRule extends AbstractGuardrail {
                 : settings().typesParam(name(), "types", types);
         if (!redactAction) {
             for (ChatMessage m : request.messages()) {
-                var hit = PiiPatterns.detect(m.content(), live);
+                var hit = engine.detect(m.content(), live);
                 if (hit.isPresent()) {
                     return new GuardrailDecision.Block("guardrail_violation",
                             "detected PII in the prompt (" + hit.get().name().toLowerCase(Locale.ROOT) + ")");
@@ -72,7 +84,7 @@ public class PiiRule extends AbstractGuardrail {
         boolean changed = false;
         int entities = 0;
         for (ChatMessage m : request.messages()) {
-            PiiPatterns.RedactionResult r = PiiPatterns.redact(m.content(), live);
+            PiiPatterns.RedactionResult r = engine.redact(m.content(), live);
             redacted.add(r.changed() ? new ChatMessage(m.role(), r.text()) : m);
             changed |= r.changed();
             entities += r.count();

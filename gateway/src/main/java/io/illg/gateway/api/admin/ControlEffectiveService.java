@@ -253,8 +253,9 @@ public class ControlEffectiveService {
             case "allowed-models" -> "request models must be on this list (empty = allow all)";
             case "blocked-pattern" -> "request body regex denylist";
             case "response-blocked-pattern" -> "response body regex denylist";
-            case "pii" -> "regex PII on requests — opt-in, shadow-first (false positives are real)";
-            case "response-pii" -> "regex PII on responses — opt-in, shadow-first";
+            case "pii" -> "PII on requests — opt-in, shadow-first (engine: regex default | presidio via "
+                    + "illg.guardrails.pii.engine; presidio down under ENFORCE fails closed)";
+            case "response-pii" -> "PII on responses — opt-in, shadow-first (same engine switch as pii)";
             case "secrets" -> "API-key/token shapes in prompts (the paste-a-secret accident)";
             case "prompt-injection-heuristic" -> "rule-based injection tells — heuristic, monitor-first";
             case "max-messages" -> "conversation length ceiling";
