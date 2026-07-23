@@ -8,6 +8,7 @@ import io.illg.gateway.cache.CacheResult;
 import io.illg.gateway.cache.CacheService;
 import io.illg.gateway.cache.ContextMode;
 import io.illg.gateway.cache.TemperatureMode;
+import io.illg.gateway.guardrail.GuardrailOutcome;
 import io.illg.gateway.guardrail.GuardrailOverride;
 import io.illg.gateway.guardrail.GuardrailService;
 import io.illg.gateway.exception.ModelAccessDeniedException;
@@ -115,6 +116,9 @@ public class ChatCompletionsController {
     private final GuardrailService       guardrailService;
     private final UsageRecorder          usageRecorder;
     private final boolean                streamingCacheEnabled;
+    /** GR-2 (Ruling G-A): opt-in {@code guardrail_results} body extension. Default OFF — strict
+     *  OpenAI-shape compatibility; the header is the always-on, additive disclosure surface. */
+    private final boolean                exposeGuardrailResultsInBody;
     private final RewardReporter         rewardReporter;   // null when bandit disabled
     // New rate-limit path — active only when the identity-resolver flag is on (ApiKeyAuthentication present).
     private final ObjectProvider<RateLimitGateway> rateLimitGateway;   // empty when Redis disabled
@@ -158,7 +162,8 @@ public class ChatCompletionsController {
                                      ObjectProvider<io.illg.gateway.ratelimit.BudgetOracle> budgetOracle,
                                      @Value("${illg.resolution.unknown-model:fallback-to-allowed}") String unknownModel,
                                      @Value("${illg.resolution.on-denied:reject}") String onDenied,
-                                     @Value("${illg.ratelimit.budget.price-per-1k-tokens:0.0}") BigDecimal pricePer1kTokens) {
+                                     @Value("${illg.ratelimit.budget.price-per-1k-tokens:0.0}") BigDecimal pricePer1kTokens,
+                                     @Value("${illg.guardrails.expose-results-in-body:false}") boolean exposeGuardrailResultsInBody) {
         this.router                = router;
         this.exceptionMapper       = exceptionMapper;
         this.modelResolver         = modelResolver;
@@ -170,6 +175,7 @@ public class ChatCompletionsController {
         this.guardrailService      = guardrailService;
         this.usageRecorder         = usageRecorder;
         this.streamingCacheEnabled = streamingCacheEnabled;
+        this.exposeGuardrailResultsInBody = exposeGuardrailResultsInBody;
         this.rewardReporter        = rewardReporter.orElse(null);
         this.rateLimitGateway      = rateLimitGateway;
         this.tokenEstimator        = tokenEstimator;
@@ -370,9 +376,15 @@ public class ChatCompletionsController {
         // opt-out flag, so an untrusted caller can't bypass guardrails when it's not allowed.
         GuardrailOverride gOverride = guardrailService.resolveOverride(GuardrailOverride.parse(guardrailsHeader));
 
+        // GR-2: the request-owned guardrail verdict accumulator (the RoutingOutcome.Capture pattern —
+        // explicit, never a ThreadLocal). Filled by both chain walks; disclosed at every SUCCESS exit
+        // as X-Guardrail-Result. Error exits disclose nothing extra: a block/fail-closed 4xx/503
+        // envelope is already the loudest disclosure.
+        final GuardrailOutcome gOutcome = new GuardrailOutcome();
+
         // INPUT guardrails (both streaming and non-streaming): may throw GuardrailViolationException
         // (→ OpenAI-shaped 400) or return a redacted request to proceed with.
-        final ChatCompletionRequest req = guardrailService.applyInput(request, tenantId, gOverride);
+        final ChatCompletionRequest req = guardrailService.applyInput(request, tenantId, gOverride, gOutcome);
         CacheService.CacheControl cc = CacheService.CacheControl.parse(cacheControlHeader);
 
         // The request's routing↔reward correlation carrier: the router records the RoutingOutcome
@@ -392,7 +404,8 @@ public class ChatCompletionsController {
                 ChatCompletionResponse full;
                 try {
                     full = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
-                            servletResponse, gOverride, allHeaders, routing, pipeline, directives, budgetGate);
+                            servletResponse, gOverride, allHeaders, routing, pipeline, directives, budgetGate,
+                            gOutcome);
                 } catch (RuntimeException e) {
                     reportAttemptFailures(routing);   // REQ-S9-07: each FAILED arm, never a bystander
                     throw e;
@@ -401,11 +414,19 @@ public class ChatCompletionsController {
                 reportAttemptFailures(routing);       // hops that failed before the serving arm
                 reportReward(routing.get(), full, wasCacheHit(servletResponse), bundle);
                 decorateServe(servletResponse, routing, snapshot, full.model());
+                // GR-2: buffered replay knows BOTH stages before the first byte — the header covers
+                // input AND output outcomes (the pin the live stream can't match).
+                emitGuardrailDisclosure(servletResponse, gOutcome);
                 // synchronous exit (buffered replay) → reconcile + release + record now
                 reconcileAndRelease(lease, bundle, full, wasCacheHit(servletResponse), routing.get());
                 return streamReplayer.replay(full);
             }
 
+            // GR-2, the LIVE-stream limit (structural at HEAD, documented not implicit): headers go out
+            // before any output guarding could run — in fact OUTPUT rules don't run at all on a live
+            // stream (only the enforcing-buffered path and the sync path call applyOutput). So the
+            // header on these three exits carries INPUT-stage outcomes only.
+            emitGuardrailDisclosure(servletResponse, gOutcome);
             if (streamingCacheEnabled) {
                 CacheResult cached = cacheService.lookup(req, tenantId, cc, tempMode, ctxMode);
                 if (cached.hit()) {
@@ -430,7 +451,8 @@ public class ChatCompletionsController {
             ChatCompletionResponse response;
             try {
                 response = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
-                        servletResponse, gOverride, allHeaders, routing, pipeline, directives, budgetGate);
+                        servletResponse, gOverride, allHeaders, routing, pipeline, directives, budgetGate,
+                        gOutcome);
             } catch (RuntimeException e) {
                 reportAttemptFailures(routing);   // REQ-S9-07: each FAILED arm, never a bystander
                 throw e;
@@ -451,6 +473,12 @@ public class ChatCompletionsController {
             // accounting must not depend on the budget backend. Same cost value as the reconcile above.
             recordNewPathUsage(bundle, response, cost, hit, tracing.currentTraceId());
             recordGoldenSpend(hit ? null : routing.get(), response, cost, hit);   // O-5 $ signal
+            // GR-2: disclose LAST — after audit/reward/accounting saw the un-augmented response, and
+            // after the cache stored its copy (outcomes are per-request, never cached).
+            emitGuardrailDisclosure(servletResponse, gOutcome);
+            if (exposeGuardrailResultsInBody && !gOutcome.isEmpty()) {
+                response = response.withGuardrailResults(gOutcome.view());   // opt-in body mirror (G-A)
+            }
             return response;
         } finally {
             if (lease != null) {
@@ -552,20 +580,32 @@ public class ChatCompletionsController {
                                                    RoutingOutcome.Capture routing,
                                                    PipelineContext pipeline,
                                                    RouteDirectives directives,
-                                                   BudgetGate budgetGate) {
+                                                   BudgetGate budgetGate,
+                                                   GuardrailOutcome gOutcome) {
         CacheResult cached = cacheService.lookup(req, tenantId, cc, tempMode, ctxMode);
         if (cached.hit()) {
             setCacheHeaders(servletResponse, cached);
-            return guardrailService.applyOutput(cached.response(), req, tenantId, gOverride);
+            return guardrailService.applyOutput(cached.response(), req, tenantId, gOverride, gOutcome);
         }
         servletResponse.setHeader("X-Cache", "MISS");
         // Under single-flight coalescing only the LEADER runs this supplier — followers share the
         // leader's response and their capture stays empty (no decision was made for them, so no
-        // reward), the same semantics the ThreadLocal had, now by explicit construction.
+        // reward), the same semantics the ThreadLocal had, now by explicit construction. (The GR-2
+        // outcome is the leader's own; a follower's accumulator honestly reflects only ITS input walk.)
         return cacheService.computeWithSingleFlight(req, tenantId, cc, tempMode, ctxMode,
                 () -> guardrailService.applyOutput(
                         router.complete(req, requestHeaders, routing, pipeline, directives, budgetGate),
-                        req, tenantId, gOverride));
+                        req, tenantId, gOverride, gOutcome));
+    }
+
+    /** GR-2: the {@code X-Guardrail-Result} write — ABSENT when the chain was clean (silence = clean,
+     *  Ruling G-A), a compact names-and-counts summary otherwise. Called only at success exits. */
+    private static void emitGuardrailDisclosure(jakarta.servlet.http.HttpServletResponse response,
+                                                GuardrailOutcome outcome) {
+        String value = outcome.headerValue();
+        if (value != null) {
+            response.setHeader("X-Guardrail-Result", value);
+        }
     }
 
     /**

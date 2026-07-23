@@ -34,7 +34,14 @@ public final class PiiPatterns {
 
     private PiiPatterns() { }
 
-    public record RedactionResult(String text, boolean changed) { }
+    /** GR-2: {@code count} = entities replaced — this method performs the replacements, so it
+     *  knows. Feeds the counted {@code Redact} factories (Ruling G-B: disclosure needs a number). */
+    public record RedactionResult(String text, boolean changed, int count) {
+        /** Pre-GR-2 shape (unchanged text paths). */
+        public RedactionResult(String text, boolean changed) {
+            this(text, changed, 0);
+        }
+    }
 
     /** Parse a type token (case-insensitive, e.g. {@code "credit_card"}); unknown → empty. */
     public static Optional<Type> parseType(String token) {
@@ -70,25 +77,32 @@ public final class PiiPatterns {
         return Optional.empty();
     }
 
-    /** Replace every PII match among {@code types} with a {@code [REDACTED_*]} placeholder. */
+    /** Replace every PII match among {@code types} with a {@code [REDACTED_*]} placeholder,
+     *  counting the replacements (GR-2 — the count feeds the caller-visible disclosure). */
     public static RedactionResult redact(String text, Set<Type> types) {
         if (text == null || text.isEmpty()) {
-            return new RedactionResult(text, false);
+            return new RedactionResult(text, false, 0);
         }
         String result = text;
+        int count = 0;
         if (types.contains(Type.EMAIL)) {
+            count += (int) EMAIL.matcher(result).results().count();
             result = EMAIL.matcher(result).replaceAll("[REDACTED_EMAIL]");
         }
         if (types.contains(Type.SSN)) {
+            count += (int) SSN.matcher(result).results().count();
             result = SSN.matcher(result).replaceAll("[REDACTED_SSN]");
         }
         if (types.contains(Type.PHONE)) {
+            count += (int) PHONE.matcher(result).results().count();
             result = PHONE.matcher(result).replaceAll("[REDACTED_PHONE]");
         }
         if (types.contains(Type.CREDIT_CARD)) {
-            result = redactCards(result);
+            CardRedaction cards = redactCards(result);
+            result = cards.text();
+            count += cards.count();
         }
-        return new RedactionResult(result, !result.equals(text));
+        return new RedactionResult(result, !result.equals(text), count);
     }
 
     private static boolean findValidCard(String text) {
@@ -101,14 +115,20 @@ public final class PiiPatterns {
         return false;
     }
 
-    private static String redactCards(String text) {
+    private record CardRedaction(String text, int count) { }
+
+    private static CardRedaction redactCards(String text) {
         Matcher m = CREDIT_CARD.matcher(text);
         StringBuilder sb = new StringBuilder();
+        int count = 0;
         while (m.find()) {
-            String replacement = Luhn.isValid(m.group()) ? "[REDACTED_CREDIT_CARD]" : Matcher.quoteReplacement(m.group());
-            m.appendReplacement(sb, replacement);
+            boolean valid = Luhn.isValid(m.group());
+            m.appendReplacement(sb, valid ? "[REDACTED_CREDIT_CARD]" : Matcher.quoteReplacement(m.group()));
+            if (valid) {
+                count++;
+            }
         }
         m.appendTail(sb);
-        return sb.toString();
+        return new CardRedaction(sb.toString(), count);
     }
 }

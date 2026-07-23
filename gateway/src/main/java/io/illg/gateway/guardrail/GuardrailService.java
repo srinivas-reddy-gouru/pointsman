@@ -135,23 +135,32 @@ public class GuardrailService {
         return applyInput(request, tenantId, GuardrailOverride.NONE);
     }
 
+    /** {@link #applyInput(ChatCompletionRequest, String, GuardrailOverride, GuardrailOutcome)}
+     *  with a discarded outcome (pre-GR-2 callers/tests — behavior identical). */
+    public ChatCompletionRequest applyInput(ChatCompletionRequest request, String tenantId,
+                                            GuardrailOverride override) {
+        return applyInput(request, tenantId, override, new GuardrailOutcome());
+    }
+
     /**
      * Run the INPUT chain. Returns the request to proceed with (possibly redacted); throws
      * {@link GuardrailViolationException} if an enforced guardrail blocks. {@code override} (already
-     * gated by {@link #resolveOverride}) skips named guardrails for this request.
+     * gated by {@link #resolveOverride}) skips named guardrails for this request. {@code outcome}
+     * (GR-2) accumulates the caller-visible verdicts — flags, redaction counts, degraded-open rules —
+     * request-owned and explicit, the {@code RoutingOutcome.Capture} pattern.
      */
     public ChatCompletionRequest applyInput(ChatCompletionRequest request, String tenantId,
-                                            GuardrailOverride override) {
+                                            GuardrailOverride override, GuardrailOutcome outcome) {
         if (!enabled) {
             return request;
         }
         // The guardrail.input span covers the whole chain walk; a Block's
         // GuardrailViolationException error-marks it on the way out.
-        return tracing.in("guardrail.input", span -> applyInputChain(request, tenantId, override));
+        return tracing.in("guardrail.input", span -> applyInputChain(request, tenantId, override, outcome));
     }
 
     private ChatCompletionRequest applyInputChain(ChatCompletionRequest request, String tenantId,
-                                                  GuardrailOverride override) {
+                                                  GuardrailOverride override, GuardrailOutcome outcome) {
         ChatCompletionRequest current = request;
         for (Guardrail g : inputChain) {
             if (!effEnabled(g, tenantId)) {
@@ -162,19 +171,20 @@ public class GuardrailService {
                 continue;
             }
             GuardrailMode mode = effMode(g, tenantId);
-            GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.INPUT, current, null, tenantId), mode);
+            GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.INPUT, current, null, tenantId), mode, outcome);
             metrics.counter("gateway.guardrail.evaluations", "name", g.name(), "stage", "input").increment();
             switch (decision) {
                 case GuardrailDecision.Allow ignored -> { }
-                case GuardrailDecision.Block block -> enforceOrFlag(g, block, "input", tenantId, mode);
+                case GuardrailDecision.Block block -> enforceOrFlag(g, block, "input", tenantId, mode, outcome);
                 case GuardrailDecision.Redact redact -> {
                     if (mode == GuardrailMode.ENFORCE && redact.request() != null) {
                         metrics.counter("gateway.guardrail.redactions", "name", g.name(), "stage", "input").increment();
                         auditor.record(tenantId, g.name(), "input", "redact", mode, java.util.Map.of());
                         emitEvaluation(g, "redacted", mode);
+                        outcome.transformed(g.name(), redact.count());   // G-B: the disclosure
                         current = redact.request();
                     } else {
-                        flag(g, "input", tenantId, mode);
+                        flag(g, "input", tenantId, mode, outcome);
                     }
                 }
             }
@@ -188,23 +198,31 @@ public class GuardrailService {
         return applyOutput(response, request, tenantId, GuardrailOverride.NONE);
     }
 
-    /**
-     * Run the OUTPUT chain. Returns the response to return (possibly redacted); throws
-     * {@link GuardrailViolationException} if an enforced guardrail blocks. {@code override} skips named
-     * guardrails for this request.
-     */
+    /** {@link #applyOutput(ChatCompletionResponse, ChatCompletionRequest, String, GuardrailOverride,
+     *  GuardrailOutcome)} with a discarded outcome (pre-GR-2 callers/tests — behavior identical). */
     public ChatCompletionResponse applyOutput(ChatCompletionResponse response,
                                               ChatCompletionRequest request, String tenantId,
                                               GuardrailOverride override) {
+        return applyOutput(response, request, tenantId, override, new GuardrailOutcome());
+    }
+
+    /**
+     * Run the OUTPUT chain. Returns the response to return (possibly redacted); throws
+     * {@link GuardrailViolationException} if an enforced guardrail blocks. {@code override} skips named
+     * guardrails for this request. {@code outcome} (GR-2) accumulates the caller-visible verdicts.
+     */
+    public ChatCompletionResponse applyOutput(ChatCompletionResponse response,
+                                              ChatCompletionRequest request, String tenantId,
+                                              GuardrailOverride override, GuardrailOutcome outcome) {
         if (!enabled) {
             return response;
         }
-        return tracing.in("guardrail.output", span -> applyOutputChain(response, request, tenantId, override));
+        return tracing.in("guardrail.output", span -> applyOutputChain(response, request, tenantId, override, outcome));
     }
 
     private ChatCompletionResponse applyOutputChain(ChatCompletionResponse response,
                                                     ChatCompletionRequest request, String tenantId,
-                                                    GuardrailOverride override) {
+                                                    GuardrailOverride override, GuardrailOutcome outcome) {
         ChatCompletionResponse current = response;
         for (Guardrail g : outputChain) {
             if (!effEnabled(g, tenantId)) {
@@ -215,19 +233,20 @@ public class GuardrailService {
                 continue;
             }
             GuardrailMode mode = effMode(g, tenantId);
-            GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.OUTPUT, request, current, tenantId), mode);
+            GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.OUTPUT, request, current, tenantId), mode, outcome);
             metrics.counter("gateway.guardrail.evaluations", "name", g.name(), "stage", "output").increment();
             switch (decision) {
                 case GuardrailDecision.Allow ignored -> { }
-                case GuardrailDecision.Block block -> enforceOrFlag(g, block, "output", tenantId, mode);
+                case GuardrailDecision.Block block -> enforceOrFlag(g, block, "output", tenantId, mode, outcome);
                 case GuardrailDecision.Redact redact -> {
                     if (mode == GuardrailMode.ENFORCE && redact.response() != null) {
                         metrics.counter("gateway.guardrail.redactions", "name", g.name(), "stage", "output").increment();
                         current = redact.response();
                         auditor.record(tenantId, g.name(), "output", "redact", mode, java.util.Map.of());
                         emitEvaluation(g, "redacted", mode);
+                        outcome.transformed(g.name(), redact.count());   // G-B: the disclosure
                     } else {
-                        flag(g, "output", tenantId, mode);
+                        flag(g, "output", tenantId, mode, outcome);
                     }
                 }
             }
@@ -236,7 +255,7 @@ public class GuardrailService {
     }
 
     private void enforceOrFlag(Guardrail g, GuardrailDecision.Block block, String stage, String tenantId,
-                               GuardrailMode mode) {
+                               GuardrailMode mode, GuardrailOutcome outcome) {
         if (mode == GuardrailMode.ENFORCE) {
             metrics.counter("gateway.guardrail.blocks", "name", g.name(), "stage", stage).increment();
             log.warn("guardrail [{}] blocked {}: {}", g.name(), stage, block.message());
@@ -250,13 +269,14 @@ public class GuardrailService {
             throw new GuardrailViolationException(g.name(), block.message());
         }
         log.warn("guardrail [{}] would block {} (monitor): {}", g.name(), stage, block.message());
-        flag(g, stage, tenantId, mode);
+        flag(g, stage, tenantId, mode, outcome);
     }
 
-    private void flag(Guardrail g, String stage, String tenantId, GuardrailMode mode) {
+    private void flag(Guardrail g, String stage, String tenantId, GuardrailMode mode, GuardrailOutcome outcome) {
         metrics.counter("gateway.guardrail.flags", "name", g.name(), "stage", stage, "mode", "monitor").increment();
         auditor.record(tenantId, g.name(), stage, "flag", mode, java.util.Map.of());
         emitEvaluation(g, "flagged", mode);
+        outcome.flag(g.name());   // GR-2: the monitor verdict, visible to the caller (Ruling G-A)
     }
 
     /**
@@ -302,13 +322,18 @@ public class GuardrailService {
      * enforce rule can mean <em>traffic was blocked</em>, not only <em>skipped</em> — the tag is the
      * disambiguator.
      */
-    private GuardrailDecision safeInspect(Guardrail g, GuardrailContext ctx, GuardrailMode effectiveMode) {
+    private GuardrailDecision safeInspect(Guardrail g, GuardrailContext ctx, GuardrailMode effectiveMode,
+                                          GuardrailOutcome outcome) {
         try {
             GuardrailDecision d = g.inspect(ctx);
             return d == null ? GuardrailDecision.ALLOW : d;
         } catch (RuntimeException e) {
             boolean failClosed = effectiveMode == GuardrailMode.ENFORCE && !resolver.failOpenOnError(g.name());
             String failed = failClosed ? "closed" : "open";
+            if (!failClosed) {
+                // GR-2: only the SILENT path needs a voice — fail-closed's 503 IS its disclosure.
+                outcome.degradedOpen(g.name());
+            }
             metrics.counter("gateway.guardrail.errors", "name", g.name(), "failed", failed).increment();
             log.warn("guardrail [{}] threw, failing {}: {}", g.name(), failed, e.toString());
             // O-1: the degradation must be VISIBLE in the trace — this runs inside the

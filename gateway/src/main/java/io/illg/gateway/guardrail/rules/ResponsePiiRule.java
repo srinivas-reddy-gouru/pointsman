@@ -53,10 +53,12 @@ public class ResponsePiiRule extends AbstractGuardrail {
                 : settings().typesParam(name(), "types", types);
         List<ChatChoice> redacted = new ArrayList<>(response.choices().size());
         boolean changed = false;
+        int entities = 0;   // GR-2: the caller-visible count (Ruling G-B)
         for (ChatChoice choice : response.choices()) {
             ChatMessage msg = choice.message();
             String content = msg == null ? null : msg.content();
             PiiPatterns.RedactionResult r = PiiPatterns.redact(content, live);
+            entities += r.count();
             if (r.changed()) {
                 redacted.add(new ChatChoice(choice.index(), new ChatMessage(msg.role(), r.text()), choice.finishReason()));
                 changed = true;
@@ -68,6 +70,7 @@ public class ResponsePiiRule extends AbstractGuardrail {
             return GuardrailDecision.ALLOW;
         }
         return GuardrailDecision.Redact.response(new ChatCompletionResponse(
-                response.id(), response.object(), response.created(), response.model(), redacted, response.usage()));
+                response.id(), response.object(), response.created(), response.model(), redacted, response.usage()),
+                entities);
     }
 }

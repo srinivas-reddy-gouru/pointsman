@@ -132,4 +132,29 @@ class PiiAndPatternRulesTest {
         assertThat(out.choices().get(0).message().content()).contains("[REDACTED_EMAIL]");
         assertThat(out.choices().get(1).message().content()).contains("[REDACTED_EMAIL]");
     }
+
+    // ── GR-2 (Ruling G-B): the shipping rules REPORT their entity counts ────────────
+
+    @Test
+    void piiRedactCarriesTheExactEntityCountAcrossMessagesAndTypes() {
+        var rule = new PiiRule(new PiiProperties(true, "enforce", "redact", List.of("EMAIL", "SSN")));
+        var req = new ChatCompletionRequest("gpt-4o-mini", List.of(
+                new ChatMessage("user", "mail a@b.com and c@d.com"),          // 2 emails
+                new ChatMessage("user", "ssn 123-45-6789")),                   // 1 ssn
+                256, 0.5, false);
+        var d = (GuardrailDecision.Redact) rule.inspect(input(req));
+        assertThat(d.count()).as("2 emails + 1 SSN across the FULL message list — the real number, "
+                + "never the unknown sentinel").isEqualTo(3);
+    }
+
+    @Test
+    void responsePiiRedactCarriesTheCountAcrossChoices() {
+        var rule = new ResponsePiiRule(new ResponsePiiProperties(true, "enforce", List.of("EMAIL")));
+        var resp = new ChatCompletionResponse("id", "chat.completion", 1L, "gpt-4o-mini", List.of(
+                new ChatChoice(0, new ChatMessage("assistant", "a@x.com and b@y.com"), "stop"),
+                new ChatChoice(1, new ChatMessage("assistant", "c@z.com"), "stop")), null);
+        var d = (GuardrailDecision.Redact) rule.inspect(
+                new GuardrailContext(Stage.OUTPUT, reqWith("x"), resp, "_anon"));
+        assertThat(d.count()).isEqualTo(3);
+    }
 }

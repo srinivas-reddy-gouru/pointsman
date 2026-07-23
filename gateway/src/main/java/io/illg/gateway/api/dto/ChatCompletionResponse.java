@@ -33,11 +33,32 @@ public record ChatCompletionResponse(
      * omitted from the JSON). Never a routing input.
      */
     @com.fasterxml.jackson.annotation.JsonProperty("service_tier")
-    String serviceTier
+    String serviceTier,
+
+    /**
+     * GR-2 (Ruling G-A): the opt-in {@code guardrail_results} body extension — set ONLY by the
+     * controller at the very end of the sync path, when {@code illg.guardrails.expose-results-in-body}
+     * is on and there is something to say. {@code null} (the default everywhere else — adapters,
+     * cache, streaming) → omitted from the JSON, so the wire shape is byte-identical to pre-GR-2
+     * unless the operator opts in. Names and counts only, never content.
+     */
+    @com.fasterxml.jackson.annotation.JsonProperty("guardrail_results")
+    GuardrailResults guardrailResults
 ) {
     /** Pre-slice-② shape (existing adapters/tests): no service tier. */
     public ChatCompletionResponse(String id, String object, long created, String model,
                                   List<ChatChoice> choices, Usage usage) {
-        this(id, object, created, model, choices, usage, null);
+        this(id, object, created, model, choices, usage, null, null);
+    }
+
+    /** Pre-GR-2 shape (service tier, no guardrail results). */
+    public ChatCompletionResponse(String id, String object, long created, String model,
+                                  List<ChatChoice> choices, Usage usage, String serviceTier) {
+        this(id, object, created, model, choices, usage, serviceTier, null);
+    }
+
+    /** A copy carrying the guardrail disclosure (the controller's end-of-request augmentation). */
+    public ChatCompletionResponse withGuardrailResults(GuardrailResults results) {
+        return new ChatCompletionResponse(id, object, created, model, choices, usage, serviceTier, results);
     }
 }

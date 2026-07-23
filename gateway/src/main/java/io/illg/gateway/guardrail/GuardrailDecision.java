@@ -27,16 +27,37 @@ public sealed interface GuardrailDecision
     /**
      * A transformed copy to continue with. At {@link Stage#INPUT} only {@code request} is set; at
      * {@link Stage#OUTPUT} only {@code response}. The engine applies whichever is relevant.
+     *
+     * <p>GR-2 (Ruling G-B): {@code count} is the number of redacted entities, disclosed to the
+     * caller as {@code transformed=<rule>:<count>} — counts, never content.
+     * {@link GuardrailOutcome#UNKNOWN_COUNT} means the rule didn't report one (the pre-GR-2
+     * factories); it is disclosed as the bare rule name, never a fabricated number. New rules
+     * should use the counted factories.
      */
-    record Redact(ChatCompletionRequest request, ChatCompletionResponse response)
+    record Redact(ChatCompletionRequest request, ChatCompletionResponse response, int count)
             implements GuardrailDecision {
+
+        /** Pre-GR-2 shape (count unknown) — kept so existing direct constructions compile. */
+        public Redact(ChatCompletionRequest request, ChatCompletionResponse response) {
+            this(request, response, GuardrailOutcome.UNKNOWN_COUNT);
+        }
 
         public static Redact request(ChatCompletionRequest request) {
             return new Redact(request, null);
         }
 
+        /** Counted INPUT redaction: {@code count} = redacted entities (Ruling G-B). */
+        public static Redact request(ChatCompletionRequest request, int count) {
+            return new Redact(request, null, count);
+        }
+
         public static Redact response(ChatCompletionResponse response) {
             return new Redact(null, response);
+        }
+
+        /** Counted OUTPUT redaction: {@code count} = redacted entities (Ruling G-B). */
+        public static Redact response(ChatCompletionResponse response, int count) {
+            return new Redact(null, response, count);
         }
     }
 }

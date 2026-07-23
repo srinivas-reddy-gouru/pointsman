@@ -266,6 +266,84 @@ class GuardrailServiceTest {
                 .as("an un-tightened tenant keeps monitor's fail-open").doesNotThrowAnyException();
     }
 
+    // ── GR-2 (Rulings G-A/G-B): the outcome accumulator + the header grammar ─────
+
+    @Test
+    void monitorFlagLandsInTheOutcomeAndTheHeaderGrammar() {
+        Guardrail blk = guard("blocked-pattern", Stage.INPUT, GuardrailMode.MONITOR, 1, GuardrailServiceTest::block);
+        GuardrailService svc = service(true, blk);
+        GuardrailOutcome outcome = new GuardrailOutcome();
+        ChatCompletionRequest out = svc.applyInput(req(), "_anon", GuardrailOverride.NONE, outcome);
+        assertThat(out).as("monitor never alters the payload").isEqualTo(req());
+        assertThat(outcome.headerValue()).isEqualTo("flagged=blocked-pattern");
+    }
+
+    @Test
+    void countedRedactionDisclosesRuleAndCount() {
+        Guardrail redactor = guard("pii", Stage.INPUT, GuardrailMode.ENFORCE, 1,
+                ctx -> GuardrailDecision.Redact.request(withModel(ctx.request(), "redacted"), 3));
+        GuardrailService svc = service(true, redactor);
+        GuardrailOutcome outcome = new GuardrailOutcome();
+        svc.applyInput(req(), "_anon", GuardrailOverride.NONE, outcome);
+        assertThat(outcome.headerValue()).isEqualTo("transformed=pii:3");
+    }
+
+    @Test
+    void uncountedRedactionDisclosesWithoutAFabricatedNumber() {
+        Guardrail redactor = guard("legacy", Stage.INPUT, GuardrailMode.ENFORCE, 1,
+                ctx -> GuardrailDecision.Redact.request(withModel(ctx.request(), "redacted")));   // pre-GR-2 factory
+        GuardrailService svc = service(true, redactor);
+        GuardrailOutcome outcome = new GuardrailOutcome();
+        svc.applyInput(req(), "_anon", GuardrailOverride.NONE, outcome);
+        assertThat(outcome.headerValue())
+                .as("unknown count → bare rule name, never an invented ':0'").isEqualTo("transformed=legacy");
+    }
+
+    @Test
+    void degradedOpenLandsInTheOutcomeButFailClosedDoesNot() {
+        Guardrail boomOpen = guard("probe", Stage.INPUT, GuardrailMode.MONITOR, 1, ctx -> {
+            throw new RuntimeException("kaboom");
+        });
+        GuardrailService svc = service(true, boomOpen);
+        GuardrailOutcome outcome = new GuardrailOutcome();
+        svc.applyInput(req(), "_anon", GuardrailOverride.NONE, outcome);
+        assertThat(outcome.headerValue()).isEqualTo("degraded=probe:open");
+
+        // fail-CLOSED records nothing: the 503 guardrail_unavailable envelope IS its disclosure
+        Guardrail boomClosed = guard("hard", Stage.INPUT, GuardrailMode.ENFORCE, 1, ctx -> {
+            throw new RuntimeException("kaboom");
+        });
+        GuardrailService svc2 = service(true, boomClosed);
+        GuardrailOutcome outcome2 = new GuardrailOutcome();
+        assertThatThrownBy(() -> svc2.applyInput(req(), "_anon", GuardrailOverride.NONE, outcome2))
+                .isInstanceOf(GuardrailUnavailableException.class);
+        assertThat(outcome2.isEmpty()).as("only the SILENT path needs a voice").isTrue();
+    }
+
+    @Test
+    void cleanChainYieldsNoHeaderAtAll() {
+        Guardrail quiet = guard("quiet", Stage.INPUT, GuardrailMode.ENFORCE, 1, ctx -> GuardrailDecision.ALLOW);
+        GuardrailService svc = service(true, quiet);
+        GuardrailOutcome outcome = new GuardrailOutcome();
+        svc.applyInput(req(), "_anon", GuardrailOverride.NONE, outcome);
+        assertThat(outcome.isEmpty()).isTrue();
+        assertThat(outcome.headerValue()).as("silence = clean: null, never an empty header").isNull();
+    }
+
+    @Test
+    void allThreeSegmentsComposeInTheRuledOrder() {
+        GuardrailOutcome outcome = new GuardrailOutcome();
+        Guardrail flagger = guard("jailbreak", Stage.INPUT, GuardrailMode.MONITOR, 1, GuardrailServiceTest::block);
+        Guardrail redactor = guard("pii", Stage.INPUT, GuardrailMode.ENFORCE, 2,
+                ctx -> GuardrailDecision.Redact.request(withModel(ctx.request(), "r"), 2));
+        Guardrail thrower = guard("secrets", Stage.INPUT, GuardrailMode.MONITOR, 3, ctx -> {
+            throw new RuntimeException("down");
+        });
+        service(true, flagger, redactor, thrower).applyInput(req(), "_anon", GuardrailOverride.NONE, outcome);
+        assertThat(outcome.headerValue())
+                .isEqualTo("flagged=jailbreak; transformed=pii:2; degraded=secrets:open");
+    }
+
     /** Observability: the degraded trace event carries failed=open|closed, correct in both paths. */
     @Test
     void degradedEventCarriesTheFailedDirection() {

@@ -66,18 +66,22 @@ public class PiiRule extends AbstractGuardrail {
             return GuardrailDecision.ALLOW;
         }
 
-        // redact: rewrite message contents, keep everything else identical
+        // redact: rewrite message contents, keep everything else identical (GR-2: counting entities
+        // across the FULL message list — the disclosure needs the real number, Ruling G-B)
         List<ChatMessage> redacted = new ArrayList<>(request.messages().size());
         boolean changed = false;
+        int entities = 0;
         for (ChatMessage m : request.messages()) {
             PiiPatterns.RedactionResult r = PiiPatterns.redact(m.content(), live);
             redacted.add(r.changed() ? new ChatMessage(m.role(), r.text()) : m);
             changed |= r.changed();
+            entities += r.count();
         }
         if (!changed) {
             return GuardrailDecision.ALLOW;
         }
         return GuardrailDecision.Redact.request(new ChatCompletionRequest(
-                request.model(), redacted, request.maxTokens(), request.temperature(), request.stream()));
+                request.model(), redacted, request.maxTokens(), request.temperature(), request.stream()),
+                entities);
     }
 }
