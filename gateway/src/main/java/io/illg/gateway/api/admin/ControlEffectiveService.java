@@ -266,6 +266,12 @@ public class ControlEffectiveService {
             case "sentence-count" -> "conversation sentence count within [min, max]";
             case "ends-with" -> "last message must (not) end with a suffix";
             case "case-check" -> "uniformly upper/lower-case prompt detector (not inverts)";
+            // GR-3 Pack 2 (all opt-in, enabled:false — Ruling G-C)
+            case "not-null" -> "response content must be non-empty";
+            case "json-keys" -> "response JSON top-level keys (any/all/none; fence-aware; not inverts)";
+            case "contains-code" -> "response must (not) contain a fenced code block (language-narrowable)";
+            case "json-schema" -> "response JSON validates against the boot-compiled schema (draft 2020-12, fence-aware)";
+            case "valid-urls" -> "URLs in the response must parse and DNS-resolve (NO http probing — budgeted, capped)";
             default -> "a guardrail rule";
         };
     }

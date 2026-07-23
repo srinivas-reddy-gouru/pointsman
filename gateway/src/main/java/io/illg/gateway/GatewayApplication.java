@@ -35,6 +35,12 @@ import org.springframework.scheduling.annotation.EnableScheduling;
         io.illg.gateway.guardrail.rules.CountRules.SentenceCountProperties.class,
         io.illg.gateway.guardrail.rules.EndsWithRule.EndsWithProperties.class,
         io.illg.gateway.guardrail.rules.CaseCheckRule.CaseCheckProperties.class,
+        // GR-3 Pack 2 (all enabled:false — Ruling G-C)
+        io.illg.gateway.guardrail.rules.OutputCheckRules.NotNullProperties.class,
+        io.illg.gateway.guardrail.rules.OutputCheckRules.JsonKeysProperties.class,
+        io.illg.gateway.guardrail.rules.OutputCheckRules.ContainsCodeProperties.class,
+        io.illg.gateway.guardrail.rules.JsonSchemaRule.JsonSchemaProperties.class,
+        io.illg.gateway.guardrail.rules.ValidUrlsRule.ValidUrlsProperties.class,
         AuthProperties.class, PricingProperties.class,
         CatalogProperties.class})
 public class GatewayApplication {
