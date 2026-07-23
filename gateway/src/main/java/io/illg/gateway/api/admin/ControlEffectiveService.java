@@ -259,6 +259,13 @@ public class ControlEffectiveService {
             case "prompt-injection-heuristic" -> "rule-based injection tells — heuristic, monitor-first";
             case "max-messages" -> "conversation length ceiling";
             case "max-response-tokens" -> "response token ceiling — lower is stricter; 0 blocks all responses (strictest, NOT uncapped); default 32768";
+            // GR-3 Pack 1 (all opt-in, enabled:false — Ruling G-C)
+            case "contains" -> "word list over the full conversation (any/all/none; not inverts)";
+            case "char-count" -> "conversation character count within [min, max]";
+            case "word-count" -> "conversation word count within [min, max]";
+            case "sentence-count" -> "conversation sentence count within [min, max]";
+            case "ends-with" -> "last message must (not) end with a suffix";
+            case "case-check" -> "uniformly upper/lower-case prompt detector (not inverts)";
             default -> "a guardrail rule";
         };
     }

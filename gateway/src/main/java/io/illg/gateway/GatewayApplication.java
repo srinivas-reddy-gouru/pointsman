@@ -7,6 +7,7 @@ import io.illg.gateway.config.ProviderProperties;
 import io.illg.gateway.config.RoutingProperties;
 import io.illg.gateway.guardrail.rules.AllowedModelsProperties;
 import io.illg.gateway.guardrail.rules.BlockedPatternProperties;
+import io.illg.gateway.guardrail.rules.ContainsProperties;
 import io.illg.gateway.guardrail.rules.PiiProperties;
 import io.illg.gateway.guardrail.rules.ResponseBlockedPatternProperties;
 import io.illg.gateway.guardrail.rules.ResponsePiiProperties;
@@ -27,6 +28,13 @@ import org.springframework.scheduling.annotation.EnableScheduling;
         ModelAliasProperties.class, CacheProperties.class,
         BlockedPatternProperties.class, PiiProperties.class, ResponsePiiProperties.class,
         AllowedModelsProperties.class, ResponseBlockedPatternProperties.class,
+        // GR-3 Pack 1 (all enabled:false — Ruling G-C)
+        ContainsProperties.class,
+        io.illg.gateway.guardrail.rules.CountRules.CharCountProperties.class,
+        io.illg.gateway.guardrail.rules.CountRules.WordCountProperties.class,
+        io.illg.gateway.guardrail.rules.CountRules.SentenceCountProperties.class,
+        io.illg.gateway.guardrail.rules.EndsWithRule.EndsWithProperties.class,
+        io.illg.gateway.guardrail.rules.CaseCheckRule.CaseCheckProperties.class,
         AuthProperties.class, PricingProperties.class,
         CatalogProperties.class})
 public class GatewayApplication {
