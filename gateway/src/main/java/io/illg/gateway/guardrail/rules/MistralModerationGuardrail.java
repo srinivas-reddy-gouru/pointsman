@@ -1,0 +1,182 @@
+package io.illg.gateway.guardrail.rules;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.illg.gateway.api.dto.ChatChoice;
+import io.illg.gateway.guardrail.ExternalCallTransport;
+import io.illg.gateway.guardrail.ExternalGuardrail;
+import io.illg.gateway.guardrail.GuardrailAuditor;
+import io.illg.gateway.guardrail.GuardrailContext;
+import io.illg.gateway.guardrail.GuardrailDecision;
+import io.illg.gateway.guardrail.GuardrailMode;
+import io.illg.gateway.guardrail.Stage;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * GR-6 vendor 2 — {@code mistral-moderation}: the second data point that the vendor-client pattern
+ * generalizes. Same seam disciplines as vendor 1; the vendor-specific difference is the verdict
+ * derivation. Contract pinned against the <b>Mistral Moderations API (v1,
+ * mistral-moderation-latest)</b>: {@code POST /v1/moderations} with {@code {model, input:[text]}}
+ * → {@code {results:[{categories:{name:bool}, category_scores}]}} — <b>Mistral returns NO
+ * top-level {@code flagged} boolean</b>: the verdict is derived as any-category-true (narrowed by
+ * the GLOBAL-only {@code categories} param when set, same clamp-direction caveat as vendor 1).
+ * A response missing {@code results[0].categories} is malformed → GR-1's couldn't-run path.
+ *
+ * <p>Everything else is the inherited template verbatim: bearer auth on the GR-4 transport (live
+ * {@code timeout-ms}, socket-level cancellation, class-name-only errors, the shared latency
+ * timer); a firing verdict blocks with OUR generic envelope while the flagged category names go
+ * length-capped to audit only (the five-surface sentinel including the AUDIT sweep applies from
+ * birth); content leaves the process to the configured endpoint; ENFORCE fails closed on outage,
+ * MONITOR fails open with the disclosure. Ruling G-C: {@code enabled:false}; MONITOR-first.
+ */
+@Component
+public class MistralModerationGuardrail extends ExternalGuardrail {
+
+    /** {@code illg.guardrails.rules.mistral-moderation}. */
+    @ConfigurationProperties("illg.guardrails.rules.mistral-moderation")
+    public record MistralModerationProperties(Boolean enabled, String mode, String url,
+                                              String apiKey, String model, Integer timeoutMs) {
+        public MistralModerationProperties {
+            if (enabled == null) enabled = false;
+            if (mode == null || mode.isBlank()) mode = "monitor";   // MONITOR-first doctrine
+            if (url == null || url.isBlank()) url = "https://api.mistral.ai/v1/moderations";
+            if (apiKey == null) apiKey = "";
+            if (model == null || model.isBlank()) model = "mistral-moderation-latest";
+            if (timeoutMs == null || timeoutMs <= 0) timeoutMs = DEFAULT_TIMEOUT_MS;
+        }
+    }
+
+    static final int REASON_CAP = 200;
+
+    private final ObjectMapper mapper = new ObjectMapper();
+    private final ExternalCallTransport transport;
+    private final String bootUrl;
+    private final String bootApiKey;
+    private final String bootModel;
+    private GuardrailAuditor auditor;
+
+    public MistralModerationGuardrail(MistralModerationProperties props, ExternalCallTransport transport) {
+        super(props.enabled(), GuardrailMode.parse(props.mode()), props.timeoutMs());
+        this.transport = transport;
+        this.bootUrl = props.url();
+        this.bootApiKey = props.apiKey();
+        this.bootModel = props.model();
+    }
+
+    /** Spring injection + test seam (the audit sweep lives outside this package). */
+    @Autowired(required = false)
+    public void setGuardrailAuditor(GuardrailAuditor auditor) {
+        this.auditor = auditor;
+    }
+
+    @Override public String name() { return "mistral-moderation"; }
+    @Override public Set<Stage> stages() { return Set.of(Stage.INPUT, Stage.OUTPUT); }
+    @Override public int order() { return 520; }   // the external neighborhood
+
+    /** The streaming price (the standing note): an enforcing OUTPUT verdict buffers matched streams. */
+    @Override public boolean requiresBufferedStream() { return true; }
+
+    @Override
+    public GuardrailDecision inspect(GuardrailContext ctx) {
+        String text = textFor(ctx);
+        if (text.isBlank()) {
+            return GuardrailDecision.ALLOW;
+        }
+        ObjectNode body = mapper.createObjectNode();
+        body.put("model", globalParam("model", bootModel));
+        body.putArray("input").add(text);
+
+        long t0 = System.nanoTime();
+        final String response;
+        try {
+            response = transport.post(globalParam("url", bootUrl), "Authorization",
+                    bearer(globalParam("api-key", bootApiKey)), body.toString(), effectiveTimeoutMs());
+        } finally {
+            recordLatency(System.nanoTime() - t0);
+        }
+        return interpret(ctx, response);
+    }
+
+    private GuardrailDecision interpret(GuardrailContext ctx, String response) {
+        JsonNode root;
+        try {
+            root = mapper.readTree(response);
+        } catch (Exception e) {
+            throw new IllegalStateException("mistral-moderation response unparseable: " + e.getClass().getSimpleName());
+        }
+        JsonNode categories = root == null ? null : root.path("results").path(0).path("categories");
+        if (categories == null || !categories.isObject()) {
+            // Mistral has NO top-level flagged — categories IS the verdict surface; its absence is
+            // malformed = "the check couldn't run" (GR-1's path), never a pass
+            throw new IllegalStateException("mistral-moderation response missing results[0].categories");
+        }
+        Set<String> configured = configuredCategories();
+        List<String> hits = new ArrayList<>();
+        categories.properties().forEach(e -> {
+            if (e.getValue().asBoolean(false)
+                    && (configured.isEmpty() || configured.contains(e.getKey().toLowerCase(Locale.ROOT)))) {
+                hits.add(e.getKey());
+            }
+        });
+        if (hits.isEmpty()) {
+            return GuardrailDecision.ALLOW;   // any-category-true is the derived verdict
+        }
+        auditCategories(ctx, hits);
+        // OUR generic envelope — the vendor's category detail stays in audit (capped).
+        return new GuardrailDecision.Block("guardrail_violation",
+                "blocked by mistral-moderation guardrail");
+    }
+
+    /** The flagged category NAMES (vendor taxonomy, not content) → capped audit only. */
+    private void auditCategories(GuardrailContext ctx, List<String> hits) {
+        if (auditor == null) {
+            return;
+        }
+        String detail = String.join(",", hits);
+        if (detail.length() > REASON_CAP) {
+            detail = detail.substring(0, REASON_CAP);
+        }
+        auditor.record(ctx.tenantId(), name(), ctx.stage() == Stage.OUTPUT ? "output" : "input",
+                "moderation_categories", mode(), java.util.Map.of("categories", detail));
+    }
+
+    private Set<String> configuredCategories() {
+        Set<String> raw = settings() == null ? Set.of()
+                : settings().stringSetParam(name(), "categories", Set.of());
+        Set<String> lower = new LinkedHashSet<>();
+        raw.forEach(c -> lower.add(c.toLowerCase(Locale.ROOT)));
+        return lower;
+    }
+
+    private static String bearer(String key) {
+        return key == null || key.isBlank() ? "" : "Bearer " + key;
+    }
+
+    private static String textFor(GuardrailContext ctx) {
+        if (ctx.stage() == Stage.OUTPUT) {
+            if (ctx.response() == null || ctx.response().choices() == null) {
+                return "";
+            }
+            StringBuilder sb = new StringBuilder();
+            for (ChatChoice c : ctx.response().choices()) {
+                if (c.message() != null && c.message().content() != null) {
+                    if (sb.length() > 0) {
+                        sb.append(' ');
+                    }
+                    sb.append(c.message().content());
+                }
+            }
+            return sb.toString();
+        }
+        return TextChecks.joined(ctx.request().messages());
+    }
+}

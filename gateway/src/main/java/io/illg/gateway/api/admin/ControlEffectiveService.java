@@ -283,6 +283,7 @@ public class ControlEffectiveService {
             case "log" -> "fire the payload at a log URL — MONITOR-only by contract, never affects traffic";
             // GR-6 partner pack (opt-in, enabled:false — Ruling G-C; MONITOR-first rollout)
             case "openai-moderation" -> "OpenAI moderation verdicts (categories narrowable; monitor-first; enforce on OUTPUT buffers streams)";
+            case "mistral-moderation" -> "Mistral moderation verdicts (any-category-true; categories narrowable; monitor-first; enforce on OUTPUT buffers streams)";
             default -> "a guardrail rule";
         };
     }

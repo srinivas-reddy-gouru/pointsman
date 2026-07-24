@@ -49,6 +49,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
         io.illg.gateway.guardrail.rules.LogGuardrail.LogProperties.class,
         // GR-6 partner pack (enabled:false — Ruling G-C)
         io.illg.gateway.guardrail.rules.OpenAiModerationGuardrail.OpenAiModerationProperties.class,
+        io.illg.gateway.guardrail.rules.MistralModerationGuardrail.MistralModerationProperties.class,
         AuthProperties.class, PricingProperties.class,
         CatalogProperties.class})
 public class GatewayApplication {
