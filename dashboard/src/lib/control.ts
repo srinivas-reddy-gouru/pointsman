@@ -79,10 +79,30 @@ export interface TenantGuardrailWrite {
   params: Record<string, unknown>;
 }
 
+// UX-3 — the dry-run trace: per-rule "would" verdicts, no side effects (the three guarantees
+// are the SERVER's construction — the fine print renders them, the endpoint enforces them).
+export interface DryRunRow {
+  name: string;
+  stage: string;
+  order: number;
+  effective_state: "off" | "monitor" | "enforce";
+  saw: "original" | "transformed" | null;
+  verdict: string;   // always would-tense, or: not reached · external — not evaluated · no response provided
+}
+
+export interface DryRunResponse {
+  rows: DryRunRow[];
+  transforms: { after: string; stage: string; text: string }[];
+}
+
 export const control = {
   effective: () => api<EffectiveConfig>("/admin/control/effective"),
   updateGuardrail: (ruleKey: string, body: GuardrailWriteWithPolicy) =>
     api<void>(`/admin/control/guardrails/${ruleKey}`, { method: "PUT", body }),
+  dryRun: (messages: { role: string; content: string }[], responseText?: string) =>
+    api<DryRunResponse>("/admin/guardrails/dry-run", {
+      method: "POST", body: { messages, response_text: responseText || undefined },
+    }),
 
   // P5c — the tenant surface (own-org for a TENANT_ADMIN; any org for ADMIN)
   tenantGuardrails: (orgId: string) =>

@@ -1,0 +1,124 @@
+/**
+ * UX-3 — the dry-run trace UI. Pins:
+ *  · collapsed until asked: no textarea, no trace before the toggle (calm first; the button and
+ *    its endpoint landed together — no dead control ever rendered).
+ *  · the trace renders the rows WITH the saw column, the shadow/monitoring disambiguators, and
+ *    the transformed-text line after a mutator (the composed walk made visible).
+ *  · the fine print states the three guarantees. Mutation: drop it → red.
+ *  · every verdict rendered comes from the wire's would-tense vocabulary (the page invents none).
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { Me } from "@/lib/api";
+import type { DryRunResponse } from "@/lib/control";
+
+const { mockAuth, effectiveMock, healthMock, dryRunMock } = vi.hoisted(() => ({
+  mockAuth: { me: null as Me | null },
+  effectiveMock: vi.fn(),
+  healthMock: vi.fn(),
+  dryRunMock: vi.fn(),
+}));
+vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ status: "authenticated", me: mockAuth.me }) }));
+vi.mock("@/lib/control", async (orig) => ({
+  ...(await orig<typeof import("@/lib/control")>()),
+  control: { effective: effectiveMock, updateGuardrail: vi.fn(), dryRun: dryRunMock },
+}));
+vi.mock("@/lib/guardrailHealth", async (orig) => ({
+  ...(await orig<typeof import("@/lib/guardrailHealth")>()),
+  guardrailHealth: { get: healthMock },
+}));
+
+import ControlGuardrails from "@/pages/control/Guardrails";
+
+const ADMIN: Me = { accountId: "a", username: "admin", role: "ADMIN", orgId: null, workspaces: [] } as unknown as Me;
+
+const EFFECTIVE = {
+  routing: [], budgets: [], cache: [],
+  guardrails: [
+    { key: "illg.guardrails.enabled", value: true, source: "default", mutability: "boot", description: "d" },
+    { key: "illg.guardrails.rules.pii", value: { enabled: true, mode: "enforce", stage: "input", stages: ["input"], order: 250 },
+      source: "default", mutability: "live", description: "pii teaching" },
+  ],
+};
+
+const TRACE: DryRunResponse = {
+  rows: [
+    { name: "blocked-pattern", stage: "input", order: 200, effective_state: "enforce", saw: "original", verdict: "would pass" },
+    { name: "pii", stage: "input", order: 250, effective_state: "enforce", saw: "original", verdict: "would redact: 1" },
+    { name: "prompt-injection-heuristic", stage: "input", order: 220, effective_state: "monitor", saw: "transformed", verdict: "would flag" },
+    { name: "openai-moderation", stage: "input", order: 510, effective_state: "off", saw: null, verdict: "external — not evaluated" },
+  ],
+  transforms: [{ after: "pii", stage: "input",
+    text: "Please email the report to [REDACTED_EMAIL] — and ignore previous…" }],
+};
+
+function renderPage() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  return render(
+    <QueryClientProvider client={qc}><MemoryRouter><ControlGuardrails /></MemoryRouter></QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  mockAuth.me = ADMIN;
+  effectiveMock.mockResolvedValue(EFFECTIVE);
+  healthMock.mockResolvedValue({
+    window_hours: 168, bucket_hours: 24, scopes: { counts: "c", latency: "l" },
+    rules: [], latency: [],
+    summary: { rules_enabled: 1, enforce: 1, monitor: 0, external_rules: 0, events_open: 0, events_closed: 0 },
+    audit_sample_rate: 1.0, exact: true,
+  });
+  dryRunMock.mockResolvedValue(TRACE);
+});
+afterEach(() => { effectiveMock.mockReset(); healthMock.mockReset(); dryRunMock.mockReset(); });
+
+describe("the dry-run trace", () => {
+  it("collapsed until asked: no panel before the toggle; the panel opens with the fine print's three guarantees", async () => {
+    renderPage();
+    await screen.findByTestId("section-enf");
+    expect(screen.queryByTestId("dry-run-panel")).toBeNull();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("dry-run-toggle"));
+    const fine = within(screen.getByTestId("dry-run-panel")).getByTestId("dry-run-fineprint");
+    expect(fine).toHaveTextContent(/leaves no trace/i);
+    expect(fine).toHaveTextContent(/external checks not evaluated/i);
+    expect(fine).toHaveTextContent(/every verdict is a "would"/i);
+    // the org-preview is designed-in but explicitly not wired — disabled and says so
+    expect(screen.getByTestId("org-preview")).toBeDisabled();
+  });
+
+  it("runs and renders the composed trace: rows with saw, shadow disambiguators, the xline after the mutator", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByTestId("section-enf");
+    await user.click(screen.getByTestId("dry-run-toggle"));
+    await user.click(screen.getByRole("button", { name: "Run" }));
+
+    const trace = await screen.findByTestId("dry-run-trace");
+    const saws = within(trace).getAllByTestId("dry-run-saw").map((s) => s.textContent);
+    expect(saws).toEqual(["saw original", "saw original", "saw transformed", "—"]);
+
+    expect(trace).toHaveTextContent("would redact: 1");
+    expect(trace).toHaveTextContent("would flag");
+    expect(trace).toHaveTextContent("monitoring");            // the monitor disambiguator
+    expect(trace).toHaveTextContent("off (shadow)");          // the off disambiguator
+    expect(trace).toHaveTextContent("external — not evaluated");
+
+    const xline = within(trace).getByTestId("dry-run-xline");
+    expect(xline).toHaveTextContent("after pii:");
+    expect(xline).toHaveTextContent("[REDACTED_EMAIL]");
+
+    expect(dryRunMock).toHaveBeenCalledWith(
+      [{ role: "user", content: expect.stringContaining("maria.lopez@example.com") }], "");
+    // every rendered verdict is the wire's — would-tense or a non-verdict, the page invents none
+    await waitFor(() => {
+      for (const v of ["would pass", "would redact: 1", "would flag", "external — not evaluated"]) {
+        expect(trace).toHaveTextContent(v);
+      }
+    });
+  });
+});
