@@ -56,22 +56,32 @@ public class OpsGuardrailHealthService {
     /** Windows ≤ 2 days bucket at 3h (the prototype's sparkline grain); longer windows daily. */
     private static final int THREE_HOUR_AT_OR_BELOW_HOURS = 48;
 
+    /** UX-1: how many top contributing orgs the flag attribution carries. */
+    private static final int ATTRIBUTION_TOP_N = 3;
+
     private final List<Guardrail> guardrails;
     private final GuardrailResolver resolver;
     private final GuardrailEventRepository events;
     private final MeterRegistry meters;
     private final ObjectProvider<PiiEngine> piiEngine;
+    /** UX-1: the configured audit sample rate — block/flag/redact rows ride it (degradations do
+     *  NOT: they're sampling-exempt), so the activity counts' exactness is CONDITIONAL and the
+     *  response says so ({@code exact} = rate == 1.0; the P6a disclosure pattern). */
+    private final double auditSampleRate;
 
     public OpsGuardrailHealthService(List<Guardrail> guardrails,
                                      GuardrailResolver resolver,
                                      GuardrailEventRepository events,
                                      MeterRegistry meters,
-                                     ObjectProvider<PiiEngine> piiEngine) {
+                                     ObjectProvider<PiiEngine> piiEngine,
+                                     @org.springframework.beans.factory.annotation.Value(
+                                             "${illg.guardrails.audit-sample-rate:1.0}") double auditSampleRate) {
         this.guardrails = guardrails;
         this.resolver = resolver;
         this.events = events;
         this.meters = meters;
         this.piiEngine = piiEngine;
+        this.auditSampleRate = auditSampleRate;
     }
 
     public HealthResponse health(int windowHours) {
@@ -80,6 +90,16 @@ public class OpsGuardrailHealthService {
         Instant since = Instant.now().minus(windowHours, ChronoUnit.HOURS);
 
         List<GuardrailEvent> degraded = events.findByActionAndOccurredAtGreaterThanEqual("degraded", since);
+
+        // UX-1: activity via GROUP BY push-downs over real columns (action/stage/tenant_id) —
+        // fires are not rare the way degradations are, so O(groups) beats O(rows); and with no
+        // JSON in the predicates there is no H2-vs-PG divergence to dodge.
+        Map<String, Activity> activityByRule = activity(since);
+        Map<String, List<OrgCount>> attributionByRule = attribution(since);
+        Map<String, Instant> earliestFlagByRule = new LinkedHashMap<>();
+        for (Object[] row : events.earliestFlagByRule(since)) {
+            earliestFlagByRule.put((String) row[0], (Instant) row[1]);
+        }
 
         boolean presidioActive = piiEngine.getIfAvailable() instanceof PresidioEngine;
         List<Guardrail> ordered = guardrails.stream()
@@ -144,10 +164,13 @@ public class OpsGuardrailHealthService {
                 buckets.add(new BucketCount(since.plus((long) i * bucketHours, ChronoUnit.HOURS),
                         bucketOpen[i], bucketClosed[i]));
             }
-            rules.add(new RuleHealth(g.name(), stagesOf(g), enabled,
+            rules.add(new RuleHealth(g.name(), stagesOf(g), g.order(), enabled,
                     mode.name().toLowerCase(java.util.Locale.ROOT), external,
                     resolver.failOpenOnError(g.name()),
-                    new Degradations(open, closed, viaMonitor, viaOverride), buckets));
+                    new Degradations(open, closed, viaMonitor, viaOverride), buckets,
+                    activityByRule.getOrDefault(g.name(), Activity.NONE),
+                    attributionByRule.getOrDefault(g.name(), List.of()),
+                    earliestFlagByRule.get(g.name())));
         }
 
         return new HealthResponse(windowHours, bucketHours,
@@ -156,7 +179,42 @@ public class OpsGuardrailHealthService {
                         "this-instance — process-local metrics registry"),
                 rules, latencyRows(presidioActive),
                 new Summary(enabledCount, enforceCount, monitorCount, externalCount,
-                        eventsOpen, eventsClosed));
+                        eventsOpen, eventsClosed),
+                auditSampleRate, auditSampleRate >= 1.0);
+    }
+
+    /** UX-1: per-rule per-action per-stage counts — never merged across actions or stages. */
+    private Map<String, Activity> activity(Instant since) {
+        Map<String, long[]> raw = new LinkedHashMap<>();   // [blockIn, blockOut, flagIn, flagOut, redactIn, redactOut]
+        for (Object[] row : events.countByRuleActionStage(List.of("block", "flag", "redact"), since)) {
+            long[] slots = raw.computeIfAbsent((String) row[0], k -> new long[6]);
+            int actionBase = switch ((String) row[1]) {
+                case "block" -> 0;
+                case "flag" -> 2;
+                default -> 4;
+            };
+            int idx = actionBase + ("output".equals(row[2]) ? 1 : 0);
+            slots[idx] += ((Number) row[3]).longValue();
+        }
+        Map<String, Activity> out = new LinkedHashMap<>();
+        raw.forEach((rule, s) -> out.put(rule, new Activity(
+                new ActionStageCounts(s[0], s[1]),
+                new ActionStageCounts(s[2], s[3]),
+                new ActionStageCounts(s[4], s[5]))));
+        return out;
+    }
+
+    /** UX-1 (ruling B): the top contributing orgs per rule's flags — attribution, never judgment. */
+    private Map<String, List<OrgCount>> attribution(Instant since) {
+        Map<String, List<OrgCount>> byRule = new LinkedHashMap<>();
+        for (Object[] row : events.flagCountsByRuleAndTenant(since)) {
+            byRule.computeIfAbsent((String) row[0], k -> new ArrayList<>())
+                    .add(new OrgCount((String) row[1], ((Number) row[2]).longValue()));
+        }
+        byRule.replaceAll((rule, list) -> list.stream()
+                .sorted(Comparator.comparingLong(OrgCount::count).reversed())
+                .limit(ATTRIBUTION_TOP_N).toList());
+        return byRule;
     }
 
     /** External = makes a network call whose latency/outage can degrade the rule: the GR-4/GR-6
@@ -231,7 +289,11 @@ public class OpsGuardrailHealthService {
             ScopeNotes scopes,
             List<RuleHealth> rules,
             List<LatencyRow> latency,
-            Summary summary) { }
+            Summary summary,
+            /** UX-1: activity rows ride audit-sample-rate (degradations do NOT); exactness is
+             *  conditional and the FE's footer wording must key off {@code exact}. */
+            @JsonProperty("audit_sample_rate") double auditSampleRate,
+            boolean exact) { }
 
     /** The two-scopes honesty labels, carried ON the wire so the FE renders them. */
     public record ScopeNotes(String counts, String latency) { }
@@ -239,12 +301,27 @@ public class OpsGuardrailHealthService {
     public record RuleHealth(
             String name,
             List<String> stages,
+            int order,
             boolean enabled,
             String mode,
             boolean external,
             @JsonProperty("fail_open_on_error") boolean failOpenOnError,
             Degradations degradations,
-            List<BucketCount> buckets) { }
+            List<BucketCount> buckets,
+            Activity activity,
+            @JsonProperty("flag_attribution") List<OrgCount> flagAttribution,
+            @JsonProperty("earliest_flag") Instant earliestFlag) { }
+
+    /** UX-1: per-action counts, split by stage — never merged across actions, never across stages. */
+    public record Activity(ActionStageCounts block, ActionStageCounts flag, ActionStageCounts redact) {
+        static final Activity NONE = new Activity(
+                new ActionStageCounts(0, 0), new ActionStageCounts(0, 0), new ActionStageCounts(0, 0));
+    }
+
+    public record ActionStageCounts(long input, long output) { }
+
+    /** UX-1 (ruling B): attribution — which org, how many. Judgment stays the operator's. */
+    public record OrgCount(@JsonProperty("tenant_id") String tenantId, long count) { }
 
     /** The split, never a sum: open ≠ closed is the page's spine. via_* attributes the open side. */
     public record Degradations(

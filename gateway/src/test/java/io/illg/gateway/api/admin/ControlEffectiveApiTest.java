@@ -132,6 +132,33 @@ class ControlEffectiveApiTest {
 
     @Autowired List<io.illg.gateway.guardrail.Guardrail> guardrailBeans;
 
+    /**
+     * UX-1: the HONEST stages projection — a both-stage rule's entry carries both values in the
+     * additive {@code stages} list, while the legacy single {@code stage} stays untouched (it
+     * collapses both-stage rules to "input" — the audit's lying-diagram finding — and dies with
+     * the page it feeds in UX-2, not before).
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("UX-1: a both-stage rule carries both values in `stages`; legacy `stage` unchanged")
+    void bothStageRuleCarriesBothStages() {
+        Map<String, Object> body = get("/admin/control/effective");
+        List<Map<String, Object>> entries = (List<Map<String, Object>>) body.get("guardrails");
+        Map<String, Object> moderation = entries.stream()
+                .filter(e -> "illg.guardrails.rules.openai-moderation".equals(e.get("key")))
+                .findFirst().orElseThrow();
+        Map<String, Object> v = (Map<String, Object>) moderation.get("value");
+        assertThat((List<String>) v.get("stages")).containsExactly("input", "output");
+        assertThat(v.get("stage")).as("the legacy field is frozen until UX-2 removes its consumer")
+                .isEqualTo("input");
+
+        Map<String, Object> inputOnly = entries.stream()
+                .filter(e -> "illg.guardrails.rules.max-messages".equals(e.get("key")))
+                .findFirst().orElseThrow();
+        assertThat((List<String>) ((Map<String, Object>) inputOnly.get("value")).get("stages"))
+                .containsExactly("input");
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     @DisplayName("THE SEQUENCE PIN (M-CHAIN-ORDER's target): the endpoint's rule order IS the bean chain's order — asserted against the beans, never a literal list")

@@ -193,6 +193,14 @@ public class ControlEffectiveService {
             value.put("enabled", g.enabled());
             value.put("mode", g.mode().name().toLowerCase(java.util.Locale.ROOT));
             value.put("stage", g.stages().contains(io.illg.gateway.guardrail.Stage.INPUT) ? "input" : "output");
+            // UX-1: the HONEST projection — a both-stage rule carries both values. The legacy
+            // single `stage` above collapses both-stage rules to "input" (the audit's lying-diagram
+            // finding); it stays untouched so the current page keeps compiling, and dies with the
+            // page in UX-2 — never before.
+            java.util.List<String> stages = new java.util.ArrayList<>(2);
+            if (g.stages().contains(io.illg.gateway.guardrail.Stage.INPUT)) stages.add("input");
+            if (g.stages().contains(io.illg.gateway.guardrail.Stage.OUTPUT)) stages.add("output");
+            value.put("stages", stages);
             value.put("order", g.order());
             value.putAll(ruleParams(g.name()));
             // P5b: the rule's cheap facets are DB-editable → live; enabled/mode already read the

@@ -74,12 +74,31 @@ class OpsGuardrailHealthApiTest {
         // a BLOCK row in-window — a different incident class, never a degradation count
         events.save(new GuardrailEvent("t1", "pii", "input", "block", "enforce",
                 Map.of("code", "pii.ssn")));
+
+        // UX-1 activity seed — flags with multi-org attribution + a stage-split proof
+        fired("pii", "flag", "input", "org-a", Instant.now().minus(3, ChronoUnit.HOURS));
+        fired("pii", "flag", "input", "org-a", Instant.now().minus(4, ChronoUnit.HOURS));
+        earliestFlag = Instant.now().minus(5, ChronoUnit.HOURS);
+        fired("pii", "flag", "input", "org-b", earliestFlag);
+        fired("pii", "flag", "input", "org-a", Instant.now().minus(29, ChronoUnit.DAYS));   // outside 24h
+        fired("pii", "redact", "input", "org-a", Instant.now().minus(2, ChronoUnit.HOURS));
+        fired("blocked-pattern", "block", "input", "org-a", Instant.now().minus(2, ChronoUnit.HOURS));
+        fired("blocked-pattern", "block", "input", "org-b", Instant.now().minus(3, ChronoUnit.HOURS));
+        fired("openai-moderation", "flag", "output", "org-a", Instant.now().minus(2, ChronoUnit.HOURS));
     }
+
+    private Instant earliestFlag;
 
     private void degraded(String rule, String failed, String via, Instant at) {
         GuardrailEvent e = new GuardrailEvent("t1", rule, "input", "degraded",
                 "monitor".equals(via) ? "monitor" : "enforce",
                 Map.of("failed", failed, "via", via, "why", "IllegalStateException"));
+        ReflectionTestUtils.setField(e, "occurredAt", at);
+        events.save(e);
+    }
+
+    private void fired(String rule, String action, String stage, String tenant, Instant at) {
+        GuardrailEvent e = new GuardrailEvent(tenant, rule, stage, action, "monitor", Map.of());
         ReflectionTestUtils.setField(e, "occurredAt", at);
         events.save(e);
     }
@@ -180,6 +199,68 @@ class OpsGuardrailHealthApiTest {
         Map<String, Object> piiRule = rule(get("admin", "/admin/ops/guardrails/health?hours=24"), "pii");
         assertThat(piiRule.get("external")).isEqualTo(false);
         assertThat(piiRule).containsKeys("enabled", "mode", "stages");
+    }
+
+    // ── UX-1: activity + attribution + earliest-flag + conditional exactness ─────────
+
+    @Test
+    @DisplayName("UX-1: activity counts are windowed both-sides and split per action per stage — never merged")
+    void activityCountsWindowedAndSplitByActionAndStage() {
+        Map<String, Object> pii = rule(get("admin", "/admin/ops/guardrails/health?hours=24"), "pii");
+        assertThat(count(pii, "flag", "input")).isEqualTo(3);
+        assertThat(count(pii, "flag", "output")).isEqualTo(0);
+        assertThat(count(pii, "redact", "input")).isEqualTo(1);
+        assertThat(count(pii, "block", "input")).as("the pre-existing block row").isEqualTo(1);
+
+        Map<String, Object> bp = rule(get("admin", "/admin/ops/guardrails/health?hours=24"), "blocked-pattern");
+        assertThat(count(bp, "block", "input")).isEqualTo(2);
+        assertThat(count(bp, "flag", "input")).as("blocks are never folded into flags").isEqualTo(0);
+
+        Map<String, Object> om = rule(get("admin", "/admin/ops/guardrails/health?hours=24"), "openai-moderation");
+        assertThat(count(om, "flag", "output")).isEqualTo(1);
+        assertThat(count(om, "flag", "input")).as("stages are never merged").isEqualTo(0);
+
+        // widening the window brings the 29-day-old flag IN
+        Map<String, Object> wide = rule(get("admin", "/admin/ops/guardrails/health?hours=720"), "pii");
+        assertThat(count(wide, "flag", "input")).isEqualTo(4);
+    }
+
+    @Test
+    @DisplayName("UX-1 (rulings A+B): top-org attribution from rows; earliest flag in window; zero-flags → null and empty")
+    @SuppressWarnings("unchecked")
+    void attributionAndEarliestFlag() {
+        Map<String, Object> pii = rule(get("admin", "/admin/ops/guardrails/health?hours=24"), "pii");
+        List<Map<String, Object>> attribution = (List<Map<String, Object>>) pii.get("flag_attribution");
+        assertThat(attribution).extracting(a -> a.get("tenant_id")).containsExactly("org-a", "org-b");
+        assertThat(((Number) attribution.get(0).get("count")).longValue()).isEqualTo(2);
+        assertThat(((Number) attribution.get(1).get("count")).longValue()).isEqualTo(1);
+
+        assertThat(Instant.parse((String) pii.get("earliest_flag")).getEpochSecond())
+                .as("ruling A: 'evidence since' = the earliest flag row in the window, never a state-age claim")
+                .isEqualTo(earliestFlag.getEpochSecond());
+
+        // zero flags (blocked-pattern has blocks, not flags): null date, empty attribution — no fabrication
+        Map<String, Object> bp = rule(get("admin", "/admin/ops/guardrails/health?hours=24"), "blocked-pattern");
+        assertThat(bp.get("earliest_flag")).isNull();
+        assertThat((List<?>) bp.get("flag_attribution")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("UX-1: order rides the rule row; exactness is conditional and true at rate 1.0")
+    void orderAndConditionalExactness() {
+        ResponseEntity<Map<String, Object>> res = get("admin", "/admin/ops/guardrails/health?hours=24");
+        Map<String, Object> om = rule(res, "openai-moderation");
+        assertThat(om.get("order")).isEqualTo(510);
+
+        assertThat(((Number) res.getBody().get("audit_sample_rate")).doubleValue()).isEqualTo(1.0);
+        assertThat(res.getBody().get("exact")).as("rate 1.0 → the counts really are exact").isEqualTo(true);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static long count(Map<String, Object> rule, String action, String stage) {
+        Map<String, Object> activity = (Map<String, Object>) rule.get("activity");
+        Map<String, Object> byStage = (Map<String, Object>) activity.get(action);
+        return ((Number) byStage.get(stage)).longValue();
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────────

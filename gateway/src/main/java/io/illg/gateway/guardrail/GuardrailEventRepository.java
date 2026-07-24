@@ -18,4 +18,33 @@ public interface GuardrailEventRepository extends JpaRepository<GuardrailEvent, 
      * {@code idx_guardrail_events_occurred} range scan.
      */
     List<GuardrailEvent> findByActionAndOccurredAtGreaterThanEqual(String action, Instant since);
+
+    /**
+     * UX-1: per-rule activity counts over the window — {@code (rule, action, stage) → count}.
+     * Unlike the degraded scan above, fires are NOT rare, so these are GROUP BY push-downs over
+     * REAL columns (action/stage/tenant_id — no JSON, no engine divergence), O(groups) on the wire
+     * instead of O(rows) in the heap.
+     */
+    @org.springframework.data.jpa.repository.Query("""
+            select e.guardrailName, e.action, e.stage, count(e)
+            from GuardrailEvent e
+            where e.action in :actions and e.occurredAt >= :since
+            group by e.guardrailName, e.action, e.stage""")
+    List<Object[]> countByRuleActionStage(java.util.Collection<String> actions, Instant since);
+
+    /** UX-1: flag attribution — {@code (rule, tenant) → count} for ruling B's per-org concentration. */
+    @org.springframework.data.jpa.repository.Query("""
+            select e.guardrailName, e.tenantId, count(e)
+            from GuardrailEvent e
+            where e.action = 'flag' and e.occurredAt >= :since
+            group by e.guardrailName, e.tenantId""")
+    List<Object[]> flagCountsByRuleAndTenant(Instant since);
+
+    /** UX-1: the earliest flag per rule in the window — ruling A's "evidence since" datum. */
+    @org.springframework.data.jpa.repository.Query("""
+            select e.guardrailName, min(e.occurredAt)
+            from GuardrailEvent e
+            where e.action = 'flag' and e.occurredAt >= :since
+            group by e.guardrailName""")
+    List<Object[]> earliestFlagByRule(Instant since);
 }
