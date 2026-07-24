@@ -33,13 +33,18 @@ import GuardrailHealth from "@/pages/observe/GuardrailHealth";
 
 function rule(over: Partial<GuardrailRuleHealth>): GuardrailRuleHealth {
   return {
-    name: "pii", stages: ["input"], enabled: true, mode: "enforce", external: true,
+    name: "pii", stages: ["input"], order: 250, enabled: true, mode: "enforce", external: true,
     fail_open_on_error: false,
     degradations: { failed_open: 0, failed_closed: 0, open_via_monitor: 0, open_via_override: 0 },
     buckets: [
       { start: "2026-07-23T00:00:00Z", failed_open: 0, failed_closed: 0 },
       { start: "2026-07-23T03:00:00Z", failed_open: 0, failed_closed: 0 },
     ],
+    activity: {
+      block: { input: 0, output: 0 }, flag: { input: 0, output: 0 }, redact: { input: 0, output: 0 },
+    },
+    flag_attribution: [],
+    earliest_flag: null,
     ...over,
   };
 }
@@ -57,6 +62,7 @@ function response(over: Partial<GuardrailHealthResponse>): GuardrailHealthRespon
     },
     rules: [], latency: [],
     summary: { rules_enabled: 0, enforce: 0, monitor: 0, external_rules: 0, events_open: 0, events_closed: 0 },
+    audit_sample_rate: 1.0, exact: true,
     ...over,
   };
 }

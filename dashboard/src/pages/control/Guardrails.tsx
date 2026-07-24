@@ -1,6 +1,9 @@
-import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import { Search } from "lucide-react";
 import { control, type GuardrailWrite } from "@/lib/control";
+import { guardrailHealth, type GuardrailHealthResponse, type GuardrailRuleHealth } from "@/lib/guardrailHealth";
 import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -8,60 +11,68 @@ import { useAuth } from "@/auth/AuthContext";
 import TenantGuardrails from "@/pages/control/TenantGuardrails";
 
 /**
- * Control › Guardrails — the flow (P5a amendment; reference:
- * design-prototypes/guardrails-flow.html). One request, flowing top to bottom through the
- * chain: 3D gate cards joined by soft-blue threads, phase moments (arrives / model / returns),
- * disabled rules ghosted with the flow routed past them on dashed threads.
+ * Control › Guardrails — the CALM page (UX-2; layout authority:
+ * design-prototypes/guardrails-v3-calm.html). The default view is one sentence of doctrine, a
+ * search box, and three lifecycle sections — Enforcing / Monitoring / Off — where each row
+ * carries exactly a name, one activity figure, and the state control. Everything else lives in
+ * the click-to-open detail. The page's job is the STORY the old flow never told: new checks
+ * ship off by design (Ruling G-C); the lifecycle IS the control.
  *
- * THE ORDER IS DATA, NOT LAYOUT: cards sort by each rule's (stage, order) as served by the
- * effective endpoint — which reads them from the SAME Guardrail beans the pipeline walks
- * (GuardrailService.sortedFor). The prototype's guessed order is void; a rule added with
- * order()=175 lands in the right slot here with zero frontend change. A flow diagram in the
- * wrong order is a lying diagram.
+ * Honesty rulings (spec):
+ *  · Ruling A — NO state-age claims. Nothing records when a rule entered its state, so the
+ *    detail says "evidence since <earliest flag in window>" or "no flags yet in this window" —
+ *    never "monitoring for N days".
+ *  · Ruling B — attribution, never judgment. The evidence box renders per-org concentration
+ *    from rows; false-positive calls are the operator's to make, not this page's to claim.
+ *  · Exactness is CONDITIONAL: the footer's wording keys off the wire's `exact` flag —
+ *    activity counts ride audit-sample-rate (degradations don't).
  *
- * P5b — the cheap facets are now LIVE-EDITABLE (enabled / mode / numeric caps / PII action+types /
- * allowed-models list): a control's change PUTs to the settings endpoint and takes effect on the
- * next request, no restart. The two regex rules' pattern lists stay gateway-config and render
- * read-only-badged — no-lying-controls at FACET granularity (editable where safe, badged where not).
- * Monochrome: white, the one blue, hairlines. 3D on cards; threads static; hover under the motion
- * tokens; reduced-motion collapses transitions globally.
+ * THE ORDER IS DATA (M-CHAIN-ORDER's successor): within a section, rows sort by the rule's
+ * (first stage, order) as served — the same beans the pipeline walks. Teaching copy comes from
+ * the SERVER's per-rule descriptions (the frozen GUARDS map is dead — a rule added tomorrow
+ * teaches itself). The 9 v0.1 rules' editable facets live on in the detail panel; the newer
+ * rules' params render read-only until UX-4's descriptor-driven editor.
  */
 
 interface RuleValue {
   enabled: boolean;
   mode: "enforce" | "monitor";
-  stage: "input" | "output";
+  stage: string;            // legacy single-stage — unused here; `stages` is the honest list
+  stages: string[];
   order: number;
   [param: string]: unknown;
 }
 
-/** The human "guards against" line per rule (the teaching register). */
-const GUARDS: Record<string, React.ReactNode> = {
-  "allowed-models": <>A request asking for a <b>model you never approved</b>.</>,
-  "max-messages": <>A conversation that <b>grows without end</b>.</>,
-  "blocked-pattern": <>A prompt containing <b>phrases you've banned</b>.</>,
-  "prompt-injection-heuristic": <>A prompt trying to <b>hijack the model's instructions</b>.</>,
-  "pii": <><b>Emails, SSNs, card numbers</b> riding in prompts.</>,
-  "secrets": <>Someone <b>pasting an API key or token</b> into a prompt.</>,
-  "max-response-tokens": <>A request asking for an <b>enormous response</b>.</>,
-  "response-blocked-pattern": <>A response containing <b>phrases you've banned</b>.</>,
-  "response-pii": <>The model <b>echoing personal data</b> back out.</>,
-};
+interface Rule {
+  name: string;
+  v: RuleValue;
+  description: string;
+  health?: GuardrailRuleHealth;
+}
+
+const ACTIVITY_WINDOW_HOURS = 168;   // the prototype's "· 7d" figures
 
 export default function ControlGuardrails() {
   const { me } = useAuth();
-  // P5c: a TENANT_ADMIN sees the RESTRICT-ONLY tenant panel for their own org; a global ADMIN
-  // keeps the operator's live-edit flow below. (Cosmetic split — the server clamp/gate is real.)
   if (me?.role === "TENANT_ADMIN" && me.orgId) {
     return <TenantGuardrails orgId={me.orgId} />;
   }
-  return <GlobalGuardrails />;
+  return <CalmGuardrails />;
 }
 
-function GlobalGuardrails() {
+function CalmGuardrails() {
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ["control-effective"], queryFn: control.effective });
+  const effectiveQ = useQuery({ queryKey: ["control-effective"], queryFn: control.effective });
+  const healthQ = useQuery({
+    queryKey: ["guardrail-health", { hours: ACTIVITY_WINDOW_HOURS }],
+    queryFn: () => guardrailHealth.get(ACTIVITY_WINDOW_HOURS),
+    refetchInterval: 10_000,          // the BeliefState cadence — counts breathe, page stays calm
+    placeholderData: keepPreviousData,
+  });
   const [savedRule, setSavedRule] = useState<string | null>(null);
+  const [openRule, setOpenRule] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const save = useMutation({
     mutationFn: ({ rule, write }: { rule: string; write: GuardrailWrite }) =>
       control.updateGuardrail(rule, write),
@@ -69,139 +80,231 @@ function GlobalGuardrails() {
       setSavedRule(rule);
       window.setTimeout(() => setSavedRule((s) => (s === rule ? null : s)), 1600);
       qc.invalidateQueries({ queryKey: ["control-effective"] });
+      qc.invalidateQueries({ queryKey: ["guardrail-health"] });
     },
   });
-  if (q.isLoading || !q.data) return <div className="h-40" aria-busy="true" />;
-  const entries = q.data.guardrails;
+
+  const rules = useMemo(() => {
+    const entries = effectiveQ.data?.guardrails ?? [];
+    const healthByName = new Map((healthQ.data?.rules ?? []).map((r) => [r.name, r]));
+    return entries
+      .filter((e) => e.key.includes(".rules."))
+      .map((e) => ({
+        name: e.key.replace("illg.guardrails.rules.", ""),
+        v: e.value as RuleValue,
+        description: e.description,
+        health: healthByName.get(e.key.replace("illg.guardrails.rules.", "")),
+      }) satisfies Rule)
+      // M-CHAIN-ORDER's successor: (first stage, order) within every section — data, never layout
+      .sort((a, b) => {
+        const sa = a.v.stages?.[0] === "output" ? 1 : 0;
+        const sb = b.v.stages?.[0] === "output" ? 1 : 0;
+        return sa === sb ? a.v.order - b.v.order : sa - sb;
+      });
+  }, [effectiveQ.data, healthQ.data]);
+
+  if (effectiveQ.isLoading || !effectiveQ.data) return <div className="h-40" aria-busy="true" />;
+
+  // The master kill switch: with the chain off, NOTHING below runs — rendering the sections
+  // without saying so would be this page asserting enforcement over an inert engine (the
+  // lying-surface class the arc exists to kill). Silent when normal, loud when off.
+  const chainEnabled = effectiveQ.data.guardrails
+    .find((e) => e.key === "illg.guardrails.enabled")?.value !== false;
+
+  const q = search.trim().toLowerCase();
+  const matches = (r: Rule) => q === "" || r.name.toLowerCase().includes(q);
+  // exactly-one membership: the lifecycle partitions the estate
+  const enforcing = rules.filter((r) => r.v.enabled && r.v.mode === "enforce" && matches(r));
+  const monitoring = rules.filter((r) => r.v.enabled && r.v.mode === "monitor" && matches(r));
+  const off = rules.filter((r) => !r.v.enabled && matches(r));
   const onSave = (rule: string, write: GuardrailWrite) => save.mutate({ rule, write });
-
-  const chain = Object.fromEntries(entries
-    .filter((e) => !e.key.includes(".rules."))
-    .map((e) => [e.key.replace("illg.guardrails.", ""), e.value]));
-
-  // THE data-driven sequence: (stage, order) — never a hardcoded list
-  const rules = entries
-    .filter((e) => e.key.includes(".rules."))
-    .map((e) => ({ name: e.key.replace("illg.guardrails.rules.", ""), v: e.value as RuleValue, entry: e }))
-    .sort((a, b) => (a.v.stage === b.v.stage ? a.v.order - b.v.order : a.v.stage === "input" ? -1 : 1));
-  const request = rules.filter((r) => r.v.stage === "input");
-  const response = rules.filter((r) => r.v.stage === "output");
+  const health = healthQ.data;
 
   return (
-    <div className="pb-16">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-ink">Guardrails</h1>
-        <p className="mt-1 max-w-3xl text-sm leading-relaxed text-ink-soft">
-          One request, flowing top to bottom through the chain.{" "}
-          <b className="font-semibold text-ink">enforce</b> gates can stop it;{" "}
-          <b className="font-semibold text-ink">monitor</b> gates watch and log, never block; a{" "}
-          <b className="font-semibold text-ink">disabled</b> gate steps aside and the flow routes
-          past it. Toggle a gate or change its mode and it takes effect on the very next request —
-          no restart. Regex pattern lists stay in gateway config.
-        </p>
+    <div className="mx-auto max-w-[680px] pb-16">
+      <h1 className="text-[20px] font-medium tracking-tight text-ink">Guardrails</h1>
+      {/* the doctrine — the story the old page never told (the operator's own G-C, narrated) */}
+      <p className="mt-1.5 text-[13px] leading-relaxed text-ink-soft" data-testid="doctrine">
+        <b className="font-medium text-ink">New checks ship off by design.</b> Turn one on in
+        monitoring, let it gather evidence, enforce when the evidence looks right.
+      </p>
 
-        {/* the chainbar: the three chain-level entries */}
-        <div data-testid="chainbar"
-          className="mx-auto mt-5 flex w-fit items-center gap-5 rounded-xl border border-hairline bg-surface px-4 py-2.5 text-[12.5px] text-ink-soft">
-          <span className="flex items-center gap-1.5">
-            <span aria-hidden className={cn("size-2 rounded-full", chain["enabled"] ? "bg-primary" : "bg-hairline")} />
-            chain <b className="font-data font-medium text-ink">{chain["enabled"] ? "on" : "off"}</b>
-          </span>
-          <span>override <b className="font-data font-medium text-ink">{chain["allow-request-override"] ? "on" : "off"}</b></span>
-          <span>audit <b className="font-data font-medium text-ink">{String(chain["audit-sample-rate"] ?? "1.0")}</b></span>
-          <span className="rounded-full border border-hairline bg-white px-2.5 py-0.5 text-[11px] text-ink-faint">
-            set in gateway config
+      {!chainEnabled && (
+        <div data-testid="chain-off-banner"
+          className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-(--radius-control) border border-[#e8c98f] bg-[#fbf0dc] px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[#8a5300]">
+          <b className="font-medium">The guardrail chain is off.</b> Nothing below is running; the
+          states and counts describe what would run when it's turned back on.
+          <span className="rounded-full border border-[#e8c98f] bg-white px-2 py-0.5 text-[10px] text-[#8a5300]">
+            illg.guardrails.enabled · set in gateway config
           </span>
         </div>
+      )}
 
-        {/* the legend */}
-        <div className="mx-auto mt-3 flex w-fit items-center gap-5 text-xs text-ink-soft">
-          <span className="flex items-center gap-1.5">
-            <span aria-hidden className="size-4 rounded-[5px] bg-primary" />enforce — can block</span>
-          <span className="flex items-center gap-1.5">
-            <span aria-hidden className="size-4 rounded-[5px] border-[1.5px] border-primary bg-white" />monitor — logs only</span>
-          <span className="flex items-center gap-1.5">
-            <span aria-hidden className="size-4 rounded-[5px] border-[1.5px] border-dashed border-[#dfe2ea] bg-white" />disabled — stepped aside</span>
-        </div>
+      <div className="mt-4 flex items-center gap-2.5">
+        <label className="flex flex-1 items-center gap-2 rounded-(--radius-control) border border-hairline px-3 py-1.5 text-[13px] text-ink-faint">
+          <Search aria-hidden className="size-3.5" />
+          <input value={search} onChange={(e) => setSearch(e.target.value)}
+            placeholder={`Search ${rules.length} checks…`} aria-label="Search checks"
+            className="w-full bg-transparent text-ink outline-none placeholder:text-ink-faint" />
+        </label>
+        {/* the Dry run control arrives WITH its endpoint in UX-3 — no dead control renders */}
       </div>
 
-      {/* ── the flow column ── */}
-      <div className="mt-8 flex flex-col items-center">
-        <Moment title="Request arrives" sub="authenticated · resolved — the chain begins" />
+      <Section tone="enf" title="Enforcing" caption={`${enforcing.length} · acting on live traffic`}
+        rules={enforcing} visible={3} expanded={!!expanded.enf || q !== ""}
+        onMore={() => setExpanded((e) => ({ ...e, enf: true }))}
+        openRule={openRule} setOpenRule={setOpenRule} onSave={onSave} savedRule={savedRule} health={health} />
 
-        <PhaseLabel>Before the model</PhaseLabel>
-        <Thread />
-        {request.map((r, i) => (
-          <span key={r.name} className="contents">
-            {i > 0 && <Thread dashed={!request[i - 1].v.enabled || !r.v.enabled} />}
-            <GateCard name={r.name} v={r.v} onSave={onSave} saved={savedRule === r.name} />
-          </span>
-        ))}
+      <Section tone="mon" title="Monitoring" caption={`${monitoring.length} · gathering evidence, touching nothing`}
+        rules={monitoring} visible={3} expanded={!!expanded.mon || q !== ""}
+        onMore={() => setExpanded((e) => ({ ...e, mon: true }))}
+        openRule={openRule} setOpenRule={setOpenRule} onSave={onSave} savedRule={savedRule} health={health} />
 
-        <Thread big dashed={request.length > 0 && !request[request.length - 1].v.enabled} />
-        <div className="[perspective:1100px]">
-          <div data-testid="model-marker"
-            className="w-[470px] max-w-[86vw] rounded-[18px] border border-[#dbe6fd] px-6 py-5 text-center [transform:rotateX(3deg)] [transform-style:preserve-3d]"
-            style={{ background: "linear-gradient(120deg,#f0f6ff,#eef3fe)",
-              boxShadow: "0 2px 4px rgb(20 24 60/.05), 0 24px 44px -20px rgb(60 90 210/.4)" }}>
-            <div className="text-[15px] font-bold text-ink">The model call</div>
-            <div className="mx-auto mt-1 max-w-[400px] text-xs leading-relaxed text-ink-soft">
-              Routing picks inside the key's allow-set · the fallback ladder stands by ·
-              the response returns through the gates below.
-            </div>
-          </div>
-        </div>
-        <Thread big dashed={response.length > 0 && !response[0].v.enabled} />
+      <Section tone="off" title="Off" caption={`${off.length} · costing nothing, awaiting rollout`}
+        rules={off} visible={2} expanded={!!expanded.off || q !== ""}
+        onMore={() => setExpanded((e) => ({ ...e, off: true }))}
+        openRule={openRule} setOpenRule={setOpenRule} onSave={onSave} savedRule={savedRule} health={health} />
 
-        <PhaseLabel>After the model</PhaseLabel>
-        <Thread small />
-        {response.map((r, i) => (
-          <span key={r.name} className="contents">
-            {i > 0 && <Thread dashed={!response[i - 1].v.enabled || !r.v.enabled} />}
-            <GateCard name={r.name} v={r.v} onSave={onSave} saved={savedRule === r.name} />
-          </span>
-        ))}
+      <p className="mt-6 text-[11px] text-ink-faint" data-testid="exactness-footer">
+        Click any check for its details — stage and order, parameters, latency, evidence.
+        Counts refresh every 10s{health && (health.exact
+          ? " and are exact (audit-backed)."
+          : ` and are estimates — the audit sample rate is ${health.audit_sample_rate}.`)}
+      </p>
+    </div>
+  );
+}
 
-        <Thread big />
-        <Moment title="Response returns" sub="verdicts sampled to the audit log · counted in metrics" />
+// ── a lifecycle section ─────────────────────────────────────────────────────────────
+
+const TONE_TITLE: Record<string, string> = {
+  enf: "text-primary-deep", mon: "text-[#8a5300]", off: "text-ink-faint",
+};
+
+function Section({ tone, title, caption, rules, visible, expanded, onMore,
+  openRule, setOpenRule, onSave, savedRule, health }: {
+  tone: "enf" | "mon" | "off"; title: string; caption: string; rules: Rule[];
+  visible: number; expanded: boolean; onMore: () => void;
+  openRule: string | null; setOpenRule: (r: string | null) => void;
+  onSave: (rule: string, write: GuardrailWrite) => void; savedRule: string | null;
+  health?: GuardrailHealthResponse;
+}) {
+  const shown = expanded ? rules : rules.slice(0, visible);
+  const hidden = rules.length - shown.length;
+  return (
+    <section className="animate-rise-in mt-6" data-testid={`section-${tone}`}>
+      <div className="mb-1 flex items-baseline gap-2 px-0.5">
+        <span className={cn("text-[11px] uppercase tracking-[0.04em]", TONE_TITLE[tone])}>{title}</span>
+        <span className="text-[12px] text-ink-faint">{caption}</span>
       </div>
+      {shown.map((r) => (
+        <span key={r.name} className="contents">
+          <Row rule={r} tone={tone} open={openRule === r.name}
+            onToggle={() => setOpenRule(openRule === r.name ? null : r.name)}
+            onSave={onSave} saved={savedRule === r.name} />
+          {openRule === r.name && (
+            <Detail rule={r} onSave={onSave} saved={savedRule === r.name} health={health} />
+          )}
+        </span>
+      ))}
+      {hidden > 0 && (
+        <div className="px-1 py-2 text-[12.5px] text-ink-faint">
+          {hidden} more — {rules.slice(visible, visible + 3).map((r) => r.name).join(", ")}
+          {hidden > 3 ? "…" : ""}{" "}
+          <button type="button" onClick={onMore} className="cursor-pointer text-primary-deep">
+            show all
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+// ── one row: name + tags + ONE figure + the state control ───────────────────────────
+
+/** The row's single figure — one action, chosen by lifecycle: monitoring shows flags,
+ *  enforcing shows what it did (redactions if it redacts, else fires). Stage split + the
+ *  other actions live in the detail; actions are never merged into each other. */
+function figureFor(r: Rule): { n: number; label: string } | null {
+  const a = r.health?.activity;
+  if (!a) return null;
+  if (r.v.mode === "monitor") return { n: a.flag.input + a.flag.output, label: "flags" };
+  const redactions = a.redact.input + a.redact.output;
+  if (redactions > 0) return { n: redactions, label: "redactions" };
+  return { n: a.block.input + a.block.output, label: "fires" };
+}
+
+function Row({ rule: r, tone, open, onToggle, onSave, saved }: {
+  rule: Rule; tone: "enf" | "mon" | "off"; open: boolean; onToggle: () => void;
+  onSave: (rule: string, write: GuardrailWrite) => void; saved: boolean;
+}) {
+  const degraded = (r.health?.degradations.failed_open ?? 0) + (r.health?.degradations.failed_closed ?? 0) > 0;
+  const fig = tone !== "off" ? figureFor(r) : null;
+  return (
+    <div data-testid="rule-row" data-rule={r.name} aria-expanded={open}
+      className={cn("flex cursor-pointer items-center gap-3 border-b border-hairline px-1 py-2.5 hover:bg-surface/60",
+        tone === "off" && "border-b-0 py-2")}
+      onClick={onToggle}>
+      <span className={cn("flex flex-1 items-center gap-2 text-[13.5px]",
+        tone === "off" ? "font-normal text-ink-soft" : "font-medium text-ink")}>
+        {r.name}
+        {r.health?.external && (
+          <span className="rounded-[5px] bg-[#f2f0fb] px-1.5 py-px text-[9.5px] text-[#4a3a9c]">external</span>
+        )}
+        {degraded && (
+          <span aria-label="degraded in window" title="degraded in window"
+            className="size-[7px] rounded-full bg-[#d98f2b]" />
+        )}
+        <span aria-live="polite" className="text-[10px] font-medium text-[#0c8a67]">{saved ? "✓ saved" : ""}</span>
+      </span>
+      {fig && (
+        <span className={cn("whitespace-nowrap text-[12.5px]",
+          tone === "mon" ? "text-[#8a5300]" : "text-ink-soft")}>
+          <span className="font-data">{fig.n.toLocaleString()}</span> {fig.label} · 7d
+        </span>
+      )}
+      {tone === "off" ? (
+        <button type="button" data-testid="start-monitoring"
+          onClick={(e) => { e.stopPropagation(); onSave(r.name, writeFor(r, { enabled: true, mode: "monitor" })); }}
+          className="whitespace-nowrap text-[12.5px] text-primary-deep">
+          start monitoring →
+        </button>
+      ) : (
+        <StateControl rule={r} onSave={onSave} />
+      )}
     </div>
   );
 }
 
-/* ── the flow's pieces ────────────────────────────────────────────────────── */
-
-function Moment({ title, sub }: { title: string; sub: string }) {
+/** The lifecycle as the primary control: Off / Mon / Enf, one segmented switch. */
+function StateControl({ rule: r, onSave }: { rule: Rule; onSave: (rule: string, write: GuardrailWrite) => void }) {
+  const state = !r.v.enabled ? "off" : r.v.mode;
   return (
-    <div className="w-[440px] max-w-[80vw] rounded-2xl border border-[#dbe6fd] bg-primary-wash px-5 py-4 text-center">
-      <div className="text-sm font-bold text-primary-deep">{title}</div>
-      <small className="mt-0.5 block text-[11.5px] text-ink-soft">{sub}</small>
-    </div>
+    <span className="inline-flex overflow-hidden rounded-md border border-hairline"
+      onClick={(e) => e.stopPropagation()}>
+      {([["off", "Off"], ["monitor", "Mon"], ["enforce", "Enf"]] as const).map(([key, label]) => (
+        <button key={key} type="button" aria-pressed={state === key}
+          onClick={() => onSave(r.name, key === "off"
+            ? writeFor(r, { enabled: false })
+            : writeFor(r, { enabled: true, mode: key }))}
+          className={cn("px-2.5 py-1 text-[10px]",
+            state === key && key === "enforce" && "bg-primary font-medium text-white",
+            state === key && key === "monitor" && "bg-[#fbf0dc] font-medium text-[#8a5300]",
+            state === key && key === "off" && "bg-surface-2 font-medium text-ink",
+            state !== key && "bg-white text-ink-faint hover:bg-surface")}>
+          {label}
+        </button>
+      ))}
+    </span>
   );
 }
 
-function PhaseLabel({ children }: { children: React.ReactNode }) {
-  return (
-    <div data-testid="phase-label"
-      className="my-1.5 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
-      {children}
-    </div>
-  );
-}
-
-function Thread({ big, small, dashed }: { big?: boolean; small?: boolean; dashed?: boolean }) {
-  return (
-    <span aria-hidden data-testid={dashed ? "thread-dashed" : "thread"}
-      className={cn("w-0.5 rounded-full", big ? "h-[38px]" : small ? "h-2" : "h-6")}
-      style={dashed
-        ? { background: "repeating-linear-gradient(180deg,#dfe2ea 0 3px,transparent 3px 8px)" }
-        : { background: "var(--color-blue-soft)" }} />
-  );
-}
+// ── the detail: everything the rows no longer carry ─────────────────────────────────
 
 const PII_TYPES = ["email", "ssn", "credit_card", "phone"] as const;
 
-/** The editable params a rule exposes (regex patterns are NOT here — gateway config in v1). */
+/** The editable params a rule exposes (the 9 v0.1 facets, ported; the 21 newer rules' params
+ *  render read-only until UX-4's descriptor-driven editor). */
 function editableParamKeys(name: string): string[] {
   switch (name) {
     case "max-messages":
@@ -213,107 +316,109 @@ function editableParamKeys(name: string): string[] {
   }
 }
 
-/** Build the full write from the card's current live values + a facet patch. */
-function buildWrite(name: string, v: RuleValue, patch: Partial<GuardrailWrite> & { param?: Record<string, unknown> }): GuardrailWrite {
+function writeFor(r: Rule, patch: Partial<GuardrailWrite> & { param?: Record<string, unknown> }): GuardrailWrite {
   const params: Record<string, unknown> = {};
-  for (const k of editableParamKeys(name)) {
-    if (v[k] !== undefined) params[k] = v[k];
+  for (const k of editableParamKeys(r.name)) {
+    if (r.v[k] !== undefined) params[k] = r.v[k];
   }
   Object.assign(params, patch.param ?? {});
-  return { enabled: patch.enabled ?? v.enabled, mode: patch.mode ?? v.mode, params };
+  return { enabled: patch.enabled ?? r.v.enabled, mode: patch.mode ?? r.v.mode, params };
 }
 
-/** The 3D gate card — P5b: live controls for the cheap facets, regex patterns read-only-badged. */
-function GateCard({ name, v, onSave, saved }: {
-  name: string; v: RuleValue; onSave: (rule: string, write: GuardrailWrite) => void; saved: boolean;
+function Detail({ rule: r, onSave, saved, health }: {
+  rule: Rule; onSave: (rule: string, write: GuardrailWrite) => void; saved: boolean;
+  health?: GuardrailHealthResponse;
 }) {
-  const ghost = !v.enabled;
-  const readonlyParams = Object.entries(v)
-    .filter(([k]) => !["enabled", "mode", "stage", "order", "patterns_source", ...editableParamKeys(name)].includes(k));
+  const h = r.health;
+  const latency = health?.latency.find((l) => l.name === r.name);
+  const a = h?.activity;
+  const flags = a ? a.flag.input + a.flag.output : 0;
+  const topOrg = h?.flag_attribution?.[0];
+  const readonlyParams = Object.entries(r.v).filter(([k]) =>
+    !["enabled", "mode", "stage", "stages", "order", "patterns_source", ...editableParamKeys(r.name)].includes(k));
   const save = (patch: Partial<GuardrailWrite> & { param?: Record<string, unknown> }) =>
-    onSave(name, buildWrite(name, v, patch));
+    onSave(r.name, writeFor(r, patch));
+
   return (
-    <div className="[perspective:1100px]">
-      <div data-testid="gate-card" data-rule={name} data-ghost={ghost || undefined}
-        className={cn(
-          "group relative w-[440px] max-w-[86vw] rounded-[14px] transition-[transform,box-shadow] duration-(--duration-moment) ease-(--ease-out)",
-          "[transform-style:preserve-3d] [transform:rotateX(3deg)]",
-          !ghost && "hover:[transform:rotateX(0deg)_translateY(-4px)]",
-          ghost && "scale-[.965] opacity-55")}
-        style={{
-          boxShadow: ghost
-            ? "0 6px 16px -12px rgb(40 50 120/.18)"
-            : "0 1px 1px rgb(20 24 60/.04), 0 7px 12px -6px rgb(40 50 120/.18), 0 20px 30px -14px rgb(40 50 120/.24), 0 40px 56px -30px rgb(40 50 120/.22)",
-        }}>
-        {/* the back slab (the 3D depth) */}
-        <span aria-hidden className="absolute inset-0 -z-10 rounded-[14px] [transform:translateZ(-12px)]"
-          style={{ background: ghost ? "#eef0f4" : "linear-gradient(180deg,#eaedf3,#dde1ea)" }} />
-        {ghost && (
-          <span className="absolute -top-2.5 right-4 z-10 rounded-xl border border-dashed border-[#dfe2ea] bg-white px-2 py-0.5 text-[9.5px] font-semibold text-ink-faint">
-            skipped
-          </span>
+    <div data-testid="rule-detail"
+      className="animate-rise-in my-2 rounded-[10px] border border-hairline border-l-[3px] border-l-[#e8c98f] px-4 py-3.5">
+      <h4 className="text-[13px] font-medium text-ink">{r.name}</h4>
+      {/* the meta line — ruling A's phrasing: evidence-since, never state-age */}
+      <div className="mt-0.5 text-[11.5px] text-ink-faint" data-testid="detail-meta">
+        {(r.v.stages ?? []).join(" + ")} stage · order {r.v.order} ·{" "}
+        {h?.external ? "external" : "in-process, no network"} ·{" "}
+        {h?.earliest_flag
+          ? `evidence since ${new Date(h.earliest_flag).toLocaleDateString([], { month: "short", day: "numeric" })}`
+          : "no flags yet in this window"}
+        {(h?.degradations.failed_open ?? 0) + (h?.degradations.failed_closed ?? 0) > 0 && (
+          <> · <Link to="/observe/guardrail-health" className="text-[#8a5300] underline-offset-2 hover:underline">
+            degraded in window</Link></>
         )}
-        <div className={cn("relative overflow-hidden rounded-[14px] border bg-white px-5 pb-4 pt-4",
-          ghost ? "border-dashed border-hairline bg-white/90" : "border-hairline")}>
-          {/* the sheen */}
-          <span aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-1/3 rounded-t-[14px] bg-gradient-to-b from-white/60 to-transparent" />
-          <div className="relative flex items-center gap-2">
-            <span aria-hidden className={cn("size-2 flex-none rounded-full",
-              ghost ? "bg-[#dfe2ea]"
-                : v.mode === "enforce" ? "bg-primary" : "bg-white shadow-[inset_0_0_0_1.5px_var(--color-primary)]")} />
-            <span className={cn("text-[13px] font-semibold", ghost ? "text-ink-soft" : "text-ink")}>{name}</span>
-            {ghost
-              ? <><span className="rounded-full bg-[#f2f3f6] px-2 py-0.5 text-[10px] font-medium text-ink-faint">disabled</span>
-                  <span className="rounded-full border border-[var(--color-blue-soft)] bg-white px-2 py-0.5 text-[10px] font-semibold text-primary-deep">{v.mode}</span></>
-              : <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-[0.02em]",
-                  v.mode === "enforce" ? "bg-primary text-white"
-                    : "border border-[var(--color-blue-soft)] bg-white text-primary-deep")}>{v.mode}</span>}
-            <span aria-live="polite" className="ml-auto text-[10px] font-medium text-[#0c8a67]">
-              {saved ? "✓ saved" : ""}
-            </span>
-          </div>
-          <div className="relative mt-2.5 text-[13px] leading-snug text-ink">
-            <span className="mb-0.5 block text-[9.5px] font-semibold uppercase tracking-[0.09em] text-ink-faint">
-              {ghost ? "would guard against" : "guards against"}
-            </span>
-            {GUARDS[name] ?? <>a class of unwanted request.</>}
-          </div>
-
-          {/* read-only facets: the regex patterns stay gateway config (M-REGEX-BADGED) */}
-          {readonlyParams.map(([k, val]) => (
-            <div key={k} data-testid={k === "patterns" ? "regex-readonly" : undefined}
-              className="relative mt-2 flex items-center gap-2 font-data text-[11px] text-ink-faint">
-              <span>{k}: {fmtParam(val)}</span>
-              {k === "patterns" && (
-                <span className="rounded-full border border-hairline bg-surface px-2 py-0.5 text-[9.5px] font-medium text-ink-faint">
-                  gateway config
-                </span>
-              )}
-            </div>
-          ))}
-
-          {/* the live controls — the P5b edit surface (enabled / mode / cheap params) */}
-          <div className="relative mt-3 space-y-2 border-t border-hairline pt-3">
-            <div className="flex items-center gap-3">
-              <label className="flex items-center gap-2 text-[11.5px] text-ink-soft">
-                <Switch checked={v.enabled} onCheckedChange={(on) => save({ enabled: on })}
-                  aria-label={`${name} enabled`} />
-                enabled
-              </label>
-              <div className="ml-auto inline-flex overflow-hidden rounded-lg border border-hairline">
-                {(["monitor", "enforce"] as const).map((m) => (
-                  <button key={m} type="button" onClick={() => save({ mode: m })}
-                    aria-pressed={v.mode === m}
-                    className={cn("px-2.5 py-1 text-[11px] font-medium",
-                      v.mode === m ? "bg-primary text-white" : "bg-white text-ink-soft hover:bg-surface")}>
-                    {m}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <RuleParamControls name={name} v={v} save={save} />
-          </div>
+      </div>
+      {latency && (
+        <div className="mt-1 text-[11.5px] text-ink-faint">
+          latency {latency.p50_ms == null
+            ? "— no calls on this instance yet"
+            : <>p50 <span className="font-data">{Math.round(latency.p50_ms)}</span> · p99{" "}
+              <span className="font-data">{Math.round(latency.p99_ms!)}</span> vs{" "}
+              <span className="font-data">timeout-ms {latency.timeout_ms}</span></>}
+          {" "}<span className="rounded bg-surface-2 px-1.5 py-px text-[10px]">this instance</span>
         </div>
+      )}
+
+      {/* teaching copy — the SERVER's description; the frozen GUARDS map is dead */}
+      <p className="mt-2 text-[12.5px] leading-relaxed text-ink-soft" data-testid="detail-teach">
+        {r.description}
+      </p>
+
+      {/* params: ported editable facets for the 9; read-only chips otherwise (UX-4 generalizes) */}
+      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+        {readonlyParams.map(([k, val]) => (
+          <span key={k} data-testid={k === "patterns" ? "regex-readonly" : undefined}
+            className="rounded-(--radius-control) bg-surface px-2.5 py-1 font-data text-[11px] text-ink-soft">
+            {k} <b className="font-medium text-ink">{fmtParam(val)}</b>
+            {k === "patterns" && (
+              <span className="ml-1.5 rounded-full border border-hairline bg-white px-1.5 py-px text-[9px] font-sans font-medium text-ink-faint">
+                gateway config
+              </span>
+            )}
+          </span>
+        ))}
+      </div>
+      <EditableFacets rule={r} save={save} />
+
+      {/* the evidence box — ruling B: attribution as data, judgment stays the operator's */}
+      {flags > 0 && topOrg && (
+        <div data-testid="evidence-box"
+          className="mt-2.5 rounded-(--radius-control) bg-[#fbf0dc] px-3 py-2 text-[12.5px] leading-relaxed text-[#8a5300]">
+          <b className="font-medium">Evidence:</b> {flags.toLocaleString()} flag{flags === 1 ? "" : "s"} in 7d —{" "}
+          {topOrg.count.toLocaleString()} of them from org{" "}
+          <span className="font-data">{shortOrg(topOrg.tenant_id)}</span>
+          {h!.flag_attribution.length > 1 && (
+            <>, {h!.flag_attribution.slice(1).map((o) =>
+              `${o.count} from ${shortOrg(o.tenant_id)}`).join(", ")}</>
+          )}.
+          {" "}Review the concentration before enforcing — or enforce globally and keep that org's
+          tenant clamp in monitor.
+        </div>
+      )}
+
+      <div className="mt-3 flex items-center gap-3 border-t border-hairline pt-2.5">
+        <label className="flex items-center gap-2 text-[11.5px] text-ink-soft">
+          <Switch checked={r.v.enabled} onCheckedChange={(on) => save({ enabled: on })}
+            aria-label={`${r.name} enabled`} />
+          enabled
+        </label>
+        <div className="ml-auto inline-flex overflow-hidden rounded-lg border border-hairline">
+          {(["monitor", "enforce"] as const).map((m) => (
+            <button key={m} type="button" onClick={() => save({ mode: m })} aria-pressed={r.v.mode === m}
+              className={cn("px-2.5 py-1 text-[11px] font-medium",
+                r.v.mode === m ? "bg-primary text-white" : "bg-white text-ink-soft hover:bg-surface")}>
+              {m}
+            </button>
+          ))}
+        </div>
+        <span aria-live="polite" className="text-[10px] font-medium text-[#0c8a67]">{saved ? "✓ saved" : ""}</span>
       </div>
     </div>
   );
@@ -321,11 +426,11 @@ function GateCard({ name, v, onSave, saved }: {
 
 type SaveFn = (patch: Partial<GuardrailWrite> & { param?: Record<string, unknown> }) => void;
 
-/** The per-rule cheap-param controls (regex patterns handled read-only in the card body). */
-function RuleParamControls({ name, v, save }: { name: string; v: RuleValue; save: SaveFn }) {
+/** The 9 v0.1 rules' live facets, ported intact from the flow page. */
+function EditableFacets({ rule: r, save }: { rule: Rule; save: SaveFn }) {
+  const { name, v } = r;
   if (name === "max-messages" || name === "max-response-tokens") {
-    return <CapInput label="max" value={Number(v.max ?? 0)}
-      onCommit={(n) => save({ param: { max: n } })} />;
+    return <CapInput label="max" value={Number(v.max ?? 0)} onCommit={(n) => save({ param: { max: n } })} />;
   }
   if (name === "allowed-models") {
     const models = Array.isArray(v.models) ? (v.models as string[]) : [];
@@ -335,7 +440,7 @@ function RuleParamControls({ name, v, save }: { name: string; v: RuleValue; save
   if (name === "pii" || name === "response-pii") {
     const types = new Set(Array.isArray(v.types) ? (v.types as string[]) : []);
     return (
-      <div className="space-y-1.5">
+      <div className="mt-2 space-y-1.5">
         {name === "pii" && (
           <div className="flex items-center gap-2 text-[11.5px] text-ink-soft">
             action
@@ -356,13 +461,12 @@ function RuleParamControls({ name, v, save }: { name: string; v: RuleValue; save
           {PII_TYPES.map((t) => {
             const on = types.has(t);
             return (
-              <button key={t} type="button"
+              <button key={t} type="button" aria-pressed={on}
                 onClick={() => {
                   const next = new Set(types);
                   if (on) next.delete(t); else next.add(t);
                   save({ param: { types: [...next] } });
                 }}
-                aria-pressed={on}
                 className={cn("rounded-full px-2 py-0.5 font-data text-[10px] font-medium",
                   on ? "bg-primary-wash text-primary-deep" : "bg-surface text-ink-faint")}>
                 {t}
@@ -380,7 +484,7 @@ function CapInput({ label, value, onCommit }: { label: string; value: number; on
   const [text, setText] = useState(String(value));
   const commit = () => { const n = Number(text); if (!Number.isNaN(n) && n !== value) onCommit(Math.max(0, Math.round(n))); };
   return (
-    <label className="flex items-center gap-2 text-[11.5px] text-ink-soft">
+    <label className="mt-2 flex items-center gap-2 text-[11.5px] text-ink-soft">
       {label}
       <Input value={text} inputMode="numeric" onChange={(e) => setText(e.target.value)}
         onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()}
@@ -395,10 +499,10 @@ function ListInput({ label, value, onCommit, placeholder }: {
   const [text, setText] = useState(value.join(", "));
   const commit = () => {
     const list = text.split(",").map((s) => s.trim()).filter(Boolean);
-    if (list.join("") !== value.join("")) onCommit(list);
+    if (list.join("") !== value.join("")) onCommit(list);
   };
   return (
-    <label className="flex items-center gap-2 text-[11.5px] text-ink-soft">
+    <label className="mt-2 flex items-center gap-2 text-[11.5px] text-ink-soft">
       {label}
       <Input value={text} onChange={(e) => setText(e.target.value)} placeholder={placeholder}
         onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()}
@@ -411,4 +515,8 @@ function fmtParam(v: unknown): string {
   if (v == null) return "—";
   if (Array.isArray(v)) return v.length === 0 ? "[] — empty" : v.join("·");
   return String(v);
+}
+
+function shortOrg(tenantId: string): string {
+  return tenantId.length > 8 ? tenantId.slice(0, 8) : tenantId;
 }

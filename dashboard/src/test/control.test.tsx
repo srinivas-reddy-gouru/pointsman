@@ -60,7 +60,7 @@ const EFFECTIVE = {
       ["prompt-injection-heuristic", "input", 220, true, "monitor", {}],
     ] as [string, string, number, boolean, string, Record<string, unknown>][])
       .map(([r, stage, order, enabled, mode, params]) => entry(`illg.guardrails.rules.${r}`,
-        { enabled, mode, stage, order, ...params }, "live", "default")),
+        { enabled, mode, stage, stages: [stage], order, ...params }, "live", "default")),
   ],
   budgets: [
     entry("illg.ratelimit.strategy", "token-bucket", "refreshable", "default"),
@@ -114,8 +114,19 @@ function json(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
+// UX-2: the calm page reads the health endpoint for activity figures — a minimal valid body
+// (rules the page merges by name tolerate absence via optional access).
+const HEALTH = {
+  window_hours: 168, bucket_hours: 24,
+  scopes: { counts: "cluster-wide", latency: "this-instance" },
+  rules: [], latency: [],
+  summary: { rules_enabled: 7, enforce: 6, monitor: 1, external_rules: 0, events_open: 0, events_closed: 0 },
+  audit_sample_rate: 1.0, exact: true,
+};
+
 function stub() {
   fetchMock.mockImplementation((url: string) => {
+    if (url.includes("/admin/ops/guardrails/health")) return Promise.resolve(json(200, HEALTH));
     // the tenant GET (P5c) — matched before the generic guardrails 204; the tenant PUT is
     // .../guardrails/{rule}/tenant which does NOT contain "/guardrails/tenant" and falls through.
     if (url.includes("/admin/control/guardrails/tenant")) return Promise.resolve(json(200, TENANT_VIEW));
@@ -182,52 +193,56 @@ describe("the four pages", () => {
     expect(screen.getByText(/cold-boot seed patterns — not live routing/)).toBeInTheDocument();
   });
 
-  it("Guardrails THE SEQUENCE PIN: cards render in the DATA's (stage, order) — the chain's real walk", async () => {
+  // UX-2 pin ports/retirements, each named:
+  //  · THE SEQUENCE PIN → SUCCEEDED by the section-internal (stage, order) pin below — the flow
+  //    column is gone; the order lives inside each lifecycle section, still data-never-layout.
+  //  · PHASE-SPLIT → RETIRED with its layout: the model-marker flow no longer exists; stage
+  //    membership renders in the detail's meta line (covered in guardrailsCalm.test.tsx).
+  //  · disabled-routing (ghosts/threads/chainbar) → RETIRED with its layout; its successor is
+  //    Off-section membership + the start-monitoring action below.
+  //  · M-REGEX-BADGED and live-save → PORTED (below).
+
+  it("Guardrails SEQUENCE SUCCESSOR: rows inside a section render in the DATA's (stage, order)", async () => {
     renderPage(ControlGuardrails);
-    const cards = await screen.findAllByTestId("gate-card");
-    // the fixture array is shuffled; the true chain order must come out
-    expect(cards.map((c) => c.dataset.rule)).toEqual([
-      "allowed-models", "max-messages", "blocked-pattern", "prompt-injection-heuristic",
-      "pii", "secrets",
-      "max-response-tokens", "response-blocked-pattern", "response-pii",
+    const user = userEvent.setup();
+    const enf = await screen.findByTestId("section-enf");
+    await user.click(within(enf).getByRole("button", { name: /show all/i }));
+    const rows = within(screen.getByTestId("section-enf")).getAllByTestId("rule-row");
+    // the fixture array is shuffled; the true chain order must come out — input first, order asc
+    expect(rows.map((c) => c.dataset.rule)).toEqual([
+      "allowed-models", "max-messages", "blocked-pattern", "secrets",
+      "max-response-tokens", "response-blocked-pattern",
     ]);
   });
 
-  it("Guardrails the PHASE-SPLIT pin: request rules before the model marker, response after", async () => {
+  it("Guardrails M-REGEX-BADGED (ported): patterns read-only-badged in the detail; a cheap cap stays a real control", async () => {
     renderPage(ControlGuardrails);
-    await screen.findAllByTestId("gate-card");
-    const all = Array.from(document.querySelectorAll(
-      "[data-testid=gate-card], [data-testid=model-marker]"));
-    const markerAt = all.findIndex((el) => el.getAttribute("data-testid") === "model-marker");
-    const before = all.slice(0, markerAt).map((el) => el.getAttribute("data-rule"));
-    const after = all.slice(markerAt + 1).map((el) => el.getAttribute("data-rule"));
-    expect(before).toHaveLength(6);
-    expect(after).toEqual(["max-response-tokens", "response-blocked-pattern", "response-pii"]);
-  });
-
-  it("Guardrails M-REGEX-BADGED: enabled/mode toggle on the regex rules, but patterns is read-only-badged", async () => {
-    renderPage(ControlGuardrails);
-    const cards = await screen.findAllByTestId("gate-card");
-    const blocked = cards.find((c) => c.dataset.rule === "blocked-pattern")!;
-    // enabled/mode ARE editable even on a regex rule
-    expect(within(blocked).getByRole("switch", { name: /blocked-pattern enabled/i })).toBeInTheDocument();
-    expect(within(blocked).getByRole("button", { name: "enforce" })).toBeInTheDocument();
-    // but patterns render read-only-badged — no input/toggle for that facet
-    const patterns = within(blocked).getByTestId("regex-readonly");
+    const user = userEvent.setup();
+    const enf = await screen.findByTestId("section-enf");
+    await user.click(within(enf).getByRole("button", { name: /show all/i }));
+    await user.click(within(screen.getByTestId("section-enf"))
+      .getAllByTestId("rule-row").find((c) => c.dataset.rule === "blocked-pattern")!);
+    const detail = await screen.findByTestId("rule-detail");
+    expect(within(detail).getByRole("switch", { name: /blocked-pattern enabled/i })).toBeInTheDocument();
+    const patterns = within(detail).getByTestId("regex-readonly");
     expect(patterns).toHaveTextContent(/gateway config/i);
     expect(within(patterns).queryByRole("textbox")).toBeNull();
-    expect(within(patterns).queryByRole("switch")).toBeNull();
-    // a cheap rule exposes its cap as a real control
-    const maxMsg = cards.find((c) => c.dataset.rule === "max-messages")!;
-    expect(within(maxMsg).getByRole("textbox", { name: /max cap/i })).toBeInTheDocument();
+
+    // a cheap rule's cap is a real control in ITS detail
+    await user.click(within(screen.getByTestId("section-enf"))
+      .getAllByTestId("rule-row").find((c) => c.dataset.rule === "max-messages")!);
+    expect(within(await screen.findByTestId("rule-detail"))
+      .getByRole("textbox", { name: /max cap/i })).toBeInTheDocument();
   });
 
-  it("Guardrails live-save: flipping a rule's mode PUTs the write to the settings endpoint", async () => {
+  it("Guardrails live-save (ported): the row's state control PUTs the write to the settings endpoint", async () => {
     renderPage(ControlGuardrails);
-    const cards = await screen.findAllByTestId("gate-card");
     const user = userEvent.setup();
-    const secrets = cards.find((c) => c.dataset.rule === "secrets")!;   // enforce → click monitor
-    await user.click(within(secrets).getByRole("button", { name: "monitor" }));
+    const enf = await screen.findByTestId("section-enf");
+    await user.click(within(enf).getByRole("button", { name: /show all/i }));
+    const secrets = within(screen.getByTestId("section-enf"))
+      .getAllByTestId("rule-row").find((c) => c.dataset.rule === "secrets")!;
+    await user.click(within(secrets).getByRole("button", { name: "Mon" }));
     const put = fetchMock.mock.calls.find(([u, init]) =>
       String(u).includes("/admin/control/guardrails/secrets") && (init as RequestInit)?.method === "PUT");
     expect(put).toBeDefined();
@@ -235,16 +250,17 @@ describe("the four pages", () => {
     expect(body).toMatchObject({ enabled: true, mode: "monitor" });
   });
 
-  it("Guardrails disabled-routing: a disabled rule is GHOSTED and the flow routes past on dashed threads", async () => {
+  it("Guardrails Off-section successor: a disabled rule lives in Off with one action — start monitoring = enabled+MONITOR", async () => {
     renderPage(ControlGuardrails);
-    const cards = await screen.findAllByTestId("gate-card");
-    const pii = cards.find((c) => c.dataset.rule === "pii")!;
-    expect(pii.dataset.ghost).toBe("true");
-    expect(within(pii).getByText("skipped")).toBeInTheDocument();
-    expect(within(pii).getByText(/would guard against/i)).toBeInTheDocument();
-    expect(screen.getAllByTestId("thread-dashed").length).toBeGreaterThanOrEqual(2);
-    const chainbar = screen.getByTestId("chainbar");
-    expect(chainbar).toHaveTextContent("set in gateway config");
+    const user = userEvent.setup();
+    const off = await screen.findByTestId("section-off");
+    const pii = within(off).getAllByTestId("rule-row").find((c) => c.dataset.rule === "pii")!;
+    await user.click(within(pii).getByTestId("start-monitoring"));
+    const put = fetchMock.mock.calls.find(([u, init]) =>
+      String(u).includes("/admin/control/guardrails/pii") && (init as RequestInit)?.method === "PUT");
+    expect(put).toBeDefined();
+    expect(JSON.parse((put![1] as RequestInit).body as string))
+      .toMatchObject({ enabled: true, mode: "monitor" });
   });
 
   it("Cache: the live threshold's copy names the actuator flow (reported, not proxied)", async () => {

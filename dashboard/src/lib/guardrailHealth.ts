@@ -27,15 +27,39 @@ export interface GuardrailBucket {
   failed_closed: number;
 }
 
+/** UX-1: per-action counts, split by stage — never merged across actions on the wire. */
+export interface ActionStageCounts {
+  input: number;
+  output: number;
+}
+
+export interface GuardrailActivity {
+  block: ActionStageCounts;
+  flag: ActionStageCounts;
+  redact: ActionStageCounts;
+}
+
+/** UX-1 (ruling B): attribution — which org, how many. Judgment stays the operator's. */
+export interface OrgCount {
+  tenant_id: string;
+  count: number;
+}
+
 export interface GuardrailRuleHealth {
   name: string;
   stages: string[];
+  order: number;
   enabled: boolean;
   mode: "enforce" | "monitor";
   external: boolean;
   fail_open_on_error: boolean;
   degradations: GuardrailDegradations;
   buckets: GuardrailBucket[];
+  activity: GuardrailActivity;
+  flag_attribution: OrgCount[];
+  /** Ruling A: the earliest flag row in the window — "evidence since", NEVER a state-age claim.
+   *  Null ⇔ no flags in this window. */
+  earliest_flag: string | null;
 }
 
 export interface GuardrailLatencyRow {
@@ -60,6 +84,10 @@ export interface GuardrailHealthResponse {
     events_open: number;
     events_closed: number;
   };
+  /** UX-1: activity counts ride audit-sample-rate (degradations do NOT — recordAlways is
+   *  sampling-exempt); "exact" wording may render ONLY when this is true. */
+  audit_sample_rate: number;
+  exact: boolean;
 }
 
 export const guardrailHealth = {
