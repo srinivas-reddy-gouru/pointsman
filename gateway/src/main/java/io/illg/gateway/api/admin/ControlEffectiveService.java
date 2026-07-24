@@ -284,6 +284,8 @@ public class ControlEffectiveService {
             // GR-6 partner pack (opt-in, enabled:false — Ruling G-C; MONITOR-first rollout)
             case "openai-moderation" -> "OpenAI moderation verdicts (categories narrowable; monitor-first; enforce on OUTPUT buffers streams)";
             case "mistral-moderation" -> "Mistral moderation verdicts (any-category-true; categories narrowable; monitor-first; enforce on OUTPUT buffers streams)";
+            case "azure-content-safety" -> "Azure Content Safety: severity-vs-threshold verdicts + Prompt Shield on INPUT "
+                    + "(two checks, one client; categories narrowable; monitor-first; enforce on OUTPUT buffers streams)";
             default -> "a guardrail rule";
         };
     }
