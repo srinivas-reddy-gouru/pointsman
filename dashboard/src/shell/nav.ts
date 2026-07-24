@@ -98,6 +98,8 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Belief state", path: "/observe/belief" },
       // P6c: the time view — share-of-traffic, settled-only reward, and the explore/exploit mix.
       { label: "Convergence", path: "/observe/convergence" },
+      // GR-7: degraded-mode visibility — operator-global (the server rejects non-ADMIN; D1 cosmetic).
+      { label: "Guardrail health", path: "/observe/guardrail-health", visible: isGlobalAdmin },
     ],
   },
   {
