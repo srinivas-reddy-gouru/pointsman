@@ -58,6 +58,18 @@ public class GuardrailAuditor {
         if (random.getAsDouble() >= sampleRate) {
             return;
         }
+        recordAlways(tenantId, guardrailName, stage, action, mode, detail);
+    }
+
+    /**
+     * GR-7: the sampling-EXEMPT write — for events that are rare and high-value enough that a
+     * sampled trail would lie (degradations: the health page claims "counts are exact, not
+     * sampled", and {@code audit-sample-rate} must not be able to make that false). The blocks-at-1.0
+     * default made structural: no rate, however configured, touches this path. Same fail-safety as
+     * {@link #record} — evidence is best-effort, never load-bearing.
+     */
+    public void recordAlways(String tenantId, String guardrailName, String stage, String action,
+                             GuardrailMode mode, Map<String, Object> detail) {
         try {
             recorder.record(new GuardrailEvent(tenantId, guardrailName, stage, action,
                     mode.name().toLowerCase(), detail));

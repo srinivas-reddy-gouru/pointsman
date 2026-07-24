@@ -44,8 +44,10 @@ public abstract class ExternalGuardrail extends AbstractGuardrail {
         this.meters = meters;
     }
 
-    /** The live per-check timeout (ms): DB-truth when present, boot fallback otherwise. */
-    protected int effectiveTimeoutMs() {
+    /** The live per-check timeout (ms): DB-truth when present, boot fallback otherwise.
+     *  Public since GR-7: the health surface shows the budget actually in force beside the
+     *  latency percentiles, so the headroom math is honest. */
+    public int effectiveTimeoutMs() {
         return settings() == null ? bootTimeoutMs
                 : settings().intParam(name(), "timeout-ms", bootTimeoutMs);
     }
@@ -58,12 +60,15 @@ public abstract class ExternalGuardrail extends AbstractGuardrail {
         return settings() == null ? bootDefault : settings().stringParam(name(), key, bootDefault);
     }
 
-    /** Record one external call's latency (no-op in bare fixtures). */
+    /** Record one external call's latency (no-op in bare fixtures). GR-7: p50/p99 are published
+     *  (Micrometer percentiles are opt-in per timer) — the health page's headroom math needs the
+     *  percentiles, not just the totals. */
     protected void recordLatency(long nanos) {
         if (meters != null) {
             Timer.builder("gateway.guardrail.external.duration")
                     .description("External guardrail call latency")
                     .tag("name", name())
+                    .publishPercentiles(0.5, 0.99)
                     .register(meters)
                     .record(nanos, java.util.concurrent.TimeUnit.NANOSECONDS);
         }

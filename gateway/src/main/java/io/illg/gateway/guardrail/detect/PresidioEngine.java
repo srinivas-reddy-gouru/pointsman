@@ -90,6 +90,12 @@ public final class PresidioEngine implements PiiEngine {
         this.meters = meters;
     }
 
+    /** GR-7: the live analyzer timeout, for the health surface's headroom math (the budget
+     *  actually in force beside the percentiles — rides the pii row like every engine knob). */
+    public int liveTimeoutMs() {
+        return timeoutMs();
+    }
+
     private record Span(String entity, int start, int end) { }
 
     @Override
@@ -189,7 +195,8 @@ public final class PresidioEngine implements PiiEngine {
                         .builder("gateway.guardrail.external.duration")
                         .description("External guardrail call latency")
                         .tag("name", SETTINGS_KEY)
-                        .register(meters)
+                        .publishPercentiles(0.5, 0.99)   // GR-7: one timer, one behavior — both
+                        .register(meters)                // build sites publish p50/p99 uniformly
                         .record(System.nanoTime() - t0, java.util.concurrent.TimeUnit.NANOSECONDS);
             }
         }

@@ -330,19 +330,36 @@ public class GuardrailService {
         } catch (RuntimeException e) {
             boolean failClosed = effectiveMode == GuardrailMode.ENFORCE && !resolver.failOpenOnError(g.name());
             String failed = failClosed ? "closed" : "open";
+            // GR-7: WHY it failed the way it did — monitor-open and override-open are different
+            // incidents (a mode's design vs a configured risk acceptance, exercised), and the
+            // health page's risk receipt cannot exist without the distinction. Closed carries
+            // via=enforce (uniform tag key on every degradation — an absent-vs-present tag key
+            // would split the meter, and uniformity is the additive time-series change).
+            String via = effectiveMode == GuardrailMode.MONITOR ? "monitor"
+                    : failClosed ? "enforce" : "override";
             if (!failClosed) {
                 // GR-2: only the SILENT path needs a voice — fail-closed's 503 IS its disclosure.
                 outcome.degradedOpen(g.name());
             }
-            metrics.counter("gateway.guardrail.errors", "name", g.name(), "failed", failed).increment();
-            log.warn("guardrail [{}] threw, failing {}: {}", g.name(), failed, e.toString());
+            metrics.counter("gateway.guardrail.errors", "name", g.name(), "failed", failed, "via", via)
+                    .increment();
+            log.warn("guardrail [{}] threw, failing {} (via {}): {}", g.name(), failed, via, e.toString());
             // O-1: the degradation must be VISIBLE in the trace — this runs inside the
             // guardrail.input/output span's scope, so the event lands on that span. Which rule +
             // the failure class + which way it failed; never the exception message (content-safety).
             tracing.eventCurrent("guardrail.degraded",
                     "illg.guardrail.degraded.rule", g.name(),
                     "illg.guardrail.degraded.why", e.getClass().getSimpleName(),
-                    "illg.guardrail.degraded.failed", failed);
+                    "illg.guardrail.degraded.failed", failed,
+                    "illg.guardrail.degraded.via", via);
+            // GR-7: the degradation as a QUERYABLE row — counters and span events can't answer
+            // "how many, per rule, per bucket, over 24h". Sampling-EXEMPT (recordAlways): the
+            // health page's counts are exact by construction, and audit-sample-rate must not be
+            // able to make that a lie. Before the throw — loud-either-way includes the row.
+            auditor.recordAlways(ctx.tenantId(), g.name(),
+                    ctx.stage() == Stage.OUTPUT ? "output" : "input", "degraded", effectiveMode,
+                    java.util.Map.of("failed", failed, "via", via,
+                            "why", e.getClass().getSimpleName()));
             // O-4: the couldn't-run case reads as an evaluation signal too (label=skipped, at the
             // EFFECTIVE mode — the raw-mode read here was the same bug in miniature).
             emitEvaluation(g, "skipped", effectiveMode);

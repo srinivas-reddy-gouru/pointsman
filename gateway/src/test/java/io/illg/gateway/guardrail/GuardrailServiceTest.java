@@ -344,7 +344,13 @@ class GuardrailServiceTest {
                 .isEqualTo("flagged=jailbreak; transformed=pii:2; degraded=secrets:open");
     }
 
-    /** Observability: the degraded trace event carries failed=open|closed, correct in both paths. */
+    /**
+     * Observability: the degraded trace event carries failed=open|closed, correct in both paths.
+     * GR-7 (conscious pin edit, named in the commit): the event now ALSO carries {@code via} —
+     * closed carries {@code via=enforce} (the documented pick: a uniform tag key, never
+     * absent-vs-present), open-by-mode carries {@code via=monitor}. Additive for consumers:
+     * a new attribute key beside the existing ones.
+     */
     @Test
     void degradedEventCarriesTheFailedDirection() {
         CapturingTracing tracing = new CapturingTracing();
@@ -357,6 +363,7 @@ class GuardrailServiceTest {
         assertThatThrownBy(() -> closed.applyInput(req(), "_anon"))
                 .isInstanceOf(GuardrailUnavailableException.class);
         assertThat(tracing.attr("guardrail.degraded", "illg.guardrail.degraded.failed")).isEqualTo("closed");
+        assertThat(tracing.attr("guardrail.degraded", "illg.guardrail.degraded.via")).isEqualTo("enforce");
 
         tracing.events.clear();
         Guardrail boomMonitor = guard("boom", Stage.INPUT, GuardrailMode.MONITOR, 1, ctx -> {
@@ -366,6 +373,58 @@ class GuardrailServiceTest {
                 tracing, io.illg.gateway.guardrail.settings.GuardrailResolver.globalOnly(), true, true);
         assertThatCode(() -> open.applyInput(req(), "_anon")).doesNotThrowAnyException();
         assertThat(tracing.attr("guardrail.degraded", "illg.guardrail.degraded.failed")).isEqualTo("open");
+        assertThat(tracing.attr("guardrail.degraded", "illg.guardrail.degraded.via")).isEqualTo("monitor");
+    }
+
+    /**
+     * GR-7 (M-VIA): monitor-open and override-open are DIFFERENT incidents — a mode's design vs a
+     * configured risk acceptance, exercised — and they must be distinguishable by {@code via} in
+     * all three signals: the errors counter, the degraded trace event, and the audit row (whose
+     * write is also proven sampling-exempt here: the auditor is at rate 0). Mutation: collapse
+     * {@code via} to one value → red.
+     */
+    @Test
+    void monitorOpenAndOverrideOpenAreDistinguishableByViaInAllThreeSignals() {
+        // monitor-open
+        CapturingTracing tracing = new CapturingTracing();
+        var recorder = org.mockito.Mockito.mock(GuardrailEventRecorder.class);
+        GuardrailAuditor exemptOnly = new GuardrailAuditor(0.0, recorder, () -> 0.5);
+        Guardrail boomMonitor = guard("vendor", Stage.INPUT, GuardrailMode.MONITOR, 1, ctx -> {
+            throw new RuntimeException("down");
+        });
+        registry = new SimpleMeterRegistry();
+        GuardrailService monitorSvc = new GuardrailService(List.of(boomMonitor), registry, exemptOnly,
+                tracing, io.illg.gateway.guardrail.settings.GuardrailResolver.globalOnly(), true, true);
+        assertThatCode(() -> monitorSvc.applyInput(req(), "_anon")).doesNotThrowAnyException();
+        assertThat(registry.find("gateway.guardrail.errors").tag("via", "monitor").counter())
+                .as("counter: via=monitor").isNotNull();
+        assertThat(tracing.attr("guardrail.degraded", "illg.guardrail.degraded.via")).isEqualTo("monitor");
+
+        // override-open: ENFORCE + the fail_open_on_error operator opt-in
+        CapturingTracing tracing2 = new CapturingTracing();
+        Guardrail boomEnforce = guard("vendor", Stage.INPUT, GuardrailMode.ENFORCE, 1, ctx -> {
+            throw new RuntimeException("down");
+        });
+        var registry2 = new SimpleMeterRegistry();
+        GuardrailService overrideSvc = new GuardrailService(List.of(boomEnforce), registry2, exemptOnly,
+                tracing2, resolverWithGlobal(new io.illg.gateway.guardrail.settings.GuardrailSetting(
+                        "vendor", true, "enforce", java.util.Map.of("fail_open_on_error", true)), null),
+                true, true);
+        assertThatCode(() -> overrideSvc.applyInput(req(), "_anon")).doesNotThrowAnyException();
+        assertThat(registry2.find("gateway.guardrail.errors").tag("via", "override").counter())
+                .as("counter: via=override — the risk receipt's raw material").isNotNull();
+        assertThat(tracing2.attr("guardrail.degraded", "illg.guardrail.degraded.via")).isEqualTo("override");
+
+        // the audit rows (written despite rate 0 — the exemption at the service call site)
+        var captor = org.mockito.ArgumentCaptor.forClass(GuardrailEvent.class);
+        org.mockito.Mockito.verify(recorder, org.mockito.Mockito.times(2)).record(captor.capture());
+        assertThat(captor.getAllValues()).extracting(e -> e.getDetail().get("via"))
+                .as("audit: the two opens attributed differently")
+                .containsExactly("monitor", "override");
+        assertThat(captor.getAllValues()).allSatisfy(e -> {
+            assertThat(e.getAction()).isEqualTo("degraded");
+            assertThat(e.getDetail()).containsEntry("failed", "open");
+        });
     }
 
     @Test

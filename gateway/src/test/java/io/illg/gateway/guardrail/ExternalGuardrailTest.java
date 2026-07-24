@@ -193,4 +193,27 @@ class ExternalGuardrailTest {
         assertThat(sent.get()).contains("\"stage\":\"input\"").contains("\"tenant\":\"tenant-1\"")
                 .contains("classify me").doesNotContain("\"response\"");
     }
+
+    /**
+     * GR-7 (M-PCT): the shared latency timer PUBLISHES p50/p99 (Micrometer percentiles are
+     * opt-in per timer) — the health page's headroom math needs the percentiles, not just
+     * count/total. Mutation: drop {@code publishPercentiles} → the snapshot is empty → red.
+     */
+    @Test
+    @DisplayName("the registry exposes p50/p99 for the external-latency timer after calls")
+    void latencyTimerPublishesPercentiles() {
+        io.micrometer.core.instrument.simple.SimpleMeterRegistry meters =
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        ExternalGuardrail rule = webhook((u, hn, hv, b, t) -> "{\"verdict\":true}");
+        rule.setMeterRegistry(meters);   // package-private seam — upcast to the declaring type
+        rule.inspect(input(req()));
+
+        io.micrometer.core.instrument.Timer timer = meters
+                .find("gateway.guardrail.external.duration").tag("name", "webhook").timer();
+        assertThat(timer).isNotNull();
+        assertThat(timer.takeSnapshot().percentileValues())
+                .as("p50 and p99 published — the headroom math's raw material")
+                .extracting(io.micrometer.core.instrument.distribution.ValueAtPercentile::percentile)
+                .containsExactlyInAnyOrder(0.5, 0.99);
+    }
 }

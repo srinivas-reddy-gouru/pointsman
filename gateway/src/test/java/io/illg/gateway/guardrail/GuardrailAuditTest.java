@@ -118,6 +118,40 @@ class GuardrailAuditTest {
         verify(recorder, never()).record(any());
     }
 
+    /**
+     * GR-7 (M-EXEMPT): the degradation row is sampling-EXEMPT by design — with the sample rate
+     * configured to 0 (nothing else writes), a throwing guardrail STILL writes its {@code degraded}
+     * row through the real service. The health page claims "counts are exact, not sampled";
+     * {@code audit-sample-rate} must not be able to make that a lie. Mutation: route the write
+     * through the sampled {@code record(...)} → this goes red.
+     */
+    @Test
+    void aDegradationRowIsSamplingExempt() {
+        Guardrail throwing = new Guardrail() {
+            @Override public String name() { return "presidio-down"; }
+            @Override public boolean enabled() { return true; }
+            @Override public GuardrailMode mode() { return GuardrailMode.MONITOR; }
+            @Override public java.util.Set<Stage> stages() { return java.util.Set.of(Stage.INPUT); }
+            @Override public int order() { return 10; }
+            @Override public GuardrailDecision inspect(GuardrailContext ctx) {
+                throw new IllegalStateException("analyzer unreachable");
+            }
+        };
+        // rate 0 + random 0.5: the sampled path can never write — only the exempt path can
+        GuardrailService service = service(auditor(0.0, 0.5), throwing);
+        assertThatCode(() -> service.applyInput(request(PII_TEXT), "org-1", GuardrailOverride.NONE))
+                .doesNotThrowAnyException();
+
+        ArgumentCaptor<GuardrailEvent> captor = ArgumentCaptor.forClass(GuardrailEvent.class);
+        verify(recorder).record(captor.capture());
+        GuardrailEvent row = captor.getValue();
+        assertThat(row.getAction()).isEqualTo("degraded");
+        assertThat(row.getGuardrailName()).isEqualTo("presidio-down");
+        assertThat(row.getDetail()).containsEntry("failed", "open").containsEntry("via", "monitor");
+        assertThat(row.getDetail().values()).as("class name only, never the exception message")
+                .noneMatch(v -> String.valueOf(v).contains("analyzer unreachable"));
+    }
+
     @Test
     void aThrowingRecorderNeverAffectsTheDecision() {
         doThrow(new RuntimeException("db down")).when(recorder).record(any());
