@@ -83,6 +83,7 @@ class RetentionServiceTest {
 
     @BeforeEach
     void wipe() {
+        jdbc.update("delete from guardrail_events");
         jdbc.update("delete from budget_rollup");
         jdbc.update("delete from decision_log");
         jdbc.update("delete from usage_events");
@@ -96,14 +97,27 @@ class RetentionServiceTest {
 
     private RetentionService service(int tenantDefault, int usageDays, int cap, int batch,
                                      boolean reportOnly, long windowMillis) {
+        return service(tenantDefault, usageDays, cap, batch, reportOnly, windowMillis, 365, 90, 90);
+    }
+
+    private RetentionService service(int tenantDefault, int usageDays, int cap, int batch,
+                                     boolean reportOnly, long windowMillis,
+                                     int guardrailCompliance, int guardrailFlag, int guardrailDegraded) {
         RateLimitProperties props = new RateLimitProperties();
         props.setBudgetWindowMillis(windowMillis);
         return new RetentionService(jdbc, new SimpleMeterRegistry(), props,
-                tenantDefault, usageDays, cap, batch, reportOnly);
+                tenantDefault, usageDays, cap, batch, reportOnly,
+                guardrailCompliance, guardrailFlag, guardrailDegraded);
     }
 
     private RetentionService service() {
         return service(365, 730, 30, 10_000, false, DAY);
+    }
+
+    private void guardrailEvent(String action, Instant at) {
+        jdbc.update("insert into guardrail_events (occurred_at, tenant_id, guardrail_name, stage, "
+                + "action, mode) values (?, 'org-x', 'pii', 'input', ?, 'enforce')",
+                Timestamp.from(at), action);
     }
 
     private UUID org(String name, Integer retentionDays) {
@@ -323,5 +337,108 @@ class RetentionServiceTest {
         assertThatThrownBy(() -> service(29, 730, 30, 10_000, false, DAY))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("tenant-default-days").hasMessageContaining("30");
+    }
+
+    // ── retention-c: guardrail_events, per-action, operator-only ─────────────
+
+    @Test
+    @DisplayName("M-GUARDRAIL-BOTH-SIDES: per class ruled 365/90/90 — older purged, inside kept; evidence actions ride compliance; unknown actions are bounded, never immortal")
+    void guardrailEventsBothSidesPerClass() {
+        // compliance class (365): block/redact + their verdict-explaining evidence rows
+        for (String a : java.util.List.of("block", "redact", "moderation_categories", "webhook_reason")) {
+            guardrailEvent(a, daysAgo(366));   // delete
+            guardrailEvent(a, daysAgo(364));   // keep
+        }
+        guardrailEvent("flag", daysAgo(91));       // delete (90)
+        guardrailEvent("flag", daysAgo(89));       // keep
+        guardrailEvent("degraded", daysAgo(91));   // delete (90)
+        guardrailEvent("degraded", daysAgo(89));   // keep
+        // the catch-all: a future action value is bounded at the compliance window
+        guardrailEvent("some_future_action", daysAgo(366));   // delete
+        guardrailEvent("some_future_action", daysAgo(364));   // keep
+
+        RetentionService.RunReport r = service().purge(now);
+
+        assertThat(r.guardrailEvents()).isEqualTo(7);
+        assertThat(count("guardrail_events", "action = 'block'")).isEqualTo(1);
+        assertThat(count("guardrail_events", "action = 'moderation_categories'")).isEqualTo(1);
+        assertThat(count("guardrail_events", "action = 'webhook_reason'")).isEqualTo(1);
+        assertThat(count("guardrail_events", "action = 'flag'")).isEqualTo(1);
+        assertThat(count("guardrail_events", "action = 'degraded'")).isEqualTo(1);
+        assertThat(count("guardrail_events", "action = 'some_future_action'"))
+                .as("close-the-category: an unknown action is bounded, never immortal").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("M-PER-ACTION-ISOLATION: purging flags touches ONLY flags — every other class at the same age survives")
+    void perActionIsolation() {
+        // all six actions at 60 days: outside flag's window (30 here), inside everyone else's
+        for (String a : java.util.List.of("block", "redact", "moderation_categories",
+                "webhook_reason", "flag", "degraded")) {
+            guardrailEvent(a, daysAgo(60));
+        }
+        RetentionService.RunReport r =
+                service(365, 730, 30, 10_000, false, DAY, 365, 30, 90).purge(now);
+
+        assertThat(r.guardrailEvents()).isEqualTo(1);
+        assertThat(count("guardrail_events", "action = 'flag'")).isEqualTo(0);
+        assertThat(count("guardrail_events", "action <> 'flag'"))
+                .as("one predicate per class, never one predicate for all").isEqualTo(5);
+    }
+
+    @Autowired io.illg.gateway.api.admin.OpsGuardrailHealthService health;
+
+    /**
+     * THE LOAD-BEARING PIN (the read-window constraint, with teeth): a degradation row at the edge
+     * of the health endpoint's maximum offered window (720h) SURVIVES the purge and the health
+     * surface still returns it — retention purging inside an offered window would make the page
+     * lie by omission in the reassuring direction. Same for a flag row against the activity
+     * aggregate. Mutation: move a predicate's cutoff inside the window → the row vanishes from
+     * the surface → red. (Real wall-clock here: the health service reads Instant.now(), so the
+     * purge runs at the same clock.)
+     */
+    @Test
+    @DisplayName("M-READ-WINDOW: rows at the 720h edge survive the purge and the health surface still serves them")
+    void readWindowSurvivesThePurge() {
+        Instant realNow = Instant.now();
+        Instant edge = realNow.minus(Duration.ofHours(719));
+        guardrailEvent("degraded", edge);
+        jdbc.update("update guardrail_events set detail = '{\"failed\":\"open\",\"via\":\"monitor\"}'::jsonb "
+                + "where action = 'degraded'");
+        guardrailEvent("flag", edge);
+
+        service().purge(realNow);
+
+        assertThat(count("guardrail_events", "action = 'degraded'")).isEqualTo(1);
+        var pii = health.health(720).rules().stream()
+                .filter(rr -> "pii".equals(rr.name())).findFirst().orElseThrow();
+        assertThat(pii.degradations().failedOpen())
+                .as("the 30-day window the page offers still holds its evidence").isEqualTo(1);
+        assertThat(pii.activity().flag().input())
+                .as("the enablement decision's evidence survives the purge").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("guardrail boot floors: compliance below 365 / flag or degraded below the 30-day read window refuse to boot")
+    void guardrailBootFloors() {
+        assertThatThrownBy(() -> service(365, 730, 30, 10_000, false, DAY, 364, 90, 90))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("guardrail-compliance-days").hasMessageContaining("one-directional");
+        assertThatThrownBy(() -> service(365, 730, 30, 10_000, false, DAY, 365, 29, 90))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("guardrail-flag-days").hasMessageContaining("30");
+        assertThatThrownBy(() -> service(365, 730, 30, 10_000, false, DAY, 365, 90, 29))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("guardrail-degraded-days").hasMessageContaining("30");
+    }
+
+    @Test
+    @DisplayName("guardrail idempotency: a second run at the same now deletes zero guardrail rows")
+    void guardrailSecondRunIsANoOp() {
+        guardrailEvent("flag", daysAgo(120));
+        guardrailEvent("block", daysAgo(400));
+        RetentionService svc = service();
+        assertThat(svc.purge(now).guardrailEvents()).isEqualTo(2);
+        assertThat(svc.purge(now).guardrailEvents()).isEqualTo(0);
     }
 }

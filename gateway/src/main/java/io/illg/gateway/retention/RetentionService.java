@@ -42,6 +42,33 @@ import java.util.UUID;
  *       retention and the floor of a ~31-day-old window boundary, {@code cutoff > windowStart} can hold
  *       for the window the sweep is actively writing. Blast radius of an error here is honest-to-state:
  *       a display gap, not an enforcement break (enforcement reads Redis counters, never this table).</li>
+ *   <li><b>{@code guardrail_events}</b> (retention-c) — PER-ACTION retention, OPERATOR-only knobs
+ *       (no tenant dimension by design: guardrail evidence is the operator's record ABOUT tenant
+ *       traffic, and a tenant shortening it would age out the evidence of their own blocked traffic —
+ *       loosening under a different name). Three durability classes over six known action values:
+ *       <ul>
+ *         <li><b>compliance</b> ({@code block}, {@code redact}, plus their verdict-explaining
+ *             evidence {@code moderation_categories} and {@code webhook_reason}) —
+ *             {@code illg.retention.guardrail-compliance-days}, default 365, boot floor
+ *             {@value #GUARDRAIL_COMPLIANCE_FLOOR_DAYS}: the table's own Javadoc promises "show me
+ *             every PII redaction last month" — you cannot un-delete a compliance record.
+ *             <b>Consequence, stated rather than discovered:</b> floor == default makes this knob
+ *             ONE-DIRECTIONAL — an operator can lengthen, never shorten. That is the right posture
+ *             for an un-deletable record; a jurisdiction requiring SHORTER retention has no config
+ *             path here by design — that would be a ruling, not a setting.</li>
+ *         <li><b>flag</b> — {@code illg.retention.guardrail-flag-days}, default 90, boot floor
+ *             {@value #GUARDRAIL_WINDOW_FLOOR_DAYS}: the volume tier; its consumer is the guardrails
+ *             page's rollout aggregate, weeks not years.</li>
+ *         <li><b>degraded</b> — {@code illg.retention.guardrail-degraded-days}, default 90, same
+ *             floor: rare (sampling-exempt), consumed by the health page's windows.</li>
+ *       </ul>
+ *       The {@value #GUARDRAIL_WINDOW_FLOOR_DAYS}-day floor is DERIVED from the health endpoint's
+ *       maximum offered window (720h) — retention purging inside an offered window would make the
+ *       page lie by omission in the reassuring direction. The relationship is pinned mechanically
+ *       against the endpoint's constant (the coupling test), so raising the window reddens until
+ *       the floors are raised deliberately. UNKNOWN/future action values fall into a catch-all
+ *       purged at compliance days — a new action must never become silently immortal (the
+ *       close-the-category rule, applied to the purge itself).</li>
  * </ul>
  *
  * <p><b>Rows belonging to no known org</b> (null tenant / null org_id / an org since deleted) are
@@ -66,6 +93,20 @@ public class RetentionService {
      *  config-time form of reject-not-clamp — a silently raised value would be configured ≠ effective). */
     public static final int USAGE_EVENTS_FLOOR_DAYS = 365;
 
+    /** Retention-c: the guardrail compliance floor (block/redact + their evidence rows). Equal to
+     *  its default — the knob is one-directional by design (see the class Javadoc). */
+    public static final int GUARDRAIL_COMPLIANCE_FLOOR_DAYS = 365;
+
+    /** Retention-c: the floor for flag/degraded rows — derived from the health endpoint's maximum
+     *  offered window (720h = 30d); the coupling pin asserts the relationship against the
+     *  endpoint's own constant, so neither side can drift alone. */
+    public static final int GUARDRAIL_WINDOW_FLOOR_DAYS = 30;
+
+    /** The six known action values, partitioned into the three durability classes. Anything NOT in
+     *  the union falls to the catch-all at compliance days — never silently immortal. */
+    private static final String COMPLIANCE_ACTIONS = "'block','redact','moderation_categories','webhook_reason'";
+    private static final String ALL_KNOWN_ACTIONS = COMPLIANCE_ACTIONS + ",'flag','degraded'";
+
     private final JdbcTemplate jdbc;
     private final long windowMillis;
     private final int tenantDefaultDays;
@@ -73,6 +114,9 @@ public class RetentionService {
     private final int decisionLogCapDays;
     private final int batchSize;
     private final boolean reportOnly;
+    private final int guardrailComplianceDays;
+    private final int guardrailFlagDays;
+    private final int guardrailDegradedDays;
     private final MeterRegistry meters;
 
     public RetentionService(JdbcTemplate jdbc, MeterRegistry meters,
@@ -81,7 +125,10 @@ public class RetentionService {
                             @Value("${illg.retention.usage-events-days:730}") int usageEventsDays,
                             @Value("${illg.decision-log.retention-days:30}") int decisionLogCapDays,
                             @Value("${illg.retention.batch-size:10000}") int batchSize,
-                            @Value("${illg.retention.report-only:false}") boolean reportOnly) {
+                            @Value("${illg.retention.report-only:false}") boolean reportOnly,
+                            @Value("${illg.retention.guardrail-compliance-days:365}") int guardrailComplianceDays,
+                            @Value("${illg.retention.guardrail-flag-days:90}") int guardrailFlagDays,
+                            @Value("${illg.retention.guardrail-degraded-days:90}") int guardrailDegradedDays) {
         if (usageEventsDays < USAGE_EVENTS_FLOOR_DAYS) {
             throw new IllegalStateException("illg.retention.usage-events-days=" + usageEventsDays
                     + " is below the billing floor of " + USAGE_EVENTS_FLOOR_DAYS
@@ -93,6 +140,24 @@ public class RetentionService {
                     + " is below the tenant floor of " + TENANT_FLOOR_DAYS
                     + " (the longest dashboard read window) — refusing to boot rather than silently raising it");
         }
+        if (guardrailComplianceDays < GUARDRAIL_COMPLIANCE_FLOOR_DAYS) {
+            throw new IllegalStateException("illg.retention.guardrail-compliance-days=" + guardrailComplianceDays
+                    + " is below the compliance floor of " + GUARDRAIL_COMPLIANCE_FLOOR_DAYS
+                    + " — refusing to boot: you cannot un-delete a compliance record (this knob is "
+                    + "one-directional by design; a shorter-retention requirement is a ruling, not a setting)");
+        }
+        if (guardrailFlagDays < GUARDRAIL_WINDOW_FLOOR_DAYS) {
+            throw new IllegalStateException("illg.retention.guardrail-flag-days=" + guardrailFlagDays
+                    + " is below the read-window floor of " + GUARDRAIL_WINDOW_FLOOR_DAYS
+                    + " (the health endpoint offers a 30-day window; purging inside it would make the "
+                    + "page lie by omission) — refusing to boot rather than silently raising it");
+        }
+        if (guardrailDegradedDays < GUARDRAIL_WINDOW_FLOOR_DAYS) {
+            throw new IllegalStateException("illg.retention.guardrail-degraded-days=" + guardrailDegradedDays
+                    + " is below the read-window floor of " + GUARDRAIL_WINDOW_FLOOR_DAYS
+                    + " (the health endpoint offers a 30-day window; purging inside it would make the "
+                    + "page lie by omission) — refusing to boot rather than silently raising it");
+        }
         this.jdbc = jdbc;
         this.meters = meters;
         this.windowMillis = rateLimitProps.getBudgetWindowMillis();
@@ -101,11 +166,15 @@ public class RetentionService {
         this.decisionLogCapDays = decisionLogCapDays;
         this.batchSize = batchSize;
         this.reportOnly = reportOnly;
+        this.guardrailComplianceDays = guardrailComplianceDays;
+        this.guardrailFlagDays = guardrailFlagDays;
+        this.guardrailDegradedDays = guardrailDegradedDays;
     }
 
     /** Per-run counts (rows deleted, or rows that WOULD be deleted under report-only). */
-    public record RunReport(long usageEvents, long decisionLog, long budgetRollup, boolean reportOnly) {
-        public long total() { return usageEvents + decisionLog + budgetRollup; }
+    public record RunReport(long usageEvents, long decisionLog, long budgetRollup,
+                            long guardrailEvents, boolean reportOnly) {
+        public long total() { return usageEvents + decisionLog + budgetRollup + guardrailEvents; }
     }
 
     /** The nightly driver. Failures are logged and retried next night — retention is maintenance, and a
@@ -128,12 +197,42 @@ public class RetentionService {
         long usage = purgeUsageEvents(now);
         long decisions = purgeDecisionLog(now);
         long rollup = purgeBudgetRollup(now);
-        RunReport report = new RunReport(usage, decisions, rollup, reportOnly);
-        log.info("retention {}: usage_events={} decision_log={} budget_rollup={} "
-                        + "(usage_events_days={} tenant_default_days={} decision_log_cap_days={})",
+        long guardrails = purgeGuardrailEvents(now);
+        RunReport report = new RunReport(usage, decisions, rollup, guardrails, reportOnly);
+        log.info("retention {}: usage_events={} decision_log={} budget_rollup={} guardrail_events={} "
+                        + "(usage_events_days={} tenant_default_days={} decision_log_cap_days={} "
+                        + "guardrail_days=compliance:{}/flag:{}/degraded:{})",
                 reportOnly ? "report-only (nothing deleted)" : "purged",
-                usage, decisions, rollup, usageEventsDays, tenantDefaultDays, decisionLogCapDays);
+                usage, decisions, rollup, guardrails, usageEventsDays, tenantDefaultDays, decisionLogCapDays,
+                guardrailComplianceDays, guardrailFlagDays, guardrailDegradedDays);
         return report;
+    }
+
+    // ── guardrail_events: per-action, operator-only (retention-c) ────────────
+
+    /**
+     * Four predicates, no org loop (operator-only by ruling — see the class Javadoc): the three
+     * durability classes plus the catch-all that keeps unknown/future action values from becoming
+     * silently immortal. Each rides {@code idx_guardrail_events_occurred} (the settled index
+     * finding) through the same batched/idempotent machinery as every other table.
+     */
+    private long purgeGuardrailEvents(Instant now) {
+        long total = 0;
+        total += apply("guardrail_events",
+                "from guardrail_events where action in (" + COMPLIANCE_ACTIONS + ") and occurred_at < ?",
+                new Object[]{ts(now, guardrailComplianceDays)});
+        total += apply("guardrail_events",
+                "from guardrail_events where action = 'flag' and occurred_at < ?",
+                new Object[]{ts(now, guardrailFlagDays)});
+        total += apply("guardrail_events",
+                "from guardrail_events where action = 'degraded' and occurred_at < ?",
+                new Object[]{ts(now, guardrailDegradedDays)});
+        // the catch-all: an action value this class has never heard of is still bounded —
+        // at the compliance window, the most conservative bounded choice
+        total += apply("guardrail_events",
+                "from guardrail_events where action not in (" + ALL_KNOWN_ACTIONS + ") and occurred_at < ?",
+                new Object[]{ts(now, guardrailComplianceDays)});
+        return total;
     }
 
     // ── usage_events: the operator-only billing knob ─────────────────────────
