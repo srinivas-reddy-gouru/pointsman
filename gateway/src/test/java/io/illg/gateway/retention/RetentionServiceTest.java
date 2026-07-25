@@ -107,7 +107,7 @@ class RetentionServiceTest {
         props.setBudgetWindowMillis(windowMillis);
         return new RetentionService(jdbc, new SimpleMeterRegistry(), props,
                 tenantDefault, usageDays, cap, batch, reportOnly,
-                guardrailCompliance, guardrailFlag, guardrailDegraded);
+                guardrailCompliance, guardrailFlag, guardrailDegraded, 3650);
     }
 
     private RetentionService service() {

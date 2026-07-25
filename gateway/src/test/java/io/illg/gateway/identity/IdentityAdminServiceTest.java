@@ -90,7 +90,12 @@ class IdentityAdminServiceTest {
                 freshResolver(),
                 org.mockito.Mockito.mock(io.illg.gateway.registry.ModelRegistry.class),
                 new EffectiveAllowSetCalculator(true),
-                new LimitClamp(orgs, apps, users, new io.illg.gateway.ratelimit.RateLimitProperties()));
+                new LimitClamp(orgs, apps, users, new io.illg.gateway.ratelimit.RateLimitProperties()),
+                new io.illg.gateway.retention.RetentionService(
+                        org.mockito.Mockito.mock(org.springframework.jdbc.core.JdbcTemplate.class),
+                        new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
+                        new io.illg.gateway.ratelimit.RateLimitProperties(),
+                        365, 730, 30, 10_000, false, 365, 90, 90, 3650));
     }
 
     private IdentityResolver freshResolver() {

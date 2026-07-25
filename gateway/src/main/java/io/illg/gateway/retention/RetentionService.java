@@ -93,6 +93,12 @@ public class RetentionService {
      *  config-time form of reject-not-clamp — a silently raised value would be configured ≠ effective). */
     public static final int USAGE_EVENTS_FLOOR_DAYS = 365;
 
+    /** Retention-b: the tenant retention CEILING's floor-of-sanity — the ceiling exists because
+     *  lengthening is LOOSENING (more tenant data on the operator's storage: {@code budget_rollup}
+     *  is per-entity-per-window on a 1-day window, so retention is the only bound on its window
+     *  count). Reject-not-clamp above {@code illg.retention.tenant-max-days} (default 3650). */
+    public static final int TENANT_MAX_DAYS_DEFAULT = 3650;
+
     /** Retention-c: the guardrail compliance floor (block/redact + their evidence rows). Equal to
      *  its default — the knob is one-directional by design (see the class Javadoc). */
     public static final int GUARDRAIL_COMPLIANCE_FLOOR_DAYS = 365;
@@ -117,6 +123,7 @@ public class RetentionService {
     private final int guardrailComplianceDays;
     private final int guardrailFlagDays;
     private final int guardrailDegradedDays;
+    private final int tenantMaxDays;
     private final MeterRegistry meters;
 
     public RetentionService(JdbcTemplate jdbc, MeterRegistry meters,
@@ -128,7 +135,8 @@ public class RetentionService {
                             @Value("${illg.retention.report-only:false}") boolean reportOnly,
                             @Value("${illg.retention.guardrail-compliance-days:365}") int guardrailComplianceDays,
                             @Value("${illg.retention.guardrail-flag-days:90}") int guardrailFlagDays,
-                            @Value("${illg.retention.guardrail-degraded-days:90}") int guardrailDegradedDays) {
+                            @Value("${illg.retention.guardrail-degraded-days:90}") int guardrailDegradedDays,
+                            @Value("${illg.retention.tenant-max-days:3650}") int tenantMaxDays) {
         if (usageEventsDays < USAGE_EVENTS_FLOOR_DAYS) {
             throw new IllegalStateException("illg.retention.usage-events-days=" + usageEventsDays
                     + " is below the billing floor of " + USAGE_EVENTS_FLOOR_DAYS
@@ -158,6 +166,16 @@ public class RetentionService {
                     + " (the health endpoint offers a 30-day window; purging inside it would make the "
                     + "page lie by omission) — refusing to boot rather than silently raising it");
         }
+        if (tenantMaxDays < TENANT_FLOOR_DAYS) {
+            throw new IllegalStateException("illg.retention.tenant-max-days=" + tenantMaxDays
+                    + " is below the tenant floor of " + TENANT_FLOOR_DAYS
+                    + " — the ceiling cannot sit under the floor; refusing to boot");
+        }
+        if (tenantDefaultDays > tenantMaxDays) {
+            throw new IllegalStateException("illg.retention.tenant-default-days=" + tenantDefaultDays
+                    + " exceeds illg.retention.tenant-max-days=" + tenantMaxDays
+                    + " — every defaulted org would violate the ceiling; refusing to boot");
+        }
         this.jdbc = jdbc;
         this.meters = meters;
         this.windowMillis = rateLimitProps.getBudgetWindowMillis();
@@ -169,7 +187,29 @@ public class RetentionService {
         this.guardrailComplianceDays = guardrailComplianceDays;
         this.guardrailFlagDays = guardrailFlagDays;
         this.guardrailDegradedDays = guardrailDegradedDays;
+        this.tenantMaxDays = tenantMaxDays;
     }
+
+    // ── retention-b: the effective projection (ONE owner for the cap rule — the same reason
+    //    the purge has one owner; the read endpoint reuses these, never re-derives) ─────────
+
+    /** The routing-decisions effective: the resolved min, whether the cap bit, and the cap value
+     *  (null when uncapped — {@code cap ≤ 0} means the tenant value governs alone). */
+    public record DecisionEffective(int days, boolean capped, Integer capDays) { }
+
+    public DecisionEffective effectiveDecisionRetention(Integer tenantConfiguredDays) {
+        int tenant = tenantConfiguredDays != null ? tenantConfiguredDays : tenantDefaultDays;
+        return new DecisionEffective(capDecisionLog(tenant),
+                decisionLogCapDays > 0 && decisionLogCapDays < tenant,
+                decisionLogCapDays > 0 ? decisionLogCapDays : null);
+    }
+
+    public int tenantDefaultDays() { return tenantDefaultDays; }
+    public int tenantMaxDays() { return tenantMaxDays; }
+    public int usageEventsDays() { return usageEventsDays; }
+    public int guardrailComplianceDays() { return guardrailComplianceDays; }
+    public int guardrailFlagDays() { return guardrailFlagDays; }
+    public int guardrailDegradedDays() { return guardrailDegradedDays; }
 
     /** Per-run counts (rows deleted, or rows that WOULD be deleted under report-only). */
     public record RunReport(long usageEvents, long decisionLog, long budgetRollup,

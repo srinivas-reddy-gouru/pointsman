@@ -60,6 +60,7 @@ public class IdentityAdminService {
     private final io.illg.gateway.registry.ModelRegistry modelRegistry;   // dangling-name warnings (REQ-S2-11)
     private final EffectiveAllowSetCalculator allowSetCalculator;         // shadowed-grant preview (one-function rule)
     private final LimitClamp limitClamp;                                  // Slice 2a: the restrict-only write clamp + effective read
+    private final RetentionService retention;                             // Retention-b: the ceiling's ONE owner
 
     public IdentityAdminService(OrganizationRepository organizations, AppRepository apps,
                                 UserRepository users, ApiKeyRepository apiKeys, ApiKeyFactory keyFactory,
@@ -68,7 +69,8 @@ public class IdentityAdminService {
                                 IdentityResolver resolver,
                                 io.illg.gateway.registry.ModelRegistry modelRegistry,
                                 EffectiveAllowSetCalculator allowSetCalculator,
-                                LimitClamp limitClamp) {
+                                LimitClamp limitClamp,
+                                RetentionService retention) {
         this.organizations = organizations;
         this.apps = apps;
         this.users = users;
@@ -81,6 +83,7 @@ public class IdentityAdminService {
         this.modelRegistry = modelRegistry;
         this.allowSetCalculator = allowSetCalculator;
         this.limitClamp = limitClamp;
+        this.retention = retention;
     }
 
     /** Per-level limits for a create call ({@code null} field = no limit at that level). */
@@ -315,6 +318,16 @@ public class IdentityAdminService {
             throw new AdminException(HttpStatus.BAD_REQUEST, "invalid_request_error",
                     "retention_days " + retentionDays + " is below the " + RetentionService.TENANT_FLOOR_DAYS
                             + "-day floor (the longest dashboard read window); omit or null for the gateway default");
+        }
+        // Retention-b: the CEILING, reject-not-clamp like the floor. Lengthening is loosening —
+        // more tenant data on the operator's storage (budget_rollup is per-entity-per-DAY, so
+        // retention is the only bound on its window count). One owner for the value: the
+        // retention service's knob, never a second @Value read that could drift.
+        if (retentionDays != null && retentionDays > retention.tenantMaxDays()) {
+            throw new AdminException(HttpStatus.BAD_REQUEST, "invalid_request_error",
+                    "retention_days " + retentionDays + " is above the " + retention.tenantMaxDays()
+                            + "-day ceiling; retention must be between " + RetentionService.TENANT_FLOOR_DAYS
+                            + " and " + retention.tenantMaxDays() + " days (or null for the gateway default)");
         }
         org.setRetentionDays(retentionDays);
         organizations.save(org);

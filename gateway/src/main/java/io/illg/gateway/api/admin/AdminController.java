@@ -67,12 +67,14 @@ public class AdminController {
     private final io.illg.gateway.identity.KeyScope keyScope;
     private final io.illg.gateway.identity.LimitClamp limitClamp;
     private final io.illg.gateway.tenancy.BudgetRollupReader rollupReader;
+    private final io.illg.gateway.retention.RetentionService retention;
     private final long defaultRotationGraceHours;
 
     public AdminController(IdentityAdminService identityAdmin, AdminAccountService accounts,
                            AdminAuditEventRepository audits, io.illg.gateway.identity.KeyScope keyScope,
                            io.illg.gateway.identity.LimitClamp limitClamp,
                            io.illg.gateway.tenancy.BudgetRollupReader rollupReader,
+                           io.illg.gateway.retention.RetentionService retention,
                            @Value("${illg.auth.rotation.default-grace-hours:24}") long defaultRotationGraceHours) {
         this.identityAdmin = identityAdmin;
         this.accounts = accounts;
@@ -80,6 +82,7 @@ public class AdminController {
         this.keyScope = keyScope;
         this.limitClamp = limitClamp;
         this.rollupReader = rollupReader;
+        this.retention = retention;
         this.defaultRotationGraceHours = defaultRotationGraceHours;
     }
 
@@ -159,10 +162,60 @@ public class AdminController {
             @com.fasterxml.jackson.annotation.JsonProperty("retention_days") Integer retentionDays) { }
 
     @PutMapping("/organizations/{orgId}/retention")
-    @PreAuthorize("hasRole('ADMIN')")
+    // Retention-b (RULED): widened from ADMIN-only to the own-org gate — the ADMIN-only gate was
+    // an artifact of there being no tenant surface to serve, not a considered restriction. The
+    // blast radius was fenced by retention-a before the UI existed (usage_events ignores the
+    // tenant knob; decision_log is operator-capped; budget_rollup is display-only) and retention-b
+    // added the ceiling, so a tenant governs only their own operational records, floor-and-
+    // ceiling-bounded. Foreign orgs are REJECTED (403), never scoped down.
+    @PreAuthorize("hasRole('ADMIN') or "
+            + "(hasRole('TENANT_ADMIN') and authentication.principal.orgId == #orgId)")
     public OrganizationResponse updateOrganizationRetention(@PathVariable UUID orgId,
                                                             @RequestBody OrgRetentionRequest request) {
         return OrganizationResponse.from(identityAdmin.updateOrganizationRetention(orgId, request.retentionDays()));
+    }
+
+    /** Retention-b1: what is ACTUALLY kept for this org, by whom, for how long — every effective
+     *  resolved server-side (the two-effectives law: the FE renders, never recomputes). Operator
+     *  windows ride read-only by construction: no write path exists for them here or anywhere. */
+    public record RetentionEffectiveResponse(
+            @com.fasterxml.jackson.annotation.JsonProperty("configured") Integer configured,
+            @com.fasterxml.jackson.annotation.JsonProperty("defaulted") boolean defaulted,
+            @com.fasterxml.jackson.annotation.JsonProperty("days") int days,
+            @com.fasterxml.jackson.annotation.JsonProperty("floor") int floor,
+            @com.fasterxml.jackson.annotation.JsonProperty("max") int max,
+            @com.fasterxml.jackson.annotation.JsonProperty("spend_rollups_days") int spendRollupsDays,
+            @com.fasterxml.jackson.annotation.JsonProperty("routing_decisions") RoutingDecisions routingDecisions,
+            @com.fasterxml.jackson.annotation.JsonProperty("operator") OperatorWindows operator) { }
+
+    /** The cap state, resolved server-side: {@code capped} only when the cap actually bites;
+     *  {@code cap_days} null when uncapped ({@code cap ≤ 0} — the tenant value governs alone). */
+    public record RoutingDecisions(
+            @com.fasterxml.jackson.annotation.JsonProperty("days") int days,
+            @com.fasterxml.jackson.annotation.JsonProperty("capped") boolean capped,
+            @com.fasterxml.jackson.annotation.JsonProperty("cap_days") Integer capDays) { }
+
+    /** One field per knob, ALWAYS — a coincidence of values is not a shared meaning. */
+    public record OperatorWindows(
+            @com.fasterxml.jackson.annotation.JsonProperty("usage_events_days") int usageEventsDays,
+            @com.fasterxml.jackson.annotation.JsonProperty("guardrail_compliance_days") int guardrailComplianceDays,
+            @com.fasterxml.jackson.annotation.JsonProperty("guardrail_flag_days") int guardrailFlagDays,
+            @com.fasterxml.jackson.annotation.JsonProperty("guardrail_degraded_days") int guardrailDegradedDays) { }
+
+    @GetMapping("/organizations/{orgId}/retention/effective")
+    @PreAuthorize("hasRole('ADMIN') or "
+            + "(hasRole('TENANT_ADMIN') and authentication.principal.orgId == #orgId)")
+    public RetentionEffectiveResponse effectiveRetention(@PathVariable UUID orgId) {
+        Integer configured = identityAdmin.getOrganization(orgId).getRetentionDays();
+        int days = configured != null ? configured : retention.tenantDefaultDays();
+        io.illg.gateway.retention.RetentionService.DecisionEffective decision =
+                retention.effectiveDecisionRetention(configured);
+        return new RetentionEffectiveResponse(configured, configured == null, days,
+                io.illg.gateway.retention.RetentionService.TENANT_FLOOR_DAYS, retention.tenantMaxDays(),
+                days,   // budget_rollup: the tenant value, uncapped (retention-a's ruling)
+                new RoutingDecisions(decision.days(), decision.capped(), decision.capDays()),
+                new OperatorWindows(retention.usageEventsDays(), retention.guardrailComplianceDays(),
+                        retention.guardrailFlagDays(), retention.guardrailDegradedDays()));
     }
 
     /** The org's set + effective limits (its only ceiling is the engine global). Same read scope as GET org. */
