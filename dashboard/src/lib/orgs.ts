@@ -29,6 +29,28 @@ export interface OrgLimits {
   concurrency_limit: number | null;
 }
 
+// Retention-b: what is ACTUALLY kept — every effective resolved SERVER-side (the two-effectives
+// law: this client carries the values; the page renders them and never recomputes a cap).
+export interface RetentionEffective {
+  configured: number | null;
+  defaulted: boolean;
+  days: number;
+  floor: number;
+  max: number;
+  spend_rollups_days: number;
+  routing_decisions: {
+    days: number;
+    capped: boolean;          // true ONLY when the cap bites
+    cap_days: number | null;  // null ⇔ uncapped (cap ≤ 0 — the tenant value governs alone)
+  };
+  operator: {
+    usage_events_days: number;
+    guardrail_compliance_days: number;
+    guardrail_flag_days: number;
+    guardrail_degraded_days: number;
+  };
+}
+
 export const orgs = {
   // Slice 1a made GET /admin/organizations a paginated envelope ({items,…}). This client keeps its
   // Organization[] contract for the org-PICKERS that consume it (Connect keys, Budgets, Requests,
@@ -39,4 +61,9 @@ export const orgs = {
     api<Organization>("/admin/organizations", { method: "POST", body: { name } }),
   updateLimits: (orgId: string, limits: OrgLimits) =>
     api<Organization>(`/admin/organizations/${orgId}/limits`, { method: "PUT", body: limits }),
+  retentionEffective: (orgId: string) =>
+    api<RetentionEffective>(`/admin/organizations/${orgId}/retention/effective`),
+  updateRetention: (orgId: string, retentionDays: number | null) =>
+    api<Organization>(`/admin/organizations/${orgId}/retention`,
+        { method: "PUT", body: { retention_days: retentionDays } }),
 };

@@ -13,6 +13,7 @@ import ControlRouting from "@/pages/control/Routing";
 import ControlGuardrails from "@/pages/control/Guardrails";
 import ControlBudgets from "@/pages/control/Budgets";
 import ControlCache from "@/pages/control/Cache";
+import ControlRetention from "@/pages/control/Retention";
 import Requests from "@/pages/observe/Requests";
 import Overview from "@/pages/observe/Overview";
 import Analytics from "@/pages/observe/Analytics";
@@ -39,6 +40,7 @@ export const PAGES: Record<string, React.ComponentType> = {
   "/control/guardrails": ControlGuardrails,
   "/control/budgets": ControlBudgets,
   "/control/cache": ControlCache,
+  "/control/retention": ControlRetention,
   "/observe/requests": Requests,
   "/observe/overview": Overview,
   "/observe/analytics": Analytics,

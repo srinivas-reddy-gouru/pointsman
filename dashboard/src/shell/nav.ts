@@ -75,6 +75,10 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Guardrails", path: "/control/guardrails", visible: isOrgManager },
       { label: "Budgets & limits", path: "/control/budgets", visible: isGlobalAdmin },
       { label: "Cache", path: "/control/cache", visible: isGlobalAdmin },
+      // Retention-b: the tenant's own data-retention page — org-voiced, so it needs an orgId
+      // (an ADMIN variant belongs in the org drill, a named follow-on, not here).
+      { label: "Data retention", path: "/control/retention",
+        visible: (me) => me.role === "TENANT_ADMIN" && !!me.orgId },
     ],
   },
   {
