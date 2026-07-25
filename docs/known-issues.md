@@ -96,3 +96,34 @@ guarded invariant** — the class was a genuine omission from the idiom its peer
 breaker leakage IS reproducible (mutation → HTTP 503). Neither is the fix for KI-1: KI-1 is not
 breaker-caused. See `docs/hardening/five-axis-plan.md` — a load-dependent, non-deterministic failure is
 exactly the RESOURCE/TIME blind spot recorded there.
+
+---
+
+## KI-2 🟡 OPEN-UNREPRODUCED — `OpsGuardrailHealthSampledApiTest` premature-close under full-estate load
+
+**Symptom.** In a full `./mvnw test` run (retention-c gate, run #2 of 4, 2026-07-24),
+`sampledRateFlipsTheExactnessFlag` errored with
+`ResourceAccessException: Connection prematurely closed BEFORE response` (reactor-netty
+`PrematureCloseException`) on a GET to its **own** `@LocalServerPort`, ~0.1s into the request.
+
+**Observed frequency: 1 failure in ~10 estate runs (~10%)** since the test landed with UX-1
+(estates: UX-1 ×2, UX-2 ×4, UX-3 ×2, retention-c ×4 — one failure). Same order of magnitude as KI-1.
+
+### Eliminated (proven, do not re-investigate)
+
+1. **The failing slice's diff** — retention-c touched `retention/` + one unrelated test class; the
+   flaked test and its endpoint were untouched, and the same tree passed runs #1, #3, #4.
+2. **Deterministic breakage** — isolated `-Dtest=OpsGuardrailHealthSampledApiTest`: **5/5 clean**.
+
+### Unknown
+
+Whether the closed connection was a stale keep-alive reuse (JVM-wide keep-alive cache spanning
+~90 cached contexts and recycled ephemeral ports) or server-side socket churn. The
+`TestClientNoReuse` seam (landed with this entry) removes the *client reuse* mechanism — as a
+structural simplification, NOT a claimed fix: per-request tests get zero value from pooled
+keep-alive connections (the RNG-supplier/TestClock family — ambient shared state removed on its
+own merits). **If KI-2 recurs after the seam, the reuse hypothesis is falsified** — record it
+here; that is worth more than a tolerated exception.
+
+**Gate policy: KI-1 remains the ONLY tolerated variance.** A KI-2 occurrence still fails the
+gate and demands a fresh ×2, exactly as retention-c's gate did.
