@@ -1,5 +1,6 @@
 package io.illg.gateway.guardrail.rules;
 
+import io.illg.gateway.guardrail.ParamDescriptor;
 import io.illg.gateway.guardrail.AbstractGuardrail;
 import io.illg.gateway.guardrail.GuardrailContext;
 import io.illg.gateway.guardrail.GuardrailDecision;
@@ -32,6 +33,11 @@ public class AllowedModelsRule extends AbstractGuardrail {
     }
 
     @Override public String name() { return "allowed-models"; }
+
+    /** UX-4: declared beside the read path (models: live stringSet, INTERSECTION-clamped - P5c's ruled set clamp). */
+    @Override public java.util.List<ParamDescriptor> paramDescriptors() {
+        return java.util.List.of(ParamDescriptor.stringSet("models", null, ParamDescriptor.Clamp.INTERSECTION));
+    }
     @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }
     @Override public int order() { return 50; }
 

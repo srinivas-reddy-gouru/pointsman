@@ -1,5 +1,6 @@
 package io.illg.gateway.guardrail.rules;
 
+import io.illg.gateway.guardrail.ParamDescriptor;
 import io.illg.gateway.guardrail.AbstractGuardrail;
 import io.illg.gateway.guardrail.GuardrailContext;
 import io.illg.gateway.guardrail.GuardrailDecision;
@@ -41,6 +42,12 @@ public class CaseCheckRule extends AbstractGuardrail {
     }
 
     @Override public String name() { return "case-check"; }
+
+    /** UX-4: casing is a closed enum (unknown members previously accepted blindly). */
+    @Override public java.util.List<ParamDescriptor> paramDescriptors() {
+        return java.util.List.of(ParamDescriptor.enumOf("casing", java.util.List.of("upper", "lower")),
+                ParamDescriptor.bool("not"));
+    }
     @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }
     @Override public int order() { return 140; }
 

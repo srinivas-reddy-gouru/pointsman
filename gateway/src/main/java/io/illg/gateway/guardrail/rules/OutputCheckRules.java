@@ -1,5 +1,6 @@
 package io.illg.gateway.guardrail.rules;
 
+import io.illg.gateway.guardrail.ParamDescriptor;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.illg.gateway.api.dto.ChatChoice;
@@ -112,6 +113,13 @@ public final class OutputCheckRules {
         }
 
         @Override public String name() { return "json-keys"; }
+
+        /** UX-4: all live; operator is a closed enum. */
+        @Override public java.util.List<ParamDescriptor> paramDescriptors() {
+            return java.util.List.of(ParamDescriptor.stringSet("keys"),
+                    ParamDescriptor.enumOf("operator", java.util.List.of("any", "all", "none")),
+                    ParamDescriptor.bool("not"));
+        }
         @Override public Set<Stage> stages() { return Set.of(Stage.OUTPUT); }
         @Override public int order() { return 230; }
 
@@ -188,6 +196,13 @@ public final class OutputCheckRules {
         }
 
         @Override public String name() { return "contains-code"; }
+
+        /** UX-4: language stays a FREE STRING deliberately - it matches arbitrary fence info
+         *  strings (any tag, blank = any), so an invented member list would be the frozen-map
+         *  mistake; the build prompt's enum listing is corrected against source. */
+        @Override public java.util.List<ParamDescriptor> paramDescriptors() {
+            return java.util.List.of(ParamDescriptor.string("language"), ParamDescriptor.bool("not"));
+        }
         @Override public Set<Stage> stages() { return Set.of(Stage.OUTPUT); }
         @Override public int order() { return 220; }
 

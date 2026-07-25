@@ -1,5 +1,6 @@
 package io.illg.gateway.guardrail.rules;
 
+import io.illg.gateway.guardrail.ParamDescriptor;
 import io.illg.gateway.guardrail.AbstractGuardrail;
 import io.illg.gateway.guardrail.GuardrailContext;
 import io.illg.gateway.guardrail.GuardrailDecision;
@@ -25,6 +26,11 @@ public class MaxMessagesRule extends AbstractGuardrail {
     }
 
     @Override public String name() { return "max-messages"; }
+
+    /** UX-4: max is live, tenant MIN-clamped (effectiveIntParam). */
+    @Override public java.util.List<ParamDescriptor> paramDescriptors() {
+        return java.util.List.of(ParamDescriptor.boundedInt("max", 0, 1_000_000, ParamDescriptor.Clamp.MIN));
+    }
     @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }
     @Override public int order() { return 150; }
 

@@ -1,5 +1,6 @@
 package io.illg.gateway.guardrail.rules;
 
+import io.illg.gateway.guardrail.ParamDescriptor;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -79,6 +80,14 @@ public class MistralModerationGuardrail extends ExternalGuardrail {
     }
 
     @Override public String name() { return "mistral-moderation"; }
+
+    /** UX-4: same shape family as vendor 1 (categories UNRULED; api-key secret). */
+    @Override public java.util.List<ParamDescriptor> paramDescriptors() {
+        return java.util.List.of(ParamDescriptor.url("url"), ParamDescriptor.secret("api-key", !globalParam("api-key", bootApiKey).isBlank()),
+                ParamDescriptor.string("model"),
+                ParamDescriptor.stringSet("categories", null, ParamDescriptor.Clamp.UNRULED),
+                ParamDescriptor.boundedInt("timeout-ms", 1, 30_000));
+    }
     @Override public Set<Stage> stages() { return Set.of(Stage.INPUT, Stage.OUTPUT); }
     @Override public int order() { return 520; }   // the external neighborhood
 

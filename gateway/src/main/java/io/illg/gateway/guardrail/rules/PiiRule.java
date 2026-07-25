@@ -56,6 +56,33 @@ public class PiiRule extends AbstractGuardrail {
     }
 
     @Override public String name() { return "pii"; }
+
+    /** UX-4: THE SPLIT RULE (the build prompt's stale valid-urls example corrected against
+     *  source): action/types are LIVE (types carries the GR-5 detection-set UNRULED direction
+     *  trap); when the PRESIDIO engine is active this row also carries the engine's live knobs
+     *  including its SECRET api-key; the engine SELECTION itself is BOOT (@Value, refuses boot
+     *  without a url) and is deliberately not declared here - it is config architecture, not a
+     *  rule param. */
+    @Override public java.util.List<io.illg.gateway.guardrail.ParamDescriptor> paramDescriptors() {
+        var base = new java.util.ArrayList<>(java.util.List.of(
+                io.illg.gateway.guardrail.ParamDescriptor.enumOf("action",
+                        java.util.List.of("redact", "block")),
+                // Members DERIVED from the detector enum, never restated - a hand copy is the
+                // frozen-map defect: a fifth Type would be honored at read and 400'd at write.
+                io.illg.gateway.guardrail.ParamDescriptor.stringSet("types",
+                        java.util.Arrays.stream(io.illg.gateway.guardrail.detect.PiiPatterns.Type.values())
+                                .map(Enum::name).toList(),
+                        io.illg.gateway.guardrail.ParamDescriptor.Clamp.UNRULED)));
+        if (engine instanceof io.illg.gateway.guardrail.detect.PresidioEngine) {
+            base.add(io.illg.gateway.guardrail.ParamDescriptor.boundedInt("timeout-ms", 1, 30_000));
+            base.add(io.illg.gateway.guardrail.ParamDescriptor.secret("api-key",
+                    ((io.illg.gateway.guardrail.detect.PresidioEngine) engine).hasApiKey()));
+            base.add(io.illg.gateway.guardrail.ParamDescriptor.string("api-key-header"));
+            base.add(io.illg.gateway.guardrail.ParamDescriptor.stringSet("extra-entities"));
+            base.add(io.illg.gateway.guardrail.ParamDescriptor.boundedInt("score-threshold-pct", 0, 100));
+        }
+        return java.util.List.copyOf(base);
+    }
     @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }
     @Override public int order() { return 250; }
 

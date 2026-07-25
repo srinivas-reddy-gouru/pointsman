@@ -1,5 +1,6 @@
 package io.illg.gateway.guardrail.rules;
 
+import io.illg.gateway.guardrail.ParamDescriptor;
 import io.illg.gateway.guardrail.AbstractGuardrail;
 import io.illg.gateway.guardrail.GuardrailContext;
 import io.illg.gateway.guardrail.GuardrailDecision;
@@ -42,6 +43,11 @@ public class EndsWithRule extends AbstractGuardrail {
     }
 
     @Override public String name() { return "ends-with"; }
+
+    /** UX-4: both live. */
+    @Override public java.util.List<ParamDescriptor> paramDescriptors() {
+        return java.util.List.of(ParamDescriptor.string("suffix"), ParamDescriptor.bool("not"));
+    }
     @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }
     @Override public int order() { return 170; }
 

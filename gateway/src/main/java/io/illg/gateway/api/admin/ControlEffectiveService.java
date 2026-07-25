@@ -203,6 +203,39 @@ public class ControlEffectiveService {
             value.put("stages", stages);
             value.put("order", g.order());
             value.putAll(ruleParams(g.name()));
+            // UX-4: stored values for DECLARED non-secret params (settings row first, env second,
+            // null = "gateway default in effect, value not known here" - never fabricated). Secret
+            // values are NEVER serialized; their descriptor carries presence only.
+            java.util.List<io.illg.gateway.guardrail.ParamDescriptor> descriptors =
+                    new java.util.ArrayList<>(g.paramDescriptors());
+            // the cross-cutting per-rule operator override (GR-1) - uniform, live, global-only
+            descriptors.add(io.illg.gateway.guardrail.ParamDescriptor.bool("fail_open_on_error"));
+            Map<String, Object> stored = guardrailSettings.rawParams(g.name());
+            for (io.illg.gateway.guardrail.ParamDescriptor d : descriptors) {
+                if (d.secret() || value.containsKey(d.name())) {
+                    continue;   // secrets never echo; hand-served v0.1 values stay authoritative
+                }
+                Object v = stored.get(d.name());
+                if (v == null) {
+                    v = env.getProperty("illg.guardrails.rules." + g.name() + "." + d.name());
+                }
+                if (v != null) {
+                    value.put(d.name(), v);
+                }
+            }
+            value.put("param_descriptors", descriptors.stream().map(d -> {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("name", d.name());
+                m.put("shape", d.shape().name().toLowerCase(java.util.Locale.ROOT));
+                if (d.members() != null) m.put("members", d.members());
+                if (d.min() != null) m.put("min", d.min());
+                if (d.max() != null) m.put("max", d.max());
+                m.put("class", d.clazz().name().toLowerCase(java.util.Locale.ROOT));
+                m.put("clamp", d.clamp().name().toLowerCase(java.util.Locale.ROOT));
+                m.put("secret", d.secret());
+                if (d.present() != null) m.put("present", d.present());
+                return m;
+            }).toList());
             // P5b: the rule's cheap facets are DB-editable → live; enabled/mode already read the
             // snapshot via g.enabled()/g.mode(). The two regex rules mark their patterns boot
             // (M-REGEX-BADGED): editable where safe, badged where not.

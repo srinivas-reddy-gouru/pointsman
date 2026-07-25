@@ -1,5 +1,6 @@
 package io.illg.gateway.guardrail.rules;
 
+import io.illg.gateway.guardrail.ParamDescriptor;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -112,6 +113,21 @@ public class AzureContentSafetyGuardrail extends ExternalGuardrail {
     }
 
     @Override public String name() { return "azure-content-safety"; }
+
+    /** UX-4: severity-threshold is the enum-shaped int {0,2,4,6} and, with categories, UNRULED
+     *  (the vendor params move together or not at all); categories is a CLOSED four-member set. */
+    @Override public java.util.List<ParamDescriptor> paramDescriptors() {
+        return java.util.List.of(ParamDescriptor.url("url"), ParamDescriptor.secret("api-key", !globalParam("api-key", bootApiKey).isBlank()),
+                ParamDescriptor.enumOf("severity-threshold", java.util.List.of("0", "2", "4", "6"),
+                        ParamDescriptor.Clamp.UNRULED),
+                // Members derived from the SAME map/order the outbound wire uses - a fifth
+                // category added there appears here without a second edit.
+                ParamDescriptor.stringSet("categories",
+                        CATEGORY_ORDER.stream().map(CATEGORY_OF::get).toList(),
+                        ParamDescriptor.Clamp.UNRULED),
+                ParamDescriptor.bool("prompt-shield"),
+                ParamDescriptor.boundedInt("timeout-ms", 1, 30_000));
+    }
     @Override public Set<Stage> stages() { return Set.of(Stage.INPUT, Stage.OUTPUT); }
     @Override public int order() { return 530; }   // the external neighborhood
 

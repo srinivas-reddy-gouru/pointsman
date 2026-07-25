@@ -51,6 +51,16 @@ public class ResponsePiiRule extends AbstractGuardrail {
     }
 
     @Override public String name() { return "response-pii"; }
+
+    /** UX-4: types is live and carries the GR-5 detection-set UNRULED direction trap. */
+    @Override public java.util.List<io.illg.gateway.guardrail.ParamDescriptor> paramDescriptors() {
+        return java.util.List.of(
+                // Derived from the detector enum, never restated (see PiiRule - same defect class).
+                io.illg.gateway.guardrail.ParamDescriptor.stringSet("types",
+                        java.util.Arrays.stream(io.illg.gateway.guardrail.detect.PiiPatterns.Type.values())
+                                .map(Enum::name).toList(),
+                        io.illg.gateway.guardrail.ParamDescriptor.Clamp.UNRULED));
+    }
     @Override public Set<Stage> stages() { return Set.of(Stage.OUTPUT); }
     @Override public int order() { return 200; }
     @Override public boolean requiresBufferedStream() { return true; } // redaction must precede any chunk

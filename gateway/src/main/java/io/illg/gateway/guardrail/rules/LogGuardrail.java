@@ -1,5 +1,6 @@
 package io.illg.gateway.guardrail.rules;
 
+import io.illg.gateway.guardrail.ParamDescriptor;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.illg.gateway.guardrail.ExternalCallTransport;
@@ -74,6 +75,15 @@ public class LogGuardrail extends ExternalGuardrail {
     }
 
     @Override public String name() { return "log"; }
+
+    /** UX-4: same shape family as webhook (GR-4 global-only ruling; the value is a secret). */
+    @Override public java.util.List<ParamDescriptor> paramDescriptors() {
+        return java.util.List.of(ParamDescriptor.url("url"),
+                ParamDescriptor.string("auth-header-name"),
+                ParamDescriptor.secret("auth-header-value",
+                        !globalParam("auth-header-value", bootAuthHeaderValue).isBlank()),
+                ParamDescriptor.boundedInt("timeout-ms", 1, 30_000));
+    }
     @Override public Set<Stage> stages() { return Set.of(Stage.INPUT, Stage.OUTPUT); }
     @Override public int order() { return 900; }   // dead last — observation, never in anyone's way
 

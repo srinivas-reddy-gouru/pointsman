@@ -27,6 +27,14 @@ public interface Guardrail {
         return 1000;
     }
 
+    /** UX-4 - this rule's param shapes, DECLARED BESIDE THE READ PATH (override in the same file
+     *  that reads the params). Empty means "no editable params declared": the editor renders any
+     *  stored values read-only and the validator refuses shape claims it cannot check - the safe
+     *  default, never a guessed control. See {@link ParamDescriptor}. */
+    default java.util.List<ParamDescriptor> paramDescriptors() {
+        return java.util.List.of();
+    }
+
     /** Whether this guardrail is active. Config-driven; see {@link AbstractGuardrail}. */
     default boolean enabled() {
         return true;

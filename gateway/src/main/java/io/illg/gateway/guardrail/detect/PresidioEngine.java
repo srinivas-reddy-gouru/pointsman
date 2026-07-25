@@ -90,6 +90,11 @@ public final class PresidioEngine implements PiiEngine {
         this.meters = meters;
     }
 
+    /** UX-4: presence of a credential, never its value (the descriptor projection serves this). */
+    public boolean hasApiKey() {
+        return !apiKey().isBlank();
+    }
+
     /** GR-7: the live analyzer timeout, for the health surface's headroom math (the budget
      *  actually in force beside the percentiles — rides the pii row like every engine knob). */
     public int liveTimeoutMs() {

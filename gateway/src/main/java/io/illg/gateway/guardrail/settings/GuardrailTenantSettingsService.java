@@ -32,6 +32,7 @@ public class GuardrailTenantSettingsService {
     private final GuardrailTenantSettings snapshot;
     private final AdminAuditor auditor;
     private final Set<String> ruleNames;
+    private final java.util.Map<String, java.util.List<io.illg.gateway.guardrail.ParamDescriptor>> descriptorsByRule;
 
     public GuardrailTenantSettingsService(GuardrailTenantSettingRepository repo,
                                           GuardrailTenantSettings snapshot,
@@ -40,13 +41,15 @@ public class GuardrailTenantSettingsService {
         this.snapshot = snapshot;
         this.auditor = auditor;
         this.ruleNames = guardrails.stream().map(Guardrail::name).collect(Collectors.toUnmodifiableSet());
+        this.descriptorsByRule = guardrails.stream().collect(Collectors.toUnmodifiableMap(
+                Guardrail::name, Guardrail::paramDescriptors, (a, b) -> a));
     }
 
     public record TenantWrite(boolean enabled, String mode, Map<String, Object> params) { }
 
     @Transactional
     public void update(UUID orgId, String ruleKey, TenantWrite write) {
-        String mode = GuardrailSettingsService.validateFacets(ruleNames, ruleKey, write.mode(), write.params());
+        String mode = GuardrailSettingsService.validateFacets(ruleNames, descriptorsByRule, ruleKey, write.mode(), write.params());
         Map<String, Object> params = write.params() == null ? Map.of() : write.params();
 
         GuardrailTenantSetting row = repo.findById(new GuardrailTenantSetting.Key(orgId, ruleKey))

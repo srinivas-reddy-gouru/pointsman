@@ -31,6 +31,16 @@ abstract class TextCountRule extends AbstractGuardrail {
     /** The measure (chars / words / sentences) over the joined conversation text. */
     abstract long measure(String text);
 
+    /** UX-4: shared by char-/word-/sentence-count. Both live; max is tenant MIN-clamped
+     *  (effectiveIntParam); min is GLOBAL-only by the Pack-1 ruling (floor direction inverts),
+     *  so its clamp is NONE - the tenant layer never touches it. Zero or below means off. */
+    @Override public java.util.List<io.illg.gateway.guardrail.ParamDescriptor> paramDescriptors() {
+        return java.util.List.of(
+                io.illg.gateway.guardrail.ParamDescriptor.boundedInt("min", 0, 10_000_000),
+                io.illg.gateway.guardrail.ParamDescriptor.boundedInt("max", 0, 10_000_000,
+                        io.illg.gateway.guardrail.ParamDescriptor.Clamp.MIN));
+    }
+
     @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }
     @Override public int order() { return 130; }   // counts are the cheapest checks — run first
 

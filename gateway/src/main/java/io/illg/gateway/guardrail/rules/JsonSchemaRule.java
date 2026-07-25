@@ -1,5 +1,6 @@
 package io.illg.gateway.guardrail.rules;
 
+import io.illg.gateway.guardrail.ParamDescriptor;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.networknt.schema.JsonSchema;
@@ -74,6 +75,11 @@ public class JsonSchemaRule extends AbstractGuardrail {
     }
 
     @Override public String name() { return "json-schema"; }
+
+    /** UX-4: the schema is BOOT (compiled once; its own Javadoc excludes live editing) - write refused. */
+    @Override public java.util.List<ParamDescriptor> paramDescriptors() {
+        return java.util.List.of(ParamDescriptor.boot("schema", ParamDescriptor.Shape.STRING));
+    }
     @Override public Set<Stage> stages() { return Set.of(Stage.OUTPUT); }
     @Override public int order() { return 240; }
 

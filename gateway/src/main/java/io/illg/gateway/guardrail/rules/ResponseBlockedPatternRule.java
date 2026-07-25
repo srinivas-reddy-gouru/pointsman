@@ -1,5 +1,6 @@
 package io.illg.gateway.guardrail.rules;
 
+import io.illg.gateway.guardrail.ParamDescriptor;
 import io.illg.gateway.api.dto.ChatChoice;
 import io.illg.gateway.api.dto.ChatCompletionResponse;
 import io.illg.gateway.guardrail.AbstractGuardrail;
@@ -34,6 +35,11 @@ public class ResponseBlockedPatternRule extends AbstractGuardrail {
     }
 
     @Override public String name() { return "response-blocked-pattern"; }
+
+    /** UX-4: patterns are BOOT (ctor-compiled) - the write path refuses them; the editor shows read-only. */
+    @Override public java.util.List<ParamDescriptor> paramDescriptors() {
+        return java.util.List.of(ParamDescriptor.boot("patterns", ParamDescriptor.Shape.STRING_SET));
+    }
     @Override public Set<Stage> stages() { return Set.of(Stage.OUTPUT); }
     @Override public int order() { return 150; }
 

@@ -88,6 +88,14 @@ public class GuardrailSettings {
         return v == null ? bootDefault : v.mode();
     }
 
+    /** UX-4: the row's raw stored params (empty when no row) — the descriptor projection serves
+     *  stored values from here; SECRET params are filtered out by the caller before serialization
+     *  (the projection never echoes a credential). */
+    public Map<String, Object> rawParams(String rule) {
+        RuleView v = view(rule);
+        return v == null ? Map.of() : v.params();
+    }
+
     /** A positive-int param (numeric caps), boot default when the row or key is absent. */
     public int intParam(String rule, String key, int bootDefault) {
         RuleView v = view(rule);

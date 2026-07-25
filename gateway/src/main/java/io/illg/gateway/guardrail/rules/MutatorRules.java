@@ -1,5 +1,6 @@
 package io.illg.gateway.guardrail.rules;
 
+import io.illg.gateway.guardrail.ParamDescriptor;
 import io.illg.gateway.api.dto.ChatMessage;
 import io.illg.gateway.guardrail.AbstractGuardrail;
 import io.illg.gateway.guardrail.GuardrailContext;
@@ -61,6 +62,14 @@ public final class MutatorRules {
         }
 
         @Override public String name() { return "regex-replace"; }
+
+        /** UX-4: BOTH BOOT (pattern compiled + replacement captured in the ctor; the store would
+         *  accept writes the rule never reads - the audit's lying-controls-in-waiting, now refused
+         *  at the write path and shown read-only by the editor). */
+        @Override public java.util.List<ParamDescriptor> paramDescriptors() {
+            return java.util.List.of(ParamDescriptor.boot("pattern", ParamDescriptor.Shape.STRING),
+                    ParamDescriptor.boot("replacement", ParamDescriptor.Shape.STRING));
+        }
         @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }
         @Override public int order() { return 180; }   // after the pure checks, before PII (300s)
 
@@ -131,6 +140,12 @@ public final class MutatorRules {
         }
 
         @Override public String name() { return "add-prefix"; }
+
+        /** UX-4: both live; target is a closed enum. */
+        @Override public java.util.List<ParamDescriptor> paramDescriptors() {
+            return java.util.List.of(ParamDescriptor.string("content"),
+                    ParamDescriptor.enumOf("target", java.util.List.of("system", "user")));
+        }
         @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }
         @Override public int order() { return 110; }   // injects context — before every check reads the text
 

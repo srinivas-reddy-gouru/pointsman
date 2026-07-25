@@ -1,5 +1,6 @@
 package io.illg.gateway.guardrail.rules;
 
+import io.illg.gateway.guardrail.ParamDescriptor;
 import io.illg.gateway.guardrail.AbstractGuardrail;
 import io.illg.gateway.guardrail.GuardrailContext;
 import io.illg.gateway.guardrail.GuardrailDecision;
@@ -43,6 +44,13 @@ public class ContainsRule extends AbstractGuardrail {
     }
 
     @Override public String name() { return "contains"; }
+
+    /** UX-4: all live; operator is a closed enum (unknown members previously fell silently to "any"). */
+    @Override public java.util.List<ParamDescriptor> paramDescriptors() {
+        return java.util.List.of(ParamDescriptor.stringSet("words"),
+                ParamDescriptor.enumOf("operator", java.util.List.of("any", "all", "none")),
+                ParamDescriptor.bool("not"));
+    }
     @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }
     @Override public int order() { return 160; }
 
@@ -53,7 +61,9 @@ public class ContainsRule extends AbstractGuardrail {
         if (words.isEmpty()) {
             return GuardrailDecision.ALLOW;   // nothing configured → no-op (never fire on emptiness)
         }
-        String operator = liveString("operator", bootOperator);
+        // Normalized like every other enum read path — an off-case stored value honors the named
+        // operator instead of silently falling to "any" (UX-4: the vocabulary closes on both sides).
+        String operator = liveString("operator", bootOperator).trim().toLowerCase(Locale.ROOT);
         boolean not = liveBool("not", bootNot);
 
         String text = TextChecks.joined(ctx.request().messages()).toLowerCase(Locale.ROOT);
