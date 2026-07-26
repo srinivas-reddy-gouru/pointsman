@@ -120,7 +120,15 @@ public class GuardrailSettingsService {
                     if (d.members() != null) {
                         for (Object e : list) {
                             String s = String.valueOf(e);
-                            if (d.members().stream().noneMatch(m -> m.equalsIgnoreCase(s))) {
+                            boolean ok = d.members().stream().anyMatch(m -> m.equalsIgnoreCase(s));
+                            // 'types' carries the detector vocabulary, and parseType honors input
+                            // ALIASES (CC, US_SSN, ...) at read - rejecting one here would break
+                            // the named rule in the strict direction (and previously-accepted
+                            // admin writes with it). Accepted, then canonicalized on store.
+                            if (!ok && "types".equals(d.name())) {
+                                ok = PiiPatterns.parseType(s).isPresent();
+                            }
+                            if (!ok) {
                                 throw AdminException.badRequest("'" + d.name() + "' entries must be "
                                         + "from " + d.members() + ", got '" + e + "'");
                             }
@@ -166,10 +174,30 @@ public class GuardrailSettingsService {
         return mode;
     }
 
+    /** UX-4 alias ruling: an accepted {@code types} alias is stored as its CANONICAL enum name
+     *  ("cc" -> CREDIT_CARD, "email" -> EMAIL) so clients keep their spellings while stored
+     *  configuration stays uniform. Values validation already rejected never reach here changed;
+     *  a canonical value round-trips byte-identical. Shared with the tenant write path. */
+    static Map<String, Object> canonicalizeTypes(Map<String, Object> params) {
+        if (params == null) {
+            return Map.of();
+        }
+        if (!(params.get("types") instanceof List<?> raw)) {
+            return params;
+        }
+        List<String> canonical = raw.stream()
+                .map(o -> PiiPatterns.parseType(String.valueOf(o))
+                        .map(Enum::name).orElse(String.valueOf(o)))
+                .toList();
+        Map<String, Object> out = new LinkedHashMap<>(params);
+        out.put("types", canonical);
+        return out;
+    }
+
     @Transactional
     public void update(String ruleKey, SettingWrite write) {
         String mode = validateFacets(ruleNames, descriptorsByRule, ruleKey, write.mode(), write.params());
-        Map<String, Object> params = write.params() == null ? Map.of() : write.params();
+        Map<String, Object> params = canonicalizeTypes(write.params());
         String policy = write.tenantPolicy();
         if (policy != null && !TENANT_POLICIES.contains(policy)) {
             throw AdminException.badRequest("tenant_policy must be one of " + TENANT_POLICIES

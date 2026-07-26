@@ -50,6 +50,7 @@ class ParamDescriptorApiTest {
     @Autowired TestRestTemplate rest;
     @Autowired AdminAccountRepository accounts;
     @Autowired org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
+    @Autowired GuardrailSettingRepository settingRows;
 
     @BeforeEach
     void seed() {
@@ -206,6 +207,31 @@ class ParamDescriptorApiTest {
             }
         }
         assertThat(checked).as("the sweep actually swept membered descriptors").isGreaterThanOrEqualTo(10);
+    }
+
+    // -- alias ruling: accept the read path's whole vocabulary, store it canonically --
+
+    @Test
+    @DisplayName("M-ALIAS-CANONICAL: an alias write is accepted (the pre-4a contract kept) and stored as the canonical enum name")
+    void aliasWriteAcceptedAndStoredCanonically() {
+        assertThat(put("pii", params(Map.of("types", List.of("cc", "US_SSN", "email")))).getStatusCode())
+                .as("aliases the read path honors are never rejected - the named rule, strict direction")
+                .isEqualTo(HttpStatus.NO_CONTENT);
+        assertThat(settingRows.findById("pii").orElseThrow().getParams().get("types"))
+                .as("stored configuration is uniform: client spellings translated to canonical names")
+                .isEqualTo(List.of("CREDIT_CARD", "SSN", "EMAIL"));
+    }
+
+    @Test
+    @DisplayName("canonical types round-trip through the write path byte-identical")
+    void canonicalTypesRoundTripUnchanged() {
+        List<String> canonical = java.util.Arrays
+                .stream(io.illg.gateway.guardrail.detect.PiiPatterns.Type.values())
+                .map(Enum::name).toList();
+        assertThat(put("response-pii", params(Map.of("types", canonical))).getStatusCode())
+                .isEqualTo(HttpStatus.NO_CONTENT);
+        assertThat(settingRows.findById("response-pii").orElseThrow().getParams().get("types"))
+                .isEqualTo(canonical);
     }
 
     // -- helpers --------------------------------------------------------------------

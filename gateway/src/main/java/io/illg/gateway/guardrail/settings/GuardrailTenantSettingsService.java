@@ -50,7 +50,7 @@ public class GuardrailTenantSettingsService {
     @Transactional
     public void update(UUID orgId, String ruleKey, TenantWrite write) {
         String mode = GuardrailSettingsService.validateFacets(ruleNames, descriptorsByRule, ruleKey, write.mode(), write.params());
-        Map<String, Object> params = write.params() == null ? Map.of() : write.params();
+        Map<String, Object> params = GuardrailSettingsService.canonicalizeTypes(write.params());
 
         GuardrailTenantSetting row = repo.findById(new GuardrailTenantSetting.Key(orgId, ruleKey))
                 .map(existing -> { existing.apply(write.enabled(), mode, params); return existing; })

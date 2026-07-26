@@ -115,7 +115,10 @@ public class AzureContentSafetyGuardrail extends ExternalGuardrail {
     @Override public String name() { return "azure-content-safety"; }
 
     /** UX-4: severity-threshold is the enum-shaped int {0,2,4,6} and, with categories, UNRULED
-     *  (the vendor params move together or not at all); categories is a CLOSED four-member set. */
+     *  (the vendor params move together or not at all); categories is a CLOSED four-member set.
+     *  The {0,2,4,6} narrowing is lossless ONLY under the pinned api-version's FourSeverityLevels
+     *  contract (vendor returns even severities, so 3 behaves as 4) - if the api-version ever
+     *  moves, revisit this vocabulary rather than inheriting it. */
     @Override public java.util.List<ParamDescriptor> paramDescriptors() {
         return java.util.List.of(ParamDescriptor.url("url"), ParamDescriptor.secret("api-key", !globalParam("api-key", bootApiKey).isBlank()),
                 ParamDescriptor.enumOf("severity-threshold", java.util.List.of("0", "2", "4", "6"),
