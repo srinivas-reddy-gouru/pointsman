@@ -55,7 +55,12 @@ const EFFECTIVE = {
       ["max-response-tokens", "output", 100, true, "enforce", { max: 32768 }],
       ["pii", "input", 250, false, "monitor", { action: "redact", types: ["email"] }],
       ["blocked-pattern", "input", 200, true, "enforce", { patterns: [], patterns_source: "gateway-config" }],
-      ["max-messages", "input", 150, true, "enforce", { max: 200 }],
+      // UX-4b: the real wire serves param_descriptors — this entry carries max's declaration
+      // so the ported pin exercises the descriptor-driven control (the old hand-coded CapInput
+      // died with editableParamKeys)
+      ["max-messages", "input", 150, true, "enforce", { max: 200, param_descriptors: [
+        { name: "max", shape: "bounded_int", min: 0, max: 1_000_000, class: "live", clamp: "min", secret: false },
+      ] }],
       ["response-blocked-pattern", "output", 150, true, "enforce", { patterns: [], patterns_source: "gateway-config" }],
       ["prompt-injection-heuristic", "input", 220, true, "monitor", {}],
     ] as [string, string, number, boolean, string, Record<string, unknown>][])
@@ -228,11 +233,11 @@ describe("the four pages", () => {
     expect(patterns).toHaveTextContent(/gateway config/i);
     expect(within(patterns).queryByRole("textbox")).toBeNull();
 
-    // a cheap rule's cap is a real control in ITS detail
+    // a cheap rule's cap is a real control in ITS detail — now generated from its descriptor
     await user.click(within(screen.getByTestId("section-enf"))
       .getAllByTestId("rule-row").find((c) => c.dataset.rule === "max-messages")!);
     expect(within(await screen.findByTestId("rule-detail"))
-      .getByRole("textbox", { name: /max cap/i })).toBeInTheDocument();
+      .getByRole("textbox", { name: "max" })).toBeInTheDocument();
   });
 
   it("Guardrails live-save (ported): the row's state control PUTs the write to the settings endpoint", async () => {

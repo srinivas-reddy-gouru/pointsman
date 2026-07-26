@@ -2,10 +2,10 @@ import { useMemo, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { Search } from "lucide-react";
-import { control, type DryRunResponse, type GuardrailWrite } from "@/lib/control";
+import { control, type DryRunResponse, type GuardrailWrite, type ParamDescriptor } from "@/lib/control";
+import ParamEditor, { type ParamRejection } from "@/pages/control/ParamEditor";
 import { guardrailHealth, type GuardrailHealthResponse, type GuardrailRuleHealth } from "@/lib/guardrailHealth";
 import { Switch } from "@/components/ui/switch";
-import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/auth/AuthContext";
 import TenantGuardrails from "@/pages/control/TenantGuardrails";
@@ -30,8 +30,10 @@ import TenantGuardrails from "@/pages/control/TenantGuardrails";
  * THE ORDER IS DATA (M-CHAIN-ORDER's successor): within a section, rows sort by the rule's
  * (first stage, order) as served — the same beans the pipeline walks. Teaching copy comes from
  * the SERVER's per-rule descriptions (the frozen GUARDS map is dead — a rule added tomorrow
- * teaches itself). The 9 v0.1 rules' editable facets live on in the detail panel; the newer
- * rules' params render read-only until UX-4's descriptor-driven editor.
+ * teaches itself). Params render through the descriptor-driven ParamEditor (UX-4b): the server
+ * declares each param's shape/class/members and the editor generates the control — the old
+ * hand-kept editableParamKeys switch and the FE's frozen PII_TYPES copy are dead the same way
+ * the GUARDS map is.
  */
 
 interface RuleValue {
@@ -40,6 +42,7 @@ interface RuleValue {
   stage: string;            // legacy single-stage — unused here; `stages` is the honest list
   stages: string[];
   order: number;
+  param_descriptors?: ParamDescriptor[];   // UX-4: the server's own declaration of every param
   [param: string]: unknown;
 }
 
@@ -74,14 +77,20 @@ function CalmGuardrails() {
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [dryOpen, setDryOpen] = useState(false);
+  // UX-4b: a param save's rejection, held per (rule, param) — the server's message verbatim
+  const [rejection, setRejection] = useState<(ParamRejection & { rule: string }) | null>(null);
   const save = useMutation({
-    mutationFn: ({ rule, write }: { rule: string; write: GuardrailWrite }) =>
+    mutationFn: ({ rule, write }: { rule: string; write: GuardrailWrite; param?: string }) =>
       control.updateGuardrail(rule, write),
     onSuccess: (_r, { rule }) => {
       setSavedRule(rule);
+      setRejection((e) => (e?.rule === rule ? null : e));
       window.setTimeout(() => setSavedRule((s) => (s === rule ? null : s)), 1600);
       qc.invalidateQueries({ queryKey: ["control-effective"] });
       qc.invalidateQueries({ queryKey: ["guardrail-health"] });
+    },
+    onError: (err, { rule, param }) => {
+      if (param) setRejection({ rule, param, message: err.message });
     },
   });
 
@@ -118,7 +127,8 @@ function CalmGuardrails() {
   const enforcing = rules.filter((r) => r.v.enabled && r.v.mode === "enforce" && matches(r));
   const monitoring = rules.filter((r) => r.v.enabled && r.v.mode === "monitor" && matches(r));
   const off = rules.filter((r) => !r.v.enabled && matches(r));
-  const onSave = (rule: string, write: GuardrailWrite) => save.mutate({ rule, write });
+  const onSave = (rule: string, write: GuardrailWrite, param?: string) =>
+    save.mutate({ rule, write, param });
   const health = healthQ.data;
 
   return (
@@ -160,17 +170,17 @@ function CalmGuardrails() {
       <Section tone="enf" title="Enforcing" caption={`${enforcing.length} · acting on live traffic`}
         rules={enforcing} visible={3} expanded={!!expanded.enf || q !== ""}
         onMore={() => setExpanded((e) => ({ ...e, enf: true }))}
-        openRule={openRule} setOpenRule={setOpenRule} onSave={onSave} savedRule={savedRule} health={health} />
+        openRule={openRule} setOpenRule={setOpenRule} onSave={onSave} savedRule={savedRule} health={health} rejection={rejection} />
 
       <Section tone="mon" title="Monitoring" caption={`${monitoring.length} · gathering evidence, touching nothing`}
         rules={monitoring} visible={3} expanded={!!expanded.mon || q !== ""}
         onMore={() => setExpanded((e) => ({ ...e, mon: true }))}
-        openRule={openRule} setOpenRule={setOpenRule} onSave={onSave} savedRule={savedRule} health={health} />
+        openRule={openRule} setOpenRule={setOpenRule} onSave={onSave} savedRule={savedRule} health={health} rejection={rejection} />
 
       <Section tone="off" title="Off" caption={`${off.length} · costing nothing, awaiting rollout`}
         rules={off} visible={2} expanded={!!expanded.off || q !== ""}
         onMore={() => setExpanded((e) => ({ ...e, off: true }))}
-        openRule={openRule} setOpenRule={setOpenRule} onSave={onSave} savedRule={savedRule} health={health} />
+        openRule={openRule} setOpenRule={setOpenRule} onSave={onSave} savedRule={savedRule} health={health} rejection={rejection} />
 
       <p className="mt-6 text-[11px] text-ink-faint" data-testid="exactness-footer">
         Click any check for its details — stage and order, parameters, latency, evidence.
@@ -268,12 +278,13 @@ const TONE_TITLE: Record<string, string> = {
 };
 
 function Section({ tone, title, caption, rules, visible, expanded, onMore,
-  openRule, setOpenRule, onSave, savedRule, health }: {
+  openRule, setOpenRule, onSave, savedRule, health, rejection }: {
   tone: "enf" | "mon" | "off"; title: string; caption: string; rules: Rule[];
   visible: number; expanded: boolean; onMore: () => void;
   openRule: string | null; setOpenRule: (r: string | null) => void;
-  onSave: (rule: string, write: GuardrailWrite) => void; savedRule: string | null;
+  onSave: (rule: string, write: GuardrailWrite, param?: string) => void; savedRule: string | null;
   health?: GuardrailHealthResponse;
+  rejection: (ParamRejection & { rule: string }) | null;
 }) {
   const shown = expanded ? rules : rules.slice(0, visible);
   const hidden = rules.length - shown.length;
@@ -289,7 +300,8 @@ function Section({ tone, title, caption, rules, visible, expanded, onMore,
             onToggle={() => setOpenRule(openRule === r.name ? null : r.name)}
             onSave={onSave} saved={savedRule === r.name} />
           {openRule === r.name && (
-            <Detail rule={r} onSave={onSave} saved={savedRule === r.name} health={health} />
+            <Detail rule={r} onSave={onSave} saved={savedRule === r.name} health={health}
+              rejection={rejection?.rule === r.name ? rejection : null} />
           )}
         </span>
       ))}
@@ -387,43 +399,39 @@ function StateControl({ rule: r, onSave }: { rule: Rule; onSave: (rule: string, 
 
 // ── the detail: everything the rows no longer carry ─────────────────────────────────
 
-const PII_TYPES = ["email", "ssn", "credit_card", "phone"] as const;
-
-/** The editable params a rule exposes (the 9 v0.1 facets, ported; the 21 newer rules' params
- *  render read-only until UX-4's descriptor-driven editor). */
-function editableParamKeys(name: string): string[] {
-  switch (name) {
-    case "max-messages":
-    case "max-response-tokens": return ["max"];
-    case "pii": return ["action", "types"];
-    case "response-pii": return ["types"];
-    case "allowed-models": return ["models"];
-    default: return [];
-  }
-}
-
+/** UX-4b: the write carries the rule's current DECLARED live values plus the patch — derived
+ *  from the same descriptors the editor renders from, never a hand-kept list (the old
+ *  editableParamKeys switch and the FE's own frozen PII_TYPES copy died here). Boot params are
+ *  never sent (the server refuses them); secret values are never held, so they cannot be sent —
+ *  see the stop-and-show note on params-replacing PUTs vs stored secrets. */
 function writeFor(r: Rule, patch: Partial<GuardrailWrite> & { param?: Record<string, unknown> }): GuardrailWrite {
   const params: Record<string, unknown> = {};
-  for (const k of editableParamKeys(r.name)) {
-    if (r.v[k] !== undefined) params[k] = r.v[k];
+  for (const d of r.v.param_descriptors ?? []) {
+    if (d.class === "boot" || d.secret) continue;
+    if (r.v[d.name] !== undefined) params[d.name] = r.v[d.name];
   }
   Object.assign(params, patch.param ?? {});
   return { enabled: patch.enabled ?? r.v.enabled, mode: patch.mode ?? r.v.mode, params };
 }
 
-function Detail({ rule: r, onSave, saved, health }: {
-  rule: Rule; onSave: (rule: string, write: GuardrailWrite) => void; saved: boolean;
+function Detail({ rule: r, onSave, saved, health, rejection }: {
+  rule: Rule; onSave: (rule: string, write: GuardrailWrite, param?: string) => void; saved: boolean;
   health?: GuardrailHealthResponse;
+  rejection: (ParamRejection & { rule: string }) | null;
 }) {
   const h = r.health;
   const latency = health?.latency.find((l) => l.name === r.name);
   const a = h?.activity;
   const flags = a ? a.flag.input + a.flag.output : 0;
   const topOrg = h?.flag_attribution?.[0];
-  const readonlyParams = Object.entries(r.v).filter(([k]) =>
-    !["enabled", "mode", "stage", "stages", "order", "patterns_source", ...editableParamKeys(r.name)].includes(k));
-  const save = (patch: Partial<GuardrailWrite> & { param?: Record<string, unknown> }) =>
-    onSave(r.name, writeFor(r, patch));
+  const descriptors = r.v.param_descriptors ?? [];
+  const declared = new Set(descriptors.map((d) => d.name));
+  // a stored value the server declared NOTHING about renders read-only — never a guessed control
+  const unknownParams = Object.entries(r.v).filter(([k]) =>
+    !["enabled", "mode", "stage", "stages", "order", "patterns_source", "param_descriptors"].includes(k)
+    && !declared.has(k));
+  const save = (patch: Partial<GuardrailWrite> & { param?: Record<string, unknown> }, param?: string) =>
+    onSave(r.name, writeFor(r, patch), param);
 
   return (
     <div data-testid="rule-detail"
@@ -457,21 +465,26 @@ function Detail({ rule: r, onSave, saved, health }: {
         {r.description}
       </p>
 
-      {/* params: ported editable facets for the 9; read-only chips otherwise (UX-4 generalizes) */}
-      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-        {readonlyParams.map(([k, val]) => (
-          <span key={k} data-testid={k === "patterns" ? "regex-readonly" : undefined}
-            className="rounded-(--radius-control) bg-surface px-2.5 py-1 font-data text-[11px] text-ink-soft">
-            {k} <b className="font-medium text-ink">{fmtParam(val)}</b>
-            {k === "patterns" && (
-              <span className="ml-1.5 rounded-full border border-hairline bg-white px-1.5 py-px text-[9px] font-sans font-medium text-ink-faint">
-                gateway config
-              </span>
-            )}
-          </span>
-        ))}
-      </div>
-      <EditableFacets rule={r} save={save} />
+      {/* UX-4b: every DECLARED param renders from its descriptor; a stored value with no
+          descriptor renders read-only — never a guessed control */}
+      {unknownParams.length > 0 && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+          {unknownParams.map(([k, val]) => (
+            <span key={k} data-testid={k === "patterns" ? "regex-readonly" : "unknown-param"}
+              className="rounded-(--radius-control) bg-surface px-2.5 py-1 font-data text-[11px] text-ink-soft">
+              {k} <b className="font-medium text-ink">{fmtParam(val)}</b>
+              {k === "patterns" && (
+                <span className="ml-1.5 rounded-full border border-hairline bg-white px-1.5 py-px text-[9px] font-sans font-medium text-ink-faint">
+                  gateway config
+                </span>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
+      <ParamEditor descriptors={descriptors} values={r.v}
+        onCommit={(param, value) => save({ param: { [param]: value } }, param)}
+        rejection={rejection} />
 
       {/* the evidence box — ruling B: attribution as data, judgment stays the operator's */}
       {flags > 0 && topOrg && (
@@ -507,93 +520,6 @@ function Detail({ rule: r, onSave, saved, health }: {
         <span aria-live="polite" className="text-[10px] font-medium text-[#0c8a67]">{saved ? "✓ saved" : ""}</span>
       </div>
     </div>
-  );
-}
-
-type SaveFn = (patch: Partial<GuardrailWrite> & { param?: Record<string, unknown> }) => void;
-
-/** The 9 v0.1 rules' live facets, ported intact from the flow page. */
-function EditableFacets({ rule: r, save }: { rule: Rule; save: SaveFn }) {
-  const { name, v } = r;
-  if (name === "max-messages" || name === "max-response-tokens") {
-    return <CapInput label="max" value={Number(v.max ?? 0)} onCommit={(n) => save({ param: { max: n } })} />;
-  }
-  if (name === "allowed-models") {
-    const models = Array.isArray(v.models) ? (v.models as string[]) : [];
-    return <ListInput label="models" value={models}
-      onCommit={(list) => save({ param: { models: list } })} placeholder="gpt-4o, claude-…" />;
-  }
-  if (name === "pii" || name === "response-pii") {
-    const types = new Set(Array.isArray(v.types) ? (v.types as string[]) : []);
-    return (
-      <div className="mt-2 space-y-1.5">
-        {name === "pii" && (
-          <div className="flex items-center gap-2 text-[11.5px] text-ink-soft">
-            action
-            <div className="inline-flex overflow-hidden rounded-lg border border-hairline">
-              {(["redact", "block"] as const).map((a) => (
-                <button key={a} type="button" onClick={() => save({ param: { action: a } })}
-                  aria-pressed={v.action === a}
-                  className={cn("px-2.5 py-1 text-[11px] font-medium",
-                    v.action === a ? "bg-primary text-white" : "bg-white text-ink-soft hover:bg-surface")}>
-                  {a}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-soft">
-          types
-          {PII_TYPES.map((t) => {
-            const on = types.has(t);
-            return (
-              <button key={t} type="button" aria-pressed={on}
-                onClick={() => {
-                  const next = new Set(types);
-                  if (on) next.delete(t); else next.add(t);
-                  save({ param: { types: [...next] } });
-                }}
-                className={cn("rounded-full px-2 py-0.5 font-data text-[10px] font-medium",
-                  on ? "bg-primary-wash text-primary-deep" : "bg-surface text-ink-faint")}>
-                {t}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-    );
-  }
-  return null;
-}
-
-function CapInput({ label, value, onCommit }: { label: string; value: number; onCommit: (n: number) => void }) {
-  const [text, setText] = useState(String(value));
-  const commit = () => { const n = Number(text); if (!Number.isNaN(n) && n !== value) onCommit(Math.max(0, Math.round(n))); };
-  return (
-    <label className="mt-2 flex items-center gap-2 text-[11.5px] text-ink-soft">
-      {label}
-      <Input value={text} inputMode="numeric" onChange={(e) => setText(e.target.value)}
-        onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()}
-        className="h-7 w-24 font-data text-xs" aria-label={`${label} cap`} />
-    </label>
-  );
-}
-
-function ListInput({ label, value, onCommit, placeholder }: {
-  label: string; value: string[]; onCommit: (list: string[]) => void; placeholder?: string;
-}) {
-  const [text, setText] = useState(value.join(", "));
-  const commit = () => {
-    const list = text.split(",").map((s) => s.trim()).filter(Boolean);
-    if (list.join("") !== value.join("")) onCommit(list);
-  };
-  return (
-    <label className="mt-2 flex items-center gap-2 text-[11.5px] text-ink-soft">
-      {label}
-      <Input value={text} onChange={(e) => setText(e.target.value)} placeholder={placeholder}
-        onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()}
-        className="h-7 flex-1 font-data text-xs" aria-label={`${label} list`} />
-    </label>
   );
 }
 

@@ -34,6 +34,22 @@ export interface GroupValue {
   learned_weights: boolean | null;
 }
 
+/** UX-4 — one param's server-side declaration, made beside the rule's read path. The editor
+ *  renders FROM this and the write path validates FROM this: the two consumers share one source
+ *  and cannot disagree. `class: "boot"` means the server refuses writes (restart required);
+ *  `secret` params carry presence only - the value is absent by construction. */
+export interface ParamDescriptor {
+  name: string;
+  shape: "bounded_int" | "string_set" | "enum" | "bool" | "string" | "url";
+  members?: string[] | null;
+  min?: number | null;
+  max?: number | null;
+  class: "live" | "boot";
+  clamp: "min" | "max" | "none" | "unruled" | "intersection";
+  secret: boolean;
+  present?: boolean | null;
+}
+
 /** P5b — a guardrail rule's DB-truth cheap facets (enabled/mode/params). Regex patterns are
  *  NOT writable here (gateway config in v1). */
 export interface GuardrailWrite {
