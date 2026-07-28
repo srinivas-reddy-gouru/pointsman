@@ -234,6 +234,42 @@ class ParamDescriptorApiTest {
                 .isEqualTo(canonical);
     }
 
+    // -- the secret-merge ruling: omission can never delete what the server never discloses --
+
+    @Test
+    @DisplayName("M-SECRET-MERGE: a write WITHOUT the secret param preserves the stored credential - presence stays true, the value still never echoes")
+    void writeWithoutSecretPreservesStoredValue() {
+        assertThat(put("webhook", params(Map.of("auth-header-value", "SENTINEL-MERGE-771")))
+                .getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        // the FE's writeFor can never include a secret it never received - this IS that write
+        assertThat(put("webhook", params(Map.of("timeout-ms", 5000))).getStatusCode())
+                .isEqualTo(HttpStatus.NO_CONTENT);
+        assertThat(settingRows.findById("webhook").orElseThrow().getParams().get("auth-header-value"))
+                .as("omission is the only thing a correct client can send - it must not clear")
+                .isEqualTo("SENTINEL-MERGE-771");
+        String raw = rest.withBasicAuth("admin", "pw")
+                .getForEntity(url("/admin/control/effective"), String.class).getBody();
+        assertThat(descriptor(ruleValue(raw, "webhook"), "auth-header-value"))
+                .containsEntry("present", true);
+        assertThat(raw).as("the preserved credential stays absent by construction")
+                .doesNotContain("SENTINEL-MERGE-771");
+    }
+
+    @Test
+    @DisplayName("the explicit clear sentinel (JSON null) actually clears - and presence follows")
+    void explicitNullClearsStoredSecret() {
+        assertThat(put("webhook", params(Map.of("auth-header-value", "SENTINEL-CLEAR-882")))
+                .getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        assertThat(put("webhook", params(java.util.Collections.singletonMap("auth-header-value", null)))
+                .getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        assertThat(settingRows.findById("webhook").orElseThrow().getParams())
+                .doesNotContainKey("auth-header-value");
+        String raw = rest.withBasicAuth("admin", "pw")
+                .getForEntity(url("/admin/control/effective"), String.class).getBody();
+        assertThat(descriptor(ruleValue(raw, "webhook"), "auth-header-value"))
+                .containsEntry("present", false);
+    }
+
     // -- helpers --------------------------------------------------------------------
 
     private String url(String path) {

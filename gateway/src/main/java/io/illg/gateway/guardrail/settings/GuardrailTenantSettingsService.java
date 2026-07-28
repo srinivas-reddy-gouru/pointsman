@@ -50,11 +50,19 @@ public class GuardrailTenantSettingsService {
     @Transactional
     public void update(UUID orgId, String ruleKey, TenantWrite write) {
         String mode = GuardrailSettingsService.validateFacets(ruleNames, descriptorsByRule, ruleKey, write.mode(), write.params());
-        Map<String, Object> params = GuardrailSettingsService.canonicalizeTypes(write.params());
+        GuardrailTenantSetting existing = repo.findById(new GuardrailTenantSetting.Key(orgId, ruleKey)).orElse(null);
+        // the same secret-merge the global path applies (one rule, two write paths, one source)
+        Map<String, Object> params = GuardrailSettingsService.canonicalizeTypes(
+                GuardrailSettingsService.mergeSecrets(
+                        descriptorsByRule.getOrDefault(ruleKey, java.util.List.of()),
+                        write.params(), existing == null ? Map.of() : existing.getParams()));
 
-        GuardrailTenantSetting row = repo.findById(new GuardrailTenantSetting.Key(orgId, ruleKey))
-                .map(existing -> { existing.apply(write.enabled(), mode, params); return existing; })
-                .orElseGet(() -> new GuardrailTenantSetting(orgId, ruleKey, write.enabled(), mode, params));
+        GuardrailTenantSetting row = existing;
+        if (row != null) {
+            row.apply(write.enabled(), mode, params);
+        } else {
+            row = new GuardrailTenantSetting(orgId, ruleKey, write.enabled(), mode, params);
+        }
         repo.save(row);
 
         Map<String, Object> detail = new LinkedHashMap<>();

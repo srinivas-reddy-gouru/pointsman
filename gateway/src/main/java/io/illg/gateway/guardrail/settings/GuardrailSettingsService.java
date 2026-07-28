@@ -91,6 +91,9 @@ public class GuardrailSettingsService {
                         + "not on each request — a stored change would never take effect, so it is "
                         + "refused here; set it in gateway config and restart");
             }
+            if (d.secret() && v == null) {
+                continue;   // the ruled clear sentinel: explicit null unsets a stored secret
+            }
             switch (d.shape()) {
                 case BOUNDED_INT -> {
                     if (!(v instanceof Number n) || n.doubleValue() != Math.floor(n.doubleValue())) {
@@ -194,10 +197,40 @@ public class GuardrailSettingsService {
         return out;
     }
 
+    /** UX-4 secret-merge (ruled): a value the server never discloses cannot be deleted by
+     *  omission - omission is the only thing a correct client can send, since the projection
+     *  never echoes a secret. For each SECRET descriptor: absent from the incoming params
+     *  preserves the stored value; an explicit JSON null is the clear sentinel and removes it.
+     *  Ordinary params keep wholesale-replace semantics - the client can read those back, so
+     *  absence honestly means removal. Driven by the descriptor, never a rule-name case.
+     *  Closes a wipe that PRE-DATES the descriptor work (the old hand-kept facet lists sent
+     *  empty params on every state toggle). */
+    static Map<String, Object> mergeSecrets(java.util.List<io.illg.gateway.guardrail.ParamDescriptor> descriptors,
+                                            Map<String, Object> incoming, Map<String, Object> stored) {
+        Map<String, Object> out = new LinkedHashMap<>(incoming == null ? Map.of() : incoming);
+        for (io.illg.gateway.guardrail.ParamDescriptor d : descriptors) {
+            if (!d.secret()) {
+                continue;
+            }
+            if (!out.containsKey(d.name())) {
+                Object kept = stored.get(d.name());
+                if (kept != null) {
+                    out.put(d.name(), kept);
+                }
+            } else if (out.get(d.name()) == null) {
+                out.remove(d.name());   // the explicit clear sentinel
+            }
+        }
+        return out;
+    }
+
     @Transactional
     public void update(String ruleKey, SettingWrite write) {
         String mode = validateFacets(ruleNames, descriptorsByRule, ruleKey, write.mode(), write.params());
-        Map<String, Object> params = canonicalizeTypes(write.params());
+        GuardrailSetting existing = repo.findById(ruleKey).orElse(null);
+        Map<String, Object> params = canonicalizeTypes(mergeSecrets(
+                descriptorsByRule.getOrDefault(ruleKey, java.util.List.of()),
+                write.params(), existing == null ? Map.of() : existing.getParams()));
         String policy = write.tenantPolicy();
         if (policy != null && !TENANT_POLICIES.contains(policy)) {
             throw AdminException.badRequest("tenant_policy must be one of " + TENANT_POLICIES
@@ -205,9 +238,9 @@ public class GuardrailSettingsService {
         }
 
         // ── one row, one audit, snapshot swap ONLY after commit ──
-        GuardrailSetting row = repo.findById(ruleKey)
-                .map(existing -> { existing.apply(write.enabled(), mode, params); return existing; })
-                .orElseGet(() -> new GuardrailSetting(ruleKey, write.enabled(), mode, params));
+        GuardrailSetting row = existing != null
+                ? applyTo(existing, write.enabled(), mode, params)
+                : new GuardrailSetting(ruleKey, write.enabled(), mode, params);
         if (policy != null) {
             row.setTenantPolicy(policy);
         }
@@ -222,6 +255,12 @@ public class GuardrailSettingsService {
         }
         auditor.record("guardrail.settings.update", "guardrail_settings", null, detail);
         reloadAfterCommit();
+    }
+
+    private static GuardrailSetting applyTo(GuardrailSetting row, boolean enabled, String mode,
+                                            Map<String, Object> params) {
+        row.apply(enabled, mode, params);
+        return row;
     }
 
     /** The live rule vocabulary (the tenant service validates against the same set). */

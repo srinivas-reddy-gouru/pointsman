@@ -129,7 +129,9 @@ function ParamControl({ d, value, onCommit }: {
 }
 
 /** Secrets are state-not-value: the server never sends one back, so there is nothing here to
- *  leak - you can see whether one is set, and you can replace it. */
+ *  leak - you can see whether one is set, replace it, or remove it. Remove sends the explicit
+ *  clear sentinel (JSON null) - required because an ABSENT secret param preserves the stored
+ *  value on the server (a value the server never discloses cannot be deleted by omission). */
 function SecretControl({ d, onCommit }: {
   d: ParamDescriptor; onCommit: (param: string, value: unknown) => void;
 }) {
@@ -149,6 +151,13 @@ function SecretControl({ d, onCommit }: {
         placeholder={d.present ? "enter a new key to replace it" : "enter a key"}
         aria-label={`${d.name} (write-only)`} className="h-7 max-w-[260px] font-data text-xs" />
       <Badge tone="lock">write-only</Badge>
+      {d.present && (
+        <button type="button" onClick={() => onCommit(d.name, null)}
+          aria-label={`remove ${d.name}`}
+          className="text-[11px] text-ink-faint underline-offset-2 hover:text-[#791f1f] hover:underline">
+          remove
+        </button>
+      )}
     </span>
   );
 }

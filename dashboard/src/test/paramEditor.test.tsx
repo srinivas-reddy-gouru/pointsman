@@ -144,6 +144,17 @@ describe("M-SECRET-STATE: state-not-value, both states", () => {
     expect(within(unset).getByText("not set")).toBeInTheDocument();
   });
 
+  it("Remove on a SET secret sends the explicit clear sentinel (null); an unset secret offers no Remove", async () => {
+    const { user, detail } = await openDetail();
+    const set = within(detail).getByTestId("param-api-key");
+    await user.click(within(set).getByRole("button", { name: "remove api-key" }));
+    expect(updateMock).toHaveBeenCalledWith("frobnicator",
+      expect.objectContaining({ params: expect.objectContaining({ "api-key": null }) }));
+
+    const unset = within(detail).getByTestId("param-backup-key");
+    expect(within(unset).queryByRole("button", { name: /remove/ })).toBeNull();
+  });
+
   it("typing a replacement sends it and the field clears — the value never persists in the DOM", async () => {
     const { user, detail } = await openDetail();
     const replace = within(detail).getByRole("textbox", { name: "api-key (write-only)" });
