@@ -1,8 +1,10 @@
 package io.illg.gateway.identity;
 
 import io.illg.gateway.tenancy.BudgetReset;
+import io.illg.gateway.tenancy.CoreDualWriteListener;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EntityListeners;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
@@ -28,6 +30,7 @@ import java.util.UUID;
  */
 @Entity
 @Table(name = "apps")
+@EntityListeners(CoreDualWriteListener.class)   // CORE-3a: dual-write into the tenancy core
 public class App {
 
     @Id

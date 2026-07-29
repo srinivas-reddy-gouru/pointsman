@@ -2,6 +2,7 @@ package io.illg.gateway.tenancy;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EntityListeners;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
@@ -26,6 +27,7 @@ import java.util.UUID;
 @Entity
 @Table(name = "workspace_memberships",
         uniqueConstraints = @UniqueConstraint(columnNames = {"account_id", "workspace_id"}))
+@EntityListeners(CoreDualWriteListener.class)   // CORE-3a: dual-write into the tenancy core
 public class WorkspaceMembership {
 
     @Id

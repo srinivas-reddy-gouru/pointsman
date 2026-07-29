@@ -14,10 +14,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -122,17 +118,11 @@ public class ShadowAuthz {
         }
     }
 
-    /** V25's derivation, recomputed: md5 hex of the seed, taken directly as the UUID bytes. */
+    /** V25's derivation, recomputed - delegated to the ONE shared Java source (CORE-3a). */
     static UUID deriveScopeId(TargetKind kind, UUID sourceId) {
-        String seed = (kind == TargetKind.ORG ? "scope:org:" : "scope:app:") + sourceId;
-        try {
-            byte[] digest = MessageDigest.getInstance("MD5")
-                    .digest(seed.getBytes(StandardCharsets.UTF_8));
-            ByteBuffer buf = ByteBuffer.wrap(digest);
-            return new UUID(buf.getLong(), buf.getLong());
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("MD5 unavailable", e);
-        }
+        return kind == TargetKind.ORG
+                ? io.illg.gateway.core.store.Derivation.orgScopeId(sourceId)
+                : io.illg.gateway.core.store.Derivation.appScopeId(sourceId);
     }
 
     /** Overridable seam for tests; production reads the wall clock once per comparison. */
