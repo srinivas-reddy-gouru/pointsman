@@ -94,6 +94,8 @@ See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). This project is in active development — the proxy core, multi-provider fallback, and two-tier semantic cache are in place; the bandit policy service and dashboard are next.
 
+Test gating for commits is tiered by what the diff touches; the policy is [docs/process/estate-gate.md](docs/process/estate-gate.md).
+
 ## License
 
 Apache 2.0. See [LICENSE](LICENSE).
