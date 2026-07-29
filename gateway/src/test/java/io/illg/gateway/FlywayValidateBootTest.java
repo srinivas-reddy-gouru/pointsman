@@ -100,7 +100,8 @@ class FlywayValidateBootTest {
                 "20",    // V20 budget_rollup (Slice 3a — the spend rollup)
                 "21",    // V21 config cleanup (model_limits dropped; budget_window documented reserved)
                 "22",    // V22 decision_log (tenant, ts DESC) — the P6a feed's tenant-scoped index
-                "23");   // V23 organizations.retention_days (retention-a — the per-tenant retention knob)
+                "23",    // V23 organizations.retention_days (retention-a — the per-tenant retention knob)
+                "24");   // V24 platform tenancy core: scopes/principals/grants (CORE-1b — nothing reads them yet)
 
         // The migrated schema serves the real path: exotic column types round-trip.
         Organization org = admin.createOrganization("boot-proof",

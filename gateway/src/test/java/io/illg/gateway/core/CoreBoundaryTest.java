@@ -51,6 +51,22 @@ class CoreBoundaryTest {
     }
 
     @Test
+    void persistenceLivesOnlyInTheStore() {
+        noClasses()
+                .that().resideInAPackage("io.illg.gateway.core..")
+                .and().resideOutsideOfPackage("io.illg.gateway.core.store..")
+                .should().dependOnClassesThat().resideInAnyPackage(
+                        "jakarta.persistence..",
+                        "org.springframework.data..")
+                .because("the CORE-1b ruling made structural: domain packages hold plain records "
+                        + "and pure functions, persistence lives beside them in core.store - so "
+                        + "the split cannot erode by someone reasonably deciding one entity would "
+                        + "be simpler inline, and the decision keeps its 12,960-cases-in-50ms "
+                        + "testability permanently")
+                .check(production);
+    }
+
+    @Test
     void theCentreIsFrameworkLight() {
         noClasses()
                 .that().resideInAnyPackage(
