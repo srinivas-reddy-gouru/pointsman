@@ -99,7 +99,7 @@ exactly the RESOURCE/TIME blind spot recorded there.
 
 ---
 
-## KI-2 🟡 OPEN-UNREPRODUCED — `OpsGuardrailHealthSampledApiTest` premature-close under full-estate load
+## KI-2 🟡 OPEN — reuse hypothesis FALSIFIED (2026-07-29); the live entry is now [KI-3](#ki-3)
 
 **Symptom.** In a full `./mvnw test` run (retention-c gate, run #2 of 4, 2026-07-24),
 `sampledRateFlipsTheExactnessFlag` errored with
@@ -125,5 +125,69 @@ keep-alive connections (the RNG-supplier/TestClock family — ambient shared sta
 own merits). **If KI-2 recurs after the seam, the reuse hypothesis is falsified** — record it
 here; that is worth more than a tolerated exception.
 
-**Gate policy: KI-1 remains the ONLY tolerated variance.** A KI-2 occurrence still fails the
-gate and demands a fresh ×2, exactly as retention-c's gate did.
+**THE CLAUSE FIRED (2026-07-29).** The family recurred with the seam in place: the CORE-2c
+gate's first estate pair hit the same reactor-netty client signature, `TestClientNoReuse`
+visibly in both failing stacks. Client connection reuse is therefore ELIMINATED as the
+mechanism - the hypothesis was wrong, which is the more valuable outcome this entry was
+written to be able to record. What was learned, what remains unknown, the incident roster,
+and the go-forward gate policy now live in KI-3 below; this entry stays as the record of the
+falsified hypothesis and of the seam (which stays: it was justified as simplification on its
+own merits, not as a fix).
+
+---
+
+## KI-3 🟡 OPEN-UNREPRODUCED — reactor-netty test-client transport failures under full-estate load
+
+**The family entry.** KI-2's single incident belongs here; this entry names the shared
+signature, keeps the roster of incidents, and records what KI-2's falsification taught.
+
+**Signature.** In a FULL `./mvnw test` run only - never standalone - a test's HTTP call to
+its OWN `@LocalServerPort` fails with a reactor-netty client-side transport error, within the
+first fraction of a second of the request, with `TestClientNoReuse` in the stack. The
+exception CLASS varies; the shape (own port, client transport layer, estate load, instant
+failure) is the signature.
+
+**Incident roster:**
+
+| Date | Gate | Test(s) | Exception |
+|---|---|---|---|
+| 2026-07-24 | retention-c, run 2/4 | `OpsGuardrailHealthSampledApiTest` | `PrematureCloseException`: connection prematurely closed BEFORE response |
+| 2026-07-29 | CORE-2c, pair 1 | `CacheHitBudgetRefundTest` + `MistralModerationMonitorApiTest` (same run) | `IOException`: empty headers are not allowed |
+
+**Deliberately excluded:** the CORE-1b gate's `GuardrailDryRunApiTest` failures
+(`invalid version format: SSH-2.0-OPENSSH_9.6P1`). That is a random-port collision with a
+live SSH daemon - something ELSE was listening on the port the test claimed - an
+environmental collision, not a client race. Folding it in would blur an otherwise clean
+signature.
+
+**Frequency.** Two affected runs across roughly 35 full-estate runs since UX-1 (order of
+1-in-15 to 1-in-20, same magnitude as KI-1). One affected run in the roughly 20 runs since
+the `TestClientNoReuse` seam landed.
+
+### Eliminated (proven, do not re-investigate)
+
+1. **Client connection reuse** - the KI-2 hypothesis, now FALSIFIED by design: the seam
+   removed pooled keep-alive reuse, and the family recurred with the seam in place and in
+   the failing stacks. Whatever closes or corrupts these connections, it is not stale
+   client-side keep-alive reuse.
+2. **The slice under test** - in both incidents the failing tests were untouched by the
+   diff, and the identical tree passed the sibling runs of the same gate.
+3. **Deterministic breakage** - both victims run clean in isolation (KI-2's 5/5; CORE-2c's
+   pair 2 clean on the same tree).
+
+### Unknown
+
+The actual mechanism. Remaining candidates, none evidenced yet: server-side socket churn or
+accept-queue pressure under ~100 cached Spring contexts; ephemeral-port recycling colliding
+with sockets in TIME_WAIT; resource exhaustion (fds, native buffers) in the shared JVM under
+estate load. The varying exception class suggests the failure is upstream of the HTTP layer.
+
+### Next occurrence
+
+Capture the FULL run log (`./mvnw test > run.log 2>&1`, the KI-1 lesson). Record: exception
+class, victim test, whether the server side logged ANYTHING for the request (a server-silent
+failure points at connect/accept; a server-visible one at mid-request teardown), and the
+run's context count. Each incident adds a roster row here even when the pair is killed.
+
+**Gate policy (unchanged): KI-1 remains the ONLY tolerated variance.** A KI-3 occurrence
+fails the gate, kills the pair, and demands a fresh x2 - exactly as the CORE-2c gate did.
