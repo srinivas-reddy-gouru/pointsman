@@ -1,10 +1,11 @@
 package io.illg.gateway.api.admin;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import io.illg.gateway.core.shadow.ShadowAuthz.TargetKind;
 import io.illg.gateway.observability.PrometheusClient;
 import io.illg.gateway.observability.PrometheusClient.LabeledValue;
 import io.illg.gateway.observability.PrometheusClient.Point;
-import org.springframework.security.access.prepost.PreAuthorize;
+import io.illg.gateway.tenancy.ControlPlaneAuthz;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -36,15 +37,18 @@ public class ObserveMetricsController {
     private static final String V1 = "/v1/chat/completions";
 
     private final PrometheusClient prometheus;
+    private final ControlPlaneAuthz authz;
 
-    public ObserveMetricsController(PrometheusClient prometheus) {
+    public ObserveMetricsController(PrometheusClient prometheus, ControlPlaneAuthz authz) {
         this.prometheus = prometheus;
+        this.authz = authz;
     }
 
     /** The whole Overview in one shaped call: golden signals + the differentiator row. */
     @GetMapping("/overview")
-    @PreAuthorize("hasRole('ADMIN')")
     public OverviewResponse overview() {
+        authz.requireAtLeast("observe.metrics", TargetKind.ROOT, null,
+                io.illg.gateway.core.grant.Role.ADMIN, authz.oldOperatorRule());
         Instant end = Instant.now().truncatedTo(ChronoUnit.SECONDS);
         Instant start = end.minus(60, ChronoUnit.MINUTES);
         int step = 60;

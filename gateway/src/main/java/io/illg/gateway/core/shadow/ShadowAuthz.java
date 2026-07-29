@@ -59,8 +59,10 @@ public class ShadowAuthz {
 
     public enum Outcome { AGREE, DISAGREE, NOT_COMPARABLE, ERROR }
 
-    /** Which old-world table the target id lives in - decides the scope-id derivation. */
-    public enum TargetKind { ORG, WORKSPACE }
+    /** Which old-world table the target id lives in - decides the scope-id derivation.
+     *  ROOT (CORE-4) is the operator-only case: the target is the platform root itself and
+     *  the source id is ignored - also the ruled degradation for a null owning org. */
+    public enum TargetKind { ROOT, ORG, WORKSPACE }
 
     /** One evaluation of the new model: can it compare, and if so what does it answer. */
     record Evaluation(boolean comparable, boolean allowed) {
@@ -191,9 +193,11 @@ public class ShadowAuthz {
 
     /** V25's derivation, recomputed - delegated to the ONE shared Java source (CORE-3a). */
     static UUID deriveScopeId(TargetKind kind, UUID sourceId) {
-        return kind == TargetKind.ORG
-                ? io.illg.gateway.core.store.Derivation.orgScopeId(sourceId)
-                : io.illg.gateway.core.store.Derivation.appScopeId(sourceId);
+        return switch (kind) {
+            case ROOT -> io.illg.gateway.core.store.Derivation.rootScopeId();
+            case ORG -> io.illg.gateway.core.store.Derivation.orgScopeId(sourceId);
+            case WORKSPACE -> io.illg.gateway.core.store.Derivation.appScopeId(sourceId);
+        };
     }
 
     /** Counted, never silent: a metric per (gate, reason) plus the shutdown tally line. */

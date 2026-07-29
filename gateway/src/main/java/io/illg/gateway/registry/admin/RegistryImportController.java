@@ -1,11 +1,13 @@
 package io.illg.gateway.registry.admin;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import io.illg.gateway.core.grant.Role;
+import io.illg.gateway.core.shadow.ShadowAuthz.TargetKind;
 import io.illg.gateway.registry.admin.RegistryImportService.ImportDocument;
 import io.illg.gateway.registry.admin.RegistryImportService.ImportPlan;
 import io.illg.gateway.registry.admin.RegistryImportService.ImportResult;
+import io.illg.gateway.tenancy.ControlPlaneAuthz;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -22,13 +24,16 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 @RequestMapping("/admin/registry")
-@PreAuthorize("hasRole('ADMIN')")
 public class RegistryImportController {
 
-    private final RegistryImportService imports;
+    private static final String GATE = "registry.import";
 
-    public RegistryImportController(RegistryImportService imports) {
+    private final RegistryImportService imports;
+    private final ControlPlaneAuthz authz;
+
+    public RegistryImportController(RegistryImportService imports, ControlPlaneAuthz authz) {
         this.imports = imports;
+        this.authz = authz;
     }
 
     public record ImportResponse(@JsonProperty("dry_run") boolean dryRun,
@@ -41,6 +46,7 @@ public class RegistryImportController {
     public ResponseEntity<ImportResponse> importDocument(
             @RequestBody String raw,
             @RequestParam(name = "dry_run", defaultValue = "false") boolean dryRun) {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         ImportDocument doc = imports.parse(raw);
         if (dryRun) {
             return ResponseEntity.ok(new ImportResponse(true, false, imports.plan(doc),
@@ -54,6 +60,7 @@ public class RegistryImportController {
 
     @GetMapping("/export")
     public ImportDocument export() {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         return imports.export();
     }
 }

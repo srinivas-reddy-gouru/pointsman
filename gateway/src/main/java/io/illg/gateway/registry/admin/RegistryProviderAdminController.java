@@ -1,7 +1,9 @@
 package io.illg.gateway.registry.admin;
 
+import io.illg.gateway.core.grant.Role;
+import io.illg.gateway.core.shadow.ShadowAuthz.TargetKind;
+import io.illg.gateway.tenancy.ControlPlaneAuthz;
 import org.springframework.http.HttpStatus;
-import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -24,42 +26,51 @@ import java.util.UUID;
  * create (disabled) → {@code POST /{id}/probe} → enable via PUT — see
  * {@code scripts/onboard-providers.sh} for the four launch vendors.
  *
- * <p>The class-level guard below is load-bearing (P1a security finding): provider configs are
+ * <p>The per-method guard is load-bearing (P1a security finding): provider configs are
  * GLOBAL — every org routes through them — so an org-scoped TENANT_ADMIN or VIEWER must never
- * write here. Mirrors {@code RegistryAdminController}'s guard; proven by
- * {@code RegistryProviderGuardTest} (mutation: remove this annotation → the test goes red).
+ * write here. CORE-4 group one converted the class-level {@code @PreAuthorize} into an
+ * explicit seam call in every handler (target: platform root, floor ADMIN); still proven by
+ * {@code RegistryProviderGuardTest} (mutation: drop a handler's seam call → the every-method
+ * rule goes red, and dropping the check entirely → the guard test goes red).
  */
 @RestController
 @RequestMapping("/admin/registry/providers")
-@PreAuthorize("hasRole('ADMIN')")
 public class RegistryProviderAdminController {
 
-    private final RegistryProviderAdminService service;
+    private static final String GATE = "registry.providers";
 
-    public RegistryProviderAdminController(RegistryProviderAdminService service) {
+    private final RegistryProviderAdminService service;
+    private final ControlPlaneAuthz authz;
+
+    public RegistryProviderAdminController(RegistryProviderAdminService service, ControlPlaneAuthz authz) {
         this.service = service;
+        this.authz = authz;
     }
 
     @GetMapping
     public List<RegistryProviderResponse> list() {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         return service.list();
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public RegistryProviderResponse create(@RequestBody RegistryProviderRequest request) {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         return service.create(request);
     }
 
     @PutMapping("/{id}")
     public RegistryProviderResponse update(@PathVariable UUID id,
                                            @RequestBody RegistryProviderRequest request) {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         return service.update(id, request);
     }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable UUID id) {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         service.delete(id);
     }
 
@@ -67,6 +78,7 @@ public class RegistryProviderAdminController {
     @PostMapping("/{id}/probe")
     public RegistryProviderResponse probe(@PathVariable UUID id,
                                           @RequestParam(value = "model", required = false) String model) {
+        authz.requireAtLeast(GATE, TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         return service.probe(id, model);
     }
 }

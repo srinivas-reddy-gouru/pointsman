@@ -1,10 +1,12 @@
 package io.illg.gateway.api.admin;
 
 import io.illg.gateway.api.admin.ControlEffectiveService.EffectiveConfig;
+import io.illg.gateway.core.shadow.ShadowAuthz.TargetKind;
 import io.illg.gateway.guardrail.settings.GuardrailSettingsService;
 import io.illg.gateway.guardrail.settings.GuardrailSettingsService.SettingWrite;
 import io.illg.gateway.guardrail.settings.GuardrailTenantSettingsService;
 import io.illg.gateway.guardrail.settings.GuardrailTenantSettingsService.TenantWrite;
+import io.illg.gateway.tenancy.ControlPlaneAuthz;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -40,17 +42,20 @@ public class ControlController {
     private final ControlEffectiveService effective;
     private final GuardrailSettingsService guardrails;
     private final GuardrailTenantSettingsService tenantGuardrails;
+    private final ControlPlaneAuthz authz;
 
     public ControlController(ControlEffectiveService effective, GuardrailSettingsService guardrails,
-                             GuardrailTenantSettingsService tenantGuardrails) {
+                             GuardrailTenantSettingsService tenantGuardrails, ControlPlaneAuthz authz) {
         this.effective = effective;
         this.guardrails = guardrails;
         this.tenantGuardrails = tenantGuardrails;
+        this.authz = authz;
     }
 
     @GetMapping("/effective")
-    @PreAuthorize("hasRole('ADMIN')")
     public EffectiveConfig effective() {
+        authz.requireAtLeast("control.global", TargetKind.ROOT, null,
+                io.illg.gateway.core.grant.Role.ADMIN, authz.oldOperatorRule());
         return effective.collect();
     }
 
@@ -60,9 +65,10 @@ public class ControlController {
                                           String tenant_policy) { }
 
     @PutMapping("/guardrails/{ruleKey}")
-    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Void> updateGuardrail(@PathVariable("ruleKey") String ruleKey,
                                                 @RequestBody GuardrailSettingRequest req) {
+        authz.requireAtLeast("control.global", TargetKind.ROOT, null,
+                io.illg.gateway.core.grant.Role.ADMIN, authz.oldOperatorRule());
         guardrails.update(ruleKey, new SettingWrite(req.enabled(), req.mode(), req.params(), req.tenant_policy()));
         return ResponseEntity.noContent().build();
     }

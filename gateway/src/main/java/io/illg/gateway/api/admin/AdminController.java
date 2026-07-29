@@ -1,8 +1,11 @@
 package io.illg.gateway.api.admin;
 
+import io.illg.gateway.core.grant.Role;
+import io.illg.gateway.core.shadow.ShadowAuthz.TargetKind;
 import io.illg.gateway.identity.IdentityAdminService;
 import io.illg.gateway.tenancy.AdminAccountService;
 import io.illg.gateway.tenancy.AdminAuditEventRepository;
+import io.illg.gateway.tenancy.ControlPlaneAuthz;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
@@ -68,6 +71,7 @@ public class AdminController {
     private final io.illg.gateway.identity.LimitClamp limitClamp;
     private final io.illg.gateway.tenancy.BudgetRollupReader rollupReader;
     private final io.illg.gateway.retention.RetentionService retention;
+    private final ControlPlaneAuthz authz;
     private final long defaultRotationGraceHours;
 
     public AdminController(IdentityAdminService identityAdmin, AdminAccountService accounts,
@@ -75,6 +79,7 @@ public class AdminController {
                            io.illg.gateway.identity.LimitClamp limitClamp,
                            io.illg.gateway.tenancy.BudgetRollupReader rollupReader,
                            io.illg.gateway.retention.RetentionService retention,
+                           ControlPlaneAuthz authz,
                            @Value("${illg.auth.rotation.default-grace-hours:24}") long defaultRotationGraceHours) {
         this.identityAdmin = identityAdmin;
         this.accounts = accounts;
@@ -83,15 +88,17 @@ public class AdminController {
         this.limitClamp = limitClamp;
         this.rollupReader = rollupReader;
         this.retention = retention;
+        this.authz = authz;
         this.defaultRotationGraceHours = defaultRotationGraceHours;
     }
+
 
     // ── Organizations ───────────────────────────────────────────────────────────
 
     @PostMapping("/organizations")
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasRole('ADMIN')")
     public OrganizationResponse createOrganization(@Valid @RequestBody CreateOrganizationRequest request) {
+        authz.requireAtLeast("admin.orgs", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         return OrganizationResponse.from(identityAdmin.createOrganization(request.name(),
                 new IdentityAdminService.LimitSpec(null, null, request.maxBudget(), null, null)));
     }
@@ -101,12 +108,12 @@ public class AdminController {
     private static final Map<String, String> ORG_SORT = Map.of("name", "name", "created_at", "createdAt");
 
     @GetMapping("/organizations")
-    @PreAuthorize("hasRole('ADMIN')")
     public PageResponse<OrganizationResponse> listOrganizations(
             @RequestParam(required = false) String search,
             @RequestParam(required = false) String sort,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "" + AdminPaging.DEFAULT_PAGE_SIZE) int size) {
+        authz.requireAtLeast("admin.orgs", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         Pageable pageable = AdminPaging.of(page, size, sort, ORG_SORT,
                 Sort.by(Sort.Direction.DESC, "createdAt"));
         Page<io.illg.gateway.identity.Organization> result = identityAdmin.pageOrganizations(search, pageable);
@@ -146,9 +153,9 @@ public class AdminController {
             @com.fasterxml.jackson.annotation.JsonProperty("budget_window") io.illg.gateway.tenancy.BudgetReset budgetWindow) { }
 
     @PutMapping("/organizations/{orgId}/limits")
-    @PreAuthorize("hasRole('ADMIN')")
     public OrganizationResponse updateOrganizationLimits(@PathVariable UUID orgId,
                                                          @RequestBody OrgLimitsRequest request) {
+        authz.requireAtLeast("admin.orgs", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         return OrganizationResponse.from(identityAdmin.updateOrganizationLimits(orgId,
                 new IdentityAdminService.LimitSpec(request.rpmLimit(), request.tpmLimit(),
                         request.maxBudget(), request.concurrencyLimit(), request.budgetWindow())));
@@ -273,9 +280,9 @@ public class AdminController {
      * fail the write.
      */
     @PutMapping("/allow-policy/{level}/{id}")
-    @PreAuthorize("hasRole('ADMIN')")
     public AllowPolicyResponse updateAllowPolicy(@PathVariable String level, @PathVariable UUID id,
                                                  @RequestBody AllowPolicyRequest request) {
+        authz.requireAtLeast("admin.allow-policy", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         IdentityAdminService.Level parsedLevel;
         try {
             parsedLevel = IdentityAdminService.Level.valueOf(level.toUpperCase(java.util.Locale.ROOT));
@@ -303,8 +310,8 @@ public class AdminController {
             @com.fasterxml.jackson.annotation.JsonProperty("route_preference") String routePreference) { }
 
     @PutMapping("/keys/{keyId}/policy")
-    @PreAuthorize("hasRole('ADMIN')")
     public KeyResponse updateKeyPolicy(@PathVariable UUID keyId, @RequestBody KeyPolicyRequest request) {
+        authz.requireAtLeast("admin.keys.policy", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         return KeyResponse.from(identityAdmin.updateKeyPolicy(keyId, request.defaultModel(),
                 request.unknownModel(), request.onDenied(), request.successorInherits(),
                 request.fallbackMode(), request.routePreference()));
@@ -387,35 +394,41 @@ public class AdminController {
      * {@code since} (ISO-8601 instant). Example: {@code GET /admin/audit?target=<uuid>&since=2026-07-01T00:00:00Z}.
      */
     @GetMapping("/audit")
-    @PreAuthorize("hasRole('ADMIN')")
     public List<AuditEventResponse> audit(@RequestParam(required = false) String target,
                                           @RequestParam(required = false)
                                           @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant since,
                                           @RequestParam(defaultValue = "0") int page,
                                           @RequestParam(defaultValue = "50") int size) {
+        authz.requireAtLeast("admin.audit", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         return audits.search(target, since, PageRequest.of(page, Math.min(size, 200)))
                 .map(AuditEventResponse::from).getContent();
     }
 
     // ── User accounts ──────────────────────────────────────────────────────────
+    // CORE-4 ruling: createUser assigns a role, which creates a grant, and granting is OWNER's
+    // power in the design's role table - so the floor is OWNER, not ADMIN. updateUser reaches
+    // the same floor by a different route: the enabled toggle suspends a principal, and until
+    // the finer rule exists (a principal may not act on a principal stronger than themselves
+    // at a shared scope - a recorded design gap), an ADMIN floor would let an ADMIN neutralise
+    // an OWNER. Unobservable today (the only root grants are OWNER), load-bearing later.
 
     @PostMapping("/users")
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasRole('ADMIN')")
     public UserResponse createUser(@Valid @RequestBody CreateUserRequest request) {
+        authz.requireAtLeast("admin.users", TargetKind.ROOT, null, Role.OWNER, authz.oldOperatorRule());
         return UserResponse.from(accounts.createUser(
                 request.username(), request.password(), request.role(), request.orgId()));
     }
 
     @GetMapping("/users")
-    @PreAuthorize("hasRole('ADMIN')")
     public List<UserResponse> listUsers() {
+        authz.requireAtLeast("admin.users", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         return accounts.listUsers().stream().map(UserResponse::from).toList();
     }
 
     @PatchMapping("/users/{userId}")
-    @PreAuthorize("hasRole('ADMIN')")
     public UserResponse updateUser(@PathVariable UUID userId, @RequestBody UpdateUserRequest request) {
+        authz.requireAtLeast("admin.users", TargetKind.ROOT, null, Role.OWNER, authz.oldOperatorRule());
         return UserResponse.from(accounts.updateUser(userId, request.enabled(), request.password()));
     }
 }
