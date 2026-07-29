@@ -65,11 +65,11 @@ public class WorkspaceScope {
             // Non-human authentication (should be unreachable behind the /admin chain) — never visible.
             throw notFound(workspaceId);
         }
-        if (isGlobalAdmin(actor) || sameOrg(actor, workspace) || membership(actor, workspace).isPresent()) {
-            observe("workspace.visible", actor, workspace, io.illg.gateway.core.grant.Role.VIEWER, true);
+        boolean oldAllowed = isGlobalAdmin(actor) || sameOrg(actor, workspace)
+                || membership(actor, workspace).isPresent();
+        if (decide("workspace.visible", actor, workspace, io.illg.gateway.core.grant.Role.VIEWER, oldAllowed)) {
             return workspace;
         }
-        observe("workspace.visible", actor, workspace, io.illg.gateway.core.grant.Role.VIEWER, false);
         throw notFound(workspaceId);
     }
 
@@ -80,14 +80,13 @@ public class WorkspaceScope {
      */
     public void requireManage(App workspace) {
         GatewayUserPrincipal actor = principal();
-        if (actor != null && (isGlobalAdmin(actor)
-                || (actor.getRole() == Role.TENANT_ADMIN && sameOrg(actor, workspace))
-                || hasWorkspaceRole(actor, workspace, WorkspaceRole.WORKSPACE_ADMIN))) {
-            observe("workspace.manage", actor, workspace, io.illg.gateway.core.grant.Role.ADMIN, true);
-            return;
-        }
         if (actor != null) {
-            observe("workspace.manage", actor, workspace, io.illg.gateway.core.grant.Role.ADMIN, false);
+            boolean oldAllowed = isGlobalAdmin(actor)
+                    || (actor.getRole() == Role.TENANT_ADMIN && sameOrg(actor, workspace))
+                    || hasWorkspaceRole(actor, workspace, WorkspaceRole.WORKSPACE_ADMIN);
+            if (decide("workspace.manage", actor, workspace, io.illg.gateway.core.grant.Role.ADMIN, oldAllowed)) {
+                return;
+            }
         }
         throw forbidden("not allowed to manage workspace " + workspace.getId());
     }
@@ -98,34 +97,35 @@ public class WorkspaceScope {
      */
     public void requireUse(App workspace) {
         GatewayUserPrincipal actor = principal();
-        if (actor != null && (isGlobalAdmin(actor)
-                || (actor.getRole() == Role.TENANT_ADMIN && sameOrg(actor, workspace))
-                || membership(actor, workspace).isPresent())) {
-            observe("workspace.use", actor, workspace, io.illg.gateway.core.grant.Role.DEVELOPER, true);
-            return;
-        }
         if (actor != null) {
-            observe("workspace.use", actor, workspace, io.illg.gateway.core.grant.Role.DEVELOPER, false);
+            boolean oldAllowed = isGlobalAdmin(actor)
+                    || (actor.getRole() == Role.TENANT_ADMIN && sameOrg(actor, workspace))
+                    || membership(actor, workspace).isPresent();
+            if (decide("workspace.use", actor, workspace, io.illg.gateway.core.grant.Role.DEVELOPER, oldAllowed)) {
+                return;
+            }
         }
         throw forbidden("not allowed to create keys in workspace " + workspace.getId());
     }
 
     /**
-     * CORE-2b: the shadow hook — the OLD decision above has already been made; the new model
-     * computes the same question and only compares. Double wall: ShadowAuthz swallows its own
-     * exceptions, and this wrapper swallows again, so a comparator broken in ANY way cannot
-     * affect a request (the pin: a throwing comparator leaves every authorization test passing).
-     * The required-role argument is the CORE-2b mapping hypothesis (visible=VIEWER,
-     * use=DEVELOPER, manage=ADMIN).
+     * CORE-3b: the decision seam. The OLD rule is evaluated above and passed in; which model's
+     * answer governs the request is ShadowAuthz's choice ({@code illg.authz.core.decides},
+     * default false = the old answer comes straight back and the new model only compares -
+     * byte-identical to the CORE-2b shadow). The outer wall stands EITHER way: if the seam
+     * itself throws - which its own contract already forbids - the old decision is served, so
+     * a broken bridge can never break a request. The required-role argument is the mapping
+     * hypothesis (visible=VIEWER, use=DEVELOPER, manage=ADMIN).
      */
-    private void observe(String gate, GatewayUserPrincipal actor, App workspace,
-                         io.illg.gateway.core.grant.Role required, boolean oldAllowed) {
+    private boolean decide(String gate, GatewayUserPrincipal actor, App workspace,
+                           io.illg.gateway.core.grant.Role required, boolean oldAllowed) {
         try {
-            shadow.compare(gate, actor.getAccountId(),
+            return shadow.decide(gate, actor.getAccountId(),
                     io.illg.gateway.core.shadow.ShadowAuthz.TargetKind.WORKSPACE,
                     workspace.getId(), required, oldAllowed);
         } catch (Throwable ignored) {
-            // the shadow can never affect a request - even a comparator that throws outright
+            // the bridge can never break a request - even a seam that throws outright
+            return oldAllowed;
         }
     }
 

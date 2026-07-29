@@ -56,7 +56,7 @@ class ShadowNeverAffectsRequestTest {
         @Bean
         @Primary
         ShadowAuthz brokenShadowAuthz(CoreStore store, MeterRegistry meters) {
-            return new ShadowAuthz(store, meters, true) {
+            return new ShadowAuthz(store, meters, true, false) {
                 @Override
                 public Outcome compare(String gate, UUID accountId, TargetKind targetKind,
                                        UUID targetId, io.illg.gateway.core.grant.Role required,

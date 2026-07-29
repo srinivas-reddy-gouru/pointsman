@@ -16,14 +16,25 @@ import org.springframework.stereotype.Component;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * The shadow authorization comparator. Called from the old model's gates AFTER they decide;
- * computes the new model's answer for the same question and compares. The old check has
- * already decided by the time this runs - nothing here can change a response.
+ * The shadow authorization comparator (CORE-2b) and, since CORE-3b, the DECISION SEAM the old
+ * gates route through. Two modes, chosen by {@code illg.authz.core.decides} (default false):
+ *
+ * <ul>
+ *   <li><b>Flag off (default):</b> the OLD check decides, exactly as before the flip; the new
+ *       model only computes and compares ({@link #compare}). Byte-identical to CORE-2b.</li>
+ *   <li><b>Flag on:</b> the NEW model decides wherever it can compare; the old answer becomes
+ *       the reversed shadow, counted on the same comparison counters, disagreements WARNed
+ *       with the decider named. A NOT_COMPARABLE evaluation (unprojected principal or scope)
+ *       or ANY internal failure FALLS BACK to the old decision - counted per gate and reason
+ *       on {@code illg.authz.core.fallback}, never silent, and summarised at shutdown.</li>
+ * </ul>
  *
  * <p>The required-role mapping the call sites use is itself a HYPOTHESIS, recorded here:
  * requireVisible compares against VIEWER, requireUse against DEVELOPER, requireManage against
@@ -31,16 +42,15 @@ import java.util.concurrent.atomic.AtomicLong;
  * OWNER at the root, which is on every path. A disagreement indicts one of these mappings or
  * one of V25's, and is characterised rather than fixed.
  *
- * <p>Old-world identifiers are bridged by recomputing V25's derivation (md5 of a seed string,
- * taken as the UUID bytes - identical to Postgres CAST(md5(...) AS uuid)): principals reuse
- * the account id, org scopes derive from 'scope:org:<id>', workspace scopes from
- * 'scope:app:<id>'.
+ * <p>Old-world identifiers are bridged by recomputing V25's derivation through the ONE shared
+ * Java source ({@link io.illg.gateway.core.store.Derivation}): principals reuse the account
+ * id, org scopes derive from 'scope:org:&lt;id&gt;', workspace scopes from 'scope:app:&lt;id&gt;'.
  *
- * <p>Every exception is swallowed HERE, and call sites wrap again (the double wall). A flag
- * (illg.shadow.authz.enabled, default true) turns the whole thing off without a deployment.
- * Agreements are counted, never logged individually; disagreements get one structured WARN
- * carrying gate, principal, scope, required role, and both answers. A summary line is logged
- * once at shutdown, which is what makes the estate's own run readable as an experiment.
+ * <p>THE ABSOLUTE PROPERTY SURVIVES THE FLIP: no failure in here may ever break a request.
+ * {@link #compare} swallows everything (and call sites wrap again - the double wall);
+ * {@link #decide} converts every internal failure into a counted fallback to the old answer.
+ * {@code illg.shadow.authz.enabled} (default true) silences only the flag-off comparison
+ * path; it does not affect the decision path, which the decides flag alone governs.
  */
 @Component
 public class ShadowAuthz {
@@ -52,8 +62,15 @@ public class ShadowAuthz {
     /** Which old-world table the target id lives in - decides the scope-id derivation. */
     public enum TargetKind { ORG, WORKSPACE }
 
+    /** One evaluation of the new model: can it compare, and if so what does it answer. */
+    record Evaluation(boolean comparable, boolean allowed) {
+        static final Evaluation NOT_COMPARABLE = new Evaluation(false, false);
+    }
+
     private final CoreStore store;
+    private final MeterRegistry meters;
     private final boolean enabled;
+    private final boolean coreDecides;
     private final Counter agree;
     private final Counter disagree;
     private final Counter notComparable;
@@ -62,15 +79,58 @@ public class ShadowAuthz {
     private final AtomicLong disagreeCount = new AtomicLong();
     private final AtomicLong notComparableCount = new AtomicLong();
     private final AtomicLong errorCount = new AtomicLong();
+    private final Map<String, AtomicLong> fallbackTally = new ConcurrentHashMap<>();
 
     public ShadowAuthz(CoreStore store, MeterRegistry meters,
-                       @Value("${illg.shadow.authz.enabled:true}") boolean enabled) {
+                       @Value("${illg.shadow.authz.enabled:true}") boolean enabled,
+                       @Value("${illg.authz.core.decides:false}") boolean coreDecides) {
         this.store = store;
+        this.meters = meters;
         this.enabled = enabled;
+        this.coreDecides = coreDecides;
         this.agree = meters.counter("illg.shadow.authz.comparisons", "outcome", "agree");
         this.disagree = meters.counter("illg.shadow.authz.comparisons", "outcome", "disagree");
         this.notComparable = meters.counter("illg.shadow.authz.comparisons", "outcome", "not_comparable");
         this.error = meters.counter("illg.shadow.authz.comparisons", "outcome", "error");
+    }
+
+    /**
+     * CORE-3b: the one decision seam the gates call. Returns the answer the request must obey.
+     * Flag off: the old decision stands and the new model only compares. Flag on: the new
+     * model decides when comparable; otherwise the OLD decision is served as a counted
+     * fallback. NEVER throws - an internal failure while deciding is itself a counted
+     * fallback, so a broken bridge degrades to exactly the pre-flip behaviour.
+     */
+    public boolean decide(String gate, UUID accountId, TargetKind targetKind, UUID targetId,
+                          Role required, boolean oldAllowed) {
+        if (!coreDecides) {
+            compare(gate, accountId, targetKind, targetId, required, oldAllowed);
+            return oldAllowed;
+        }
+        try {
+            Evaluation eval = evaluate(accountId, targetKind, targetId, required);
+            if (!eval.comparable()) {
+                notComparable.increment();
+                notComparableCount.incrementAndGet();
+                fallback(gate, "not_comparable");
+                return oldAllowed;
+            }
+            if (eval.allowed() == oldAllowed) {
+                agree.increment();
+                agreeCount.incrementAndGet();
+            } else {
+                disagree.increment();
+                disagreeCount.incrementAndGet();
+                log.warn("authz flip DISAGREE (core decides) gate={} principal={} scope={} required={} old={} new={}",
+                        gate, accountId, deriveScopeId(targetKind, targetId), required, oldAllowed, eval.allowed());
+            }
+            return eval.allowed();
+        } catch (Throwable t) {
+            error.increment();
+            errorCount.incrementAndGet();
+            fallback(gate, "error");
+            return oldAllowed;
+        }
     }
 
     /**
@@ -84,23 +144,13 @@ public class ShadowAuthz {
             return Outcome.NOT_COMPARABLE;
         }
         try {
-            Optional<PrincipalRef> principal = store.findPrincipal(accountId);
-            if (principal.isEmpty()) {
+            Evaluation eval = evaluate(accountId, targetKind, targetId, required);
+            if (!eval.comparable()) {
                 notComparable.increment();
                 notComparableCount.incrementAndGet();
                 return Outcome.NOT_COMPARABLE;
             }
-            UUID scopeId = deriveScopeId(targetKind, targetId);
-            Optional<ScopePath> path = store.loadPath(scopeId);
-            if (path.isEmpty()) {
-                notComparable.increment();
-                notComparableCount.incrementAndGet();
-                return Outcome.NOT_COMPARABLE;
-            }
-            Instant at = now();
-            List<Grant> grants = store.aliveGrantsFor(accountId, at);
-            boolean newAllowed = Authz.allow(principal.get(), grants, path.get(), required, at);
-            if (newAllowed == oldAllowed) {
+            if (eval.allowed() == oldAllowed) {
                 agree.increment();
                 agreeCount.incrementAndGet();
                 return Outcome.AGREE;
@@ -108,7 +158,7 @@ public class ShadowAuthz {
             disagree.increment();
             disagreeCount.incrementAndGet();
             log.warn("shadow authz DISAGREE gate={} principal={} scope={} required={} old={} new={}",
-                    gate, accountId, scopeId, required, oldAllowed, newAllowed);
+                    gate, accountId, deriveScopeId(targetKind, targetId), required, oldAllowed, eval.allowed());
             return Outcome.DISAGREE;
         } catch (Throwable t) {
             // the absolute property: the shadow can never affect a request
@@ -118,11 +168,38 @@ public class ShadowAuthz {
         }
     }
 
+    /**
+     * The new model's answer for one gate question. Throws freely on internal failure - BOTH
+     * callers wrap it ({@link #compare} counts ERROR, {@link #decide} counts a fallback).
+     * Protected as the designed test seam: the flip's error-fallback pin overrides this to
+     * throw, exactly as CORE-2b's licence pin overrode {@link #compare}.
+     */
+    protected Evaluation evaluate(UUID accountId, TargetKind targetKind, UUID targetId, Role required) {
+        Optional<PrincipalRef> principal = store.findPrincipal(accountId);
+        if (principal.isEmpty()) {
+            return Evaluation.NOT_COMPARABLE;
+        }
+        UUID scopeId = deriveScopeId(targetKind, targetId);
+        Optional<ScopePath> path = store.loadPath(scopeId);
+        if (path.isEmpty()) {
+            return Evaluation.NOT_COMPARABLE;
+        }
+        Instant at = now();
+        List<Grant> grants = store.aliveGrantsFor(accountId, at);
+        return new Evaluation(true, Authz.allow(principal.get(), grants, path.get(), required, at));
+    }
+
     /** V25's derivation, recomputed - delegated to the ONE shared Java source (CORE-3a). */
     static UUID deriveScopeId(TargetKind kind, UUID sourceId) {
         return kind == TargetKind.ORG
                 ? io.illg.gateway.core.store.Derivation.orgScopeId(sourceId)
                 : io.illg.gateway.core.store.Derivation.appScopeId(sourceId);
+    }
+
+    /** Counted, never silent: a metric per (gate, reason) plus the shutdown tally line. */
+    private void fallback(String gate, String reason) {
+        meters.counter("illg.authz.core.fallback", "gate", gate, "reason", reason).increment();
+        fallbackTally.computeIfAbsent(gate + "/" + reason, k -> new AtomicLong()).incrementAndGet();
     }
 
     /** Overridable seam for tests; production reads the wall clock once per comparison. */
@@ -133,7 +210,8 @@ public class ShadowAuthz {
     /** The estate's own run, readable as an experiment: one summary line at context close. */
     @PreDestroy
     void logTallies() {
-        log.info("shadow authz tallies: agree={} disagree={} not_comparable={} error={}",
-                agreeCount.get(), disagreeCount.get(), notComparableCount.get(), errorCount.get());
+        log.info("shadow authz tallies: agree={} disagree={} not_comparable={} error={} fallbacks={}",
+                agreeCount.get(), disagreeCount.get(), notComparableCount.get(), errorCount.get(),
+                fallbackTally.isEmpty() ? "none" : fallbackTally);
     }
 }
