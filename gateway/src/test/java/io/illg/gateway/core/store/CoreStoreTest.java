@@ -66,10 +66,28 @@ class CoreStoreTest {
     @Autowired
     EntityManagerFactory emf;
 
+    @Autowired
+    javax.sql.DataSource dataSource;
+
+    org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    @org.junit.jupiter.api.BeforeEach
+    void jdbc() {
+        jdbc = new org.springframework.jdbc.core.JdbcTemplate(dataSource);
+    }
+
     private record Tree(ScopeRef root, ScopeRef apple, ScopeRef health, ScopeRef summarizer) { }
 
+    /** V25 seeds the platform root at migration time, so every PG context now boots into a
+     *  world that already has one - the fixture uses it rather than creating a second
+     *  (CORE-2a conscious amendment: the projection changed the starting world). */
+    private ScopeRef seededRoot() {
+        UUID rootId = jdbc.queryForObject("select id from scopes where kind = 'PLATFORM'", UUID.class);
+        return store.findScope(rootId).orElseThrow();
+    }
+
     private Tree tree() {
-        ScopeRef root = store.createRoot("Platform", "platform", null, AT);
+        ScopeRef root = seededRoot();
         ScopeRef apple = store.createScope(root.id(), ScopeRef.Kind.TENANT, "Apple", "apple", null, AT);
         ScopeRef health = store.createScope(apple.id(), ScopeRef.Kind.GROUP, "Health", "health", null, AT);
         ScopeRef summarizer = store.createScope(health.id(), ScopeRef.Kind.GROUP, "Summarizer", "summarizer", null, AT);
@@ -134,7 +152,7 @@ class CoreStoreTest {
     @Test
     @DisplayName("there is exactly one platform root, ever - app wall, index backstop")
     void singlePlatformRootEnforced() {
-        store.createRoot("Platform", "platform", null, AT);
+        // the V25-seeded root is the one that already exists
         assertThatThrownBy(() -> store.createRoot("Another", "platform-2", null, AT))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("already exists");
