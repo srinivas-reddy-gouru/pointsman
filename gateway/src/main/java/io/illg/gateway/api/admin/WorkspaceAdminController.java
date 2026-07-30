@@ -1,9 +1,11 @@
 package io.illg.gateway.api.admin;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import io.illg.gateway.core.shadow.ShadowAuthz.TargetKind;
 import io.illg.gateway.identity.App;
 import io.illg.gateway.identity.ApiKeyRepository;
 import io.illg.gateway.identity.IdentityAdminService;
+import io.illg.gateway.tenancy.ControlPlaneAuthz;
 import io.illg.gateway.tenancy.WorkspaceMembership;
 import io.illg.gateway.tenancy.WorkspaceMembershipService;
 import io.illg.gateway.tenancy.WorkspaceRole;
@@ -15,7 +17,6 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
-import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -57,11 +58,14 @@ public class WorkspaceAdminController {
     private final ApiKeyRepository apiKeys;
     private final io.illg.gateway.identity.LimitClamp limitClamp;
     private final io.illg.gateway.tenancy.BudgetRollupReader rollupReader;
+    private final ControlPlaneAuthz authz;
 
     public WorkspaceAdminController(IdentityAdminService identityAdmin, WorkspaceScope workspaceScope,
                                     WorkspaceMembershipService members, ApiKeyRepository apiKeys,
                                     io.illg.gateway.identity.LimitClamp limitClamp,
-                                    io.illg.gateway.tenancy.BudgetRollupReader rollupReader) {
+                                    io.illg.gateway.tenancy.BudgetRollupReader rollupReader,
+                                    ControlPlaneAuthz authz) {
+        this.authz = authz;
         this.identityAdmin = identityAdmin;
         this.workspaceScope = workspaceScope;
         this.members = members;
@@ -77,9 +81,10 @@ public class WorkspaceAdminController {
 
     @PostMapping("/organizations/{orgId}/apps")
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasRole('ADMIN') or "
-            + "(hasRole('TENANT_ADMIN') and authentication.principal.orgId == #orgId)")
     public AppResponse createApp(@PathVariable UUID orgId, @Valid @RequestBody CreateAppRequest request) {
+        authz.requireAtLeast("workspace.apps", TargetKind.ORG, orgId,
+                io.illg.gateway.core.grant.Role.ADMIN,
+                authz.oldOwnOrgRule(orgId, io.illg.gateway.tenancy.Role.TENANT_ADMIN));
         return AppResponse.from(identityAdmin.createApp(orgId, request.name(),
                 new IdentityAdminService.LimitSpec(null, null, request.maxBudget(), null, null)));
     }
@@ -89,14 +94,16 @@ public class WorkspaceAdminController {
     private static final Map<String, String> APP_SORT = Map.of("name", "name", "created_at", "createdAt");
 
     @GetMapping("/organizations/{orgId}/apps")
-    @PreAuthorize("hasRole('ADMIN') or "
-            + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #orgId)")
     public PageResponse<AppResponse> listApps(
             @PathVariable UUID orgId,
             @RequestParam(required = false) String search,
             @RequestParam(required = false) String sort,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "" + AdminPaging.DEFAULT_PAGE_SIZE) int size) {
+        authz.requireAtLeast("workspace.apps", TargetKind.ORG, orgId,
+                io.illg.gateway.core.grant.Role.VIEWER,
+                authz.oldOwnOrgRule(orgId, io.illg.gateway.tenancy.Role.TENANT_ADMIN,
+                        io.illg.gateway.tenancy.Role.VIEWER));
         Pageable pageable = AdminPaging.of(page, size, sort, APP_SORT,
                 Sort.by(Sort.Direction.DESC, "createdAt"));
         Page<App> result = identityAdmin.pageApps(orgId, search, pageable);

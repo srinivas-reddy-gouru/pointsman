@@ -1,8 +1,11 @@
 package io.illg.gateway.api.admin;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import io.illg.gateway.core.shadow.ShadowAuthz.TargetKind;
 import io.illg.gateway.tenancy.AdminException;
+import io.illg.gateway.tenancy.ControlPlaneAuthz;
 import io.illg.gateway.tenancy.GatewayUserPrincipal;
+import io.illg.gateway.tenancy.Role;
 import io.illg.gateway.tenancy.UsageEvent;
 import io.illg.gateway.tenancy.UsageEventRepository;
 import org.springframework.data.domain.Page;
@@ -44,9 +47,11 @@ public class ObserveController {
     static final int DEFAULT_PAGE_SIZE = 25;
 
     private final UsageEventRepository usageEvents;
+    private final ControlPlaneAuthz authz;
 
-    public ObserveController(UsageEventRepository usageEvents) {
+    public ObserveController(UsageEventRepository usageEvents, ControlPlaneAuthz authz) {
         this.usageEvents = usageEvents;
+        this.authz = authz;
     }
 
     /**
@@ -56,8 +61,6 @@ public class ObserveController {
      * ({@code success} = status &lt; 400, {@code failure} = status &gt;= 400).
      */
     @GetMapping("/requests")
-    @PreAuthorize("hasRole('ADMIN') or "
-            + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #org)")
     public RequestPageResponse listRequests(
             @RequestParam UUID org,
             @RequestParam(required = false) Instant from,
@@ -67,6 +70,9 @@ public class ObserveController {
             @RequestParam(required = false) String outcome,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "" + DEFAULT_PAGE_SIZE) int size) {
+        authz.requireAtLeast("observe.requests", TargetKind.ORG, org,
+                io.illg.gateway.core.grant.Role.VIEWER,
+                authz.oldOwnOrgRule(org, Role.TENANT_ADMIN, Role.VIEWER));
         int boundedPage = Math.max(0, page);
         int boundedSize = Math.min(Math.max(1, size), MAX_PAGE_SIZE);
         // sentinel time bounds: the query's range is unconditional (see pageForOrg's note)

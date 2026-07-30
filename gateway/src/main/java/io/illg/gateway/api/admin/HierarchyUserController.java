@@ -4,7 +4,9 @@ import io.illg.gateway.identity.ApiKey;
 import io.illg.gateway.identity.App;
 import io.illg.gateway.identity.IdentityAdminService;
 import io.illg.gateway.identity.User;
+import io.illg.gateway.core.shadow.ShadowAuthz.TargetKind;
 import io.illg.gateway.tenancy.AdminException;
+import io.illg.gateway.tenancy.ControlPlaneAuthz;
 import io.illg.gateway.tenancy.GatewayUserPrincipal;
 import io.illg.gateway.tenancy.Role;
 import io.illg.gateway.tenancy.WorkspaceScope;
@@ -56,14 +58,17 @@ public class HierarchyUserController {
 
     private final io.illg.gateway.identity.LimitClamp limitClamp;
     private final io.illg.gateway.tenancy.BudgetRollupReader rollupReader;
+    private final ControlPlaneAuthz authz;
 
     public HierarchyUserController(IdentityAdminService identityAdmin, WorkspaceScope workspaceScope,
                                    io.illg.gateway.identity.LimitClamp limitClamp,
-                                   io.illg.gateway.tenancy.BudgetRollupReader rollupReader) {
+                                   io.illg.gateway.tenancy.BudgetRollupReader rollupReader,
+                                   ControlPlaneAuthz authz) {
         this.identityAdmin = identityAdmin;
         this.workspaceScope = workspaceScope;
         this.limitClamp = limitClamp;
         this.rollupReader = rollupReader;
+        this.authz = authz;
     }
 
     // ── Users under an app (id-probed → 404-as-missing FIRST) ────────────────────
@@ -95,14 +100,15 @@ public class HierarchyUserController {
     // ── Users under an org (path-scoped → 403 on mismatch) ───────────────────────
 
     @GetMapping("/organizations/{orgId}/users")
-    @PreAuthorize("hasRole('ADMIN') or "
-            + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #orgId)")
     public PageResponse<HierarchyUserResponse> listOrgUsers(
             @PathVariable UUID orgId,
             @RequestParam(required = false) String search,
             @RequestParam(required = false) String sort,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "" + AdminPaging.DEFAULT_PAGE_SIZE) int size) {
+        authz.requireAtLeast("hierarchy.users", TargetKind.ORG, orgId,
+                io.illg.gateway.core.grant.Role.VIEWER,
+                authz.oldOwnOrgRule(orgId, Role.TENANT_ADMIN, Role.VIEWER));
         Pageable pageable = AdminPaging.of(page, size, sort, USER_SORT, Sort.by(Sort.Direction.DESC, "createdAt"));
         Page<User> result = identityAdmin.pageUsersByOrg(orgId, search, pageable);
         List<User> content = result.getContent();

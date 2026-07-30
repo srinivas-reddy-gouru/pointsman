@@ -2,11 +2,13 @@ package io.illg.gateway.api.admin;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.illg.gateway.api.admin.AnalyticsQueryService.Bucket;
+import io.illg.gateway.core.shadow.ShadowAuthz.TargetKind;
 import io.illg.gateway.api.admin.AnalyticsQueryService.CacheStats;
 import io.illg.gateway.api.admin.AnalyticsQueryService.ErrorCount;
 import io.illg.gateway.api.admin.AnalyticsQueryService.GroupRow;
 import io.illg.gateway.api.admin.AnalyticsQueryService.Totals;
-import org.springframework.security.access.prepost.PreAuthorize;
+import io.illg.gateway.tenancy.ControlPlaneAuthz;
+import io.illg.gateway.tenancy.Role;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -30,13 +32,14 @@ import java.util.UUID;
 @RequestMapping("/admin/observe/analytics")
 public class ObserveAnalyticsController {
 
-    private static final String SCOPE = "hasRole('ADMIN') or "
-            + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #org)";
+    private static final String GATE = "observe.analytics";
 
     private final AnalyticsQueryService analytics;
+    private final ControlPlaneAuthz authz;
 
-    public ObserveAnalyticsController(AnalyticsQueryService analytics) {
+    public ObserveAnalyticsController(AnalyticsQueryService analytics, ControlPlaneAuthz authz) {
         this.analytics = analytics;
+        this.authz = authz;
     }
 
     /** {@code window}: 24h | 7d | 30d (default 24h). Bucket unit is server-chosen. */
@@ -53,9 +56,10 @@ public class ObserveAnalyticsController {
     }
 
     @GetMapping("/overview")
-    @PreAuthorize(SCOPE)
     public OverviewResponse overview(@RequestParam UUID org,
                                      @RequestParam(required = false) String window) {
+        authz.requireAtLeast(GATE, TargetKind.ORG, org, io.illg.gateway.core.grant.Role.VIEWER,
+                authz.oldOwnOrgRule(org, Role.TENANT_ADMIN, Role.VIEWER));
         Window w = Window.of(window);
         Totals t = analytics.totals(org, w.from());
         // B.1: the SAME-length window immediately before — the Stripe-card deltas' baseline.
@@ -74,10 +78,11 @@ public class ObserveAnalyticsController {
     }
 
     @GetMapping("/groupby")
-    @PreAuthorize(SCOPE)
     public List<GroupRowDto> groupBy(@RequestParam UUID org,
                                      @RequestParam(required = false) String window,
                                      @RequestParam(defaultValue = "model") String dimension) {
+        authz.requireAtLeast(GATE, TargetKind.ORG, org, io.illg.gateway.core.grant.Role.VIEWER,
+                authz.oldOwnOrgRule(org, Role.TENANT_ADMIN, Role.VIEWER));
         Window w = Window.of(window);
         var sparks = analytics.groupSparklines(org, w.from(), w.unit(), dimension);
         return analytics.groupBy(org, w.from(), dimension).stream()
@@ -86,9 +91,10 @@ public class ObserveAnalyticsController {
     }
 
     @GetMapping("/cache")
-    @PreAuthorize(SCOPE)
     public CacheResponse cache(@RequestParam UUID org,
                                @RequestParam(required = false) String window) {
+        authz.requireAtLeast(GATE, TargetKind.ORG, org, io.illg.gateway.core.grant.Role.VIEWER,
+                authz.oldOwnOrgRule(org, Role.TENANT_ADMIN, Role.VIEWER));
         Window w = Window.of(window);
         CacheStats c = analytics.cache(org, w.from(), w.unit());
         long total = c.hits() + c.misses();
@@ -102,9 +108,10 @@ public class ObserveAnalyticsController {
     }
 
     @GetMapping("/errors")
-    @PreAuthorize(SCOPE)
     public ErrorsResponse errors(@RequestParam UUID org,
                                  @RequestParam(required = false) String window) {
+        authz.requireAtLeast(GATE, TargetKind.ORG, org, io.illg.gateway.core.grant.Role.VIEWER,
+                authz.oldOwnOrgRule(org, Role.TENANT_ADMIN, Role.VIEWER));
         Window w = Window.of(window);
         List<SeriesPoint> series = analytics.overviewSeries(org, w.from(), w.unit())
                 .stream().map(SeriesPoint::from).toList();

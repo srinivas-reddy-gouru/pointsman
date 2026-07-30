@@ -6,6 +6,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -53,6 +54,29 @@ public class ControlPlaneAuthz {
     public boolean oldOperatorRule() {
         GatewayUserPrincipal actor = principal();
         return actor != null && actor.getRole() == Role.ADMIN;
+    }
+
+    /**
+     * The group-two (shape-two) old evaluation, preserved as written: the SpEL forms
+     * {@code hasRole('ADMIN') or ((hasRole(..) or ..) and authentication.principal.orgId == #org)}.
+     * The admitted org-scoped roles are passed explicitly, so each call site reads exactly as
+     * its annotation did (SpEL {@code ==} on UUIDs is {@code equals}, null-safe here via
+     * {@link Objects#equals}).
+     */
+    public boolean oldOwnOrgRule(UUID orgId, Role... admitted) {
+        GatewayUserPrincipal actor = principal();
+        if (actor == null) {
+            return false;
+        }
+        if (actor.getRole() == Role.ADMIN) {
+            return true;
+        }
+        for (Role role : admitted) {
+            if (actor.getRole() == role && Objects.equals(actor.getOrgId(), orgId)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Floor check refusing with the @PreAuthorize-identical 403 (permission_error). */

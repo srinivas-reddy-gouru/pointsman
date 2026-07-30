@@ -8,7 +8,6 @@ import io.illg.gateway.guardrail.settings.GuardrailTenantSettingsService;
 import io.illg.gateway.guardrail.settings.GuardrailTenantSettingsService.TenantWrite;
 import io.illg.gateway.tenancy.ControlPlaneAuthz;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -35,9 +34,6 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/admin/control")
 public class ControlController {
-
-    private static final String OWN_ORG = "hasRole('ADMIN') or "
-            + "(hasRole('TENANT_ADMIN') and authentication.principal.orgId == #org)";
 
     private final ControlEffectiveService effective;
     private final GuardrailSettingsService guardrails;
@@ -79,16 +75,20 @@ public class ControlController {
     public record TenantGuardrailRequest(boolean enabled, String mode, Map<String, Object> params) { }
 
     @GetMapping("/guardrails/tenant")
-    @PreAuthorize(OWN_ORG)
     public List<ControlEffectiveService.TenantRuleView> tenantView(@RequestParam("org") UUID org) {
+        authz.requireAtLeast("control.tenant-guardrails", TargetKind.ORG, org,
+                io.illg.gateway.core.grant.Role.ADMIN,
+                authz.oldOwnOrgRule(org, io.illg.gateway.tenancy.Role.TENANT_ADMIN));
         return effective.tenantGuardrails(org.toString());
     }
 
     @PutMapping("/guardrails/{ruleKey}/tenant")
-    @PreAuthorize(OWN_ORG)
     public ResponseEntity<Void> updateTenantGuardrail(@PathVariable("ruleKey") String ruleKey,
                                                       @RequestParam("org") UUID org,
                                                       @RequestBody TenantGuardrailRequest req) {
+        authz.requireAtLeast("control.tenant-guardrails", TargetKind.ORG, org,
+                io.illg.gateway.core.grant.Role.ADMIN,
+                authz.oldOwnOrgRule(org, io.illg.gateway.tenancy.Role.TENANT_ADMIN));
         tenantGuardrails.update(org, ruleKey, new TenantWrite(req.enabled(), req.mode(), req.params()));
         return ResponseEntity.noContent().build();
     }

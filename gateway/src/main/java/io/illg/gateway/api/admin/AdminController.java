@@ -135,9 +135,10 @@ public class AdminController {
 
     /** One org (breadcrumb name lookup). ADMIN, or a TENANT_ADMIN/VIEWER reading their OWN org. */
     @GetMapping("/organizations/{orgId}")
-    @PreAuthorize("hasRole('ADMIN') or "
-            + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #orgId)")
     public OrganizationResponse getOrganization(@PathVariable UUID orgId) {
+        authz.requireAtLeast("admin.org.read", TargetKind.ORG, orgId, Role.VIEWER,
+                authz.oldOwnOrgRule(orgId, io.illg.gateway.tenancy.Role.TENANT_ADMIN,
+                        io.illg.gateway.tenancy.Role.VIEWER));
         return OrganizationResponse.from(identityAdmin.getOrganization(orgId));
     }
 
@@ -175,10 +176,10 @@ public class AdminController {
     // tenant knob; decision_log is operator-capped; budget_rollup is display-only) and retention-b
     // added the ceiling, so a tenant governs only their own operational records, floor-and-
     // ceiling-bounded. Foreign orgs are REJECTED (403), never scoped down.
-    @PreAuthorize("hasRole('ADMIN') or "
-            + "(hasRole('TENANT_ADMIN') and authentication.principal.orgId == #orgId)")
     public OrganizationResponse updateOrganizationRetention(@PathVariable UUID orgId,
                                                             @RequestBody OrgRetentionRequest request) {
+        authz.requireAtLeast("admin.org.retention", TargetKind.ORG, orgId, Role.ADMIN,
+                authz.oldOwnOrgRule(orgId, io.illg.gateway.tenancy.Role.TENANT_ADMIN));
         return OrganizationResponse.from(identityAdmin.updateOrganizationRetention(orgId, request.retentionDays()));
     }
 
@@ -210,9 +211,11 @@ public class AdminController {
             @com.fasterxml.jackson.annotation.JsonProperty("guardrail_degraded_days") int guardrailDegradedDays) { }
 
     @GetMapping("/organizations/{orgId}/retention/effective")
-    @PreAuthorize("hasRole('ADMIN') or "
-            + "(hasRole('TENANT_ADMIN') and authentication.principal.orgId == #orgId)")
     public RetentionEffectiveResponse effectiveRetention(@PathVariable UUID orgId) {
+        // the old expression admits TENANT_ADMIN only - a read with an ADMIN floor, recorded
+        // in the inventory as a candidate post-migration correction, converted as it IS
+        authz.requireAtLeast("admin.org.retention", TargetKind.ORG, orgId, Role.ADMIN,
+                authz.oldOwnOrgRule(orgId, io.illg.gateway.tenancy.Role.TENANT_ADMIN));
         Integer configured = identityAdmin.getOrganization(orgId).getRetentionDays();
         int days = configured != null ? configured : retention.tenantDefaultDays();
         io.illg.gateway.retention.RetentionService.DecisionEffective decision =
@@ -227,9 +230,10 @@ public class AdminController {
 
     /** The org's set + effective limits (its only ceiling is the engine global). Same read scope as GET org. */
     @GetMapping("/organizations/{orgId}/effective-limits")
-    @PreAuthorize("hasRole('ADMIN') or "
-            + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #orgId)")
     public io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveOrgLimits(@PathVariable UUID orgId) {
+        authz.requireAtLeast("admin.org.read", TargetKind.ORG, orgId, Role.VIEWER,
+                authz.oldOwnOrgRule(orgId, io.illg.gateway.tenancy.Role.TENANT_ADMIN,
+                        io.illg.gateway.tenancy.Role.VIEWER));
         return identityAdmin.effectiveOrgLimits(orgId);
     }
 
@@ -237,10 +241,10 @@ public class AdminController {
 
     @PostMapping("/organizations/{orgId}/keys")
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasRole('ADMIN') or "
-            + "(hasRole('TENANT_ADMIN') and authentication.principal.orgId == #orgId)")
     public IssuedKeyResponse issueKey(@PathVariable UUID orgId,
                                       @RequestBody(required = false) IssueKeyRequest request) {
+        authz.requireAtLeast("admin.org.keys", TargetKind.ORG, orgId, Role.ADMIN,
+                authz.oldOwnOrgRule(orgId, io.illg.gateway.tenancy.Role.TENANT_ADMIN));
         IssueKeyRequest body = request == null ? IssueKeyRequest.empty() : request;
         IdentityAdminService.IssuedKey issued = identityAdmin.issueKey(body.toSpec(orgId));
         return IssuedKeyResponse.from(issued.key(), issued.rawKey());
@@ -250,14 +254,15 @@ public class AdminController {
     private static final Map<String, String> KEY_SORT = Map.of("created_at", "createdAt");
 
     @GetMapping("/organizations/{orgId}/keys")
-    @PreAuthorize("hasRole('ADMIN') or "
-            + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #orgId)")
     public PageResponse<KeyResponse> listKeys(
             @PathVariable UUID orgId,
             @RequestParam(required = false) String search,
             @RequestParam(required = false) String sort,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "" + AdminPaging.DEFAULT_PAGE_SIZE) int size) {
+        authz.requireAtLeast("admin.org.keys", TargetKind.ORG, orgId, Role.VIEWER,
+                authz.oldOwnOrgRule(orgId, io.illg.gateway.tenancy.Role.TENANT_ADMIN,
+                        io.illg.gateway.tenancy.Role.VIEWER));
         Pageable pageable = AdminPaging.of(page, size, sort, KEY_SORT,
                 Sort.by(Sort.Direction.DESC, "createdAt"));
         return PageResponse.of(identityAdmin.pageKeysByOrg(orgId, search, pageable), KeyResponse::from);
@@ -381,9 +386,10 @@ public class AdminController {
      * <p>Example: {@code GET /admin/usage?org=<uuid>}
      */
     @GetMapping("/usage")
-    @PreAuthorize("hasRole('ADMIN') or "
-            + "((hasRole('TENANT_ADMIN') or hasRole('VIEWER')) and authentication.principal.orgId == #org)")
     public IdentityAdminService.UsageSummary getUsage(@RequestParam UUID org) {
+        authz.requireAtLeast("admin.usage", TargetKind.ORG, org, Role.VIEWER,
+                authz.oldOwnOrgRule(org, io.illg.gateway.tenancy.Role.TENANT_ADMIN,
+                        io.illg.gateway.tenancy.Role.VIEWER));
         return identityAdmin.usageSummary(org);
     }
 

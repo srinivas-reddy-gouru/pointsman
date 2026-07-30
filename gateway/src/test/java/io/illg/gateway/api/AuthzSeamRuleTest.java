@@ -42,14 +42,22 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noMethods;
  */
 class AuthzSeamRuleTest {
 
-    /** Widened as each conversion group lands; unscoped when no @PreAuthorize remains. */
+    /** Widened as each conversion group lands; unscoped when no @PreAuthorize remains.
+     *  NOT yet here: AdminController and ObserveController (shape-three rows pending), and
+     *  HierarchyUserController (its user-tier handlers guard via body-level user-scope checks
+     *  the rule does not recognise yet - a named finding for the closing commit). */
     private static final List<String> CONVERTED_CONTROLLERS = List.of(
             "io.illg.gateway.registry.admin.RegistryAdminController",
             "io.illg.gateway.registry.admin.RegistryProviderAdminController",
             "io.illg.gateway.registry.admin.RegistryImportController",
-            "io.illg.gateway.api.admin.ObserveMetricsController");
+            "io.illg.gateway.api.admin.ObserveMetricsController",
+            "io.illg.gateway.api.admin.ObserveAnalyticsController",
+            "io.illg.gateway.api.admin.ControlController",
+            "io.illg.gateway.api.admin.WorkspaceAdminController");
 
     private static final String SEAM = "io.illg.gateway.tenancy.ControlPlaneAuthz";
+    /** The workspace gates ARE the seam too: requireVisible/Use/Manage route through decide (CORE-3b). */
+    private static final String WORKSPACE_SEAM = "io.illg.gateway.tenancy.WorkspaceScope";
 
     private static JavaClasses production;
 
@@ -83,8 +91,10 @@ class AuthzSeamRuleTest {
                 @Override
                 public void check(JavaMethod method, ConditionEvents events) {
                     boolean calls = method.getCallsFromSelf().stream().anyMatch(call ->
-                            SEAM.equals(call.getTargetOwner().getName())
-                                    && call.getTarget().getName().startsWith("requireAtLeast"));
+                            (SEAM.equals(call.getTargetOwner().getName())
+                                    && call.getTarget().getName().startsWith("requireAtLeast"))
+                                    || (WORKSPACE_SEAM.equals(call.getTargetOwner().getName())
+                                    && call.getTarget().getName().startsWith("require")));
                     if (!calls) {
                         events.add(SimpleConditionEvent.violated(method,
                                 method.getFullName() + " performs no authorization call - "
