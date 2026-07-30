@@ -2,6 +2,7 @@ package io.illg.gateway.guardrail.settings;
 
 import io.illg.gateway.guardrail.Guardrail;
 import io.illg.gateway.tenancy.AdminAuditor;
+import io.illg.gateway.tenancy.AdminException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -49,6 +50,7 @@ public class GuardrailTenantSettingsService {
 
     @Transactional
     public void update(UUID orgId, String ruleKey, TenantWrite write) {
+        refuseUnruledParams(ruleKey, write.params());
         String mode = GuardrailSettingsService.validateFacets(ruleNames, descriptorsByRule, ruleKey, write.mode(), write.params());
         GuardrailTenantSetting existing = repo.findById(new GuardrailTenantSetting.Key(orgId, ruleKey)).orElse(null);
         // the same secret-merge the global path applies (one rule, two write paths, one source)
@@ -72,6 +74,47 @@ public class GuardrailTenantSettingsService {
         detail.put("mode", mode);
         auditor.record("guardrail.tenant_settings.update", "guardrail_tenant_settings", orgId, detail);
         reloadAfterCommit();
+    }
+
+    /**
+     * Lying-control fix: refuse a TENANT write of a param whose composition direction is
+     * {@link io.illg.gateway.guardrail.ParamDescriptor.Clamp#UNRULED}.
+     *
+     * <p>An UNRULED param has no ruled way to combine a tenant value with the global one, so
+     * {@link GuardrailResolver} never composes it and the data plane reads the GLOBAL value
+     * forever. Before this check the write was validated, stored per organisation and echoed
+     * back on the tenant surface - a tenant admin configured a detection set, saw success, saw
+     * their value returned, and it changed nothing. Six params across five rules are affected:
+     * both PII rules' {@code types}, Azure's {@code categories} and {@code severity-threshold},
+     * and the Mistral and OpenAI moderation {@code categories}.
+     *
+     * <p><b>Why here and not in the shared validator.</b> The tenant path delegates its shape
+     * validation to {@link GuardrailSettingsService#validateFacets}, which the GLOBAL path calls
+     * too - and every one of these rules genuinely READS its global value. A refusal in the
+     * shared validator would break the write that works in order to fix the one that does not.
+     * The asymmetry is the point, so the check lives on the asymmetric path, ahead of the
+     * delegation.
+     *
+     * <p>An unknown {@code ruleKey} has no descriptors and falls through to the validator, which
+     * owns that message.
+     */
+    private void refuseUnruledParams(String ruleKey, Map<String, Object> params) {
+        if (params == null || params.isEmpty()) {
+            return;
+        }
+        List<String> refused = descriptorsByRule.getOrDefault(ruleKey, List.of()).stream()
+                .filter(d -> d.clamp() == io.illg.gateway.guardrail.ParamDescriptor.Clamp.UNRULED)
+                .map(io.illg.gateway.guardrail.ParamDescriptor::name)
+                .filter(params::containsKey)
+                .toList();
+        if (refused.isEmpty()) {
+            return;
+        }
+        throw AdminException.badRequest("'" + String.join("', '", refused) + "' cannot be set per "
+                + "organisation on '" + ruleKey + "': there is no ruled way to combine a tenant "
+                + "value with the operator's, so the gateway reads the global value. Accepting "
+                + "this write would report a change that never takes effect. Set enabled and mode "
+                + "here; ask the operator to change these.");
     }
 
     private void reloadAfterCommit() {

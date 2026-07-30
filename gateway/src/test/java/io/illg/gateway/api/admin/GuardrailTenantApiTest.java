@@ -47,6 +47,7 @@ class GuardrailTenantApiTest {
     @Autowired TestRestTemplate rest;
     @Autowired AdminAccountRepository users;
     @Autowired PasswordEncoder passwordEncoder;
+    @Autowired List<io.illg.gateway.guardrail.Guardrail> guardrails;
 
     @BeforeEach
     void seed() {
@@ -108,6 +109,84 @@ class GuardrailTenantApiTest {
         String near = effective.substring(idx, Math.min(effective.length(), idx + 600));
         assertThat(near).contains("NOT uncapped");
         assertThat(near).doesNotContain("0 = uncapped");
+    }
+
+    /**
+     * M-UNRULED-TENANT-REFUSED (structural). Driven by the DESCRIPTORS, not by a list of rule
+     * names: every param declaring the UNRULED clamp is refused on the TENANT path, so a rule
+     * added later with an UNRULED param is covered without editing this test.
+     *
+     * <p>Each value sent is SHAPE-VALID, so a 400 can only come from the refusal itself and not
+     * from the shape validator behind it. Mutation: drop the {@code refuseUnruledParams} call in
+     * {@code GuardrailTenantSettingsService.update} → the writes 204 → red.
+     */
+    @Test
+    @DisplayName("M-UNRULED-TENANT-REFUSED: every UNRULED param is refused on the tenant path")
+    void unruledParamsRefusedPerTenant() {
+        List<String> checked = new java.util.ArrayList<>();
+        for (io.illg.gateway.guardrail.Guardrail rule : guardrails) {
+            for (io.illg.gateway.guardrail.ParamDescriptor d : rule.paramDescriptors()) {
+                if (d.clamp() != io.illg.gateway.guardrail.ParamDescriptor.Clamp.UNRULED) {
+                    continue;
+                }
+                Map<String, Object> body = new java.util.LinkedHashMap<>();
+                body.put("enabled", true);
+                body.put("mode", "enforce");
+                body.put("params", Map.of(d.name(), shapeValidValue(d)));
+                var res = rest.withBasicAuth("admin", "pw").exchange(
+                        url("/admin/control/guardrails/" + rule.name() + "/tenant?org=" + ORG_A),
+                        HttpMethod.PUT, new HttpEntity<>(body), String.class);
+                assertThat(res.getStatusCode())
+                        .as("%s.%s is stored per org and never read — the write must refuse",
+                                rule.name(), d.name())
+                        .isEqualTo(HttpStatus.BAD_REQUEST);
+                assertThat(res.getBody()).as("the refusal names the param").contains(d.name());
+                checked.add(rule.name() + "." + d.name());
+            }
+        }
+        // the inventory the audit found: both PII rules' types, Azure's two, Mistral, OpenAI
+        assertThat(checked).as("an UNRULED param that stopped being reachable here is a finding")
+                .hasSize(6);
+    }
+
+    /**
+     * The asymmetry, pinned as its own fact: the GLOBAL write of the same param still works,
+     * because every one of these rules genuinely reads its global value. This is what a refusal
+     * placed in the shared validator would break — the pin exists so that mistake fails loudly
+     * rather than passing as "the lying control is fixed".
+     */
+    @Test
+    @DisplayName("M-UNRULED-GLOBAL-ACCEPTED: the same param is still writable globally")
+    void unruledParamsStillWritableGlobally() {
+        var res = rest.withBasicAuth("admin", "pw").exchange(
+                url("/admin/control/guardrails/pii"), HttpMethod.PUT,
+                new HttpEntity<>(Map.of("enabled", true, "mode", "enforce",
+                        "params", Map.of("types", List.of("EMAIL")))), String.class);
+        assertThat(res.getStatusCode()).as("the operator's write is read by the data plane")
+                .isIn(HttpStatus.NO_CONTENT, HttpStatus.OK);
+    }
+
+    /** A tenant write carrying only the facets it may set is unaffected by the refusal. */
+    @Test
+    @DisplayName("M-UNRULED-TENANT-REFUSED: enabled/mode-only tenant writes still succeed")
+    void tenantFacetWriteStillSucceeds() {
+        assertThat(putTenant("tenantA", ORG_A, Map.of("enabled", true, "mode", "monitor"))
+                .getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+    }
+
+    private static Object shapeValidValue(io.illg.gateway.guardrail.ParamDescriptor d) {
+        return switch (d.shape()) {
+            case STRING_SET -> List.of(firstMemberOr(d, "EMAIL"));
+            case BOUNDED_INT -> d.min() == null ? 0 : d.min();
+            case BOOL -> true;
+            case ENUM -> firstMemberOr(d, "block");
+            case URL -> "https://example.test/hook";
+            case STRING -> "x";
+        };
+    }
+
+    private static String firstMemberOr(io.illg.gateway.guardrail.ParamDescriptor d, String fallback) {
+        return d.members() == null || d.members().isEmpty() ? fallback : d.members().get(0);
     }
 
     private org.springframework.http.ResponseEntity<String> putTenant(String user, UUID org, Map<String, Object> body) {
