@@ -1,7 +1,6 @@
 package io.illg.gateway.api;
 
 import com.tngtech.archunit.base.DescribedPredicate;
-import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
@@ -18,54 +17,70 @@ import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.methods;
-import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
-import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noMethods;
+import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * CORE-4's real deliverable: the rule that makes finishing the migration inevitable. Every
- * request-handler method in a CONVERTED controller must call the authorization seam
- * (ControlPlaneAuthz.requireAtLeast / requireAtLeastOrNotFound) - so the standing hole where
- * somebody adds an endpoint next month, copies the shape of its neighbours, and quietly
- * skips authorization is CLOSED: under this rule, forgetting fails the build.
+ * CORE-4's real deliverable, now UNSCOPED: every request-handler method in EVERY controller
+ * must call the authorization seam, or carry an individually reasoned exclusion below. The
+ * standing hole this closes: somebody adds an endpoint next month, copies the shape of its
+ * neighbours, and quietly skips authorization - under this rule, forgetting fails the build.
+ * With this rule unscoped and zero {@code @PreAuthorize} remaining, items 1 and 5 of
+ * docs/platform/migration-plan.md's definition of done are enforced by the build.
  *
- * <p>The scope below names group one's fully-converted controllers. It WIDENS as each
- * conversion group lands (AdminController and ControlController join when groups two and
- * three complete them), and is UNSCOPED - every controller in the codebase - when
- * conversion is done, at which point migration-plan.md's items 1 and 5 are enforced
- * structurally. The companion rule pins the deletion half: a converted controller carries
- * no {@code @PreAuthorize}, class-level or method-level, ever again.
+ * <p>THE RULED SEAM DEFINITION: a call counts as the seam ONLY if it routes through
+ * ShadowAuthz.decide. ControlPlaneAuthz.requireAtLeast* does; WorkspaceScope.require* does
+ * (CORE-3b); UserScope.require* does (CORE-4 group three). Nothing else qualifies -
+ * recognising a guard that bypasses decide would green the build while producing no shadow
+ * evidence, exactly the hole this rule exists to find.
+ *
+ * <p>THE EXCLUSION LIST IS DELIBERATELY HEAVY: one entry per handler, each with its reason -
+ * never a wildcard, never a package pattern. A wildcard would silently cover whatever gets
+ * added to that package later; a named list forces the next person to write a reason down,
+ * which means somebody can disagree with it. Every entry here is an endpoint nobody is
+ * checking, and the companion test refuses stale entries so the list can only shrink
+ * honestly.
  */
 class AuthzSeamRuleTest {
 
-    /** Widened as each conversion group lands; unscoped when no @PreAuthorize remains.
-     *  After group three every controller carrying an annotation in the CORE-4 inventory is
-     *  here; the closing commit unscopes this list to every controller, and what fails IS the
-     *  remaining work - the rule is the inventory. */
-    private static final List<String> CONVERTED_CONTROLLERS = List.of(
-            "io.illg.gateway.registry.admin.RegistryAdminController",
-            "io.illg.gateway.registry.admin.RegistryProviderAdminController",
-            "io.illg.gateway.registry.admin.RegistryImportController",
-            "io.illg.gateway.api.admin.ObserveMetricsController",
-            "io.illg.gateway.api.admin.ObserveAnalyticsController",
-            "io.illg.gateway.api.admin.ControlController",
-            "io.illg.gateway.api.admin.WorkspaceAdminController",
-            "io.illg.gateway.api.admin.AdminController",
-            "io.illg.gateway.api.admin.ObserveController",
-            "io.illg.gateway.api.admin.HierarchyUserController");
-
-    /** THE RULED SEAM DEFINITION: a call counts as the seam ONLY if it routes through
-     *  ShadowAuthz.decide. ControlPlaneAuthz.requireAtLeast* does; WorkspaceScope.require*
-     *  does (CORE-3b); UserScope.require* does (group three). Nothing else qualifies -
-     *  recognising a guard that bypasses decide would green the build while producing no
-     *  shadow evidence, exactly the hole this rule exists to find. */
     private static final String SEAM = "io.illg.gateway.tenancy.ControlPlaneAuthz";
     private static final String WORKSPACE_SEAM = "io.illg.gateway.tenancy.WorkspaceScope";
     private static final String USER_SEAM = "io.illg.gateway.tenancy.UserScope";
+
+    /** Key: SimpleClassName.methodName. Value: WHY this handler carries no authorization call. */
+    private static final Map<String, String> EXCLUDED_HANDLERS = Map.ofEntries(
+            Map.entry("ChatCompletionsController.chatCompletions",
+                    "the /v1 data plane: API-key trust domain (ApiKeyAuthFilter), and data-plane "
+                            + "credential scoping is a separate later arc by the migration charter"),
+            Map.entry("ModelsController.listModels",
+                    "the /v1 data plane: the model catalog for API-key callers, same trust domain "
+                            + "and same charter exclusion as chat completions"),
+            Map.entry("ModelsController.getModel",
+                    "the /v1 data plane: single-model lookup, same reasoning as listModels"),
+            Map.entry("FeedbackController.feedback",
+                    "the /v1 data plane: reward ingestion correlated by decision_id, API-key trust "
+                            + "domain, charter-excluded with the rest of /v1"),
+            Map.entry("DiagnosticsController.threadInfo",
+                    "/internal: gated at the FILTER CHAIN (SecurityConfig: /internal/** requires "
+                            + "role ADMIN) - chain-level, deliberately outside the seam until the "
+                            + "data-plane arc decides /internal's future"),
+            Map.entry("CacheAdminController.invalidate",
+                    "/internal: same filter-chain ADMIN gate as DiagnosticsController"),
+            Map.entry("AdminAuthController.login",
+                    "authentication itself: reachable anonymously by design (permitAll) - it is "
+                            + "how a caller becomes authorized, so it cannot require authorization"),
+            Map.entry("AdminAuthController.me",
+                    "identity echo of the caller's OWN session - there is no target to authorize "
+                            + "against, and it must work for every authenticated role"),
+            Map.entry("AdminAuthController.logout",
+                    "terminates the caller's OWN session only - same no-target reasoning as me()"));
 
     private static JavaClasses production;
 
@@ -75,14 +90,6 @@ class AuthzSeamRuleTest {
                 .withImportOption(new ImportOption.DoNotIncludeTests())
                 .importPackages("io.illg.gateway");
     }
-
-    private static final DescribedPredicate<JavaClass> A_CONVERTED_CONTROLLER =
-            new DescribedPredicate<>("a converted controller") {
-                @Override
-                public boolean test(JavaClass clazz) {
-                    return CONVERTED_CONTROLLERS.contains(clazz.getName());
-                }
-            };
 
     private static final DescribedPredicate<JavaMethod> A_REQUEST_HANDLER =
             new DescribedPredicate<>("a request handler") {
@@ -94,45 +101,81 @@ class AuthzSeamRuleTest {
                 }
             };
 
-    private static final ArchCondition<JavaMethod> CALL_THE_AUTHORIZATION_SEAM =
-            new ArchCondition<>("call the authorization seam (ControlPlaneAuthz.requireAtLeast*)") {
+    private static String key(JavaMethod method) {
+        return method.getOwner().getSimpleName() + "." + method.getName();
+    }
+
+    private static boolean callsTheSeam(JavaMethod method) {
+        return method.getCallsFromSelf().stream().anyMatch(call ->
+                (SEAM.equals(call.getTargetOwner().getName())
+                        && call.getTarget().getName().startsWith("requireAtLeast"))
+                        || (WORKSPACE_SEAM.equals(call.getTargetOwner().getName())
+                        && call.getTarget().getName().startsWith("require"))
+                        || (USER_SEAM.equals(call.getTargetOwner().getName())
+                        && call.getTarget().getName().startsWith("require")));
+    }
+
+    private static final ArchCondition<JavaMethod> CALL_THE_SEAM_OR_BE_EXCLUDED =
+            new ArchCondition<>("call the authorization seam, or carry a reasoned exclusion") {
                 @Override
                 public void check(JavaMethod method, ConditionEvents events) {
-                    boolean calls = method.getCallsFromSelf().stream().anyMatch(call ->
-                            (SEAM.equals(call.getTargetOwner().getName())
-                                    && call.getTarget().getName().startsWith("requireAtLeast"))
-                                    || (WORKSPACE_SEAM.equals(call.getTargetOwner().getName())
-                                    && call.getTarget().getName().startsWith("require"))
-                                    || (USER_SEAM.equals(call.getTargetOwner().getName())
-                                    && call.getTarget().getName().startsWith("require")));
-                    if (!calls) {
+                    if (EXCLUDED_HANDLERS.containsKey(key(method))) {
+                        return;
+                    }
+                    if (!callsTheSeam(method)) {
                         events.add(SimpleConditionEvent.violated(method,
-                                method.getFullName() + " performs no authorization call - "
-                                        + "an endpoint nobody authorizes is an endpoint anybody can call"));
+                                method.getFullName() + " performs no authorization call and has "
+                                        + "no exclusion entry - an endpoint nobody authorizes is "
+                                        + "an endpoint anybody can call"));
                     }
                 }
             };
 
     @Test
-    void everyHandlerInAConvertedControllerCallsTheSeam() {
-        methods()
-                .that().areDeclaredInClassesThat(A_CONVERTED_CONTROLLER)
+    void everyHandlerEverywhereCallsTheSeamOrIsExcludedWithAReason() {
+        com.tngtech.archunit.lang.syntax.ArchRuleDefinition.methods()
+                .that().areDeclaredInClassesThat().areAnnotatedWith(RestController.class)
                 .and(A_REQUEST_HANDLER)
-                .should(CALL_THE_AUTHORIZATION_SEAM)
-                .because("a converted controller has no @PreAuthorize to fall back on, so a "
-                        + "handler that skips the seam is unprotected; this rule converts that "
-                        + "mistake from a review catch into a build failure")
+                .should(CALL_THE_SEAM_OR_BE_EXCLUDED)
+                .because("the migration's definition of done, item 5: every controller method "
+                        + "performs an authorization call, enforced by a rule rather than review")
                 .check(production);
     }
 
+    /** The exclusion list can only shrink honestly: an entry whose handler no longer exists,
+     *  or now calls the seam, is STALE and fails here - exemptions never outlive their reason. */
     @Test
-    void aConvertedControllerNeverCarriesPreAuthorizeAgain() {
-        noClasses().that(A_CONVERTED_CONTROLLER)
+    void everyExclusionEntryIsAliveAndStillNeeded() {
+        List<JavaMethod> handlers = production.stream()
+                .filter(c -> c.isAnnotatedWith(RestController.class))
+                .flatMap(c -> c.getMethods().stream())
+                .filter(A_REQUEST_HANDLER::test)
+                .toList();
+        Set<String> handlerKeys = handlers.stream().map(AuthzSeamRuleTest::key)
+                .collect(Collectors.toSet());
+        for (String excluded : EXCLUDED_HANDLERS.keySet()) {
+            assertThat(handlerKeys)
+                    .as("exclusion entry '%s' names a handler that no longer exists", excluded)
+                    .contains(excluded);
+        }
+        for (JavaMethod handler : handlers) {
+            if (EXCLUDED_HANDLERS.containsKey(key(handler)) && callsTheSeam(handler)) {
+                throw new AssertionError("exclusion entry '" + key(handler)
+                        + "' is stale: the handler now calls the seam - delete the entry");
+            }
+        }
+    }
+
+    @Test
+    void noControllerAnywhereCarriesPreAuthorize() {
+        com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses()
+                .that().areAnnotatedWith(RestController.class)
                 .should().beAnnotatedWith(PreAuthorize.class)
-                .because("the deletion rule: the old mechanism is removed in the same commit "
-                        + "that replaces it, and never comes back")
+                .because("definition of done, item 1: no @PreAuthorize anywhere - the deletion "
+                        + "rule made each replacement remove the old mechanism in the same commit")
                 .check(production);
-        noMethods().that().areDeclaredInClassesThat(A_CONVERTED_CONTROLLER)
+        com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noMethods()
+                .that().areDeclaredInClassesThat().areAnnotatedWith(RestController.class)
                 .should().beAnnotatedWith(PreAuthorize.class)
                 .because("same rule, method level")
                 .check(production);

@@ -3,6 +3,8 @@ package io.illg.gateway.api.admin;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.illg.gateway.api.admin.OpsConvergenceQueryService.Bucket;
 import io.illg.gateway.api.admin.OpsConvergenceQueryService.Granularity;
+import io.illg.gateway.core.shadow.ShadowAuthz.TargetKind;
+import io.illg.gateway.tenancy.ControlPlaneAuthz;
 import io.illg.gateway.tenancy.GatewayUserPrincipal;
 import io.illg.gateway.tenancy.Role;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -48,11 +50,13 @@ public class OpsConvergenceController {
     private final OpsConvergenceQueryService query;
     private final MeterRegistry meters;
     private final double sampleRate;
+    private final ControlPlaneAuthz authz;
 
-    public OpsConvergenceController(OpsConvergenceQueryService query, MeterRegistry meters,
+    public OpsConvergenceController(OpsConvergenceQueryService query, MeterRegistry meters, ControlPlaneAuthz authz,
                                     @Value("${illg.decision-log.sample-rate:1.0}") double sampleRate) {
         this.query = query;
         this.meters = meters;
+        this.authz = authz;
         this.sampleRate = sampleRate;
     }
 
@@ -66,7 +70,18 @@ public class OpsConvergenceController {
         Granularity granularity = boundedDays <= HOURLY_AT_OR_BELOW_DAYS ? Granularity.HOUR : Granularity.DAY;
         String task = taskType != null && !taskType.isBlank() ? taskType.trim() : null;
 
-        List<Bucket> items = query.aggregate(resolveOrgScope(org), task, granularity, boundedDays);
+        UUID orgScope = resolveOrgScope(org);
+        // CORE-4 closing: today this seam call is EVIDENCE, not the protection - the old
+        // evaluation admits any authenticated control-plane role, and the thing actually
+        // keeping tenants apart is the server-injected query scope (untouched; two mechanisms
+        // beat one). It becomes protection at the flip: a null resolved scope targets the
+        // ROOT with an ADMIN floor (the ruled degradation), refusing grantless principals.
+        authz.requireAtLeast("ops.convergence",
+                orgScope == null ? TargetKind.ROOT : TargetKind.ORG, orgScope,
+                orgScope == null ? io.illg.gateway.core.grant.Role.ADMIN
+                        : io.illg.gateway.core.grant.Role.VIEWER,
+                authz.oldAnyRoleRule(Role.ADMIN, Role.TENANT_ADMIN, Role.VIEWER));
+        List<Bucket> items = query.aggregate(orgScope, task, granularity, boundedDays);
         return new ConvergenceResponse(boundedDays, granularity.toString(), items,
                 new OpsDecisionController.Disclosures(sampleRate, droppedTotal()));
     }

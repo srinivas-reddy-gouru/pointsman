@@ -5,6 +5,8 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import io.illg.gateway.routing.bandit.BanditParameters;
 import io.illg.gateway.routing.bandit.BanditParametersRegistry;
 import io.illg.gateway.routing.bandit.ThompsonSampling.Beta;
+import io.illg.gateway.core.shadow.ShadowAuthz.TargetKind;
+import io.illg.gateway.tenancy.ControlPlaneAuthz;
 import io.illg.gateway.tenancy.GatewayUserPrincipal;
 import io.illg.gateway.tenancy.Role;
 import org.springframework.beans.factory.ObjectProvider;
@@ -60,11 +62,14 @@ public class BanditStateController {
      */
     private final ObjectProvider<BanditParametersRegistry> registryProvider;
     private final long pollIntervalMs;
+    private final ControlPlaneAuthz authz;
 
     public BanditStateController(ObjectProvider<BanditParametersRegistry> registryProvider,
-                                 @Value("${illg.bandit.params-poll-ms:10000}") long pollIntervalMs) {
+                                 @Value("${illg.bandit.params-poll-ms:10000}") long pollIntervalMs,
+                                 ControlPlaneAuthz authz) {
         this.registryProvider = registryProvider;
         this.pollIntervalMs = pollIntervalMs;
+        this.authz = authz;
     }
 
     @GetMapping("/state")
@@ -82,6 +87,16 @@ public class BanditStateController {
         }
 
         UUID scope = resolveOrgScope(org);
+        // CORE-4 closing: today this seam call is EVIDENCE, not the protection - the old
+        // evaluation admits any authenticated control-plane role, and the thing actually
+        // keeping tenants apart is the server-injected query scope (untouched; two mechanisms
+        // beat one). It becomes protection at the flip: a null resolved scope targets the
+        // ROOT with an ADMIN floor (the ruled degradation), refusing grantless principals.
+        authz.requireAtLeast("bandit.state",
+                scope == null ? TargetKind.ROOT : TargetKind.ORG, scope,
+                scope == null ? io.illg.gateway.core.grant.Role.ADMIN
+                        : io.illg.gateway.core.grant.Role.VIEWER,
+                authz.oldAnyRoleRule(Role.ADMIN, Role.TENANT_ADMIN, Role.VIEWER));
         String prefix = scope == null ? null : scope + ":";   // delimiter included — "a:" cannot match "ab:"
 
         List<Workload> workloads = new ArrayList<>();

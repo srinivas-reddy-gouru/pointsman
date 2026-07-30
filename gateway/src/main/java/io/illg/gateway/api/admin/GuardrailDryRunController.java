@@ -1,12 +1,10 @@
 package io.illg.gateway.api.admin;
 
 import io.illg.gateway.api.dto.ChatMessage;
-import io.illg.gateway.tenancy.GatewayUserPrincipal;
+import io.illg.gateway.core.shadow.ShadowAuthz.TargetKind;
+import io.illg.gateway.tenancy.ControlPlaneAuthz;
 import io.illg.gateway.tenancy.Role;
 import org.springframework.http.HttpStatus;
-import org.springframework.security.access.AccessDeniedException;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -26,9 +24,11 @@ import java.util.List;
 public class GuardrailDryRunController {
 
     private final GuardrailDryRunService service;
+    private final ControlPlaneAuthz authz;
 
-    public GuardrailDryRunController(GuardrailDryRunService service) {
+    public GuardrailDryRunController(GuardrailDryRunService service, ControlPlaneAuthz authz) {
         this.service = service;
+        this.authz = authz;
     }
 
     public record DryRunRequest(List<MessageBody> messages,
@@ -38,7 +38,15 @@ public class GuardrailDryRunController {
 
     @PostMapping("/dry-run")
     public GuardrailDryRunService.DryRunResponse dryRun(@RequestBody DryRunRequest body) {
-        requireAdmin();
+        // Operator-only NOT because tenants should not have this tool - they configure their
+        // own guardrails and need a way to check what their configuration does - but because
+        // the endpoint cannot answer their question yet: it evaluates the GLOBAL configuration
+        // only (the v1 ruling; the page's scope selector is wired to nothing). A tenant would
+        // see a trace of the global rules, miss their own tightenings, and trust a result that
+        // describes someone else's configuration - worse than no access. Tenant-scoped dry-run
+        // is scheduled work: docs/platform/migration-plan.md, immediately after the migration.
+        authz.requireAtLeast("guardrail.dry-run", TargetKind.ROOT, null,
+                io.illg.gateway.core.grant.Role.ADMIN, authz.oldOperatorRule());
         if (body == null || body.messages() == null || body.messages().isEmpty()
                 || body.messages().stream().anyMatch(m -> m.content() == null)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -50,15 +58,4 @@ public class GuardrailDryRunController {
         return service.run(messages, body.response_text());
     }
 
-    private static void requireAdmin() {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        GatewayUserPrincipal actor = auth != null
-                && auth.getPrincipal() instanceof GatewayUserPrincipal p ? p : null;
-        if (actor == null) {
-            throw new AccessDeniedException("unauthenticated");
-        }
-        if (actor.getRole() != Role.ADMIN) {
-            throw new AccessDeniedException("the dry run evaluates operator-global config");
-        }
-    }
 }

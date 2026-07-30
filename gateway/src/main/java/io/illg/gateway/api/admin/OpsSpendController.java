@@ -1,6 +1,8 @@
 package io.illg.gateway.api.admin;
 
 import io.illg.gateway.api.admin.OpsSpendQueryService.OpsSpendPage;
+import io.illg.gateway.core.shadow.ShadowAuthz.TargetKind;
+import io.illg.gateway.tenancy.ControlPlaneAuthz;
 import io.illg.gateway.tenancy.GatewayUserPrincipal;
 import io.illg.gateway.tenancy.Role;
 import org.springframework.security.access.AccessDeniedException;
@@ -36,9 +38,11 @@ public class OpsSpendController {
     private static final Set<String> SORTS = Set.of("util", "spend");
 
     private final OpsSpendQueryService query;
+    private final ControlPlaneAuthz authz;
 
-    public OpsSpendController(OpsSpendQueryService query) {
+    public OpsSpendController(OpsSpendQueryService query, ControlPlaneAuthz authz) {
         this.query = query;
+        this.authz = authz;
     }
 
     @GetMapping("/spend")
@@ -62,6 +66,16 @@ public class OpsSpendController {
         int boundedSize = Math.min(Math.max(1, size), AdminPaging.MAX_PAGE_SIZE);
 
         UUID orgScope = resolveOrgScope(org);
+        // CORE-4 closing: today this seam call is EVIDENCE, not the protection - the old
+        // evaluation admits any authenticated control-plane role, and the thing actually
+        // keeping tenants apart is the server-injected query scope (untouched; two mechanisms
+        // beat one). It becomes protection at the flip: a null resolved scope targets the
+        // ROOT with an ADMIN floor (the ruled degradation), refusing grantless principals.
+        authz.requireAtLeast("ops.spend",
+                orgScope == null ? TargetKind.ROOT : TargetKind.ORG, orgScope,
+                orgScope == null ? io.illg.gateway.core.grant.Role.ADMIN
+                        : io.illg.gateway.core.grant.Role.VIEWER,
+                authz.oldAnyRoleRule(Role.ADMIN, Role.TENANT_ADMIN, Role.VIEWER));
         return query.page(type, orgScope, f, s, search, boundedPage, boundedSize);
     }
 

@@ -1,10 +1,8 @@
 package io.illg.gateway.api.admin;
 
-import io.illg.gateway.tenancy.GatewayUserPrincipal;
+import io.illg.gateway.core.shadow.ShadowAuthz.TargetKind;
+import io.illg.gateway.tenancy.ControlPlaneAuthz;
 import io.illg.gateway.tenancy.Role;
-import org.springframework.security.access.AccessDeniedException;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -32,27 +30,19 @@ public class OpsGuardrailHealthController {
     static final int MAX_WINDOW_HOURS = 24 * 30;
 
     private final OpsGuardrailHealthService service;
+    private final ControlPlaneAuthz authz;
 
-    public OpsGuardrailHealthController(OpsGuardrailHealthService service) {
+    public OpsGuardrailHealthController(OpsGuardrailHealthService service, ControlPlaneAuthz authz) {
         this.service = service;
+        this.authz = authz;
     }
 
     @GetMapping("/guardrails/health")
     public OpsGuardrailHealthService.HealthResponse health(@RequestParam(defaultValue = "24") int hours) {
-        requireAdmin();
+        // GR-7a ruling preserved: operator-global surface, never summed per tenant.
+        authz.requireAtLeast("ops.guardrail-health", TargetKind.ROOT, null,
+                io.illg.gateway.core.grant.Role.ADMIN, authz.oldOperatorRule());
         return service.health(Math.min(Math.max(1, hours), MAX_WINDOW_HOURS));
     }
 
-    /** Operator-global surface: ADMIN only — reject, don't scope. */
-    private static void requireAdmin() {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        GatewayUserPrincipal actor = auth != null
-                && auth.getPrincipal() instanceof GatewayUserPrincipal p ? p : null;
-        if (actor == null) {
-            throw new AccessDeniedException("unauthenticated");
-        }
-        if (actor.getRole() != Role.ADMIN) {
-            throw new AccessDeniedException("guardrail health is an operator-global surface");
-        }
-    }
 }

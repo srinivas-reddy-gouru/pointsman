@@ -3,6 +3,8 @@ package io.illg.gateway.api.admin;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.illg.gateway.api.admin.OpsDecisionQueryService.DecisionPage;
 import io.illg.gateway.api.admin.OpsDecisionQueryService.DecisionRow;
+import io.illg.gateway.core.shadow.ShadowAuthz.TargetKind;
+import io.illg.gateway.tenancy.ControlPlaneAuthz;
 import io.illg.gateway.tenancy.GatewayUserPrincipal;
 import io.illg.gateway.tenancy.Role;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -46,11 +48,13 @@ public class OpsDecisionController {
     private final OpsDecisionQueryService query;
     private final MeterRegistry meters;
     private final double sampleRate;
+    private final ControlPlaneAuthz authz;
 
-    public OpsDecisionController(OpsDecisionQueryService query, MeterRegistry meters,
+    public OpsDecisionController(OpsDecisionQueryService query, MeterRegistry meters, ControlPlaneAuthz authz,
                                  @Value("${illg.decision-log.sample-rate:1.0}") double sampleRate) {
         this.query = query;
         this.meters = meters;
+        this.authz = authz;
         this.sampleRate = sampleRate;
     }
 
@@ -70,7 +74,18 @@ public class OpsDecisionController {
         int boundedPage = Math.max(0, page);
         int boundedSize = Math.min(Math.max(1, size), AdminPaging.MAX_PAGE_SIZE);
 
-        DecisionPage result = query.page(resolveOrgScope(org), prov, task, strat, boundedPage, boundedSize);
+        UUID orgScope = resolveOrgScope(org);
+        // CORE-4 closing: today this seam call is EVIDENCE, not the protection - the old
+        // evaluation admits any authenticated control-plane role, and the thing actually
+        // keeping tenants apart is the server-injected query scope (untouched; two mechanisms
+        // beat one). It becomes protection at the flip: a null resolved scope targets the
+        // ROOT with an ADMIN floor (the ruled degradation), refusing grantless principals.
+        authz.requireAtLeast("ops.decisions",
+                orgScope == null ? TargetKind.ROOT : TargetKind.ORG, orgScope,
+                orgScope == null ? io.illg.gateway.core.grant.Role.ADMIN
+                        : io.illg.gateway.core.grant.Role.VIEWER,
+                authz.oldAnyRoleRule(Role.ADMIN, Role.TENANT_ADMIN, Role.VIEWER));
+        DecisionPage result = query.page(orgScope, prov, task, strat, boundedPage, boundedSize);
         return new DecisionFeedResponse(result.items(), result.page(), result.size(),
                 result.totalItems(), result.totalPages(),
                 new Disclosures(sampleRate, droppedTotal()));

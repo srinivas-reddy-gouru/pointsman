@@ -64,9 +64,15 @@ public class ShadowAuthz {
      *  the source id is ignored - also the ruled degradation for a null owning org. */
     public enum TargetKind { ROOT, ORG, WORKSPACE }
 
-    /** One evaluation of the new model: can it compare, and if so what does it answer. */
-    record Evaluation(boolean comparable, boolean allowed) {
-        static final Evaluation NOT_COMPARABLE = new Evaluation(false, false);
+    /** One evaluation of the new model: can it compare, what does it answer, and - when it
+     *  cannot - WHY, as a coarse bounded reason ({@code missing_principal|missing_scope}). */
+    record Evaluation(boolean comparable, boolean allowed, String reason) {
+        static final Evaluation MISSING_PRINCIPAL = new Evaluation(false, false, "missing_principal");
+        static final Evaluation MISSING_SCOPE = new Evaluation(false, false, "missing_scope");
+
+        static Evaluation of(boolean allowed) {
+            return new Evaluation(true, allowed, null);
+        }
     }
 
     private final CoreStore store;
@@ -82,6 +88,7 @@ public class ShadowAuthz {
     private final AtomicLong notComparableCount = new AtomicLong();
     private final AtomicLong errorCount = new AtomicLong();
     private final Map<String, AtomicLong> fallbackTally = new ConcurrentHashMap<>();
+    private final Map<String, AtomicLong> notComparableTally = new ConcurrentHashMap<>();
 
     public ShadowAuthz(CoreStore store, MeterRegistry meters,
                        @Value("${illg.shadow.authz.enabled:true}") boolean enabled,
@@ -112,8 +119,7 @@ public class ShadowAuthz {
         try {
             Evaluation eval = evaluate(accountId, targetKind, targetId, required);
             if (!eval.comparable()) {
-                notComparable.increment();
-                notComparableCount.incrementAndGet();
+                recordNotComparable(gate, eval.reason());
                 fallback(gate, "not_comparable");
                 return oldAllowed;
             }
@@ -148,8 +154,7 @@ public class ShadowAuthz {
         try {
             Evaluation eval = evaluate(accountId, targetKind, targetId, required);
             if (!eval.comparable()) {
-                notComparable.increment();
-                notComparableCount.incrementAndGet();
+                recordNotComparable(gate, eval.reason());
                 return Outcome.NOT_COMPARABLE;
             }
             if (eval.allowed() == oldAllowed) {
@@ -179,16 +184,16 @@ public class ShadowAuthz {
     protected Evaluation evaluate(UUID accountId, TargetKind targetKind, UUID targetId, Role required) {
         Optional<PrincipalRef> principal = store.findPrincipal(accountId);
         if (principal.isEmpty()) {
-            return Evaluation.NOT_COMPARABLE;
+            return Evaluation.MISSING_PRINCIPAL;
         }
         UUID scopeId = deriveScopeId(targetKind, targetId);
         Optional<ScopePath> path = store.loadPath(scopeId);
         if (path.isEmpty()) {
-            return Evaluation.NOT_COMPARABLE;
+            return Evaluation.MISSING_SCOPE;
         }
         Instant at = now();
         List<Grant> grants = store.aliveGrantsFor(accountId, at);
-        return new Evaluation(true, Authz.allow(principal.get(), grants, path.get(), required, at));
+        return Evaluation.of(Authz.allow(principal.get(), grants, path.get(), required, at));
     }
 
     /** V25's derivation, recomputed - delegated to the ONE shared Java source (CORE-3a). */
@@ -198,6 +203,26 @@ public class ShadowAuthz {
             case ORG -> io.illg.gateway.core.store.Derivation.orgScopeId(sourceId);
             case WORKSPACE -> io.illg.gateway.core.store.Derivation.appScopeId(sourceId);
         };
+    }
+
+    /**
+     * The not-comparable BREAKDOWN (CORE-4 closing). The aggregate series
+     * {@code illg.shadow.authz.comparisons{outcome=not_comparable}} is untouched - extra tags
+     * would make a DIFFERENT meter, leaving the aggregate at zero and double-counting any
+     * Prometheus sum over outcome. So the breakdown gets its own name carrying gate+reason,
+     * exactly as CORE-3b's fallback counter does, and its sum equals the aggregate BY
+     * CONSTRUCTION because both are incremented here, from one decision.
+     *
+     * <p>This is CORE-5's instrument, not a debugging convenience: when the flag goes on
+     * against traffic nobody wrote a fixture for, a not-comparable count with no breakdown is
+     * uninvestigable - a temporary log patch cannot be applied to production and read back.
+     */
+    private void recordNotComparable(String gate, String reason) {
+        notComparable.increment();
+        notComparableCount.incrementAndGet();
+        String why = reason == null ? "unknown" : reason;
+        meters.counter("illg.shadow.authz.not_comparable", "gate", gate, "reason", why).increment();
+        notComparableTally.computeIfAbsent(gate + "/" + why, k -> new AtomicLong()).incrementAndGet();
     }
 
     /** Counted, never silent: a metric per (gate, reason) plus the shutdown tally line. */
@@ -214,8 +239,10 @@ public class ShadowAuthz {
     /** The estate's own run, readable as an experiment: one summary line at context close. */
     @PreDestroy
     void logTallies() {
-        log.info("shadow authz tallies: agree={} disagree={} not_comparable={} error={} fallbacks={}",
+        log.info("shadow authz tallies: agree={} disagree={} not_comparable={} error={} "
+                        + "not_comparable_by={} fallbacks={}",
                 agreeCount.get(), disagreeCount.get(), notComparableCount.get(), errorCount.get(),
+                notComparableTally.isEmpty() ? "none" : notComparableTally,
                 fallbackTally.isEmpty() ? "none" : fallbackTally);
     }
 }
