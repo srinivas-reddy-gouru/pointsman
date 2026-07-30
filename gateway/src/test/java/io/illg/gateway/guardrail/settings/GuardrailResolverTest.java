@@ -54,6 +54,38 @@ class GuardrailResolverTest {
         return new GuardrailResolver(settings, tenant);
     }
 
+    // ── the unset sentinel: an unset ceiling is the absence of a rule, not a grant ──
+
+    /** All four quadrants of the ruled direction, with 0 declared as "not set". */
+    @Test
+    void unsetValuesAreSkippedAndTheMinimumOfWhatRemainsWins() {
+        // tenant 4000 against an UNSET global -> 4000 (the defect: this used to resolve to 0)
+        assertThat(resolver("char-count", "tighten_only", t("char-count", true, "enforce", Map.of("max", 4000)))
+                .effectiveIntParam("char-count", "max", 0, T, 0)).isEqualTo(4000);
+
+        // tenant LOOSER than a set global -> the global stands (loosening still refused)
+        assertThat(resolver("char-count", "tighten_only", t("char-count", true, "enforce", Map.of("max", 4000)))
+                .effectiveIntParam("char-count", "max", 2000, T, 0)).isEqualTo(2000);
+
+        // tenant TIGHTER than a set global -> the tenant value stands
+        assertThat(resolver("char-count", "tighten_only", t("char-count", true, "enforce", Map.of("max", 1000)))
+                .effectiveIntParam("char-count", "max", 2000, T, 0)).isEqualTo(1000);
+
+        // tenant UNSET against a set global -> the global stands
+        assertThat(resolver("char-count", "tighten_only", t("char-count", true, "enforce", Map.of("max", 0)))
+                .effectiveIntParam("char-count", "max", 2000, T, 0)).isEqualTo(2000);
+    }
+
+    /** Without a declared sentinel nothing changes: 0 is a real value and MIN is plain MIN. */
+    @Test
+    void aParamWithNoDeclaredSentinelKeepsPlainMinimum() {
+        assertThat(resolver("max-response-tokens", "tighten_only",
+                t("max-response-tokens", true, "enforce", Map.of("max", 4000)))
+                .effectiveIntParam("max-response-tokens", "max", 0, T, null))
+                .as("0 means block-all for this rule and must stay the strictest value")
+                .isEqualTo(0);
+    }
+
     private static GuardrailTenantSetting t(String rule, boolean enabled, String mode, Map<String, Object> params) {
         return new GuardrailTenantSetting(ORG, rule, enabled, mode, params);
     }

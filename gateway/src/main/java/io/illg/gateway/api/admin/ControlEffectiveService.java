@@ -448,24 +448,51 @@ public class ControlEffectiveService {
         return m.name().toLowerCase(java.util.Locale.ROOT);
     }
 
-    /** The clamped params for the tenant view — caps via MIN, allow-list via INTERSECTION. */
+    /**
+     * The clamped params for the tenant view, driven by EACH RULE'S DECLARED CLAMP rather than by
+     * a switch over rule names. The switch was a frozen map keyed by rule name - exactly what
+     * ParamDescriptor exists to prevent - and it had already drifted: the three count rules were
+     * absent from it, so this surface showed their GLOBAL max while the engine applied a clamped
+     * one. Two screens, two answers.
+     *
+     * <p>Now the projection and the resolver read the same two declarations, the clamp and the
+     * unset marker, so they cannot disagree. A rule the projection has never heard of appears
+     * correctly the day it lands, with no edit here.
+     */
     private Map<String, Object> effectiveParams(String name, Map<String, Object> globalParams, String orgId) {
         Map<String, Object> eff = new LinkedHashMap<>(globalParams);
-        switch (name) {
-            case "max-messages", "max-response-tokens" -> {
-                int gv = globalParams.get("max") instanceof Number n ? n.intValue() : 0;
-                eff.put("max", guardrailResolver.effectiveIntParam(name, "max", gv, orgId));
+        for (io.illg.gateway.guardrail.ParamDescriptor d : descriptorsFor(name)) {
+            Object globalValue = globalParams.get(d.name());
+            switch (d.clamp()) {
+                case MIN -> {
+                    if (globalValue instanceof Number n) {
+                        eff.put(d.name(), guardrailResolver.effectiveIntParam(name, d.name(),
+                                n.intValue(), orgId, d.unsetValue()));
+                    }
+                }
+                case INTERSECTION -> {
+                    if (globalValue instanceof List<?> l) {
+                        @SuppressWarnings("unchecked")
+                        List<String> gm = (List<String>) l;
+                        eff.put(d.name(), java.util.List.copyOf(guardrailResolver.effectiveStringSetParam(
+                                name, d.name(), new java.util.LinkedHashSet<>(gm), orgId)));
+                    }
+                }
+                // MAX/NONE have no tenant clamp; UNRULED is deliberately not composed (no ruled
+                // direction), so both leave the global value standing - the honest rendering.
+                default -> { }
             }
-            case "allowed-models" -> {
-                @SuppressWarnings("unchecked")
-                List<String> gm = globalParams.get("models") instanceof List<?> l
-                        ? (List<String>) l : List.of();
-                eff.put("models", java.util.List.copyOf(guardrailResolver.effectiveStringSetParam(
-                        name, "models", new java.util.LinkedHashSet<>(gm), orgId)));
-            }
-            default -> { }
         }
         return eff;
+    }
+
+    /** A rule's declared param descriptors, by rule name; empty when the rule declares none. */
+    private List<io.illg.gateway.guardrail.ParamDescriptor> descriptorsFor(String name) {
+        return guardrailBeans.stream()
+                .filter(g -> g.name().equals(name))
+                .findFirst()
+                .map(io.illg.gateway.guardrail.Guardrail::paramDescriptors)
+                .orElse(List.of());
     }
 
     // ── provenance ─────────────────────────────────────────────────────────────

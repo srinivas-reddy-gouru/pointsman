@@ -26,6 +26,16 @@ import java.util.List;
  * allowed-models' RULED set clamp (P5c) - a vocabulary extension over the build prompt, which
  * omitted it; calling it {@code none} would be false. Do not infer direction from a name.
  *
+ * <p><b>unsetValue</b>: what ABSENCE looks like for this param, declared separately from how
+ * values COMBINE. Most numeric caps have no sentinel - every value is a value, and 0 is the
+ * strictest. The count rules are the exception: {@code max <= 0} means NO CEILING there, and 0
+ * is their shipped default, so a MIN clamp over an unset global silently produced "unlimited"
+ * and the rule could never fire. The clamp therefore SKIPS unset values and mins what remains.
+ * Declared rather than inferred, and kept out of {@link Clamp} deliberately: how values combine
+ * and what absence looks like are different facts, and a MIN_WHERE_SET operator would invite a
+ * MAX_WHERE_SET next until the operator list is a pile of exceptions - which is the disease
+ * these descriptors exist to cure.
+ *
  * <p><b>secret</b>: the value is NEVER serialized anywhere - the projection serves presence only
  * (the six-surface credential sentinel gaining its seventh surface). Writes are allowed (that is
  * how a credential gets set); reads never echo.
@@ -39,7 +49,8 @@ public record ParamDescriptor(
         Clazz clazz,
         Clamp clamp,
         boolean secret,
-        Boolean present) {   // secret params only: is a non-blank value in effect right now
+        Boolean present,   // secret params only: is a non-blank value in effect right now
+        Integer unsetValue) {   // bounded_int only: the value that MEANS "no ceiling set" (see below)
 
     public enum Shape { BOUNDED_INT, STRING_SET, ENUM, BOOL, STRING, URL }
 
@@ -50,48 +61,76 @@ public record ParamDescriptor(
     // - compact factories: the rule files read better when a declaration is one line -
 
     public static ParamDescriptor boundedInt(String name, int min, int max) {
-        return new ParamDescriptor(name, Shape.BOUNDED_INT, null, min, max, Clazz.LIVE, Clamp.NONE, false, null);
+        return new ParamDescriptor(name, Shape.BOUNDED_INT, null, min, max, Clazz.LIVE, Clamp.NONE,
+                false, null, null);
     }
 
     public static ParamDescriptor boundedInt(String name, int min, int max, Clamp clamp) {
-        return new ParamDescriptor(name, Shape.BOUNDED_INT, null, min, max, Clazz.LIVE, clamp, false, null);
+        return new ParamDescriptor(name, Shape.BOUNDED_INT, null, min, max, Clazz.LIVE, clamp,
+                false, null, null);
+    }
+
+    /** A bounded int whose {@code unsetValue} MEANS "not set" - the clamp skips it (see above). */
+    public static ParamDescriptor boundedInt(String name, int min, int max, Clamp clamp, int unsetValue) {
+        return new ParamDescriptor(name, Shape.BOUNDED_INT, null, min, max, Clazz.LIVE, clamp,
+                false, null, unsetValue);
+    }
+
+    /** True when {@code value} is this param's declared "not set" marker. */
+    public boolean isUnset(int value) {
+        return unsetValue != null && unsetValue == value;
+    }
+
+    /**
+     * THE one place a param's unset marker is read, so the resolver (request path) and the
+     * control-effective projection (admin surface) cannot disagree about what absence means.
+     * Null when the param declares no sentinel - every value is then a real value.
+     */
+    public static Integer unsetOf(List<ParamDescriptor> descriptors, String key) {
+        if (descriptors == null) {
+            return null;
+        }
+        return descriptors.stream()
+                .filter(d -> d.name().equals(key))
+                .map(ParamDescriptor::unsetValue)
+                .findFirst().orElse(null);
     }
 
     public static ParamDescriptor stringSet(String name) {
-        return new ParamDescriptor(name, Shape.STRING_SET, null, null, null, Clazz.LIVE, Clamp.NONE, false, null);
+        return new ParamDescriptor(name, Shape.STRING_SET, null, null, null, Clazz.LIVE, Clamp.NONE, false, null, null);
     }
 
     public static ParamDescriptor stringSet(String name, List<String> members, Clamp clamp) {
-        return new ParamDescriptor(name, Shape.STRING_SET, members, null, null, Clazz.LIVE, clamp, false, null);
+        return new ParamDescriptor(name, Shape.STRING_SET, members, null, null, Clazz.LIVE, clamp, false, null, null);
     }
 
     public static ParamDescriptor enumOf(String name, List<String> members) {
-        return new ParamDescriptor(name, Shape.ENUM, members, null, null, Clazz.LIVE, Clamp.NONE, false, null);
+        return new ParamDescriptor(name, Shape.ENUM, members, null, null, Clazz.LIVE, Clamp.NONE, false, null, null);
     }
 
     public static ParamDescriptor enumOf(String name, List<String> members, Clamp clamp) {
-        return new ParamDescriptor(name, Shape.ENUM, members, null, null, Clazz.LIVE, clamp, false, null);
+        return new ParamDescriptor(name, Shape.ENUM, members, null, null, Clazz.LIVE, clamp, false, null, null);
     }
 
     public static ParamDescriptor bool(String name) {
-        return new ParamDescriptor(name, Shape.BOOL, null, null, null, Clazz.LIVE, Clamp.NONE, false, null);
+        return new ParamDescriptor(name, Shape.BOOL, null, null, null, Clazz.LIVE, Clamp.NONE, false, null, null);
     }
 
     public static ParamDescriptor string(String name) {
-        return new ParamDescriptor(name, Shape.STRING, null, null, null, Clazz.LIVE, Clamp.NONE, false, null);
+        return new ParamDescriptor(name, Shape.STRING, null, null, null, Clazz.LIVE, Clamp.NONE, false, null, null);
     }
 
     public static ParamDescriptor url(String name) {
-        return new ParamDescriptor(name, Shape.URL, null, null, null, Clazz.LIVE, Clamp.NONE, false, null);
+        return new ParamDescriptor(name, Shape.URL, null, null, null, Clazz.LIVE, Clamp.NONE, false, null, null);
     }
 
     /** The rule computes {@code present} at declaration time - only the rule knows its boot
      *  default, and presence (never the value) is what the wire serves. */
     public static ParamDescriptor secret(String name, boolean present) {
-        return new ParamDescriptor(name, Shape.STRING, null, null, null, Clazz.LIVE, Clamp.NONE, true, present);
+        return new ParamDescriptor(name, Shape.STRING, null, null, null, Clazz.LIVE, Clamp.NONE, true, present, null);
     }
 
     public static ParamDescriptor boot(String name, Shape shape) {
-        return new ParamDescriptor(name, shape, null, null, null, Clazz.BOOT, Clamp.NONE, false, null);
+        return new ParamDescriptor(name, shape, null, null, null, Clazz.BOOT, Clamp.NONE, false, null, null);
     }
 }

@@ -92,14 +92,36 @@ public class GuardrailResolver {
     // ── numeric caps: MIN (lower = stricter, monotonic; 0 = strictest) ──
 
     public int effectiveIntParam(String rule, String key, int globalVal, String tenantId) {
+        return effectiveIntParam(rule, key, globalVal, tenantId, null);
+    }
+
+    /**
+     * {@code unsetValue}: the param's declared "not set" marker (null = no sentinel, every value
+     * is a value). An unset side is SKIPPED rather than minned, because an unset ceiling is the
+     * absence of a rule and not a grant of permission - min(unset=0, 4000) resolved to 0, which
+     * for the count rules means unlimited, so an enabled rule with a tenant ceiling could never
+     * fire. Tightening is still refused in the direction that matters: with both sides set the
+     * clamp is MIN exactly as before.
+     */
+    public int effectiveIntParam(String rule, String key, int globalVal, String tenantId,
+                                 Integer unsetValue) {
         Override o = gated(rule, tenantId);
         if (o == null || !(o.params().get(key) instanceof Number n)) {
             return globalVal;
         }
+        int tenantVal = n.intValue();
         if (RELAX.equals(global.tenantPolicyFor(rule))) {
-            return n.intValue();
+            return tenantVal;
         }
-        return Math.min(globalVal, n.intValue());   // tighten-only: tenant can only lower
+        boolean globalUnset = unsetValue != null && unsetValue == globalVal;
+        boolean tenantUnset = unsetValue != null && unsetValue == tenantVal;
+        if (globalUnset) {
+            return tenantVal;            // no operator ceiling: the tenant's own ceiling stands
+        }
+        if (tenantUnset) {
+            return globalVal;            // tenant set nothing: the operator ceiling stands
+        }
+        return Math.min(globalVal, tenantVal);   // tighten-only: tenant can only lower
     }
 
     // ── allow-list: INTERSECTION (narrower = stricter, empty = universe) ──
