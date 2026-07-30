@@ -33,15 +33,19 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * CORE-3b's DEFAULT pin: with no flag set, the flip does not exist. The same constructed
+ * CORE-3b's opt-out pin (CORE-5: the flag is now set EXPLICITLY - the default became true, so
+ * relying on it would silently assert the flipped path under a name that says otherwise. Every
+ * property below is the one this class asserted before, unchanged):
+ * with the flag off, the flip does not exist. The same constructed
  * core-side divergence that changes the response under {@code illg.authz.core.decides=true}
  * changes NOTHING here - the old check decides, the new model's contrary answer is only a
  * counted disagreement, and the fallback counter (a flip-path concept) never moves. This is
  * the mutation partner for a decide() that ignores its flag in either direction.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "illg.authz.core.decides=false")
 @ActiveProfiles("test")
-class CoreFlipDefaultOffTest {
+class CoreFlipExplicitOffTest {
 
     @LocalServerPort int port;
     @Autowired TestRestTemplate rest;
@@ -96,7 +100,7 @@ class CoreFlipDefaultOffTest {
     }
 
     @Test
-    @DisplayName("flag off: the old decision stands against a divergent core, which is only a counted disagreement")
+    @DisplayName("flag off (explicit): the old decision stands against a divergent core, which is only a counted disagreement")
     void oldDecidesDespiteDivergentCore() {
         jdbc.update("update grants set revoked_at = ? where id = ?",
                 Timestamp.from(Instant.now()), Derivation.membershipGrantId(wsAdminMembershipId));
@@ -112,7 +116,7 @@ class CoreFlipDefaultOffTest {
     }
 
     @Test
-    @DisplayName("flag off: not-comparable is a comparison outcome, never a fallback - the fallback counter belongs to the flip")
+    @DisplayName("flag off (explicit): not-comparable is a comparison outcome, never a fallback - the fallback counter belongs to the flip")
     void fallbackCounterNeverMovesWhenOldDecides() {
         jdbc.update("delete from grants where principal_id = ?", ghostId);
         jdbc.update("delete from principals where id = ?", ghostId);

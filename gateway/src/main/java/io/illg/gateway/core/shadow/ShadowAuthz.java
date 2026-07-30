@@ -24,12 +24,14 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The shadow authorization comparator (CORE-2b) and, since CORE-3b, the DECISION SEAM the old
- * gates route through. Two modes, chosen by {@code illg.authz.core.decides} (default false):
+ * gates route through. Two modes, chosen by {@code illg.authz.core.decides} (CORE-5: DEFAULT
+ * TRUE - the new model decides, and observation is a permanent property of the build rather
+ * than a window someone sits through; the old model remains only as the fallback):
  *
  * <ul>
- *   <li><b>Flag off (default):</b> the OLD check decides, exactly as before the flip; the new
+ *   <li><b>Flag off (explicit opt-out):</b> the OLD check decides, exactly as before the flip; the new
  *       model only computes and compares ({@link #compare}). Byte-identical to CORE-2b.</li>
- *   <li><b>Flag on:</b> the NEW model decides wherever it can compare; the old answer becomes
+ *   <li><b>Flag on (THE DEFAULT since CORE-5):</b> the NEW model decides wherever it can compare; the old answer becomes
  *       the reversed shadow, counted on the same comparison counters, disagreements WARNed
  *       with the decider named. A NOT_COMPARABLE evaluation (unprojected principal or scope)
  *       or ANY internal failure FALLS BACK to the old decision - counted per gate and reason
@@ -92,7 +94,7 @@ public class ShadowAuthz {
 
     public ShadowAuthz(CoreStore store, MeterRegistry meters,
                        @Value("${illg.shadow.authz.enabled:true}") boolean enabled,
-                       @Value("${illg.authz.core.decides:false}") boolean coreDecides) {
+                       @Value("${illg.authz.core.decides:true}") boolean coreDecides) {
         this.store = store;
         this.meters = meters;
         this.enabled = enabled;
