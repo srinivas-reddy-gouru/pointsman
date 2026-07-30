@@ -24,13 +24,15 @@ public class ConcurrencyDimension {
     private static final Logger log = LoggerFactory.getLogger(ConcurrencyDimension.class);
 
     private final ConcurrencyGauge gauge;
+    private final RateLimitProperties properties;
 
-    public ConcurrencyDimension(ConcurrencyGauge gauge) {
+    public ConcurrencyDimension(ConcurrencyGauge gauge, RateLimitProperties properties) {
         this.gauge = gauge;
+        this.properties = properties;
     }
 
     public ConcurrencySlot admit(IdentityBundle bundle, String model, String requestType, String requestId) {
-        List<ConcScope> scopes = concurrencyScopes(bundle);
+        List<ConcScope> scopes = concurrencyScopes(bundle, properties.getGlobalConcurrency());
         List<ConcScope> held = new ArrayList<>(scopes.size());
         try {
             for (ConcScope scope : scopes) {
@@ -60,7 +62,7 @@ public class ConcurrencyDimension {
         }
     }
 
-    private static List<ConcScope> concurrencyScopes(IdentityBundle bundle) {
+    private static List<ConcScope> concurrencyScopes(IdentityBundle bundle, Long globalLimit) {
         List<ConcScope> scopes = new ArrayList<>(4);
         String keyScope = bundle.keyId() != null ? "key=" + bundle.keyId() : "key=anon";
         addConc(scopes, "key", keyScope, bundle.keyLimits());
@@ -73,7 +75,22 @@ public class ConcurrencyDimension {
         if (bundle.orgId() != null) {
             addConc(scopes, "org", "org=" + bundle.orgId(), bundle.orgLimits());
         }
+        addGlobalConc(scopes, globalLimit);
         return scopes;
+    }
+
+    /**
+     * Phase-0 lying-control fix: the ENGINE-GLOBAL concurrency ceiling
+     * ({@code illg.ratelimit.global-concurrency}) was bound, and LimitClamp clamped every tenant
+     * write against it, while this dimension built no global scope at all - so the operator set a
+     * platform cap, the admin surface enforced it on paper, and the data plane never applied it.
+     * Shape copied from {@link RateLimiter#scopesFor} (which has always added its global scope):
+     * present only when configured positive, so an unset ceiling adds no counter.
+     */
+    private static void addGlobalConc(List<ConcScope> scopes, Long globalLimit) {
+        if (globalLimit != null && globalLimit > 0) {
+            scopes.add(new ConcScope("global", "global", globalLimit));
+        }
     }
 
     private static void addConc(List<ConcScope> scopes, String label, String scopeId, Limits limits) {

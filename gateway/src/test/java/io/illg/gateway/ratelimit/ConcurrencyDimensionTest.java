@@ -18,7 +18,7 @@ class ConcurrencyDimensionTest extends AbstractRedisStrategyTest {
 
     @Test
     void admitHoldsTheSlotAndReleaseFreesIt() {
-        ConcurrencyDimension dim = new ConcurrencyDimension(new ConcurrencyGauge(executor, 600_000));
+        ConcurrencyDimension dim = new ConcurrencyDimension(new ConcurrencyGauge(executor, 600_000), new RateLimitProperties());
         UUID keyId = UUID.randomUUID();
 
         ConcurrencySlot slot = dim.admit(keyConc(keyId, 5), "gpt-4", "chat", "req-1");
@@ -29,9 +29,50 @@ class ConcurrencyDimensionTest extends AbstractRedisStrategyTest {
         assertThat(raw.opsForZSet().score("conc:key=" + keyId, "req-1")).isNull();       // freed
     }
 
+    /**
+     * Lying-control pin: the ENGINE-GLOBAL concurrency ceiling actually denies admission.
+     * It was bound, and LimitClamp clamped every tenant write against it, while this dimension
+     * built no global scope - so the operator set a platform cap and the data plane ignored it.
+     * The key holds 5, the platform holds 1: the second request must be denied BY THE GLOBAL
+     * scope, which per-level ceilings alone could never do.
+     * Mutation: drop addGlobalConc's call and this reddens.
+     */
+    @Test
+    void globalCeilingDeniesAdmissionRegardlessOfPerLevelCeilings() {
+        RateLimitProperties props = new RateLimitProperties();
+        props.setGlobalConcurrency(1L);
+        ConcurrencyDimension dim = new ConcurrencyDimension(new ConcurrencyGauge(executor, 600_000), props);
+
+        ConcurrencySlot first = dim.admit(keyConc(UUID.randomUUID(), 5), "gpt-4", "chat", "req-g1");
+        assertThat(first.allowed()).as("first request fits the platform ceiling of 1").isTrue();
+
+        ConcurrencySlot second = dim.admit(keyConc(UUID.randomUUID(), 5), "gpt-4", "chat", "req-g2");
+        assertThat(second.allowed())
+                .as("a DIFFERENT key, well inside its own ceiling of 5, is denied by the platform ceiling")
+                .isFalse();
+
+        first.release();
+        ConcurrencySlot third = dim.admit(keyConc(UUID.randomUUID(), 5), "gpt-4", "chat", "req-g3");
+        assertThat(third.allowed()).as("the platform slot is reusable once freed").isTrue();
+        third.release();
+    }
+
+    /** An unset ceiling adds no counter - the guard that keeps this fix free for everyone else. */
+    @Test
+    void unsetGlobalCeilingAddsNoScope() {
+        ConcurrencyDimension dim = new ConcurrencyDimension(new ConcurrencyGauge(executor, 600_000),
+                new RateLimitProperties());
+        UUID keyId = UUID.randomUUID();
+        ConcurrencySlot slot = dim.admit(keyConc(keyId, 5), "gpt-4", "chat", "req-nog");
+        assertThat(slot.allowed()).isTrue();
+        assertThat(raw.opsForZSet().score("conc:global", "req-nog"))
+                .as("no global counter exists when the ceiling is unset").isNull();
+        slot.release();
+    }
+
     @Test
     void slotIsReleasedOnTheErrorPathAndReleaseIsIdempotent() {
-        ConcurrencyDimension dim = new ConcurrencyDimension(new ConcurrencyGauge(executor, 600_000));
+        ConcurrencyDimension dim = new ConcurrencyDimension(new ConcurrencyGauge(executor, 600_000), new RateLimitProperties());
         UUID keyId = UUID.randomUUID();
         ConcurrencySlot slot = dim.admit(keyConc(keyId, 5), "gpt-4", "chat", "req-err");
 
@@ -49,7 +90,7 @@ class ConcurrencyDimensionTest extends AbstractRedisStrategyTest {
 
     @Test
     void firstOverWinsRollsBackTheEarlierScopeWhenAMidScopeIsFull() {
-        ConcurrencyDimension dim = new ConcurrencyDimension(new ConcurrencyGauge(executor, 600_000));
+        ConcurrencyDimension dim = new ConcurrencyDimension(new ConcurrencyGauge(executor, 600_000), new RateLimitProperties());
         UUID keyId = UUID.randomUUID();
         UUID orgId = UUID.randomUUID();
         // key concurrency 5 (headroom), org concurrency 1 (the mid-scope that fills).
@@ -73,7 +114,7 @@ class ConcurrencyDimensionTest extends AbstractRedisStrategyTest {
                 throw new RuntimeException("simulated store outage");
             }
         };
-        ConcurrencyDimension dim = new ConcurrencyDimension(throwingGauge);
+        ConcurrencyDimension dim = new ConcurrencyDimension(throwingGauge, new RateLimitProperties());
 
         ConcurrencySlot slot = dim.admit(keyConc(UUID.randomUUID(), 5), "gpt-4", "chat", "req-1");
 

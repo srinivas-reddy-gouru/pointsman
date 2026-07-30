@@ -40,7 +40,7 @@ class RateLimitGatewayTest extends AbstractRedisStrategyTest {
         RpmDimension rpm = new RpmDimension(limiter, registry, props);
         TpmDimension tpm = new TpmDimension(limiter, registry, props);
         BudgetDimension budget = new BudgetDimension(limiter, registry, props, LEDGER_UNDER);
-        ConcurrencyDimension conc = new ConcurrencyDimension(new ConcurrencyGauge(executor, 600_000));
+        ConcurrencyDimension conc = new ConcurrencyDimension(new ConcurrencyGauge(executor, 600_000), new RateLimitProperties());
         return new RateLimitGateway(rpm, conc, tpm, budget);
     }
 

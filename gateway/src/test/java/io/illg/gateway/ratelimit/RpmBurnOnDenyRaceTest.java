@@ -67,7 +67,7 @@ class RpmBurnOnDenyRaceTest extends AbstractRedisStrategyTest {
         return new RateLimitGateway(
                 new RpmDimension(limiter, registry, props),
                 new ConcurrencyDimension(new ConcurrencyGauge(executor, 600_000,
-                        io.illg.gateway.testkit.TestClock.atEpochMillis(1_000_000))),
+                        io.illg.gateway.testkit.TestClock.atEpochMillis(1_000_000)), props),
                 new TpmDimension(limiter, registry, props),
                 new BudgetDimension(limiter, registry, props, LEDGER_UNDER));
     }
