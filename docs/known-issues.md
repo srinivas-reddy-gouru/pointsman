@@ -191,3 +191,30 @@ run's context count. Each incident adds a roster row here even when the pair is 
 
 **Gate policy (unchanged): KI-1 remains the ONLY tolerated variance.** A KI-3 occurrence
 fails the gate, kills the pair, and demands a fresh x2 - exactly as the CORE-2c gate did.
+
+---
+
+## KI-4 🟢 ACCEPTED — a stored UNRULED guardrail param blocks its org's next tenant write
+
+Introduced deliberately by `d06444d` (lying controls, finding 1). Recorded so nobody meets it
+cold and mistakes an intended refusal for a regression.
+
+**What happens.** `GuardrailTenantSettingsService.update` now refuses a tenant write carrying a
+param whose descriptor declares `Clamp.UNRULED` - six params across five rules (both PII rules'
+`types`, Azure's `categories` and `severity-threshold`, Mistral and OpenAI `categories`). If an
+organisation already has one of those params STORED from before the refusal existed, an admin
+who reads the row and writes it back unchanged now gets a 400 until the param leaves the body.
+
+**Why it is accepted rather than fixed.** The stored value never did anything: UNRULED means the
+resolver has no ruled way to compose it, so the data plane reads the global value regardless.
+The refusal makes that visible at the moment someone tries to rely on it, which is the whole
+point of the fix. Failing loudly beats the previous behaviour of accepting the write and
+silently ignoring it.
+
+**Reach.** Nothing in the repository hits this - no test does a GET-then-PUT of these params, and
+the tenant surface's read block carries the GLOBAL value, so the params do not round-trip through
+the UI. It is reachable only in a deployment that wrote one of them before `d06444d`.
+
+**If it needs closing later** (only if such rows are found in a real deployment): a one-time
+migration dropping UNRULED keys from `guardrail_tenant_settings.params` is the honest fix,
+because it deletes data that was never read. Do not soften the refusal to accommodate the rows.
