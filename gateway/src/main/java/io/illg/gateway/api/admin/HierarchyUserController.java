@@ -7,18 +7,14 @@ import io.illg.gateway.identity.User;
 import io.illg.gateway.core.shadow.ShadowAuthz.TargetKind;
 import io.illg.gateway.tenancy.AdminException;
 import io.illg.gateway.tenancy.ControlPlaneAuthz;
-import io.illg.gateway.tenancy.GatewayUserPrincipal;
 import io.illg.gateway.tenancy.Role;
+import io.illg.gateway.tenancy.UserScope;
 import io.illg.gateway.tenancy.WorkspaceScope;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
-import org.springframework.security.access.AccessDeniedException;
-import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -59,11 +55,13 @@ public class HierarchyUserController {
     private final io.illg.gateway.identity.LimitClamp limitClamp;
     private final io.illg.gateway.tenancy.BudgetRollupReader rollupReader;
     private final ControlPlaneAuthz authz;
+    private final UserScope userScope;
 
     public HierarchyUserController(IdentityAdminService identityAdmin, WorkspaceScope workspaceScope,
                                    io.illg.gateway.identity.LimitClamp limitClamp,
                                    io.illg.gateway.tenancy.BudgetRollupReader rollupReader,
-                                   ControlPlaneAuthz authz) {
+                                   ControlPlaneAuthz authz, UserScope userScope) {
+        this.userScope = userScope;
         this.identityAdmin = identityAdmin;
         this.workspaceScope = workspaceScope;
         this.limitClamp = limitClamp;
@@ -131,7 +129,7 @@ public class HierarchyUserController {
     @GetMapping("/users/{userId}")
     public HierarchyUserResponse getUser(@PathVariable UUID userId) {
         User user = identityAdmin.getUser(userId);                 // 404 if unknown
-        requireUserVisible(user);                                  // 404 if the user's scope is foreign
+        userScope.requireVisible(user);                                  // 404 if the user's scope is foreign
         return HierarchyUserResponse.from(user);
     }
 
@@ -145,7 +143,7 @@ public class HierarchyUserController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "" + AdminPaging.DEFAULT_PAGE_SIZE) int size) {
         User user = identityAdmin.getUser(userId);                 // 404 if unknown
-        requireUserVisible(user);                                  // 404 if the user's scope is foreign
+        userScope.requireVisible(user);                                  // 404 if the user's scope is foreign
         Pageable pageable = AdminPaging.of(page, size, sort, KEY_SORT, Sort.by(Sort.Direction.DESC, "createdAt"));
         // Slice 2b: every attributed key shares this user's ceiling (user → app → org → global) — resolved ONCE.
         var ceiling = limitClamp.ceilingFor(user.getId(), user.getAppId(), user.getOrgId());
@@ -164,8 +162,8 @@ public class HierarchyUserController {
     public IssuedKeyResponse issueUserKey(@PathVariable UUID userId,
                                           @RequestBody(required = false) IssueKeyRequest request) {
         User user = identityAdmin.getUser(userId);                 // 404 if unknown
-        App app = requireUserVisible(user);                        // 404 if foreign
-        requireCanCreate(user, app);                               // 403: VIEWER never creates
+        App app = userScope.requireVisible(user);                        // 404 if foreign
+        userScope.requireCreate(user, app);                               // 403: VIEWER never creates
         IssueKeyRequest body = request == null ? IssueKeyRequest.empty() : request;
         IdentityAdminService.IssuedKey issued = identityAdmin.issueKey(body.toSpecForUser(userId));
         return IssuedKeyResponse.from(issued.key(), issued.rawKey());
@@ -176,8 +174,8 @@ public class HierarchyUserController {
     @PutMapping("/users/{userId}/limits")
     public HierarchyUserResponse updateUserLimits(@PathVariable UUID userId, @RequestBody LimitsRequest request) {
         User user = identityAdmin.getUser(userId);                 // 404 if unknown
-        App app = requireUserVisible(user);                        // 404 if foreign
-        requireCanManage(user, app);                               // 403: VIEWER/MEMBER never manage config
+        App app = userScope.requireVisible(user);                        // 404 if foreign
+        userScope.requireManage(user, app);                               // 403: VIEWER/MEMBER never manage config
         return HierarchyUserResponse.from(identityAdmin.updateUserLimits(userId, request.toSpec()));
     }
 
@@ -185,7 +183,7 @@ public class HierarchyUserController {
     @GetMapping("/users/{userId}/effective-limits")
     public io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveUserLimits(@PathVariable UUID userId) {
         User user = identityAdmin.getUser(userId);                 // 404 if unknown
-        requireUserVisible(user);                                  // 404 if foreign
+        userScope.requireVisible(user);                                  // 404 if foreign
         return identityAdmin.effectiveUserLimits(userId);
     }
 
@@ -206,54 +204,4 @@ public class HierarchyUserController {
 
     /** The user's-keys leaf visibility: an app-scoped user inherits its app's 404-probe; an
      *  org-direct user (app_id null) inherits an org match. Returns the app (null when org-direct). */
-    private App requireUserVisible(User user) {
-        if (user.getAppId() != null) {
-            return workspaceScope.requireVisible(user.getAppId());  // foreign app → 404-as-missing
-        }
-        GatewayUserPrincipal actor = principal();
-        if (actor != null && (actor.getRole() == Role.ADMIN
-                || (actor.getOrgId() != null && actor.getOrgId().equals(user.getOrgId())))) {
-            return null;
-        }
-        throw AdminException.notFound("unknown user " + user.getId());   // anti-probe: same as missing
-    }
-
-    /** Who may create a key for a user: an app-scoped user uses the app's {@code requireUse} (MEMBER+,
-     *  never VIEWER); an org-direct user needs ADMIN or its org's TENANT_ADMIN. */
-    private void requireCanCreate(User user, App app) {
-        if (app != null) {
-            workspaceScope.requireUse(app);
-            return;
-        }
-        GatewayUserPrincipal actor = principal();
-        if (actor != null && (actor.getRole() == Role.ADMIN
-                || (actor.getRole() == Role.TENANT_ADMIN
-                    && actor.getOrgId() != null && actor.getOrgId().equals(user.getOrgId())))) {
-            return;
-        }
-        throw new AccessDeniedException("not allowed to create keys for user " + user.getId());
-    }
-
-    /** Who may change a user's limits (a manage/config action): an app-scoped user uses the app's
-     *  {@code requireManage} (WORKSPACE_ADMIN+/TENANT_ADMIN, never MEMBER/VIEWER); an org-direct user
-     *  needs ADMIN or its org's TENANT_ADMIN. Stricter than {@code requireCanCreate} — MEMBERs mint keys
-     *  but never re-tune limits. */
-    private void requireCanManage(User user, App app) {
-        if (app != null) {
-            workspaceScope.requireManage(app);
-            return;
-        }
-        GatewayUserPrincipal actor = principal();
-        if (actor != null && (actor.getRole() == Role.ADMIN
-                || (actor.getRole() == Role.TENANT_ADMIN
-                    && actor.getOrgId() != null && actor.getOrgId().equals(user.getOrgId())))) {
-            return;
-        }
-        throw new AccessDeniedException("not allowed to manage limits for user " + user.getId());
-    }
-
-    private static GatewayUserPrincipal principal() {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        return auth != null && auth.getPrincipal() instanceof GatewayUserPrincipal p ? p : null;
-    }
 }

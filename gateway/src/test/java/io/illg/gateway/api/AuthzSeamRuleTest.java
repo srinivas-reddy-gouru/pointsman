@@ -43,9 +43,9 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noMethods;
 class AuthzSeamRuleTest {
 
     /** Widened as each conversion group lands; unscoped when no @PreAuthorize remains.
-     *  NOT yet here: AdminController and ObserveController (shape-three rows pending), and
-     *  HierarchyUserController (its user-tier handlers guard via body-level user-scope checks
-     *  the rule does not recognise yet - a named finding for the closing commit). */
+     *  After group three every controller carrying an annotation in the CORE-4 inventory is
+     *  here; the closing commit unscopes this list to every controller, and what fails IS the
+     *  remaining work - the rule is the inventory. */
     private static final List<String> CONVERTED_CONTROLLERS = List.of(
             "io.illg.gateway.registry.admin.RegistryAdminController",
             "io.illg.gateway.registry.admin.RegistryProviderAdminController",
@@ -53,11 +53,19 @@ class AuthzSeamRuleTest {
             "io.illg.gateway.api.admin.ObserveMetricsController",
             "io.illg.gateway.api.admin.ObserveAnalyticsController",
             "io.illg.gateway.api.admin.ControlController",
-            "io.illg.gateway.api.admin.WorkspaceAdminController");
+            "io.illg.gateway.api.admin.WorkspaceAdminController",
+            "io.illg.gateway.api.admin.AdminController",
+            "io.illg.gateway.api.admin.ObserveController",
+            "io.illg.gateway.api.admin.HierarchyUserController");
 
+    /** THE RULED SEAM DEFINITION: a call counts as the seam ONLY if it routes through
+     *  ShadowAuthz.decide. ControlPlaneAuthz.requireAtLeast* does; WorkspaceScope.require*
+     *  does (CORE-3b); UserScope.require* does (group three). Nothing else qualifies -
+     *  recognising a guard that bypasses decide would green the build while producing no
+     *  shadow evidence, exactly the hole this rule exists to find. */
     private static final String SEAM = "io.illg.gateway.tenancy.ControlPlaneAuthz";
-    /** The workspace gates ARE the seam too: requireVisible/Use/Manage route through decide (CORE-3b). */
     private static final String WORKSPACE_SEAM = "io.illg.gateway.tenancy.WorkspaceScope";
+    private static final String USER_SEAM = "io.illg.gateway.tenancy.UserScope";
 
     private static JavaClasses production;
 
@@ -94,6 +102,8 @@ class AuthzSeamRuleTest {
                             (SEAM.equals(call.getTargetOwner().getName())
                                     && call.getTarget().getName().startsWith("requireAtLeast"))
                                     || (WORKSPACE_SEAM.equals(call.getTargetOwner().getName())
+                                    && call.getTarget().getName().startsWith("require"))
+                                    || (USER_SEAM.equals(call.getTargetOwner().getName())
                                     && call.getTarget().getName().startsWith("require")));
                     if (!calls) {
                         events.add(SimpleConditionEvent.violated(method,

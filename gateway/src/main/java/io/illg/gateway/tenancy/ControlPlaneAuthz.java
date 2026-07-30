@@ -79,6 +79,50 @@ public class ControlPlaneAuthz {
         return false;
     }
 
+    /** The shape-three pre-filter, preserved as written: {@code hasAnyRole(...)} - a role-family
+     *  gate with no target. Its only surviving job is choosing the refusal CODE in
+     *  {@link #requireAtLeastLayered}; the decision itself is the seam's. */
+    public boolean oldAnyRoleRule(Role... roles) {
+        GatewayUserPrincipal actor = principal();
+        if (actor == null) {
+            return false;
+        }
+        for (Role role : roles) {
+            if (actor.getRole() == role) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The shape-three body check, preserved as written (the KeyScope / ObserveController
+     *  idiom): an org-scoped principal sees only its own org's objects; a global principal
+     *  (orgId null) sees all. An object whose owning org is null is visible to nobody
+     *  org-scoped - equals(null) is false, exactly as the old checks behaved. */
+    public boolean oldOrgVisibilityRule(UUID ownerOrgId) {
+        GatewayUserPrincipal actor = principal();
+        return actor != null
+                && (actor.getOrgId() == null || actor.getOrgId().equals(ownerOrgId));
+    }
+
+    /**
+     * Shape three's WRITE rows, where the old refusal is LAYERED: the role pre-filter refused
+     * with 403 (a VIEWER never even reached the body), and the probe guard refused with 404
+     * (a foreign key looks missing). ONE decision through the seam; a refusal keeps today's
+     * code, chosen by which OLD layer would have refused - so refusal codes do not change
+     * anywhere, which is the ruled invariant of this conversion.
+     */
+    public void requireAtLeastLayered(String gate, ShadowAuthz.TargetKind targetKind, UUID targetId,
+                                      io.illg.gateway.core.grant.Role minimum,
+                                      boolean oldPreFilter, boolean oldConfined, String notFoundDetail) {
+        if (!allowed(gate, targetKind, targetId, minimum, oldPreFilter && oldConfined)) {
+            if (!oldPreFilter) {
+                throw new AccessDeniedException("Access denied");
+            }
+            throw AdminException.notFound(notFoundDetail);
+        }
+    }
+
     /** Floor check refusing with the @PreAuthorize-identical 403 (permission_error). */
     public void requireAtLeast(String gate, ShadowAuthz.TargetKind targetKind, UUID targetId,
                                io.illg.gateway.core.grant.Role minimum, boolean oldAllowed) {

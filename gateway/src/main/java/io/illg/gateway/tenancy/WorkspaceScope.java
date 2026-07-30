@@ -13,7 +13,7 @@ import java.util.UUID;
 /**
  * THE workspace-level scoping gate (P1.3) — one reusable component enforcing
  * <b>Actor(orgRole, orgId, workspaceMemberships) → Action → Workspace</b> at every
- * workspace-addressed control-plane endpoint. Mirrors {@link io.illg.gateway.identity.KeyScope}'s
+ * workspace-addressed control-plane endpoint. Mirrors the key endpoints'
  * conventions, including its status-code split:
  *
  * <ul>
@@ -55,7 +55,7 @@ public class WorkspaceScope {
     /**
      * Loads the workspace, throwing the standard 404 unless it exists AND is visible to the caller —
      * a foreign workspace and a missing one produce byte-identical {@code not_found_error} responses
-     * (the {@link io.illg.gateway.identity.KeyScope} anti-probing contract).
+     * (the anti-probing contract the key endpoints follow).
      */
     public App requireVisible(UUID workspaceId) {
         App workspace = apps.findById(workspaceId)

@@ -14,7 +14,6 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
-import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -35,8 +34,8 @@ import java.util.UUID;
 
 /**
  * The control-plane REST API, mounted at {@code /admin/**} and gated by an authenticated
- * control-plane account (HTTP Basic — see {@code SecurityConfig}). Per-endpoint
- * {@code @PreAuthorize} enforces the role + org-scope rules:
+ * control-plane account (HTTP Basic — see {@code SecurityConfig}). Every endpoint states its
+ * check inline through the authorization seam (CORE-4; no {@code @PreAuthorize} remains):
  *
  * <ul>
  *   <li>{@code ADMIN} — global; can call any endpoint.</li>
@@ -67,7 +66,7 @@ public class AdminController {
     private final IdentityAdminService identityAdmin;
     private final AdminAccountService accounts;
     private final AdminAuditEventRepository audits;
-    private final io.illg.gateway.identity.KeyScope keyScope;
+    private final io.illg.gateway.identity.ApiKeyRepository apiKeys;
     private final io.illg.gateway.identity.LimitClamp limitClamp;
     private final io.illg.gateway.tenancy.BudgetRollupReader rollupReader;
     private final io.illg.gateway.retention.RetentionService retention;
@@ -75,7 +74,7 @@ public class AdminController {
     private final long defaultRotationGraceHours;
 
     public AdminController(IdentityAdminService identityAdmin, AdminAccountService accounts,
-                           AdminAuditEventRepository audits, io.illg.gateway.identity.KeyScope keyScope,
+                           AdminAuditEventRepository audits, io.illg.gateway.identity.ApiKeyRepository apiKeys,
                            io.illg.gateway.identity.LimitClamp limitClamp,
                            io.illg.gateway.tenancy.BudgetRollupReader rollupReader,
                            io.illg.gateway.retention.RetentionService retention,
@@ -84,7 +83,7 @@ public class AdminController {
         this.identityAdmin = identityAdmin;
         this.accounts = accounts;
         this.audits = audits;
-        this.keyScope = keyScope;
+        this.apiKeys = apiKeys;
         this.limitClamp = limitClamp;
         this.rollupReader = rollupReader;
         this.retention = retention;
@@ -326,14 +325,26 @@ public class AdminController {
      * Revokes a key. Scoped like rotation and the limit write: ADMIN, or a TENANT_ADMIN revoking a key
      * of their OWN org — a key inside a tenant's boundary is theirs to issue, rotate, limit, and revoke
      * (the operator-only gate was the anomaly: rotation already destroys the working secret, so
-     * withholding revoke protected nothing). {@code keyScope} resolves the key's org since the URL has
+     * withholding revoke protected nothing). the loaded key resolves its org since the URL has
      * no org path variable; a foreign-org key 404s exactly like a missing one (no cross-tenant probe).
      */
     @DeleteMapping("/keys/{keyId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    @PreAuthorize("hasAnyRole('ADMIN', 'TENANT_ADMIN')")
     public void revokeKey(@PathVariable UUID keyId) {
-        keyScope.requireVisibleToPrincipal(keyId);   // 404-not-403: foreign and missing keys look identical
+        io.illg.gateway.identity.ApiKey key = apiKeys.findById(keyId).orElse(null);
+        if (key == null) {
+            // a MISSING key keeps today's refusal order: the old role pre-filter refused a
+            // VIEWER with 403 before anything loaded; everyone else got the service's 404
+            if (!authz.oldAnyRoleRule(io.illg.gateway.tenancy.Role.ADMIN, io.illg.gateway.tenancy.Role.TENANT_ADMIN)) {
+                throw new org.springframework.security.access.AccessDeniedException("Access denied");
+            }
+            throw io.illg.gateway.tenancy.AdminException.notFound("unknown key " + keyId);
+        }
+        authz.requireAtLeastLayered("admin.keys.lifecycle",
+                key.getOrgId() == null ? TargetKind.ROOT : TargetKind.ORG, key.getOrgId(),
+                Role.ADMIN,   // floor ADMIN either way - the ruled null-org degradation coincides
+                authz.oldAnyRoleRule(io.illg.gateway.tenancy.Role.ADMIN, io.illg.gateway.tenancy.Role.TENANT_ADMIN),
+                authz.oldOrgVisibilityRule(key.getOrgId()), "unknown key " + keyId);
         identityAdmin.revokeKey(keyId);
     }
 
@@ -341,16 +352,28 @@ public class AdminController {
      * Rotates a key: issues a new key with the old key's exact chain/limits/models/label and puts the
      * old key on a grace-window expiry (both work during the grace; then the old one dies). Returns the
      * new raw key ONCE — the standard issuance contract. Scoped like issuance: ADMIN, or a TENANT_ADMIN
-     * rotating a key of their own org ({@code keyScope} resolves the key's org, since the URL has no
+     * rotating a key of their own org (the loaded key resolves its org, since the URL has no
      * org path variable to compare) — a foreign-org key 404s exactly like a nonexistent one, so
      * cross-tenant probing cannot confirm key existence.
      */
     @PostMapping("/keys/{keyId}/rotate")
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasAnyRole('ADMIN', 'TENANT_ADMIN')")
     public IssuedKeyResponse rotateKey(@PathVariable UUID keyId,
                                        @RequestBody(required = false) RotateKeyRequest request) {
-        keyScope.requireVisibleToPrincipal(keyId);   // 404-not-403: foreign and missing keys look identical
+        io.illg.gateway.identity.ApiKey key = apiKeys.findById(keyId).orElse(null);
+        if (key == null) {
+            // a MISSING key keeps today's refusal order: the old role pre-filter refused a
+            // VIEWER with 403 before anything loaded; everyone else got the service's 404
+            if (!authz.oldAnyRoleRule(io.illg.gateway.tenancy.Role.ADMIN, io.illg.gateway.tenancy.Role.TENANT_ADMIN)) {
+                throw new org.springframework.security.access.AccessDeniedException("Access denied");
+            }
+            throw io.illg.gateway.tenancy.AdminException.notFound("unknown key " + keyId);
+        }
+        authz.requireAtLeastLayered("admin.keys.lifecycle",
+                key.getOrgId() == null ? TargetKind.ROOT : TargetKind.ORG, key.getOrgId(),
+                Role.ADMIN,   // floor ADMIN either way - the ruled null-org degradation coincides
+                authz.oldAnyRoleRule(io.illg.gateway.tenancy.Role.ADMIN, io.illg.gateway.tenancy.Role.TENANT_ADMIN),
+                authz.oldOrgVisibilityRule(key.getOrgId()), "unknown key " + keyId);
         RotateKeyRequest body = request == null ? RotateKeyRequest.empty() : request;
         long hours = body.graceHours() != null ? body.graceHours() : defaultRotationGraceHours;
         IdentityAdminService.IssuedKey issued = identityAdmin.rotateKey(keyId, Duration.ofHours(hours));
@@ -359,22 +382,41 @@ public class AdminController {
 
     /**
      * Slice 2a — a key's limit overrides. Scoped like rotation: ADMIN or a TENANT_ADMIN of the key's own
-     * org ({@code keyScope} resolves the org since the URL has no org path variable) — a foreign-org key
+     * org (the loaded key resolves its org since the URL has no org path variable) — a foreign-org key
      * 404s exactly like a missing one. The restrict-only clamp (child ≤ parent effective ceiling) is in
      * the service. A key carries no budget window (it comes from a parent), so that field is ignored.
      */
     @PutMapping("/keys/{keyId}/limits")
-    @PreAuthorize("hasAnyRole('ADMIN', 'TENANT_ADMIN')")
     public KeyResponse updateKeyLimits(@PathVariable UUID keyId, @RequestBody LimitsRequest request) {
-        keyScope.requireVisibleToPrincipal(keyId);   // 404-not-403: foreign and missing keys look identical
+        io.illg.gateway.identity.ApiKey key = apiKeys.findById(keyId).orElse(null);
+        if (key == null) {
+            // a MISSING key keeps today's refusal order: the old role pre-filter refused a
+            // VIEWER with 403 before anything loaded; everyone else got the service's 404
+            if (!authz.oldAnyRoleRule(io.illg.gateway.tenancy.Role.ADMIN, io.illg.gateway.tenancy.Role.TENANT_ADMIN)) {
+                throw new org.springframework.security.access.AccessDeniedException("Access denied");
+            }
+            throw io.illg.gateway.tenancy.AdminException.notFound("unknown key " + keyId);
+        }
+        authz.requireAtLeastLayered("admin.keys.lifecycle",
+                key.getOrgId() == null ? TargetKind.ROOT : TargetKind.ORG, key.getOrgId(),
+                Role.ADMIN,   // floor ADMIN either way - the ruled null-org degradation coincides
+                authz.oldAnyRoleRule(io.illg.gateway.tenancy.Role.ADMIN, io.illg.gateway.tenancy.Role.TENANT_ADMIN),
+                authz.oldOrgVisibilityRule(key.getOrgId()), "unknown key " + keyId);
         return KeyResponse.from(identityAdmin.updateKeyLimits(keyId, request.toSpec()));
     }
 
     /** A key's set + effective limits (resolved through its user? → app? → org → global chain). Visible = readable. */
     @GetMapping("/keys/{keyId}/effective-limits")
-    @PreAuthorize("hasAnyRole('ADMIN', 'TENANT_ADMIN', 'VIEWER')")
     public io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveKeyLimits(@PathVariable UUID keyId) {
-        keyScope.requireVisibleToPrincipal(keyId);   // 404-as-missing for a foreign-org key
+        io.illg.gateway.identity.ApiKey key = apiKeys.findById(keyId)
+                .orElseThrow(() -> io.illg.gateway.tenancy.AdminException.notFound("unknown key " + keyId));
+        authz.requireAtLeastOrNotFound("admin.keys.read",
+                key.getOrgId() == null ? TargetKind.ROOT : TargetKind.ORG, key.getOrgId(),
+                key.getOrgId() == null ? Role.ADMIN : Role.VIEWER,   // the ruled null-org degradation
+                authz.oldAnyRoleRule(io.illg.gateway.tenancy.Role.ADMIN, io.illg.gateway.tenancy.Role.TENANT_ADMIN,
+                        io.illg.gateway.tenancy.Role.VIEWER)
+                        && authz.oldOrgVisibilityRule(key.getOrgId()),
+                "unknown key " + keyId);
         return identityAdmin.effectiveKeyLimits(keyId);
     }
 

@@ -94,8 +94,9 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
                 // login authenticates INSIDE the endpoint (AuthenticationManager) — reachable anonymously
                 .requestMatchers("/admin/auth/login").permitAll()
-                // everything else: any control-plane account role; per-endpoint @PreAuthorize +
-                // WorkspaceScope/KeyScope enforce the actual role + tenant/workspace scope rules.
+                // everything else: any control-plane account role; the per-endpoint authorization
+                // seam (ControlPlaneAuthz/WorkspaceScope/UserScope, CORE-4) enforces the actual
+                // role + tenant/workspace scope rules.
                 .anyRequest().hasAnyRole("ADMIN", "TENANT_ADMIN", "VIEWER"));
         return http.build();
     }

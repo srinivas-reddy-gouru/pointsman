@@ -41,6 +41,7 @@ class HierarchyUserApiTest {
     @LocalServerPort int port;
     @Autowired TestRestTemplate rest;
     @Autowired AdminAccountRepository accounts;
+    @Autowired io.illg.gateway.identity.UserRepository users;
     @Autowired PasswordEncoder passwordEncoder;
 
     private UUID orgA, orgB, appA, appB, userA, userB;
@@ -75,6 +76,20 @@ class HierarchyUserApiTest {
                 .as("foreign user keys").isEqualTo(HttpStatus.NOT_FOUND);
         assertThat(get("tenantA", "/admin/users/" + userB).getStatusCode())
                 .as("foreign user get").isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    /** CORE-4 group three: found MISSING by the org-direct visibility mutation surviving the
+     *  whole net - the existing foreign-user pin covers app-scoped users (WorkspaceScope path)
+     *  only. An org-direct user (no app) is scoped by its org alone, and a foreign one must be
+     *  the same 404 as a missing one. */
+    @Test
+    @DisplayName("M-CROSS-ORG-ISOLATION: an ORG-DIRECT user (no app) is org-scoped - foreign = 404-as-missing")
+    void tenantCannotReadForeignOrgDirectUser() {
+        UUID foreignDirect = users.save(new io.illg.gateway.identity.User("direct-b@beta.dev", orgB, null)).getId();
+        UUID ownDirect = users.save(new io.illg.gateway.identity.User("direct-a@alpha.dev", orgA, null)).getId();
+        assertThat(get("tenantA", "/admin/users/" + ownDirect).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(get("tenantA", "/admin/users/" + foreignDirect).getStatusCode())
+                .as("foreign org-direct user is 404-as-missing").isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     // ── M-USER-ATTRIBUTED ─────────────────────────────────────────────────────────

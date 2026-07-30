@@ -4,15 +4,11 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import io.illg.gateway.core.shadow.ShadowAuthz.TargetKind;
 import io.illg.gateway.tenancy.AdminException;
 import io.illg.gateway.tenancy.ControlPlaneAuthz;
-import io.illg.gateway.tenancy.GatewayUserPrincipal;
 import io.illg.gateway.tenancy.Role;
 import io.illg.gateway.tenancy.UsageEvent;
 import io.illg.gateway.tenancy.UsageEventRepository;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -96,27 +92,19 @@ public class ObserveController {
      * byte-identical to a nonexistent id (anti-probing, the P1a contract).
      */
     @GetMapping("/requests/{id}")
-    @PreAuthorize("hasRole('ADMIN') or hasRole('TENANT_ADMIN') or hasRole('VIEWER')")
     public RequestLedgerEntry getRequest(@PathVariable long id) {
         UsageEvent event = usageEvents.findById(id)
                 .orElseThrow(() -> AdminException.notFound("unknown request " + id));
-        requireVisibleToPrincipal(event);
+        authz.requireAtLeastOrNotFound("observe.request",
+                event.getOrgId() == null ? TargetKind.ROOT : TargetKind.ORG, event.getOrgId(),
+                event.getOrgId() == null ? io.illg.gateway.core.grant.Role.ADMIN
+                        : io.illg.gateway.core.grant.Role.VIEWER,   // the ruled null-org degradation
+                authz.oldAnyRoleRule(Role.ADMIN, Role.TENANT_ADMIN, Role.VIEWER)
+                        && authz.oldOrgVisibilityRule(event.getOrgId()),
+                "unknown request " + id);
         return RequestLedgerEntry.from(event);
     }
 
-    /**
-     * The read-side id-probe gate (same shape as {@code KeyScope}): a principal carrying an
-     * orgId (TENANT_ADMIN/VIEWER) may only see rows of that org; ADMIN (orgId null) sees all.
-     * Foreign = the SAME 404 as missing — never a 403 that confirms existence.
-     */
-    private void requireVisibleToPrincipal(UsageEvent event) {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.getPrincipal() instanceof GatewayUserPrincipal principal
-                && principal.getOrgId() != null
-                && !principal.getOrgId().equals(event.getOrgId())) {
-            throw AdminException.notFound("unknown request " + event.getId());
-        }
-    }
 
     // ── DTOs (snake_case like the rest of /admin/**) ───────────────────────────
 
