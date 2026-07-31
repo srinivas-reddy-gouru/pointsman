@@ -50,26 +50,41 @@ public class GuardrailResolver {
     // ── enabled: OR (tenant can turn ON a global-off rule; never OFF a global-on one) ──
 
     public boolean effectiveEnabled(Guardrail g, boolean globalEnabled, String tenantId) {
-        Override o = gated(g.name(), tenantId);
-        if (o == null) {
-            return globalEnabled;
+        return enabledAlong(g.name(), globalEnabled, overridesFor(g.name(), tenantId));
+    }
+
+    /** The path-walking entry point. Distinct name, not an overload: a caller passing a null
+     *  literal would otherwise be ambiguous, and an explicit name says which mechanism is in use. */
+    public boolean effectiveEnabledAt(Guardrail g, boolean globalEnabled,
+                                      io.illg.gateway.core.scope.ScopePath path) {
+        return enabledAlong(g.name(), globalEnabled, overridesAlong(g.name(), path));
+    }
+
+    private boolean enabledAlong(String rule, boolean globalEnabled, List<Override> along) {
+        boolean result = globalEnabled;
+        for (int i = 0; i < along.size(); i++) {
+            result = mayRelaxAt(i, rule) ? along.get(i).enabled() : (result || along.get(i).enabled());
         }
-        String policy = global.tenantPolicyFor(g.name());
-        return RELAX.equals(policy) ? o.enabled() : (globalEnabled || o.enabled());
+        return result;
     }
 
     // ── mode: enforce-wins (tenant can upgrade monitor→enforce; never downgrade) ──
 
     public GuardrailMode effectiveMode(Guardrail g, GuardrailMode globalMode, String tenantId) {
-        Override o = gated(g.name(), tenantId);
-        if (o == null) {
-            return globalMode;
+        return modeAlong(g.name(), globalMode, overridesFor(g.name(), tenantId));
+    }
+
+    public GuardrailMode effectiveModeAt(Guardrail g, GuardrailMode globalMode,
+                                         io.illg.gateway.core.scope.ScopePath path) {
+        return modeAlong(g.name(), globalMode, overridesAlong(g.name(), path));
+    }
+
+    private GuardrailMode modeAlong(String rule, GuardrailMode globalMode, List<Override> along) {
+        GuardrailMode result = globalMode;
+        for (int i = 0; i < along.size(); i++) {
+            result = mayRelaxAt(i, rule) ? along.get(i).mode() : stricter(result, along.get(i).mode());
         }
-        String policy = global.tenantPolicyFor(g.name());
-        if (RELAX.equals(policy)) {
-            return o.mode();
-        }
-        return stricter(globalMode, o.mode());   // ENFORCE wins
+        return result;
     }
 
     /**
@@ -105,51 +120,71 @@ public class GuardrailResolver {
      */
     public int effectiveIntParam(String rule, String key, int globalVal, String tenantId,
                                  Integer unsetValue) {
-        Override o = gated(rule, tenantId);
-        if (o == null || !(o.params().get(key) instanceof Number n)) {
-            return globalVal;
+        return intAlong(rule, key, globalVal, unsetValue, overridesFor(rule, tenantId));
+    }
+
+    public int effectiveIntParamAt(String rule, String key, int globalVal,
+                                   io.illg.gateway.core.scope.ScopePath path, Integer unsetValue) {
+        return intAlong(rule, key, globalVal, unsetValue, overridesAlong(rule, path));
+    }
+
+    private int intAlong(String rule, String key, int globalVal, Integer unsetValue,
+                         List<Override> along) {
+        int result = globalVal;
+        for (int i = 0; i < along.size(); i++) {
+            if (!(along.get(i).params().get(key) instanceof Number n)) {
+                continue;                // a level that sets nothing contributes the identity
+            }
+            int levelVal = n.intValue();
+            if (mayRelaxAt(i, rule)) {
+                result = levelVal;
+                continue;
+            }
+            boolean resultUnset = unsetValue != null && unsetValue == result;
+            boolean levelUnset = unsetValue != null && unsetValue == levelVal;
+            if (resultUnset) {
+                result = levelVal;       // no ceiling above: this level's own ceiling stands
+            } else if (!levelUnset) {
+                result = Math.min(result, levelVal);   // tighten-only
+            }
         }
-        int tenantVal = n.intValue();
-        if (RELAX.equals(global.tenantPolicyFor(rule))) {
-            return tenantVal;
-        }
-        boolean globalUnset = unsetValue != null && unsetValue == globalVal;
-        boolean tenantUnset = unsetValue != null && unsetValue == tenantVal;
-        if (globalUnset) {
-            return tenantVal;            // no operator ceiling: the tenant's own ceiling stands
-        }
-        if (tenantUnset) {
-            return globalVal;            // tenant set nothing: the operator ceiling stands
-        }
-        return Math.min(globalVal, tenantVal);   // tighten-only: tenant can only lower
+        return result;
     }
 
     // ── allow-list: INTERSECTION (narrower = stricter, empty = universe) ──
 
     public Set<String> effectiveStringSetParam(String rule, String key, Set<String> globalVal, String tenantId) {
-        Override o = gated(rule, tenantId);
-        if (o == null || !(o.params().get(key) instanceof List<?> list)) {
-            return globalVal;
-        }
-        Set<String> tenantSet = new LinkedHashSet<>();
-        for (Object x : list) {
-            if (x != null && !x.toString().isBlank()) {
-                tenantSet.add(x.toString().trim().toLowerCase(Locale.ROOT));
+        return setAlong(rule, key, globalVal, overridesFor(rule, tenantId));
+    }
+
+    public Set<String> effectiveStringSetParamAt(String rule, String key, Set<String> globalVal,
+                                                 io.illg.gateway.core.scope.ScopePath path) {
+        return setAlong(rule, key, globalVal, overridesAlong(rule, path));
+    }
+
+    private Set<String> setAlong(String rule, String key, Set<String> globalVal, List<Override> along) {
+        Set<String> result = globalVal;
+        for (int i = 0; i < along.size(); i++) {
+            if (!(along.get(i).params().get(key) instanceof List<?> list)) {
+                continue;                     // a level that sets nothing contributes the identity
+            }
+            Set<String> levelSet = new LinkedHashSet<>();
+            for (Object x : list) {
+                if (x != null && !x.toString().isBlank()) {
+                    levelSet.add(x.toString().trim().toLowerCase(Locale.ROOT));
+                }
+            }
+            if (mayRelaxAt(i, rule)) {
+                result = levelSet;
+            } else if (result.isEmpty()) {
+                result = levelSet;            // above = allow-all -> this level restricts
+            } else if (!levelSet.isEmpty()) {
+                Set<String> both = new LinkedHashSet<>(result);
+                both.retainAll(levelSet);     // never a model an outer level disallowed
+                result = both;
             }
         }
-        if (RELAX.equals(global.tenantPolicyFor(rule))) {
-            return tenantSet;
-        }
-        // INTERSECTION with empty = universe: a tenant may only NARROW what's allowed
-        if (globalVal.isEmpty()) {
-            return tenantSet;                 // global = allow-all → tenant restricts to its set
-        }
-        if (tenantSet.isEmpty()) {
-            return globalVal;                 // tenant = allow-all → adds no restriction
-        }
-        Set<String> both = new LinkedHashSet<>(globalVal);
-        both.retainAll(tenantSet);            // never a model global disallowed
-        return both;
+        return result;
     }
 
     /** The tenant override for this rule, or {@code null} when there is none OR the operator has
@@ -159,5 +194,60 @@ public class GuardrailResolver {
             return null;
         }
         return tenant.forRule(tenantId, rule);
+    }
+
+    /**
+     * THE WALK: every level's override for this rule, ROOT-FIRST. A level with no row contributes
+     * NOTHING - it is simply absent from the list - so a group row whose organisation has no row
+     * is not a special case, it composes against the global value exactly as an absent level does.
+     *
+     * <p>A LOCKED rule yields an empty list: the operator has made every level's row inert.
+     */
+    private List<Override> overridesAlong(String rule, io.illg.gateway.core.scope.ScopePath path) {
+        if (path == null || LOCKED.equals(global.tenantPolicyFor(rule))) {
+            return List.of();
+        }
+        List<io.illg.gateway.core.scope.ScopeRef> refs = path.fromTargetToRoot();
+        List<Override> along = new java.util.ArrayList<>(refs.size());
+        for (int i = refs.size() - 1; i >= 0; i--) {         // root-first
+            Override o = tenant.forScope(refs.get(i).id(), rule);
+            if (o != null) {
+                along.add(o);
+            }
+        }
+        return along;
+    }
+
+    /**
+     * The degenerate path the STRING entry point resolves through, so there is ONE resolution
+     * mechanism rather than two. An organisation identifier with a row finds the same row the
+     * organisation lookup found, because every settings row was backfilled with the scope derived
+     * from its organisation. A key identifier or an anonymous salt matches nothing and yields the
+     * empty list - exactly what a failed organisation lookup produces today.
+     */
+    private List<Override> overridesFor(String rule, String tenantId) {
+        Override o = gated(rule, tenantId);
+        return o == null ? List.of() : List.of(o);
+    }
+
+    /**
+     * THE RELAX RULING: where the operator's policy lets a TENANT loosen rather than only tighten,
+     * that permission stays AT THE TENANT. Index 0 is the outermost level carrying a row; deeper
+     * levels may only tighten, whatever the policy says. The operator chose to let the tenant
+     * relax; nothing says they chose to let every group relax.
+     *
+     * <p><b>THIS INDEX IS THE ONLY ORDER-DEPENDENT THING IN THE FOLD, AND IT IS UNPINNED.</b>
+     * Reversing the walk to leaf-first was run as a mutation and SURVIVED every pin, because every
+     * composition operator here is commutative - min, set intersection, OR and stricter() give the
+     * same answer in any order. Order matters ONLY here: leaf-first would make index 0 the GROUP,
+     * so a policy granting the TENANT the right to relax would hand it to a group instead.
+     *
+     * <p>No pin covers that today because the hazard is UNREACHABLE - nothing can create a
+     * group-scoped row, so no fold ever has two levels. It becomes reachable the moment something
+     * can, and THAT commit owes this pin along with the setup it needs: a rule whose policy is
+     * tenant_may_relax, with rows at both the tenant and the group.
+     */
+    private boolean mayRelaxAt(int index, String rule) {
+        return index == 0 && RELAX.equals(global.tenantPolicyFor(rule));
     }
 }

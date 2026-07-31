@@ -163,6 +163,48 @@ class TenantSettingScopeTest {
                 .as("inventing a scope key here would erase the thing being measured").isNull();
     }
 
+    @Test
+    @DisplayName("the two entry points agree: the walked path and the degenerate wrapper resolve the same")
+    void bothEntryPointsAgree() {
+        repo.saveAndFlush(new GuardrailTenantSetting(orgId, "max-messages", true, "enforce",
+                Map.of("max", 50)));
+        snapshot.reload();
+
+        var path = io.illg.gateway.core.shadow.ScopePathShadow.derive(null, orgId).path();
+
+        assertThat(resolver.effectiveIntParamAt("max-messages", "max", 100, path, null))
+                .as("the walk finds the row the string lookup finds - same rows, same answer")
+                .isEqualTo(resolver.effectiveIntParam("max-messages", "max", 100, orgId.toString()))
+                .isEqualTo(50);
+    }
+
+    @Test
+    @DisplayName("a middle level with no row contributes the identity, it is not a special case")
+    void missingMiddleLevelComposesAgainstGlobal() {
+        // a GROUP row with NO organisation row above it
+        UUID appId = UUID.randomUUID();
+        jdbc.update("INSERT INTO apps (id, org_id, name) VALUES (?, ?, 'gap-app')", appId, orgId);
+        jdbc.update("""
+                INSERT INTO guardrail_tenant_settings (org_id, rule_key, enabled, mode, params, updated_at, scope_id)
+                VALUES (?, 'max-messages', true, 'enforce', '{"max": 30}'::jsonb, now(), ?)
+                """, UUID.randomUUID(), Derivation.appScopeId(appId));
+        snapshot.reload();
+
+        var path = io.illg.gateway.core.shadow.ScopePathShadow.derive(appId, orgId).path();
+
+        assertThat(resolver.effectiveIntParamAt("max-messages", "max", 100, path, null))
+                .as("the absent tenant level contributes nothing; the group tightens against global")
+                .isEqualTo(30);
+    }
+
+    @Test
+    @DisplayName("a path with no rows at all returns the global value untouched")
+    void emptyPathIsGlobal() {
+        var path = io.illg.gateway.core.shadow.ScopePathShadow.derive(null, null).path();
+        assertThat(resolver.effectiveIntParamAt("max-messages", "max", 100, path, null))
+                .isEqualTo(100);
+    }
+
     private UUID storedScope(UUID org, String rule) {
         return jdbc.queryForObject(
                 "select scope_id from guardrail_tenant_settings where org_id = ? and rule_key = ?",
