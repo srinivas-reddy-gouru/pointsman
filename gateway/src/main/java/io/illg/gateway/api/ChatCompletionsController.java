@@ -224,6 +224,10 @@ public class ChatCompletionsController {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         IdentityBundle bundle = auth instanceof ApiKeyAuthentication apiKeyAuth ? apiKeyAuth.identity() : null;
         String tenantId = cacheScope(bundle);   // C-1: anonymous scopes carry a per-request salt (no sharing)
+        // Data-plane shadow: derive the scope path beside the string, compare, COUNT. Nothing
+        // reads the derived path; the string above still decides. Zero queries by construction.
+        io.illg.gateway.core.shadow.ScopePathShadow.observe(meters,
+                bundle == null ? null : bundle.appId(), bundle == null ? null : bundle.orgId(), tenantId);
         IdentityBundle chain = bundle != null
                 ? bundle : IdentityBundle.allInherit(null, true, IdentityBundle.Limits.NONE);
 
