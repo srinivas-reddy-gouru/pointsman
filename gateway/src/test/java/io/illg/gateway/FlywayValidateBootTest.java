@@ -103,7 +103,8 @@ class FlywayValidateBootTest {
                 "23",    // V23 organizations.retention_days (retention-a — the per-tenant retention knob)
                 "24",    // V24 platform tenancy core: scopes/principals/grants (CORE-1b — nothing reads them yet)
                 "25",    // V25 identity projection into the core (CORE-2a — the mapping hypotheses, shadow-tested in 2b)
-                "26");   // V26 credential scope: api_keys.scope_id, derived + backfilled (nothing reads it yet)
+                "26",    // V26 credential scope: api_keys.scope_id, derived + backfilled (nothing reads it yet)
+                "27");   // V27 guardrail tenant settings scope: makes a group-scoped row expressible (nothing reads it)
 
         // The migrated schema serves the real path: exotic column types round-trip.
         Organization org = admin.createOrganization("boot-proof",

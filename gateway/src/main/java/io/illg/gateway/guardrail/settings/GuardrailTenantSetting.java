@@ -4,7 +4,9 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.IdClass;
+import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
+import io.illg.gateway.core.store.Derivation;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
@@ -45,6 +47,34 @@ public class GuardrailTenantSetting {
 
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt = Instant.now();
+
+    /**
+     * V27 - the scope this row belongs to. NOTHING READS IT; the resolver still looks rows up by
+     * {@code org_id}. It exists so a GROUP-scoped row becomes expressible, which is the thing
+     * standing between today's behaviour and guardrail policy below the organisation.
+     *
+     * <p>Derived on insert by {@link #deriveScope()} from the same {@link Derivation} V26's
+     * credential column uses, so a settings row and a credential in the same organisation name
+     * the same scope. Nullable on purpose: a writer that has not been taught to set it must leave
+     * a MEASURABLE gap rather than a broken insert.
+     */
+    @Column(name = "scope_id")
+    private UUID scopeId;
+
+    /**
+     * {@code @PrePersist}, the same mechanism V26 used on the credential, and for the same reason:
+     * it sets a column on the row being inserted, so it must run before the insert, and it touches
+     * nothing outside that row. Every writer of this table passes through it, so coverage is a
+     * property of the system rather than an accident of which service was taught.
+     */
+    @PrePersist
+    void deriveScope() {
+        if (scopeId == null && orgId != null) {
+            scopeId = Derivation.orgScopeId(orgId);
+        }
+    }
+
+    public UUID getScopeId() { return scopeId; }
 
     protected GuardrailTenantSetting() { }
 
