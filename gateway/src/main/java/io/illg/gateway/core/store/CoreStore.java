@@ -134,6 +134,54 @@ public class CoreStore {
         return Optional.of(new ScopePath(targetFirst));
     }
 
+    /**
+     * A credential's {@link ScopePath} together with the SOURCE identifier each scope on that
+     * path was derived from. NOTHING CALLS THIS YET.
+     *
+     * <p><b>Why the map exists, stated so it survives the day it stops being needed.</b> A scope
+     * identifier is a ONE-WAY hash of the identifier it came from ({@link Derivation}), so the
+     * source cannot be recovered from the path. Today's guardrail override rows are keyed by the
+     * OLD organisation identifier, so a path alone cannot find them. The map is a MIGRATION
+     * ARTIFACT: when that table is re-keyed to scopes it is deleted outright and the path is
+     * untouched, which is what a transitional thing should look like.
+     *
+     * <p>That is also why the source does NOT go on {@link ScopeRef}. That record is the
+     * authorization decision's domain type with twelve construction sites; putting a transitional
+     * fact into it would mean touching them twice, once to add it and once to take it out.
+     *
+     * <p><b>The naming hazard.</b> {@link ScopePath#tenantId()} returns the tenant's SCOPE
+     * identifier, which is correct in its own world and wrong for any lookup keyed by the old
+     * organisation identifier. The two identifier spaces share a name, so a caller wanting the
+     * organisation reads {@link Sourced#sources()}, never {@code tenantId()}.
+     *
+     * <p>The map is built by hashing the credential's candidate sources and matching them against
+     * the loaded path, so an entry appears only where the derivation actually agrees with what is
+     * stored. The platform root has no source and is deliberately absent.
+     */
+    public record Sourced(ScopePath path, Map<UUID, UUID> sources) { }
+
+    @Transactional(readOnly = true)
+    public Optional<Sourced> loadCredentialPath(UUID scopeId, UUID appId, UUID orgId) {
+        Optional<ScopePath> path = loadPath(scopeId);
+        if (path.isEmpty()) {
+            return Optional.empty();
+        }
+        Map<UUID, UUID> sources = new java.util.LinkedHashMap<>(2);
+        if (appId != null) {
+            putIfOnPath(sources, path.get(), Derivation.appScopeId(appId), appId);
+        }
+        if (orgId != null) {
+            putIfOnPath(sources, path.get(), Derivation.orgScopeId(orgId), orgId);
+        }
+        return Optional.of(new Sourced(path.get(), Map.copyOf(sources)));
+    }
+
+    private static void putIfOnPath(Map<UUID, UUID> into, ScopePath path, UUID derived, UUID source) {
+        if (path.contains(derived)) {
+            into.put(derived, source);
+        }
+    }
+
     // -- principals --------------------------------------------------------------------
 
     @Transactional
