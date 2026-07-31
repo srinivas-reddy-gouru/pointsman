@@ -31,6 +31,25 @@ public class GuardrailTenantSettings {
     public record Override(boolean enabled, GuardrailMode mode, Map<String, Object> params) { }
 
     private final AtomicReference<Map<UUID, Map<String, Override>>> snapshot = new AtomicReference<>(Map.of());
+
+    /**
+     * V27's second key: THE SAME ROWS, keyed by scope instead of organisation. NOTHING READS IT -
+     * every lookup still goes through {@link #forRule(String, String)} and the organisation map.
+     *
+     * <p>It exists so the step that changes the resolver to walk a path is a MECHANICAL edit with
+     * the lookup already in place, rather than a wide signature change carrying a design decision
+     * inside it.
+     *
+     * <p>No index and no migration: nothing queries the table filtered by scope. The snapshot
+     * already loads every row in one pass, so a second key costs a map and one more put.
+     *
+     * <p>A row whose {@code scope_id} is null appears in the organisation map and NOT here. That
+     * asymmetry is deliberate - the column is nullable precisely so an untaught writer leaves a
+     * COUNTABLE gap, and a scope map that silently invented a key for those rows would erase the
+     * thing being measured.
+     */
+    private final AtomicReference<Map<UUID, Map<String, Override>>> byScope = new AtomicReference<>(Map.of());
+
     private final GuardrailTenantSettingRepository repo;
 
     public GuardrailTenantSettings(GuardrailTenantSettingRepository repo) {
@@ -51,15 +70,38 @@ public class GuardrailTenantSettings {
     @Transactional(readOnly = true)
     public void reload() {
         Map<UUID, Map<String, Override>> fresh = new LinkedHashMap<>();
+        Map<UUID, Map<String, Override>> freshByScope = new LinkedHashMap<>();
         for (GuardrailTenantSetting row : repo.findAll()) {
+            Override override = new Override(row.isEnabled(),
+                    GuardrailMode.parse(row.getMode()), row.getParams());
             fresh.computeIfAbsent(row.getOrgId(), k -> new LinkedHashMap<>())
-                 .put(row.getRuleKey(), new Override(row.isEnabled(),
-                         GuardrailMode.parse(row.getMode()), row.getParams()));
+                 .put(row.getRuleKey(), override);
+            // same row, same pass, second key - null scope is SKIPPED so the gap stays countable
+            if (row.getScopeId() != null) {
+                freshByScope.computeIfAbsent(row.getScopeId(), k -> new LinkedHashMap<>())
+                        .put(row.getRuleKey(), override);
+            }
         }
-        // deep-immutable copy
+        snapshot.set(deepImmutable(fresh));
+        byScope.set(deepImmutable(freshByScope));
+    }
+
+    private static Map<UUID, Map<String, Override>> deepImmutable(Map<UUID, Map<String, Override>> in) {
         Map<UUID, Map<String, Override>> immutable = new LinkedHashMap<>();
-        fresh.forEach((org, rules) -> immutable.put(org, Map.copyOf(rules)));
-        snapshot.set(Map.copyOf(immutable));
+        in.forEach((key, rules) -> immutable.put(key, Map.copyOf(rules)));
+        return Map.copyOf(immutable);
+    }
+
+    /**
+     * The override of {@code rule} at {@code scopeId}, or null. NOTHING CALLS THIS YET - it is the
+     * lookup the resolver will use once it walks a path, placed here so that change is mechanical.
+     */
+    public Override forScope(UUID scopeId, String rule) {
+        if (scopeId == null) {
+            return null;
+        }
+        Map<String, Override> rules = byScope.get().get(scopeId);
+        return rules == null ? null : rules.get(rule);
     }
 
     /** The org's override of {@code rule}, or {@code null} if this org has none (→ inherit global).

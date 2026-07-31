@@ -134,6 +134,35 @@ class TenantSettingScopeTest {
                 .isEqualTo(50);
     }
 
+    @Test
+    @DisplayName("both maps hold the SAME rows: present under its organisation, present under its scope")
+    void bothKeysHoldTheSameRows() {
+        repo.saveAndFlush(new GuardrailTenantSetting(orgId, "pii", true, "enforce", Map.of()));
+        snapshot.reload();
+
+        var byOrg = snapshot.forRule(orgId.toString(), "pii");
+        var byScope = snapshot.forScope(Derivation.orgScopeId(orgId), "pii");
+
+        assertThat(byOrg).as("the organisation key still finds it").isNotNull();
+        assertThat(byScope).as("the scope key finds the SAME row, not a copy").isEqualTo(byOrg);
+    }
+
+    @Test
+    @DisplayName("a row with NO scope is in the organisation map and NOT the scope map - the gap stays countable")
+    void nullScopeRowIsAbsentFromTheScopeMap() {
+        // the pre-V27 shape, written straight to the table so @PrePersist cannot fill it in
+        jdbc.update("""
+                INSERT INTO guardrail_tenant_settings (org_id, rule_key, enabled, mode, params, updated_at, scope_id)
+                VALUES (?, 'pii', true, 'enforce', '{}'::jsonb, now(), NULL)
+                """, orgId);
+        snapshot.reload();
+
+        assertThat(snapshot.forRule(orgId.toString(), "pii"))
+                .as("the organisation map carries it as it always did").isNotNull();
+        assertThat(snapshot.forScope(Derivation.orgScopeId(orgId), "pii"))
+                .as("inventing a scope key here would erase the thing being measured").isNull();
+    }
+
     private UUID storedScope(UUID org, String rule) {
         return jdbc.queryForObject(
                 "select scope_id from guardrail_tenant_settings where org_id = ? and rule_key = ?",
