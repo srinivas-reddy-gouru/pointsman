@@ -36,6 +36,36 @@ public final class Derivation {
         return md5Uuid("scope:app:" + appId);
     }
 
+    /**
+     * A credential's place in the scope tree - ALL THREE BRANCHES IN ONE METHOD, deliberately.
+     *
+     * <p>Two writers must agree about this: V26's SQL backfill and the Java write path. Keeping
+     * the branch here rather than at the call sites is what makes that agreement CHECKABLE
+     * instead of coincidental - the cross-engine pin compares this method's output against the
+     * value the migration actually wrote, which only means something while there is exactly one
+     * Java answer to compare.
+     *
+     * <p><b>{@code userId} is deliberately not consulted, and that is not an oversight.</b> A key
+     * attributed to a user still resolves to its application or organisation scope, because a
+     * principal is NOT IN THE TREE - membership is many-to-many and containment is not (the
+     * ruling recorded in {@code docs/platform/data-plane-scope.md} section 2). Per-principal
+     * policy arrives later as a SUBJECT on a policy value, not as a level of the hierarchy. A
+     * later reader who "repairs" this by threading userId through would be rebuilding the exact
+     * shape that ruling rejected.
+     *
+     * <p>A key with neither app nor org points at the platform root: a shorter path composes
+     * correctly with no special case, because an absent level already contributes nothing.
+     */
+    public static UUID credentialScopeId(UUID appId, UUID orgId) {
+        if (appId != null) {
+            return appScopeId(appId);
+        }
+        if (orgId != null) {
+            return orgScopeId(orgId);
+        }
+        return rootScopeId();
+    }
+
     /** One role grant per account - a role change replaces the row at this same id. */
     public static UUID accountRoleGrantId(UUID accountId) {
         return md5Uuid("grant:acct-role:" + accountId);

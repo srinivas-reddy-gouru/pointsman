@@ -8,7 +8,9 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
+import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
+import io.illg.gateway.core.store.Derivation;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
@@ -74,6 +76,18 @@ public class ApiKey {
     @Column(name = "org_id")
     private UUID orgId;
 
+    /**
+     * V26 - this credential's place in the scope tree. NOTHING READS IT YET; it exists so a later
+     * slice can hand the request a PATH instead of three loose identifiers
+     * (docs/platform/data-plane-scope.md).
+     *
+     * <p>Set by {@link #deriveScope()} on insert, from the identifiers already on this row, using
+     * the SAME method V26's SQL backfill mirrors. Nullable on purpose: a row written by a path
+     * that has not been taught to set it must not FAIL, it must be MEASURABLE.
+     */
+    @Column(name = "scope_id")
+    private UUID scopeId;
+
     @Column(name = "rpm_limit")
     private Integer rpmLimit;
 
@@ -138,6 +152,24 @@ public class ApiKey {
         this.createdAt = Instant.now();
     }
 
+    /**
+     * The Java half of V26's twin-source derivation, applied at the one moment every writer of
+     * this table passes through - so a key created at runtime gets the identifier the backfill
+     * would have given it, and coverage is a property of the system rather than an accident of
+     * which service happened to be taught.
+     *
+     * <p>{@code @PrePersist} rather than {@code @PostPersist} deliberately: this sets a column on
+     * the row being inserted, so it must run BEFORE the insert. Unlike CORE-3a's cross-table
+     * projection it touches nothing outside this row, so that slice's commit-time flush hazard
+     * does not apply here.
+     */
+    @PrePersist
+    void deriveScope() {
+        if (scopeId == null) {
+            scopeId = Derivation.credentialScopeId(appId, orgId);
+        }
+    }
+
     /** Usable iff ACTIVE and not past {@code expires_at}. Evaluated fresh on every auth (expiry is immediate). */
     public boolean isActive(Instant now) {
         if (status != KeyStatus.ACTIVE) {
@@ -158,6 +190,7 @@ public class ApiKey {
     public UUID getAppId() { return appId; }
     public void setAppId(UUID appId) { this.appId = appId; }
     public UUID getOrgId() { return orgId; }
+    public UUID getScopeId() { return scopeId; }
     public void setOrgId(UUID orgId) { this.orgId = orgId; }
     public Integer getRpmLimit() { return rpmLimit; }
     public void setRpmLimit(Integer rpmLimit) { this.rpmLimit = rpmLimit; }
