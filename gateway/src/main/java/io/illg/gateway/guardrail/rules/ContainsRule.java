@@ -47,9 +47,9 @@ public class ContainsRule extends AbstractGuardrail {
 
     /** UX-4: all live; operator is a closed enum (unknown members previously fell silently to "any"). */
     @Override public java.util.List<ParamDescriptor> paramDescriptors() {
-        return java.util.List.of(ParamDescriptor.stringSet("words"),
-                ParamDescriptor.enumOf("operator", java.util.List.of("any", "all", "none")),
-                ParamDescriptor.bool("not"));
+        return java.util.List.of(ParamDescriptor.stringSet("words").withDefault(java.util.List.copyOf(bootWords)),
+                ParamDescriptor.enumOf("operator", java.util.List.of("any", "all", "none")).withDefault(bootOperator),
+                ParamDescriptor.bool("not").withDefault(bootNot));
     }
     @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }
     @Override public int order() { return 160; }

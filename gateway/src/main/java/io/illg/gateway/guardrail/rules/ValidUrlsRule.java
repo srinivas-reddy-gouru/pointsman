@@ -110,9 +110,9 @@ public class ValidUrlsRule extends AbstractGuardrail {
     /** UX-4: ALL THREE live (resolve-budget-ms was corrected to live in GR-3 - the build prompt's
      *  "split" example is stale; this rule no longer splits, and the descriptor states source). */
     @Override public java.util.List<ParamDescriptor> paramDescriptors() {
-        return java.util.List.of(ParamDescriptor.bool("resolve"),
-                ParamDescriptor.boundedInt("max-urls", 1, 1000),
-                ParamDescriptor.boundedInt("resolve-budget-ms", 1, 30_000));
+        return java.util.List.of(ParamDescriptor.bool("resolve").withDefault(bootResolve),
+                ParamDescriptor.boundedInt("max-urls", 1, 1000).withDefault(bootMaxUrls),
+                ParamDescriptor.boundedInt("resolve-budget-ms", 1, 30_000).withDefault(bootBudgetMs));
     }
     @Override public Set<Stage> stages() { return Set.of(Stage.OUTPUT); }
     @Override public int order() { return 400; }   // LAST: the only output rule doing network I/O

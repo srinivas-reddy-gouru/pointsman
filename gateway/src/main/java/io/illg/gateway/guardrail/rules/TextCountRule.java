@@ -36,12 +36,14 @@ abstract class TextCountRule extends AbstractGuardrail {
      *  so its clamp is NONE - the tenant layer never touches it. Zero or below means off. */
     @Override public java.util.List<io.illg.gateway.guardrail.ParamDescriptor> paramDescriptors() {
         return java.util.List.of(
-                io.illg.gateway.guardrail.ParamDescriptor.boundedInt("min", 0, 10_000_000),
+                io.illg.gateway.guardrail.ParamDescriptor.boundedInt("min", 0, 10_000_000)
+                        .withDefault(bootMin),
                 // 0 means NO CEILING for the count rules (see evaluate: `max > 0` gates the check)
                 // and 0 is the shipped default, so it must be declared unset or the MIN clamp
                 // resolves every tenant ceiling to "unlimited" and the rule can never fire.
                 io.illg.gateway.guardrail.ParamDescriptor.boundedInt("max", 0, 10_000_000,
-                        io.illg.gateway.guardrail.ParamDescriptor.Clamp.MIN, 0));
+                        io.illg.gateway.guardrail.ParamDescriptor.Clamp.MIN, 0)
+                        .withDefault(bootMax));
     }
 
     @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }

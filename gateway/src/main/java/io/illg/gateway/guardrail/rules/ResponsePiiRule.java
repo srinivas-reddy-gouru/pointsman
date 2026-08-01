@@ -59,7 +59,10 @@ public class ResponsePiiRule extends AbstractGuardrail {
                 io.illg.gateway.guardrail.ParamDescriptor.stringSet("types",
                         java.util.Arrays.stream(io.illg.gateway.guardrail.detect.PiiPatterns.Type.values())
                                 .map(Enum::name).toList(),
-                        io.illg.gateway.guardrail.ParamDescriptor.Clamp.UNRULED));
+                        io.illg.gateway.guardrail.ParamDescriptor.Clamp.UNRULED)
+                        // the boot TYPE SET the read path falls back to, as lowercase names
+                        .withDefault(types.stream().map(t -> t.name().toLowerCase(java.util.Locale.ROOT))
+                                .sorted().toList()));
     }
     @Override public Set<Stage> stages() { return Set.of(Stage.OUTPUT); }
     @Override public int order() { return 200; }

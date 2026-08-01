@@ -39,6 +39,17 @@ import java.util.List;
  * <p><b>secret</b>: the value is NEVER serialized anywhere - the projection serves presence only
  * (the six-surface credential sentinel gaining its seventh surface). Writes are allowed (that is
  * how a credential gets set); reads never echo.
+ *
+ * <p><b>defaultValue</b>: the param's boot fallback, for the projection to serve when no stored
+ * value exists. <b>It must REFERENCE the value the read path uses - the same field or constant -
+ * never restate it</b>: a copied literal looks identical and drifts the first time someone changes
+ * one side, which is the two-screens defect these descriptors exist to end. Declared via
+ * {@link #withDefault} in {@code paramDescriptors()}, which runs on the constructed rule, so the
+ * boot field the read path falls back to is directly in reach. The default's RUNTIME TYPE also
+ * tells the projection which settings accessor the read path uses (Integer → intParam, Boolean →
+ * boolParam, String → stringParam, Collection → stringSetParam) - and because the default
+ * references the read path's own fallback, that type matches by construction. A param with no
+ * declared default is served NO value by the projection - the safe posture, never a guess.
  */
 public record ParamDescriptor(
         String name,
@@ -50,7 +61,8 @@ public record ParamDescriptor(
         Clamp clamp,
         boolean secret,
         Boolean present,   // secret params only: is a non-blank value in effect right now
-        Integer unsetValue) {   // bounded_int only: the value that MEANS "no ceiling set" (see below)
+        Integer unsetValue,     // bounded_int only: the value that MEANS "no ceiling set" (see below)
+        Object defaultValue) {  // the read path's boot fallback, BY REFERENCE (see above)
 
     public enum Shape { BOUNDED_INT, STRING_SET, ENUM, BOOL, STRING, URL }
 
@@ -62,18 +74,18 @@ public record ParamDescriptor(
 
     public static ParamDescriptor boundedInt(String name, int min, int max) {
         return new ParamDescriptor(name, Shape.BOUNDED_INT, null, min, max, Clazz.LIVE, Clamp.NONE,
-                false, null, null);
+                false, null, null, null);
     }
 
     public static ParamDescriptor boundedInt(String name, int min, int max, Clamp clamp) {
         return new ParamDescriptor(name, Shape.BOUNDED_INT, null, min, max, Clazz.LIVE, clamp,
-                false, null, null);
+                false, null, null, null);
     }
 
     /** A bounded int whose {@code unsetValue} MEANS "not set" - the clamp skips it (see above). */
     public static ParamDescriptor boundedInt(String name, int min, int max, Clamp clamp, int unsetValue) {
         return new ParamDescriptor(name, Shape.BOUNDED_INT, null, min, max, Clazz.LIVE, clamp,
-                false, null, unsetValue);
+                false, null, unsetValue, null);
     }
 
     /** True when {@code value} is this param's declared "not set" marker. */
@@ -97,40 +109,47 @@ public record ParamDescriptor(
     }
 
     public static ParamDescriptor stringSet(String name) {
-        return new ParamDescriptor(name, Shape.STRING_SET, null, null, null, Clazz.LIVE, Clamp.NONE, false, null, null);
+        return new ParamDescriptor(name, Shape.STRING_SET, null, null, null, Clazz.LIVE, Clamp.NONE, false, null, null, null);
     }
 
     public static ParamDescriptor stringSet(String name, List<String> members, Clamp clamp) {
-        return new ParamDescriptor(name, Shape.STRING_SET, members, null, null, Clazz.LIVE, clamp, false, null, null);
+        return new ParamDescriptor(name, Shape.STRING_SET, members, null, null, Clazz.LIVE, clamp, false, null, null, null);
     }
 
     public static ParamDescriptor enumOf(String name, List<String> members) {
-        return new ParamDescriptor(name, Shape.ENUM, members, null, null, Clazz.LIVE, Clamp.NONE, false, null, null);
+        return new ParamDescriptor(name, Shape.ENUM, members, null, null, Clazz.LIVE, Clamp.NONE, false, null, null, null);
     }
 
     public static ParamDescriptor enumOf(String name, List<String> members, Clamp clamp) {
-        return new ParamDescriptor(name, Shape.ENUM, members, null, null, Clazz.LIVE, clamp, false, null, null);
+        return new ParamDescriptor(name, Shape.ENUM, members, null, null, Clazz.LIVE, clamp, false, null, null, null);
     }
 
     public static ParamDescriptor bool(String name) {
-        return new ParamDescriptor(name, Shape.BOOL, null, null, null, Clazz.LIVE, Clamp.NONE, false, null, null);
+        return new ParamDescriptor(name, Shape.BOOL, null, null, null, Clazz.LIVE, Clamp.NONE, false, null, null, null);
     }
 
     public static ParamDescriptor string(String name) {
-        return new ParamDescriptor(name, Shape.STRING, null, null, null, Clazz.LIVE, Clamp.NONE, false, null, null);
+        return new ParamDescriptor(name, Shape.STRING, null, null, null, Clazz.LIVE, Clamp.NONE, false, null, null, null);
     }
 
     public static ParamDescriptor url(String name) {
-        return new ParamDescriptor(name, Shape.URL, null, null, null, Clazz.LIVE, Clamp.NONE, false, null, null);
+        return new ParamDescriptor(name, Shape.URL, null, null, null, Clazz.LIVE, Clamp.NONE, false, null, null, null);
     }
 
     /** The rule computes {@code present} at declaration time - only the rule knows its boot
      *  default, and presence (never the value) is what the wire serves. */
     public static ParamDescriptor secret(String name, boolean present) {
-        return new ParamDescriptor(name, Shape.STRING, null, null, null, Clazz.LIVE, Clamp.NONE, true, present, null);
+        return new ParamDescriptor(name, Shape.STRING, null, null, null, Clazz.LIVE, Clamp.NONE, true, present, null, null);
     }
 
     public static ParamDescriptor boot(String name, Shape shape) {
-        return new ParamDescriptor(name, shape, null, null, null, Clazz.BOOT, Clamp.NONE, false, null, null);
+        return new ParamDescriptor(name, shape, null, null, null, Clazz.BOOT, Clamp.NONE, false, null, null, null);
+    }
+
+    /** This descriptor with the read path's boot fallback attached - pass the SAME field or
+     *  constant the read falls back to, never a copied literal (see the class doc). */
+    public ParamDescriptor withDefault(Object defaultValue) {
+        return new ParamDescriptor(name, shape, members, min, max, clazz, clamp, secret, present,
+                unsetValue, defaultValue);
     }
 }

@@ -33,7 +33,8 @@ public class MaxResponseTokensRule extends AbstractGuardrail {
 
     /** UX-4: max is live, tenant MIN-clamped (effectiveIntParam). */
     @Override public java.util.List<ParamDescriptor> paramDescriptors() {
-        return java.util.List.of(ParamDescriptor.boundedInt("max", 0, 10_000_000, ParamDescriptor.Clamp.MIN));
+        return java.util.List.of(ParamDescriptor.boundedInt("max", 0, 10_000_000, ParamDescriptor.Clamp.MIN)
+                .withDefault(maxTokens));
     }
     @Override public Set<Stage> stages() { return Set.of(Stage.OUTPUT); }
     @Override public int order() { return 100; }

@@ -93,6 +93,12 @@ public class AzureContentSafetyGuardrail extends ExternalGuardrail {
     /** The canonical request order — the outbound wire must be deterministic, never keySet() luck. */
     private static final List<String> CATEGORY_ORDER = List.of("hate", "selfharm", "sexual", "violence");
 
+    /** Empty = check ALL categories. One constant, read fallback AND descriptor default. */
+    private static final Set<String> NO_CATEGORY_FILTER = Set.of();
+
+    /** Prompt-shield is on unless switched off. One constant, read fallback AND descriptor default. */
+    private static final boolean PROMPT_SHIELD_BY_DEFAULT = true;
+
     private final ObjectMapper mapper = new ObjectMapper();
     private final ExternalCallTransport transport;
     private final String bootUrl;
@@ -120,16 +126,19 @@ public class AzureContentSafetyGuardrail extends ExternalGuardrail {
      *  contract (vendor returns even severities, so 3 behaves as 4) - if the api-version ever
      *  moves, revisit this vocabulary rather than inheriting it. */
     @Override public java.util.List<ParamDescriptor> paramDescriptors() {
-        return java.util.List.of(ParamDescriptor.url("url"), ParamDescriptor.secret("api-key", !globalParam("api-key", bootApiKey).isBlank()),
+        return java.util.List.of(ParamDescriptor.url("url").withDefault(bootUrl),
+                ParamDescriptor.secret("api-key", !globalParam("api-key", bootApiKey).isBlank()),
+                // Integer default deliberately: the read path is intParam (the enum-shaped-int
+                // tangle noted above), and the default's type is what routes the projection's read
                 ParamDescriptor.enumOf("severity-threshold", java.util.List.of("0", "2", "4", "6"),
-                        ParamDescriptor.Clamp.UNRULED),
+                        ParamDescriptor.Clamp.UNRULED).withDefault(DEFAULT_SEVERITY_THRESHOLD),
                 // Members derived from the SAME map/order the outbound wire uses - a fifth
                 // category added there appears here without a second edit.
                 ParamDescriptor.stringSet("categories",
                         CATEGORY_ORDER.stream().map(CATEGORY_OF::get).toList(),
-                        ParamDescriptor.Clamp.UNRULED),
-                ParamDescriptor.bool("prompt-shield"),
-                ParamDescriptor.boundedInt("timeout-ms", 1, 30_000));
+                        ParamDescriptor.Clamp.UNRULED).withDefault(List.copyOf(NO_CATEGORY_FILTER)),
+                ParamDescriptor.bool("prompt-shield").withDefault(PROMPT_SHIELD_BY_DEFAULT),
+                timeoutDescriptor());
     }
     @Override public Set<Stage> stages() { return Set.of(Stage.INPUT, Stage.OUTPUT); }
     @Override public int order() { return 530; }   // the external neighborhood
@@ -244,8 +253,8 @@ public class AzureContentSafetyGuardrail extends ExternalGuardrail {
     /** The requested category set — configured (GLOBAL-only, v1) or all four by default —
      *  always in canonical order so the outbound request is deterministic. */
     private Set<String> configuredCategories() {
-        Set<String> raw = settings() == null ? Set.of()
-                : settings().stringSetParam(name(), "categories", Set.of());
+        Set<String> raw = settings() == null ? NO_CATEGORY_FILTER
+                : settings().stringSetParam(name(), "categories", NO_CATEGORY_FILTER);
         Set<String> lower = new LinkedHashSet<>();
         raw.forEach(c -> lower.add(c.toLowerCase(Locale.ROOT)));
         Set<String> known = new LinkedHashSet<>();
@@ -263,7 +272,8 @@ public class AzureContentSafetyGuardrail extends ExternalGuardrail {
     }
 
     private boolean promptShieldEnabled() {
-        return settings() == null || settings().boolParam(name(), "prompt-shield", true);
+        return settings() == null
+                || settings().boolParam(name(), "prompt-shield", PROMPT_SHIELD_BY_DEFAULT);
     }
 
     private static String trimSlash(String base) {

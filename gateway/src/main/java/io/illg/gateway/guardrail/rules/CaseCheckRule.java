@@ -45,8 +45,8 @@ public class CaseCheckRule extends AbstractGuardrail {
 
     /** UX-4: casing is a closed enum (unknown members previously accepted blindly). */
     @Override public java.util.List<ParamDescriptor> paramDescriptors() {
-        return java.util.List.of(ParamDescriptor.enumOf("casing", java.util.List.of("upper", "lower")),
-                ParamDescriptor.bool("not"));
+        return java.util.List.of(ParamDescriptor.enumOf("casing", java.util.List.of("upper", "lower")).withDefault(bootCasing),
+                ParamDescriptor.bool("not").withDefault(bootNot));
     }
     @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }
     @Override public int order() { return 140; }

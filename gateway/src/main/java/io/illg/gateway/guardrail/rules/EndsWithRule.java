@@ -46,7 +46,8 @@ public class EndsWithRule extends AbstractGuardrail {
 
     /** UX-4: both live. */
     @Override public java.util.List<ParamDescriptor> paramDescriptors() {
-        return java.util.List.of(ParamDescriptor.string("suffix"), ParamDescriptor.bool("not"));
+        return java.util.List.of(ParamDescriptor.string("suffix").withDefault(bootSuffix),
+                ParamDescriptor.bool("not").withDefault(bootNot));
     }
     @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }
     @Override public int order() { return 170; }

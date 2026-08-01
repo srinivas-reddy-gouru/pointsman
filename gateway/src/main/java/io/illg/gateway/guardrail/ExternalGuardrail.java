@@ -52,6 +52,14 @@ public abstract class ExternalGuardrail extends AbstractGuardrail {
                 : settings().intParam(name(), "timeout-ms", bootTimeoutMs);
     }
 
+    /** The {@code timeout-ms} descriptor, declared ONCE beside the read above so its default
+     *  references the same {@code bootTimeoutMs} field the read falls back to - every external
+     *  rule includes this rather than restating the shape. */
+    protected io.illg.gateway.guardrail.ParamDescriptor timeoutDescriptor() {
+        return io.illg.gateway.guardrail.ParamDescriptor.boundedInt("timeout-ms", 1, 30_000)
+                .withDefault(bootTimeoutMs);
+    }
+
     /**
      * A credential/endpoint param from the GLOBAL settings row only ({@code null}-safe boot
      * fallback). Deliberately not resolver-routed — see the class Javadoc.

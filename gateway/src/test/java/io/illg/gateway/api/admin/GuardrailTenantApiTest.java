@@ -43,6 +43,36 @@ class GuardrailTenantApiTest {
     private static final UUID ORG_A = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
     private static final UUID ORG_B = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
 
+    /**
+     * THE STRUCTURAL PROBE: a rule the projection has NEVER heard of, declaring a MIN-clamped
+     * param whose default references its own boot value. Finding 4 recurred at a layer nobody was
+     * looking at precisely because coverage was per-known-rule; this bean is the rule that did
+     * not exist when any projection code was written.
+     */
+    @org.springframework.boot.test.context.TestConfiguration
+    static class UnheardOfRule {
+        @org.springframework.context.annotation.Bean
+        io.illg.gateway.guardrail.Guardrail projectionProbe() {
+            return new io.illg.gateway.guardrail.Guardrail() {
+                private final int bootMax = 70;   // the read path such a rule would fall back to
+                @Override public String name() { return "projection-probe"; }
+                @Override public boolean enabled() { return false; }   // never in traffic's way
+                @Override public java.util.Set<io.illg.gateway.guardrail.Stage> stages() {
+                    return java.util.Set.of(io.illg.gateway.guardrail.Stage.INPUT);
+                }
+                @Override public java.util.List<io.illg.gateway.guardrail.ParamDescriptor> paramDescriptors() {
+                    return java.util.List.of(io.illg.gateway.guardrail.ParamDescriptor
+                            .boundedInt("max", 0, 1000, io.illg.gateway.guardrail.ParamDescriptor.Clamp.MIN)
+                            .withDefault(bootMax));
+                }
+                @Override public io.illg.gateway.guardrail.GuardrailDecision inspect(
+                        io.illg.gateway.guardrail.GuardrailContext ctx) {
+                    return io.illg.gateway.guardrail.GuardrailDecision.ALLOW;
+                }
+            };
+        }
+    }
+
     @LocalServerPort int port;
     @Autowired TestRestTemplate rest;
     @Autowired AdminAccountRepository users;
@@ -187,6 +217,84 @@ class GuardrailTenantApiTest {
 
     private static String firstMemberOr(io.illg.gateway.guardrail.ParamDescriptor d, String fallback) {
         return d.members() == null || d.members().isEmpty() ? fallback : d.members().get(0);
+    }
+
+    /**
+     * THE PROJECTION-AGREEMENT PIN. The effective-params view must report the CLAMPED maximum,
+     * the same number the engine applies - not the global one.
+     *
+     * <p>Its absence is why finding 4 existed: the projection was a frozen switch over rule
+     * names, the count rules were never in it, and nothing anywhere asserted that this surface and
+     * the eval loop agree. A previous session reverted the projection to that switch and the whole
+     * suite stayed green, which is what proved the coverage gap rather than a flaky mutation.
+     *
+     * <p>char-count ships with max unset (0 = no ceiling), so this also exercises the sentinel:
+     * before it, min(0, 4000) resolved to 0 and BOTH the engine and this view reported "unlimited".
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("M-PROJECTION-AGREES: the effective view reports the clamped max, not the global one")
+    void effectiveViewReportsTheClampedMaxForACountRule() {
+        var written = rest.withBasicAuth("admin", "pw").exchange(
+                url("/admin/control/guardrails/char-count/tenant?org=" + ORG_A),
+                HttpMethod.PUT,
+                new HttpEntity<>(Map.of("enabled", true, "mode", "enforce", "params", Map.of("max", 4000))),
+                String.class);
+        assertThat(written.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+
+        List<Map<String, Object>> view = rest.withBasicAuth("admin", "pw").exchange(
+                url("/admin/control/guardrails/tenant?org=" + ORG_A), HttpMethod.GET,
+                null, List.class).getBody();
+        Map<String, Object> row = view.stream()
+                .filter(r -> "char-count".equals(r.get("rule"))).findFirst().orElseThrow();
+
+        // adapted to the current row shape: FacetView nests values under "params"
+        Map<String, Object> global = (Map<String, Object>) ((Map<String, Object>) row.get("global")).get("params");
+        Map<String, Object> effective = (Map<String, Object>) ((Map<String, Object>) row.get("effective")).get("params");
+
+        assertThat(((Number) global.get("max")).intValue())
+                .as("the operator ceiling is unset - the shipped default")
+                .isEqualTo(0);
+        assertThat(((Number) effective.get("max")).intValue())
+                .as("the view must show the tenant's ceiling, which is what the engine enforces - "
+                        + "showing the global 0 here is the surface disagreeing with the engine")
+                .isEqualTo(4000);
+    }
+
+    /**
+     * THE STRUCTURAL PIN, on the probe bean above: a rule the supplying method has never heard
+     * of, carrying declared descriptors, has its parameters appear - global from its declared
+     * default, effective CLAMPED through the resolver - without any change to that method. This
+     * is what stops a third occurrence of the frozen-switch defect: coverage no longer depends
+     * on anyone remembering to teach the projection about a rule.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("M-UNHEARD-OF-RULE: a brand-new rule's declared params appear, clamped, with no projection edit")
+    void unheardOfRulesParamsAppearWithoutAProjectionEdit() {
+        var written = rest.withBasicAuth("admin", "pw").exchange(
+                url("/admin/control/guardrails/projection-probe/tenant?org=" + ORG_A),
+                HttpMethod.PUT,
+                new HttpEntity<>(Map.of("enabled", true, "mode", "enforce", "params", Map.of("max", 7))),
+                String.class);
+        assertThat(written.getStatusCode()).as("body: %s", written.getBody()).isEqualTo(HttpStatus.NO_CONTENT);
+
+        List<Map<String, Object>> view = rest.withBasicAuth("admin", "pw").exchange(
+                url("/admin/control/guardrails/tenant?org=" + ORG_A), HttpMethod.GET,
+                null, List.class).getBody();
+        Map<String, Object> row = view.stream()
+                .filter(r -> "projection-probe".equals(r.get("rule"))).findFirst().orElseThrow();
+
+        Map<String, Object> global = (Map<String, Object>) ((Map<String, Object>) row.get("global")).get("params");
+        Map<String, Object> effective = (Map<String, Object>) ((Map<String, Object>) row.get("effective")).get("params");
+
+        assertThat(((Number) global.get("max")).intValue())
+                .as("the DECLARED default surfaces - the supplying method was never taught this rule")
+                .isEqualTo(70);
+        assertThat(((Number) effective.get("max")).intValue())
+                .as("and the declared MIN clamp applies to it - both switches would have to be "
+                        + "hand-extended for this rule under the old shape")
+                .isEqualTo(7);
     }
 
     private org.springframework.http.ResponseEntity<String> putTenant(String user, UUID org, Map<String, Object> body) {

@@ -35,7 +35,9 @@ public class BlockedPatternRule extends AbstractGuardrail {
 
     /** UX-4: patterns are BOOT (ctor-compiled) - the write path refuses them; the editor shows read-only. */
     @Override public java.util.List<ParamDescriptor> paramDescriptors() {
-        return java.util.List.of(ParamDescriptor.boot("patterns", ParamDescriptor.Shape.STRING_SET));
+        return java.util.List.of(ParamDescriptor.boot("patterns", ParamDescriptor.Shape.STRING_SET)
+                // the COMPILED set - what the rule actually matches, not what the config hoped
+                .withDefault(patterns.stream().map(java.util.regex.Pattern::pattern).toList()));
     }
     @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }
     @Override public int order() { return 200; }

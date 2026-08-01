@@ -29,7 +29,8 @@ public class MaxMessagesRule extends AbstractGuardrail {
 
     /** UX-4: max is live, tenant MIN-clamped (effectiveIntParam). */
     @Override public java.util.List<ParamDescriptor> paramDescriptors() {
-        return java.util.List.of(ParamDescriptor.boundedInt("max", 0, 1_000_000, ParamDescriptor.Clamp.MIN));
+        return java.util.List.of(ParamDescriptor.boundedInt("max", 0, 1_000_000, ParamDescriptor.Clamp.MIN)
+                .withDefault(max));
     }
     @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }
     @Override public int order() { return 150; }

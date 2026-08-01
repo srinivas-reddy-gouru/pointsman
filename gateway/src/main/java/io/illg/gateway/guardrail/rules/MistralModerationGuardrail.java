@@ -59,6 +59,9 @@ public class MistralModerationGuardrail extends ExternalGuardrail {
     static final int REASON_CAP = 200;
 
     private final ObjectMapper mapper = new ObjectMapper();
+    /** Empty = flag on ANY category. One constant, read fallback AND descriptor default. */
+    private static final java.util.Set<String> NO_CATEGORY_FILTER = java.util.Set.of();
+
     private final ExternalCallTransport transport;
     private final String bootUrl;
     private final String bootApiKey;
@@ -83,10 +86,12 @@ public class MistralModerationGuardrail extends ExternalGuardrail {
 
     /** UX-4: same shape family as vendor 1 (categories UNRULED; api-key secret). */
     @Override public java.util.List<ParamDescriptor> paramDescriptors() {
-        return java.util.List.of(ParamDescriptor.url("url"), ParamDescriptor.secret("api-key", !globalParam("api-key", bootApiKey).isBlank()),
-                ParamDescriptor.string("model"),
-                ParamDescriptor.stringSet("categories", null, ParamDescriptor.Clamp.UNRULED),
-                ParamDescriptor.boundedInt("timeout-ms", 1, 30_000));
+        return java.util.List.of(ParamDescriptor.url("url").withDefault(bootUrl),
+                ParamDescriptor.secret("api-key", !globalParam("api-key", bootApiKey).isBlank()),
+                ParamDescriptor.string("model").withDefault(bootModel),
+                ParamDescriptor.stringSet("categories", null, ParamDescriptor.Clamp.UNRULED)
+                        .withDefault(java.util.List.copyOf(NO_CATEGORY_FILTER)),
+                timeoutDescriptor());
     }
     @Override public Set<Stage> stages() { return Set.of(Stage.INPUT, Stage.OUTPUT); }
     @Override public int order() { return 520; }   // the external neighborhood
@@ -159,8 +164,8 @@ public class MistralModerationGuardrail extends ExternalGuardrail {
     }
 
     private Set<String> configuredCategories() {
-        Set<String> raw = settings() == null ? Set.of()
-                : settings().stringSetParam(name(), "categories", Set.of());
+        Set<String> raw = settings() == null ? NO_CATEGORY_FILTER
+                : settings().stringSetParam(name(), "categories", NO_CATEGORY_FILTER);
         Set<String> lower = new LinkedHashSet<>();
         raw.forEach(c -> lower.add(c.toLowerCase(Locale.ROOT)));
         return lower;

@@ -116,9 +116,9 @@ public final class OutputCheckRules {
 
         /** UX-4: all live; operator is a closed enum. */
         @Override public java.util.List<ParamDescriptor> paramDescriptors() {
-            return java.util.List.of(ParamDescriptor.stringSet("keys"),
-                    ParamDescriptor.enumOf("operator", java.util.List.of("any", "all", "none")),
-                    ParamDescriptor.bool("not"));
+            return java.util.List.of(ParamDescriptor.stringSet("keys").withDefault(java.util.List.copyOf(bootKeys)),
+                    ParamDescriptor.enumOf("operator", java.util.List.of("any", "all", "none")).withDefault(bootOperator),
+                    ParamDescriptor.bool("not").withDefault(bootNot));
         }
         @Override public Set<Stage> stages() { return Set.of(Stage.OUTPUT); }
         @Override public int order() { return 230; }
@@ -201,7 +201,8 @@ public final class OutputCheckRules {
          *  strings (any tag, blank = any), so an invented member list would be the frozen-map
          *  mistake; the build prompt's enum listing is corrected against source. */
         @Override public java.util.List<ParamDescriptor> paramDescriptors() {
-            return java.util.List.of(ParamDescriptor.string("language"), ParamDescriptor.bool("not"));
+            return java.util.List.of(ParamDescriptor.string("language").withDefault(bootLanguage),
+                    ParamDescriptor.bool("not").withDefault(bootNot));
         }
         @Override public Set<Stage> stages() { return Set.of(Stage.OUTPUT); }
         @Override public int order() { return 220; }

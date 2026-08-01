@@ -65,11 +65,6 @@ public class ControlEffectiveService {
     private final CacheProperties cache;
     private final CacheThresholds thresholds;
     private final ExplorationProperties exploration;
-    private final AllowedModelsProperties allowedModels;
-    private final BlockedPatternProperties blockedPattern;
-    private final ResponseBlockedPatternProperties responseBlockedPattern;
-    private final PiiProperties pii;
-    private final ResponsePiiProperties responsePii;
     private final Environment env;
     /** THE chain's beans — stage/order/enabled/mode come from here, so the flow page renders
      *  the sequence the pipeline actually walks (a rule added or reordered appears automatically). */
@@ -79,13 +74,12 @@ public class ControlEffectiveService {
     private final io.illg.gateway.guardrail.settings.GuardrailTenantSettings guardrailTenant;
     private final io.illg.gateway.guardrail.settings.GuardrailResolver guardrailResolver;
 
+    // The five per-rule *Properties deps are GONE (the projection stops guessing): each rule's
+    // boot values now arrive through its own declared descriptors, so this service no longer
+    // knows any guardrail's configuration shape.
     public ControlEffectiveService(RoutingProperties routing, RateLimitProperties rateLimit,
                                    CacheProperties cache, CacheThresholds thresholds,
                                    ExplorationProperties exploration,
-                                   AllowedModelsProperties allowedModels,
-                                   BlockedPatternProperties blockedPattern,
-                                   ResponseBlockedPatternProperties responseBlockedPattern,
-                                   PiiProperties pii, ResponsePiiProperties responsePii,
                                    Environment env,
                                    List<io.illg.gateway.guardrail.Guardrail> guardrailBeans,
                                    io.illg.gateway.guardrail.settings.GuardrailSettings guardrailSettings,
@@ -96,11 +90,6 @@ public class ControlEffectiveService {
         this.cache = cache;
         this.thresholds = thresholds;
         this.exploration = exploration;
-        this.allowedModels = allowedModels;
-        this.blockedPattern = blockedPattern;
-        this.responseBlockedPattern = responseBlockedPattern;
-        this.pii = pii;
-        this.responsePii = responsePii;
         this.env = env;
         this.guardrailBeans = guardrailBeans;
         this.guardrailSettings = guardrailSettings;
@@ -244,49 +233,46 @@ public class ControlEffectiveService {
         return out;
     }
 
-    /** rule-specific params — LIVE from the snapshot (P5b), boot {@code *Properties} as fallback.
-     *  Regex patterns are the exception: read from gateway config and marked boot ({@code
-     *  patterns_source}) so the UI badges that one field read-only. */
+    /**
+     * Rule params, DRIVEN BY THE RULES' OWN DECLARATIONS - the projection stops guessing. This
+     * was a switch over rule names supplying each rule's global values by hand, and it was the
+     * SECOND such switch: the clamping loop below was made descriptor-driven earlier, but this
+     * one fed it, the three count rules were absent, and the loop had nothing to clamp for them.
+     * Two screens, two answers - the defect the descriptors exist to prevent, one layer down.
+     *
+     * <p>Now each descriptor carries its param's boot default BY REFERENCE to the read path's own
+     * fallback field (see {@link io.illg.gateway.guardrail.ParamDescriptor}), and this method is a
+     * loop: LIVE params read the snapshot through the accessor the default's runtime type names -
+     * the same accessor the rule's read path uses, matching by construction; BOOT params serve
+     * their captured value plus a {@code <name>_source} marker so the UI badges them read-only
+     * (the {@code patterns_source} precedent, generalized from two hand-known rules to the
+     * declared class). Secrets never echo; a param with no declared default serves nothing - the
+     * safe posture, never a guess. A rule this method has never heard of appears the day it
+     * lands, with no edit here.
+     */
     private Map<String, Object> ruleParams(String name) {
         Map<String, Object> p = new LinkedHashMap<>();
-        switch (name) {
-            case "allowed-models" -> p.put("models", guardrailSettings.stringSetParam(name, "models",
-                    new java.util.LinkedHashSet<>(allowedModels.models())));
-            case "blocked-pattern" -> {
-                p.put("patterns", blockedPattern.patterns());
-                p.put("patterns_source", "gateway-config");
+        for (io.illg.gateway.guardrail.ParamDescriptor d : descriptorsFor(name)) {
+            Object def = d.defaultValue();
+            if (d.secret() || def == null) {
+                continue;
             }
-            case "response-blocked-pattern" -> {
-                p.put("patterns", responseBlockedPattern.patterns());
-                p.put("patterns_source", "gateway-config");
+            if (d.clazz() == io.illg.gateway.guardrail.ParamDescriptor.Clazz.BOOT) {
+                p.put(d.name(), def);
+                p.put(d.name() + "_source", "gateway-config");
+                continue;
             }
-            case "pii" -> {
-                p.put("action", guardrailSettings.stringParam(name, "action", pii.action()));
-                p.put("types", piiTypeNames(guardrailSettings.typesParam(name, "types",
-                        typeSet(pii.types()))));
-            }
-            case "response-pii" -> p.put("types", piiTypeNames(guardrailSettings.typesParam(name, "types",
-                    typeSet(responsePii.types()))));
-            case "max-messages" -> p.put("max", guardrailSettings.intParam(name, "max",
-                    env.getProperty("illg.guardrails.rules.max-messages.max", Integer.class, 100)));
-            case "max-response-tokens" -> p.put("max", guardrailSettings.intParam(name, "max",
-                    env.getProperty("illg.guardrails.rules.max-response-tokens.max", Integer.class, 32768)));
-            default -> { }
+            p.put(d.name(), switch (def) {
+                case Integer i -> guardrailSettings.intParam(name, d.name(), i);
+                case Boolean b -> guardrailSettings.boolParam(name, d.name(), b);
+                case String s -> guardrailSettings.stringParam(name, d.name(), s);
+                case java.util.Collection<?> c -> List.copyOf(guardrailSettings.stringSetParam(
+                        name, d.name(), c.stream().map(String::valueOf).collect(
+                                java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new))));
+                default -> def;
+            });
         }
         return p;
-    }
-
-    private static java.util.Set<io.illg.gateway.guardrail.detect.PiiPatterns.Type> typeSet(List<String> raw) {
-        java.util.EnumSet<io.illg.gateway.guardrail.detect.PiiPatterns.Type> set =
-                java.util.EnumSet.noneOf(io.illg.gateway.guardrail.detect.PiiPatterns.Type.class);
-        for (String t : raw) {
-            io.illg.gateway.guardrail.detect.PiiPatterns.parseType(t).ifPresent(set::add);
-        }
-        return set.isEmpty() ? io.illg.gateway.guardrail.detect.PiiPatterns.DEFAULT_TYPES : set;
-    }
-
-    private static List<String> piiTypeNames(java.util.Set<io.illg.gateway.guardrail.detect.PiiPatterns.Type> types) {
-        return types.stream().map(t -> t.name().toLowerCase(java.util.Locale.ROOT)).sorted().toList();
     }
 
     private static String ruleDescription(String name) {

@@ -67,8 +67,10 @@ public final class MutatorRules {
          *  accept writes the rule never reads - the audit's lying-controls-in-waiting, now refused
          *  at the write path and shown read-only by the editor). */
         @Override public java.util.List<ParamDescriptor> paramDescriptors() {
-            return java.util.List.of(ParamDescriptor.boot("pattern", ParamDescriptor.Shape.STRING),
-                    ParamDescriptor.boot("replacement", ParamDescriptor.Shape.STRING));
+            return java.util.List.of(ParamDescriptor.boot("pattern", ParamDescriptor.Shape.STRING)
+                            .withDefault(pattern == null ? "" : pattern.pattern()),
+                    ParamDescriptor.boot("replacement", ParamDescriptor.Shape.STRING)
+                            .withDefault(replacement));
         }
         @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }
         @Override public int order() { return 180; }   // after the pure checks, before PII (300s)
@@ -143,8 +145,9 @@ public final class MutatorRules {
 
         /** UX-4: both live; target is a closed enum. */
         @Override public java.util.List<ParamDescriptor> paramDescriptors() {
-            return java.util.List.of(ParamDescriptor.string("content"),
-                    ParamDescriptor.enumOf("target", java.util.List.of("system", "user")));
+            return java.util.List.of(ParamDescriptor.string("content").withDefault(bootContent),
+                    ParamDescriptor.enumOf("target", java.util.List.of("system", "user"))
+                            .withDefault(bootTarget));
         }
         @Override public Set<Stage> stages() { return Set.of(Stage.INPUT); }
         @Override public int order() { return 110; }   // injects context — before every check reads the text

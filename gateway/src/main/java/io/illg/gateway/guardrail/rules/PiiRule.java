@@ -66,13 +66,16 @@ public class PiiRule extends AbstractGuardrail {
     @Override public java.util.List<io.illg.gateway.guardrail.ParamDescriptor> paramDescriptors() {
         var base = new java.util.ArrayList<>(java.util.List.of(
                 io.illg.gateway.guardrail.ParamDescriptor.enumOf("action",
-                        java.util.List.of("redact", "block")),
+                        java.util.List.of("redact", "block")).withDefault(bootAction),
                 // Members DERIVED from the detector enum, never restated - a hand copy is the
                 // frozen-map defect: a fifth Type would be honored at read and 400'd at write.
                 io.illg.gateway.guardrail.ParamDescriptor.stringSet("types",
                         java.util.Arrays.stream(io.illg.gateway.guardrail.detect.PiiPatterns.Type.values())
                                 .map(Enum::name).toList(),
-                        io.illg.gateway.guardrail.ParamDescriptor.Clamp.UNRULED)));
+                        io.illg.gateway.guardrail.ParamDescriptor.Clamp.UNRULED)
+                        // the boot TYPE SET the read path falls back to, as lowercase names
+                        .withDefault(types.stream().map(t -> t.name().toLowerCase(java.util.Locale.ROOT))
+                                .sorted().toList())));
         if (engine instanceof io.illg.gateway.guardrail.detect.PresidioEngine) {
             base.add(io.illg.gateway.guardrail.ParamDescriptor.boundedInt("timeout-ms", 1, 30_000));
             base.add(io.illg.gateway.guardrail.ParamDescriptor.secret("api-key",
