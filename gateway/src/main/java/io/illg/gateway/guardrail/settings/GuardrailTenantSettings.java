@@ -33,17 +33,14 @@ public class GuardrailTenantSettings {
     private final AtomicReference<Map<UUID, Map<String, Override>>> snapshot = new AtomicReference<>(Map.of());
 
     /**
-     * V27's second key: THE SAME ROWS, keyed by scope instead of organisation. The resolver's path
-     * walk reads it via {@link #forScope}; string lookups still go through
+     * The scope-keyed map (V27, identity since V28): EVERY row, keyed by the scope it applies at.
+     * The resolver's path walk reads it via {@link #forScope}; string lookups still go through
      * {@link #forRule(String, String)} and the organisation map.
      *
-     * <p>No index and no migration: nothing queries the table filtered by scope. The snapshot
-     * already loads every row in one pass, so a second key costs a map and one more put.
-     *
-     * <p>A row whose {@code scope_id} is null appears in the organisation map and NOT here. That
-     * asymmetry is deliberate - the column is nullable precisely so an untaught writer leaves a
-     * COUNTABLE gap, and a scope map that silently invented a key for those rows would erase the
-     * thing being measured.
+     * <p>Since V28 the two maps differ by CONTENT, not by key alone: this one holds tenant AND
+     * group rows; the organisation map holds ONLY tenant rows, because {@code forRule} answers
+     * "the org's own override" and a workspace's group row silently shadowing it there would
+     * apply one team's tightening to the whole organisation.
      */
     private final AtomicReference<Map<UUID, Map<String, Override>>> byScope = new AtomicReference<>(Map.of());
 
@@ -71,13 +68,13 @@ public class GuardrailTenantSettings {
         for (GuardrailTenantSetting row : repo.findAll()) {
             Override override = new Override(row.isEnabled(),
                     GuardrailMode.parse(row.getMode()), row.getParams());
-            fresh.computeIfAbsent(row.getOrgId(), k -> new LinkedHashMap<>())
-                 .put(row.getRuleKey(), override);
-            // same row, same pass, second key - null scope is SKIPPED so the gap stays countable
-            if (row.getScopeId() != null) {
-                freshByScope.computeIfAbsent(row.getScopeId(), k -> new LinkedHashMap<>())
-                        .put(row.getRuleKey(), override);
+            // the org map answers "the org's OWN override" - a group row must never shadow it
+            if (row.isTenantRow()) {
+                fresh.computeIfAbsent(row.getOrgId(), k -> new LinkedHashMap<>())
+                     .put(row.getRuleKey(), override);
             }
+            freshByScope.computeIfAbsent(row.getScopeId(), k -> new LinkedHashMap<>())
+                    .put(row.getRuleKey(), override);
         }
         snapshot.set(deepImmutable(fresh));
         byScope.set(deepImmutable(freshByScope));
@@ -87,6 +84,13 @@ public class GuardrailTenantSettings {
         Map<UUID, Map<String, Override>> immutable = new LinkedHashMap<>();
         in.forEach((key, rules) -> immutable.put(key, Map.copyOf(rules)));
         return Map.copyOf(immutable);
+    }
+
+    /** Every rule {@code scopeId} holds a row for (empty when it holds none) — the read surface's
+     *  honest echo of what a workspace actually wrote, nothing inferred. */
+    public Map<String, Override> allForScope(UUID scopeId) {
+        Map<String, Override> rules = byScope.get().get(scopeId);
+        return rules == null ? Map.of() : rules;
     }
 
     /** The override of {@code rule} at {@code scopeId}, or null — the lookup each level of the

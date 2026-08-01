@@ -50,9 +50,32 @@ public class GuardrailTenantSettingsService {
 
     @Transactional
     public void update(UUID orgId, String ruleKey, TenantWrite write) {
+        write(orgId, null, ruleKey, write);
+    }
+
+    /**
+     * The GROUP write: one workspace's RESTRICT-ONLY row, at the app's scope, inside {@code orgId}'s
+     * boundary. Same validation, same unruled-param refusal, same secret-merge, same audited
+     * all-or-nothing tail as the tenant write - ONE write path, two row shapes. The caller
+     * (ControlController) has already authorized against the workspace via {@code WorkspaceScope}
+     * (visible + manage); like the tenant write, this path is not the security boundary - the
+     * resolve-time clamp is, and a group row can only TIGHTEN whatever resolves above it
+     * ({@code GuardrailResolver.mayRelax} is TENANT-only, so even a relax policy never lets a
+     * group loosen).
+     */
+    @Transactional
+    public void updateGroup(UUID orgId, UUID appId, String ruleKey, TenantWrite write) {
+        write(orgId, appId, ruleKey, write);
+    }
+
+    /** {@code appId} null = the org's own TENANT row; non-null = that workspace's GROUP row. */
+    private void write(UUID orgId, UUID appId, String ruleKey, TenantWrite write) {
         refuseUnruledParams(ruleKey, write.params());
         String mode = GuardrailSettingsService.validateFacets(ruleNames, descriptorsByRule, ruleKey, write.mode(), write.params());
-        GuardrailTenantSetting existing = repo.findById(new GuardrailTenantSetting.Key(orgId, ruleKey)).orElse(null);
+        UUID scopeId = appId == null
+                ? io.illg.gateway.core.store.Derivation.orgScopeId(orgId)
+                : io.illg.gateway.core.store.Derivation.appScopeId(appId);
+        GuardrailTenantSetting existing = repo.findById(new GuardrailTenantSetting.Key(scopeId, ruleKey)).orElse(null);
         // the same secret-merge the global path applies (one rule, two write paths, one source)
         Map<String, Object> params = GuardrailSettingsService.canonicalizeTypes(
                 GuardrailSettingsService.mergeSecrets(
@@ -63,16 +86,22 @@ public class GuardrailTenantSettingsService {
         if (row != null) {
             row.apply(write.enabled(), mode, params);
         } else {
-            row = new GuardrailTenantSetting(orgId, ruleKey, write.enabled(), mode, params);
+            row = appId == null
+                    ? new GuardrailTenantSetting(orgId, ruleKey, write.enabled(), mode, params)
+                    : new GuardrailTenantSetting(orgId, appId, ruleKey, write.enabled(), mode, params);
         }
         repo.save(row);
 
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("org", orgId.toString());
+        if (appId != null) {
+            detail.put("workspace", appId.toString());
+        }
         detail.put("rule", ruleKey);
         detail.put("enabled", write.enabled());
         detail.put("mode", mode);
-        auditor.record("guardrail.tenant_settings.update", "guardrail_tenant_settings", orgId, detail);
+        auditor.record(appId == null ? "guardrail.tenant_settings.update" : "guardrail.workspace_settings.update",
+                "guardrail_tenant_settings", orgId, detail);
         reloadAfterCommit();
     }
 

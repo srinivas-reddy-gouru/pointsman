@@ -18,15 +18,23 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * V27's pins, on real Postgres because the fast suite is H2 with Flyway disabled and never runs
- * the migration at all.
+ * The scope column's pins on real Postgres (the fast suite is H2 with Flyway disabled and never
+ * runs a migration), across their two eras:
  *
- * <p>The column exists so a GROUP-scoped settings row becomes EXPRESSIBLE. Nothing creates one and
- * nothing reads the column - the resolver still looks rows up by {@code org_id} - so what has to
- * be proven is that the backfill and the write path agree with each other and with V26's
- * derivation, and that the resolver's answers did not move.
+ * <p><b>V27</b> made a row's scope EXPRESSIBLE (nullable column, backfilled, "countable gap").
+ * <b>V28</b> made it the row's IDENTITY: {@code (scope_id, rule_key)} is the key, NOT NULL is the
+ * contract, and the gap era is over - a scopeless row is UNREPRESENTABLE rather than countable.
+ * The V27 pins that deliberately inserted scopeless rows retire with the shape they pinned; what
+ * replaces them asserts the stronger structural guarantee directly.
+ *
+ * <p>What must hold now: writes carry the derivation of their organisation (or workspace); one
+ * organisation holds its TENANT row and a workspace's GROUP row for the SAME rule side by side
+ * (the collision the old {@code (org_id, rule_key)} key forbade - the reason guardrail policy
+ * stopped at the organisation); the organisation map holds ONLY tenant rows (a group row must
+ * never shadow its org's row in {@code forRule}); and the resolver's two entry points agree.
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -52,115 +60,102 @@ class TenantSettingScopeTest {
     @Autowired GuardrailResolver resolver;
     @Autowired GuardrailTenantSettings snapshot;
 
-    /**
-     * V27 ITSELF, read from the classpath and re-executed - NOT a copy of its expression.
-     *
-     * <p>A restated formula is the exact hole this project has been burned by: a test that
-     * re-types the SQL passes with the migration's seed changed, because both sides never meet.
-     * The first version of this test did that and a mutation survived. Executing the real file is
-     * what makes the mutation bite.
-     */
-    private String migrationSql() throws Exception {
-        return new String(new org.springframework.core.io.ClassPathResource(
-                "db/migration/V27__guardrail_tenant_scope.sql").getInputStream().readAllBytes(),
-                java.nio.charset.StandardCharsets.UTF_8);
-    }
-
     private UUID orgId;
 
     @BeforeEach
     void seed() {
         orgId = UUID.randomUUID();
-        jdbc.update("INSERT INTO organizations (id, name) VALUES (?, 'v27-pin')", orgId);
+        jdbc.update("INSERT INTO organizations (id, name) VALUES (?, 'v28-pin')", orgId);
     }
 
     @Test
-    @DisplayName("a row that existed before the column gets the derivation of its organisation id")
-    void backfillMatchesDerivation() throws Exception {
-        // the pre-V27 shape: a row with no scope, exactly as it would have existed
-        jdbc.update("""
+    @DisplayName("V28: a scopeless row is UNREPRESENTABLE - the countable-gap era is over")
+    void scopelessRowIsUnrepresentable() {
+        assertThatThrownBy(() -> jdbc.update("""
                 INSERT INTO guardrail_tenant_settings (org_id, rule_key, enabled, mode, params, updated_at, scope_id)
                 VALUES (?, 'pii', true, 'enforce', '{}'::jsonb, now(), NULL)
-                """, orgId);
-
-        jdbc.execute(migrationSql());
-
-        assertThat(storedScope(orgId, "pii"))
-                .as("the backfill and V26's credential column name the SAME scope for one org")
-                .isEqualTo(Derivation.orgScopeId(orgId));
+                """, orgId))
+                .as("the V27 shape - a row an untaught writer left scopeless - can no longer exist")
+                .hasMessageContaining("scope_id");
     }
 
     @Test
-    @DisplayName("a row written at runtime gets one too, via @PrePersist on the entity")
-    void runtimeWriteGetsAScope() throws Exception {
+    @DisplayName("a tenant write carries the derivation of its organisation, set at construction")
+    void tenantWriteCarriesItsOrgScope() {
         repo.saveAndFlush(new GuardrailTenantSetting(orgId, "max-messages", true, "enforce", Map.of()));
 
         // read the ROW, not the entity - the entity would agree with itself
-        assertThat(storedScope(orgId, "max-messages"))
-                .as("every writer of this table passes through @PrePersist")
+        assertThat(storedScope(Derivation.orgScopeId(orgId), "max-messages"))
+                .as("the stored scope and V26's credential column name the SAME scope for one org")
                 .isEqualTo(Derivation.orgScopeId(orgId));
-
-        // and the backfill leaves it alone, because it is already set
-        jdbc.execute(migrationSql());
-        assertThat(storedScope(orgId, "max-messages")).isEqualTo(Derivation.orgScopeId(orgId));
     }
 
     @Test
-    @DisplayName("no row is left without a scope after the migration")
-    void everyRowHasAScope() throws Exception {
-        repo.saveAndFlush(new GuardrailTenantSetting(orgId, "pii", true, "enforce", Map.of()));
-        jdbc.execute(migrationSql());
+    @DisplayName("V28's point: one org holds its TENANT row and a workspace's GROUP row for the SAME rule")
+    void tenantAndGroupRowsCoexistForOneRule() {
+        UUID appId = UUID.randomUUID();
+        jdbc.update("INSERT INTO apps (id, org_id, name) VALUES (?, ?, 'team-a')", appId, orgId);
 
-        Integer missing = jdbc.queryForObject(
-                "select count(*) from guardrail_tenant_settings where scope_id is null", Integer.class);
-        assertThat(missing).isZero();
+        repo.saveAndFlush(new GuardrailTenantSetting(orgId, "max-messages", true, "enforce",
+                Map.of("max", 50)));
+        repo.saveAndFlush(new GuardrailTenantSetting(orgId, appId, "max-messages", true, "enforce",
+                Map.of("max", 20)));
+        snapshot.reload();
+
+        var path = io.illg.gateway.core.shadow.ScopePathShadow.derive(appId, orgId).path();
+        assertThat(resolver.effectiveIntParamAt("max-messages", "max", 100, path, null))
+                .as("the walk composes BOTH rows: tenant 50 then group 20, tighten-only")
+                .isEqualTo(20);
+
+        var siblingPath = io.illg.gateway.core.shadow.ScopePathShadow.derive(UUID.randomUUID(), orgId).path();
+        assertThat(resolver.effectiveIntParamAt("max-messages", "max", 100, siblingPath, null))
+                .as("a sibling workspace gets the tenant's value - the group row stays the group's")
+                .isEqualTo(50);
     }
 
     @Test
-    @DisplayName("the resolver is unchanged - the claim that makes this safe")
-    void resolverUnaffected() {
-        // no row: the resolver returns the global value untouched
+    @DisplayName("the resolver's string lookup is unchanged: the org's OWN row, by organisation")
+    void resolverStringLookupUnaffected() {
         assertThat(resolver.effectiveIntParam("max-messages", "max", 100, orgId.toString()))
                 .as("an org with no override still gets the global value")
                 .isEqualTo(100);
 
-        // a real tightening row, reached the way it always was - by ORGANISATION, not by scope
         repo.saveAndFlush(new GuardrailTenantSetting(orgId, "max-messages", true, "enforce",
                 Map.of("max", 50)));
         snapshot.reload();
 
         assertThat(resolver.effectiveIntParam("max-messages", "max", 100, orgId.toString()))
-                .as("the row still reaches the resolver through org_id, scope column or not")
+                .as("the row still reaches the resolver through the organisation")
                 .isEqualTo(50);
     }
 
     @Test
-    @DisplayName("both maps hold the SAME rows: present under its organisation, present under its scope")
-    void bothKeysHoldTheSameRows() {
+    @DisplayName("both maps hold a TENANT row: under its organisation, and under its scope")
+    void bothKeysHoldTenantRows() {
         repo.saveAndFlush(new GuardrailTenantSetting(orgId, "pii", true, "enforce", Map.of()));
         snapshot.reload();
 
         var byOrg = snapshot.forRule(orgId.toString(), "pii");
         var byScope = snapshot.forScope(Derivation.orgScopeId(orgId), "pii");
 
-        assertThat(byOrg).as("the organisation key still finds it").isNotNull();
+        assertThat(byOrg).as("the organisation key finds it").isNotNull();
         assertThat(byScope).as("the scope key finds the SAME row, not a copy").isEqualTo(byOrg);
     }
 
     @Test
-    @DisplayName("a row with NO scope is in the organisation map and NOT the scope map - the gap stays countable")
-    void nullScopeRowIsAbsentFromTheScopeMap() {
-        // the pre-V27 shape, written straight to the table so @PrePersist cannot fill it in
-        jdbc.update("""
-                INSERT INTO guardrail_tenant_settings (org_id, rule_key, enabled, mode, params, updated_at, scope_id)
-                VALUES (?, 'pii', true, 'enforce', '{}'::jsonb, now(), NULL)
-                """, orgId);
+    @DisplayName("a GROUP row is in the scope map and NOT the organisation map - it must never shadow the org's own row")
+    void groupRowIsAbsentFromTheOrgMap() {
+        UUID appId = UUID.randomUUID();
+        jdbc.update("INSERT INTO apps (id, org_id, name) VALUES (?, ?, 'team-b')", appId, orgId);
+        repo.saveAndFlush(new GuardrailTenantSetting(orgId, appId, "pii", true, "enforce", Map.of()));
         snapshot.reload();
 
+        assertThat(snapshot.forScope(Derivation.appScopeId(appId), "pii"))
+                .as("the walk finds it at the workspace's scope").isNotNull();
         assertThat(snapshot.forRule(orgId.toString(), "pii"))
-                .as("the organisation map carries it as it always did").isNotNull();
-        assertThat(snapshot.forScope(Derivation.orgScopeId(orgId), "pii"))
-                .as("inventing a scope key here would erase the thing being measured").isNull();
+                .as("forRule answers 'the org's OWN override' - one team's row applying to the "
+                        + "whole organisation would be the shadowing this pin forbids")
+                .isNull();
     }
 
     @Test
@@ -181,13 +176,11 @@ class TenantSettingScopeTest {
     @Test
     @DisplayName("a middle level with no row contributes the identity, it is not a special case")
     void missingMiddleLevelComposesAgainstGlobal() {
-        // a GROUP row with NO organisation row above it
+        // a GROUP row whose organisation has NO row of its own
         UUID appId = UUID.randomUUID();
         jdbc.update("INSERT INTO apps (id, org_id, name) VALUES (?, ?, 'gap-app')", appId, orgId);
-        jdbc.update("""
-                INSERT INTO guardrail_tenant_settings (org_id, rule_key, enabled, mode, params, updated_at, scope_id)
-                VALUES (?, 'max-messages', true, 'enforce', '{"max": 30}'::jsonb, now(), ?)
-                """, UUID.randomUUID(), Derivation.appScopeId(appId));
+        repo.saveAndFlush(new GuardrailTenantSetting(orgId, appId, "max-messages", true, "enforce",
+                Map.of("max", 30)));
         snapshot.reload();
 
         var path = io.illg.gateway.core.shadow.ScopePathShadow.derive(appId, orgId).path();
@@ -205,9 +198,9 @@ class TenantSettingScopeTest {
                 .isEqualTo(100);
     }
 
-    private UUID storedScope(UUID org, String rule) {
+    private UUID storedScope(UUID scope, String rule) {
         return jdbc.queryForObject(
-                "select scope_id from guardrail_tenant_settings where org_id = ? and rule_key = ?",
-                UUID.class, org, rule);
+                "select scope_id from guardrail_tenant_settings where scope_id = ? and rule_key = ?",
+                UUID.class, scope, rule);
     }
 }

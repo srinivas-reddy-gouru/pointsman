@@ -38,13 +38,19 @@ public class ControlController {
     private final ControlEffectiveService effective;
     private final GuardrailSettingsService guardrails;
     private final GuardrailTenantSettingsService tenantGuardrails;
+    private final io.illg.gateway.guardrail.settings.GuardrailTenantSettings tenantSnapshot;
+    private final io.illg.gateway.tenancy.WorkspaceScope workspaceScope;
     private final ControlPlaneAuthz authz;
 
     public ControlController(ControlEffectiveService effective, GuardrailSettingsService guardrails,
-                             GuardrailTenantSettingsService tenantGuardrails, ControlPlaneAuthz authz) {
+                             GuardrailTenantSettingsService tenantGuardrails,
+                             io.illg.gateway.guardrail.settings.GuardrailTenantSettings tenantSnapshot,
+                             io.illg.gateway.tenancy.WorkspaceScope workspaceScope, ControlPlaneAuthz authz) {
         this.effective = effective;
         this.guardrails = guardrails;
         this.tenantGuardrails = tenantGuardrails;
+        this.tenantSnapshot = tenantSnapshot;
+        this.workspaceScope = workspaceScope;
         this.authz = authz;
     }
 
@@ -90,6 +96,50 @@ public class ControlController {
                 io.illg.gateway.core.grant.Role.ADMIN,
                 authz.oldOwnOrgRule(org, io.illg.gateway.tenancy.Role.TENANT_ADMIN));
         tenantGuardrails.update(org, ruleKey, new TenantWrite(req.enabled(), req.mode(), req.params()));
+        return ResponseEntity.noContent().build();
+    }
+
+    // ── the WORKSPACE (group) guardrail surface — the team lead's own row ──
+
+    /** One workspace-held row, echoed as written. Absent rules hold no row (they inherit). */
+    public record WorkspaceRuleView(String rule, boolean enabled, String mode, Map<String, Object> params) { }
+
+    /**
+     * The rows THIS workspace holds — the honest echo of what its admin wrote, not the effective
+     * projection (that composes global → tenant → group and lives on the effective surface).
+     * Authorization mirrors the write: the anti-probe 404 first, then manage — reading a team's
+     * guardrail config is configuring-adjacent, and the tenant equivalent is likewise gated at
+     * its admin.
+     */
+    @GetMapping("/guardrails/workspace")
+    public List<WorkspaceRuleView> workspaceView(@RequestParam("workspace") UUID workspaceId) {
+        io.illg.gateway.identity.App workspace = workspaceScope.requireVisible(workspaceId);
+        workspaceScope.requireManage(workspace);
+        return tenantSnapshot.allForScope(io.illg.gateway.core.store.Derivation.appScopeId(workspace.getId()))
+                .entrySet().stream()
+                .map(e -> new WorkspaceRuleView(e.getKey(), e.getValue().enabled(),
+                        e.getValue().mode().name().toLowerCase(java.util.Locale.ROOT), e.getValue().params()))
+                .sorted(java.util.Comparator.comparing(WorkspaceRuleView::rule))
+                .toList();
+    }
+
+    /**
+     * Write one workspace's GROUP row. WHO: the {@code WorkspaceScope} manage set — ADMIN, the
+     * org's own TENANT_ADMIN, or the workspace's WORKSPACE_ADMIN; never MEMBER, never VIEWER —
+     * the same seam every workspace-addressed endpoint uses, with the anti-probe 404 first (a
+     * sibling's workspace id must not be confirmable). The floor matches the tenant equivalent:
+     * the admin OF the targeted boundary. Like the tenant write, this is not the security
+     * boundary — the resolve-time clamp is, and a group row can only tighten (relax is
+     * TENANT-only in the resolver).
+     */
+    @PutMapping("/guardrails/{ruleKey}/workspace")
+    public ResponseEntity<Void> updateWorkspaceGuardrail(@PathVariable("ruleKey") String ruleKey,
+                                                         @RequestParam("workspace") UUID workspaceId,
+                                                         @RequestBody TenantGuardrailRequest req) {
+        io.illg.gateway.identity.App workspace = workspaceScope.requireVisible(workspaceId);
+        workspaceScope.requireManage(workspace);
+        tenantGuardrails.updateGroup(workspace.getOrgId(), workspace.getId(), ruleKey,
+                new TenantWrite(req.enabled(), req.mode(), req.params()));
         return ResponseEntity.noContent().build();
     }
 }

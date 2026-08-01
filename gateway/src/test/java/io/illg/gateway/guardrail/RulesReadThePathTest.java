@@ -15,9 +15,9 @@ import io.illg.gateway.guardrail.rules.MaxResponseTokensRule;
 import io.illg.gateway.guardrail.settings.GuardrailResolver;
 import io.illg.gateway.guardrail.settings.GuardrailSettingRepository;
 import io.illg.gateway.guardrail.settings.GuardrailSettings;
+import io.illg.gateway.guardrail.settings.GuardrailTenantSetting;
 import io.illg.gateway.guardrail.settings.GuardrailTenantSettingRepository;
 import io.illg.gateway.guardrail.settings.GuardrailTenantSettings;
-import io.illg.gateway.guardrail.settings.TenantRowFixtures;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -70,14 +70,15 @@ class RulesReadThePathTest {
         settings.reload();
 
         var tenantRepo = mock(GuardrailTenantSettingRepository.class);
+        // V28: the constructor sets the row's scope, so a mocked repo's rows are walkable as-is
         when(tenantRepo.findAll()).thenReturn(List.of(
-                TenantRowFixtures.scopedRow(ORG, "char-count", true, "enforce", Map.of("max", 20)),
-                TenantRowFixtures.scopedRow(ORG, "allowed-models", true, "enforce",
+                new GuardrailTenantSetting(ORG, "char-count", true, "enforce", Map.of("max", 20)),
+                new GuardrailTenantSetting(ORG, "allowed-models", true, "enforce",
                         Map.of("models", List.of("gpt-4o"))),
-                TenantRowFixtures.scopedRow(ORG, "max-messages", true, "enforce", Map.of("max", 1)),
-                TenantRowFixtures.scopedRow(ORG, "max-response-tokens", true, "enforce", Map.of("max", 1)),
-                TenantRowFixtures.scopedRow(ORG, "flip-target", true, "monitor", Map.of()),
-                TenantRowFixtures.scopedRow(ORG, "escalate-target", true, "enforce", Map.of())));
+                new GuardrailTenantSetting(ORG, "max-messages", true, "enforce", Map.of("max", 1)),
+                new GuardrailTenantSetting(ORG, "max-response-tokens", true, "enforce", Map.of("max", 1)),
+                new GuardrailTenantSetting(ORG, "flip-target", true, "monitor", Map.of()),
+                new GuardrailTenantSetting(ORG, "escalate-target", true, "enforce", Map.of())));
         var tenant = new GuardrailTenantSettings(tenantRepo);
         tenant.reload();
         return new GuardrailResolver(settings, tenant);

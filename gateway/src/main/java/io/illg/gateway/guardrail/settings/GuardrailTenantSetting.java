@@ -4,7 +4,6 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.IdClass;
-import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
 import io.illg.gateway.core.store.Derivation;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -17,10 +16,21 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * P5c — one org's RESTRICT-ONLY override of a guardrail rule (V17). A row can only make a rule
- * STRICTER than the global floor; that invariant is enforced at RESOLVE time by the clamp
- * ({@code GuardrailResolver}), so even a validated-but-loosening row cannot loosen the effective
- * rule. Present = this org tightens; absent = the org inherits the global rule unchanged.
+ * One scope's RESTRICT-ONLY override of a guardrail rule (V17, re-keyed by V28). A row can only
+ * make a rule STRICTER than what resolves above it; that invariant is enforced at RESOLVE time by
+ * the clamp ({@code GuardrailResolver}), so even a validated-but-loosening row cannot loosen the
+ * effective rule. Present = this scope tightens; absent = the scope inherits unchanged.
+ *
+ * <h2>Identity is the scope (V28)</h2>
+ * The row's key is {@code (scope_id, rule_key)}: a TENANT row lives at
+ * {@link Derivation#orgScopeId}, a workspace's GROUP row at {@link Derivation#appScopeId}, so one
+ * organisation holds its own row and each of its workspaces' rows for the same rule side by side.
+ * The scope is set AT CONSTRUCTION - the V27 "countable gap" (a nullable column an untaught
+ * writer could leave empty) is over; V28 makes a scopeless row unrepresentable.
+ *
+ * <p>{@code org_id} stays as DATA rather than identity: it is the tenant boundary authorization
+ * and the audit trail speak in, and for a GROUP row it names the organisation the workspace
+ * belongs to.
  */
 @Entity
 @Table(name = "guardrail_tenant_settings")
@@ -28,12 +38,15 @@ import java.util.UUID;
 public class GuardrailTenantSetting {
 
     @Id
-    @Column(name = "org_id", nullable = false, updatable = false)
-    private UUID orgId;
+    @Column(name = "scope_id", nullable = false, updatable = false)
+    private UUID scopeId;
 
     @Id
     @Column(name = "rule_key", nullable = false, updatable = false)
     private String ruleKey;
+
+    @Column(name = "org_id", nullable = false, updatable = false)
+    private UUID orgId;
 
     @Column(name = "enabled", nullable = false)
     private boolean enabled;
@@ -48,38 +61,20 @@ public class GuardrailTenantSetting {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt = Instant.now();
 
-    /**
-     * V27 - the scope this row belongs to: the key the resolver's path walk finds this row under
-     * (string lookups still go by {@code org_id}). It is what makes a GROUP-scoped row
-     * expressible, which is the thing standing between today's behaviour and guardrail policy
-     * below the organisation.
-     *
-     * <p>Derived on insert by {@link #deriveScope()} from the same {@link Derivation} V26's
-     * credential column uses, so a settings row and a credential in the same organisation name
-     * the same scope. Nullable on purpose: a writer that has not been taught to set it must leave
-     * a MEASURABLE gap rather than a broken insert.
-     */
-    @Column(name = "scope_id")
-    private UUID scopeId;
-
-    /**
-     * {@code @PrePersist}, the same mechanism V26 used on the credential, and for the same reason:
-     * it sets a column on the row being inserted, so it must run before the insert, and it touches
-     * nothing outside that row. Every writer of this table passes through it, so coverage is a
-     * property of the system rather than an accident of which service was taught.
-     */
-    @PrePersist
-    void deriveScope() {
-        if (scopeId == null && orgId != null) {
-            scopeId = Derivation.orgScopeId(orgId);
-        }
-    }
-
-    public UUID getScopeId() { return scopeId; }
-
     protected GuardrailTenantSetting() { }
 
+    /** A TENANT row: the organisation's own override, at the org's scope. */
     public GuardrailTenantSetting(UUID orgId, String ruleKey, boolean enabled, String mode, Map<String, Object> params) {
+        init(Derivation.orgScopeId(orgId), orgId, ruleKey, enabled, mode, params);
+    }
+
+    /** A GROUP row: one workspace's override, at the app's scope, inside {@code orgId}'s boundary. */
+    public GuardrailTenantSetting(UUID orgId, UUID appId, String ruleKey, boolean enabled, String mode, Map<String, Object> params) {
+        init(Derivation.appScopeId(appId), orgId, ruleKey, enabled, mode, params);
+    }
+
+    private void init(UUID scopeId, UUID orgId, String ruleKey, boolean enabled, String mode, Map<String, Object> params) {
+        this.scopeId = scopeId;
         this.orgId = orgId;
         this.ruleKey = ruleKey;
         this.enabled = enabled;
@@ -87,11 +82,17 @@ public class GuardrailTenantSetting {
         this.params = params == null ? Map.of() : params;
     }
 
+    public UUID getScopeId()            { return scopeId; }
     public UUID getOrgId()              { return orgId; }
     public String getRuleKey()          { return ruleKey; }
     public boolean isEnabled()          { return enabled; }
     public String getMode()             { return mode; }
     public Map<String, Object> getParams() { return params; }
+
+    /** Is this the organisation's own (TENANT) row, as opposed to one of its workspaces' rows? */
+    public boolean isTenantRow() {
+        return scopeId.equals(Derivation.orgScopeId(orgId));
+    }
 
     public void apply(boolean enabled, String mode, Map<String, Object> params) {
         this.enabled = enabled;
@@ -100,16 +101,16 @@ public class GuardrailTenantSetting {
         this.updatedAt = Instant.now();
     }
 
-    /** Composite PK. */
+    /** Composite PK: the scope and the rule (V28). */
     public static class Key implements Serializable {
-        private UUID orgId;
+        private UUID scopeId;
         private String ruleKey;
         public Key() { }
-        public Key(UUID orgId, String ruleKey) { this.orgId = orgId; this.ruleKey = ruleKey; }
+        public Key(UUID scopeId, String ruleKey) { this.scopeId = scopeId; this.ruleKey = ruleKey; }
         @Override public boolean equals(Object o) {
             if (!(o instanceof Key k)) return false;
-            return Objects.equals(orgId, k.orgId) && Objects.equals(ruleKey, k.ruleKey);
+            return Objects.equals(scopeId, k.scopeId) && Objects.equals(ruleKey, k.ruleKey);
         }
-        @Override public int hashCode() { return Objects.hash(orgId, ruleKey); }
+        @Override public int hashCode() { return Objects.hash(scopeId, ruleKey); }
     }
 }

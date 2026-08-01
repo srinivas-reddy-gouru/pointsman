@@ -60,10 +60,10 @@ public class GuardrailResolver {
         return enabledAlong(g.name(), globalEnabled, overridesAlong(g.name(), path));
     }
 
-    private boolean enabledAlong(String rule, boolean globalEnabled, List<Override> along) {
+    private boolean enabledAlong(String rule, boolean globalEnabled, List<Along> along) {
         boolean result = globalEnabled;
-        for (int i = 0; i < along.size(); i++) {
-            result = mayRelaxAt(i, rule) ? along.get(i).enabled() : (result || along.get(i).enabled());
+        for (Along a : along) {
+            result = mayRelax(a.level(), rule) ? a.override().enabled() : (result || a.override().enabled());
         }
         return result;
     }
@@ -79,10 +79,10 @@ public class GuardrailResolver {
         return modeAlong(g.name(), globalMode, overridesAlong(g.name(), path));
     }
 
-    private GuardrailMode modeAlong(String rule, GuardrailMode globalMode, List<Override> along) {
+    private GuardrailMode modeAlong(String rule, GuardrailMode globalMode, List<Along> along) {
         GuardrailMode result = globalMode;
-        for (int i = 0; i < along.size(); i++) {
-            result = mayRelaxAt(i, rule) ? along.get(i).mode() : stricter(result, along.get(i).mode());
+        for (Along a : along) {
+            result = mayRelax(a.level(), rule) ? a.override().mode() : stricter(result, a.override().mode());
         }
         return result;
     }
@@ -129,14 +129,14 @@ public class GuardrailResolver {
     }
 
     private int intAlong(String rule, String key, int globalVal, Integer unsetValue,
-                         List<Override> along) {
+                         List<Along> along) {
         int result = globalVal;
-        for (int i = 0; i < along.size(); i++) {
-            if (!(along.get(i).params().get(key) instanceof Number n)) {
+        for (Along a : along) {
+            if (!(a.override().params().get(key) instanceof Number n)) {
                 continue;                // a level that sets nothing contributes the identity
             }
             int levelVal = n.intValue();
-            if (mayRelaxAt(i, rule)) {
+            if (mayRelax(a.level(), rule)) {
                 result = levelVal;
                 continue;
             }
@@ -162,10 +162,10 @@ public class GuardrailResolver {
         return setAlong(rule, key, globalVal, overridesAlong(rule, path));
     }
 
-    private Set<String> setAlong(String rule, String key, Set<String> globalVal, List<Override> along) {
+    private Set<String> setAlong(String rule, String key, Set<String> globalVal, List<Along> along) {
         Set<String> result = globalVal;
-        for (int i = 0; i < along.size(); i++) {
-            if (!(along.get(i).params().get(key) instanceof List<?> list)) {
+        for (Along a : along) {
+            if (!(a.override().params().get(key) instanceof List<?> list)) {
                 continue;                     // a level that sets nothing contributes the identity
             }
             Set<String> levelSet = new LinkedHashSet<>();
@@ -174,7 +174,7 @@ public class GuardrailResolver {
                     levelSet.add(x.toString().trim().toLowerCase(Locale.ROOT));
                 }
             }
-            if (mayRelaxAt(i, rule)) {
+            if (mayRelax(a.level(), rule)) {
                 result = levelSet;
             } else if (result.isEmpty()) {
                 result = levelSet;            // above = allow-all -> this level restricts
@@ -196,6 +196,10 @@ public class GuardrailResolver {
         return tenant.forRule(tenantId, rule);
     }
 
+    /** One level's row on the walk: the override, and the KIND of the level it sits at - carried
+     *  because the relax ruling is about WHICH level a row is, not where it fell in the list. */
+    private record Along(Override override, io.illg.gateway.core.scope.ScopeRef.Kind level) { }
+
     /**
      * THE WALK: every level's override for this rule, ROOT-FIRST. A level with no row contributes
      * NOTHING - it is simply absent from the list - so a group row whose organisation has no row
@@ -203,16 +207,16 @@ public class GuardrailResolver {
      *
      * <p>A LOCKED rule yields an empty list: the operator has made every level's row inert.
      */
-    private List<Override> overridesAlong(String rule, io.illg.gateway.core.scope.ScopePath path) {
+    private List<Along> overridesAlong(String rule, io.illg.gateway.core.scope.ScopePath path) {
         if (path == null || LOCKED.equals(global.tenantPolicyFor(rule))) {
             return List.of();
         }
         List<io.illg.gateway.core.scope.ScopeRef> refs = path.fromTargetToRoot();
-        List<Override> along = new java.util.ArrayList<>(refs.size());
+        List<Along> along = new java.util.ArrayList<>(refs.size());
         for (int i = refs.size() - 1; i >= 0; i--) {         // root-first
             Override o = tenant.forScope(refs.get(i).id(), rule);
             if (o != null) {
-                along.add(o);
+                along.add(new Along(o, refs.get(i).kind()));
             }
         }
         return along;
@@ -221,33 +225,35 @@ public class GuardrailResolver {
     /**
      * The degenerate path the STRING entry point resolves through, so there is ONE resolution
      * mechanism rather than two. An organisation identifier with a row finds the same row the
-     * organisation lookup found, because every settings row was backfilled with the scope derived
-     * from its organisation. A key identifier or an anonymous salt matches nothing and yields the
-     * empty list - exactly what a failed organisation lookup produces today.
+     * organisation lookup found (a TENANT-level row by construction - {@code forRule} reads the
+     * organisation map, which holds only tenant rows). A key identifier or an anonymous salt
+     * matches nothing and yields the empty list - exactly what a failed organisation lookup
+     * produces today.
      */
-    private List<Override> overridesFor(String rule, String tenantId) {
+    private List<Along> overridesFor(String rule, String tenantId) {
         Override o = gated(rule, tenantId);
-        return o == null ? List.of() : List.of(o);
+        return o == null ? List.of()
+                : List.of(new Along(o, io.illg.gateway.core.scope.ScopeRef.Kind.TENANT));
     }
 
     /**
      * THE RELAX RULING: where the operator's policy lets a TENANT loosen rather than only tighten,
-     * that permission stays AT THE TENANT. Index 0 is the outermost level carrying a row; deeper
-     * levels may only tighten, whatever the policy says. The operator chose to let the tenant
-     * relax; nothing says they chose to let every group relax.
+     * that permission stays AT THE TENANT. The operator chose to let the tenant relax; nothing
+     * says they chose to let every group relax.
      *
-     * <p><b>THIS INDEX IS THE ONLY ORDER-DEPENDENT THING IN THE FOLD, AND IT IS UNPINNED.</b>
-     * Reversing the walk to leaf-first was run as a mutation and SURVIVED every pin, because every
-     * composition operator here is commutative - min, set intersection, OR and stricter() give the
-     * same answer in any order. Order matters ONLY here: leaf-first would make index 0 the GROUP,
-     * so a policy granting the TENANT the right to relax would hand it to a group instead.
-     *
-     * <p>No pin covers that today because the hazard is UNREACHABLE - nothing can create a
-     * group-scoped row, so no fold ever has two levels. It becomes reachable the moment something
-     * can, and THAT commit owes this pin along with the setup it needs: a rule whose policy is
-     * tenant_may_relax, with rows at both the tenant and the group.
+     * <p><b>Keyed on the LEVEL KIND, not the walk index - and the difference is the ruling.</b>
+     * The earlier form ({@code index == 0}) granted relax to the outermost level CARRYING A ROW,
+     * which equalled the tenant only while nothing could create a group row. The moment one can,
+     * index-0 hands a group-only fold the tenant's relax right, and - because every tighten
+     * operator is commutative and relax discards the same global either way - a two-row fold
+     * under index-0 is order-INDISTINGUISHABLE, which is why the reverse-walk mutation survived.
+     * Kind-keyed, the fold is order-dependent exactly where the ruling says it must be: walked
+     * root-first, the tenant's relax is applied FIRST and the group tightens what remains;
+     * reversed, the tenant's relax would arrive LAST and discard the group's tightening. The pin
+     * in {@code GuardrailResolverTest} holds that line red.
      */
-    private boolean mayRelaxAt(int index, String rule) {
-        return index == 0 && RELAX.equals(global.tenantPolicyFor(rule));
+    private boolean mayRelax(io.illg.gateway.core.scope.ScopeRef.Kind level, String rule) {
+        return level == io.illg.gateway.core.scope.ScopeRef.Kind.TENANT
+                && RELAX.equals(global.tenantPolicyFor(rule));
     }
 }

@@ -100,18 +100,28 @@ public class GuardrailService {
         return requiresStreamBuffering(override, null);
     }
 
+    /** {@link #requiresStreamBuffering(GuardrailOverride, String, io.illg.gateway.core.scope.ScopePath)}
+     *  with no path - resolves by string, for callers without a credential's derivation. */
+    public boolean requiresStreamBuffering(GuardrailOverride override, String tenantId) {
+        return requiresStreamBuffering(override, tenantId, null);
+    }
+
     /**
      * Whether a {@code stream:true} request must be buffered and replayed (rather than streamed live) so
      * an enforcing OUTPUT guardrail can redact/block before any chunk is sent (audit A-G3). False when
      * the only output guardrails are metadata-only backstops (or are skipped by {@code override}), so
      * normal streaming stays live.
+     *
+     * <p>Resolves enabled/mode through the SAME mechanism the output chain will: a scope tightening
+     * an OUTPUT rule monitor→enforce (or enabling it) must trigger buffering. The path matters here
+     * exactly as much as in the chain - a GROUP row that escalates an output rule is only reachable
+     * through the walk, and resolving this decision by string while the chain resolves by path
+     * would enforce without buffering.
      */
-    public boolean requiresStreamBuffering(GuardrailOverride override, String tenantId) {
-        // P5c: a tenant tightening an OUTPUT rule monitor→enforce (or enabling it) must trigger
-        // buffering — so this reads the EFFECTIVE enabled/mode for the request's org, not global.
-        // No context here, so no path: this resolves by string (see the effEnabled null branch).
-        return enabled && outputChain.stream().anyMatch(g -> effEnabled(g, tenantId, null)
-                && effMode(g, tenantId, null) == GuardrailMode.ENFORCE
+    public boolean requiresStreamBuffering(GuardrailOverride override, String tenantId,
+                                           io.illg.gateway.core.scope.ScopePath path) {
+        return enabled && outputChain.stream().anyMatch(g -> effEnabled(g, tenantId, path)
+                && effMode(g, tenantId, path) == GuardrailMode.ENFORCE
                 && g.requiresBufferedStream() && !override.shouldSkip(g.name()));
     }
 
