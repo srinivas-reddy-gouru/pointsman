@@ -126,7 +126,7 @@ public class GuardrailSettings {
         return raw instanceof String s && !s.isBlank() ? s : bootDefault;
     }
 
-    /** A string-set param (allowed-models list) — normalized lower-case; boot default when absent. */
+    /** A string-set param — normalized lower-case; boot default when absent. */
     public Set<String> stringSetParam(String rule, String key, Set<String> bootDefault) {
         RuleView v = view(rule);
         if (v == null || !(v.params().get(key) instanceof List<?> list)) {

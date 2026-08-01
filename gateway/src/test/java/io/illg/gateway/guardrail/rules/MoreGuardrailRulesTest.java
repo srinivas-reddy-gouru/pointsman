@@ -13,7 +13,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Tests for the remaining v0.1 rules: max-messages, allowed-models, prompt-injection-heuristic, response-blocked-pattern. */
+/** Tests for the remaining v0.1 rules: max-messages, prompt-injection-heuristic, response-blocked-pattern. */
 class MoreGuardrailRulesTest {
 
     private static GuardrailContext in(String model, ChatMessage... msgs) {
@@ -46,22 +46,12 @@ class MoreGuardrailRulesTest {
                 .isInstanceOf(GuardrailDecision.Block.class); // 3
     }
 
-    // ── AllowedModelsRule ───────────────────────────────────────────────────────────
-
-    @Test
-    void allowedModelsEmptyListAllowsAll() {
-        AllowedModelsRule rule = new AllowedModelsRule(new AllowedModelsProperties(true, "enforce", List.of()));
-        assertThat(rule.inspect(in("anything-xyz", new ChatMessage("user", "hi")))).isEqualTo(GuardrailDecision.ALLOW);
-    }
-
-    @Test
-    void allowedModelsBlocksModelsNotOnTheList() {
-        AllowedModelsRule rule = new AllowedModelsRule(
-                new AllowedModelsProperties(true, "enforce", List.of("gpt-4o-mini", "claude-haiku-4-5")));
-        // case-insensitive match on the request's MODEL field
-        assertThat(rule.inspect(in("GPT-4O-MINI", new ChatMessage("user", "hi")))).isEqualTo(GuardrailDecision.ALLOW);
-        assertThat(rule.inspect(in("gpt-4o", new ChatMessage("user", "hi")))).isInstanceOf(GuardrailDecision.Block.class);
-    }
+    // AllowedModelsRule retired (V29): model access is the identity allow-set's job.
+    // Its two tests here: allowedModelsBlocksModelsNotOnTheList SUPERSEDED by
+    // PipelineInvariantsTest inv.5 (outside-allow-set -> 403, zero upstream) and
+    // AdversarialEscapeProbeTest (the case-folded escape - intake case-insensitivity is
+    // ModelResolver.normalize's); allowedModelsEmptyListAllowsAll OBSOLETE (a mechanic of the
+    // retired rule - the allow-set's own empty/INHERIT semantics carry their own pins).
 
     // ── PromptInjectionHeuristicRule ───────────────────────────────────────────────
 

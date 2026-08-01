@@ -334,7 +334,8 @@ illg:
     audit-sample-rate: 1.0
     rules:
       # ── input ──
-      allowed-models:      { enabled: true, mode: enforce, models: [] }          # empty = allow all models
+      # allowed-models was RETIRED (V29): model access is the identity allow-set's job — decided
+      # at resolve time, before budget, unskippable. Two mechanisms for one policy confused both.
       max-messages:        { enabled: true, mode: enforce, max: 200 }
       blocked-pattern:     { enabled: true, mode: enforce, patterns: [] }        # operator regexes (ReDoS-guarded)
       secrets:             { enabled: true, mode: enforce }                      # API keys / JWT / private keys

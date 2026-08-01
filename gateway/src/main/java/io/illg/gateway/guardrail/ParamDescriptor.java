@@ -22,9 +22,11 @@ import java.util.List;
  *
  * <p><b>clamp</b>: {@code min | max | none | unruled | intersection}. {@code unruled} is the
  * recorded plan-doc state (vendor category/threshold params, the GR-5 detection-set direction
- * trap) - representable, never collapsed into {@code none}. {@code intersection} is
- * allowed-models' RULED set clamp (P5c) - a vocabulary extension over the build prompt, which
- * omitted it; calling it {@code none} would be false. Do not infer direction from a name.
+ * trap) - representable, never collapsed into {@code none}. {@code intersection} is the RULED
+ * set clamp (P5c; narrower = stricter, empty = universe) - currently with no declaring rule
+ * (allowed-models, its first declarer, retired into the identity allow-set), kept because the
+ * resolver machinery and its pins remain and a future set-clamped rule declares it rather than
+ * reinventing it. Do not infer direction from a name.
  *
  * <p><b>unsetValue</b>: what ABSENCE looks like for this param, declared separately from how
  * values COMBINE. Most numeric caps have no sentinel - every value is a value, and 0 is the

@@ -7,8 +7,6 @@ import io.illg.gateway.api.dto.ChatMessage;
 import io.illg.gateway.api.dto.Usage;
 import io.illg.gateway.core.scope.ScopePath;
 import io.illg.gateway.core.shadow.ScopePathShadow;
-import io.illg.gateway.guardrail.rules.AllowedModelsProperties;
-import io.illg.gateway.guardrail.rules.AllowedModelsRule;
 import io.illg.gateway.guardrail.rules.CountRules;
 import io.illg.gateway.guardrail.rules.MaxMessagesRule;
 import io.illg.gateway.guardrail.rules.MaxResponseTokensRule;
@@ -35,9 +33,11 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * The rules read the path. Each of the four per-scope-param rules - the count family,
- * allowed-models, max-messages, max-response-tokens - and the service's effEnabled/effMode resolve
- * ALONG the context's scope path when one is present, and by the tenant string when it is null.
+ * The rules read the path. Each of the per-scope-param rules - the count family, max-messages,
+ * max-response-tokens - and the service's effEnabled/effMode resolve ALONG the context's scope
+ * path when one is present, and by the tenant string when it is null. (allowed-models was the
+ * fourth family until it retired into the identity allow-set; its set-walk pin is PORTED to
+ * {@code GuardrailResolverTest} - the resolver machinery outlives its first consumer.)
  *
  * <p>Two properties, pinned separately per family:
  *
@@ -73,8 +73,6 @@ class RulesReadThePathTest {
         // V28: the constructor sets the row's scope, so a mocked repo's rows are walkable as-is
         when(tenantRepo.findAll()).thenReturn(List.of(
                 new GuardrailTenantSetting(ORG, "char-count", true, "enforce", Map.of("max", 20)),
-                new GuardrailTenantSetting(ORG, "allowed-models", true, "enforce",
-                        Map.of("models", List.of("gpt-4o"))),
                 new GuardrailTenantSetting(ORG, "max-messages", true, "enforce", Map.of("max", 1)),
                 new GuardrailTenantSetting(ORG, "max-response-tokens", true, "enforce", Map.of("max", 1)),
                 new GuardrailTenantSetting(ORG, "flip-target", true, "monitor", Map.of()),
@@ -146,13 +144,6 @@ class RulesReadThePathTest {
         pinFamily(new CountRules.CharCountRule(
                         new CountRules.CharCountProperties(true, "enforce", 0, 0)),
                 (tenantId, path) -> in(req(1, "x".repeat(50), "gpt-4o"), tenantId, path));
-    }
-
-    @Test
-    @DisplayName("allowed-models: the tenant allow-list resolves along the path when one is present")
-    void allowedModelsReadsThePath() {
-        pinFamily(new AllowedModelsRule(new AllowedModelsProperties(true, "enforce", List.of())),
-                (tenantId, path) -> in(req(1, "hi", "gpt-4o-mini"), tenantId, path));
     }
 
     @Test

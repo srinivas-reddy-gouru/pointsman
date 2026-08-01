@@ -146,9 +146,10 @@ class ParamDescriptorApiTest {
                 .containsEntry("clamp", "unruled");
         assertThat(descriptor(ruleValue(body, "contains"), "words"))
                 .containsEntry("clamp", "none");
-        assertThat(descriptor(ruleValue(body, "allowed-models"), "models"))
-                .as("P5c's RULED set clamp - calling it none would be false (vocabulary extension, flagged)")
-                .containsEntry("clamp", "intersection");
+        // The third member of this vocabulary, INTERSECTION, lost its only declarer when
+        // allowed-models retired into the identity allow-set (V29): no rule carries it on the
+        // wire today, so its on-wire assertion is OBSOLETE-with-its-declarer. The clamp itself
+        // and its resolver machinery stay pinned in GuardrailResolverTest.
     }
 
     @Test

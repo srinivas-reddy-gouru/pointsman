@@ -5,7 +5,6 @@ import io.illg.gateway.config.CatalogProperties;
 import io.illg.gateway.config.ModelAliasProperties;
 import io.illg.gateway.config.ProviderProperties;
 import io.illg.gateway.config.RoutingProperties;
-import io.illg.gateway.guardrail.rules.AllowedModelsProperties;
 import io.illg.gateway.guardrail.rules.BlockedPatternProperties;
 import io.illg.gateway.guardrail.rules.ContainsProperties;
 import io.illg.gateway.guardrail.rules.PiiProperties;
@@ -27,7 +26,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
         ProviderProperties.class, RoutingProperties.class,
         ModelAliasProperties.class, CacheProperties.class,
         BlockedPatternProperties.class, PiiProperties.class, ResponsePiiProperties.class,
-        AllowedModelsProperties.class, ResponseBlockedPatternProperties.class,
+        ResponseBlockedPatternProperties.class,
         // GR-3 Pack 1 (all enabled:false — Ruling G-C)
         ContainsProperties.class,
         io.illg.gateway.guardrail.rules.CountRules.CharCountProperties.class,

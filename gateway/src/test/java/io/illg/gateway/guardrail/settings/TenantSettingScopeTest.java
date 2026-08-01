@@ -14,6 +14,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -188,6 +189,45 @@ class TenantSettingScopeTest {
         assertThat(resolver.effectiveIntParamAt("max-messages", "max", 100, path, null))
                 .as("the absent tenant level contributes nothing; the group tightens against global")
                 .isEqualTo(30);
+    }
+
+    /**
+     * V29's pin, on the REAL migration file (the restated-formula lesson): retiring rows are
+     * copied into the admin audit trail with their contents intact BEFORE deletion - a tenant's
+     * restriction is never silently dropped, it is preserved where an operator can move it into
+     * the identity allow-set. Re-execution is idempotent (nothing left to copy or delete).
+     */
+    @Test
+    @DisplayName("V29: allowed-models rows are audited with contents, then deleted - loosening is never silent")
+    void retiredRuleRowsAreAuditedThenDeleted() throws Exception {
+        jdbc.update("""
+                INSERT INTO guardrail_settings (rule_key, enabled, mode, params)
+                VALUES ('allowed-models', true, 'enforce', '{"models":["gpt-4o"]}'::jsonb)
+                """);
+        jdbc.update("""
+                INSERT INTO guardrail_tenant_settings (org_id, rule_key, enabled, mode, params, updated_at, scope_id)
+                VALUES (?, 'allowed-models', true, 'enforce', '{"models":["gpt-4o-mini"]}'::jsonb, now(), ?)
+                """, orgId, Derivation.orgScopeId(orgId));
+
+        jdbc.execute(new String(new org.springframework.core.io.ClassPathResource(
+                "db/migration/V29__retire_allowed_models_rule.sql").getInputStream().readAllBytes(),
+                java.nio.charset.StandardCharsets.UTF_8));
+
+        assertThat(jdbc.queryForObject(
+                "select count(*) from guardrail_settings where rule_key = 'allowed-models'", Integer.class))
+                .isZero();
+        assertThat(jdbc.queryForObject(
+                "select count(*) from guardrail_tenant_settings where rule_key = 'allowed-models'", Integer.class))
+                .isZero();
+
+        List<String> audited = jdbc.queryForList("""
+                select detail::text from admin_audit_events
+                where action = 'guardrail.rule_retired' and target_id = 'allowed-models'
+                """, String.class);
+        assertThat(audited).hasSize(2);
+        assertThat(String.join("|", audited))
+                .as("the restriction's CONTENTS survive, movable into the allow-set")
+                .contains("gpt-4o").contains("gpt-4o-mini").contains("identity allow-set");
     }
 
     @Test

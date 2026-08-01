@@ -5,11 +5,6 @@ import io.illg.gateway.cache.CacheProperties;
 import io.illg.gateway.cache.CacheThresholds;
 import io.illg.gateway.cache.Modality;
 import io.illg.gateway.config.RoutingProperties;
-import io.illg.gateway.guardrail.rules.AllowedModelsProperties;
-import io.illg.gateway.guardrail.rules.BlockedPatternProperties;
-import io.illg.gateway.guardrail.rules.PiiProperties;
-import io.illg.gateway.guardrail.rules.ResponseBlockedPatternProperties;
-import io.illg.gateway.guardrail.rules.ResponsePiiProperties;
 import io.illg.gateway.ratelimit.RateLimitProperties;
 import io.illg.gateway.routing.bandit.ExplorationProperties;
 import org.springframework.core.env.ConfigurableEnvironment;
@@ -277,7 +272,6 @@ public class ControlEffectiveService {
 
     private static String ruleDescription(String name) {
         return switch (name) {
-            case "allowed-models" -> "request models must be on this list (empty = allow all)";
             case "blocked-pattern" -> "request body regex denylist";
             case "response-blocked-pattern" -> "response body regex denylist";
             case "pii" -> "PII on requests — opt-in, shadow-first (engine: regex default | presidio via "

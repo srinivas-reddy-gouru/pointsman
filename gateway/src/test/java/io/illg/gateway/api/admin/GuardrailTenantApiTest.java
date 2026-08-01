@@ -297,6 +297,35 @@ class GuardrailTenantApiTest {
                 .isEqualTo(7);
     }
 
+    /**
+     * V29: NOTHING REFERENCES THE RETIRED RULE. allowed-models retired into the identity
+     * allow-set; what must hold on this surface is total absence - no effective-config entry, no
+     * tenant-view row, and a write refused as an UNKNOWN rule (not accepted into a store nothing
+     * reads, which would be the lying control coming back with a persistence layer).
+     */
+    @Test
+    @DisplayName("V29: nothing references allowed-models - absent from both surfaces, writes refused as unknown")
+    void retiredRuleIsUnreferenced() {
+        String effective = rest.withBasicAuth("admin", "pw")
+                .getForEntity(url("/admin/control/effective"), String.class).getBody();
+        assertThat(effective).doesNotContain("allowed-models");
+
+        List<Map<String, Object>> view = rest.withBasicAuth("admin", "pw").exchange(
+                url("/admin/control/guardrails/tenant?org=" + ORG_A), HttpMethod.GET,
+                null, List.class).getBody();
+        assertThat(view).noneMatch(r -> "allowed-models".equals(r.get("rule")));
+
+        var write = rest.withBasicAuth("admin", "pw").exchange(
+                url("/admin/control/guardrails/allowed-models/tenant?org=" + ORG_A),
+                HttpMethod.PUT,
+                new HttpEntity<>(Map.of("enabled", true, "mode", "enforce",
+                        "params", Map.of("models", List.of("gpt-4o")))),
+                String.class);
+        assertThat(write.getStatusCode()).as("an unknown rule, not a silently-stored one")
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(write.getBody()).contains("unknown guardrail");
+    }
+
     private org.springframework.http.ResponseEntity<String> putTenant(String user, UUID org, Map<String, Object> body) {
         return rest.withBasicAuth(user, "pw").exchange(
                 url("/admin/control/guardrails/pii/tenant?org=" + org),
