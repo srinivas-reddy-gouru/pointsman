@@ -12,29 +12,30 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * The data-plane shadow: derive a credential's {@link ScopePath} beside the guardrail scope string
- * the request already computed, compare the two, and COUNT. Since the controller began passing
- * the path to guardrail resolution, {@link #observe} is also THE derivation resolution uses - it
- * returns what it counted, so there is exactly one derivation per request and the path the
- * comparison measures is the path the rules walk.
+ * The request's ONE scope-path derivation point. {@link #observe} derives a credential's
+ * {@link ScopePath} from the identifiers in hand, counts tenant-less resolutions, and returns the
+ * derivation for guardrail resolution to walk - one derivation per request, shared by the counter
+ * and the rules.
+ *
+ * <p><b>The shadow comparison is RETIRED.</b> This class began as a shadow: derive the path
+ * beside the guardrail scope string, compare, and count agree/disagree while the string still
+ * decided everything. Once the controller passed the path to resolution, both sides of that
+ * comparison derived from the same bundle in the same request, so it no longer measured an
+ * independent hypothesis - only that a derivation agrees with itself. The {@code agree} and
+ * {@code disagree} outcomes are gone; the class name is kept so the metric and its history stay
+ * legible.
+ *
+ * <p><b>What remains is the deliverable:</b> {@code no_path} answers how many requests resolve
+ * WITHOUT a tenant, on real traffic rather than as a row count - the number that steered the
+ * scope-path arc - and {@code error} keeps a failed derivation observable, because a null return
+ * silently falls back to string resolution and silence there would hide it.
  *
  * <p><b>DERIVED, NOT LOADED.</b> The path is computable with ZERO QUERIES from the identifiers
  * already in hand, using the same {@link Derivation} the V26 backfill used - root, then the
- * organisation's tenant scope, then the application's group scope when there is one. Loading it
- * would put a database read on the request path for a value nothing reads.
+ * organisation's tenant scope, then the application's group scope when there is one.
  * {@code CoreStore.loadCredentialPath} remains the stored answer, and
  * {@code ScopePathShadowTest} pins that the two agree - that is what keeps derivation and storage
  * honest.
- *
- * <p><b>Three outcomes, because absent data must be distinguishable from a real disagreement.</b>
- * {@code no_path} is the DELIVERABLE: it answers how many requests resolve without a tenant, on
- * real traffic rather than as a row count, and it is the input to the step that follows.
- *
- * <p><b>THE NAMING HAZARD, and why {@link ScopePath#tenantId()} is not used here.</b> That method
- * returns the tenant's SCOPE identifier - correct in its own world, and wrong for a comparison
- * against a string built from the ORGANISATION identifier. A comparison built on it would report a
- * disagreement for every organisation-backed credential while looking entirely reasonable at the
- * call site. The tenant SOURCE comes from the map instead.
  */
 public final class ScopePathShadow {
 
@@ -72,29 +73,21 @@ public final class ScopePathShadow {
     }
 
     /**
-     * Compare and count, and RETURN the derivation - the single derivation per request, shared by
-     * the counter and by guardrail resolution (the caller passes {@code result.path()} on). The
-     * {@code existingScope} is the string the request already uses for guardrail tenancy; it is an
-     * organisation identifier when there is one, and otherwise a key identifier or an anonymous
-     * salt, neither of which ever matched an override row.
+     * Derive, count, and RETURN - the single derivation per request, shared by the counter and by
+     * guardrail resolution (the caller passes {@code result.path()} on). A tenant-less credential
+     * counts {@code no_path}; a tenant-backed one counts nothing (the agree/disagree comparison is
+     * retired - see the class doc).
      *
-     * <p>Never throws: a shadow that can break the request it observes is not a shadow. On a
-     * derivation failure it counts {@code error} and returns null, and a null return means the
-     * caller resolves by string - the way the request always has.
+     * <p>Never throws: a derivation that can break the request it serves defeats its purpose. On a
+     * failure it counts {@code error} and returns null, and a null return means the caller
+     * resolves by string - the way the request always has.
      */
-    public static Derived observe(MeterRegistry meters, UUID appId, UUID orgId, String existingScope) {
+    public static Derived observe(MeterRegistry meters, UUID appId, UUID orgId) {
         try {
             Derived derived = derive(appId, orgId);
-            UUID tenantSource = derived.tenantSource();
-            String outcome;
-            if (tenantSource == null) {
-                outcome = "no_path";
-            } else if (tenantSource.toString().equals(existingScope)) {
-                outcome = "agree";
-            } else {
-                outcome = "disagree";
+            if (derived.tenantSource() == null) {
+                meters.counter(COUNTER, "outcome", "no_path").increment();
             }
-            meters.counter(COUNTER, "outcome", outcome).increment();
             return derived;
         } catch (RuntimeException e) {
             meters.counter(COUNTER, "outcome", "error").increment();

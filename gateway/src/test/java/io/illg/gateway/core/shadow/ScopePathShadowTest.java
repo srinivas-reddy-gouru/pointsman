@@ -24,10 +24,13 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The data-plane shadow's pins. The comparison counts and never decides, so what has to be true is
- * that it AGREES for credentials that have a tenant, reports NO PATH for those that do not, and
- * that the DERIVED path matches the STORED one - the last being what keeps derivation and storage
- * from drifting apart, and the only place {@code loadCredentialPath} is used.
+ * The derivation point's pins, post-retirement: a tenant-less credential counts {@code no_path}
+ * (the plain counter that steered the arc), a tenant-backed one counts NOTHING (the
+ * agree/disagree comparison is retired - both of its sides derived from the same bundle, so it
+ * measured only that a derivation agrees with itself), observe RETURNS the derivation it counted
+ * (the single-derivation contract), and the DERIVED path matches the STORED one - the last being
+ * what keeps derivation and storage from drifting apart, and the only place
+ * {@code loadCredentialPath} is used.
  */
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -63,22 +66,21 @@ class ScopePathShadowTest {
     }
 
     @Test
-    @DisplayName("the three shapes count agree, agree, no_path")
-    void threeShapesCount() {
+    @DisplayName("tenant-less counts no_path; tenant-backed counts NOTHING - the comparison is retired")
+    void onlyTenantLessResolutionsAreCounted() {
         UUID orgA = UUID.randomUUID();
         UUID orgB = UUID.randomUUID();
         UUID appId = UUID.randomUUID();
 
-        // organisation-backed: today's string IS the organisation id
-        ScopePathShadow.observe(meters, null, orgA, orgA.toString());
-        // application-backed: same tenant, three elements on the path
-        ScopePathShadow.observe(meters, appId, orgB, orgB.toString());
-        // standalone: today's string is a key id / salt, which never matched an override row
-        ScopePathShadow.observe(meters, null, null, UUID.randomUUID().toString());
+        ScopePathShadow.observe(meters, null, orgA);    // organisation-backed
+        ScopePathShadow.observe(meters, appId, orgB);   // application-backed: same tenant, three elements
+        ScopePathShadow.observe(meters, null, null);    // standalone: resolves tenant-less
 
-        assertThat(count("agree")).isEqualTo(2);
         assertThat(count("no_path")).isEqualTo(1);
-        assertThat(count("disagree")).as("no credential here should disagree").isZero();
+        assertThat(totalCount())
+                .as("a tenant-backed credential counts nothing: agree/disagree are retired, "
+                        + "and nothing else may quietly take their place")
+                .isEqualTo(1);
 
         assertThat(ScopePathShadow.derive(appId, orgB).path().fromTargetToRoot())
                 .extracting(ScopeRef::kind)
@@ -86,13 +88,20 @@ class ScopePathShadowTest {
     }
 
     @Test
-    @DisplayName("a real difference is COUNTED, not swallowed")
-    void disagreementIsCounted() {
+    @DisplayName("observe RETURNS the derivation it counted - the single-derivation contract")
+    void observeReturnsTheDerivation() {
         UUID orgId = UUID.randomUUID();
-        ScopePathShadow.observe(meters, null, orgId, UUID.randomUUID().toString());
 
-        assertThat(count("disagree")).isEqualTo(1);
-        assertThat(count("agree")).isZero();
+        ScopePathShadow.Derived tenantBacked = ScopePathShadow.observe(meters, null, orgId);
+        assertThat(tenantBacked.path())
+                .as("what the caller walks is the canonical derivation for the credential")
+                .isEqualTo(ScopePathShadow.derive(null, orgId).path());
+
+        ScopePathShadow.Derived tenantLess = ScopePathShadow.observe(meters, null, null);
+        assertThat(tenantLess.path())
+                .as("tenant-less still RETURNS a (root-only) path - counted, not withheld")
+                .isEqualTo(ScopePathShadow.derive(null, null).path());
+        assertThat(count("no_path")).isEqualTo(1);
     }
 
     @Test
@@ -114,6 +123,12 @@ class ScopePathShadowTest {
     private double count(String outcome) {
         var c = meters.find(ScopePathShadow.COUNTER).tag("outcome", outcome).counter();
         return c == null ? 0 : c.count();
+    }
+
+    /** Every increment under the meter, whatever its outcome tag - the no-new-outcomes guard. */
+    private double totalCount() {
+        return meters.find(ScopePathShadow.COUNTER).counters().stream()
+                .mapToDouble(io.micrometer.core.instrument.Counter::count).sum();
     }
 
     private UUID insertScope(UUID id, UUID parentId, String kind, int depth) {

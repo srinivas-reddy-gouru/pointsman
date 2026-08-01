@@ -224,13 +224,13 @@ public class ChatCompletionsController {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         IdentityBundle bundle = auth instanceof ApiKeyAuthentication apiKeyAuth ? apiKeyAuth.identity() : null;
         String tenantId = cacheScope(bundle);   // C-1: anonymous scopes carry a per-request salt (no sharing)
-        // ONE derivation, two consumers: the shadow counts the path-vs-string comparison AND
-        // returns the derivation, and guardrail resolution walks that same path (never a second
-        // derivation). Zero queries by construction. A null return (derivation failure, counted
-        // as error) means resolve by string - the way the request always has.
+        // ONE derivation, two consumers: observe() counts tenant-less resolutions (no_path - the
+        // arc's steering number) and returns the derivation guardrail resolution walks - never a
+        // second derivation. Zero queries by construction. A null return (derivation failure,
+        // counted as error) means resolve by string - the way the request always has.
         io.illg.gateway.core.shadow.ScopePathShadow.Derived derived =
                 io.illg.gateway.core.shadow.ScopePathShadow.observe(meters,
-                        bundle == null ? null : bundle.appId(), bundle == null ? null : bundle.orgId(), tenantId);
+                        bundle == null ? null : bundle.appId(), bundle == null ? null : bundle.orgId());
         final io.illg.gateway.core.scope.ScopePath scopePath = derived == null ? null : derived.path();
         IdentityBundle chain = bundle != null
                 ? bundle : IdentityBundle.allInherit(null, true, IdentityBundle.Limits.NONE);
