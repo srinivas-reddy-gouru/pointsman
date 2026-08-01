@@ -224,10 +224,14 @@ public class ChatCompletionsController {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         IdentityBundle bundle = auth instanceof ApiKeyAuthentication apiKeyAuth ? apiKeyAuth.identity() : null;
         String tenantId = cacheScope(bundle);   // C-1: anonymous scopes carry a per-request salt (no sharing)
-        // Data-plane shadow: derive the scope path beside the string, compare, COUNT. Nothing
-        // reads the derived path; the string above still decides. Zero queries by construction.
-        io.illg.gateway.core.shadow.ScopePathShadow.observe(meters,
-                bundle == null ? null : bundle.appId(), bundle == null ? null : bundle.orgId(), tenantId);
+        // ONE derivation, two consumers: the shadow counts the path-vs-string comparison AND
+        // returns the derivation, and guardrail resolution walks that same path (never a second
+        // derivation). Zero queries by construction. A null return (derivation failure, counted
+        // as error) means resolve by string - the way the request always has.
+        io.illg.gateway.core.shadow.ScopePathShadow.Derived derived =
+                io.illg.gateway.core.shadow.ScopePathShadow.observe(meters,
+                        bundle == null ? null : bundle.appId(), bundle == null ? null : bundle.orgId(), tenantId);
+        final io.illg.gateway.core.scope.ScopePath scopePath = derived == null ? null : derived.path();
         IdentityBundle chain = bundle != null
                 ? bundle : IdentityBundle.allInherit(null, true, IdentityBundle.Limits.NONE);
 
@@ -387,8 +391,9 @@ public class ChatCompletionsController {
         final GuardrailOutcome gOutcome = new GuardrailOutcome();
 
         // INPUT guardrails (both streaming and non-streaming): may throw GuardrailViolationException
-        // (→ OpenAI-shaped 400) or return a redacted request to proceed with.
-        final ChatCompletionRequest req = guardrailService.applyInput(request, tenantId, gOverride, gOutcome);
+        // (→ OpenAI-shaped 400) or return a redacted request to proceed with. The credential's
+        // scope path rides along - resolution walks it when present, by string when null.
+        final ChatCompletionRequest req = guardrailService.applyInput(request, tenantId, scopePath, gOverride, gOutcome);
         CacheService.CacheControl cc = CacheService.CacheControl.parse(cacheControlHeader);
 
         // The request's routing↔reward correlation carrier: the router records the RoutingOutcome
@@ -407,7 +412,7 @@ public class ChatCompletionsController {
                 log.debug("enforcing output guardrail active → buffer-and-replay this stream");
                 ChatCompletionResponse full;
                 try {
-                    full = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
+                    full = completeGuarded(req, tenantId, scopePath, cc, tempMode, ctxMode,
                             servletResponse, gOverride, allHeaders, routing, pipeline, directives, budgetGate,
                             gOutcome);
                 } catch (RuntimeException e) {
@@ -454,7 +459,7 @@ public class ChatCompletionsController {
         try {
             ChatCompletionResponse response;
             try {
-                response = completeGuarded(req, tenantId, cc, tempMode, ctxMode,
+                response = completeGuarded(req, tenantId, scopePath, cc, tempMode, ctxMode,
                         servletResponse, gOverride, allHeaders, routing, pipeline, directives, budgetGate,
                         gOutcome);
             } catch (RuntimeException e) {
@@ -576,6 +581,7 @@ public class ChatCompletionsController {
      * io.illg.gateway.guardrail.GuardrailViolationException} if an enforcing output guardrail blocks.
      */
     private ChatCompletionResponse completeGuarded(ChatCompletionRequest req, String tenantId,
+                                                   io.illg.gateway.core.scope.ScopePath scopePath,
                                                    CacheService.CacheControl cc, TemperatureMode tempMode,
                                                    ContextMode ctxMode,
                                                    jakarta.servlet.http.HttpServletResponse servletResponse,
@@ -589,7 +595,7 @@ public class ChatCompletionsController {
         CacheResult cached = cacheService.lookup(req, tenantId, cc, tempMode, ctxMode);
         if (cached.hit()) {
             setCacheHeaders(servletResponse, cached);
-            return guardrailService.applyOutput(cached.response(), req, tenantId, gOverride, gOutcome);
+            return guardrailService.applyOutput(cached.response(), req, tenantId, scopePath, gOverride, gOutcome);
         }
         servletResponse.setHeader("X-Cache", "MISS");
         // Under single-flight coalescing only the LEADER runs this supplier — followers share the
@@ -599,7 +605,7 @@ public class ChatCompletionsController {
         return cacheService.computeWithSingleFlight(req, tenantId, cc, tempMode, ctxMode,
                 () -> guardrailService.applyOutput(
                         router.complete(req, requestHeaders, routing, pipeline, directives, budgetGate),
-                        req, tenantId, gOverride, gOutcome));
+                        req, tenantId, scopePath, gOverride, gOutcome));
     }
 
     /** GR-2: the {@code X-Guardrail-Result} write — ABSENT when the chain was clean (silence = clean,

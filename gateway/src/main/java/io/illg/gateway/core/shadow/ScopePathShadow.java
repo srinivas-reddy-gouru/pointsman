@@ -13,8 +13,10 @@ import java.util.UUID;
 
 /**
  * The data-plane shadow: derive a credential's {@link ScopePath} beside the guardrail scope string
- * the request already computed, compare the two, and COUNT. Nothing reads the derived path, and
- * the existing string still decides everything.
+ * the request already computed, compare the two, and COUNT. Since the controller began passing
+ * the path to guardrail resolution, {@link #observe} is also THE derivation resolution uses - it
+ * returns what it counted, so there is exactly one derivation per request and the path the
+ * comparison measures is the path the rules walk.
  *
  * <p><b>DERIVED, NOT LOADED.</b> The path is computable with ZERO QUERIES from the identifiers
  * already in hand, using the same {@link Derivation} the V26 backfill used - root, then the
@@ -70,15 +72,20 @@ public final class ScopePathShadow {
     }
 
     /**
-     * Compare and count. The {@code existingScope} is the string the request already uses for
-     * guardrail tenancy; it is an organisation identifier when there is one, and otherwise a key
-     * identifier or an anonymous salt, neither of which ever matched an override row.
+     * Compare and count, and RETURN the derivation - the single derivation per request, shared by
+     * the counter and by guardrail resolution (the caller passes {@code result.path()} on). The
+     * {@code existingScope} is the string the request already uses for guardrail tenancy; it is an
+     * organisation identifier when there is one, and otherwise a key identifier or an anonymous
+     * salt, neither of which ever matched an override row.
      *
-     * <p>Never throws: a shadow that can break the request it observes is not a shadow.
+     * <p>Never throws: a shadow that can break the request it observes is not a shadow. On a
+     * derivation failure it counts {@code error} and returns null, and a null return means the
+     * caller resolves by string - the way the request always has.
      */
-    public static void observe(MeterRegistry meters, UUID appId, UUID orgId, String existingScope) {
+    public static Derived observe(MeterRegistry meters, UUID appId, UUID orgId, String existingScope) {
         try {
-            UUID tenantSource = derive(appId, orgId).tenantSource();
+            Derived derived = derive(appId, orgId);
+            UUID tenantSource = derived.tenantSource();
             String outcome;
             if (tenantSource == null) {
                 outcome = "no_path";
@@ -88,8 +95,10 @@ public final class ScopePathShadow {
                 outcome = "disagree";
             }
             meters.counter(COUNTER, "outcome", outcome).increment();
+            return derived;
         } catch (RuntimeException e) {
             meters.counter(COUNTER, "outcome", "error").increment();
+            return null;
         }
     }
 }
