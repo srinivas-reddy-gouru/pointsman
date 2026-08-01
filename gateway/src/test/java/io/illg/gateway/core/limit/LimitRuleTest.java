@@ -1,0 +1,161 @@
+package io.illg.gateway.core.limit;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * An invalid limit rule CANNOT EXIST - the {@code ScopePath} discipline applied to the limit
+ * record: every constraint is enforced at construction, so a malformed rule is rejected where it
+ * is made rather than caught wherever it is first used. Nothing reads these rules yet; what these
+ * pins hold is the shape itself.
+ */
+class LimitRuleTest {
+
+    private static final CalendarAnchor ANCHOR =
+            new CalendarAnchor(ZoneId.of("Asia/Kolkata"), LocalTime.of(9, 0), 1);
+
+    private static LimitWindow rolling() {
+        return new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.DAY, null);
+    }
+
+    private static LimitRule rule(BigDecimal budget, LimitWindow window,
+                                  LimitAction action, Duration actionDuration) {
+        return new LimitRule(UUID.randomUUID(), UUID.randomUUID(),
+                Map.of(LimitAttribute.MODEL, "gpt-4o"), List.of(LimitAttribute.PRINCIPAL),
+                LimitAmount.COST, budget, window, action, LimitAttribute.SCOPE, actionDuration);
+    }
+
+    @Test
+    @DisplayName("a fully-specified valid rule constructs - and its budget canonicalizes to the stored scale")
+    void validRuleConstructs() {
+        LimitRule rule = rule(new BigDecimal("300"),
+                new LimitWindow(LimitWindow.Kind.CALENDAR, 1, LimitWindow.Unit.MONTH, ANCHOR),
+                LimitAction.BLOCK, Duration.ofHours(1));
+        assertThat(rule.budget()).isEqualTo(new BigDecimal("300.000000"));
+        assertThat(rule.appliesWhen()).containsEntry(LimitAttribute.MODEL, "gpt-4o");
+    }
+
+    @Test
+    @DisplayName("empty applies_when and count_by are valid: all traffic, one shared counter")
+    void emptyStructuresAreTheUnqualifiedRule() {
+        assertThatCode(() -> new LimitRule(UUID.randomUUID(), UUID.randomUUID(),
+                Map.of(), List.of(), LimitAmount.REQUESTS, new BigDecimal("100"),
+                rolling(), LimitAction.WARN, LimitAttribute.SCOPE, null))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    @DisplayName("a CALENDAR window without an anchor is rejected - no silent answer to WHEN it resets")
+    void calendarWindowRequiresAnAnchor() {
+        assertThatThrownBy(() -> new LimitWindow(LimitWindow.Kind.CALENDAR, 1, LimitWindow.Unit.MONTH, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("anchor");
+    }
+
+    @Test
+    @DisplayName("a ROLLING window with an anchor is rejected - one of the two is not what was meant")
+    void rollingWindowRejectsAnAnchor() {
+        assertThatThrownBy(() -> new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.DAY, ANCHOR))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("ROLLING");
+    }
+
+    @Test
+    @DisplayName("a non-positive budget is rejected; so is one finer than the stored precision")
+    void budgetMustBePositiveAndStorable() {
+        assertThatThrownBy(() -> rule(BigDecimal.ZERO, rolling(), LimitAction.BLOCK, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("positive");
+        assertThatThrownBy(() -> rule(new BigDecimal("-5"), rolling(), LimitAction.BLOCK, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("positive");
+        // 7 decimal places would round silently in NUMERIC(20,6) - a budget that stores as a
+        // different number than was configured is a lie with decimals
+        assertThatThrownBy(() -> rule(new BigDecimal("0.1234567"), rolling(), LimitAction.BLOCK, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("decimal");
+        // 15 integer digits overflow the stored precision
+        assertThatThrownBy(() -> rule(new BigDecimal("100000000000000"), rolling(), LimitAction.BLOCK, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("integer digits");
+    }
+
+    @Test
+    @DisplayName("an action duration on WARN is rejected - warn is an event, it cannot persist")
+    void durationOnWarnIsRejected() {
+        assertThatThrownBy(() -> rule(new BigDecimal("10"), rolling(), LimitAction.WARN, Duration.ofMinutes(5)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("cannot persist");
+        // and every persisting action accepts one
+        for (LimitAction persisting : List.of(LimitAction.THROTTLE, LimitAction.DEGRADE,
+                LimitAction.BLOCK, LimitAction.HALT_SESSION)) {
+            assertThatCode(() -> rule(new BigDecimal("10"), rolling(), persisting, Duration.ofMinutes(5)))
+                    .doesNotThrowAnyException();
+        }
+    }
+
+    // ── the rejections found while building, reported and pinned ──────────────
+
+    @Test
+    @DisplayName("found: a non-positive action duration is rejected - zero persistence is no persistence")
+    void nonPositiveDurationIsRejected() {
+        assertThatThrownBy(() -> rule(new BigDecimal("10"), rolling(), LimitAction.BLOCK, Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("positive");
+    }
+
+    @Test
+    @DisplayName("found: a duplicate count_by attribute is rejected - a doubled partition dimension is meaningless")
+    void duplicateCountByIsRejected() {
+        assertThatThrownBy(() -> new LimitRule(UUID.randomUUID(), UUID.randomUUID(),
+                Map.of(), List.of(LimitAttribute.MODEL, LimitAttribute.MODEL),
+                LimitAmount.REQUESTS, new BigDecimal("100"), rolling(),
+                LimitAction.BLOCK, LimitAttribute.SCOPE, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("twice");
+    }
+
+    @Test
+    @DisplayName("found: a blank applies_when value is rejected - a blank equality matches nothing, ever")
+    void blankAppliesWhenValueIsRejected() {
+        assertThatThrownBy(() -> new LimitRule(UUID.randomUUID(), UUID.randomUUID(),
+                Map.of(LimitAttribute.MODEL, "  "), List.of(),
+                LimitAmount.REQUESTS, new BigDecimal("100"), rolling(),
+                LimitAction.BLOCK, LimitAttribute.SCOPE, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("non-blank");
+    }
+
+    @Test
+    @DisplayName("found: a non-positive window length is rejected, and an anchor day outside 1-31 is too")
+    void windowLengthAndAnchorDayBounds() {
+        assertThatThrownBy(() -> new LimitWindow(LimitWindow.Kind.ROLLING, 0, LimitWindow.Unit.DAY, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("positive");
+        assertThatThrownBy(() -> new CalendarAnchor(ZoneId.of("UTC"), LocalTime.NOON, 32))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("1-31");
+    }
+
+    @Test
+    @DisplayName("found: an anchor without a timezone or reset time refuses to start - no silent midnight")
+    void anchorHalvesAreRequired() {
+        assertThatThrownBy(() -> new CalendarAnchor(null, LocalTime.NOON, 1))
+                .isInstanceOf(NullPointerException.class).hasMessageContaining("timezone");
+        assertThatThrownBy(() -> new CalendarAnchor(ZoneId.of("UTC"), null, 1))
+                .isInstanceOf(NullPointerException.class).hasMessageContaining("silent change");
+    }
+
+    @Test
+    @DisplayName("the wire vocabulary is closed: an unknown attribute is rejected loudly at parse")
+    void wireVocabularyIsClosed() {
+        assertThat(LimitAttribute.fromWire("request_fingerprint"))
+                .isEqualTo(LimitAttribute.REQUEST_FINGERPRINT);
+        assertThatThrownBy(() -> LimitAttribute.fromWire("region"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("not in the limit attribute vocabulary");
+    }
+}

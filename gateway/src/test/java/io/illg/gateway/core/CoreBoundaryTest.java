@@ -73,7 +73,8 @@ class CoreBoundaryTest {
                         "io.illg.gateway.core.scope..",
                         "io.illg.gateway.core.grant..",
                         "io.illg.gateway.core.principal..",
-                        "io.illg.gateway.core.authz..")
+                        "io.illg.gateway.core.authz..",
+                        "io.illg.gateway.core.limit..")
                 .should().dependOnClassesThat().resideInAnyPackage(
                         "org.springframework.web..",
                         "org.springframework.http..",

@@ -1,0 +1,109 @@
+package io.illg.gateway.core.limit;
+
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+
+/**
+ * One limit rule (design.md Part 8, as the shape has since been ruled): what it applies to,
+ * what it counts, how much is allowed over what window, and what happens at the ceiling.
+ *
+ * <p><b>NOTHING READS THIS YET.</b> No resolution, no composition, no counters, no enforcement -
+ * the shape exists and can be stored, and that is all. Composition down the scope path happens
+ * later, at {@code scope_id}.
+ *
+ * <p><b>Invalid rules cannot exist</b> - the {@code ScopePath} discipline: every constraint is
+ * enforced at construction, so a malformed rule is rejected where it is made rather than caught
+ * wherever it is first used. The attribute vocabulary is closed at the type level
+ * ({@link LimitAttribute}); equality matching only, by ruling - no expression language.
+ *
+ * @param id              storage identity
+ * @param scopeId         where the rule attaches; applies here and below (composition later)
+ * @param appliesWhen     attribute-equals-value pairs, ALL of which must hold for the rule to
+ *                        apply; empty = applies to all traffic at the scope
+ * @param countBy         attributes that partition the counter (one counter per distinct value
+ *                        combination); empty = one shared counter at the scope
+ * @param amount          what is counted
+ * @param budget          the ceiling; positive, at most 6 decimal places (the stored precision -
+ *                        accepting more would round silently, and a budget that stores as a
+ *                        different number than was configured is a lie with decimals)
+ * @param window          over what period
+ * @param action          what happens at the ceiling (stored by name only in this commit)
+ * @param actionAppliesTo what the action affects, from the same closed vocabulary
+ * @param actionDuration  how long the action persists once tripped; only meaningful on actions
+ *                        that CAN persist ({@link LimitAction#canPersist()}), optional
+ */
+public record LimitRule(UUID id,
+                        UUID scopeId,
+                        Map<LimitAttribute, String> appliesWhen,
+                        List<LimitAttribute> countBy,
+                        LimitAmount amount,
+                        BigDecimal budget,
+                        LimitWindow window,
+                        LimitAction action,
+                        LimitAttribute actionAppliesTo,
+                        Duration actionDuration) {
+
+    /** The stored numeric is NUMERIC(20,6): 6 decimal places, 14 integer digits. */
+    private static final int BUDGET_SCALE = 6;
+    private static final int BUDGET_INTEGER_DIGITS = 14;
+
+    public LimitRule {
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(scopeId, "a rule must attach to a scope");
+        Objects.requireNonNull(amount, "a rule must say what it counts");
+        Objects.requireNonNull(budget, "a rule must have a budget");
+        Objects.requireNonNull(window, "a rule must have a window");
+        Objects.requireNonNull(action, "a rule must name an action");
+        Objects.requireNonNull(actionAppliesTo, "a rule must say what its action affects");
+
+        appliesWhen = appliesWhen == null ? Map.of() : Map.copyOf(new LinkedHashMap<>(appliesWhen));
+        for (Map.Entry<LimitAttribute, String> e : appliesWhen.entrySet()) {
+            if (e.getValue() == null || e.getValue().isBlank()) {
+                throw new IllegalArgumentException("applies_when." + e.getKey().wireName()
+                        + " must equal a non-blank value - a blank equality matches nothing "
+                        + "and stores as a rule that can never apply");
+            }
+        }
+
+        countBy = countBy == null ? List.of() : List.copyOf(countBy);
+        if (countBy.stream().distinct().count() != countBy.size()) {
+            throw new IllegalArgumentException("count_by lists an attribute twice - a duplicate "
+                    + "partition dimension is meaningless and would key counters misleadingly: "
+                    + countBy);
+        }
+
+        if (budget.signum() <= 0) {
+            throw new IllegalArgumentException("a budget must be positive, got " + budget);
+        }
+        if (budget.stripTrailingZeros().scale() > BUDGET_SCALE) {
+            throw new IllegalArgumentException("a budget carries at most " + BUDGET_SCALE
+                    + " decimal places (the stored precision) - " + budget
+                    + " would be silently rounded, and a budget that stores as a different "
+                    + "number than was configured is a lie with decimals");
+        }
+        if (budget.precision() - budget.scale() > BUDGET_INTEGER_DIGITS) {
+            throw new IllegalArgumentException("a budget holds at most " + BUDGET_INTEGER_DIGITS
+                    + " integer digits (the stored precision), got " + budget);
+        }
+        // Canonical scale 6 = the stored scale, fixed at construction so a rule ALWAYS equals its
+        // own reload (NUMERIC(20,6) comes back at scale 6, and BigDecimal.equals is scale-aware).
+        // Widening only - a scale above 6 was rejected above, so no rounding can occur here.
+        budget = budget.setScale(BUDGET_SCALE);
+
+        if (actionDuration != null) {
+            if (!action.canPersist()) {
+                throw new IllegalArgumentException("action " + action + " cannot persist once "
+                        + "tripped, so a duration on it would be stored and never honoured");
+            }
+            if (actionDuration.isZero() || actionDuration.isNegative()) {
+                throw new IllegalArgumentException(
+                        "an action duration must be positive, got " + actionDuration);
+            }
+        }
+    }
+}
