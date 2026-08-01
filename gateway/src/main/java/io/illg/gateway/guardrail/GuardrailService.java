@@ -151,15 +151,31 @@ public class GuardrailService {
      */
     public ChatCompletionRequest applyInput(ChatCompletionRequest request, String tenantId,
                                             GuardrailOverride override, GuardrailOutcome outcome) {
+        return applyInput(request, tenantId, null, override, outcome);
+    }
+
+    /**
+     * The path-taking entry point. The path rides IN ADDITION TO the tenant string, not instead of
+     * it: the string cannot be recovered from a path (a scope id is a one-way hash of the
+     * organisation id) and both consumers still need theirs. A null path means "resolve the way
+     * this request always has".
+     *
+     * <p>NOTHING READS THE PATH YET - it reaches the context and stops there. The rules still
+     * resolve by string, and effEnabled/effMode are untouched.
+     */
+    public ChatCompletionRequest applyInput(ChatCompletionRequest request, String tenantId,
+                                            io.illg.gateway.core.scope.ScopePath path,
+                                            GuardrailOverride override, GuardrailOutcome outcome) {
         if (!enabled) {
             return request;
         }
         // The guardrail.input span covers the whole chain walk; a Block's
         // GuardrailViolationException error-marks it on the way out.
-        return tracing.in("guardrail.input", span -> applyInputChain(request, tenantId, override, outcome));
+        return tracing.in("guardrail.input", span -> applyInputChain(request, tenantId, path, override, outcome));
     }
 
     private ChatCompletionRequest applyInputChain(ChatCompletionRequest request, String tenantId,
+                                                  io.illg.gateway.core.scope.ScopePath path,
                                                   GuardrailOverride override, GuardrailOutcome outcome) {
         ChatCompletionRequest current = request;
         for (Guardrail g : inputChain) {
@@ -171,7 +187,7 @@ public class GuardrailService {
                 continue;
             }
             GuardrailMode mode = effMode(g, tenantId);
-            GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.INPUT, current, null, tenantId), mode, outcome);
+            GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.INPUT, current, null, tenantId, path), mode, outcome);
             metrics.counter("gateway.guardrail.evaluations", "name", g.name(), "stage", "input").increment();
             switch (decision) {
                 case GuardrailDecision.Allow ignored -> { }
@@ -214,14 +230,23 @@ public class GuardrailService {
     public ChatCompletionResponse applyOutput(ChatCompletionResponse response,
                                               ChatCompletionRequest request, String tenantId,
                                               GuardrailOverride override, GuardrailOutcome outcome) {
+        return applyOutput(response, request, tenantId, null, override, outcome);
+    }
+
+    /** The path-taking output entry point - see {@link #applyInput} for why the string stays. */
+    public ChatCompletionResponse applyOutput(ChatCompletionResponse response,
+                                              ChatCompletionRequest request, String tenantId,
+                                              io.illg.gateway.core.scope.ScopePath path,
+                                              GuardrailOverride override, GuardrailOutcome outcome) {
         if (!enabled) {
             return response;
         }
-        return tracing.in("guardrail.output", span -> applyOutputChain(response, request, tenantId, override, outcome));
+        return tracing.in("guardrail.output", span -> applyOutputChain(response, request, tenantId, path, override, outcome));
     }
 
     private ChatCompletionResponse applyOutputChain(ChatCompletionResponse response,
                                                     ChatCompletionRequest request, String tenantId,
+                                                    io.illg.gateway.core.scope.ScopePath path,
                                                     GuardrailOverride override, GuardrailOutcome outcome) {
         ChatCompletionResponse current = response;
         for (Guardrail g : outputChain) {
@@ -233,7 +258,7 @@ public class GuardrailService {
                 continue;
             }
             GuardrailMode mode = effMode(g, tenantId);
-            GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.OUTPUT, request, current, tenantId), mode, outcome);
+            GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.OUTPUT, request, current, tenantId, path), mode, outcome);
             metrics.counter("gateway.guardrail.evaluations", "name", g.name(), "stage", "output").increment();
             switch (decision) {
                 case GuardrailDecision.Allow ignored -> { }
