@@ -95,7 +95,7 @@ class RateLimiterTest {
         UUID orgId = UUID.randomUUID();
         IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(keyId, true, orgId, null, null, rpm(100), Limits.NONE, Limits.NONE, rpm(1000), List.of());
 
-        List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm", "gpt-4", "chat",
+        List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm",
                 RateLimiter.RPM, 5000L, 60_000, StubStrategy.allowing("token-bucket"));
 
         assertThat(scopes).extracting(ScopeRule::label).containsExactly("key", "org", "global");
@@ -104,11 +104,28 @@ class RateLimiterTest {
         assertThat(scopes.get(1).limit().count()).isEqualTo(1000);      // org's own rpm cap
     }
 
+    /** A LIMIT MEANS WHAT IT SAYS: every counter a bundle resolves to is the scope's TOTAL -
+     *  the qualifier slots carry {@link CounterKey#UNQUALIFIED}, never anything request-varying.
+     *  Any per-request partition restored to the key (the retired model/type keying, or any
+     *  stand-in for it) breaks this shape and multiplies every configured cap. */
+    @Test
+    void everyCounterIsTheScopeTotal() {
+        IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), true,
+                UUID.randomUUID(), null, null, rpm(100), Limits.NONE, Limits.NONE, rpm(1000), List.of());
+
+        List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm",
+                RateLimiter.RPM, 5000L, 60_000, StubStrategy.allowing("token-bucket"));
+
+        assertThat(scopes).isNotEmpty().allSatisfy(s -> assertThat(s.key().descriptor())
+                .as("one counter per scope: no implicit partition rides in the qualifier slots")
+                .endsWith(":" + CounterKey.UNQUALIFIED + ":" + CounterKey.UNQUALIFIED));
+    }
+
     @Test
     void standaloneKeyResolvesToKeyAndGlobalOnly() {
         IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), true, null, null, null, rpm(50), Limits.NONE, Limits.NONE, Limits.NONE, List.of());
 
-        List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm", "gpt-4", "chat",
+        List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm",
                 RateLimiter.RPM, 5000L, 60_000, StubStrategy.allowing("token-bucket"));
 
         assertThat(scopes).extracting(ScopeRule::label).containsExactly("key", "global");
@@ -119,7 +136,7 @@ class RateLimiterTest {
         // org is present but has no rpm cap (Limits.NONE) → its scope is omitted; only key + global remain.
         IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), true, UUID.randomUUID(), null, null, rpm(100), Limits.NONE, Limits.NONE, Limits.NONE, List.of());
 
-        List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm", "gpt-4", "chat",
+        List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm",
                 RateLimiter.RPM, 5000L, 60_000, StubStrategy.allowing("token-bucket"));
 
         assertThat(scopes).extracting(ScopeRule::label).containsExactly("key", "global");
@@ -136,7 +153,7 @@ class RateLimiterTest {
         UUID orgId = UUID.randomUUID();
         IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(keyId, true, orgId, appId, null, rpm(1000), Limits.NONE, rpm(100), Limits.NONE, List.of());
 
-        List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm", "gpt-4", "chat",
+        List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm",
                 RateLimiter.RPM, null, 60_000, StubStrategy.allowing("token-bucket"));
 
         // both the high child and the low parent are enforced independently — the min (app=100) is the floor

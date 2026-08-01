@@ -50,7 +50,7 @@ class BudgetDimensionTest extends AbstractRedisStrategyTest {
                 .as("no per-model budget fragment").isFalse();
 
         // A DIFFERENT model's spend lands on the SAME counter — the cap is cumulative across models.
-        budget.reserve(bundle, "claude-3", "stream", new BigDecimal("0.30")).reconcile(new BigDecimal("0.30"));
+        budget.reserve(bundle, "gpt-4", "chat", new BigDecimal("0.30")).reconcile(new BigDecimal("0.30"));
         assertThat(Long.parseLong(raw.opsForValue().get(FixedWindowStrategy.windowKey(unified, bucket))))
                 .isEqualTo(1_000_000);                                     // $0.70 + $0.30 on one counter
 

@@ -208,42 +208,52 @@ public class RateLimiter {
     /**
      * Builds the ordered scope set for one request from the resolved {@link IdentityBundle}:
      * key → user → app → org → global, <b>skipping null parents</b> (a standalone key with no user/app/org
-     * resolves to key + global only) and skipping any level with no limit for this metric. Each counter is
-     * partitioned by {@code (scope, model, request_type)}.
+     * resolves to key + global only) and skipping any level with no limit for this metric. Every counter
+     * is the scope's TOTAL: one counter per scope per metric, the way budget has always counted.
+     *
+     * <p><b>A LIMIT MEANS WHAT IT SAYS - do not restore the model/request-type partition here.</b>
+     * Counters used to be keyed {@code (scope, model, request_type)}, which silently multiplied every
+     * configured cap: an org set to 100 rpm with five allowed models sustained 100 PER MODEL, and chat
+     * and streaming were counted separately again - the setting was off by a factor nobody could see,
+     * while budget (total-keyed) and concurrency (which ignored its model/type arguments) already
+     * counted correctly. Per-model limits are DEFERRED, not removed: the limits redesign makes the
+     * model a QUALIFIER a rule names deliberately, threading it back through here as an explicit
+     * parameter of that rule - never as an implicit partition of every unqualified limit.
      *
      * @param metricLimit picks the metric cap from a level's {@link Limits} as a long (e.g. {@link #RPM},
      *                    or budget scaled to micros)
      * @param globalLimit the tenant-wide cap for this metric from config, or {@code null} for no global scope
      */
-    public List<ScopeRule> scopesFor(IdentityBundle bundle, String metric, String model, String requestType,
+    public List<ScopeRule> scopesFor(IdentityBundle bundle, String metric,
                                      Function<Limits, Long> metricLimit, Long globalLimit,
                                      long windowMillis, RateLimitStrategy strategy) {
         // The metric ("rpm"/"tpm"/"budget") prefixes every scope id so each metric gets its own counter —
-        // otherwise RPM and TPM (both token-bucket at the same scope/model/type) would share a Redis key.
+        // otherwise RPM and TPM (both token-bucket at the same scope) would share a Redis key.
         List<ScopeRule> scopes = new ArrayList<>(5);
         String keyScope = metric + ":" + (bundle.keyId() != null ? "key=" + bundle.keyId() : "key=anon");
-        addScope(scopes, "key", keyScope, bundle.keyLimits(), metricLimit, model, requestType, windowMillis, strategy);
+        addScope(scopes, "key", keyScope, bundle.keyLimits(), metricLimit, windowMillis, strategy);
         if (bundle.userId() != null) {
             addScope(scopes, "user", metric + ":user=" + bundle.userId(), bundle.userLimits(),
-                    metricLimit, model, requestType, windowMillis, strategy);
+                    metricLimit, windowMillis, strategy);
         }
         if (bundle.appId() != null) {
             addScope(scopes, "app", metric + ":app=" + bundle.appId(), bundle.appLimits(),
-                    metricLimit, model, requestType, windowMillis, strategy);
+                    metricLimit, windowMillis, strategy);
         }
         if (bundle.orgId() != null) {
             addScope(scopes, "org", metric + ":org=" + bundle.orgId(), bundle.orgLimits(),
-                    metricLimit, model, requestType, windowMillis, strategy);
+                    metricLimit, windowMillis, strategy);
         }
         if (globalLimit != null && globalLimit > 0) {
-            scopes.add(new ScopeRule("global", new CounterKey(metric + ":global", model, requestType),
+            scopes.add(new ScopeRule("global",
+                    new CounterKey(metric + ":global", CounterKey.UNQUALIFIED, CounterKey.UNQUALIFIED),
                     strategy, new Limit(globalLimit, windowMillis)));
         }
         return scopes;
     }
 
     private static void addScope(List<ScopeRule> scopes, String label, String scopeId, Limits limits,
-                                 Function<Limits, Long> metricLimit, String model, String requestType,
+                                 Function<Limits, Long> metricLimit,
                                  long windowMillis, RateLimitStrategy strategy) {
         if (limits == null) {
             return;
@@ -252,7 +262,8 @@ public class RateLimiter {
         if (limit == null || limit <= 0) {
             return;   // no cap at this level for this metric → nothing to enforce here
         }
-        scopes.add(new ScopeRule(label, new CounterKey(scopeId, model, requestType),
+        scopes.add(new ScopeRule(label,
+                new CounterKey(scopeId, CounterKey.UNQUALIFIED, CounterKey.UNQUALIFIED),
                 strategy, new Limit(limit, windowMillis)));
     }
 }

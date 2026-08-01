@@ -21,9 +21,9 @@ class RpmDimensionTest extends AbstractRedisStrategyTest {
                 new RateLimitStrategyRegistry(List.of(new TokenBucketStrategy(executor)), "token-bucket"), props);
         IdentityBundle bundle = keyRpm(2);
 
-        assertThat(rpm.check(bundle, "gpt-4", "chat").allowed()).isTrue();
-        assertThat(rpm.check(bundle, "gpt-4", "chat").allowed()).isTrue();
-        assertThat(rpm.check(bundle, "gpt-4", "chat").allowed()).isFalse();   // 3rd exceeds rpm=2
+        assertThat(rpm.check(bundle).allowed()).isTrue();
+        assertThat(rpm.check(bundle).allowed()).isTrue();
+        assertThat(rpm.check(bundle).allowed()).isFalse();   // 3rd exceeds rpm=2
     }
 
     @Test
@@ -33,7 +33,7 @@ class RpmDimensionTest extends AbstractRedisStrategyTest {
         RpmDimension rpm = new RpmDimension(new RateLimiter(),
                 new RateLimitStrategyRegistry(List.of(new ThrowingStrategy()), "throwing"), props);
 
-        assertThat(rpm.check(keyRpm(2), "gpt-4", "chat").allowed()).isTrue();   // store down → admit
+        assertThat(rpm.check(keyRpm(2)).allowed()).isTrue();   // store down → admit
     }
 
     private static IdentityBundle keyRpm(int rpm) {

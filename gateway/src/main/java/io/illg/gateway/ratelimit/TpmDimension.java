@@ -30,8 +30,8 @@ public class TpmDimension {
         this.props = props;
     }
 
-    public TpmReservation reserve(IdentityBundle bundle, String model, String requestType, long estimatedTokens) {
-        List<ScopeRule> scopes = limiter.scopesFor(bundle, "tpm", model, requestType,
+    public TpmReservation reserve(IdentityBundle bundle, long estimatedTokens) {
+        List<ScopeRule> scopes = limiter.scopesFor(bundle, "tpm",
                 RateLimiter.TPM, props.getGlobalTpm(), props.getTpmWindowMillis(),
                 strategies.get(props.getStrategy()));
         try {

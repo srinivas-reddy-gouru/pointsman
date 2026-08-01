@@ -21,7 +21,7 @@ class ConcurrencyDimensionTest extends AbstractRedisStrategyTest {
         ConcurrencyDimension dim = new ConcurrencyDimension(new ConcurrencyGauge(executor, 600_000), new RateLimitProperties());
         UUID keyId = UUID.randomUUID();
 
-        ConcurrencySlot slot = dim.admit(keyConc(keyId, 5), "gpt-4", "chat", "req-1");
+        ConcurrencySlot slot = dim.admit(keyConc(keyId, 5), "req-1");
 
         assertThat(slot.allowed()).isTrue();
         assertThat(raw.opsForZSet().score("conc:key=" + keyId, "req-1")).isNotNull();   // held
@@ -43,16 +43,16 @@ class ConcurrencyDimensionTest extends AbstractRedisStrategyTest {
         props.setGlobalConcurrency(1L);
         ConcurrencyDimension dim = new ConcurrencyDimension(new ConcurrencyGauge(executor, 600_000), props);
 
-        ConcurrencySlot first = dim.admit(keyConc(UUID.randomUUID(), 5), "gpt-4", "chat", "req-g1");
+        ConcurrencySlot first = dim.admit(keyConc(UUID.randomUUID(), 5), "req-g1");
         assertThat(first.allowed()).as("first request fits the platform ceiling of 1").isTrue();
 
-        ConcurrencySlot second = dim.admit(keyConc(UUID.randomUUID(), 5), "gpt-4", "chat", "req-g2");
+        ConcurrencySlot second = dim.admit(keyConc(UUID.randomUUID(), 5), "req-g2");
         assertThat(second.allowed())
                 .as("a DIFFERENT key, well inside its own ceiling of 5, is denied by the platform ceiling")
                 .isFalse();
 
         first.release();
-        ConcurrencySlot third = dim.admit(keyConc(UUID.randomUUID(), 5), "gpt-4", "chat", "req-g3");
+        ConcurrencySlot third = dim.admit(keyConc(UUID.randomUUID(), 5), "req-g3");
         assertThat(third.allowed()).as("the platform slot is reusable once freed").isTrue();
         third.release();
     }
@@ -63,7 +63,7 @@ class ConcurrencyDimensionTest extends AbstractRedisStrategyTest {
         ConcurrencyDimension dim = new ConcurrencyDimension(new ConcurrencyGauge(executor, 600_000),
                 new RateLimitProperties());
         UUID keyId = UUID.randomUUID();
-        ConcurrencySlot slot = dim.admit(keyConc(keyId, 5), "gpt-4", "chat", "req-nog");
+        ConcurrencySlot slot = dim.admit(keyConc(keyId, 5), "req-nog");
         assertThat(slot.allowed()).isTrue();
         assertThat(raw.opsForZSet().score("conc:global", "req-nog"))
                 .as("no global counter exists when the ceiling is unset").isNull();
@@ -74,7 +74,7 @@ class ConcurrencyDimensionTest extends AbstractRedisStrategyTest {
     void slotIsReleasedOnTheErrorPathAndReleaseIsIdempotent() {
         ConcurrencyDimension dim = new ConcurrencyDimension(new ConcurrencyGauge(executor, 600_000), new RateLimitProperties());
         UUID keyId = UUID.randomUUID();
-        ConcurrencySlot slot = dim.admit(keyConc(keyId, 5), "gpt-4", "chat", "req-err");
+        ConcurrencySlot slot = dim.admit(keyConc(keyId, 5), "req-err");
 
         try {
             throw new RuntimeException("provider call blew up");
@@ -96,8 +96,8 @@ class ConcurrencyDimensionTest extends AbstractRedisStrategyTest {
         // key concurrency 5 (headroom), org concurrency 1 (the mid-scope that fills).
         IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(keyId, true, orgId, null, null, conc(5), Limits.NONE, Limits.NONE, conc(1), List.of());
 
-        ConcurrencySlot a = dim.admit(bundle, "gpt-4", "chat", "reqA");   // fills org (limit 1)
-        ConcurrencySlot b = dim.admit(bundle, "gpt-4", "chat", "reqB");   // org full → key admit rolled back
+        ConcurrencySlot a = dim.admit(bundle, "reqA");   // fills org (limit 1)
+        ConcurrencySlot b = dim.admit(bundle, "reqB");   // org full → key admit rolled back
 
         assertThat(a.allowed()).isTrue();
         assertThat(b.allowed()).isFalse();
@@ -116,7 +116,7 @@ class ConcurrencyDimensionTest extends AbstractRedisStrategyTest {
         };
         ConcurrencyDimension dim = new ConcurrencyDimension(throwingGauge, new RateLimitProperties());
 
-        ConcurrencySlot slot = dim.admit(keyConc(UUID.randomUUID(), 5), "gpt-4", "chat", "req-1");
+        ConcurrencySlot slot = dim.admit(keyConc(UUID.randomUUID(), 5), "req-1");
 
         assertThat(slot.allowed()).isTrue();   // store down → fail OPEN
     }

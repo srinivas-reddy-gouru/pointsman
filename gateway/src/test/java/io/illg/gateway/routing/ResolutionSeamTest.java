@@ -141,25 +141,14 @@ class ResolutionSeamTest {
         }
     }
 
-    // ── REQ-S3-11: admission binds to the RESOLVED id ──────────────────────────
-
-    @Test
-    @DisplayName("model_limits admission sees the resolved id — alias and typo cannot dodge their target's limit")
-    void admissionBindsToTheResolvedId() {
-        when(rateLimitGateway.admit(any(), anyString(), anyString(), anyLong(), any(), any()))
-                .thenReturn(AdmissionTestFactory.allowedUnlimited());
-        String key = PipelineFixtures.ScopeChainFixture.chain().key("m-canon").issue(admin);
-
-        assertThat(chat(key, "m-nick").getStatusCode().value()).isEqualTo(200);
-        assertThat(chat(key, "m-canon-4-5").getStatusCode().value()).isEqualTo(200);
-
-        ArgumentCaptor<String> modelArg = ArgumentCaptor.forClass(String.class);
-        verify(rateLimitGateway, atLeastOnce())
-                .admit(any(), modelArg.capture(), anyString(), anyLong(), any(), any());
-        assertThat(modelArg.getAllValues())
-                .as("every admission decision used the RESOLVED id, never the raw string")
-                .containsOnly("m-canon");
-    }
+    // ── REQ-S3-11: admission binds to the RESOLVED id — RETIRED WITH THE MODEL PARTITION ──
+    // admissionBindsToTheResolvedId is OBSOLETE-WITH-THE-PARTITION: it pinned that the model
+    // passed to admit() was the resolved id, so an alias could not dodge its target's
+    // model-keyed counter. Unqualified limits now count the scope's TOTAL (a limit means what
+    // it says - RateLimiter.scopesFor), so no model reaches admission and there is no per-model
+    // counter to dodge. THE DEBT RIDES WITH THE REDESIGN: the commit that makes the model a
+    // deliberate rule qualifier re-threads a model into admission, and OWES this binding pin
+    // back in that shape - a qualified rule must match the RESOLVED id, never the raw string.
 
     private ResponseEntity<String> chat(String bearer, String model) {
         HttpHeaders headers = new HttpHeaders();

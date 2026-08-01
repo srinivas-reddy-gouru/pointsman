@@ -50,7 +50,7 @@ class RateLimitGatewayTest extends AbstractRedisStrategyTest {
         UUID keyId = UUID.randomUUID();
         IdentityBundle bundle = keyLimits(keyId, 100, 10_000, new BigDecimal("10.00"), 10);
 
-        Admission admission = gateway.admit(bundle, MODEL, TYPE, 500, new BigDecimal("0.50"), "req-1");
+        Admission admission = gateway.admit(bundle, 500, new BigDecimal("0.50"), "req-1");
 
         assertThat(admission.allowed()).isTrue();
         assertThat(tokens("rpm:key=" + keyId)).isCloseTo(99.0, within(1.0));       // 1 RPM consumed
@@ -71,11 +71,11 @@ class RateLimitGatewayTest extends AbstractRedisStrategyTest {
         // rpm headroom (100), concurrency 1 (tight): the 2nd request trips concurrency AFTER RPM landed.
         IdentityBundle bundle = keyLimits(keyId, 100, 10_000, new BigDecimal("10.00"), 1);
 
-        Admission first = gateway.admit(bundle, MODEL, TYPE, 500, new BigDecimal("0.50"), "req-A");
+        Admission first = gateway.admit(bundle, 500, new BigDecimal("0.50"), "req-A");
         assertThat(first.allowed()).isTrue();
         double rpmAfterFirst = tokens("rpm:key=" + keyId);   // 99
 
-        Admission second = gateway.admit(bundle, MODEL, TYPE, 500, new BigDecimal("0.50"), "req-B");
+        Admission second = gateway.admit(bundle, 500, new BigDecimal("0.50"), "req-B");
 
         assertThat(second.allowed()).isFalse();
         assertThat(second.dimension()).isEqualTo("concurrency");
@@ -94,7 +94,7 @@ class RateLimitGatewayTest extends AbstractRedisStrategyTest {
         // estimate now ADMITS — budget is no longer checked up-front (the per-attempt BudgetGate owns it).
         IdentityBundle bundle = keyLimits(keyId, 100, 10_000, new BigDecimal("0.0001"), 10);
 
-        Admission admission = gateway.admit(bundle, MODEL, TYPE, 500, new BigDecimal("0.50"), "req-1");
+        Admission admission = gateway.admit(bundle, 500, new BigDecimal("0.50"), "req-1");
 
         assertThat(admission.allowed()).isTrue();                                   // budget NOT an admit concern
         // RPM counted, TPM reserved, concurrency slot HELD — nothing rolled back, because nothing denied.
@@ -105,7 +105,7 @@ class RateLimitGatewayTest extends AbstractRedisStrategyTest {
 
     private double tokens(String scope) {
         return Double.parseDouble((String) raw.opsForHash().get(
-                TokenBucketStrategy.bucketKey(new CounterKey(scope, MODEL, TYPE)), "tokens"));
+                TokenBucketStrategy.bucketKey(new CounterKey(scope, CounterKey.UNQUALIFIED, CounterKey.UNQUALIFIED)), "tokens"));
     }
 
     private static IdentityBundle keyLimits(UUID keyId, int rpm, int tpm, BigDecimal budget, int concurrency) {

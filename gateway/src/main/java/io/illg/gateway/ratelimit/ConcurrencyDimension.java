@@ -31,7 +31,9 @@ public class ConcurrencyDimension {
         this.properties = properties;
     }
 
-    public ConcurrencySlot admit(IdentityBundle bundle, String model, String requestType, String requestId) {
+    /** Keyed by scope alone since inception - this dimension never took the model/request-type
+     *  partition, which is part of why the partition elsewhere was a defect and not a design. */
+    public ConcurrencySlot admit(IdentityBundle bundle, String requestId) {
         List<ConcScope> scopes = concurrencyScopes(bundle, properties.getGlobalConcurrency());
         List<ConcScope> held = new ArrayList<>(scopes.size());
         try {

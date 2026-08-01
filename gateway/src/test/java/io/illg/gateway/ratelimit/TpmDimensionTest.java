@@ -26,12 +26,12 @@ class TpmDimensionTest extends AbstractRedisStrategyTest {
         IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null, new Limits(null, 10_000, null, null), // key tpm = 10 000
                 Limits.NONE, Limits.NONE, Limits.NONE, List.of());
 
-        TpmReservation reservation = tpm.reserve(bundle, "gpt-4", "chat", 500);   // estimate 500
+        TpmReservation reservation = tpm.reserve(bundle, 500);   // estimate 500
         assertThat(reservation.allowed()).isTrue();
 
         reservation.reconcile(700);   // real usage was 700 → consume 200 more
 
-        String bucket = TokenBucketStrategy.bucketKey(new CounterKey("tpm:key=" + keyId, "gpt-4", "chat"));
+        String bucket = TokenBucketStrategy.bucketKey(new CounterKey("tpm:key=" + keyId, CounterKey.UNQUALIFIED, CounterKey.UNQUALIFIED));
         double tokens = Double.parseDouble((String) raw.opsForHash().get(bucket, "tokens"));
         assertThat(tokens).isCloseTo(9_300.0, within(1.0));   // 10000 − 700 (not −500)
     }
@@ -45,8 +45,8 @@ class TpmDimensionTest extends AbstractRedisStrategyTest {
         IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), true, null, null, null, new Limits(null, 1_000, null, null), // key tpm = 1 000
                 Limits.NONE, Limits.NONE, Limits.NONE, List.of());
 
-        assertThat(tpm.reserve(bundle, "gpt-4", "chat", 800).allowed()).isTrue();    // 800 ≤ 1000
-        assertThat(tpm.reserve(bundle, "gpt-4", "chat", 800).allowed()).isFalse();   // 1600 > 1000 → deny
+        assertThat(tpm.reserve(bundle, 800).allowed()).isTrue();    // 800 ≤ 1000
+        assertThat(tpm.reserve(bundle, 800).allowed()).isFalse();   // 1600 > 1000 → deny
     }
 
     @Test
@@ -57,7 +57,7 @@ class TpmDimensionTest extends AbstractRedisStrategyTest {
                 new RateLimitStrategyRegistry(List.of(new ThrowingStrategy()), "throwing"), props);
         IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(UUID.randomUUID(), true, null, null, null, new Limits(null, 10_000, null, null), Limits.NONE, Limits.NONE, Limits.NONE, List.of());
 
-        TpmReservation reservation = tpm.reserve(bundle, "gpt-4", "chat", 500);
+        TpmReservation reservation = tpm.reserve(bundle, 500);
 
         assertThat(reservation.allowed()).isTrue();   // store down → admit
         // Failed-open reservation carries a null AcquireOutcome → reconcile must be a GUARDED no-op, not an NPE.

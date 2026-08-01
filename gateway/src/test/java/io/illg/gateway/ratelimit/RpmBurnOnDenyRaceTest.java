@@ -87,7 +87,7 @@ class RpmBurnOnDenyRaceTest extends AbstractRedisStrategyTest {
             IdentityBundle bundle = keyLimits(keyId, rpmLimit, 10_000_000, new BigDecimal("100.00"), 1);
 
             ConcurrencyHarness.Results<Boolean> race = ConcurrencyHarness.race(callers,
-                    i -> gateway.admit(bundle, MODEL, TYPE, 100,
+                    i -> gateway.admit(bundle, 100,
                             new BigDecimal("0.001"), "req-" + it + "-" + i).allowed());
 
             assertThat(race.failures()).as("iter %d: no admit crashed", it).isEmpty();
@@ -115,7 +115,7 @@ class RpmBurnOnDenyRaceTest extends AbstractRedisStrategyTest {
         IdentityBundle bundle = keyLimits(keyId, 500, 10_000_000, new BigDecimal("100.00"), 100);
 
         ConcurrencyHarness.Results<RateLimitLease> race = ConcurrencyHarness.race(callers, i -> {
-            Admission a = gateway.admit(bundle, MODEL, TYPE, 1_000, new BigDecimal("0.001"),
+            Admission a = gateway.admit(bundle, 1_000, new BigDecimal("0.001"),
                     "lease-" + i);
             return a.allowed() ? a.lease() : null;
         });
@@ -148,6 +148,6 @@ class RpmBurnOnDenyRaceTest extends AbstractRedisStrategyTest {
 
     private double tokens(String scope) {
         return Double.parseDouble((String) raw.opsForHash().get(
-                TokenBucketStrategy.bucketKey(new CounterKey(scope, MODEL, TYPE)), "tokens"));
+                TokenBucketStrategy.bucketKey(new CounterKey(scope, CounterKey.UNQUALIFIED, CounterKey.UNQUALIFIED)), "tokens"));
     }
 }

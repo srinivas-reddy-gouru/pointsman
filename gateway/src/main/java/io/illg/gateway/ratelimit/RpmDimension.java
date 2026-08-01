@@ -33,8 +33,8 @@ public class RpmDimension {
      * Acquire an RPM slot (cost 1) and return a releasable {@link RpmHold}, so the gateway can roll the
      * increment back if a later dimension denies. Fails OPEN on a store outage.
      */
-    public RpmHold acquire(IdentityBundle bundle, String model, String requestType) {
-        List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm", model, requestType,
+    public RpmHold acquire(IdentityBundle bundle) {
+        List<ScopeRule> scopes = limiter.scopesFor(bundle, "rpm",
                 RateLimiter.RPM, props.getGlobalRpm(), props.getRpmWindowMillis(),
                 strategies.get(props.getStrategy()));
         try {
@@ -46,8 +46,8 @@ public class RpmDimension {
     }
 
     /** Convenience hard check (no rollback handle), where the increment always sticks. */
-    public LimitResult check(IdentityBundle bundle, String model, String requestType) {
-        RpmHold hold = acquire(bundle, model, requestType);
+    public LimitResult check(IdentityBundle bundle) {
+        RpmHold hold = acquire(bundle);
         return hold.allowed() ? LimitResult.allow() : LimitResult.deny(hold.rejectedScope(), "rpm");
     }
 }

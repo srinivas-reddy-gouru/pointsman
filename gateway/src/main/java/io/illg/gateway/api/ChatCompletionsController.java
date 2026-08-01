@@ -359,8 +359,7 @@ public class ChatCompletionsController {
             if (gateway != null) {
                 long estPrompt = tokenEstimator.promptEstimate(request);      // counted from message content
                 long estOutput = tokenEstimator.outputEstimate(request);      // max_tokens (512 default)
-                Admission admission = gateway.admit(bundle, request.model(),
-                        request.isStreaming() ? "stream" : "chat", estPrompt + estOutput,
+                Admission admission = gateway.admit(bundle, estPrompt + estOutput,
                         costOf(request.model(), estPrompt, estOutput), requestId());
                 if (!admission.allowed()) {
                     throw new RateLimitDeniedException(admission.dimension(), admission.scope(),

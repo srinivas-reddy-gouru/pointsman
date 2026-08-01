@@ -38,8 +38,9 @@ public class BudgetDimension {
     private static final Logger log = LoggerFactory.getLogger(BudgetDimension.class);
     private static final BigDecimal MICROS = new BigDecimal(1_000_000);
 
-    /** The model/request-type slot value for budget counter keys: one total counter per scope. */
-    static final String SCOPE_TOTAL = "-";
+    /** One total counter per scope — the keying every dimension now shares. References the ONE
+     *  statement of the slot value rather than restating it. */
+    static final String SCOPE_TOTAL = CounterKey.UNQUALIFIED;
 
     /** A level's budget cap as micros, or null if unset. */
     static final Function<Limits, Long> BUDGET_MICROS =
@@ -62,7 +63,7 @@ public class BudgetDimension {
      *  {@code requestType} partitions the budget counter (see class javadoc). */
     public BudgetReservation reserve(IdentityBundle bundle, String model, String requestType,
                                      BigDecimal estimatedCost) {
-        List<ScopeRule> scopes = limiter.scopesFor(bundle, "budget", SCOPE_TOTAL, SCOPE_TOTAL,
+        List<ScopeRule> scopes = limiter.scopesFor(bundle, "budget",
                 BUDGET_MICROS, props.getGlobalBudgetMicros(), props.getBudgetWindowMillis(),
                 strategies.get(FixedWindowStrategy.NAME));   // cumulative spend → fixed window
         try {

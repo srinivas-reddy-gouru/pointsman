@@ -50,26 +50,29 @@ public class RateLimitGateway {
         this.budget = budget;
     }
 
-    public Admission admit(IdentityBundle bundle, String model, String requestType,
+    /** Rate, concurrency and token limits count the SCOPE'S TOTAL (one counter per scope per
+     *  metric - see {@link RateLimiter#scopesFor} for the ruling), so no model or request type
+     *  rides through here; budget's model stays on ITS path only (the ledger oracle needs it). */
+    public Admission admit(IdentityBundle bundle,
                            long estimatedTokens, BigDecimal estimatedCost, String requestId) {
         Deque<Runnable> rollback = new ArrayDeque<>(3);   // reservations only — RPM sticks, never rolled back
         long rpmRemaining = Long.MAX_VALUE;   // unlimited / not-yet-computed until an RPM scope reports
         long tpmRemaining = Long.MAX_VALUE;
 
-        RpmHold rpmHold = rpm.acquire(bundle, model, requestType);
+        RpmHold rpmHold = rpm.acquire(bundle);
         if (!rpmHold.allowed()) {
             return deny("rpm", rpmHold.rejectedScope(), rollback, 0, tpmRemaining);   // rpm fired → 0 remaining
         }
         rpmRemaining = rpmHold.remaining();
         // RPM is an attempt counter: it STICKS on any downstream denial (retry-storm defense). Not pushed.
 
-        ConcurrencySlot slot = concurrency.admit(bundle, model, requestType, requestId);
+        ConcurrencySlot slot = concurrency.admit(bundle, requestId);
         if (!slot.allowed()) {
             return deny("concurrency", slot.rejectedScope(), rollback, rpmRemaining, tpmRemaining);
         }
         rollback.push(slot::release);
 
-        TpmReservation tpmRes = tpm.reserve(bundle, model, requestType, estimatedTokens);
+        TpmReservation tpmRes = tpm.reserve(bundle, estimatedTokens);
         if (!tpmRes.allowed()) {
             return deny("tpm", tpmRes.rejectedScope(), rollback, rpmRemaining, 0);   // tpm fired → 0 remaining
         }

@@ -197,6 +197,46 @@ class RateLimitHeadersAndBodyIsolationTest {
         }
     }
 
+    /**
+     * A LIMIT MEANS WHAT IT SAYS: rpm=3 admits three requests for this key - across models AND
+     * across request types combined - and refuses the fourth. Under the retired
+     * {@code (scope, model, request_type)} keying each (model, type) pair had its OWN counter,
+     * so this exact sequence sailed through at 3 per pair and the configured number was off by
+     * a factor nobody could see. The mutation that restores any per-request partition to the
+     * key turns the fourth response 200 and reddens this loudly.
+     */
+    @Test
+    @Order(0)   // BEFORE the breaker-tripping fallback test (@Order(4)) - a tripped OpenAI breaker 503s this
+    void aLimitCountsAllModelsAndRequestTypesCombined() {
+        openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions")).willReturn(aResponse()
+                .withStatus(200).withHeader("Content-Type", "application/json").withBody(OPENAI_CHAT_RESPONSE)));
+
+        assertThat(postChat("one-counter-a", "gpt-4o-mini", false).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(postChat("one-counter-b", "gpt-4o", false).getStatusCode())
+                .as("a DIFFERENT model draws from the SAME counter").isEqualTo(HttpStatus.OK);
+        openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions")).willReturn(aResponse()
+                .withStatus(200).withHeader("Content-Type", "text/event-stream").withBody(OPENAI_STREAM_RESPONSE)));
+        assertThat(postChat("one-counter-c", "gpt-4o-mini", true).getStatusCode())
+                .as("a STREAMING request draws from the SAME counter").isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<String> fourth = postChat("one-counter-d", "gpt-4o", false);
+        assertThat(fourth.getStatusCode())
+                .as("the configured 3 is the enforced 3 - all models and types combined")
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(fourth.getHeaders().getFirst("X-RateLimit-Dimension")).isEqualTo("rpm");
+    }
+
+    /** The one-counter pin's requests share ONE bearer (one key) while varying model and stream. */
+    private ResponseEntity<String> postChat(String content, String model, boolean stream) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth("one-counter");   // SAME key for all four → same rpm=3 counter
+        String body = "{\"model\":\"" + model + "\",\"messages\":[{\"role\":\"user\",\"content\":\"" + content + "\"}],"
+                + "\"stream\":" + stream + "}";
+        return rest.exchange("http://localhost:" + port + "/v1/chat/completions",
+                HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
+    }
+
     private ResponseEntity<String> postChat(String content, boolean stream) {
         // Unique content per test → a cache MISS → the request actually reaches the provider (the IN tests
         // need the outbound call). Rate-limit admit runs before the cache, so repeated identical content
