@@ -107,7 +107,8 @@ class FlywayValidateBootTest {
                 "27",    // V27 guardrail tenant settings scope: makes a group-scoped row expressible
                 "28",    // V28 scope IS the row's identity: (scope_id, rule_key) PK, NOT NULL - group rows land
                 "29",    // V29 allowed-models rule retired: identity allow-set is the ONE model-access mechanism
-                "30");   // V30 limit_rules: the limit rule takes shape - stored, read by nothing yet
+                "30",    // V30 limit_rules: the limit rule takes shape - stored, read by nothing yet
+                "31");   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.
         Organization org = admin.createOrganization("boot-proof",
