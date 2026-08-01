@@ -10,8 +10,9 @@ import io.illg.gateway.core.scope.ScopePath;
  * redact per message.
  *
  * <h2>The scope path (nullable), and why the four-argument form survives</h2>
- * {@code scopePath} is the credential's place in the scope tree, so a later commit can resolve
- * guardrail policy BELOW the organisation. NOTHING READS IT YET.
+ * {@code scopePath} is the credential's place in the scope tree, so guardrail policy can resolve
+ * BELOW the organisation. The per-scope-param rules and the service's effEnabled/effMode read it:
+ * present → the resolver walks it; null → they resolve by the {@code tenantId} string, as always.
  *
  * <p>This record is constructed at 32 sites - 4 in main, 28 in tests. Adding a fifth component
  * naively would break all 32, which is the shape that made an earlier version of this step

@@ -109,18 +109,22 @@ public class GuardrailService {
     public boolean requiresStreamBuffering(GuardrailOverride override, String tenantId) {
         // P5c: a tenant tightening an OUTPUT rule monitor→enforce (or enabling it) must trigger
         // buffering — so this reads the EFFECTIVE enabled/mode for the request's org, not global.
-        return enabled && outputChain.stream().anyMatch(g -> effEnabled(g, tenantId)
-                && effMode(g, tenantId) == GuardrailMode.ENFORCE
+        // No context here, so no path: this resolves by string (see the effEnabled null branch).
+        return enabled && outputChain.stream().anyMatch(g -> effEnabled(g, tenantId, null)
+                && effMode(g, tenantId, null) == GuardrailMode.ENFORCE
                 && g.requiresBufferedStream() && !override.shouldSkip(g.name()));
     }
 
-    /** P5c effective enabled/mode = the global-effective (P5b accessors) clamped by the tenant layer. */
-    private boolean effEnabled(Guardrail g, String tenantId) {
-        return resolver.effectiveEnabled(g, g.enabled(), tenantId);
+    /** P5c effective enabled/mode = the global-effective (P5b accessors) clamped by the tenant layer.
+     *  A caller-supplied scope path resolves along the walk; a null path resolves by string, as always. */
+    private boolean effEnabled(Guardrail g, String tenantId, io.illg.gateway.core.scope.ScopePath path) {
+        return path != null ? resolver.effectiveEnabledAt(g, g.enabled(), path)
+                : resolver.effectiveEnabled(g, g.enabled(), tenantId);
     }
 
-    private GuardrailMode effMode(Guardrail g, String tenantId) {
-        return resolver.effectiveMode(g, g.mode(), tenantId);
+    private GuardrailMode effMode(Guardrail g, String tenantId, io.illg.gateway.core.scope.ScopePath path) {
+        return path != null ? resolver.effectiveModeAt(g, g.mode(), path)
+                : resolver.effectiveMode(g, g.mode(), tenantId);
     }
 
     private static List<Guardrail> sortedFor(List<Guardrail> all, Stage stage) {
@@ -160,8 +164,9 @@ public class GuardrailService {
      * organisation id) and both consumers still need theirs. A null path means "resolve the way
      * this request always has".
      *
-     * <p>NOTHING READS THE PATH YET - it reaches the context and stops there. The rules still
-     * resolve by string, and effEnabled/effMode are untouched.
+     * <p>When a path is present, effEnabled/effMode and the per-scope-param rules resolve ALONG IT
+     * (the resolver's *At walk); the two mechanisms agree by construction for an organisation-backed
+     * credential, because every settings row carries the scope derived from its organisation.
      */
     public ChatCompletionRequest applyInput(ChatCompletionRequest request, String tenantId,
                                             io.illg.gateway.core.scope.ScopePath path,
@@ -179,14 +184,14 @@ public class GuardrailService {
                                                   GuardrailOverride override, GuardrailOutcome outcome) {
         ChatCompletionRequest current = request;
         for (Guardrail g : inputChain) {
-            if (!effEnabled(g, tenantId)) {
+            if (!effEnabled(g, tenantId, path)) {
                 continue;
             }
             if (override.shouldSkip(g.name())) {
                 metrics.counter("gateway.guardrail.overridden", "name", g.name(), "stage", "input").increment();
                 continue;
             }
-            GuardrailMode mode = effMode(g, tenantId);
+            GuardrailMode mode = effMode(g, tenantId, path);
             GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.INPUT, current, null, tenantId, path), mode, outcome);
             metrics.counter("gateway.guardrail.evaluations", "name", g.name(), "stage", "input").increment();
             switch (decision) {
@@ -250,14 +255,14 @@ public class GuardrailService {
                                                     GuardrailOverride override, GuardrailOutcome outcome) {
         ChatCompletionResponse current = response;
         for (Guardrail g : outputChain) {
-            if (!effEnabled(g, tenantId)) {
+            if (!effEnabled(g, tenantId, path)) {
                 continue;
             }
             if (override.shouldSkip(g.name())) {
                 metrics.counter("gateway.guardrail.overridden", "name", g.name(), "stage", "output").increment();
                 continue;
             }
-            GuardrailMode mode = effMode(g, tenantId);
+            GuardrailMode mode = effMode(g, tenantId, path);
             GuardrailDecision decision = safeInspect(g, new GuardrailContext(Stage.OUTPUT, request, current, tenantId, path), mode, outcome);
             metrics.counter("gateway.guardrail.evaluations", "name", g.name(), "stage", "output").increment();
             switch (decision) {

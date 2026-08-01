@@ -44,8 +44,11 @@ public class MaxResponseTokensRule extends AbstractGuardrail {
         if (response == null || response.usage() == null) {
             return GuardrailDecision.ALLOW;
         }
+        // A context carrying a scope path resolves along it; a null path resolves by string, as always.
         int globalMax = settings() == null ? maxTokens : settings().intParam(name(), "max", maxTokens);
         int liveMax = resolver() == null ? globalMax
+                : ctx.scopePath() != null
+                ? resolver().effectiveIntParamAt(name(), "max", globalMax, ctx.scopePath(), null)
                 : resolver().effectiveIntParam(name(), "max", globalMax, ctx.tenantId());
         int total = response.usage().totalTokens();
         if (total > liveMax) {

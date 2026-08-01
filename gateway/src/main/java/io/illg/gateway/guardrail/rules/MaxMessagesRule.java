@@ -36,9 +36,12 @@ public class MaxMessagesRule extends AbstractGuardrail {
 
     @Override
     public GuardrailDecision inspect(GuardrailContext ctx) {
-        // P5c: global-effective cap (P5b), then the tenant clamp (min = tighten-only)
+        // P5c: global-effective cap (P5b), then the tenant clamp (min = tighten-only). A context
+        // carrying a scope path resolves along it; a null path resolves by string, as always.
         int globalMax = settings() == null ? max : settings().intParam(name(), "max", max);
         int liveMax = resolver() == null ? globalMax
+                : ctx.scopePath() != null
+                ? resolver().effectiveIntParamAt(name(), "max", globalMax, ctx.scopePath(), null)
                 : resolver().effectiveIntParam(name(), "max", globalMax, ctx.tenantId());
         int count = ctx.request().messages().size();
         if (count > liveMax) {

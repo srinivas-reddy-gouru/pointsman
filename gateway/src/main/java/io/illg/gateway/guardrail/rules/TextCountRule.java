@@ -55,11 +55,14 @@ abstract class TextCountRule extends AbstractGuardrail {
         // question, not a check-pack inclusion (the N-2 gate discipline).
         int min = settings() == null ? bootMin : settings().intParam(name(), "min", bootMin);
         // max rides the established MaxMessagesRule idiom: global (settings-or-boot), then the P5c
-        // tenant clamp — a tenant may only LOWER the ceiling (tighten), never raise it.
+        // tenant clamp — a tenant may only LOWER the ceiling (tighten), never raise it. A context
+        // carrying a scope path resolves along it; a null path resolves by string, as always.
         int globalMax = settings() == null ? bootMax : settings().intParam(name(), "max", bootMax);
+        Integer unsetMax = io.illg.gateway.guardrail.ParamDescriptor.unsetOf(paramDescriptors(), "max");
         int max = resolver() == null ? globalMax
-                : resolver().effectiveIntParam(name(), "max", globalMax, ctx.tenantId(),
-                        io.illg.gateway.guardrail.ParamDescriptor.unsetOf(paramDescriptors(), "max"));
+                : ctx.scopePath() != null
+                ? resolver().effectiveIntParamAt(name(), "max", globalMax, ctx.scopePath(), unsetMax)
+                : resolver().effectiveIntParam(name(), "max", globalMax, ctx.tenantId(), unsetMax);
         if (min <= 0 && max <= 0) {
             return GuardrailDecision.ALLOW;
         }

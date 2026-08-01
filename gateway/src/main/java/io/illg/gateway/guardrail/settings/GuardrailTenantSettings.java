@@ -33,12 +33,9 @@ public class GuardrailTenantSettings {
     private final AtomicReference<Map<UUID, Map<String, Override>>> snapshot = new AtomicReference<>(Map.of());
 
     /**
-     * V27's second key: THE SAME ROWS, keyed by scope instead of organisation. NOTHING READS IT -
-     * every lookup still goes through {@link #forRule(String, String)} and the organisation map.
-     *
-     * <p>It exists so the step that changes the resolver to walk a path is a MECHANICAL edit with
-     * the lookup already in place, rather than a wide signature change carrying a design decision
-     * inside it.
+     * V27's second key: THE SAME ROWS, keyed by scope instead of organisation. The resolver's path
+     * walk reads it via {@link #forScope}; string lookups still go through
+     * {@link #forRule(String, String)} and the organisation map.
      *
      * <p>No index and no migration: nothing queries the table filtered by scope. The snapshot
      * already loads every row in one pass, so a second key costs a map and one more put.
@@ -92,10 +89,8 @@ public class GuardrailTenantSettings {
         return Map.copyOf(immutable);
     }
 
-    /**
-     * The override of {@code rule} at {@code scopeId}, or null. NOTHING CALLS THIS YET - it is the
-     * lookup the resolver will use once it walks a path, placed here so that change is mechanical.
-     */
+    /** The override of {@code rule} at {@code scopeId}, or null — the lookup each level of the
+     *  resolver's path walk goes through. */
     public Override forScope(UUID scopeId, String rule) {
         if (scopeId == null) {
             return null;

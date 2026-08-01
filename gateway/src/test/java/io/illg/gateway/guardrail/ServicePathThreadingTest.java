@@ -18,10 +18,10 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The service threading a scope path to BOTH context construction sites. Nothing reads the path -
- * the rules still resolve by string - so what has to hold is that a path-taking entry point puts
- * the caller's path on the context, a string-taking one leaves it null, and the guardrail results
- * are identical either way.
+ * The service threading a scope path to BOTH context construction sites: a path-taking entry point
+ * puts the caller's path on the context, a string-taking one leaves it null, and (with no tenant
+ * rows in play - the resolver here is global-only) the guardrail results are identical either way.
+ * How the rules and effEnabled/effMode RESOLVE through a path is {@link RulesReadThePathTest}.
  *
  * <p>The two sites are SEPARATE (the input chain and the output chain), which is why both are
  * pinned: a single-site pin would not notice the output chain dropping the path.

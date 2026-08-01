@@ -49,9 +49,10 @@ public class GuardrailTenantSetting {
     private Instant updatedAt = Instant.now();
 
     /**
-     * V27 - the scope this row belongs to. NOTHING READS IT; the resolver still looks rows up by
-     * {@code org_id}. It exists so a GROUP-scoped row becomes expressible, which is the thing
-     * standing between today's behaviour and guardrail policy below the organisation.
+     * V27 - the scope this row belongs to: the key the resolver's path walk finds this row under
+     * (string lookups still go by {@code org_id}). It is what makes a GROUP-scoped row
+     * expressible, which is the thing standing between today's behaviour and guardrail policy
+     * below the organisation.
      *
      * <p>Derived on insert by {@link #deriveScope()} from the same {@link Derivation} V26's
      * credential column uses, so a settings row and a credential in the same organisation name
