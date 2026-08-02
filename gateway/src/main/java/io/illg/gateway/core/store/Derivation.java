@@ -66,6 +66,16 @@ public final class Derivation {
         return rootScopeId();
     }
 
+    /**
+     * One limit rule per (level, kind, source row) - V31's seed, computed identically in Java so
+     * a rule written by the dual-write hook and one written by the migration for the same column
+     * are THE SAME ROW, and a re-written limit updates in place rather than leaving a stale twin.
+     * {@code level} is org|app|user|key; {@code kind} is rpm|tpm|budget.
+     */
+    public static UUID limitRuleId(String level, String kind, UUID rowId) {
+        return md5Uuid("limit:" + level + ":" + kind + ":" + rowId);
+    }
+
     /** One role grant per account - a role change replaces the row at this same id. */
     public static UUID accountRoleGrantId(UUID accountId) {
         return md5Uuid("grant:acct-role:" + accountId);

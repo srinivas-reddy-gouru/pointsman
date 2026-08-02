@@ -152,6 +152,117 @@ public class CoreProjector {
                 Timestamp.from(at), Derivation.membershipGrantId(membershipId));
     }
 
+    // ── the limit dual-write: V31's runtime twin ────────────────────────────────
+
+    /**
+     * Project one level's limit columns into {@code limit_rules} - the runtime twin of V31,
+     * exactly as {@link #projectOrganization} is V25's. Same deterministic identifiers
+     * ({@link Derivation#limitRuleId}), same shapes, so a rule written here and one the
+     * migration wrote for the same column are THE SAME ROW and re-running V31 over a
+     * dual-written world changes nothing.
+     *
+     * <p><b>THE HAZARD THIS METHOD IS SHAPED AROUND: removing a limit removes its rule.</b>
+     * A null-or-zero column means no limit; each kind therefore DELETES its rule first and
+     * re-inserts only when a positive value stands. If a cleared limit's rule survived, the
+     * limit would still apply after the flip and could not be removed - worse than never having
+     * existed, the mirror of the projection's zero-budget hazard. Delete-then-insert is also
+     * what keeps every statement portable between the H2 fast suite and Postgres (no
+     * ON CONFLICT dialect), and idempotent.
+     *
+     * <p><b>CONCURRENCY WRITES NOTHING</b> - it does not project (a gauge, not a counter; V31
+     * says why), so no method here reads a concurrency column.
+     */
+    public void projectOrganizationLimits(UUID orgId, Integer rpm, Integer tpm,
+                                          java.math.BigDecimal budget, String budgetWindow) {
+        projectLimitLevel("org", orgId, Derivation.orgScopeId(orgId),
+                "{}", "[]", "SCOPE", rpm, tpm, budget, budgetWindow);
+    }
+
+    public void projectAppLimits(UUID appId, Integer rpm, Integer tpm,
+                                 java.math.BigDecimal budget, String budgetWindow) {
+        projectLimitLevel("app", appId, Derivation.appScopeId(appId),
+                "{}", "[]", "SCOPE", rpm, tpm, budget, budgetWindow);
+    }
+
+    /** A user's rules attach at their org's scope (falling back app, then root - V31's chain),
+     *  pinning and counting the principal. */
+    public void projectUserLimits(UUID userId, UUID orgId, UUID appId, Integer rpm, Integer tpm,
+                                  java.math.BigDecimal budget, String budgetWindow) {
+        UUID scope = orgId != null ? Derivation.orgScopeId(orgId)
+                : appId != null ? Derivation.appScopeId(appId)
+                : Derivation.rootScopeId();
+        projectLimitLevel("user", userId, scope,
+                "{\"principal\":\"" + userId + "\"}", "[\"principal\"]", "PRINCIPAL",
+                rpm, tpm, budget, budgetWindow);
+    }
+
+    /** A key's rules attach at the key's own scope (V26; recomputed where the column is null),
+     *  pinning and counting the credential. Keys carry no budget_window column - MONTHLY. */
+    public void projectKeyLimits(UUID keyId, UUID scopeId, UUID appId, UUID orgId,
+                                 Integer rpm, Integer tpm, java.math.BigDecimal budget) {
+        UUID scope = scopeId != null ? scopeId
+                : Derivation.credentialScopeId(appId, orgId);
+        projectLimitLevel("key", keyId, scope,
+                "{\"credential\":\"" + keyId + "\"}", "[\"credential\"]", "CREDENTIAL",
+                rpm, tpm, budget, null);
+    }
+
+    /** A removed entity takes its limit rules with it - no orphan governs deleted identity. */
+    public void removeLimitRules(String level, UUID rowId) {
+        for (String kind : new String[]{"rpm", "tpm", "budget"}) {
+            jdbc.update("delete from limit_rules where id = ?",
+                    Derivation.limitRuleId(level, kind, rowId));
+        }
+    }
+
+    private void projectLimitLevel(String level, UUID rowId, UUID scopeId,
+                                   String appliesWhen, String countBy, String actionAppliesTo,
+                                   Integer rpm, Integer tpm, java.math.BigDecimal budget,
+                                   String budgetWindow) {
+        upsertRollingRule(Derivation.limitRuleId(level, "rpm", rowId), scopeId, appliesWhen,
+                countBy, actionAppliesTo, "REQUESTS",
+                rpm == null || rpm <= 0 ? null : java.math.BigDecimal.valueOf(rpm));
+        upsertRollingRule(Derivation.limitRuleId(level, "tpm", rowId), scopeId, appliesWhen,
+                countBy, actionAppliesTo, "TOKENS",
+                tpm == null || tpm <= 0 ? null : java.math.BigDecimal.valueOf(tpm));
+        upsertBudgetRule(Derivation.limitRuleId(level, "budget", rowId), scopeId, appliesWhen,
+                countBy, actionAppliesTo,
+                budget == null || budget.signum() <= 0 ? null : budget, budgetWindow);
+    }
+
+    /** Delete-then-insert: absent stays absent, present is exactly V31's row. */
+    private void upsertRollingRule(UUID id, UUID scopeId, String appliesWhen, String countBy,
+                                   String actionAppliesTo, String amount, java.math.BigDecimal value) {
+        jdbc.update("delete from limit_rules where id = ?", id);
+        if (value == null) {
+            return;
+        }
+        jdbc.update("insert into limit_rules (id, scope_id, applies_when, count_by, amount, budget, "
+                        + "window_kind, window_count, window_unit, anchor_zone, anchor_reset_time, "
+                        + "anchor_day, action, action_applies_to, action_duration_seconds) "
+                        + "values (?, ?, ?, ?, ?, ?, 'ROLLING', 1, 'MINUTE', null, null, null, "
+                        + "'BLOCK', ?, null)",
+                id, scopeId, appliesWhen, countBy, amount, value, actionAppliesTo);
+    }
+
+    private void upsertBudgetRule(UUID id, UUID scopeId, String appliesWhen, String countBy,
+                                  String actionAppliesTo, java.math.BigDecimal value,
+                                  String budgetWindow) {
+        jdbc.update("delete from limit_rules where id = ?", id);
+        if (value == null) {
+            return;
+        }
+        String unit = "DAILY".equals(budgetWindow) ? "DAY"
+                : "WEEKLY".equals(budgetWindow) ? "WEEK" : "MONTH";
+        Integer day = "DAILY".equals(budgetWindow) ? null : 1;
+        jdbc.update("insert into limit_rules (id, scope_id, applies_when, count_by, amount, budget, "
+                        + "window_kind, window_count, window_unit, anchor_zone, anchor_reset_time, "
+                        + "anchor_day, action, action_applies_to, action_duration_seconds) "
+                        + "values (?, ?, ?, ?, 'COST', ?, 'CALENDAR', 1, ?, 'UTC', '00:00', ?, "
+                        + "'BLOCK', ?, null)",
+                id, scopeId, appliesWhen, countBy, value, unit, day, actionAppliesTo);
+    }
+
     private boolean scopeExists(UUID scopeId) {
         Integer count = jdbc.queryForObject(
                 "select count(*) from scopes where id = ?", Integer.class, scopeId);

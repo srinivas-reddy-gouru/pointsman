@@ -3,6 +3,7 @@ package io.illg.gateway.identity;
 import io.illg.gateway.tenancy.BudgetReset;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EntityListeners;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
@@ -29,6 +30,7 @@ import java.util.UUID;
  * {@link ApiKey}). Limit columns are {@code null} = no limit at this level.
  */
 @Entity
+@EntityListeners(io.illg.gateway.tenancy.CoreDualWriteListener.class)   // limits arc: dual-write limit columns into limit_rules
 @Table(name = "users")
 public class User {
 

@@ -2,6 +2,7 @@ package io.illg.gateway.identity;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EntityListeners;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
@@ -41,6 +42,7 @@ import java.util.UUID;
  * clamp-composing feature if wanted.)
  */
 @Entity
+@EntityListeners(io.illg.gateway.tenancy.CoreDualWriteListener.class)   // limits arc: dual-write limit columns into limit_rules
 @Table(name = "api_keys", indexes = {
         @Index(name = "idx_api_keys_org", columnList = "org_id"),
         @Index(name = "idx_api_keys_user", columnList = "user_id"),

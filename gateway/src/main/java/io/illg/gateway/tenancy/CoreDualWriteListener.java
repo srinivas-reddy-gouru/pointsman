@@ -1,8 +1,10 @@
 package io.illg.gateway.tenancy;
 
 import io.illg.gateway.core.store.CoreProjector;
+import io.illg.gateway.identity.ApiKey;
 import io.illg.gateway.identity.App;
 import io.illg.gateway.identity.Organization;
+import io.illg.gateway.identity.User;
 import jakarta.persistence.PostPersist;
 import jakarta.persistence.PostRemove;
 import jakarta.persistence.PostUpdate;
@@ -23,8 +25,16 @@ import java.time.Instant;
  * <p>Only the mutation paths that EXIST at HEAD are mirrored: entity creation, the account
  * enabled toggle ({@code @PostUpdate} - the only account mutation), and membership removal
  * ({@code @PostRemove} - the only deletion path; there is no org/app deletion or role change
- * to mirror). Org/app renames and limit edits also pass through {@code @PostUpdate} and are
- * deliberately not mirrored - scope display names are cosmetic to authorization.
+ * to mirror). Org/app renames also pass through {@code @PostUpdate} and are deliberately not
+ * mirrored - scope display names are cosmetic to authorization.
+ *
+ * <h2>The limit dual-write rides the same hook (the limits arc)</h2>
+ * Every persist and update of the four limit-bearing entities re-projects that row's limit
+ * columns into {@code limit_rules} (V31's runtime twin - {@link CoreProjector}'s limit methods),
+ * in the SAME transaction, failing with the old write. Clearing a column DELETES its rule
+ * (removing a limit must remove its rule); an entity removal takes its rules with it.
+ * CONCURRENCY WRITES NOTHING here - it does not project (a gauge, not a counter). Nothing reads
+ * the rules yet; the columns still decide.
  *
  * <p>TWO LOAD-BEARING MECHANICS:
  * <ul>
@@ -80,6 +90,7 @@ public class CoreDualWriteListener {
                     membership.getId(), membership.getAccountId(), membership.getWorkspaceId(),
                     membership.getWorkspaceRole().name(), membership.getCreatedAt());
         }
+        projectLimits(projector, entity);
     }
 
     @PostUpdate
@@ -91,6 +102,7 @@ public class CoreDualWriteListener {
         if (entity instanceof AdminAccount account) {
             projector.accountEnabledChanged(account.getId(), account.isEnabled(), Instant.now());
         }
+        projectLimits(projector, entity);
     }
 
     @PostRemove
@@ -102,6 +114,38 @@ public class CoreDualWriteListener {
         if (entity instanceof WorkspaceMembership membership) {
             projector.membershipRemoved(membership.getId(), Instant.now());
         }
+        if (entity instanceof Organization org) {
+            projector.removeLimitRules("org", org.getId());
+        } else if (entity instanceof App app) {
+            projector.removeLimitRules("app", app.getId());
+        } else if (entity instanceof User user) {
+            projector.removeLimitRules("user", user.getId());
+        } else if (entity instanceof ApiKey key) {
+            projector.removeLimitRules("key", key.getId());
+        }
+    }
+
+    /** The limits arc's dual-write: every persist/update re-projects the row's limit columns
+     *  (V31's runtime twin). Concurrency is deliberately absent - it does not project. */
+    private static void projectLimits(CoreProjector projector, Object entity) {
+        if (entity instanceof Organization org) {
+            projector.projectOrganizationLimits(org.getId(), org.getRpmLimit(), org.getTpmLimit(),
+                    org.getMaxBudget(), windowName(org.getBudgetWindow()));
+        } else if (entity instanceof App app) {
+            projector.projectAppLimits(app.getId(), app.getRpmLimit(), app.getTpmLimit(),
+                    app.getMaxBudget(), windowName(app.getBudgetWindow()));
+        } else if (entity instanceof User user) {
+            projector.projectUserLimits(user.getId(), user.getOrgId(), user.getAppId(),
+                    user.getRpmLimit(), user.getTpmLimit(), user.getMaxBudget(),
+                    windowName(user.getBudgetWindow()));
+        } else if (entity instanceof ApiKey key) {
+            projector.projectKeyLimits(key.getId(), key.getScopeId(), key.getAppId(), key.getOrgId(),
+                    key.getRpmLimit(), key.getTpmLimit(), key.getMaxBudget());
+        }
+    }
+
+    private static String windowName(BudgetReset window) {
+        return window == null ? null : window.name();
     }
 
     private CoreProjector projector() {
