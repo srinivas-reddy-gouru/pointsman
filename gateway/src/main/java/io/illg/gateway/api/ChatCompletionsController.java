@@ -122,6 +122,7 @@ public class ChatCompletionsController {
     private final RewardReporter         rewardReporter;   // null when bandit disabled
     // New rate-limit path — active only when the identity-resolver flag is on (ApiKeyAuthentication present).
     private final ObjectProvider<RateLimitGateway> rateLimitGateway;   // empty when Redis disabled
+    private final ObjectProvider<io.illg.gateway.ratelimit.LimitRuleShadow> limitRuleShadow;   // the limits shadow (columns still decide)
     private final TokenEstimator         tokenEstimator;
     private final ModelRegistry          modelRegistry;      // per-model rates via the snapshot
     private final BigDecimal             pricePer1kTokens;   // flat fallback for models with no configured rate
@@ -151,6 +152,7 @@ public class ChatCompletionsController {
                                      @Value("${illg.cache.streaming.enabled:true}") boolean streamingCacheEnabled,
                                      Optional<RewardReporter> rewardReporter,
                                      ObjectProvider<RateLimitGateway> rateLimitGateway,
+                                     ObjectProvider<io.illg.gateway.ratelimit.LimitRuleShadow> limitRuleShadow,
                                      TokenEstimator tokenEstimator,
                                      ModelRegistry modelRegistry,
                                      io.illg.gateway.observability.GatewayTracing tracing,
@@ -178,6 +180,7 @@ public class ChatCompletionsController {
         this.exposeGuardrailResultsInBody = exposeGuardrailResultsInBody;
         this.rewardReporter        = rewardReporter.orElse(null);
         this.rateLimitGateway      = rateLimitGateway;
+        this.limitRuleShadow       = limitRuleShadow;
         this.tokenEstimator        = tokenEstimator;
         this.modelRegistry         = modelRegistry;
         this.tracing               = tracing;
@@ -232,6 +235,12 @@ public class ChatCompletionsController {
                 io.illg.gateway.core.shadow.ScopePathShadow.observe(meters,
                         bundle == null ? null : bundle.appId(), bundle == null ? null : bundle.orgId());
         final io.illg.gateway.core.scope.ScopePath scopePath = derived == null ? null : derived.path();
+        // The LIMITS shadow: rule-based resolution compared against the column counters, counted,
+        // never deciding (observe never throws). Columns still decide everything.
+        io.illg.gateway.ratelimit.LimitRuleShadow shadow = limitRuleShadow.getIfAvailable();
+        if (shadow != null) {
+            shadow.observe(bundle, scopePath);
+        }
         IdentityBundle chain = bundle != null
                 ? bundle : IdentityBundle.allInherit(null, true, IdentityBundle.Limits.NONE);
 
