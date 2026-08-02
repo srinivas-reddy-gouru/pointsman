@@ -226,15 +226,29 @@ public class LimitRuleEngine {
      * {@link Count#wouldRefuse()} names the one that ran out - the caller refuses on it.
      * NEVER throws; returns an inert count when the engine is off.
      */
+    /** Pre-qualifier callers (and RouteSet flows, which resolve to a SET, not a model). */
     public Count attempt(IdentityBundle bundle, ScopePath path,
                          long estimatedTokens, BigDecimal estimatedCost) {
+        return attempt(bundle, path, estimatedTokens, estimatedCost, null);
+    }
+
+    /**
+     * The decision for one request. {@code resolvedModel} is the RESOLVED model id (a Target
+     * resolution's answer) - NEVER the requested name: a rule naming a model matches what the
+     * request became, so an alias cannot dodge a rule naming its target (the same ruling
+     * REQ-S3-11 made for pricing). Null when the request resolved to a route SET rather than a
+     * model - there is no single resolved model at decision time, so model-qualified rules do
+     * not match (the absent-attribute ruling), and per-arm governance belongs to the ladder.
+     */
+    public Count attempt(IdentityBundle bundle, ScopePath path,
+                         long estimatedTokens, BigDecimal estimatedCost, String resolvedModel) {
         Count count = new Count();
         try {
             RedisScriptExecutor executor = redis.getIfAvailable();
             if (tokenBucket() == null || executor == null || bundle == null || path == null) {
                 return count;
             }
-            for (LimitCounter counter : resolveFor(bundle, path)) {
+            for (LimitCounter counter : resolveFor(bundle, path, resolvedModel)) {
                 if (counter.identity().amount() == LimitAmount.COST) {
                     TrackedCost cost = trackCost(counter, bundle);
                     if (cost != null && estimatedCost != null) {
@@ -341,7 +355,8 @@ public class LimitRuleEngine {
      *  along (empty in the shipped default) and enforce at level {@code global}. The default-key
      *  rules join ONLY for the anonymous bundle - a null key id is the anonymous consumer's
      *  marker; an authenticated key never meets them. */
-    protected List<LimitCounter> resolveFor(IdentityBundle bundle, ScopePath path) {
+    protected List<LimitCounter> resolveFor(IdentityBundle bundle, ScopePath path,
+                                            String resolvedModel) {
         List<LimitRule> appended = platformCeiling.rules();
         if (bundle.keyId() == null && !defaultKeyCeiling.rules().isEmpty()) {
             List<LimitRule> both = new ArrayList<>(appended.size() + defaultKeyCeiling.rules().size());
@@ -349,7 +364,7 @@ public class LimitRuleEngine {
             both.addAll(defaultKeyCeiling.rules());
             appended = both;
         }
-        return LimitResolver.resolve(path, attributesOf(bundle), snapshot::rulesAt, appended);
+        return LimitResolver.resolve(path, attributesOf(bundle, resolvedModel), snapshot::rulesAt, appended);
     }
 
     private Tracked track(LimitCounter counter, IdentityBundle bundle) {
@@ -365,7 +380,8 @@ public class LimitRuleEngine {
         long windowMillis = "rpm".equals(metric)
                 ? props.getRpmWindowMillis() : props.getTpmWindowMillis();
         return new Tracked(
-                new CounterKey(KEY_PREFIX + counter.ruleId(), CounterKey.UNQUALIFIED, CounterKey.UNQUALIFIED),
+                new CounterKey(KEY_PREFIX + counter.ruleId(),
+                        qualifierOf(counter.identity().countByResolved()), CounterKey.UNQUALIFIED),
                 new Limit(counter.budget().longValue(), windowMillis),
                 metric, level);
     }
@@ -382,8 +398,10 @@ public class LimitRuleEngine {
         }
         io.illg.gateway.core.limit.CalendarBucket bucket =
                 io.illg.gateway.core.limit.CalendarBucket.of(window, clock.instant());
+        String qualifier = qualifierOf(counter.identity().countByResolved());
+        String qualifierSegment = CounterKey.UNQUALIFIED.equals(qualifier) ? "" : ":" + qualifier;
         return new TrackedCost(
-                KEY_PREFIX + counter.ruleId() + ":" + bucket.id(),
+                KEY_PREFIX + counter.ruleId() + qualifierSegment + ":" + bucket.id(),
                 bucket, level, toMicros(counter.budget()));
     }
 
@@ -433,7 +451,7 @@ public class LimitRuleEngine {
         return registry == null ? null : registry.get(TokenBucketStrategy.NAME);
     }
 
-    private static Map<LimitAttribute, String> attributesOf(IdentityBundle bundle) {
+    private static Map<LimitAttribute, String> attributesOf(IdentityBundle bundle, String resolvedModel) {
         Map<LimitAttribute, String> attrs = new java.util.LinkedHashMap<>();
         if (bundle.userId() != null) {
             attrs.put(LimitAttribute.PRINCIPAL, bundle.userId().toString());
@@ -441,6 +459,32 @@ public class LimitRuleEngine {
         if (bundle.keyId() != null) {
             attrs.put(LimitAttribute.CREDENTIAL, bundle.keyId().toString());
         }
+        if (resolvedModel != null) {
+            attrs.put(LimitAttribute.MODEL, resolvedModel);   // the RESOLVED id, never the requested name
+        }
         return attrs;
+    }
+
+    /**
+     * THE QUALIFIER SLOT, filled deliberately (the keying fix's parked debt): the counter key
+     * carries the count_by-RESOLVED values that vary per request, so one rule counting by model
+     * (or person, or session) gets one counter PER VALUE rather than one shared key. The rule's
+     * own SCOPE is excluded - it is constant per rule and already lives in the rule id. Empty
+     * (the unqualified common case) keeps today's key exactly.
+     */
+    private static String qualifierOf(Map<LimitAttribute, String> countByResolved) {
+        StringBuilder q = null;
+        for (var entry : new java.util.TreeMap<>(countByResolved).entrySet()) {
+            if (entry.getKey() == LimitAttribute.SCOPE) {
+                continue;
+            }
+            if (q == null) {
+                q = new StringBuilder();
+            } else {
+                q.append(',');
+            }
+            q.append(entry.getKey().wireName()).append('=').append(entry.getValue());
+        }
+        return q == null ? CounterKey.UNQUALIFIED : q.toString();
     }
 }

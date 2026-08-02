@@ -96,6 +96,15 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
                 Limits.NONE, Limits.NONE, Limits.NONE, Limits.NONE, List.of());
     }
 
+    /** A rule NAMING A MODEL: governs only that model's traffic, stacks with the unqualified. */
+    private LimitRule modelRule(String model, String budget) {
+        return new LimitRule(UUID.nameUUIDFromBytes(("model-rule-" + model + orgId).getBytes()),
+                orgScope, Map.of(LimitAttribute.MODEL, model), List.of(),
+                LimitAmount.REQUESTS, new BigDecimal(budget),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.BLOCK, LimitAttribute.SCOPE, null);
+    }
+
     private LimitRule orgRule(String kind, LimitAmount amount, String budget) {
         return new LimitRule(Derivation.limitRuleId("org", kind, orgId), orgScope,
                 Map.of(), List.of(), amount, new BigDecimal(budget),
@@ -340,6 +349,53 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
                 .as("0.8 held + 0.4 exceeds the configured 1.00")
                 .isEqualTo("budget:key");
         assertThat(third.costVerdict()).isEqualTo(RuleCostVerdict.REFUSE);
+    }
+
+    @Test
+    @DisplayName("A RULE NAMING A MODEL does not govern traffic to a different model - and a request with NO resolved model is not governed by it at all")
+    void modelQualifiedRuleGovernsOnlyItsModel() {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(modelRule("m-expensive", "2")));
+        LimitRuleEngine engine = engine(java.time.Clock.systemUTC());
+        IdentityBundle bundle = bundle(100, 10_000);
+
+        // a DIFFERENT model: the rule does not match, five requests sail through
+        for (int i = 0; i < 5; i++) {
+            assertThat(engine.attempt(bundle, orgPath, 0, null, "m-cheap").wouldRefuse()).isNull();
+        }
+        // NO resolved model (a RouteSet flow): the absent-attribute ruling - the rule does not match
+        assertThat(engine.attempt(bundle, orgPath, 0, null, null).wouldRefuse()).isNull();
+
+        // THE NAMED model: governed at the rule's number
+        assertThat(engine.attempt(bundle, orgPath, 0, null, "m-expensive").wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, orgPath, 0, null, "m-expensive").wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, orgPath, 0, null, "m-expensive").wouldRefuse())
+                .as("the third request to the named model exceeds its cap of two")
+                .isEqualTo("rpm:org");
+    }
+
+    @Test
+    @DisplayName("A QUALIFIED AND AN UNQUALIFIED RULE BOTH APPLY - different identities stack, and the tighter binds")
+    void qualifiedAndUnqualifiedRulesStack() {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(
+                orgRule("rpm", LimitAmount.REQUESTS, "100"),   // the team's general cap
+                modelRule("m-expensive", "2")));               // the tighter cap on one model
+        LimitRuleEngine engine = engine(java.time.Clock.systemUTC());
+        IdentityBundle bundle = bundle(100, 10_000);
+
+        assertThat(engine.attempt(bundle, orgPath, 0, null, "m-expensive").wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, orgPath, 0, null, "m-expensive").wouldRefuse()).isNull();
+        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, null, "m-expensive");
+        assertThat(third.wouldRefuse())
+                .as("the tighter model cap binds while the general cap has plenty of room")
+                .isEqualTo("rpm:org");
+
+        // BOTH counters counted the two admitted requests - the rules stacked, neither replaced
+        assertThat(used(LimitRuleEngine.KEY_PREFIX + Derivation.limitRuleId("org", "rpm", orgId), 100))
+                .as("the general counter counted every attempt to the model too").isEqualTo(2);
+        // and traffic to another model still draws the general cap only
+        assertThat(engine.attempt(bundle, orgPath, 0, null, "m-cheap").wouldRefuse()).isNull();
+        assertThat(used(LimitRuleEngine.KEY_PREFIX + Derivation.limitRuleId("org", "rpm", orgId), 100))
+                .isEqualTo(3);
     }
 
     @Test

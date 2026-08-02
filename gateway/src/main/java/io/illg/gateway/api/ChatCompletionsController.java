@@ -363,8 +363,14 @@ public class ChatCompletionsController {
         // THE RULES DECIDE: one atomic reservation over every rule counter this request touches,
         // and its verdict IS admission. Concurrency is the one surviving column dimension - a
         // gauge of the present, not a count over a window, no rule form by ruling.
+        // A RULE CAN NAME A MODEL: the engine matches against the RESOLVED model (a Target's
+        // answer), never the requested name - the same ruling REQ-S3-11 made for pricing, so an
+        // alias cannot dodge a rule naming its target. A RouteSet has no single resolved model
+        // at decision time; those requests carry no model attribute (the absent-attribute
+        // ruling), and per-arm governance belongs to the ladder.
         io.illg.gateway.ratelimit.LimitRuleEngine.Count ruleCount =
-                limitRuleEngine.attempt(bundle, scopePath, estPrompt + estOutput, estCost);
+                limitRuleEngine.attempt(bundle, scopePath, estPrompt + estOutput, estCost,
+                        outcome instanceof ResolutionOutcome.Target ? routeKey : null);
         String ruleRefusal = ruleCount.wouldRefuse();
         if (ruleRefusal != null
                 && (ruleRefusal.startsWith("rpm:") || ruleRefusal.startsWith("tpm:"))) {

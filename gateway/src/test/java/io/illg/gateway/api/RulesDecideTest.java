@@ -85,6 +85,7 @@ class RulesDecideTest {
     @Autowired RegistryModelRepository modelRepo;
     @Autowired ModelRegistry modelRegistry;
     @Autowired LimitRuleSnapshot ruleSnapshot;
+    @Autowired io.illg.gateway.core.store.LimitRuleRepository ruleRepo;
     @Autowired JdbcTemplate jdbc;
     @Autowired MeterRegistry meters;
 
@@ -97,7 +98,8 @@ class RulesDecideTest {
                          "model":"{{jsonPath request.body '$.model'}}",
                          "choices":[{"index":0,"message":{"role":"assistant","content":"reply"},"finish_reason":"stop"}],
                          "usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}""")));
-        RegistryFixture.registry().model("m-decide").done().install(providerRepo, modelRepo, modelRegistry);
+        RegistryFixture.registry().model("m-decide").alias("m-decide-nick").done()
+                .install(providerRepo, modelRepo, modelRegistry);
     }
 
     private String keyWithTightenedOrgRule(IdentityAdminService.LimitSpec orgLimits,
@@ -211,6 +213,50 @@ class RulesDecideTest {
                         + "the rule the write produced")
                 .isEqualTo(HttpStatus.PAYMENT_REQUIRED);
         assertThat(refused.getBody()).contains("budget_exhausted");
+    }
+
+    @Test
+    @DisplayName("THE ALIAS-BINDING PIN, RESTORED: a request naming an alias is governed by a rule naming the alias's TARGET - the resolved model, never the requested name")
+    void aliasIsGovernedByARuleNamingItsTarget() {
+        var org = admin.createOrganization("org-" + UUID.randomUUID(),
+                IdentityAdminService.LimitSpec.NONE);
+        var issued = admin.issueKey(new IdentityAdminService.KeySpec("alias-key", null, null,
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+        // an engine-only row (the admin surface for model-qualified rules is separate, named
+        // work): rpm 2 on the TARGET model, at the org scope
+        ruleRepo.save(io.illg.gateway.core.store.LimitRuleEntity.fromDomain(
+                new io.illg.gateway.core.limit.LimitRule(
+                        UUID.nameUUIDFromBytes(("alias-pin-" + org.getId()).getBytes()),
+                        Derivation.orgScopeId(org.getId()),
+                        Map.of(io.illg.gateway.core.limit.LimitAttribute.MODEL, "m-decide"),
+                        List.of(),
+                        io.illg.gateway.core.limit.LimitAmount.REQUESTS, new BigDecimal(2),
+                        new io.illg.gateway.core.limit.LimitWindow(
+                                io.illg.gateway.core.limit.LimitWindow.Kind.ROLLING, 1,
+                                io.illg.gateway.core.limit.LimitWindow.Unit.MINUTE, null),
+                        io.illg.gateway.core.limit.LimitAction.BLOCK,
+                        io.illg.gateway.core.limit.LimitAttribute.SCOPE, null)));
+        ruleSnapshot.reload();
+
+        // every request names the ALIAS; the rule names the TARGET. The alias resolves to the
+        // target before the decision, so the rule governs - an alias cannot dodge its target's cap.
+        assertThat(chatModel(issued.rawKey(), "m-decide-nick").getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(chatModel(issued.rawKey(), "m-decide-nick").getStatusCode()).isEqualTo(HttpStatus.OK);
+        ResponseEntity<String> third = chatModel(issued.rawKey(), "m-decide-nick");
+        assertThat(third.getStatusCode())
+                .as("the third aliased request is refused by the rule naming the target")
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(third.getHeaders().getFirst("X-RateLimit-Dimension")).isEqualTo("rpm");
+    }
+
+    private ResponseEntity<String> chatModel(String key, String model) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(key);
+        return rest.postForEntity("http://localhost:" + port + "/v1/chat/completions",
+                new HttpEntity<>(Map.of("model", model,
+                        "messages", List.of(Map.of("role", "user", "content", "hi"))), headers),
+                String.class);
     }
 
     @Test
