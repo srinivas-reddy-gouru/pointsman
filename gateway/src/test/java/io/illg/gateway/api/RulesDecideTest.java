@@ -100,13 +100,21 @@ class RulesDecideTest {
         RegistryFixture.registry().model("m-decide").done().install(providerRepo, modelRepo, modelRegistry);
     }
 
-    /** An org with the given column limits, a key under it, and the org's {@code metric} rule
+    private String keyWithTightenedOrgRule(IdentityAdminService.LimitSpec orgLimits,
+                                           String metric, String ruleBudget) {
+        return keyWithTightenedOrgRule(orgLimits, IdentityAdminService.LimitSpec.NONE,
+                metric, ruleBudget);
+    }
+
+    /** An org with the given column limits, a key under it (with its own limits, so the tightest
+     *  pin has two counters of the metric to choose between), and the org's {@code metric} rule
      *  tightened to {@code ruleBudget} DIRECTLY in the row - the column keeps its number. */
     private String keyWithTightenedOrgRule(IdentityAdminService.LimitSpec orgLimits,
+                                           IdentityAdminService.LimitSpec keyLimits,
                                            String metric, String ruleBudget) {
         var org = admin.createOrganization("org-" + UUID.randomUUID(), orgLimits);
         var issued = admin.issueKey(new IdentityAdminService.KeySpec("decide-key", null, null,
-                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+                org.getId(), keyLimits, null, null, null));
         int updated = jdbc.update("update limit_rules set budget = ? where id = ?",
                 new BigDecimal(ruleBudget), Derivation.limitRuleId("org", metric, org.getId()));
         assertThat(updated).as("the projected org %s rule exists to tighten", metric).isEqualTo(1);
@@ -128,10 +136,21 @@ class RulesDecideTest {
     @DisplayName("A REFUSAL COMES FROM THE RULE SIDE: rpm rule 2 under column 100 - the third request is 429 at the RULE'S number, in the column path's exact shape")
     void ruleTighterThanColumnRefusesAtTheRulesNumber() {
         String key = keyWithTightenedOrgRule(
-                new IdentityAdminService.LimitSpec(100, null, null, null, null), "rpm", "2");
+                new IdentityAdminService.LimitSpec(100, null, null, null, null),
+                new IdentityAdminService.LimitSpec(100, null, null, null, null),   // a SECOND rpm counter
+                "rpm", "2");
 
-        assertThat(chat(key).getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(chat(key).getStatusCode()).isEqualTo(HttpStatus.OK);
+        // THE HEADERS TELL THE TRUTH: the remaining is the RULE side's own number, and the
+        // TIGHTEST one - the tightened rule of 2 governs, not the column's 100 (which would
+        // have shown 99 here). This is the borrowed-column-values era ending.
+        ResponseEntity<String> first = chat(key);
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(first.getHeaders().getFirst("X-RateLimit-Remaining-Requests"))
+                .as("rule-side, tightest: 2-cap post-reserve, never the column's 99")
+                .isEqualTo("1");
+        ResponseEntity<String> second = chat(key);
+        assertThat(second.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(second.getHeaders().getFirst("X-RateLimit-Remaining-Requests")).isEqualTo("0");
         ResponseEntity<String> third = chat(key);
 
         // refused at 2, where the column's 100 would have admitted: only the rules can have decided
@@ -167,8 +186,16 @@ class RulesDecideTest {
     @Test
     @DisplayName("the config-derived default-key limit enforces the same number through the request path - synthesized, no column left standing on the coverage rule")
     void defaultKeyLimitEnforcesTheSameNumberThroughTheRequestPath() {
-        assertThat(keylessChat().getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(keylessChat().getStatusCode()).isEqualTo(HttpStatus.OK);
+        // rate remaining UNCHANGED BY VALUE: the rule's number is the same arithmetic the column
+        // showed (cap 2, post-reserve 1 then 0) - and the header SHAPE holds: requests present,
+        // tokens absent (no tpm configured, suppressed exactly as before)
+        ResponseEntity<String> first = keylessChat();
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(first.getHeaders().getFirst("X-RateLimit-Remaining-Requests")).isEqualTo("1");
+        assertThat(first.getHeaders().getFirst("X-RateLimit-Remaining-Tokens")).isNull();
+        ResponseEntity<String> second = keylessChat();
+        assertThat(second.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(second.getHeaders().getFirst("X-RateLimit-Remaining-Requests")).isEqualTo("0");
         ResponseEntity<String> third = keylessChat();
 
         // the configured rpm of two, enforced at the key level the anonymous consumer lives at -
@@ -192,5 +219,8 @@ class RulesDecideTest {
         // and the 402 rides the ladder's own path, so its shape and side effects are unchanged
         assertThat(refused.getStatusCode()).isEqualTo(HttpStatus.PAYMENT_REQUIRED);
         assertThat(refused.getBody()).contains("budget_exhausted");
+        // THE HEADERS TELL THE TRUTH: remaining_balance is the RULE side's number (the deciding
+        // counter's 0.000001), not the ledger oracle's view of the column's $10
+        assertThat(refused.getBody()).contains("\"remaining_balance\":\"0.000001\"");
     }
 }

@@ -59,4 +59,24 @@ public class RedisScriptExecutor {
         script.setResultType(Long.class);
         return script;
     }
+
+    /**
+     * Executes {@code script} atomically and returns its Lua-table result as a list of longs -
+     * for the one script that answers with more than a verdict (the atomic reserve returns its
+     * per-metric remaining values alongside which counter ran out).
+     */
+    @SuppressWarnings("unchecked")
+    public java.util.List<Long> evalLongs(RedisScript<java.util.List> script, List<String> keys,
+                                          String... args) {
+        return (java.util.List<Long>) redis.execute(script, keys, (Object[]) args);
+    }
+
+    /** Loads a Lua script from the classpath as a list-returning {@link RedisScript}. */
+    @SuppressWarnings("rawtypes")
+    public RedisScript<java.util.List> listScript(String classpathLocation) {
+        DefaultRedisScript<java.util.List> script = new DefaultRedisScript<>();
+        script.setLocation(new ClassPathResource(classpathLocation));
+        script.setResultType(java.util.List.class);
+        return script;
+    }
 }

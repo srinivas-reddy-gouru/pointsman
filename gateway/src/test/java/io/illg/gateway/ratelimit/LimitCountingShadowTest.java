@@ -483,6 +483,25 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
     }
 
     @Test
+    @DisplayName("BUDGET REMAINING REFLECTS THE CALENDAR PERIOD: spend from earlier in the period counts, where the tumbling day would have forgotten it")
+    void budgetRemainingReflectsTheCalendarPeriod() {
+        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
+        IdentityBundle bundle = budgetBundle("100");
+
+        // spend from EARLIER IN THE MONTH - inside the calendar period, outside any tumbling day
+        raw.opsForValue().set(costRuleKey(monthly), "900000");
+
+        LimitCountingShadow decider = decideShadow(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        LimitCountingShadow.Count count = decider.attempt(bundle, orgPath, 0, new BigDecimal("0.05"));
+
+        assertThat(count.budgetRemaining())
+                .as("the TRUTHFUL number: 1.00 budget - 0.90 spent this month - 0.05 reserved = "
+                        + "0.05 left of the MONTH; the tumbling day would have said 0.95")
+                .contains(new BigDecimal("0.050000"));
+    }
+
+    @Test
     @DisplayName("the default-key BUDGET is rule-decided at the configured number - the enforcement pin the wrong-window mutation must redden")
     void defaultKeyBudgetIsRuleDecided() {
         ScopePath anonPath = ScopePathShadow.derive(null, null).path();

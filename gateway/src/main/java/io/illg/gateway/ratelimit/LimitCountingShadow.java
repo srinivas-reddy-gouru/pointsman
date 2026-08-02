@@ -116,7 +116,8 @@ public class LimitCountingShadow {
     private volatile RedisScript<Long> peekScript;
     private volatile RedisScript<Long> costScript;
     private volatile RedisScript<Long> costPeekScript;
-    private volatile RedisScript<Long> reserveScript;
+    @SuppressWarnings("rawtypes")
+    private volatile RedisScript<java.util.List> reserveScript;
 
     private final PlatformCeilingRules platformCeiling;
     private final DefaultKeyCeilingRules defaultKeyCeiling;
@@ -145,9 +146,33 @@ public class LimitCountingShadow {
         private final IdentityBundle bundle;
         private final AtomicBoolean done = new AtomicBoolean();
         private String wouldRefuse;
+        private long rpmRemaining = Long.MAX_VALUE;
+        private long tpmRemaining = Long.MAX_VALUE;
+        private long budgetRemainingMicros = Long.MAX_VALUE;
 
         private Count(IdentityBundle bundle) {
             this.bundle = bundle;
+        }
+
+        /** The tightest post-reserve requests remaining across the rule counters, or
+         *  {@link Long#MAX_VALUE} when no rule spoke for the metric (the emitters suppress it,
+         *  and the caller falls back to the column value until the columns are gone). */
+        public long rpmRemaining() {
+            return rpmRemaining;
+        }
+
+        /** The tightest post-reserve tokens remaining - MAX_VALUE when no rule spoke. */
+        public long tpmRemaining() {
+            return tpmRemaining;
+        }
+
+        /** The tightest budget remaining as money, or empty when no cost rule spoke. Mid-period
+         *  this is the TRUTHFUL number: what is left of the calendar period, not of the
+         *  engine's tumbling day. */
+        public java.util.Optional<BigDecimal> budgetRemaining() {
+            return budgetRemainingMicros == Long.MAX_VALUE
+                    ? java.util.Optional.empty()
+                    : java.util.Optional.of(BigDecimal.valueOf(budgetRemainingMicros, 6));
         }
 
         /** The counter the atomic reservation reported as out of room ({@code metric:level}), or
@@ -387,7 +412,7 @@ public class LimitCountingShadow {
         long costMicros = estimatedCost == null ? 0 : BudgetDimension.toMicros(estimatedCost);
         List<String> keys = new ArrayList<>(n);
         List<String> labels = new ArrayList<>(n);
-        List<String> args = new ArrayList<>(1 + n * 5);
+        List<String> args = new ArrayList<>(1 + n * 6);
         args.add(Long.toString(now));
         for (Tracked t : count.requests) {
             addTokenBucketEntry(keys, labels, args, t, 1);
@@ -399,18 +424,26 @@ public class LimitCountingShadow {
             keys.add(c.ruleKey);
             labels.add("budget:" + c.level);
             args.add("cost");
+            args.add("budget");
             args.add(Long.toString(costMicros));
             args.add(Long.toString(c.budgetMicros));
             args.add("0");
             args.add(Long.toString(Math.max(1, c.bucket.end().toEpochMilli() - now) + BUCKET_GRACE_MILLIS));
         }
         if (reserveScript == null) {
-            reserveScript = executor.longScript("lua/limit_rule_reserve.lua");
+            reserveScript = executor.listScript("lua/limit_rule_reserve.lua");
         }
-        Long ranOut = executor.evalLong(reserveScript, keys, args.toArray(String[]::new));
-        if (ranOut == null) {
+        List<Long> result = executor.evalLongs(reserveScript, keys, args.toArray(String[]::new));
+        if (result == null || result.size() < 4) {
             return;   // no verdict (script result lost): nothing marked reserved, reconcile no-ops
         }
+        long ranOut = result.get(0);
+        // THE HEADERS TELL THE TRUTH: the tightest remaining per metric, computed in the same
+        // atomic pass that decided - -1 (no counter of that metric) maps to MAX, the
+        // "unlimited or not computed" the header emitters already suppress.
+        count.rpmRemaining = result.get(1) < 0 ? Long.MAX_VALUE : result.get(1);
+        count.tpmRemaining = result.get(2) < 0 ? Long.MAX_VALUE : result.get(2);
+        count.budgetRemainingMicros = result.get(3) < 0 ? Long.MAX_VALUE : result.get(3);
         if (ranOut != 0) {
             count.wouldRefuse = labels.get((int) (ranOut - 1));
             String[] parts = count.wouldRefuse.split(":", 2);
@@ -441,6 +474,7 @@ public class LimitCountingShadow {
         keys.add(TokenBucketStrategy.bucketKey(t.ruleKey));
         labels.add(t.metric + ":" + t.level);
         args.add("tb");
+        args.add(t.metric);
         args.add(Long.toString(amount));
         args.add(Long.toString(capacity));
         args.add(Double.toString(refillPerMs));
