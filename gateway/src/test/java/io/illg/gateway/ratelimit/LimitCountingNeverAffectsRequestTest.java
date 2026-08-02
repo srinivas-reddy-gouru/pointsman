@@ -43,10 +43,11 @@ import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMoc
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The counting shadow's licence pin, in the exact shape the limits shadow's uses: a counting path
- * that throws on EVERY call, installed @Primary on the real request path, changes nothing -
- * requests succeed and the failures land on the error counter. Remove the try/catch in
- * {@code attempt} and this class reddens.
+ * The engine's failure-posture pin: an engine that throws on EVERY call, installed @Primary on
+ * the real request path, yields NO verdict - rate limits fail OPEN (the request succeeds), the
+ * failure lands on the error counter, and nothing propagates. Since the rules decide alone, this
+ * is the degraded-store contract, not a shadow licence. Remove the try/catch in {@code attempt}
+ * and this class reddens.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "illg.test.context-fork=limit-counting-broken")
@@ -68,13 +69,13 @@ class LimitCountingNeverAffectsRequestTest {
     static class BrokenCounting {
         @Bean
         @Primary
-        LimitCountingShadow brokenCountingShadow(LimitRuleSnapshot snapshot, RateLimitProperties props,
+        LimitRuleEngine brokenRuleEngine(LimitRuleSnapshot snapshot, RateLimitProperties props,
                                                  ObjectProvider<RateLimitStrategyRegistry> strategies,
                                                  ObjectProvider<RedisScriptExecutor> redis,
                                                  MeterRegistry meters, java.time.Clock clock,
                                                  PlatformCeilingRules platformCeiling,
                                                  DefaultKeyCeilingRules defaultKeyCeiling) {
-            return new LimitCountingShadow(snapshot, props, strategies, redis, meters, clock,
+            return new LimitRuleEngine(snapshot, props, strategies, redis, meters, clock,
                     platformCeiling, defaultKeyCeiling) {
                 @Override protected List<LimitCounter> resolveFor(IdentityBundle bundle, ScopePath path) {
                     throw new IllegalStateException("deliberately broken counting");

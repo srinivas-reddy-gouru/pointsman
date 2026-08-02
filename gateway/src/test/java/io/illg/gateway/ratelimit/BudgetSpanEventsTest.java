@@ -51,7 +51,6 @@ class BudgetSpanEventsTest {
                 }
             }, true);
 
-    private final BudgetDimension budget = mock(BudgetDimension.class);
     private final AffordabilityFilter affordability = mock(AffordabilityFilter.class);
     private final RegistrySnapshot snapshot = mock(RegistrySnapshot.class);
 
@@ -61,16 +60,13 @@ class BudgetSpanEventsTest {
     }
 
     private RequestBudgetGate gate() {
-        BudgetReservation reservation = mock(BudgetReservation.class);
-        when(reservation.allowed()).thenReturn(true);
-        when(reservation.validatedViaLedger()).thenReturn(false);
-        when(budget.reserve(any(), anyString(), any(), any())).thenReturn(reservation);
         when(affordability.estCost(anyString(), any(), any(), anyLong(), anyLong()))
                 .thenReturn(new BigDecimal("0.05"));
         when(snapshot.isPriced(anyString())).thenReturn(true);
-        return new RequestBudgetGate(budget, affordability, new SimpleMeterRegistry(),
-                null, Requirements.none(), snapshot, "chat", 10, 10, Optional.empty(), tracing,
-                RuleCostVerdict.UNSPOKEN);
+        // UNSPOKEN with a healthy store: no budget configured -> admitted, events still emitted
+        return new RequestBudgetGate(affordability, new SimpleMeterRegistry(),
+                null, Requirements.none(), snapshot, 10, 10, Optional.empty(), tracing,
+                RuleCostVerdict.UNSPOKEN, false, null);
     }
 
     private SpanData spanNamed(String name) {

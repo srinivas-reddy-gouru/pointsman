@@ -1,0 +1,446 @@
+package io.illg.gateway.ratelimit;
+
+import io.illg.gateway.core.limit.LimitAmount;
+import io.illg.gateway.core.limit.LimitAttribute;
+import io.illg.gateway.core.limit.LimitCounter;
+import io.illg.gateway.core.limit.LimitResolver;
+import io.illg.gateway.core.limit.LimitRule;
+import io.illg.gateway.core.scope.ScopePath;
+import io.illg.gateway.core.store.LimitRuleSnapshot;
+import io.illg.gateway.identity.IdentityBundle;
+import io.illg.gateway.redis.RedisScriptExecutor;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.stereotype.Component;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * THE LIMITS ENGINE - the rules, deciding alone. Born as {@code LimitCountingShadow}, which
+ * counted rule counters BESIDE the column counters and compared them; the comparison earned the
+ * flip, the flip retired the columns, and what remains is the decider: resolve the rules, reserve
+ * atomically across every counter a request touches, refuse where a counter lacks room, reconcile
+ * to the truth at every exit.
+ *
+ * <h2>The lifecycle</h2>
+ * Everything reserves at ATTEMPT in one atomic script ({@code limit_rule_reserve.lua}),
+ * CHECK-THEN-APPLY: requests cost one (attempts burn only when the whole reservation fits -
+ * all-or-nothing), tokens and cost reserve their estimates, and the script returns the verdict
+ * plus the TIGHTEST remaining per metric (the headers' numbers). Reconciliation is PER-COUNTER,
+ * a decision: it only ever reduces a reservation toward the truth, so a partial reconcile cannot
+ * over-admit. Adjusts go through token-bucket EXPLICITLY - the shape the atomic reserve writes.
+ *
+ * <h2>Failure posture</h2>
+ * A store failure NEVER propagates: the engine yields no verdict, rate limits fail OPEN (the
+ * columns' own posture), and the budget gate fails CLOSED through the ledger oracle when
+ * {@link Count#storeErrored()} says the store was unreachable - spend must never run unbounded.
+ *
+ * <h2>Key distribution, reported</h2>
+ * A multi-key EVAL requires all keys in one hash slot under Redis Cluster, and the counters a
+ * request touches belong to DIFFERENT rules - different slots. This store is single-instance BY
+ * v0.1 DESIGN. If clustering ever lands, the grouping is an org-scoped hash tag on every rule
+ * counter key; the platform ceiling is the one counter that wouldn't fit that grouping.
+ *
+ * <h2>Each calendar period is its own key, and it expires</h2>
+ * Cost buckets bake the period id into the key; every touch (re)sets a TTL of the period's
+ * remaining time plus three days' grace, so late reconciliation still lands and old buckets die
+ * on their own.
+ */
+@Component
+public class LimitRuleEngine {
+
+    static final String ERRORS = "illg.limits.engine.errors";
+    static final String WOULD_REFUSE = "illg.limits.engine.would_refuse";
+    static final String KEY_PREFIX = "limitrule:";
+
+    /** How long a cost bucket outlives its period: generous against late reconciliation
+     *  (which arrives in seconds to minutes), cheap to hold. */
+    static final long BUCKET_GRACE_MILLIS = 3 * 86_400_000L;
+
+    private static final BigDecimal MICROS = new BigDecimal(1_000_000);
+
+    private final LimitRuleSnapshot snapshot;
+    private final RateLimitProperties props;
+    private final ObjectProvider<RateLimitStrategyRegistry> strategies;
+    private final ObjectProvider<RedisScriptExecutor> redis;
+    private final MeterRegistry meters;
+    private final java.time.Clock clock;
+    private final PlatformCeilingRules platformCeiling;
+    private final DefaultKeyCeilingRules defaultKeyCeiling;
+    private volatile RedisScript<Long> costScript;
+    @SuppressWarnings("rawtypes")
+    private volatile RedisScript<java.util.List> reserveScript;
+
+    public LimitRuleEngine(LimitRuleSnapshot snapshot, RateLimitProperties props,
+                           ObjectProvider<RateLimitStrategyRegistry> strategies,
+                           ObjectProvider<RedisScriptExecutor> redis, MeterRegistry meters,
+                           java.time.Clock clock, PlatformCeilingRules platformCeiling,
+                           DefaultKeyCeilingRules defaultKeyCeiling) {
+        this.snapshot = snapshot;
+        this.props = props;
+        this.strategies = strategies;
+        this.redis = redis;
+        this.meters = meters;
+        this.clock = clock;
+        this.platformCeiling = platformCeiling;
+        this.defaultKeyCeiling = defaultKeyCeiling;
+    }
+
+    /** Money → micros (millionths), rounded to the nearest micro. (BudgetDimension's arithmetic,
+     *  inherited when the column dimension retired.) */
+    public static long toMicros(BigDecimal cost) {
+        return cost.multiply(MICROS).setScale(0, RoundingMode.HALF_UP).longValueExact();
+    }
+
+    /** One request's rule-side decision and accounting: everything reserved atomically at
+     *  attempt, reconciled exactly once at completion. INERT when the engine is off. */
+    public final class Count {
+        private final List<Tracked> requests = new ArrayList<>(4);
+        private final List<Tracked> tokens = new ArrayList<>(4);
+        private final List<TrackedCost> costs = new ArrayList<>(4);
+        private final AtomicBoolean done = new AtomicBoolean();
+        private String wouldRefuse;
+        private boolean storeErrored;
+        private long rpmRemaining = Long.MAX_VALUE;
+        private long tpmRemaining = Long.MAX_VALUE;
+        private long budgetRemainingMicros = Long.MAX_VALUE;
+
+        private Count() {
+        }
+
+        /** The tightest post-reserve requests remaining across the rule counters, or
+         *  {@link Long#MAX_VALUE} when no rule spoke for the metric (the emitters suppress it). */
+        public long rpmRemaining() {
+            return rpmRemaining;
+        }
+
+        /** The tightest post-reserve tokens remaining - MAX_VALUE when no rule spoke. */
+        public long tpmRemaining() {
+            return tpmRemaining;
+        }
+
+        /** The tightest budget remaining as money, or empty when no cost rule spoke. Mid-period
+         *  this is what is left of the calendar period. */
+        public java.util.Optional<BigDecimal> budgetRemaining() {
+            return budgetRemainingMicros == Long.MAX_VALUE
+                    ? java.util.Optional.empty()
+                    : java.util.Optional.of(BigDecimal.valueOf(budgetRemainingMicros, 6));
+        }
+
+        /** The counter the atomic reservation reported as out of room ({@code metric:level}),
+         *  or null when everything reserved. This IS the admission decision. */
+        public String wouldRefuse() {
+            return wouldRefuse;
+        }
+
+        /** True when the counter store was unreachable: no verdict exists. Rate limits fail
+         *  OPEN; the budget gate fails CLOSED through the ledger oracle. */
+        public boolean storeErrored() {
+            return storeErrored;
+        }
+
+        /** The cost decision for the budget gate: UNSPOKEN when no cost rule resolved (no
+         *  budget is configured for this identity) OR when the store was unreachable (the gate
+         *  then consults the oracle), REFUSE when the reservation ran out, ADMIT otherwise. */
+        public RuleCostVerdict costVerdict() {
+            if (costs.isEmpty() || storeErrored) {
+                return RuleCostVerdict.UNSPOKEN;
+            }
+            return wouldRefuse != null ? RuleCostVerdict.REFUSE : RuleCostVerdict.ADMIT;
+        }
+
+        /** Adjust tokens and cost to the truth. Idempotent: several exits may pass the same
+         *  request out; the first one counts. NEVER throws. */
+        public void reconcile(long actualTokens, BigDecimal actualCost) {
+            if (!done.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                RateLimitStrategy tokenBucket = tokenBucket();
+                if (tokenBucket != null) {
+                    for (Tracked t : tokens) {
+                        if (t.acquisition != null) {
+                            tokenBucket.adjust(t.acquisition, actualTokens);
+                        }
+                    }
+                }
+                RedisScriptExecutor executor = redis.getIfAvailable();
+                if (executor != null) {
+                    long actualMicros = actualCost == null ? 0 : toMicros(actualCost);
+                    for (TrackedCost c : costs) {
+                        if (c.reserved && actualMicros != c.reservedMicros) {
+                            touchCost(executor, c, actualMicros - c.reservedMicros);
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                meters.counter(ERRORS, "stage", "reconcile").increment();
+            }
+        }
+    }
+
+    /** One REQUESTS/TOKENS rule counter under reservation. */
+    private static final class Tracked {
+        final CounterKey ruleKey;
+        final Limit limit;
+        final String metric;
+        final String level;
+        Acquisition acquisition;
+
+        Tracked(CounterKey ruleKey, Limit limit, String metric, String level) {
+            this.ruleKey = ruleKey;
+            this.limit = limit;
+            this.metric = metric;
+            this.level = level;
+        }
+    }
+
+    /** One COST rule counter under reservation: the rule's CURRENT calendar bucket, computed
+     *  once at attempt so reserve and reconcile land on the same period a request began in. */
+    private static final class TrackedCost {
+        final String ruleKey;
+        final io.illg.gateway.core.limit.CalendarBucket bucket;
+        final String level;
+        final long budgetMicros;
+        long reservedMicros;
+        boolean reserved;
+
+        TrackedCost(String ruleKey, io.illg.gateway.core.limit.CalendarBucket bucket,
+                    String level, long budgetMicros) {
+            this.ruleKey = ruleKey;
+            this.bucket = bucket;
+            this.level = level;
+            this.budgetMicros = budgetMicros;
+        }
+    }
+
+    /**
+     * The decision for one request: resolve every applicable rule counter and reserve across ALL
+     * of them in ONE atomic operation. If any counter lacks room, NONE is reserved and
+     * {@link Count#wouldRefuse()} names the one that ran out - the caller refuses on it.
+     * NEVER throws; returns an inert count when the engine is off.
+     */
+    public Count attempt(IdentityBundle bundle, ScopePath path,
+                         long estimatedTokens, BigDecimal estimatedCost) {
+        Count count = new Count();
+        try {
+            RedisScriptExecutor executor = redis.getIfAvailable();
+            if (tokenBucket() == null || executor == null || bundle == null || path == null) {
+                return count;
+            }
+            for (LimitCounter counter : resolveFor(bundle, path)) {
+                if (counter.identity().amount() == LimitAmount.COST) {
+                    TrackedCost cost = trackCost(counter, bundle);
+                    if (cost != null && estimatedCost != null) {
+                        count.costs.add(cost);
+                    }
+                    continue;
+                }
+                Tracked tracked = track(counter, bundle);
+                if (tracked == null) {
+                    continue;   // an unmappable slot
+                }
+                if (counter.identity().amount() == LimitAmount.REQUESTS) {
+                    count.requests.add(tracked);
+                } else {
+                    count.tokens.add(tracked);
+                }
+            }
+            reserveAtomically(executor, count, estimatedTokens, estimatedCost);
+        } catch (Throwable t) {
+            count.storeErrored = true;   // no verdict: rate fails open, budget fails closed via oracle
+            meters.counter(ERRORS, "stage", "attempt").increment();
+        }
+        return count;
+    }
+
+    /** ONE script over every counter the request touches: all reserved (with the tightest
+     *  remaining per metric returned), or none and the first that ran out named. */
+    private void reserveAtomically(RedisScriptExecutor executor, Count count,
+                                   long estimatedTokens, BigDecimal estimatedCost) {
+        int n = count.requests.size() + count.tokens.size() + count.costs.size();
+        if (n == 0) {
+            return;
+        }
+        long now = clock.millis();
+        long costMicros = estimatedCost == null ? 0 : toMicros(estimatedCost);
+        List<String> keys = new ArrayList<>(n);
+        List<String> labels = new ArrayList<>(n);
+        List<String> args = new ArrayList<>(1 + n * 6);
+        args.add(Long.toString(now));
+        for (Tracked t : count.requests) {
+            addTokenBucketEntry(keys, labels, args, t, 1);
+        }
+        for (Tracked t : count.tokens) {
+            addTokenBucketEntry(keys, labels, args, t, estimatedTokens);
+        }
+        for (TrackedCost c : count.costs) {
+            keys.add(c.ruleKey);
+            labels.add("budget:" + c.level);
+            args.add("cost");
+            args.add("budget");
+            args.add(Long.toString(costMicros));
+            args.add(Long.toString(c.budgetMicros));
+            args.add("0");
+            args.add(Long.toString(Math.max(1, c.bucket.end().toEpochMilli() - now) + BUCKET_GRACE_MILLIS));
+        }
+        if (reserveScript == null) {
+            reserveScript = executor.listScript("lua/limit_rule_reserve.lua");
+        }
+        List<Long> result = executor.evalLongs(reserveScript, keys, args.toArray(String[]::new));
+        if (result == null || result.size() < 4) {
+            count.storeErrored = true;   // no verdict: nothing marked reserved, reconcile no-ops
+            return;
+        }
+        long ranOut = result.get(0);
+        // The tightest remaining per metric, computed in the same atomic pass that decided -
+        // -1 (no counter of that metric) maps to MAX, which the header emitters suppress.
+        count.rpmRemaining = result.get(1) < 0 ? Long.MAX_VALUE : result.get(1);
+        count.tpmRemaining = result.get(2) < 0 ? Long.MAX_VALUE : result.get(2);
+        count.budgetRemainingMicros = result.get(3) < 0 ? Long.MAX_VALUE : result.get(3);
+        if (ranOut != 0) {
+            count.wouldRefuse = labels.get((int) (ranOut - 1));
+            String[] parts = count.wouldRefuse.split(":", 2);
+            meters.counter(WOULD_REFUSE, "metric", parts[0], "level", parts[1]).increment();
+            return;   // all-or-nothing: nothing was reserved, nothing will reconcile
+        }
+        for (Tracked t : count.tokens) {
+            t.acquisition = Acquisition.acquired(
+                    List.of(TokenBucketStrategy.bucketKey(t.ruleKey)), estimatedTokens, t.limit.count(), 0);
+        }
+        for (TrackedCost c : count.costs) {
+            c.reservedMicros = costMicros;
+            c.reserved = true;
+        }
+    }
+
+    /** One token-bucket entry of the atomic reserve - the same capacity/refill/ttl arithmetic
+     *  {@link TokenBucketStrategy#tryAcquire} feeds its single-key script. */
+    private static void addTokenBucketEntry(List<String> keys, List<String> labels,
+                                            List<String> args, Tracked t, long amount) {
+        long capacity = t.limit.count();
+        double refillPerMs = (double) capacity / t.limit.windowMillis();
+        keys.add(TokenBucketStrategy.bucketKey(t.ruleKey));
+        labels.add(t.metric + ":" + t.level);
+        args.add("tb");
+        args.add(t.metric);
+        args.add(Long.toString(amount));
+        args.add(Long.toString(capacity));
+        args.add(Double.toString(refillPerMs));
+        args.add(Long.toString(Math.max(1, (long) Math.ceil(capacity / refillPerMs))));
+    }
+
+    /** The resolution seam - INSIDE attempt's catch, so the never-affects pin can install a
+     *  build of this that throws and prove the catch is load-bearing. The platform ceilings ride
+     *  along (empty in the shipped default) and enforce at level {@code global}. The default-key
+     *  rules join ONLY for the anonymous bundle - a null key id is the anonymous consumer's
+     *  marker; an authenticated key never meets them. */
+    protected List<LimitCounter> resolveFor(IdentityBundle bundle, ScopePath path) {
+        List<LimitRule> appended = platformCeiling.rules();
+        if (bundle.keyId() == null && !defaultKeyCeiling.rules().isEmpty()) {
+            List<LimitRule> both = new ArrayList<>(appended.size() + defaultKeyCeiling.rules().size());
+            both.addAll(appended);
+            both.addAll(defaultKeyCeiling.rules());
+            appended = both;
+        }
+        return LimitResolver.resolve(path, attributesOf(bundle), snapshot::rulesAt, appended);
+    }
+
+    private Tracked track(LimitCounter counter, IdentityBundle bundle) {
+        LimitAmount amount = counter.identity().amount();
+        if (amount != LimitAmount.REQUESTS && amount != LimitAmount.TOKENS) {
+            return null;
+        }
+        String metric = amount == LimitAmount.REQUESTS ? "rpm" : "tpm";
+        String level = levelOf(counter, bundle);
+        if (level == null) {
+            return null;   // an unmappable counting dimension
+        }
+        long windowMillis = "rpm".equals(metric)
+                ? props.getRpmWindowMillis() : props.getTpmWindowMillis();
+        return new Tracked(
+                new CounterKey(KEY_PREFIX + counter.ruleId(), CounterKey.UNQUALIFIED, CounterKey.UNQUALIFIED),
+                new Limit(counter.budget().longValue(), windowMillis),
+                metric, level);
+    }
+
+    /** A COST rule joins only with a CALENDAR window - the only kind projected or synthesized. */
+    private TrackedCost trackCost(LimitCounter counter, IdentityBundle bundle) {
+        io.illg.gateway.core.limit.LimitWindow window = counter.identity().window();
+        if (window.kind() != io.illg.gateway.core.limit.LimitWindow.Kind.CALENDAR) {
+            return null;
+        }
+        String level = levelOf(counter, bundle);
+        if (level == null) {
+            return null;
+        }
+        io.illg.gateway.core.limit.CalendarBucket bucket =
+                io.illg.gateway.core.limit.CalendarBucket.of(window, clock.instant());
+        return new TrackedCost(
+                KEY_PREFIX + counter.ruleId() + ":" + bucket.id(),
+                bucket, level, toMicros(counter.budget()));
+    }
+
+    private static String levelOf(LimitCounter counter, IdentityBundle bundle) {
+        Map<LimitAttribute, String> countBy = counter.identity().countByResolved();
+        if (countBy.containsKey(LimitAttribute.PRINCIPAL)) {
+            return "user";
+        }
+        if (countBy.containsKey(LimitAttribute.CREDENTIAL)) {
+            return "key";
+        }
+        String scope = countBy.get(LimitAttribute.SCOPE);
+        if (scope != null
+                && scope.equals(io.illg.gateway.core.limit.PlatformCeiling.PLATFORM_SCOPE.toString())) {
+            return "global";
+        }
+        if (scope != null
+                && scope.equals(io.illg.gateway.core.limit.DefaultKeyCeiling.DEFAULT_KEY_SCOPE.toString())) {
+            return "key";      // the anonymous consumer IS a key
+        }
+        if (scope != null && bundle.orgId() != null
+                && scope.equals(io.illg.gateway.core.store.Derivation.orgScopeId(bundle.orgId()).toString())) {
+            return "org";
+        }
+        if (scope != null && bundle.appId() != null
+                && scope.equals(io.illg.gateway.core.store.Derivation.appScopeId(bundle.appId()).toString())) {
+            return "app";
+        }
+        return null;
+    }
+
+    /** INCRBY the delta on the bucket's key and (re)set its expiry: the period's remaining time
+     *  plus grace, recomputed every touch. */
+    private void touchCost(RedisScriptExecutor executor, TrackedCost cost, long deltaMicros) {
+        if (costScript == null) {
+            costScript = executor.longScript("lua/limit_rule_cost.lua");
+        }
+        long ttl = Math.max(1, cost.bucket.end().toEpochMilli() - clock.millis()) + BUCKET_GRACE_MILLIS;
+        executor.evalLong(costScript, List.of(cost.ruleKey),
+                Long.toString(deltaMicros), Long.toString(ttl));
+    }
+
+    /** The rule counters' OWN strategy, explicitly token-bucket: the atomic reserve writes
+     *  token-bucket shape whatever the (retired) column strategy was configured to. */
+    private RateLimitStrategy tokenBucket() {
+        RateLimitStrategyRegistry registry = strategies.getIfAvailable();
+        return registry == null ? null : registry.get(TokenBucketStrategy.NAME);
+    }
+
+    private static Map<LimitAttribute, String> attributesOf(IdentityBundle bundle) {
+        Map<LimitAttribute, String> attrs = new java.util.LinkedHashMap<>();
+        if (bundle.userId() != null) {
+            attrs.put(LimitAttribute.PRINCIPAL, bundle.userId().toString());
+        }
+        if (bundle.keyId() != null) {
+            attrs.put(LimitAttribute.CREDENTIAL, bundle.keyId().toString());
+        }
+        return attrs;
+    }
+}

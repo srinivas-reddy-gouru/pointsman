@@ -94,10 +94,31 @@ class CacheHitBudgetRefundTest {
     @MockBean
     CacheService cacheService;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    io.illg.gateway.core.store.LimitRuleRepository ruleRepo;
+    @org.springframework.beans.factory.annotation.Autowired
+    io.illg.gateway.core.store.LimitRuleSnapshot ruleSnapshot;
+
     @Test
     void cacheHitDrawsNoBudget() throws Exception {
         IdentityBundle bundle = io.illg.gateway.identity.TestBundles.bundle(KEY_ID, true, null, null, null, new IdentityBundle.Limits(null, null, new BigDecimal("0.25"), null), IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of());
         when(identityResolver.resolve(anyString())).thenReturn(Optional.of(bundle));
+        // SEEDED SINCE THE COLUMNS RETIRED: a cost rule speaks for the mocked key, so the
+        // refund keeps the request under a limit that is genuinely enforced.
+        ruleRepo.save(io.illg.gateway.core.store.LimitRuleEntity.fromDomain(new io.illg.gateway.core.limit.LimitRule(
+                UUID.nameUUIDFromBytes(("refund-budget-" + KEY_ID).getBytes()),
+                io.illg.gateway.core.store.Derivation.rootScopeId(),
+                java.util.Map.of(io.illg.gateway.core.limit.LimitAttribute.CREDENTIAL, KEY_ID.toString()),
+                List.of(io.illg.gateway.core.limit.LimitAttribute.CREDENTIAL),
+                io.illg.gateway.core.limit.LimitAmount.COST, new BigDecimal("0.25"),
+                new io.illg.gateway.core.limit.LimitWindow(
+                        io.illg.gateway.core.limit.LimitWindow.Kind.CALENDAR, 1,
+                        io.illg.gateway.core.limit.LimitWindow.Unit.DAY,
+                        new io.illg.gateway.core.limit.CalendarAnchor(
+                                java.time.ZoneId.of("UTC"), java.time.LocalTime.MIDNIGHT, null)),
+                io.illg.gateway.core.limit.LimitAction.BLOCK,
+                io.illg.gateway.core.limit.LimitAttribute.SCOPE, null)));
+        ruleSnapshot.reload();
 
         // Force every lookup to hit with a $0.10-worth response — no provider is called on this path.
         ChatCompletionResponse cached = objectMapper.readValue(CACHED_RESPONSE, ChatCompletionResponse.class);

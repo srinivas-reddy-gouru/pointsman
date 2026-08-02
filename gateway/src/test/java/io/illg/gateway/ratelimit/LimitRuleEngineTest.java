@@ -1,0 +1,365 @@
+package io.illg.gateway.ratelimit;
+
+import io.illg.gateway.core.limit.LimitAction;
+import io.illg.gateway.core.limit.LimitAmount;
+import io.illg.gateway.core.limit.LimitAttribute;
+import io.illg.gateway.core.limit.LimitRule;
+import io.illg.gateway.core.limit.LimitWindow;
+import io.illg.gateway.core.scope.ScopePath;
+import io.illg.gateway.core.shadow.ScopePathShadow;
+import io.illg.gateway.core.store.Derivation;
+import io.illg.gateway.core.store.LimitRuleSnapshot;
+import io.illg.gateway.identity.IdentityBundle;
+import io.illg.gateway.identity.IdentityBundle.Limits;
+import io.illg.gateway.identity.TestBundles;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * The limits engine's pins, against real Redis: the rules decide alone now, so what these hold is
+ * the DECISION - the atomic all-or-nothing reservation, which counter runs out, the remaining
+ * numbers the headers show, the calendar accumulation the whole arc was for - and the accounting
+ * lifecycle (reserve the estimate, reconcile to the truth). The column counters these pins once
+ * compared against are gone; the comparison's job ended when the estate flipped on rule verdicts.
+ */
+class LimitRuleEngineTest extends AbstractRedisStrategyTest {
+
+    /** Mid-month, mid-week, midday UTC: no calendar boundary coincides with a test instant. */
+    private static final java.time.Instant MID_MONTH = java.time.Instant.parse("2026-08-15T12:00:00Z");
+
+    private final UUID orgId = UUID.randomUUID();
+    private final UUID orgScope = Derivation.orgScopeId(orgId);
+    private final ScopePath orgPath = ScopePathShadow.derive(null, orgId).path();
+    private final UUID keyId = UUID.randomUUID();
+
+    private RateLimitProperties props;
+    private LimitRuleSnapshot snapshot;
+    private SimpleMeterRegistry meters;
+
+    @BeforeEach
+    void setUp() {
+        props = new RateLimitProperties();
+        props.setRpmWindowMillis(86_400_000);   // frozen: no refill during the test
+        props.setTpmWindowMillis(86_400_000);
+        snapshot = mock(LimitRuleSnapshot.class);
+        meters = new SimpleMeterRegistry();
+    }
+
+    @SuppressWarnings("unchecked")
+    private LimitRuleEngine engine(java.time.Clock clock, DefaultKeyCeilingRules defaultKey) {
+        RateLimitStrategyRegistry reg = new RateLimitStrategyRegistry(
+                List.of(new TokenBucketStrategy(executor, clock)), "token-bucket");
+        ObjectProvider<RateLimitStrategyRegistry> registryProvider = mock(ObjectProvider.class);
+        when(registryProvider.getIfAvailable()).thenReturn(reg);
+        ObjectProvider<io.illg.gateway.redis.RedisScriptExecutor> executorProvider = mock(ObjectProvider.class);
+        when(executorProvider.getIfAvailable()).thenReturn(executor);
+        return new LimitRuleEngine(snapshot, props, registryProvider, executorProvider,
+                meters, clock, new PlatformCeilingRules(props), defaultKey);
+    }
+
+    private LimitRuleEngine engine(java.time.Clock clock) {
+        return engine(clock, noDefaultKey());
+    }
+
+    private static DefaultKeyCeilingRules noDefaultKey() {
+        return new DefaultKeyCeilingRules(new io.illg.gateway.tenancy.AuthProperties(null, null),
+                new RateLimitProperties());
+    }
+
+    private static DefaultKeyCeilingRules defaultKeyConfig(Integer rpm, Integer tpm, String budgetUsd) {
+        return new DefaultKeyCeilingRules(new io.illg.gateway.tenancy.AuthProperties(null,
+                new io.illg.gateway.tenancy.AuthProperties.DefaultKey(
+                        budgetUsd == null ? null : new BigDecimal(budgetUsd), rpm, tpm, null)),
+                new RateLimitProperties());
+    }
+
+    private IdentityBundle bundle(int rpmLimit, int tpmLimit) {
+        return TestBundles.bundle(keyId, true, orgId, null, null,
+                Limits.NONE, Limits.NONE, Limits.NONE, new Limits(rpmLimit, tpmLimit, null, null), List.of());
+    }
+
+    /** The shared anonymous consumer: the ONE bundle with no credential. */
+    private static IdentityBundle anonBundle() {
+        return TestBundles.bundle(null, true, null, null, null,
+                Limits.NONE, Limits.NONE, Limits.NONE, Limits.NONE, List.of());
+    }
+
+    private LimitRule orgRule(String kind, LimitAmount amount, String budget) {
+        return new LimitRule(Derivation.limitRuleId("org", kind, orgId), orgScope,
+                Map.of(), List.of(), amount, new BigDecimal(budget),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.BLOCK, LimitAttribute.SCOPE, null);
+    }
+
+    private LimitRule ruleAt(UUID org, String kind, LimitAmount amount, String budget) {
+        return new LimitRule(Derivation.limitRuleId("org", kind, org), Derivation.orgScopeId(org),
+                Map.of(), List.of(), amount, new BigDecimal(budget),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.BLOCK, LimitAttribute.SCOPE, null);
+    }
+
+    private static LimitWindow calendarWindow(LimitWindow.Unit unit, Integer day) {
+        return new LimitWindow(LimitWindow.Kind.CALENDAR, 1, unit,
+                new io.illg.gateway.core.limit.CalendarAnchor(
+                        java.time.ZoneId.of("UTC"), java.time.LocalTime.MIDNIGHT, day));
+    }
+
+    private LimitRule orgCostRule(String budget, LimitWindow window) {
+        return new LimitRule(Derivation.limitRuleId("org", "budget", orgId), orgScope,
+                Map.of(), List.of(), LimitAmount.COST, new BigDecimal(budget), window,
+                LimitAction.BLOCK, LimitAttribute.SCOPE, null);
+    }
+
+    private IdentityBundle budgetBundle() {
+        return TestBundles.bundle(keyId, true, orgId, null, null,
+                Limits.NONE, Limits.NONE, Limits.NONE, Limits.NONE, List.of());
+    }
+
+    private String costRuleKey(LimitWindow window) {
+        return LimitRuleEngine.KEY_PREFIX + Derivation.limitRuleId("org", "budget", orgId)
+                + ":" + io.illg.gateway.core.limit.CalendarBucket.of(window, MID_MONTH).id();
+    }
+
+    private long used(String bucketKeyScope, long capacity) {
+        String stored = (String) raw.opsForHash().get(
+                TokenBucketStrategy.bucketKey(new CounterKey(bucketKeyScope,
+                        CounterKey.UNQUALIFIED, CounterKey.UNQUALIFIED)), "tokens");
+        return capacity - (long) Double.parseDouble(stored);
+    }
+
+    private long usedOrAbsent(String bucketKeyScope, long capacity) {
+        String stored = (String) raw.opsForHash().get(
+                TokenBucketStrategy.bucketKey(new CounterKey(bucketKeyScope,
+                        CounterKey.UNQUALIFIED, CounterKey.UNQUALIFIED)), "tokens");
+        return stored == null ? -1 : capacity - (long) Double.parseDouble(stored);
+    }
+
+    private long plainValue(String key) {
+        String v = raw.opsForValue().get(key);
+        return v == null ? -1 : Long.parseLong(v);
+    }
+
+    @Test
+    @DisplayName("the accounting lifecycle: requests burn on attempt, tokens reserve the estimate and reconcile to the truth")
+    void lifecycleReservesAndReconciles() {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(
+                orgRule("rpm", LimitAmount.REQUESTS, "100"),
+                orgRule("tpm", LimitAmount.TOKENS, "10000")));
+        LimitRuleEngine engine = engine(java.time.Clock.systemUTC());
+        IdentityBundle bundle = bundle(100, 10_000);
+
+        for (int i = 0; i < 3; i++) {
+            LimitRuleEngine.Count count = engine.attempt(bundle, orgPath, 500, null);
+            assertThat(count.wouldRefuse()).isNull();
+            count.reconcile(700, null);              // the truth is LARGER than the estimate
+        }
+
+        assertThat(used(LimitRuleEngine.KEY_PREFIX + Derivation.limitRuleId("org", "rpm", orgId), 100))
+                .as("requests: 3 attempts").isEqualTo(3);
+        assertThat(used(LimitRuleEngine.KEY_PREFIX + Derivation.limitRuleId("org", "tpm", orgId), 10_000))
+                .as("tokens: 3 x 700 AFTER reconciliation - the reserved 500 replaced by the truth")
+                .isEqualTo(2_100);
+    }
+
+    @Test
+    @DisplayName("ALL OR NONE: a counter with no room leaves the others untouched, proven by reading them after")
+    void counterWithNoRoomLeavesOthersUntouched() {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(
+                orgRule("rpm", LimitAmount.REQUESTS, "100"),
+                orgRule("tpm", LimitAmount.TOKENS, "300"),
+                orgCostRule("100", calendarWindow(LimitWindow.Unit.DAY, null))));
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        IdentityBundle bundle = bundle(100, 10_000);
+
+        LimitRuleEngine.Count count = engine.attempt(bundle, orgPath, 400, new BigDecimal("0.05"));
+
+        assertThat(count.wouldRefuse())
+                .as("the operation says WHICH counter ran out")
+                .isEqualTo("tpm:org");
+        assertThat(usedOrAbsent(LimitRuleEngine.KEY_PREFIX
+                + Derivation.limitRuleId("org", "rpm", orgId), 100))
+                .as("the request counter was never touched - not even created")
+                .isEqualTo(-1);
+        assertThat(plainValue(costRuleKey(calendarWindow(LimitWindow.Unit.DAY, null))))
+                .as("the cost counter was never touched")
+                .isEqualTo(-1);
+    }
+
+    @Test
+    @DisplayName("THE CONCURRENCY PIN: two requests arrive together where only one fits - exactly one reserves, the other is told which counter ran out")
+    void twoConcurrentRequestsWhereOnlyOneFits() throws InterruptedException {
+        final int rounds = 200;
+        LimitRuleEngine engine = engine(java.time.Clock.systemUTC());
+        for (int round = 0; round < rounds; round++) {
+            UUID org = UUID.randomUUID();
+            UUID orgScopeId = Derivation.orgScopeId(org);
+            ScopePath path = ScopePathShadow.derive(null, org).path();
+            when(snapshot.rulesAt(orgScopeId)).thenReturn(List.of(
+                    ruleAt(org, "rpm", LimitAmount.REQUESTS, "100"),
+                    ruleAt(org, "tpm", LimitAmount.TOKENS, "500")));
+            IdentityBundle bundle = TestBundles.bundle(keyId, true, org, null, null,
+                    Limits.NONE, Limits.NONE, Limits.NONE, new Limits(100, 10_000, null, null), List.of());
+
+            var barrier = new java.util.concurrent.CyclicBarrier(2);
+            String[] refused = new String[2];
+            int reservedCount = countAdmitted(2, idx -> {
+                try {
+                    barrier.await();
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+                LimitRuleEngine.Count c = engine.attempt(bundle, path, 400, null);
+                refused[idx] = c.wouldRefuse();
+                return c.wouldRefuse() == null;
+            });
+
+            assertThat(reservedCount).as("round %d: exactly one reserves", round).isEqualTo(1);
+            assertThat(used(LimitRuleEngine.KEY_PREFIX
+                    + Derivation.limitRuleId("org", "tpm", org), 500))
+                    .as("round %d: the token counter holds ONE reservation", round).isEqualTo(400);
+            assertThat(used(LimitRuleEngine.KEY_PREFIX
+                    + Derivation.limitRuleId("org", "rpm", org), 100))
+                    .as("round %d: the loser burned NO request - all or nothing under the race", round)
+                    .isEqualTo(1);
+            assertThat(refused[0] == null ? refused[1] : refused[0])
+                    .as("round %d: the loser is told which counter ran out", round)
+                    .isEqualTo("tpm:org");
+        }
+    }
+
+    @Test
+    @DisplayName("A CONFIGURED PLATFORM CEILING REFUSES WHEN EXCEEDED - enforced at level global")
+    void platformCeilingRefusesWhenExceeded() {
+        props.setGlobalRpm(2L);   // BEFORE synthesis: the ceiling exists when the property does
+        LimitRuleEngine engine = engine(java.time.Clock.systemUTC());
+        IdentityBundle bundle = bundle(100, 10_000);
+
+        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse())
+                .as("the third request exceeds the gateway-wide ceiling of two")
+                .isEqualTo("rpm:global");
+    }
+
+    @Test
+    @DisplayName("THE MEASURED CHANGE DECIDES: a monthly budget accumulates across its period - a day later the spend is still there")
+    void monthlyBudgetAccumulatesAcrossItsPeriod() {
+        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
+        IdentityBundle bundle = budgetBundle();
+
+        LimitRuleEngine dayOne = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        LimitRuleEngine.Count first = dayOne.attempt(bundle, orgPath, 0, new BigDecimal("0.9"));
+        assertThat(first.wouldRefuse()).isNull();
+        first.reconcile(0, new BigDecimal("0.9"));
+
+        LimitRuleEngine dayTwo = engine(java.time.Clock.fixed(
+                MID_MONTH.plus(java.time.Duration.ofDays(1)), java.time.ZoneOffset.UTC));
+        LimitRuleEngine.Count second = dayTwo.attempt(bundle, orgPath, 0, new BigDecimal("0.2"));
+        assertThat(second.wouldRefuse())
+                .as("yesterday's 0.9 still counts against the month: 0.9 + 0.2 > 1.0")
+                .isEqualTo("budget:org");
+        assertThat(second.costVerdict()).isEqualTo(RuleCostVerdict.REFUSE);
+
+        // and where no cost rule resolves at all, the verdict is UNSPOKEN, never REFUSE
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of());
+        assertThat(dayTwo.attempt(bundle, orgPath, 0, new BigDecimal("0.2")).costVerdict())
+                .isEqualTo(RuleCostVerdict.UNSPOKEN);
+    }
+
+    @Test
+    @DisplayName("BUDGET REMAINING REFLECTS THE CALENDAR PERIOD - and the cost bucket expires after its period plus grace")
+    void budgetRemainingReflectsTheCalendarPeriodAndBucketExpires() {
+        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
+        IdentityBundle bundle = budgetBundle();
+
+        // spend from EARLIER IN THE MONTH - inside the calendar period, outside any tumbling day
+        raw.opsForValue().set(costRuleKey(monthly), "900000");
+
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        LimitRuleEngine.Count count = engine.attempt(bundle, orgPath, 0, new BigDecimal("0.05"));
+
+        assertThat(count.budgetRemaining())
+                .as("the TRUTHFUL number: 1.00 - 0.90 spent this month - 0.05 reserved = 0.05 "
+                        + "left of the MONTH")
+                .contains(new BigDecimal("0.050000"));
+
+        // the bucket outlives its period by the grace, so late reconciliation still lands
+        Long ttl = raw.getExpire(costRuleKey(monthly), java.util.concurrent.TimeUnit.MILLISECONDS);
+        long remaining = io.illg.gateway.core.limit.CalendarBucket.of(monthly, MID_MONTH)
+                .end().toEpochMilli() - MID_MONTH.toEpochMilli();
+        assertThat(ttl).isGreaterThan(remaining)
+                .isLessThanOrEqualTo(remaining + LimitRuleEngine.BUCKET_GRACE_MILLIS);
+    }
+
+    @Test
+    @DisplayName("A DEFAULT-KEY REQUEST IS RULE-DECIDED - and the config caps never touch an authenticated key")
+    void defaultKeyRequestIsRuleDecided() {
+        ScopePath anonPath = ScopePathShadow.derive(null, null).path();
+        LimitRuleEngine engine = engine(java.time.Clock.systemUTC(), defaultKeyConfig(2, null, null));
+
+        assertThat(engine.attempt(anonBundle(), anonPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(anonBundle(), anonPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(anonBundle(), anonPath, 0, null).wouldRefuse())
+                .as("the third keyless request exceeds the configured rpm of two")
+                .isEqualTo("rpm:key");
+
+        assertThat(engine.attempt(bundle(100, 10_000), orgPath, 0, null).wouldRefuse())
+                .as("an authenticated key never meets the default-key rules")
+                .isNull();
+    }
+
+    @Test
+    @DisplayName("the default-key BUDGET refuses at the configured number - the enforcement pin the wrong-window mutation must redden")
+    void defaultKeyBudgetIsRuleDecided() {
+        ScopePath anonPath = ScopePathShadow.derive(null, null).path();
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC),
+                defaultKeyConfig(null, null, "1.00"));
+
+        LimitRuleEngine.Count first = engine.attempt(anonBundle(), anonPath, 0, new BigDecimal("0.4"));
+        assertThat(first.costVerdict()).isEqualTo(RuleCostVerdict.ADMIT);
+        first.reconcile(0, new BigDecimal("0.4"));
+        engine.attempt(anonBundle(), anonPath, 0, new BigDecimal("0.4"))
+                .reconcile(0, new BigDecimal("0.4"));
+
+        LimitRuleEngine.Count third = engine.attempt(anonBundle(), anonPath, 0, new BigDecimal("0.4"));
+        assertThat(third.wouldRefuse())
+                .as("0.8 held + 0.4 exceeds the configured 1.00")
+                .isEqualTo("budget:key");
+        assertThat(third.costVerdict()).isEqualTo(RuleCostVerdict.REFUSE);
+    }
+
+    @Test
+    @DisplayName("cost, measured: one full engine cycle against local Redis (printed, not asserted)")
+    void costMeasured() {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(
+                orgRule("rpm", LimitAmount.REQUESTS, "1000000"),
+                orgRule("tpm", LimitAmount.TOKENS, "100000000")));
+        LimitRuleEngine engine = engine(java.time.Clock.systemUTC());
+        IdentityBundle bundle = bundle(1_000_000, 100_000_000);
+
+        int iterations = 200;
+        long start = System.nanoTime();
+        for (int i = 0; i < iterations; i++) {
+            LimitRuleEngine.Count count = engine.attempt(bundle, orgPath, 500, null);
+            count.reconcile(700, null);
+        }
+        long perOpMicros = (System.nanoTime() - start) / iterations / 1_000;
+        System.out.println("[limits-engine cost] full cycle (atomic attempt-reserve + reconcile, "
+                + "2 counters): ~" + perOpMicros + " us per request");
+        assertThat(perOpMicros).as("sanity ceiling only - not a benchmark").isLessThan(50_000);
+    }
+}

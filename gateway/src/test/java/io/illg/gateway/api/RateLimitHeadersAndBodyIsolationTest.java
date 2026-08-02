@@ -104,14 +104,26 @@ class RateLimitHeadersAndBodyIsolationTest {
     @MockBean
     IdentityResolver identityResolver;
 
+    @Autowired
+    io.illg.gateway.core.store.LimitRuleRepository ruleRepo;
+    @Autowired
+    io.illg.gateway.core.store.LimitRuleSnapshot ruleSnapshot;
+
     @BeforeEach
     void setUp() {
         // Each Bearer token → a distinct keyId → an independent rpm=3 / tpm=10000 counter, so the test
         // methods don't share rate-limit state (no Redis flush, no test-side Redis connection churn).
+        // SEEDED SINCE THE COLUMNS RETIRED: the mocked identity remains the isolation fixture, and a
+        // RULE speaks for each mocked key - root-scoped, credential-pinned, the projection's own shape
+        // for a key's limits - so these pins assert the real (and only) enforcement mechanism.
         when(identityResolver.resolve(anyString())).thenAnswer(inv -> {
             UUID keyId = UUID.nameUUIDFromBytes(((String) inv.getArgument(0)).getBytes());
             return Optional.of(io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null, new IdentityBundle.Limits(3, 10_000, null, null), IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of()));
         });
+        for (String bearer : List.of("sync-decrement", "stream-headers", "in-primary", "in-fallback", "one-counter")) {
+            seedKeyRules(UUID.nameUUIDFromBytes(bearer.getBytes()));
+        }
+        ruleSnapshot.reload();
 
         openAiMock.resetAll();
         openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions")).willReturn(aResponse()
@@ -235,6 +247,29 @@ class RateLimitHeadersAndBodyIsolationTest {
                 + "\"stream\":" + stream + "}";
         return rest.exchange("http://localhost:" + port + "/v1/chat/completions",
                 HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
+    }
+
+    /** The rules that speak for one mocked key: rpm 3 + tpm 10000, credential-pinned at the root. */
+    private void seedKeyRules(UUID keyId) {
+        var rolling = new io.illg.gateway.core.limit.LimitWindow(
+                io.illg.gateway.core.limit.LimitWindow.Kind.ROLLING, 1,
+                io.illg.gateway.core.limit.LimitWindow.Unit.MINUTE, null);
+        ruleRepo.save(io.illg.gateway.core.store.LimitRuleEntity.fromDomain(new io.illg.gateway.core.limit.LimitRule(
+                UUID.nameUUIDFromBytes(("hdr-rpm-" + keyId).getBytes()),
+                io.illg.gateway.core.store.Derivation.rootScopeId(),
+                java.util.Map.of(io.illg.gateway.core.limit.LimitAttribute.CREDENTIAL, keyId.toString()),
+                List.of(io.illg.gateway.core.limit.LimitAttribute.CREDENTIAL),
+                io.illg.gateway.core.limit.LimitAmount.REQUESTS, new java.math.BigDecimal(3), rolling,
+                io.illg.gateway.core.limit.LimitAction.BLOCK,
+                io.illg.gateway.core.limit.LimitAttribute.SCOPE, null)));
+        ruleRepo.save(io.illg.gateway.core.store.LimitRuleEntity.fromDomain(new io.illg.gateway.core.limit.LimitRule(
+                UUID.nameUUIDFromBytes(("hdr-tpm-" + keyId).getBytes()),
+                io.illg.gateway.core.store.Derivation.rootScopeId(),
+                java.util.Map.of(io.illg.gateway.core.limit.LimitAttribute.CREDENTIAL, keyId.toString()),
+                List.of(io.illg.gateway.core.limit.LimitAttribute.CREDENTIAL),
+                io.illg.gateway.core.limit.LimitAmount.TOKENS, new java.math.BigDecimal(10_000), rolling,
+                io.illg.gateway.core.limit.LimitAction.BLOCK,
+                io.illg.gateway.core.limit.LimitAttribute.SCOPE, null)));
     }
 
     private ResponseEntity<String> postChat(String content, boolean stream) {

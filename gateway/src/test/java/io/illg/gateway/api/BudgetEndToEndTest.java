@@ -111,11 +111,37 @@ class BudgetEndToEndTest {
     @MockBean
     IdentityResolver identityResolver;
 
+    @Autowired
+    io.illg.gateway.core.store.LimitRuleRepository ruleRepo;
+    @Autowired
+    io.illg.gateway.core.store.LimitRuleSnapshot ruleSnapshot;
+
+    /** SEEDED SINCE THE COLUMNS RETIRED: a cost RULE speaks for each mocked key - root-scoped,
+     *  credential-pinned, calendar-day window (the measured equivalent of the old tumbling day)
+     *  - so these 402 pins assert the real (and only) enforcement mechanism. */
+    private void seedBudgetRule(java.util.UUID keyId, String budgetUsd) {
+        ruleRepo.save(io.illg.gateway.core.store.LimitRuleEntity.fromDomain(new io.illg.gateway.core.limit.LimitRule(
+                java.util.UUID.nameUUIDFromBytes(("e2e-budget-" + keyId).getBytes()),
+                io.illg.gateway.core.store.Derivation.rootScopeId(),
+                java.util.Map.of(io.illg.gateway.core.limit.LimitAttribute.CREDENTIAL, keyId.toString()),
+                java.util.List.of(io.illg.gateway.core.limit.LimitAttribute.CREDENTIAL),
+                io.illg.gateway.core.limit.LimitAmount.COST, new BigDecimal(budgetUsd),
+                new io.illg.gateway.core.limit.LimitWindow(
+                        io.illg.gateway.core.limit.LimitWindow.Kind.CALENDAR, 1,
+                        io.illg.gateway.core.limit.LimitWindow.Unit.DAY,
+                        new io.illg.gateway.core.limit.CalendarAnchor(
+                                java.time.ZoneId.of("UTC"), java.time.LocalTime.MIDNIGHT, null)),
+                io.illg.gateway.core.limit.LimitAction.BLOCK,
+                io.illg.gateway.core.limit.LimitAttribute.SCOPE, null)));
+        ruleSnapshot.reload();
+    }
+
     @Test
     void budgetDeniesOverCapViaRedisCounterAndTheLedgerOracleSumsTheWriterRows() throws Exception {
         // A key with ONLY a $0.25 budget (rpm/tpm/concurrency unlimited → those dimensions pass trivially).
         IdentityBundle bundle = keyBudget(DENY_KEY, "0.25");
         when(identityResolver.resolve(anyString())).thenReturn(Optional.of(bundle));
+        seedBudgetRule(DENY_KEY, "0.25");
         stubModel("gpt-e2e-a");
         io.illg.gateway.observability.OtelTestSpanConfig.reset();   // scope the event capture to THIS flow
 
@@ -157,6 +183,7 @@ class BudgetEndToEndTest {
         // the cap silently multiplied by the number of models. One counter per scope denies it.
         IdentityBundle bundle = keyBudget(CROSS_MODEL_KEY, "0.25");
         when(identityResolver.resolve(anyString())).thenReturn(Optional.of(bundle));
+        seedBudgetRule(CROSS_MODEL_KEY, "0.25");
         stubModel("gpt-e2e-a");
 
         assertThat(chat("gpt-e2e-a", "cm-1", 50).getStatusCode()).isEqualTo(HttpStatus.OK);   // model A: $0.10
@@ -182,6 +209,7 @@ class BudgetEndToEndTest {
         // bill (0.0025×40 + 0.01×60)/1000 = $0.0007 — not the flat fallback's $0.10 for the same tokens.
         IdentityBundle bundle = keyBudget(PRICED_KEY, "5.00");
         when(identityResolver.resolve(anyString())).thenReturn(Optional.of(bundle));
+        seedBudgetRule(PRICED_KEY, "5.00");
         stubModel("gpt-4o");
 
         assertThat(chat("gpt-4o", "priced-1", 50).getStatusCode()).isEqualTo(HttpStatus.OK);

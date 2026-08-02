@@ -42,12 +42,12 @@ import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMoc
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * THE FLIP'S END-TO-END PROOF: admission is decided by the rule counters. Each pin makes a RULE
- * tighter than its column (a direct row edit the dual-write would never produce, plus a snapshot
- * reload) and confirms the request is refused AT THE RULE'S NUMBER while the column would have
- * admitted - so the refusal can only have come from the rule side. The refusal's shape is
- * asserted field by field: it rides the same exception through the same handler the column path
- * used, and a customer must not be able to tell which side refused them.
+ * THE END-TO-END PROOF THAT THE RULES DECIDE: each pin makes a RULE tighter than the number the
+ * admin surface recorded (a direct row edit plus a snapshot reload) and confirms the request is
+ * refused AT THE RULE'S NUMBER - the rules are the only decider left, and these pins are what
+ * the deletion of the column path rests on. The refusal's shape is asserted field by field: it
+ * rides the same exception through the same handler the column path used, so a customer cannot
+ * tell the retirement happened.
  */
 @Testcontainers(disabledWithoutDocker = true)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -166,12 +166,8 @@ class RulesDecideTest {
                 .contains("rate_limit_error")
                 .contains("rate_limit_exceeded")
                 .contains("Rate limit exceeded on rpm (org scope).");
-
-        // counted loudly: after the flip a disagreement is a divergence the estate does not cover
-        var disagreement = meters.find("illg.limits.decide.disagreement")
-                .tag("direction", "rule_refused_column_admitted").counter();
-        assertThat(disagreement).isNotNull();
-        assertThat(disagreement.count()).isGreaterThan(0);
+        // (The transition-era disagreement meter retired with the column path: there is no
+        // second decider left to disagree with. The refusal itself is the whole assertion.)
     }
 
     private ResponseEntity<String> keylessChat() {

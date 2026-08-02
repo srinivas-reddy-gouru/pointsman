@@ -4,8 +4,6 @@ import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import io.illg.gateway.identity.EffectiveAllowSet;
 import io.illg.gateway.identity.EffectiveAllowSetCalculator;
 import io.illg.gateway.identity.IdentityBundle;
-import io.illg.gateway.ratelimit.AdmissionTestFactory;
-import io.illg.gateway.ratelimit.RateLimitGateway;
 import io.illg.gateway.registry.ModelRegistry;
 import io.illg.gateway.registry.RegistrySnapshot;
 import io.illg.gateway.registry.admin.RegistryModelRepository;
@@ -87,8 +85,6 @@ class ResolutionSeamTest {
     @Autowired RegistryProviderRepository providerRepo;
     @Autowired RegistryModelRepository modelRepo;
     @Autowired io.illg.gateway.identity.IdentityAdminService admin;
-
-    @MockBean RateLimitGateway rateLimitGateway;
 
     @BeforeEach
     void fixture() {

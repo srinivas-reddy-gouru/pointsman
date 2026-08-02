@@ -14,64 +14,59 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * The request-scoped {@link BudgetGate} (REQ-S4-02): one per request, bound to the bundle + the
- * request's estimate + the pinned snapshot. Reserve is conservative (the filter's estimate, image
- * multiplier included — B-5); reconcile charges the REAL cost (raw snapshot price, no multiplier), so an
- * over-reserve refunds at reconcile. The tightest remaining balance is read ONCE at construction (a
- * best-effort point-in-time value; the reserve is the real gate).
+ * The request-scoped {@link BudgetGate} (REQ-S4-02): one per request, bound to the identity, the
+ * request's estimate, and the pinned snapshot. Since the columns retired, THE RULES' COST VERDICT
+ * IS THE GATE - decided once at the attempt-time atomic reservation and carried here; the gate's
+ * own job is the money OBSERVABILITY the per-attempt seams always emitted ({@code budget.reserved}
+ * / {@code budget.reconciled} / {@code budget.released} span events, the unbilled-attempt drift
+ * metric) and the 402's numbers (cheapest estimate + the rule counters' remaining balance).
  *
- * <p>Per-attempt correctness: each {@link Attempt} reconciles-or-releases <b>exactly once</b> (a guard,
- * B-6 — a double-reconcile can't drive the counter negative, composing with the Lua clamp). A failed
- * attempt that reports no usage reconciles to zero and counts on a drift metric (REQ-S4-04). A reserve
- * that fell through to the fail-closed ledger path emits the B-8 signal.
+ * <p><b>Fail-closed survives the columns (B-8).</b> When the counter store was unreachable the
+ * rules yield no verdict; rate limits fail open, but SPEND MUST NEVER RUN UNBOUNDED - so the gate
+ * validates against the durable ledger via {@link BudgetOracle} and admits only if that says the
+ * identity is still under cap, firing {@code illg_budget_failclosed_active} so the degraded
+ * posture is operator-visible.
+ *
+ * <p>Per-attempt correctness: each {@link Attempt} settles <b>exactly once</b> (B-6 guard). A
+ * failed attempt that reports no usage counts on the drift metric (REQ-S4-04); the money itself
+ * reconciles on the rule counters at the request's exits, not here.
  */
 public final class RequestBudgetGate implements BudgetGate {
 
     private static final Logger log = LoggerFactory.getLogger(RequestBudgetGate.class);
 
-    private final BudgetDimension budget;
     private final AffordabilityFilter affordability;
     private final MeterRegistry meters;
     private final IdentityBundle bundle;
     private final Requirements requirements;
     private final RegistrySnapshot snapshot;
-    private final String requestType;
     private final long estPromptTokens;
     private final long estOutputTokens;
     private final Optional<BigDecimal> tightestRemaining;
     private final io.illg.gateway.observability.GatewayTracing tracing;
     private final RuleCostVerdict ruleVerdict;
+    private final boolean storeErrored;
+    private final BudgetOracle oracle;
     private final AtomicReference<Attempt> serving = new AtomicReference<>();
 
-    /** Unit-fixture convenience — tracing off, rule verdict unspoken (the column gate decides,
-     *  exactly the pre-flip behaviour the router fixtures were written against). */
-    public RequestBudgetGate(BudgetDimension budget, AffordabilityFilter affordability, MeterRegistry meters,
+    public RequestBudgetGate(AffordabilityFilter affordability, MeterRegistry meters,
                              IdentityBundle bundle, Requirements requirements, RegistrySnapshot snapshot,
-                             String requestType, long estPromptTokens, long estOutputTokens,
-                             Optional<BigDecimal> tightestRemaining) {
-        this(budget, affordability, meters, bundle, requirements, snapshot, requestType,
-                estPromptTokens, estOutputTokens, tightestRemaining,
-                io.illg.gateway.observability.GatewayTracing.disabled(), RuleCostVerdict.UNSPOKEN);
-    }
-
-    public RequestBudgetGate(BudgetDimension budget, AffordabilityFilter affordability, MeterRegistry meters,
-                             IdentityBundle bundle, Requirements requirements, RegistrySnapshot snapshot,
-                             String requestType, long estPromptTokens, long estOutputTokens,
+                             long estPromptTokens, long estOutputTokens,
                              Optional<BigDecimal> tightestRemaining,
                              io.illg.gateway.observability.GatewayTracing tracing,
-                             RuleCostVerdict ruleVerdict) {
-        this.budget = budget;
+                             RuleCostVerdict ruleVerdict, boolean storeErrored, BudgetOracle oracle) {
         this.affordability = affordability;
         this.meters = meters;
         this.bundle = bundle;
         this.requirements = requirements;
         this.snapshot = snapshot;
-        this.requestType = requestType;
         this.estPromptTokens = estPromptTokens;
         this.estOutputTokens = estOutputTokens;
         this.tightestRemaining = tightestRemaining == null ? Optional.empty() : tightestRemaining;
         this.tracing = tracing == null ? io.illg.gateway.observability.GatewayTracing.disabled() : tracing;
         this.ruleVerdict = ruleVerdict == null ? RuleCostVerdict.UNSPOKEN : ruleVerdict;
+        this.storeErrored = storeErrored;
+        this.oracle = oracle;
     }
 
     @Override
@@ -87,42 +82,16 @@ public final class RequestBudgetGate implements BudgetGate {
     public Attempt reserve(String model) {
         BigDecimal estCost = affordability.estCost(model, requirements, snapshot,
                 estPromptTokens, estOutputTokens);
-        BudgetReservation reservation = budget.reserve(bundle, model, requestType, estCost);
-        if (reservation.validatedViaLedger()) {
-            // B-8: fail-closed budget mode — enforcement is estimate-only against the ledger oracle.
-            meters.counter("illg_budget_failclosed_active").increment();
-            log.warn("Budget in FAIL-CLOSED mode for model '{}' — Redis counter unavailable, enforcing on "
-                    + "the ledger-oracle estimate only (no reconcile to actual). Spend is estimate-bounded "
-                    + "for this request.", model);
-        }
-        // THE FLIP: where the rules spoke, their verdict decides; the column reservation above
-        // still computes and is compared (deleted next). UNSPOKEN - no cost rule resolved, e.g.
-        // the config-derived default-key budget - keeps the column verdict: absence is
-        // non-comparability, not disagreement.
-        boolean columnAllowed = reservation.allowed();
         boolean allowed = switch (ruleVerdict) {
-            case UNSPOKEN -> columnAllowed;
             case ADMIT -> true;
             case REFUSE -> false;
+            // UNSPOKEN: no cost rule resolved. With a healthy store that means no budget is
+            // configured for this identity - admit. With the store DOWN it means the rules
+            // could not speak at all: fail CLOSED through the durable ledger (B-8).
+            case UNSPOKEN -> !storeErrored || failClosedAdmit(model, estCost);
         };
-        if (ruleVerdict != RuleCostVerdict.UNSPOKEN && columnAllowed != allowed) {
-            meters.counter("illg.limits.decide.disagreement",
-                    "direction", allowed ? "column_refused_rule_admitted" : "rule_refused_column_admitted",
-                    "slot", "budget:" + model).increment();
-            log.warn("[limits-decide] DISAGREEMENT at budget (model {}): rule verdict {} vs column "
-                    + "{} - the rules' verdict stood", model, ruleVerdict,
-                    columnAllowed ? "admitted" : "refused");
-        }
         if (!allowed) {
-            if (columnAllowed) {
-                reservation.reconcile(BigDecimal.ZERO);   // refund the overruled column reserve
-            }
             return DENIED;
-        }
-        if (!columnAllowed) {
-            // the rules admit what the column refused: proceed, billing nothing column-side (the
-            // denied column reserve held nothing) - the counting comparison records the divergence
-            reservation = BudgetReservation.noOp();
         }
         // O-1 (G-B): an instantaneous decision → a span EVENT on the current span (the attempt span on
         // the sync path, the server span on streaming), never a new span. The NONE gate emits nothing,
@@ -130,7 +99,16 @@ public final class RequestBudgetGate implements BudgetGate {
         tracing.eventCurrent("budget.reserved",
                 "illg.budget.reserved_usd", estCost.toPlainString(),
                 "illg.budget.model", model);
-        return new LiveAttempt(model, reservation);
+        return new LiveAttempt(model);
+    }
+
+    /** B-8: the store is down, so budget enforcement drops to estimate-only against the ledger. */
+    private boolean failClosedAdmit(String model, BigDecimal estCost) {
+        meters.counter("illg_budget_failclosed_active").increment();
+        log.warn("Budget in FAIL-CLOSED mode for model '{}' — counter store unavailable, enforcing on "
+                + "the ledger-oracle estimate only (no reconcile to actual). Spend is estimate-bounded "
+                + "for this request.", model);
+        return oracle != null && oracle.withinBudget(bundle, model, estCost);
     }
 
     @Override
@@ -168,15 +146,15 @@ public final class RequestBudgetGate implements BudgetGate {
         @Override public void release() { }
     };
 
-    /** A live reservation whose reconcile/release fire exactly once (B-6 guard). */
+    /** A live attempt whose money events fire exactly once (B-6 guard). The counters themselves
+     *  reconcile at the request's exits on the rule side; this carries the per-attempt
+     *  observability the column reservation used to. */
     private final class LiveAttempt implements Attempt {
         private final String model;
-        private final BudgetReservation reservation;
         private volatile boolean settled;
 
-        private LiveAttempt(String model, BudgetReservation reservation) {
+        private LiveAttempt(String model) {
             this.model = model;
-            this.reservation = reservation;
         }
 
         @Override
@@ -187,16 +165,15 @@ public final class RequestBudgetGate implements BudgetGate {
         @Override
         public synchronized void reconcile(long promptTokens, long completionTokens) {
             if (settled) {
-                return;   // B-6: already reconciled/released — never adjust twice
+                return;   // B-6: already reconciled/released — never emit twice
             }
             settled = true;
             if ((promptTokens | completionTokens) == 0L) {
-                // A failed/aborted attempt with no reported usage: refund the estimate (charge zero)
-                // and count the unbilled failure — never silently drop a cost we might owe (REQ-S4-04).
+                // A failed/aborted attempt with no reported usage: count the unbilled failure —
+                // never silently drop a cost we might owe (REQ-S4-04).
                 meters.counter("gateway.budget.unbilled_attempt").increment();
             }
             BigDecimal actual = actualCost(model, promptTokens, completionTokens);
-            reservation.reconcile(actual);
             // O-1 (G-B), inside the settle-once guard so a double-call can never double-emit: a zero
             // actual is the failed-attempt refund (budget.released), anything else is the real charge.
             if (actual.signum() == 0) {
@@ -219,7 +196,6 @@ public final class RequestBudgetGate implements BudgetGate {
                 return;
             }
             settled = true;
-            reservation.reconcile(BigDecimal.ZERO);   // never dispatched → refund the whole estimate
             tracing.eventCurrent("budget.released", "illg.budget.model", model);   // O-1 (G-B)
         }
     }

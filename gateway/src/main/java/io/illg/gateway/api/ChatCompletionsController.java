@@ -22,10 +22,9 @@ import io.illg.gateway.routing.ResolutionOutcome;
 import io.illg.gateway.routing.ResolutionPolicy;
 import io.illg.gateway.identity.ApiKeyAuthentication;
 import io.illg.gateway.identity.IdentityBundle;
-import io.illg.gateway.ratelimit.Admission;
+import io.illg.gateway.ratelimit.ConcurrencyDimension;
+import io.illg.gateway.ratelimit.ConcurrencySlot;
 import io.illg.gateway.ratelimit.RateLimitDeniedException;
-import io.illg.gateway.ratelimit.RateLimitGateway;
-import io.illg.gateway.ratelimit.RateLimitLease;
 import io.illg.gateway.ratelimit.TokenEstimator;
 import io.illg.gateway.ratelimit.BudgetGate;
 import io.illg.gateway.ratelimit.RequestBudgetGate;
@@ -120,10 +119,10 @@ public class ChatCompletionsController {
      *  OpenAI-shape compatibility; the header is the always-on, additive disclosure surface. */
     private final boolean                exposeGuardrailResultsInBody;
     private final RewardReporter         rewardReporter;   // null when bandit disabled
-    // New rate-limit path — active only when the identity-resolver flag is on (ApiKeyAuthentication present).
-    private final ObjectProvider<RateLimitGateway> rateLimitGateway;   // empty when Redis disabled
-    private final ObjectProvider<io.illg.gateway.ratelimit.LimitRuleShadow> limitRuleShadow;   // the limits shadow (columns still decide)
-    private final io.illg.gateway.ratelimit.LimitCountingShadow limitCountingShadow;   // rule counters count beside the columns; nothing refuses
+    // THE RULES DECIDE admission; concurrency is the one surviving column dimension (a gauge,
+    // not a count over a window - no rule form by ruling).
+    private final ObjectProvider<ConcurrencyDimension> concurrencyDimension;   // empty when Redis disabled
+    private final io.illg.gateway.ratelimit.LimitRuleEngine limitRuleEngine;
     private final TokenEstimator         tokenEstimator;
     private final ModelRegistry          modelRegistry;      // per-model rates via the snapshot
     private final BigDecimal             pricePer1kTokens;   // flat fallback for models with no configured rate
@@ -137,8 +136,8 @@ public class ChatCompletionsController {
     // Slice ③ (S4): the per-attempt budget seam. AffordabilityFilter is always present; the budget
     // dimension + oracle are Redis-gated (absent → gate is NONE, matching the no-rate-limit path).
     private final io.illg.gateway.ratelimit.AffordabilityFilter affordabilityFilter;
-    private final ObjectProvider<io.illg.gateway.ratelimit.BudgetDimension> budgetDimension;
     private final ObjectProvider<io.illg.gateway.ratelimit.BudgetOracle> budgetOracle;
+    private final ObjectProvider<io.illg.gateway.redis.RedisScriptExecutor> redisExecutor;   // gate presence = Redis on
 
     public ChatCompletionsController(ModelRouter router,
                                      io.illg.gateway.exception.ProviderExceptionMapper exceptionMapper,
@@ -152,9 +151,8 @@ public class ChatCompletionsController {
                                      UsageRecorder usageRecorder,
                                      @Value("${illg.cache.streaming.enabled:true}") boolean streamingCacheEnabled,
                                      Optional<RewardReporter> rewardReporter,
-                                     ObjectProvider<RateLimitGateway> rateLimitGateway,
-                                     ObjectProvider<io.illg.gateway.ratelimit.LimitRuleShadow> limitRuleShadow,
-                                     io.illg.gateway.ratelimit.LimitCountingShadow limitCountingShadow,
+                                     ObjectProvider<ConcurrencyDimension> concurrencyDimension,
+                                     io.illg.gateway.ratelimit.LimitRuleEngine limitRuleEngine,
                                      TokenEstimator tokenEstimator,
                                      ModelRegistry modelRegistry,
                                      io.illg.gateway.observability.GatewayTracing tracing,
@@ -162,8 +160,8 @@ public class ChatCompletionsController {
                                      io.illg.gateway.routing.RequirementsExtractor requirementsExtractor,
                                      io.micrometer.core.instrument.MeterRegistry meters,
                                      io.illg.gateway.ratelimit.AffordabilityFilter affordabilityFilter,
-                                     ObjectProvider<io.illg.gateway.ratelimit.BudgetDimension> budgetDimension,
                                      ObjectProvider<io.illg.gateway.ratelimit.BudgetOracle> budgetOracle,
+                                     ObjectProvider<io.illg.gateway.redis.RedisScriptExecutor> redisExecutor,
                                      @Value("${illg.resolution.unknown-model:fallback-to-allowed}") String unknownModel,
                                      @Value("${illg.resolution.on-denied:reject}") String onDenied,
                                      @Value("${illg.ratelimit.budget.price-per-1k-tokens:0.0}") BigDecimal pricePer1kTokens,
@@ -181,9 +179,8 @@ public class ChatCompletionsController {
         this.streamingCacheEnabled = streamingCacheEnabled;
         this.exposeGuardrailResultsInBody = exposeGuardrailResultsInBody;
         this.rewardReporter        = rewardReporter.orElse(null);
-        this.rateLimitGateway      = rateLimitGateway;
-        this.limitRuleShadow       = limitRuleShadow;
-        this.limitCountingShadow   = limitCountingShadow;
+        this.concurrencyDimension  = concurrencyDimension;
+        this.limitRuleEngine       = limitRuleEngine;
         this.tokenEstimator        = tokenEstimator;
         this.modelRegistry         = modelRegistry;
         this.tracing               = tracing;
@@ -191,8 +188,8 @@ public class ChatCompletionsController {
         this.requirementsExtractor = requirementsExtractor;
         this.meters                = meters;
         this.affordabilityFilter   = affordabilityFilter;
-        this.budgetDimension       = budgetDimension;
         this.budgetOracle          = budgetOracle;
+        this.redisExecutor         = redisExecutor;
         this.globalUnknownModel    = ResolutionPolicy.UnknownModel.parse(unknownModel,
                 ResolutionPolicy.UnknownModel.FALLBACK_TO_ALLOWED);
         this.globalOnDenied        = ResolutionPolicy.OnDenied.parse(onDenied,
@@ -238,12 +235,6 @@ public class ChatCompletionsController {
                 io.illg.gateway.core.shadow.ScopePathShadow.observe(meters,
                         bundle == null ? null : bundle.appId(), bundle == null ? null : bundle.orgId());
         final io.illg.gateway.core.scope.ScopePath scopePath = derived == null ? null : derived.path();
-        // The LIMITS shadow: rule-based resolution compared against the column counters, counted,
-        // never deciding (observe never throws). Columns still decide everything.
-        io.illg.gateway.ratelimit.LimitRuleShadow shadow = limitRuleShadow.getIfAvailable();
-        if (shadow != null) {
-            shadow.observe(bundle, scopePath);
-        }
         IdentityBundle chain = bundle != null
                 ? bundle : IdentityBundle.allInherit(null, true, IdentityBundle.Limits.NONE);
 
@@ -365,79 +356,50 @@ public class ChatCompletionsController {
         // (Per-model LIMIT overrides do not exist: the old model_limits column was dead schema,
         // dropped in V21; per-level caps are the four Limits metrics.) With Redis disabled the
         // gateway bean is absent: rate limits are skipped (single-instance dev / H2).
-        RateLimitLease lease = null;
+        ConcurrencySlot slot = null;
         long estPrompt = tokenEstimator.promptEstimate(request);      // counted from message content
         long estOutput = tokenEstimator.outputEstimate(request);      // max_tokens (512 default)
         BigDecimal estCost = costOf(request.model(), estPrompt, estOutput);
-        // THE FLIP: one atomic reservation over every rule counter this request touches, and its
-        // verdict DECIDES admission. The column path still computes and is compared (deleted
-        // next); on disagreement the rules win, counted loudly - after the flip a disagreement
-        // means the two sides diverge on something the estate does not cover.
-        io.illg.gateway.ratelimit.LimitCountingShadow.Count ruleCount =
-                limitCountingShadow.attempt(bundle, scopePath, estPrompt + estOutput, estCost);
+        // THE RULES DECIDE: one atomic reservation over every rule counter this request touches,
+        // and its verdict IS admission. Concurrency is the one surviving column dimension - a
+        // gauge of the present, not a count over a window, no rule form by ruling.
+        io.illg.gateway.ratelimit.LimitRuleEngine.Count ruleCount =
+                limitRuleEngine.attempt(bundle, scopePath, estPrompt + estOutput, estCost);
+        String ruleRefusal = ruleCount.wouldRefuse();
+        if (ruleRefusal != null
+                && (ruleRefusal.startsWith("rpm:") || ruleRefusal.startsWith("tpm:"))) {
+            // The refusal rides the same exception through the same handler the column path
+            // used, so its shape survives the columns. An rpm refusal suppresses the tokens
+            // header (the column never emitted it there); a tpm refusal carries the requests
+            // remaining - the deciding counters' own numbers.
+            String[] refused = ruleRefusal.split(":", 2);
+            boolean rpmFired = "rpm".equals(refused[0]);
+            throw new RateLimitDeniedException(refused[0], refused[1],
+                    rpmFired ? 0 : ruleCount.rpmRemaining(),
+                    rpmFired ? Long.MAX_VALUE : 0);
+        }
         if (bundle != null) {
-            RateLimitGateway gateway = rateLimitGateway.getIfAvailable();
-            if (gateway != null) {
-                Admission admission = gateway.admit(bundle, estPrompt + estOutput, estCost, requestId());
-                String ruleRefusal = ruleCount.wouldRefuse();
-                boolean ruleRefusedRate = ruleRefusal != null
-                        && (ruleRefusal.startsWith("rpm:") || ruleRefusal.startsWith("tpm:"));
-                if (ruleRefusedRate) {
-                    if (admission.allowed()) {
-                        countLimitDisagreement("rule_refused_column_admitted", ruleRefusal);
-                        admission.lease().reconcile(0, BigDecimal.ZERO);   // refund the overruled column reserve
-                        admission.lease().release();
-                    }
-                    // The refusal rides the SAME exception through the SAME handler the column
-                    // path used, so status, headers, and body are identical by construction -
-                    // and the numbers are now the RULE side's own (the deciding counters'),
-                    // not borrowed column values. Presence matches the column shape exactly:
-                    // an rpm refusal suppresses the tokens header (the column never emitted it
-                    // there), a tpm refusal carries the requests remaining.
-                    String[] refused = ruleRefusal.split(":", 2);
-                    boolean rpmFired = "rpm".equals(refused[0]);
-                    throw new RateLimitDeniedException(refused[0], refused[1],
-                            rpmFired ? 0
-                                    : (ruleCount.rpmRemaining() != Long.MAX_VALUE
-                                            ? ruleCount.rpmRemaining() : admission.rpmRemaining()),
-                            rpmFired ? Long.MAX_VALUE : 0);
+            ConcurrencyDimension concurrency = concurrencyDimension.getIfAvailable();
+            if (concurrency != null) {
+                ConcurrencySlot admitted = concurrency.admit(bundle, requestId());
+                if (!admitted.allowed()) {
+                    throw new RateLimitDeniedException("concurrency", admitted.rejectedScope(),
+                            ruleCount.rpmRemaining(), ruleCount.tpmRemaining());   // 429 (handler sets headers)
                 }
-                if (!admission.allowed()) {
-                    // Concurrency has no rule form (the keying ruling) - the column decides it.
-                    // For rpm/tpm the column verdict STANDS only where the rules resolved no
-                    // counter for the slot (config-derived limits, e.g. the default key):
-                    // absence is non-comparability, not disagreement.
-                    if ("concurrency".equals(admission.dimension())
-                            || !ruleCount.coversRate(admission.dimension(), admission.scope())) {
-                        throw new RateLimitDeniedException(admission.dimension(), admission.scope(),
-                                admission.rpmRemaining(), admission.tpmRemaining());   // 429 (handler sets headers)
-                    }
-                    countLimitDisagreement("column_refused_rule_admitted",
-                            admission.dimension() + ":" + admission.scope());
-                    // the rules win: proceed without a lease (the denied column reserved nothing)
-                } else {
-                    lease = admission.lease();                    // reconcile + release after the provider call
-                    // Emit remaining-quota headers SYNCHRONOUSLY now (reserve-time values), BEFORE any streaming
-                    // response commits and regardless of response path — so streaming / cache-hit / replay / sync
-                    // all carry them (avoids LiteLLM #27748, where a post-call hook dropped them on streaming).
-                    // THE HEADERS TELL THE TRUTH: per metric, the DECIDING side's number - the rule
-                    // counters' where the rules spoke, the column's where they did not (the same
-                    // coverage discipline as the decision itself; the fallback dies with the columns).
-                    emitRemainingHeaders(servletResponse,
-                            ruleCount.rpmRemaining() != Long.MAX_VALUE
-                                    ? ruleCount.rpmRemaining() : admission.rpmRemaining(),
-                            ruleCount.tpmRemaining() != Long.MAX_VALUE
-                                    ? ruleCount.tpmRemaining() : admission.tpmRemaining());
-                }
+                slot = admitted;                              // released after the provider call
             }
+            // Emit remaining-quota headers SYNCHRONOUSLY now (reserve-time values), BEFORE any streaming
+            // response commits and regardless of response path — so streaming / cache-hit / replay / sync
+            // all carry them (avoids LiteLLM #27748, where a post-call hook dropped them on streaming).
+            // The numbers are the rule counters' own; MAX (no rule spoke) is suppressed.
+            emitRemainingHeaders(servletResponse, ruleCount.rpmRemaining(), ruleCount.tpmRemaining());
         }
 
         // ── S4: the per-attempt budget gate (REQ-S4-01/02). Reserve moved OUT of admit() and into the
         // ladder — this gate filters a RouteSet to the affordable subset (cheapest-first) and reserves per
         // attempt against the picked model's price. NONE when there's no identity or Redis budget is off.
         final BudgetGate budgetGate = buildBudgetGate(bundle, requirements, snapshot,
-                request, request.isStreaming() ? "stream" : "chat", ruleCount.costVerdict(),
-                ruleCount.budgetRemaining());
+                request, ruleCount);
 
         // Per-request guardrail skip list (X-Guardrails). resolveOverride gates it behind the operator
         // opt-out flag, so an untrusted caller can't bypass guardrails when it's not allowed.
@@ -486,7 +448,7 @@ public class ChatCompletionsController {
                 // input AND output outcomes (the pin the live stream can't match).
                 emitGuardrailDisclosure(servletResponse, gOutcome);
                 // synchronous exit (buffered replay) → reconcile + release + record now
-                reconcileAndRelease(lease, bundle, full, wasCacheHit(servletResponse), routing.get(), ruleCount);
+                reconcileAndRelease(slot, bundle, full, wasCacheHit(servletResponse), routing.get(), ruleCount);
                 return streamReplayer.replay(full);
             }
 
@@ -501,14 +463,14 @@ public class ChatCompletionsController {
                     setCacheHeaders(servletResponse, cached);
                     auditLogger.logResponse(req, cached.response(), 0);
                     // synchronous exit (cache hit) → reconcile + release + record (cost 0, no provider spend)
-                    reconcileAndRelease(lease, bundle, cached.response(), true, null, ruleCount);
+                    reconcileAndRelease(slot, bundle, cached.response(), true, null, ruleCount);
                     return streamReplayer.replay(cached.response());
                 }
                 servletResponse.setHeader("X-Cache", "MISS");
-                return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, lease, ruleCount, bundle, allHeaders,
+                return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, slot, ruleCount, bundle, allHeaders,
                         routing, pipeline, directives, budgetGate, servletResponse);
             }
-            return buildSseEmitter(req, null, null, null, null, lease, ruleCount, bundle, allHeaders,
+            return buildSseEmitter(req, null, null, null, null, slot, ruleCount, bundle, allHeaders,
                     routing, pipeline, directives, budgetGate, servletResponse);
         }
 
@@ -533,12 +495,9 @@ public class ChatCompletionsController {
             boolean hit = wasCacheHit(servletResponse);       // a cache hit drew no provider tokens/cost
             BigDecimal cost = hit ? BigDecimal.ZERO : costOf(response);   // computed ONCE — counter = ledger = trace
             tagServing(tracing.currentSpan(), hit ? null : routing.get(), cost);
-            if (lease != null) {
-                lease.reconcile(hit ? 0L : actualTokens(response), cost);   // real usage; zero on a hit
-                reconciled = true;
-            }
-            ruleCount.reconcileAndCompare(hit ? 0L : actualTokens(response), cost);
-            // Recorded whether or not a lease exists (Redis-off runs auth without rate limits) — usage
+            ruleCount.reconcile(hit ? 0L : actualTokens(response), cost);   // real usage; zero on a hit
+            reconciled = true;
+            // Recorded whether or not rate limiting ran (Redis-off runs auth without it) — usage
             // accounting must not depend on the budget backend. Same cost value as the reconcile above.
             recordNewPathUsage(bundle, response, cost, hit, tracing.currentTraceId());
             recordGoldenSpend(hit ? null : routing.get(), response, cost, hit);   // O-5 $ signal
@@ -550,13 +509,10 @@ public class ChatCompletionsController {
             }
             return response;
         } finally {
-            if (lease != null) {
-                if (!reconciled) {
-                    lease.reconcile(0, BigDecimal.ZERO);   // error path → refund the estimate
-                }
-                lease.release();                           // release fires on success AND error
+            ruleCount.reconcile(0, BigDecimal.ZERO);       // error path refund; idempotent no-op otherwise
+            if (slot != null) {
+                slot.release();                            // release fires on success AND error
             }
-            ruleCount.reconcileAndCompare(0, BigDecimal.ZERO);   // idempotent: no-op when already counted
         }
     }
 
@@ -687,36 +643,25 @@ public class ChatCompletionsController {
      */
     private BudgetGate buildBudgetGate(IdentityBundle bundle, Requirements requirements,
                                        RegistrySnapshot snapshot, ChatCompletionRequest request,
-                                       String requestType,
-                                       io.illg.gateway.ratelimit.RuleCostVerdict ruleVerdict,
-                                       java.util.Optional<BigDecimal> ruleBudgetRemaining) {
+                                       io.illg.gateway.ratelimit.LimitRuleEngine.Count ruleCount) {
         if (bundle == null) {
             return BudgetGate.NONE;                      // no identity → nothing to charge against
         }
-        io.illg.gateway.ratelimit.BudgetDimension budget = budgetDimension.getIfAvailable();
-        if (budget == null) {
-            return BudgetGate.NONE;                      // Redis budget off (dev / H2) → no per-attempt reserve
+        if (redisExecutor.getIfAvailable() == null) {
+            return BudgetGate.NONE;                      // Redis off (dev / H2) → no budget enforcement
         }
-        // THE HEADERS TELL THE TRUTH: the 402's remaining_balance is the DECIDING side's number -
-        // the rule counters' calendar-period remaining where a cost rule spoke (mid-period this
-        // is what is left of the month, not of the tumbling day), the ledger oracle's where none
-        // did (the coverage fallback; it dies with the columns).
+        // The 402's remaining_balance is the rule counters' calendar-period remaining (mid-period:
+        // what is left of the month); the ledger oracle backs the fail-closed posture and the
+        // number when no cost rule spoke.
         io.illg.gateway.ratelimit.BudgetOracle oracle = budgetOracle.getIfAvailable();
-        java.util.Optional<BigDecimal> tightest = ruleBudgetRemaining.isPresent()
-                ? ruleBudgetRemaining
+        java.util.Optional<BigDecimal> tightest = ruleCount.budgetRemaining().isPresent()
+                ? ruleCount.budgetRemaining()
                 : (oracle != null ? oracle.tightestRemaining(bundle) : java.util.Optional.empty());
-        return new RequestBudgetGate(budget, affordabilityFilter, meters, bundle, requirements, snapshot,
-                requestType, tokenEstimator.promptEstimate(request), tokenEstimator.outputEstimate(request),
-                tightest, tracing, ruleVerdict);   // THE FLIP: the rules' cost verdict decides the gate
+        return new RequestBudgetGate(affordabilityFilter, meters, bundle, requirements, snapshot,
+                tokenEstimator.promptEstimate(request), tokenEstimator.outputEstimate(request),
+                tightest, tracing, ruleCount.costVerdict(), ruleCount.storeErrored(), oracle);
     }
 
-    /** After the flip a limits disagreement means the two deciders diverge on something the
-     *  estate does not cover - counted loudly, never silently resolved. */
-    private void countLimitDisagreement(String direction, String slot) {
-        meters.counter("illg.limits.decide.disagreement", "direction", direction, "slot", slot)
-                .increment();
-        log.warn("[limits-decide] DISAGREEMENT ({}) at {} - the rules' verdict stood", direction, slot);
-    }
 
     private static void setCacheHeaders(jakarta.servlet.http.HttpServletResponse servletResponse, CacheResult cached) {
         servletResponse.setHeader("X-Cache", cached.source());
@@ -823,25 +768,24 @@ public class ChatCompletionsController {
 
     // ── New rate-limit path helpers (active only when ApiKeyAuthentication is present) ──────────────
 
-    /** Reconcile a lease to the response's real usage, release it, and write the durable usage row. No-op
-     *  on the legacy path (null lease / null bundle). Used on the synchronous exits (sync + replays); the
+    /** Reconcile the rule counters to the response's real usage, release the concurrency slot, and write
+     *  the durable usage row. Used on the synchronous exits (sync + replays); the
      *  streaming path uses {@code doFinally}. {@code outcome} (nullable — cache hits made no routing
      *  decision) feeds the server span's illg.provider.selected / illg.cost.usd enrichment. */
-    private void reconcileAndRelease(RateLimitLease lease, IdentityBundle bundle,
+    private void reconcileAndRelease(ConcurrencySlot slot, IdentityBundle bundle,
                                      ChatCompletionResponse response, boolean cacheHit,
                                      RoutingOutcome outcome,
-                                     io.illg.gateway.ratelimit.LimitCountingShadow.Count ruleCount) {
+                                     io.illg.gateway.ratelimit.LimitRuleEngine.Count ruleCount) {
         // A cache hit drew no provider tokens/cost → no TPM/budget draw: reconcile to zero, refunding the
         // reserve. Matches the legacy path (UsageRecorder charges 0 for a hit) and keeps the live counter
         // in step with the ledger row (also 0), so the two never diverge on cache hits.
         long tokens = cacheHit ? 0L : actualTokens(response);
         BigDecimal cost = cacheHit ? BigDecimal.ZERO : costOf(response);   // computed ONCE — counter = ledger = trace
         tagServing(tracing.currentSpan(), cacheHit ? null : outcome, cost);
-        if (lease != null) {
-            lease.reconcile(tokens, cost);
-            lease.release();
+        ruleCount.reconcile(tokens, cost);
+        if (slot != null) {
+            slot.release();
         }
-        ruleCount.reconcileAndCompare(tokens, cost);
         recordNewPathUsage(bundle, response, cost, cacheHit, tracing.currentTraceId());
         recordGoldenSpend(cacheHit ? null : outcome, response, cost, cacheHit);   // O-5 $ signal
     }
@@ -1029,8 +973,8 @@ public class ChatCompletionsController {
     private SseEmitter buildSseEmitter(ChatCompletionRequest request, String tenantId,
                                        CacheService.CacheControl cc, TemperatureMode tempMode,
                                        ContextMode ctxMode,
-                                       RateLimitLease lease,
-                                       io.illg.gateway.ratelimit.LimitCountingShadow.Count ruleCount, IdentityBundle bundle, Map<String, String> requestHeaders,
+                                       ConcurrencySlot slot,
+                                       io.illg.gateway.ratelimit.LimitRuleEngine.Count ruleCount, IdentityBundle bundle, Map<String, String> requestHeaders,
                                        RoutingOutcome.Capture routing, PipelineContext pipeline,
                                        RouteDirectives directives,
                                        BudgetGate budgetGate,
@@ -1098,11 +1042,10 @@ public class ChatCompletionsController {
                             : (accumulator != null && accumulator.hasContent() ? accumulator.toResponse() : null);
                     BigDecimal cost = costOnComplete.get() != null ? costOnComplete.get() : costOf(assembled);
                     long tokens = actualTokens(assembled);
-                    if (lease != null) {
-                        lease.reconcile(tokens, cost);   // real usage on complete; partial on abort/error
-                        lease.release();
+                    ruleCount.reconcile(tokens, cost);   // real usage on complete; partial on abort/error
+                    if (slot != null) {
+                        slot.release();
                     }
-                    ruleCount.reconcileAndCompare(tokens, cost);
                     // B-3: reconcile the SERVING attempt's budget with the real token tally. On a clean
                     // finish that's the provider's usage; on an abort with no provider usage, tally the
                     // partial stream locally (chars/4) so a truncated stream still charges — never free.
