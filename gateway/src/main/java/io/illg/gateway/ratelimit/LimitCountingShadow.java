@@ -4,6 +4,7 @@ import io.illg.gateway.core.limit.LimitAmount;
 import io.illg.gateway.core.limit.LimitAttribute;
 import io.illg.gateway.core.limit.LimitCounter;
 import io.illg.gateway.core.limit.LimitResolver;
+import io.illg.gateway.core.limit.LimitRule;
 import io.illg.gateway.core.scope.ScopePath;
 import io.illg.gateway.core.store.LimitRuleSnapshot;
 import io.illg.gateway.identity.IdentityBundle;
@@ -118,11 +119,13 @@ public class LimitCountingShadow {
     private volatile RedisScript<Long> reserveScript;
 
     private final PlatformCeilingRules platformCeiling;
+    private final DefaultKeyCeilingRules defaultKeyCeiling;
 
     public LimitCountingShadow(LimitRuleSnapshot snapshot, RateLimitProperties props,
                                ObjectProvider<RateLimitStrategyRegistry> strategies,
                                ObjectProvider<RedisScriptExecutor> redis, MeterRegistry meters,
-                               java.time.Clock clock, PlatformCeilingRules platformCeiling) {
+                               java.time.Clock clock, PlatformCeilingRules platformCeiling,
+                               DefaultKeyCeilingRules defaultKeyCeiling) {
         this.snapshot = snapshot;
         this.props = props;
         this.strategies = strategies;
@@ -130,6 +133,7 @@ public class LimitCountingShadow {
         this.meters = meters;
         this.clock = clock;
         this.platformCeiling = platformCeiling;
+        this.defaultKeyCeiling = defaultKeyCeiling;
     }
 
     /** One request's rule-side counting: everything reserved atomically at attempt,
@@ -446,10 +450,18 @@ public class LimitCountingShadow {
     /** The resolution seam - INSIDE attempt's catch, so the never-affects pin can install a
      *  build of this that throws and prove the catch is load-bearing. The platform ceilings ride
      *  along (empty in the shipped default) and are counted and ENFORCED at level {@code global}
-     *  since the flip. */
+     *  since the flip. The default-key rules join ONLY for the anonymous bundle - a null key id
+     *  is the anonymous consumer's marker (the one bundle built without a credential, by
+     *  {@code SecurityConfig.anonIdentity}); an authenticated key never meets them. */
     protected List<LimitCounter> resolveFor(IdentityBundle bundle, ScopePath path) {
-        return LimitResolver.resolve(path, attributesOf(bundle), snapshot::rulesAt,
-                platformCeiling.rules());
+        List<LimitRule> appended = platformCeiling.rules();
+        if (bundle.keyId() == null && !defaultKeyCeiling.rules().isEmpty()) {
+            List<LimitRule> both = new ArrayList<>(appended.size() + defaultKeyCeiling.rules().size());
+            both.addAll(appended);
+            both.addAll(defaultKeyCeiling.rules());
+            appended = both;
+        }
+        return LimitResolver.resolve(path, attributesOf(bundle), snapshot::rulesAt, appended);
     }
 
     private Tracked track(LimitCounter counter, IdentityBundle bundle) {
@@ -539,6 +551,10 @@ public class LimitCountingShadow {
                 && scope.equals(io.illg.gateway.core.limit.PlatformCeiling.PLATFORM_SCOPE.toString())) {
             return "global";   // THE FLIP: the platform ceiling is counted and enforced, not skipped
         }
+        if (scope != null
+                && scope.equals(io.illg.gateway.core.limit.DefaultKeyCeiling.DEFAULT_KEY_SCOPE.toString())) {
+            return "key";      // the anonymous consumer IS a key - its column counters live at key=anon
+        }
         if (scope != null && bundle.orgId() != null
                 && scope.equals(io.illg.gateway.core.store.Derivation.orgScopeId(bundle.orgId()).toString())) {
             return "org";
@@ -572,7 +588,8 @@ public class LimitCountingShadow {
     private static String columnScopeOf(String level, IdentityBundle bundle) {
         return switch (level) {
             case "global" -> "global";                 // the engine's own global counter key
-            case "key" -> "key=" + bundle.keyId();
+            // a null key id is the anonymous consumer - the engine's own spelling (RateLimiter)
+            case "key" -> bundle.keyId() != null ? "key=" + bundle.keyId() : "key=anon";
             case "user" -> "user=" + bundle.userId();
             case "app" -> "app=" + bundle.appId();
             default -> "org=" + bundle.orgId();

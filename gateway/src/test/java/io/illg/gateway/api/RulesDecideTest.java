@@ -72,6 +72,7 @@ class RulesDecideTest {
         registry.add("illg.ratelimit.rpm-window-millis", () -> "86400000");   // frozen: no refill mid-test
         registry.add("illg.ratelimit.tpm-window-millis", () -> "86400000");
         registry.add("illg.ratelimit.budget.price-per-1k-tokens", () -> "1.0");   // flat $1 / 1k
+        registry.add("illg.auth.default-key.rate-limit-rpm", () -> "2");   // the anon consumer's cap
         registry.add("spring.ai.openai.base-url", providerMock::baseUrl);
         registry.add("spring.ai.anthropic.base-url", providerMock::baseUrl);
         registry.add("spring.ai.ollama.base-url", providerMock::baseUrl);
@@ -152,6 +153,30 @@ class RulesDecideTest {
                 .tag("direction", "rule_refused_column_admitted").counter();
         assertThat(disagreement).isNotNull();
         assertThat(disagreement.count()).isGreaterThan(0);
+    }
+
+    private ResponseEntity<String> keylessChat() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);   // no Authorization: the anonymous consumer
+        return rest.postForEntity("http://localhost:" + port + "/v1/chat/completions",
+                new HttpEntity<>(Map.of("model", "m-decide",
+                        "messages", List.of(Map.of("role", "user", "content", "hi"))), headers),
+                String.class);
+    }
+
+    @Test
+    @DisplayName("the config-derived default-key limit enforces the same number through the request path - synthesized, no column left standing on the coverage rule")
+    void defaultKeyLimitEnforcesTheSameNumberThroughTheRequestPath() {
+        assertThat(keylessChat().getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(keylessChat().getStatusCode()).isEqualTo(HttpStatus.OK);
+        ResponseEntity<String> third = keylessChat();
+
+        // the configured rpm of two, enforced at the key level the anonymous consumer lives at -
+        // and in the column path's exact shape
+        assertThat(third.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(third.getHeaders().getFirst("X-RateLimit-Dimension")).isEqualTo("rpm");
+        assertThat(third.getHeaders().getFirst("X-RateLimit-Scope")).isEqualTo("key");
+        assertThat(third.getBody()).contains("rate_limit_error");
     }
 
     @Test

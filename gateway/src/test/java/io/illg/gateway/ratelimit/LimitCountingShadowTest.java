@@ -65,7 +65,7 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
         when(executorProvider.getIfAvailable()).thenReturn(executor);
 
         shadow = new LimitCountingShadow(snapshot, props, registryProvider, executorProvider, meters,
-                java.time.Clock.systemUTC(), new PlatformCeilingRules(props));
+                java.time.Clock.systemUTC(), new PlatformCeilingRules(props), noDefaultKey());
         rpm = new RpmDimension(new RateLimiter(), registry, props);
         tpm = new TpmDimension(new RateLimiter(), registry, props);
     }
@@ -87,6 +87,11 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
                 TokenBucketStrategy.bucketKey(new CounterKey(bucketKeyScope,
                         CounterKey.UNQUALIFIED, CounterKey.UNQUALIFIED)), "tokens");
         return capacity - (long) Double.parseDouble(stored);
+    }
+
+    private static DefaultKeyCeilingRules noDefaultKey() {
+        return new DefaultKeyCeilingRules(new io.illg.gateway.tenancy.AuthProperties(null, null),
+                new RateLimitProperties());
     }
 
     private double outcome(String outcome) {
@@ -183,7 +188,7 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
         ObjectProvider<io.illg.gateway.redis.RedisScriptExecutor> executorProvider = mock(ObjectProvider.class);
         when(executorProvider.getIfAvailable()).thenReturn(executor);
         costShadow = new LimitCountingShadow(snapshot, props, registryProvider, executorProvider,
-                meters, fixed, new PlatformCeilingRules(props));
+                meters, fixed, new PlatformCeilingRules(props), noDefaultKey());
         columnBudget = new BudgetDimension(new RateLimiter(), reg, props, mock(BudgetOracle.class));
     }
 
@@ -420,6 +425,11 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
 
     @SuppressWarnings("unchecked")
     private LimitCountingShadow decideShadow(java.time.Clock clock) {
+        return decideShadow(clock, noDefaultKey());
+    }
+
+    @SuppressWarnings("unchecked")
+    private LimitCountingShadow decideShadow(java.time.Clock clock, DefaultKeyCeilingRules defaultKey) {
         RateLimitStrategyRegistry reg = new RateLimitStrategyRegistry(
                 List.of(new TokenBucketStrategy(executor), new FixedWindowStrategy(executor, clock)),
                 "token-bucket");
@@ -428,7 +438,73 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
         ObjectProvider<io.illg.gateway.redis.RedisScriptExecutor> executorProvider = mock(ObjectProvider.class);
         when(executorProvider.getIfAvailable()).thenReturn(executor);
         return new LimitCountingShadow(snapshot, props, registryProvider, executorProvider,
-                meters, clock, new PlatformCeilingRules(props));
+                meters, clock, new PlatformCeilingRules(props), defaultKey);
+    }
+
+    /** The shared anonymous consumer: the ONE bundle with no credential, limits from config. */
+    private static IdentityBundle anonBundle(Integer rpm, Integer tpm, String budgetUsd) {
+        return TestBundles.bundle(null, true, null, null, null,
+                new Limits(rpm, tpm, budgetUsd == null ? null : new BigDecimal(budgetUsd), null),
+                Limits.NONE, Limits.NONE, Limits.NONE, List.of());
+    }
+
+    private static DefaultKeyCeilingRules defaultKeyConfig(Integer rpm, Integer tpm, String budgetUsd) {
+        return new DefaultKeyCeilingRules(new io.illg.gateway.tenancy.AuthProperties(null,
+                new io.illg.gateway.tenancy.AuthProperties.DefaultKey(
+                        budgetUsd == null ? null : new BigDecimal(budgetUsd), rpm, tpm, null)),
+                new RateLimitProperties());
+    }
+
+    @Test
+    @DisplayName("A DEFAULT-KEY REQUEST IS RULE-DECIDED: the anonymous consumer's config caps refuse from the rule side, and never touch an authenticated key")
+    void defaultKeyRequestIsRuleDecided() {
+        ScopePath anonPath = ScopePathShadow.derive(null, null).path();
+        LimitCountingShadow decider = decideShadow(java.time.Clock.systemUTC(),
+                defaultKeyConfig(2, null, null));
+        IdentityBundle anon = anonBundle(2, null, null);
+
+        assertThat(decider.attempt(anon, anonPath, 0, null).wouldRefuse()).isNull();
+        assertThat(decider.attempt(anon, anonPath, 0, null).wouldRefuse()).isNull();
+        LimitCountingShadow.Count third = decider.attempt(anon, anonPath, 0, null);
+        assertThat(third.wouldRefuse())
+                .as("the third keyless request exceeds the configured rpm of two - refused by "
+                        + "the RULE, at the key level the anonymous consumer lives at")
+                .isEqualTo("rpm:key");
+        assertThat(third.coversRate("rpm", "key"))
+                .as("the rules COVER the slot now: the column fallback no longer stands here")
+                .isTrue();
+
+        // an authenticated key NEVER meets the default-key rules
+        LimitCountingShadow.Count authed = decider.attempt(bundle(100, 10_000), orgPath, 0, null);
+        assertThat(authed.wouldRefuse()).isNull();
+        assertThat(authed.coversRate("rpm", "key"))
+                .as("no rule resolved for the authenticated key's slot")
+                .isFalse();
+    }
+
+    @Test
+    @DisplayName("the default-key BUDGET is rule-decided at the configured number - the enforcement pin the wrong-window mutation must redden")
+    void defaultKeyBudgetIsRuleDecided() {
+        ScopePath anonPath = ScopePathShadow.derive(null, null).path();
+        LimitCountingShadow decider = decideShadow(
+                java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC),
+                defaultKeyConfig(null, null, "1.00"));
+        IdentityBundle anon = anonBundle(null, null, "100");   // the COLUMN cap is far looser
+
+        LimitCountingShadow.Count first = decider.attempt(anon, anonPath, 0, new BigDecimal("0.4"));
+        assertThat(first.costVerdict()).isEqualTo(RuleCostVerdict.ADMIT);
+        first.reconcileAndCompare(0, new BigDecimal("0.4"));
+        decider.attempt(anon, anonPath, 0, new BigDecimal("0.4"))
+                .reconcileAndCompare(0, new BigDecimal("0.4"));
+
+        LimitCountingShadow.Count third = decider.attempt(anon, anonPath, 0, new BigDecimal("0.4"));
+        assertThat(third.wouldRefuse())
+                .as("0.8 held + 0.4 exceeds the configured 1.00 - refused by the rule while the "
+                        + "column's 100 would have admitted")
+                .isEqualTo("budget:key");
+        assertThat(third.costVerdict())
+                .as("the gate hears REFUSE, not UNSPOKEN - the rules speak for the default key now")
+                .isEqualTo(RuleCostVerdict.REFUSE);
     }
 
     @Test
