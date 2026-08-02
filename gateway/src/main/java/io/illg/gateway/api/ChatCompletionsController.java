@@ -375,14 +375,14 @@ public class ChatCompletionsController {
             if (gateway != null) {
                 long estPrompt = tokenEstimator.promptEstimate(request);      // counted from message content
                 long estOutput = tokenEstimator.outputEstimate(request);      // max_tokens (512 default)
-                Admission admission = gateway.admit(bundle, estPrompt + estOutput,
-                        costOf(request.model(), estPrompt, estOutput), requestId());
+                BigDecimal estCost = costOf(request.model(), estPrompt, estOutput);
+                Admission admission = gateway.admit(bundle, estPrompt + estOutput, estCost, requestId());
                 if (!admission.allowed()) {
                     throw new RateLimitDeniedException(admission.dimension(), admission.scope(),
                             admission.rpmRemaining(), admission.tpmRemaining());   // 429 (handler sets headers)
                 }
                 lease = admission.lease();                    // reconcile + release after the provider call
-                ruleCount.reserveTokens(estPrompt + estOutput);   // the column reserve's rule-side twin
+                ruleCount.reserve(estPrompt + estOutput, estCost);   // the column reserve's rule-side twin
                 // Emit remaining-quota headers SYNCHRONOUSLY now (reserve-time values), BEFORE any streaming
                 // response commits and regardless of response path — so streaming / cache-hit / replay / sync
                 // all carry them (avoids LiteLLM #27748, where a post-call hook dropped them on streaming).
@@ -494,7 +494,7 @@ public class ChatCompletionsController {
                 lease.reconcile(hit ? 0L : actualTokens(response), cost);   // real usage; zero on a hit
                 reconciled = true;
             }
-            ruleCount.reconcileAndCompare(hit ? 0L : actualTokens(response));
+            ruleCount.reconcileAndCompare(hit ? 0L : actualTokens(response), cost);
             // Recorded whether or not a lease exists (Redis-off runs auth without rate limits) — usage
             // accounting must not depend on the budget backend. Same cost value as the reconcile above.
             recordNewPathUsage(bundle, response, cost, hit, tracing.currentTraceId());
@@ -513,7 +513,7 @@ public class ChatCompletionsController {
                 }
                 lease.release();                           // release fires on success AND error
             }
-            ruleCount.reconcileAndCompare(0);              // idempotent: no-op when already counted
+            ruleCount.reconcileAndCompare(0, BigDecimal.ZERO);   // idempotent: no-op when already counted
         }
     }
 
@@ -783,7 +783,7 @@ public class ChatCompletionsController {
             lease.reconcile(tokens, cost);
             lease.release();
         }
-        ruleCount.reconcileAndCompare(tokens);
+        ruleCount.reconcileAndCompare(tokens, cost);
         recordNewPathUsage(bundle, response, cost, cacheHit, tracing.currentTraceId());
         recordGoldenSpend(cacheHit ? null : outcome, response, cost, cacheHit);   // O-5 $ signal
     }
@@ -1044,7 +1044,7 @@ public class ChatCompletionsController {
                         lease.reconcile(tokens, cost);   // real usage on complete; partial on abort/error
                         lease.release();
                     }
-                    ruleCount.reconcileAndCompare(tokens);
+                    ruleCount.reconcileAndCompare(tokens, cost);
                     // B-3: reconcile the SERVING attempt's budget with the real token tally. On a clean
                     // finish that's the provider's usage; on an abort with no provider usage, tally the
                     // partial stream locally (chars/4) so a truncated stream still charges — never free.

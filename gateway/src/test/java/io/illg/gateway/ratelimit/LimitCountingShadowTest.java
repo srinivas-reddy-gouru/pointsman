@@ -64,7 +64,8 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
         ObjectProvider<io.illg.gateway.redis.RedisScriptExecutor> executorProvider = mock(ObjectProvider.class);
         when(executorProvider.getIfAvailable()).thenReturn(executor);
 
-        shadow = new LimitCountingShadow(snapshot, props, registryProvider, executorProvider, meters);
+        shadow = new LimitCountingShadow(snapshot, props, registryProvider, executorProvider, meters,
+                java.time.Clock.systemUTC());
         rpm = new RpmDimension(new RateLimiter(), registry, props);
         tpm = new TpmDimension(new RateLimiter(), registry, props);
     }
@@ -105,10 +106,10 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
             // the rule side and the column side, same lifecycle, same instants
             LimitCountingShadow.Count count = shadow.attempt(bundle, orgPath);
             rpm.acquire(bundle);
-            count.reserveTokens(500);
+            count.reserve(500, null);
             TpmReservation res = tpm.reserve(bundle, 500);
             res.reconcile(700);                      // the truth is LARGER than the estimate
-            count.reconcileAndCompare(700);
+            count.reconcileAndCompare(700, null);
         }
 
         long ruleRpmUsed = used(LimitCountingShadow.KEY_PREFIX
@@ -140,7 +141,7 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
             for (int i = 0; i < 5; i++) {
                 LimitCountingShadow.Count count = shadow.attempt(bundle, orgPath);
                 rpm.acquire(bundle);
-                count.reconcileAndCompare(0);
+                count.reconcileAndCompare(0, null);
             }
         }).as("five attempts against a budget of two: counted, floored, never refused")
                 .doesNotThrowAnyException();
@@ -163,6 +164,157 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
         assertThat(columnBucket).doesNotContain(LimitCountingShadow.KEY_PREFIX);
     }
 
+    // ── cost: calendar buckets beside the tumbling column budget ──────────────────────────
+
+    /** Mid-month, mid-week, midday UTC: no calendar boundary coincides with the engine's
+     *  epoch-aligned day except the daily-UTC-midnight case, which coincides BY DESIGN. */
+    private static final java.time.Instant MID_MONTH = java.time.Instant.parse("2026-08-15T12:00:00Z");
+
+    private LimitCountingShadow costShadow;
+    private BudgetDimension columnBudget;
+
+    @SuppressWarnings("unchecked")
+    private void costSetUp() {
+        java.time.Clock fixed = java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC);
+        RateLimitStrategyRegistry reg = new RateLimitStrategyRegistry(
+                List.of(new TokenBucketStrategy(executor), new FixedWindowStrategy(executor, fixed)),
+                "token-bucket");
+        ObjectProvider<RateLimitStrategyRegistry> registryProvider = mock(ObjectProvider.class);
+        when(registryProvider.getIfAvailable()).thenReturn(reg);
+        ObjectProvider<io.illg.gateway.redis.RedisScriptExecutor> executorProvider = mock(ObjectProvider.class);
+        when(executorProvider.getIfAvailable()).thenReturn(executor);
+        costShadow = new LimitCountingShadow(snapshot, props, registryProvider, executorProvider,
+                meters, fixed);
+        columnBudget = new BudgetDimension(new RateLimiter(), reg, props, mock(BudgetOracle.class));
+    }
+
+    private static LimitWindow calendarWindow(LimitWindow.Unit unit, Integer day) {
+        return new LimitWindow(LimitWindow.Kind.CALENDAR, 1, unit,
+                new io.illg.gateway.core.limit.CalendarAnchor(
+                        java.time.ZoneId.of("UTC"), java.time.LocalTime.MIDNIGHT, day));
+    }
+
+    private LimitRule orgCostRule(String budget, LimitWindow window) {
+        return new LimitRule(Derivation.limitRuleId("org", "budget", orgId), orgScope,
+                Map.of(), List.of(), LimitAmount.COST, new BigDecimal(budget), window,
+                LimitAction.BLOCK, LimitAttribute.SCOPE, null);
+    }
+
+    private IdentityBundle budgetBundle(String orgBudget) {
+        return TestBundles.bundle(keyId, true, orgId, null, null,
+                Limits.NONE, Limits.NONE, Limits.NONE,
+                new Limits(null, null, new BigDecimal(orgBudget), null), List.of());
+    }
+
+    private String costRuleKey(LimitWindow window) {
+        return LimitCountingShadow.KEY_PREFIX + Derivation.limitRuleId("org", "budget", orgId)
+                + ":" + io.illg.gateway.core.limit.CalendarBucket.of(window, MID_MONTH).id();
+    }
+
+    private long plainValue(String key) {
+        String v = raw.opsForValue().get(key);
+        return v == null ? -1 : Long.parseLong(v);
+    }
+
+    private double detail(String kind) {
+        var c = meters.find(LimitCountingShadow.DETAIL)
+                .tag("metric", "budget").tag("kind", kind).counter();
+        return c == null ? 0 : c.count();
+    }
+
+    @Test
+    @DisplayName("cost: reserved and reconciled lands on the rule counter as it lands on the column counter - and the bucket expires after its period")
+    void costLandsOnBothCountersAlike() {
+        LimitWindow daily = calendarWindow(LimitWindow.Unit.DAY, null);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("100", daily)));
+        costSetUp();
+        IdentityBundle bundle = budgetBundle("100");
+
+        for (int i = 0; i < 3; i++) {
+            // the rule side and the column side, same lifecycle: estimate reserved, truth reconciled
+            LimitCountingShadow.Count count = costShadow.attempt(bundle, orgPath);
+            BudgetReservation res = columnBudget.reserve(bundle, "gpt-4o", "chat", new BigDecimal("0.05"));
+            count.reserve(0, new BigDecimal("0.05"));
+            res.reconcile(new BigDecimal("0.07"));               // the truth is LARGER than the estimate
+            count.reconcileAndCompare(0, new BigDecimal("0.07"));
+        }
+
+        long ruleMicros = plainValue(costRuleKey(daily));
+        long columnMicros = plainValue(FixedWindowStrategy.windowKey(
+                new CounterKey("budget:org=" + orgId, CounterKey.UNQUALIFIED, CounterKey.UNQUALIFIED),
+                MID_MONTH.toEpochMilli() / props.getBudgetWindowMillis()));
+        assertThat(ruleMicros)
+                .as("3 x 70000 micros after reconciliation, both sides")
+                .isEqualTo(210_000).isEqualTo(columnMicros);
+
+        // daily-at-UTC-midnight is the one calendar window whose period IS the engine's epoch-aligned
+        // day, so the totals agree and the periods agree: every comparison lands on agree
+        assertThat(outcome("agree")).isEqualTo(3);
+        assertThat(outcome("diverge")).isZero();
+
+        // the bucket outlives its period - and no longer than period-remaining plus the grace
+        Long ttl = raw.getExpire(costRuleKey(daily), java.util.concurrent.TimeUnit.MILLISECONDS);
+        long remaining = io.illg.gateway.core.limit.CalendarBucket.of(daily, MID_MONTH)
+                .end().toEpochMilli() - MID_MONTH.toEpochMilli();
+        assertThat(ttl)
+                .as("expiry outlives the period by the grace, so late reconciliation still lands")
+                .isGreaterThan(remaining)
+                .isLessThanOrEqualTo(remaining + LimitCountingShadow.BUCKET_GRACE_MILLIS);
+    }
+
+    @Test
+    @DisplayName("cost: a monthly calendar bucket remembers what the engine's tumbling day forgot - divergence classified kind=window, not amount")
+    void monthlyBucketDivergenceIsClassifiedAsWindow() {
+        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("100", monthly)));
+        costSetUp();
+        IdentityBundle bundle = budgetBundle("100");
+
+        // spend from EARLIER IN THE MONTH: inside the rule's calendar period, outside the engine's
+        // tumbling day - the exact thing the flip will change about when a budget resets
+        raw.opsForValue().set(costRuleKey(monthly), "999000");
+
+        LimitCountingShadow.Count count = costShadow.attempt(bundle, orgPath);
+        BudgetReservation res = columnBudget.reserve(bundle, "gpt-4o", "chat", new BigDecimal("0.05"));
+        count.reserve(0, new BigDecimal("0.05"));
+        res.reconcile(new BigDecimal("0.05"));
+        count.reconcileAndCompare(0, new BigDecimal("0.05"));
+
+        assertThat(plainValue(costRuleKey(monthly))).isEqualTo(999_000 + 50_000);
+        assertThat(outcome("diverge")).isEqualTo(1);
+        assertThat(detail("window"))
+                .as("mid-month, the monthly period began Aug 1 while the engine's day began Aug 15 "
+                        + "- the named calendar-vs-tumbling divergence")
+                .isEqualTo(1);
+        assertThat(detail("amount")).as("not a counting bug").isZero();
+    }
+
+    @Test
+    @DisplayName("NOTHING REFUSES: a cost rule driven past its budget throws nothing and keeps counting")
+    void overBudgetCostRuleRefusesNothing() {
+        LimitWindow daily = calendarWindow(LimitWindow.Unit.DAY, null);
+        // the rule's budget is 1 unit = 1,000,000 micros; each request spends 5 units
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", daily)));
+        costSetUp();
+        IdentityBundle bundle = budgetBundle("100");
+
+        assertThatCode(() -> {
+            for (int i = 0; i < 3; i++) {
+                LimitCountingShadow.Count count = costShadow.attempt(bundle, orgPath);
+                BudgetReservation res = columnBudget.reserve(bundle, "gpt-4o", "chat", new BigDecimal("5"));
+                count.reserve(0, new BigDecimal("5"));
+                res.reconcile(new BigDecimal("5"));
+                count.reconcileAndCompare(0, new BigDecimal("5"));
+            }
+        }).as("fifteen units against a budget of one: counted, never refused")
+                .doesNotThrowAnyException();
+
+        assertThat(plainValue(costRuleKey(daily)))
+                .as("the counter kept counting PAST the budget - no floor, no refusal")
+                .isEqualTo(15_000_000L);
+        assertThat(outcome("error")).isZero();
+    }
+
     @Test
     @DisplayName("cost, measured: one full rule-side cycle against local Redis (printed, not asserted)")
     void costMeasured() {
@@ -175,8 +327,8 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
         long start = System.nanoTime();
         for (int i = 0; i < iterations; i++) {
             LimitCountingShadow.Count count = shadow.attempt(bundle, orgPath);
-            count.reserveTokens(500);
-            count.reconcileAndCompare(700);
+            count.reserve(500, null);
+            count.reconcileAndCompare(700, null);
         }
         long perOpMicros = (System.nanoTime() - start) / iterations / 1_000;
         System.out.println("[limit-counts cost] full rule-side cycle (attempt + reserve + "

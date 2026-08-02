@@ -71,8 +71,8 @@ class LimitCountingNeverAffectsRequestTest {
         LimitCountingShadow brokenCountingShadow(LimitRuleSnapshot snapshot, RateLimitProperties props,
                                                  ObjectProvider<RateLimitStrategyRegistry> strategies,
                                                  ObjectProvider<RedisScriptExecutor> redis,
-                                                 MeterRegistry meters) {
-            return new LimitCountingShadow(snapshot, props, strategies, redis, meters) {
+                                                 MeterRegistry meters, java.time.Clock clock) {
+            return new LimitCountingShadow(snapshot, props, strategies, redis, meters, clock) {
                 @Override protected List<LimitCounter> resolveFor(IdentityBundle bundle, ScopePath path) {
                     throw new IllegalStateException("deliberately broken counting");
                 }
