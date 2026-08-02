@@ -14,6 +14,11 @@ import java.util.Objects;
  * budget aggregates across its teams; a team budget is the team's own). Two scopes' per-person
  * rules resolve the SAME person - one counter, the tighter budget (a child tightens, never
  * loosens).
+ *
+ * <p><b>Changing a window starts a fresh counter.</b> The window is part of this identity, so
+ * switching a budget from monthly to weekly abandons the month's accumulated spend and starts
+ * from zero. That follows from the identity rule and is not wrong, but it is surprising, and
+ * nobody in the field documents it - hence this note, where the identity is computed.
  */
 public record CounterIdentity(LimitAmount amount,
                               LimitWindow window,

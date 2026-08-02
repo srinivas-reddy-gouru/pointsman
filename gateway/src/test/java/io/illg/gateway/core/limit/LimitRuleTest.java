@@ -65,6 +65,35 @@ class LimitRuleTest {
     }
 
     @Test
+    @DisplayName("a CALENDAR window below a day is rejected, at every sub-day unit - a wall-clock anchor has no meaning there")
+    void calendarWindowBelowADayIsRejected() {
+        for (LimitWindow.Unit subDay : List.of(LimitWindow.Unit.MINUTE, LimitWindow.Unit.HOUR)) {
+            assertThatThrownBy(() -> new LimitWindow(LimitWindow.Kind.CALENDAR, 15, subDay, ANCHOR))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("day or longer");
+        }
+    }
+
+    @Test
+    @DisplayName("a CALENDAR window of a day or longer is accepted, through YEAR")
+    void calendarWindowOfADayOrLongerIsAccepted() {
+        for (LimitWindow.Unit unit : List.of(LimitWindow.Unit.DAY, LimitWindow.Unit.WEEK,
+                LimitWindow.Unit.MONTH, LimitWindow.Unit.YEAR)) {
+            assertThatCode(() -> new LimitWindow(LimitWindow.Kind.CALENDAR, 1, unit, ANCHOR))
+                    .doesNotThrowAnyException();
+        }
+    }
+
+    @Test
+    @DisplayName("a year-long window is valid, calendar and rolling - annual budget cycles exist in the field")
+    void yearIsAValidLength() {
+        assertThatCode(() -> new LimitWindow(LimitWindow.Kind.CALENDAR, 1, LimitWindow.Unit.YEAR, ANCHOR))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.YEAR, null))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
     @DisplayName("a ROLLING window with an anchor is rejected - one of the two is not what was meant")
     void rollingWindowRejectsAnAnchor() {
         assertThatThrownBy(() -> new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.DAY, ANCHOR))
