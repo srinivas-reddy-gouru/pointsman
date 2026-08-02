@@ -92,12 +92,16 @@ class IdentityFanOutTest {
                 org.mockito.Mockito.mock(IdentityResolver.class),
                 org.mockito.Mockito.mock(io.illg.gateway.registry.ModelRegistry.class),
                 new EffectiveAllowSetCalculator(true),
-                new LimitClamp(orgs, apps, users, new io.illg.gateway.ratelimit.RateLimitProperties()),
+                new LimitClamp(orgs, apps, users, new io.illg.gateway.ratelimit.RateLimitProperties(),
+                        org.mockito.Mockito.mock(io.illg.gateway.core.store.LimitRuleRepository.class)),
                 new io.illg.gateway.retention.RetentionService(
                         org.mockito.Mockito.mock(org.springframework.jdbc.core.JdbcTemplate.class),
                         new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
                         new io.illg.gateway.ratelimit.RateLimitProperties(),
-                        365, 730, 30, 10_000, false, 365, 90, 90, 3650));
+                        365, 730, 30, 10_000, false, 365, 90, 90, 3650),
+                org.mockito.Mockito.mock(io.illg.gateway.core.store.CoreProjector.class),
+                org.mockito.Mockito.mock(io.illg.gateway.core.store.LimitRuleSnapshot.class),
+                org.mockito.Mockito.mock(io.illg.gateway.core.store.LimitRuleRepository.class));
     }
 
     @AfterEach

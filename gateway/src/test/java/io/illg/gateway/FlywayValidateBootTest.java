@@ -58,6 +58,8 @@ class FlywayValidateBootTest {
 
     @Autowired
     JdbcTemplate jdbc;
+    @Autowired
+    io.illg.gateway.core.store.LimitRuleRepository limitRules;
 
     @Autowired
     io.illg.gateway.identity.OrganizationRepository orgs;
@@ -108,7 +110,9 @@ class FlywayValidateBootTest {
                 "28",    // V28 scope IS the row's identity: (scope_id, rule_key) PK, NOT NULL - group rows land
                 "29",    // V29 allowed-models rule retired: identity allow-set is the ONE model-access mechanism
                 "30",    // V30 limit_rules: the limit rule takes shape - stored, read by nothing yet
-                "31");   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
+                "31",
+                "32"    // V32 the limit columns go (rules are the one representation)
+        );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.
         Organization org = admin.createOrganization("boot-proof",
@@ -118,8 +122,13 @@ class FlywayValidateBootTest {
         IdentityBundle bundle = resolver.resolve(issued.rawKey()).orElseThrow();
         assertThat(bundle.active()).isTrue();
         assertThat(bundle.orgId()).isEqualTo(org.getId());
-        assertThat(bundle.keyLimits().budget()).isEqualByComparingTo("0.123456");   // NUMERIC(18,6)
-        assertThat(bundle.orgLimits().budget()).isEqualByComparingTo("12.50");
+        // budgets live as RULES since the columns retired - same numbers, the only source
+        assertThat(limitRules.findById(io.illg.gateway.core.store.Derivation
+                        .limitRuleId("key", "budget", issued.key().getId()))
+                .orElseThrow().toDomain().budget()).isEqualByComparingTo("0.123456");
+        assertThat(limitRules.findById(io.illg.gateway.core.store.Derivation
+                        .limitRuleId("org", "budget", org.getId()))
+                .orElseThrow().toDomain().budget()).isEqualByComparingTo("12.50");
         // TEXT[] + the V11 allow_policy: a populated list resolves as the key level's EXPLICIT set.
         assertThat(bundle.keyAllow()).isEqualTo(new io.illg.gateway.identity.AllowPolicy.Explicit(
                 java.util.Set.of("gpt-4o-mini", "claude-haiku-4-5")));
@@ -222,16 +231,22 @@ class FlywayValidateBootTest {
                 Integer.class);
         assertThat(modelLimitsCols).as("api_keys.model_limits must be dropped (V21)").isZero();
 
-        // The kept-but-reserved budget_window columns carry the V21 comment (a documented inert column
-        // isn't a trap; an undocumented one is).
-        for (String table : java.util.List.of("organizations", "apps", "users")) {
-            String comment = jdbc.queryForObject(
-                    "select col_description(c.oid, a.attnum) from pg_class c "
-                            + "join pg_attribute a on a.attrelid = c.oid "
-                            + "where c.relname = ? and a.attname = 'budget_window'",
-                    String.class, table);
-            assertThat(comment).as("%s.budget_window must be documented reserved", table)
-                    .isNotNull().contains("RESERVED").contains("illg.ratelimit.budget-window-millis");
+        // V32: the limit columns are GONE - rules are the one representation. The V21-era
+        // reserved budget_window comment retired WITH the column; what this now pins is the
+        // schema half of "no production path reads a limit column": there is nothing to read.
+        for (String table : java.util.List.of("organizations", "apps", "users", "api_keys")) {
+            Integer limitCols = jdbc.queryForObject(
+                    "select count(*) from information_schema.columns where table_name = ? "
+                            + "and column_name in ('rpm_limit', 'tpm_limit', 'max_budget', 'budget_window')",
+                    Integer.class, table);
+            assertThat(limitCols).as("%s limit columns must be dropped (V32)", table).isZero();
+            Integer concurrencyCol = jdbc.queryForObject(
+                    "select count(*) from information_schema.columns where table_name = ? "
+                            + "and column_name = 'concurrency_limit'",
+                    Integer.class, table);
+            assertThat(concurrencyCol)
+                    .as("%s.concurrency_limit STAYS - a gauge, no rule form by ruling", table)
+                    .isEqualTo(1);
         }
     }
 }

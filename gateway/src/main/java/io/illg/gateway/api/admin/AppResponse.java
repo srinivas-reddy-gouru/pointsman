@@ -26,22 +26,22 @@ public record AppResponse(
         @JsonProperty("rollup") io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup
 ) {
     /** Single-entity view (create/get) — no list counts, no effective, no rollup. */
-    public static AppResponse from(App app) {
-        return from(app, null, null, null, null);
+    public static AppResponse from(App app, io.illg.gateway.identity.LimitRuleReads.LimitValues own) {
+        return from(app, own, null, null, null, null);
     }
 
     /** List-row view (Slice 2b) — counts + effective limits; no rollup (pre-3c callers). */
-    public static AppResponse from(App app, Long keysCount, Long usersCount,
+    public static AppResponse from(App app, io.illg.gateway.identity.LimitRuleReads.LimitValues own, Long keysCount, Long usersCount,
                                    io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits) {
-        return from(app, keysCount, usersCount, effectiveLimits, null);
+        return from(app, own, keysCount, usersCount, effectiveLimits, null);
     }
 
     /** List-row view (Slice 3c) — counts + effective limits + the rollup spend triple. */
-    public static AppResponse from(App app, Long keysCount, Long usersCount,
+    public static AppResponse from(App app, io.illg.gateway.identity.LimitRuleReads.LimitValues own, Long keysCount, Long usersCount,
                                    io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits,
                                    io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup) {
-        return new AppResponse(app.getId(), app.getOrgId(), app.getName(), app.getMaxBudget(),
-                app.getBudgetWindow(), app.getStatus(), app.getCreatedAt(), keysCount, usersCount,
+        return new AppResponse(app.getId(), app.getOrgId(), app.getName(), own.budget(),
+                own.window(), app.getStatus(), app.getCreatedAt(), keysCount, usersCount,
                 effectiveLimits, rollup);
     }
 }

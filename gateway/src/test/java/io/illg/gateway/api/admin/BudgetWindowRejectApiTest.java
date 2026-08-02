@@ -54,6 +54,8 @@ class BudgetWindowRejectApiTest {
     @LocalServerPort int port;
     @Autowired TestRestTemplate rest;
     @Autowired AdminAccountRepository accounts;
+    @Autowired
+    org.springframework.jdbc.core.JdbcTemplate jdbc;
     @Autowired org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
     @Autowired IdentityAdminService identityAdmin;
     @Autowired OrganizationRepository orgs;
@@ -98,32 +100,42 @@ class BudgetWindowRejectApiTest {
     }
 
     @Test
-    @DisplayName("M-WINDOW-PRESERVED: a stored window value survives a limits save untouched (never written, never nulled)")
+    @DisplayName("M-WINDOW-PRESERVED: a stored window survives a limits save untouched - it lives on the RULE now, and updates re-write it as-is")
     void storedWindowSurvivesALimitsSave() {
-        // A pre-V21 operator-set value (planted directly — the API can no longer write it).
-        Organization org = orgs.findById(orgId).orElseThrow();
-        org.setBudgetWindow(BudgetReset.WEEKLY);
-        orgs.save(org);
-        App app = apps.findById(appId).orElseThrow();
-        app.setBudgetWindow(BudgetReset.DAILY);
-        apps.save(app);
-        User user = users.findById(userId).orElseThrow();
-        user.setBudgetWindow(BudgetReset.MONTHLY);
-        users.save(user);
+        // Plant windows AS RULE WINDOWS (where they live since the columns retired) by writing
+        // budgets first, then re-shaping each rule's stored window directly.
+        assertThat(put("/admin/organizations/" + orgId + "/limits", Map.of("max_budget", 800)).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(put("/admin/apps/" + appId + "/limits", Map.of("max_budget", 80)).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(put("/admin/users/" + userId + "/limits", Map.of("max_budget", 8)).getStatusCode()).isEqualTo(HttpStatus.OK);
+        setRuleWindow("org", orgId, "WEEK", 1);
+        setRuleWindow("app", appId, "DAY", null);
+        setRuleWindow("user", userId, "MONTH", 1);
 
-        // Ordinary limits saves (no window field) — must not touch the stored values.
+        // Ordinary limits saves (no window field) — must not touch the stored windows.
         assertThat(put("/admin/organizations/" + orgId + "/limits", Map.of("max_budget", 900)).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(put("/admin/apps/" + appId + "/limits", Map.of("max_budget", 90)).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(put("/admin/users/" + userId + "/limits", Map.of("max_budget", 9)).getStatusCode()).isEqualTo(HttpStatus.OK);
 
-        assertThat(orgs.findById(orgId).orElseThrow().getBudgetWindow())
-                .as("org window preserved by omission").isEqualTo(BudgetReset.WEEKLY);
-        assertThat(apps.findById(appId).orElseThrow().getBudgetWindow())
-                .as("app window preserved by omission").isEqualTo(BudgetReset.DAILY);
-        assertThat(users.findById(userId).orElseThrow().getBudgetWindow())
-                .as("user window preserved by omission").isEqualTo(BudgetReset.MONTHLY);
+        assertThat(ruleWindowUnit("org", orgId)).as("org window preserved by omission").isEqualTo("WEEK");
+        assertThat(ruleWindowUnit("app", appId)).as("app window preserved by omission").isEqualTo("DAY");
+        assertThat(ruleWindowUnit("user", userId)).as("user window preserved by omission").isEqualTo("MONTH");
         // and the budgets DID change — the save was real, only the window was untouched
-        assertThat(orgs.findById(orgId).orElseThrow().getMaxBudget()).isEqualByComparingTo("900");
+        assertThat(ruleBudget("org", orgId)).isEqualByComparingTo("900");
+    }
+
+    private void setRuleWindow(String level, java.util.UUID rowId, String unit, Integer day) {
+        jdbc.update("update limit_rules set window_unit = ?, anchor_day = ? where id = ?",
+                unit, day, io.illg.gateway.core.store.Derivation.limitRuleId(level, "budget", rowId));
+    }
+
+    private String ruleWindowUnit(String level, java.util.UUID rowId) {
+        return jdbc.queryForObject("select window_unit from limit_rules where id = ?", String.class,
+                io.illg.gateway.core.store.Derivation.limitRuleId(level, "budget", rowId));
+    }
+
+    private java.math.BigDecimal ruleBudget(String level, java.util.UUID rowId) {
+        return jdbc.queryForObject("select budget from limit_rules where id = ?", java.math.BigDecimal.class,
+                io.illg.gateway.core.store.Derivation.limitRuleId(level, "budget", rowId));
     }
 
     private ResponseEntity<Map<String, Object>> put(String path, Map<String, Object> body) {

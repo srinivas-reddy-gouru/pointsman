@@ -48,19 +48,6 @@ public class User {
     @Column
     private String email;
 
-    @Column(name = "rpm_limit")
-    private Integer rpmLimit;
-
-    @Column(name = "tpm_limit")
-    private Integer tpmLimit;
-
-    @Column(name = "max_budget", precision = 18, scale = 6)
-    private BigDecimal maxBudget;
-
-    @Enumerated(EnumType.STRING)
-    @Column(name = "budget_window")
-    private BudgetReset budgetWindow;
-
     @Column(name = "concurrency_limit")
     private Integer concurrencyLimit;
 
@@ -106,14 +93,6 @@ public class User {
     public void setAppId(UUID appId) { this.appId = appId; }
     public String getEmail() { return email; }
     public void setEmail(String email) { this.email = email; }
-    public Integer getRpmLimit() { return rpmLimit; }
-    public void setRpmLimit(Integer rpmLimit) { this.rpmLimit = rpmLimit; }
-    public Integer getTpmLimit() { return tpmLimit; }
-    public void setTpmLimit(Integer tpmLimit) { this.tpmLimit = tpmLimit; }
-    public BigDecimal getMaxBudget() { return maxBudget; }
-    public void setMaxBudget(BigDecimal maxBudget) { this.maxBudget = maxBudget; }
-    public BudgetReset getBudgetWindow() { return budgetWindow; }
-    public void setBudgetWindow(BudgetReset budgetWindow) { this.budgetWindow = budgetWindow; }
     public Integer getConcurrencyLimit() { return concurrencyLimit; }
     public void setConcurrencyLimit(Integer concurrencyLimit) { this.concurrencyLimit = concurrencyLimit; }
     public AccountStatus getStatus() { return status; }

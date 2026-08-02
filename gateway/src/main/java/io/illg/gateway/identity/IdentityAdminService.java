@@ -60,6 +60,9 @@ public class IdentityAdminService {
     private final io.illg.gateway.registry.ModelRegistry modelRegistry;   // dangling-name warnings (REQ-S2-11)
     private final EffectiveAllowSetCalculator allowSetCalculator;         // shadowed-grant preview (one-function rule)
     private final LimitClamp limitClamp;                                  // Slice 2a: the restrict-only write clamp + effective read
+    private final io.illg.gateway.core.store.CoreProjector ruleWriter;    // the columns are gone: limits WRITE AS RULES, nothing else
+    private final io.illg.gateway.core.store.LimitRuleSnapshot ruleSnapshot;
+    private final io.illg.gateway.core.store.LimitRuleRepository limitRules;
     private final RetentionService retention;                             // Retention-b: the ceiling's ONE owner
 
     public IdentityAdminService(OrganizationRepository organizations, AppRepository apps,
@@ -70,7 +73,10 @@ public class IdentityAdminService {
                                 io.illg.gateway.registry.ModelRegistry modelRegistry,
                                 EffectiveAllowSetCalculator allowSetCalculator,
                                 LimitClamp limitClamp,
-                                RetentionService retention) {
+                                RetentionService retention,
+                                io.illg.gateway.core.store.CoreProjector ruleWriter,
+                                io.illg.gateway.core.store.LimitRuleSnapshot ruleSnapshot,
+                                io.illg.gateway.core.store.LimitRuleRepository limitRules) {
         this.organizations = organizations;
         this.apps = apps;
         this.users = users;
@@ -84,6 +90,68 @@ public class IdentityAdminService {
         this.allowSetCalculator = allowSetCalculator;
         this.limitClamp = limitClamp;
         this.retention = retention;
+        this.ruleWriter = ruleWriter;
+        this.ruleSnapshot = ruleSnapshot;
+        this.limitRules = limitRules;
+    }
+
+    // ── the rule write path (the columns are gone) ────────────────────────────────
+    // A limit set through the admin surface produces a RULE and nothing else: the same writer
+    // the dual-write used, now called directly with the requested values, and the engine's
+    // snapshot swaps after the transaction commits (rollback swaps nothing).
+
+    private void reloadRulesAfterCommit() {
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            ruleSnapshot.reload();
+                        }
+                    });
+        } else {
+            ruleSnapshot.reload();
+        }
+    }
+
+    /** The stored window of a level's existing budget rule (updates PRESERVE it - V21: the four
+     *  PUTs reject a window, so an update must not silently move a reset). Null = no rule yet,
+     *  and the writer applies its documented MONTHLY default. */
+    private BudgetReset currentWindowOf(String level, UUID rowId) {
+        return limitRules.findById(io.illg.gateway.core.store.Derivation.limitRuleId(level, "budget", rowId))
+                .map(e -> e.toDomain().window().unit())
+                .map(u -> switch (u) {
+                    case DAY -> BudgetReset.DAILY;
+                    case WEEK -> BudgetReset.WEEKLY;
+                    default -> BudgetReset.MONTHLY;
+                })
+                .orElse(null);
+    }
+
+    private static String windowName(BudgetReset window) {
+        return window == null ? null : window.name();
+    }
+
+    /** A rotation is a NEW SECRET for the SAME contract: the old key's limit RULES copy to the
+     *  fresh key exactly as its allow-list and policy fields do. */
+    private void copyKeyLimitRules(ApiKey old, ApiKey fresh) {
+        Integer rpm = ruleBudgetOf("key", "rpm", old.getId());
+        Integer tpm = ruleBudgetOf("key", "tpm", old.getId());
+        java.math.BigDecimal budget = limitRules
+                .findById(io.illg.gateway.core.store.Derivation.limitRuleId("key", "budget", old.getId()))
+                .map(e -> e.toDomain().budget()).orElse(null);
+        ruleWriter.projectKeyLimits(fresh.getId(), fresh.getScopeId(), fresh.getAppId(),
+                fresh.getOrgId(), rpm, tpm, budget);
+    }
+
+    private java.math.BigDecimal ruleDecimalOf(String level, String kind, UUID rowId) {
+        return limitRules.findById(io.illg.gateway.core.store.Derivation.limitRuleId(level, kind, rowId))
+                .map(e -> e.toDomain().budget()).orElse(null);
+    }
+
+    private Integer ruleBudgetOf(String level, String kind, UUID rowId) {
+        return limitRules.findById(io.illg.gateway.core.store.Derivation.limitRuleId(level, kind, rowId))
+                .map(e -> e.toDomain().budget().intValue()).orElse(null);
     }
 
     /** Per-level limits for a create call ({@code null} field = no limit at that level). */
@@ -119,12 +187,11 @@ public class IdentityAdminService {
         Organization org = new Organization(name);
         LimitSpec l = orNone(limits);
         limitClamp.clamp("organization", l, null, null, null);   // org's only ceiling is the engine global
-        org.setRpmLimit(l.rpm());
-        org.setTpmLimit(l.tpm());
-        org.setMaxBudget(l.budget());
         org.setConcurrencyLimit(l.concurrency());
-        org.setBudgetWindow(l.budgetWindow());
         Organization saved = organizations.save(org);
+        ruleWriter.projectOrganizationLimits(saved.getId(), l.rpm(), l.tpm(), l.budget(),
+                windowName(l.budgetWindow()));
+        reloadRulesAfterCommit();
         auditor.record("org.create", "ORGANIZATION", saved.getId(), detail("name", name));
         return saved;
     }
@@ -267,7 +334,7 @@ public class IdentityAdminService {
         Organization org = requireOrg(orgId);
         Instant monthStart = YearMonth.now(ZoneOffset.UTC).atDay(1).atStartOfDay().toInstant(ZoneOffset.UTC);
         BigDecimal spent = usageEvents.sumCostByOrgIdSince(orgId, monthStart);
-        return new UsageSummary(orgId, org.getName(), spent, org.getMaxBudget(),
+        return new UsageSummary(orgId, org.getName(), spent, ruleDecimalOf("org", "budget", orgId),
                 YearMonth.now(ZoneOffset.UTC).toString());   // e.g. "2026-07"
     }
 
@@ -295,10 +362,10 @@ public class IdentityAdminService {
         LimitSpec l = orNone(limits);
         rejectPerLevelWindow(l);                                  // V21: reserved, never written
         limitClamp.clamp("organization", l, null, null, null);   // ceiling: engine global only
-        org.setRpmLimit(l.rpm());
-        org.setTpmLimit(l.tpm());
-        org.setMaxBudget(l.budget());
         org.setConcurrencyLimit(l.concurrency());
+        ruleWriter.projectOrganizationLimits(orgId, l.rpm(), l.tpm(), l.budget(),
+                windowName(currentWindowOf("org", orgId)));
+        reloadRulesAfterCommit();
         organizations.save(org);
         invalidateAfterCommit(apiKeys.findKeyHashesByOrgId(orgId));
         auditor.record("org.update_limits", "ORGANIZATION", orgId, limitsDetail(l));
@@ -356,12 +423,11 @@ public class IdentityAdminService {
         App app = new App(name, orgId);
         LimitSpec l = orNone(limits);
         limitClamp.clamp("app", l, null, null, orgId);           // ceiling: org → global
-        app.setRpmLimit(l.rpm());
-        app.setTpmLimit(l.tpm());
-        app.setMaxBudget(l.budget());
         app.setConcurrencyLimit(l.concurrency());
-        app.setBudgetWindow(l.budgetWindow());
         App saved = apps.save(app);
+        ruleWriter.projectAppLimits(saved.getId(), l.rpm(), l.tpm(), l.budget(),
+                windowName(l.budgetWindow()));
+        reloadRulesAfterCommit();
         auditor.record("app.create", "APP", saved.getId(), detail("name", name, "org_id", str(orgId)));
         return saved;
     }
@@ -385,10 +451,10 @@ public class IdentityAdminService {
         LimitSpec l = orNone(limits);
         rejectPerLevelWindow(l);                                  // V21: reserved, never written
         limitClamp.clamp("app " + app.getName(), l, null, null, app.getOrgId());   // ceiling: org → global
-        app.setRpmLimit(l.rpm());
-        app.setTpmLimit(l.tpm());
-        app.setMaxBudget(l.budget());
         app.setConcurrencyLimit(l.concurrency());
+        ruleWriter.projectAppLimits(appId, l.rpm(), l.tpm(), l.budget(),
+                windowName(currentWindowOf("app", appId)));
+        reloadRulesAfterCommit();
         apps.save(app);
         invalidateAfterCommit(apiKeys.findKeyHashesByAppId(appId));
         auditor.record("app.update_limits", "APP", appId, limitsDetail(l));
@@ -424,12 +490,11 @@ public class IdentityAdminService {
         User user = new User(email, orgId, appId);
         LimitSpec l = orNone(limits);
         limitClamp.clamp("user", l, null, appId, orgId);         // ceiling: app? → org → global (chain resolved above)
-        user.setRpmLimit(l.rpm());
-        user.setTpmLimit(l.tpm());
-        user.setMaxBudget(l.budget());
         user.setConcurrencyLimit(l.concurrency());
-        user.setBudgetWindow(l.budgetWindow());
         User saved = users.save(user);
+        ruleWriter.projectUserLimits(saved.getId(), orgId, appId, l.rpm(), l.tpm(), l.budget(),
+                windowName(l.budgetWindow()));
+        reloadRulesAfterCommit();
         auditor.record("user.create", "USER",
                 saved.getId(), detail("email", email, "org_id", str(orgId), "app_id", str(appId)));
         return saved;
@@ -454,10 +519,10 @@ public class IdentityAdminService {
         LimitSpec l = orNone(limits);
         rejectPerLevelWindow(l);                                  // V21: reserved, never written
         limitClamp.clamp("user " + user.getEmail(), l, null, user.getAppId(), user.getOrgId());   // ceiling: app? → org → global
-        user.setRpmLimit(l.rpm());
-        user.setTpmLimit(l.tpm());
-        user.setMaxBudget(l.budget());
         user.setConcurrencyLimit(l.concurrency());
+        ruleWriter.projectUserLimits(userId, user.getOrgId(), user.getAppId(),
+                l.rpm(), l.tpm(), l.budget(), windowName(currentWindowOf("user", userId)));
+        reloadRulesAfterCommit();
         users.save(user);
         invalidateAfterCommit(apiKeys.findKeyHashesByUserId(userId));
         auditor.record("user.update_limits", "USER", userId, limitsDetail(l));
@@ -515,9 +580,6 @@ public class IdentityAdminService {
         key.setOrgId(orgId);
         LimitSpec o = orNone(spec.overrides());
         limitClamp.clamp("key", o, userId, appId, orgId);        // ceiling: user? → app? → org → global (chain resolved above)
-        key.setRpmLimit(o.rpm());
-        key.setTpmLimit(o.tpm());
-        key.setMaxBudget(o.budget());
         key.setConcurrencyLimit(o.concurrency());
         key.setAllowedModels(spec.allowedModels());
         // D-S2-2 semantics at issue time: a populated list is a real restriction (EXPLICIT);
@@ -527,6 +589,9 @@ public class IdentityAdminService {
         key.setDefaultModel(spec.defaultModel());
         key.setExpiresAt(spec.expiresAt());
         apiKeys.save(key);
+        ruleWriter.projectKeyLimits(key.getId(), key.getScopeId(), key.getAppId(), key.getOrgId(),
+                o.rpm(), o.tpm(), o.budget());
+        reloadRulesAfterCommit();
         auditor.record("key.issue", "API_KEY", key.getId(), detail("label", spec.label(),
                 "key_prefix", gen.keyPrefix(), "org_id", str(orgId), "app_id", str(appId),
                 "user_id", str(userId)));
@@ -565,9 +630,6 @@ public class IdentityAdminService {
         fresh.setUserId(old.getUserId());
         fresh.setAppId(old.getAppId());
         fresh.setOrgId(old.getOrgId());
-        fresh.setRpmLimit(old.getRpmLimit());
-        fresh.setTpmLimit(old.getTpmLimit());
-        fresh.setMaxBudget(old.getMaxBudget());
         fresh.setConcurrencyLimit(old.getConcurrencyLimit());
         fresh.setAllowedModels(old.getAllowedModels());
         // V11 policy fields are part of the key's contract â a rotation is a NEW SECRET for the
@@ -580,6 +642,8 @@ public class IdentityAdminService {
         fresh.setFallbackMode(old.getFallbackMode());
         fresh.setRoutePreference(old.getRoutePreference());
         apiKeys.save(fresh);
+        copyKeyLimitRules(old, fresh);
+        reloadRulesAfterCommit();
 
         Instant graceEnd = Instant.now().plus(grace);
         old.setExpiresAt(graceEnd);
@@ -649,12 +713,11 @@ public class IdentityAdminService {
         ApiKey key = requireKey(keyId);
         LimitSpec l = orNone(limits);
         rejectPerLevelWindow(l);                                  // V21: a key never had a window column
-        limitClamp.clamp("key", l, key.getUserId(), key.getAppId(), key.getOrgId());   // ceiling: user? → app? → org → global
-        key.setRpmLimit(l.rpm());
-        key.setTpmLimit(l.tpm());
-        key.setMaxBudget(l.budget());
+        limitClamp.clamp("key", l, key.getUserId(), key.getAppId(), key.getOrgId());   // ceiling: user? -> app? -> org -> global
         key.setConcurrencyLimit(l.concurrency());
-        // (No budget-window column on the key â the window comes from a parent at enforcement time.)
+        ruleWriter.projectKeyLimits(keyId, key.getScopeId(), key.getAppId(), key.getOrgId(),
+                l.rpm(), l.tpm(), l.budget());
+        reloadRulesAfterCommit();
         apiKeys.save(key);
         invalidateAfterCommit(List.of(key.getKeyHash()));
         auditor.record("key.update_limits", "API_KEY", keyId, limitsDetail(l));
@@ -926,7 +989,7 @@ public class IdentityAdminService {
     @Transactional(readOnly = true)
     public LimitClamp.EffectiveLimits effectiveOrgLimits(UUID orgId) {
         Organization o = requireOrg(orgId);
-        return limitClamp.effectiveFor(own(o.getRpmLimit(), o.getTpmLimit(), o.getMaxBudget(), o.getConcurrencyLimit()),
+        return limitClamp.effectiveFor(ownOf("org", orgId, o.getConcurrencyLimit()),
                 null, null, null);
     }
 
@@ -934,7 +997,7 @@ public class IdentityAdminService {
     @Transactional(readOnly = true)
     public LimitClamp.EffectiveLimits effectiveAppLimits(UUID appId) {
         App a = requireApp(appId);
-        return limitClamp.effectiveFor(own(a.getRpmLimit(), a.getTpmLimit(), a.getMaxBudget(), a.getConcurrencyLimit()),
+        return limitClamp.effectiveFor(ownOf("app", appId, a.getConcurrencyLimit()),
                 null, null, a.getOrgId());
     }
 
@@ -942,7 +1005,7 @@ public class IdentityAdminService {
     @Transactional(readOnly = true)
     public LimitClamp.EffectiveLimits effectiveUserLimits(UUID userId) {
         User u = requireUser(userId);
-        return limitClamp.effectiveFor(own(u.getRpmLimit(), u.getTpmLimit(), u.getMaxBudget(), u.getConcurrencyLimit()),
+        return limitClamp.effectiveFor(ownOf("user", userId, u.getConcurrencyLimit()),
                 null, u.getAppId(), u.getOrgId());
     }
 
@@ -950,8 +1013,15 @@ public class IdentityAdminService {
     @Transactional(readOnly = true)
     public LimitClamp.EffectiveLimits effectiveKeyLimits(UUID keyId) {
         ApiKey k = requireKey(keyId);
-        return limitClamp.effectiveFor(own(k.getRpmLimit(), k.getTpmLimit(), k.getMaxBudget(), k.getConcurrencyLimit()),
+        return limitClamp.effectiveFor(ownOf("key", keyId, k.getConcurrencyLimit()),
                 k.getUserId(), k.getAppId(), k.getOrgId());
+    }
+
+    /** A node's own limits as a spec - the values now READ FROM ITS RULES (the only place they
+     *  live), concurrency from its surviving column. */
+    private LimitSpec ownOf(String level, UUID rowId, Integer concurrency) {
+        return new LimitSpec(ruleBudgetOf(level, "rpm", rowId), ruleBudgetOf(level, "tpm", rowId),
+                ruleDecimalOf(level, "budget", rowId), concurrency, null);
     }
 
     /** A node's own limits as a spec (budget window is not part of the magnitude resolution). */

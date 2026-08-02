@@ -88,8 +88,8 @@ class IdentityResolverTest {
     // 1. D3 — authoritative-on-key: the bundle uses the key's stored org_id, NOT the user's org_id.
     @Test
     void buildsBundleFromKeyIdsNotDerivedFromUser() {
-        Organization orgA = orgs.save(orgWithRpm("A", 100));
-        Organization orgB = orgs.save(orgWithRpm("B", 999));
+        Organization orgA = orgs.save(orgWithConcurrency("A", 100));
+        Organization orgB = orgs.save(orgWithConcurrency("B", 999));
         User user = users.save(new User("u@x.com", orgA.getId(), null));   // user belongs to orgA
 
         ApiKey key = new ApiKey("h-d3", "p");
@@ -101,7 +101,7 @@ class IdentityResolverTest {
         IdentityBundle bundle = resolver.buildBundle(reload(key));
 
         assertThat(bundle.orgId()).isEqualTo(orgB.getId());        // from the key, not the user's orgA
-        assertThat(bundle.orgLimits().rpm()).isEqualTo(999);       // orgB's limit, not orgA's 100
+        assertThat(bundle.orgLimits().concurrency()).isEqualTo(999);   // orgB's limit, not orgA's 100
         assertThat(bundle.userId()).isEqualTo(user.getId());
         assertThat(bundle.active()).isTrue();
     }
@@ -109,9 +109,9 @@ class IdentityResolverTest {
     // 1b. A service-account key (only app_id/org_id, no user) resolves through the identical path.
     @Test
     void serviceAccountKeyWithoutUserResolvesIdentically() {
-        Organization org = orgs.save(orgWithRpm("Org", 1000));
+        Organization org = orgs.save(orgWithConcurrency("Org", 1000));
         App app = new App("App", org.getId());
-        app.setRpmLimit(500);
+        app.setConcurrencyLimit(500);
         apps.saveAndFlush(app);
 
         ApiKey key = new ApiKey("h-svc", "p");
@@ -124,15 +124,15 @@ class IdentityResolverTest {
 
         assertThat(bundle.userId()).isNull();
         assertThat(bundle.userLimits()).isEqualTo(IdentityBundle.Limits.NONE);
-        assertThat(bundle.appLimits().rpm()).isEqualTo(500);
-        assertThat(bundle.orgLimits().rpm()).isEqualTo(1000);
+        assertThat(bundle.appLimits().concurrency()).isEqualTo(500);
+        assertThat(bundle.orgLimits().concurrency()).isEqualTo(1000);
         assertThat(bundle.active()).isTrue();
     }
 
     // 2. A suspended parent makes the identity inactive — fail closed.
     @Test
     void suspendedParentFailsClosed() {
-        Organization org = orgs.save(orgWithRpm("Org", 1000));
+        Organization org = orgs.save(orgWithConcurrency("Org", 1000));
         ApiKey key = new ApiKey("h-susp", "p");
         key.setOrgId(org.getId());
         apiKeys.saveAndFlush(key);
@@ -164,7 +164,7 @@ class IdentityResolverTest {
     // 4. Pub/sub invalidation evicts another instance's L1 (where stale-revocation bugs hide).
     @Test
     void pubSubEvictionPropagatesAcrossInstances() throws Exception {
-        Organization org = orgs.save(orgWithRpm("Org", 1000));
+        Organization org = orgs.save(orgWithConcurrency("Org", 1000));
         ApiKeyFactory.GeneratedKey gk = keyFactory.newKey();
         String sha = keyFactory.hash(gk.rawKey());
         ApiKey key = new ApiKey(sha, gk.keyPrefix());
@@ -214,7 +214,7 @@ class IdentityResolverTest {
     // Confirmation 1: a Redis *error* (not just Redis absent) fails open to empty → resolve via Postgres.
     @Test
     void resolvesViaPostgresWhenRedisErrors() {
-        Organization org = orgs.save(orgWithRpm("Org", 1000));
+        Organization org = orgs.save(orgWithConcurrency("Org", 1000));
         ApiKeyFactory.GeneratedKey gk = keyFactory.newKey();
         ApiKey key = new ApiKey(keyFactory.hash(gk.rawKey()), gk.keyPrefix());
         key.setOrgId(org.getId());
@@ -236,9 +236,11 @@ class IdentityResolverTest {
         }
     }
 
-    private Organization orgWithRpm(String name, int rpm) {
+    /** The limit columns retired with the dual-write - CONCURRENCY is the one column-backed
+     *  limit left, so it now plays the level-marker role rpm played in these fixtures. */
+    private Organization orgWithConcurrency(String name, int concurrency) {
         Organization o = new Organization(name);
-        o.setRpmLimit(rpm);
+        o.setConcurrencyLimit(concurrency);
         return o;
     }
 

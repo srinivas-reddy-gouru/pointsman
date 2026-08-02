@@ -118,7 +118,7 @@ class RateLimitHeadersAndBodyIsolationTest {
         // for a key's limits - so these pins assert the real (and only) enforcement mechanism.
         when(identityResolver.resolve(anyString())).thenAnswer(inv -> {
             UUID keyId = UUID.nameUUIDFromBytes(((String) inv.getArgument(0)).getBytes());
-            return Optional.of(io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null, new IdentityBundle.Limits(3, 10_000, null, null), IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of()));
+            return Optional.of(io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null, new IdentityBundle.Limits(null), IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of()));
         });
         for (String bearer : List.of("sync-decrement", "stream-headers", "in-primary", "in-fallback", "one-counter")) {
             seedKeyRules(UUID.nameUUIDFromBytes(bearer.getBytes()));

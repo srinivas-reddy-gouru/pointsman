@@ -90,7 +90,6 @@ public class CoreDualWriteListener {
                     membership.getId(), membership.getAccountId(), membership.getWorkspaceId(),
                     membership.getWorkspaceRole().name(), membership.getCreatedAt());
         }
-        projectLimits(projector, entity);
     }
 
     @PostUpdate
@@ -102,7 +101,6 @@ public class CoreDualWriteListener {
         if (entity instanceof AdminAccount account) {
             projector.accountEnabledChanged(account.getId(), account.isEnabled(), Instant.now());
         }
-        projectLimits(projector, entity);
     }
 
     @PostRemove
@@ -125,28 +123,10 @@ public class CoreDualWriteListener {
         }
     }
 
-    /** The limits arc's dual-write: every persist/update re-projects the row's limit columns
-     *  (V31's runtime twin). Concurrency is deliberately absent - it does not project. */
-    private static void projectLimits(CoreProjector projector, Object entity) {
-        if (entity instanceof Organization org) {
-            projector.projectOrganizationLimits(org.getId(), org.getRpmLimit(), org.getTpmLimit(),
-                    org.getMaxBudget(), windowName(org.getBudgetWindow()));
-        } else if (entity instanceof App app) {
-            projector.projectAppLimits(app.getId(), app.getRpmLimit(), app.getTpmLimit(),
-                    app.getMaxBudget(), windowName(app.getBudgetWindow()));
-        } else if (entity instanceof User user) {
-            projector.projectUserLimits(user.getId(), user.getOrgId(), user.getAppId(),
-                    user.getRpmLimit(), user.getTpmLimit(), user.getMaxBudget(),
-                    windowName(user.getBudgetWindow()));
-        } else if (entity instanceof ApiKey key) {
-            projector.projectKeyLimits(key.getId(), key.getScopeId(), key.getAppId(), key.getOrgId(),
-                    key.getRpmLimit(), key.getTpmLimit(), key.getMaxBudget());
-        }
-    }
-
-    private static String windowName(BudgetReset window) {
-        return window == null ? null : window.name();
-    }
+    // The limit dual-write is GONE: with the columns retired there is one representation, and
+    // the admin write path writes the rules itself. What REMAINS here is entity-lifecycle
+    // hygiene: an entity's removal still takes its rules with it (removeLimitRules above), so a
+    // deleted org cannot leave phantom counters enforcing for nobody.
 
     private CoreProjector projector() {
         return projectorProvider == null ? null : projectorProvider.getIfAvailable();

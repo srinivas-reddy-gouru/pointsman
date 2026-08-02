@@ -36,22 +36,22 @@ public record HierarchyUserResponse(
         @JsonProperty("rollup") io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup
 ) {
     /** Single-entity view (create/get) — no list count, no effective, no rollup. */
-    public static HierarchyUserResponse from(User u) {
-        return from(u, null, null, null);
+    public static HierarchyUserResponse from(User u, io.illg.gateway.identity.LimitRuleReads.LimitValues own) {
+        return from(u, own, null, null, null);
     }
 
     /** List-row view (Slice 2b) — keys count + effective limits; no rollup (pre-3c callers). */
-    public static HierarchyUserResponse from(User u, Long keysCount,
+    public static HierarchyUserResponse from(User u, io.illg.gateway.identity.LimitRuleReads.LimitValues own, Long keysCount,
                                              io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits) {
-        return from(u, keysCount, effectiveLimits, null);
+        return from(u, own, keysCount, effectiveLimits, null);
     }
 
     /** List-row view (Slice 3c) — keys count + effective limits + the rollup spend triple. */
-    public static HierarchyUserResponse from(User u, Long keysCount,
+    public static HierarchyUserResponse from(User u, io.illg.gateway.identity.LimitRuleReads.LimitValues own, Long keysCount,
                                              io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits,
                                              io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup) {
         return new HierarchyUserResponse(u.getId(), u.getOrgId(), u.getAppId(), u.getEmail(),
-                u.getStatus(), u.getCreatedAt(), u.getRpmLimit(), u.getTpmLimit(), u.getMaxBudget(),
-                u.getConcurrencyLimit(), u.getBudgetWindow(), keysCount, effectiveLimits, rollup);
+                u.getStatus(), u.getCreatedAt(), own.rpm(), own.tpm(), own.budget(),
+                u.getConcurrencyLimit(), own.window(), keysCount, effectiveLimits, rollup);
     }
 }

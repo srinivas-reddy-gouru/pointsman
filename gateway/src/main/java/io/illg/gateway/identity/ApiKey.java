@@ -90,15 +90,6 @@ public class ApiKey {
     @Column(name = "scope_id")
     private UUID scopeId;
 
-    @Column(name = "rpm_limit")
-    private Integer rpmLimit;
-
-    @Column(name = "tpm_limit")
-    private Integer tpmLimit;
-
-    @Column(name = "max_budget", precision = 18, scale = 6)
-    private BigDecimal maxBudget;
-
     @Column(name = "concurrency_limit")
     private Integer concurrencyLimit;
 
@@ -194,12 +185,6 @@ public class ApiKey {
     public UUID getOrgId() { return orgId; }
     public UUID getScopeId() { return scopeId; }
     public void setOrgId(UUID orgId) { this.orgId = orgId; }
-    public Integer getRpmLimit() { return rpmLimit; }
-    public void setRpmLimit(Integer rpmLimit) { this.rpmLimit = rpmLimit; }
-    public Integer getTpmLimit() { return tpmLimit; }
-    public void setTpmLimit(Integer tpmLimit) { this.tpmLimit = tpmLimit; }
-    public BigDecimal getMaxBudget() { return maxBudget; }
-    public void setMaxBudget(BigDecimal maxBudget) { this.maxBudget = maxBudget; }
     public Integer getConcurrencyLimit() { return concurrencyLimit; }
     public void setConcurrencyLimit(Integer concurrencyLimit) { this.concurrencyLimit = concurrencyLimit; }
     public List<String> getAllowedModels() { return allowedModels; }

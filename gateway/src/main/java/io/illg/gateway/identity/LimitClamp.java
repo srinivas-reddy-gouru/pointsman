@@ -53,13 +53,31 @@ public class LimitClamp {
     private final AppRepository apps;
     private final UserRepository users;
     private final RateLimitProperties props;
+    private final io.illg.gateway.core.store.LimitRuleRepository limitRules;
 
     public LimitClamp(OrganizationRepository organizations, AppRepository apps, UserRepository users,
-                      RateLimitProperties props) {
+                      RateLimitProperties props,
+                      io.illg.gateway.core.store.LimitRuleRepository limitRules) {
         this.organizations = organizations;
         this.apps = apps;
         this.users = users;
         this.props = props;
+        this.limitRules = limitRules;
+    }
+
+    /** One ancestor's caps, re-sourced: rpm/tpm/budget from its RULE rows (the only place they
+     *  live since the columns retired), concurrency from its surviving column. The fold and
+     *  tighterOf composition above them are UNCHANGED - the clamp reuses its own min-wins
+     *  machinery; nothing is duplicated. */
+    private Level levelOf(String type, String name, java.util.UUID rowId, Integer concurrency) {
+        return new Level(type, name,
+                ruleCap(type, "rpm", rowId), ruleCap(type, "tpm", rowId),
+                ruleCap(type, "budget", rowId), bd(concurrency));
+    }
+
+    private BigDecimal ruleCap(String level, String kind, java.util.UUID rowId) {
+        return limitRules.findById(io.illg.gateway.core.store.Derivation.limitRuleId(level, kind, rowId))
+                .map(e -> e.toDomain().budget()).orElse(null);
     }
 
     /** One metric's ceiling: the tightest positive ancestor cap and which level set it ({@code value}
@@ -177,16 +195,16 @@ public class LimitClamp {
     public Ceilings ceilingFrom(User parentUser, App parentApp, Organization parentOrg) {
         List<Level> levels = new ArrayList<>(4);
         if (parentUser != null) {
-            levels.add(new Level("user", parentUser.getEmail(), bd(parentUser.getRpmLimit()),
-                    bd(parentUser.getTpmLimit()), parentUser.getMaxBudget(), bd(parentUser.getConcurrencyLimit())));
+            levels.add(levelOf("user", parentUser.getEmail(), parentUser.getId(),
+                    parentUser.getConcurrencyLimit()));
         }
         if (parentApp != null) {
-            levels.add(new Level("app", parentApp.getName(), bd(parentApp.getRpmLimit()),
-                    bd(parentApp.getTpmLimit()), parentApp.getMaxBudget(), bd(parentApp.getConcurrencyLimit())));
+            levels.add(levelOf("app", parentApp.getName(), parentApp.getId(),
+                    parentApp.getConcurrencyLimit()));
         }
         if (parentOrg != null) {
-            levels.add(new Level("org", parentOrg.getName(), bd(parentOrg.getRpmLimit()),
-                    bd(parentOrg.getTpmLimit()), parentOrg.getMaxBudget(), bd(parentOrg.getConcurrencyLimit())));
+            levels.add(levelOf("org", parentOrg.getName(), parentOrg.getId(),
+                    parentOrg.getConcurrencyLimit()));
         }
         levels.add(globalLevel());
         return foldAll(levels);
@@ -223,16 +241,16 @@ public class LimitClamp {
     private List<Level> ancestors(java.util.UUID parentUserId, java.util.UUID parentAppId, java.util.UUID parentOrgId) {
         List<Level> levels = new ArrayList<>(4);
         if (parentUserId != null) {
-            users.findById(parentUserId).ifPresent(u -> levels.add(new Level("user", u.getEmail(),
-                    bd(u.getRpmLimit()), bd(u.getTpmLimit()), u.getMaxBudget(), bd(u.getConcurrencyLimit()))));
+            users.findById(parentUserId).ifPresent(u -> levels.add(
+                    levelOf("user", u.getEmail(), u.getId(), u.getConcurrencyLimit())));
         }
         if (parentAppId != null) {
-            apps.findById(parentAppId).ifPresent(a -> levels.add(new Level("app", a.getName(),
-                    bd(a.getRpmLimit()), bd(a.getTpmLimit()), a.getMaxBudget(), bd(a.getConcurrencyLimit()))));
+            apps.findById(parentAppId).ifPresent(a -> levels.add(
+                    levelOf("app", a.getName(), a.getId(), a.getConcurrencyLimit())));
         }
         if (parentOrgId != null) {
-            organizations.findById(parentOrgId).ifPresent(o -> levels.add(new Level("org", o.getName(),
-                    bd(o.getRpmLimit()), bd(o.getTpmLimit()), o.getMaxBudget(), bd(o.getConcurrencyLimit()))));
+            organizations.findById(parentOrgId).ifPresent(o -> levels.add(
+                    levelOf("org", o.getName(), o.getId(), o.getConcurrencyLimit())));
         }
         // engine-global is the top of every chain (null caps = no global scope, harmlessly skipped)
         levels.add(globalLevel());

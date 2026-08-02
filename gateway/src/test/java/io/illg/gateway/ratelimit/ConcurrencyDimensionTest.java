@@ -126,6 +126,6 @@ class ConcurrencyDimensionTest extends AbstractRedisStrategyTest {
     }
 
     private static Limits conc(int concurrency) {
-        return new Limits(null, null, null, concurrency);
+        return new Limits(concurrency);
     }
 }

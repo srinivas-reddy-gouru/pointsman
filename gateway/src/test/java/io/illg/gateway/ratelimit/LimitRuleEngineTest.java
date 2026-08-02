@@ -87,7 +87,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
 
     private IdentityBundle bundle(int rpmLimit, int tpmLimit) {
         return TestBundles.bundle(keyId, true, orgId, null, null,
-                Limits.NONE, Limits.NONE, Limits.NONE, new Limits(rpmLimit, tpmLimit, null, null), List.of());
+                Limits.NONE, Limits.NONE, Limits.NONE, new Limits(null), List.of());
     }
 
     /** The shared anonymous consumer: the ONE bundle with no credential. */
@@ -210,7 +210,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
                     ruleAt(org, "rpm", LimitAmount.REQUESTS, "100"),
                     ruleAt(org, "tpm", LimitAmount.TOKENS, "500")));
             IdentityBundle bundle = TestBundles.bundle(keyId, true, org, null, null,
-                    Limits.NONE, Limits.NONE, Limits.NONE, new Limits(100, 10_000, null, null), List.of());
+                    Limits.NONE, Limits.NONE, Limits.NONE, new Limits(null), List.of());
 
             var barrier = new java.util.concurrent.CyclicBarrier(2);
             String[] refused = new String[2];

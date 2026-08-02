@@ -180,6 +180,40 @@ class RulesDecideTest {
     }
 
     @Test
+    @DisplayName("A LIMIT SET THROUGH THE ADMIN SURFACE ENFORCES AT ITS NUMBER through the request path - the write produced a rule, and nothing else exists to enforce")
+    void adminWrittenLimitEnforcesAtItsNumber() {
+        var org = admin.createOrganization("org-" + UUID.randomUUID(),
+                new IdentityAdminService.LimitSpec(2, null, null, null, null));
+        var issued = admin.issueKey(new IdentityAdminService.KeySpec("plain-key", null, null,
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+        String key = issued.rawKey();
+
+        assertThat(chat(key).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(chat(key).getStatusCode()).isEqualTo(HttpStatus.OK);
+        ResponseEntity<String> third = chat(key);
+        assertThat(third.getStatusCode())
+                .as("the admin-written 2 IS the enforced 2 - no tightening, no seeding, just the write")
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(third.getHeaders().getFirst("X-RateLimit-Dimension")).isEqualTo("rpm");
+    }
+
+    @Test
+    @DisplayName("an admin-written BUDGET enforces through the request path - the wrong-window mutation must redden this")
+    void adminWrittenBudgetEnforcesThroughTheRequestPath() {
+        var org = admin.createOrganization("org-" + UUID.randomUUID(),
+                new IdentityAdminService.LimitSpec(null, null, new BigDecimal("0.15"), null, null));
+        var issued = admin.issueKey(new IdentityAdminService.KeySpec("budget-key", null, null,
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+
+        ResponseEntity<String> refused = chat(issued.rawKey());
+        assertThat(refused.getStatusCode())
+                .as("the estimate (~$0.52 at $1/1k) exceeds the admin-written $0.15 - refused by "
+                        + "the rule the write produced")
+                .isEqualTo(HttpStatus.PAYMENT_REQUIRED);
+        assertThat(refused.getBody()).contains("budget_exhausted");
+    }
+
+    @Test
     @DisplayName("the config-derived default-key limit enforces the same number through the request path - synthesized, no column left standing on the coverage rule")
     void defaultKeyLimitEnforcesTheSameNumberThroughTheRequestPath() {
         // rate remaining UNCHANGED BY VALUE: the rule's number is the same arithmetic the column

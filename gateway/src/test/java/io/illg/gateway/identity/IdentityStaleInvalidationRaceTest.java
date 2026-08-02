@@ -84,7 +84,6 @@ class IdentityStaleInvalidationRaceTest {
         ApiKey key = new ApiKey(sha, gk.keyPrefix());
         key.setOrgId(orgId);
         Organization org = new Organization("Org");
-        org.setRpmLimit(1_000);
         when(apiKeys.findByKeyHash(sha)).thenReturn(Optional.of(key));
         when(orgs.findById(orgId)).thenReturn(Optional.of(org));
 

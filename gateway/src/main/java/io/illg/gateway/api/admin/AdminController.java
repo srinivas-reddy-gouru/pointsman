@@ -68,6 +68,7 @@ public class AdminController {
     private final AdminAuditEventRepository audits;
     private final io.illg.gateway.identity.ApiKeyRepository apiKeys;
     private final io.illg.gateway.identity.LimitClamp limitClamp;
+    private final io.illg.gateway.identity.LimitRuleReads limitReads;   // the DTOs' limit values, from rules
     private final io.illg.gateway.tenancy.BudgetRollupReader rollupReader;
     private final io.illg.gateway.retention.RetentionService retention;
     private final ControlPlaneAuthz authz;
@@ -76,6 +77,7 @@ public class AdminController {
     public AdminController(IdentityAdminService identityAdmin, AdminAccountService accounts,
                            AdminAuditEventRepository audits, io.illg.gateway.identity.ApiKeyRepository apiKeys,
                            io.illg.gateway.identity.LimitClamp limitClamp,
+                           io.illg.gateway.identity.LimitRuleReads limitReads,
                            io.illg.gateway.tenancy.BudgetRollupReader rollupReader,
                            io.illg.gateway.retention.RetentionService retention,
                            ControlPlaneAuthz authz,
@@ -85,6 +87,7 @@ public class AdminController {
         this.audits = audits;
         this.apiKeys = apiKeys;
         this.limitClamp = limitClamp;
+        this.limitReads = limitReads;
         this.rollupReader = rollupReader;
         this.retention = retention;
         this.authz = authz;
@@ -98,8 +101,9 @@ public class AdminController {
     @ResponseStatus(HttpStatus.CREATED)
     public OrganizationResponse createOrganization(@Valid @RequestBody CreateOrganizationRequest request) {
         authz.requireAtLeast("admin.orgs", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
-        return OrganizationResponse.from(identityAdmin.createOrganization(request.name(),
-                new IdentityAdminService.LimitSpec(null, null, request.maxBudget(), null, null)));
+        var created = identityAdmin.createOrganization(request.name(),
+                new IdentityAdminService.LimitSpec(null, null, request.maxBudget(), null, null));
+        return OrganizationResponse.from(created, limitReads.of("org", created.getId()));
     }
 
     /** Slice 1a — the tenant roster: paginated, name-searched, sorted (name / created_at), with
@@ -124,11 +128,16 @@ public class AdminController {
         var ceiling = limitClamp.ceilingFor(null, null, null);
         // Slice 3c: the batched rollup spend for this page, anchored to the latest window (O(page), one query).
         var pr = rollupReader.pageRollup("ORG", ids, java.time.Instant.now());
-        return PageResponse.of(result, o -> OrganizationResponse.from(o,
-                apps.getOrDefault(o.getId(), 0L), keys.getOrDefault(o.getId(), 0L),
-                usersC.getOrDefault(o.getId(), 0L),
-                limitClamp.effectiveWith(ceiling, o.getRpmLimit(), o.getTpmLimit(), o.getMaxBudget(), o.getConcurrencyLimit()),
-                pr.of(o.getId())),
+        var ownMap = limitReads.ofAll("org", ids);   // ONE query for the page (O(page) discipline)
+        return PageResponse.of(result, o -> {
+                var own = ownMap.getOrDefault(o.getId(), io.illg.gateway.identity.LimitRuleReads.LimitValues.NONE);
+                return OrganizationResponse.from(o, own,
+                        apps.getOrDefault(o.getId(), 0L), keys.getOrDefault(o.getId(), 0L),
+                        usersC.getOrDefault(o.getId(), 0L),
+                        limitClamp.effectiveWith(ceiling, own.rpm(), own.tpm(), own.budget(),
+                                o.getConcurrencyLimit()),
+                        pr.of(o.getId()));
+                },
                 pr.asOf(), pr.staleWindow());
     }
 
@@ -138,7 +147,7 @@ public class AdminController {
         authz.requireAtLeast("admin.org.read", TargetKind.ORG, orgId, Role.VIEWER,
                 authz.oldOwnOrgRule(orgId, io.illg.gateway.tenancy.Role.TENANT_ADMIN,
                         io.illg.gateway.tenancy.Role.VIEWER));
-        return OrganizationResponse.from(identityAdmin.getOrganization(orgId));
+        return OrganizationResponse.from(identityAdmin.getOrganization(orgId), limitReads.of("org", orgId));
     }
 
     /** P5a: the FULL five-field limit replace ({@code null} = uncapped) — the one Control editor.
@@ -158,7 +167,8 @@ public class AdminController {
         authz.requireAtLeast("admin.orgs", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         return OrganizationResponse.from(identityAdmin.updateOrganizationLimits(orgId,
                 new IdentityAdminService.LimitSpec(request.rpmLimit(), request.tpmLimit(),
-                        request.maxBudget(), request.concurrencyLimit(), request.budgetWindow())));
+                        request.maxBudget(), request.concurrencyLimit(), request.budgetWindow())),
+                limitReads.of("org", orgId));
     }
 
     /** Retention-a: the org's operational-data retention. {@code null} = gateway default (365). Floor 30,
@@ -179,7 +189,8 @@ public class AdminController {
                                                             @RequestBody OrgRetentionRequest request) {
         authz.requireAtLeast("admin.org.retention", TargetKind.ORG, orgId, Role.ADMIN,
                 authz.oldOwnOrgRule(orgId, io.illg.gateway.tenancy.Role.TENANT_ADMIN));
-        return OrganizationResponse.from(identityAdmin.updateOrganizationRetention(orgId, request.retentionDays()));
+        return OrganizationResponse.from(identityAdmin.updateOrganizationRetention(orgId, request.retentionDays()),
+                limitReads.of("org", orgId));
     }
 
     /** Retention-b1: what is ACTUALLY kept for this org, by whom, for how long — every effective
@@ -246,7 +257,7 @@ public class AdminController {
                 authz.oldOwnOrgRule(orgId, io.illg.gateway.tenancy.Role.TENANT_ADMIN));
         IssueKeyRequest body = request == null ? IssueKeyRequest.empty() : request;
         IdentityAdminService.IssuedKey issued = identityAdmin.issueKey(body.toSpec(orgId));
-        return IssuedKeyResponse.from(issued.key(), issued.rawKey());
+        return IssuedKeyResponse.from(issued.key(), limitReads.of("key", issued.key().getId()), issued.rawKey());
     }
 
     /** Slice 1a — an org's keys: paginated, searched (prefix/label), sorted by created_at. */
@@ -264,7 +275,11 @@ public class AdminController {
                         io.illg.gateway.tenancy.Role.VIEWER));
         Pageable pageable = AdminPaging.of(page, size, sort, KEY_SORT,
                 Sort.by(Sort.Direction.DESC, "createdAt"));
-        return PageResponse.of(identityAdmin.pageKeysByOrg(orgId, search, pageable), KeyResponse::from);
+        var keyPage = identityAdmin.pageKeysByOrg(orgId, search, pageable);
+        var keyOwn = limitReads.ofAll("key",
+                keyPage.getContent().stream().map(io.illg.gateway.identity.ApiKey::getId).toList());
+        return PageResponse.of(keyPage,
+                k -> KeyResponse.from(k, keyOwn.getOrDefault(k.getId(), io.illg.gateway.identity.LimitRuleReads.LimitValues.NONE)));
     }
 
     // ── S2 allow-policy writes (Spine ①) ────────────────────────────────────────
@@ -318,7 +333,8 @@ public class AdminController {
         authz.requireAtLeast("admin.keys.policy", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
         return KeyResponse.from(identityAdmin.updateKeyPolicy(keyId, request.defaultModel(),
                 request.unknownModel(), request.onDenied(), request.successorInherits(),
-                request.fallbackMode(), request.routePreference()));
+                request.fallbackMode(), request.routePreference()),
+                limitReads.of("key", keyId));
     }
 
     /**
@@ -377,7 +393,7 @@ public class AdminController {
         RotateKeyRequest body = request == null ? RotateKeyRequest.empty() : request;
         long hours = body.graceHours() != null ? body.graceHours() : defaultRotationGraceHours;
         IdentityAdminService.IssuedKey issued = identityAdmin.rotateKey(keyId, Duration.ofHours(hours));
-        return IssuedKeyResponse.from(issued.key(), issued.rawKey());
+        return IssuedKeyResponse.from(issued.key(), limitReads.of("key", issued.key().getId()), issued.rawKey());
     }
 
     /**
@@ -402,7 +418,8 @@ public class AdminController {
                 Role.ADMIN,   // floor ADMIN either way - the ruled null-org degradation coincides
                 authz.oldAnyRoleRule(io.illg.gateway.tenancy.Role.ADMIN, io.illg.gateway.tenancy.Role.TENANT_ADMIN),
                 authz.oldOrgVisibilityRule(key.getOrgId()), "unknown key " + keyId);
-        return KeyResponse.from(identityAdmin.updateKeyLimits(keyId, request.toSpec()));
+        return KeyResponse.from(identityAdmin.updateKeyLimits(keyId, request.toSpec()),
+                limitReads.of("key", keyId));
     }
 
     /** A key's set + effective limits (resolved through its user? → app? → org → global chain). Visible = readable. */

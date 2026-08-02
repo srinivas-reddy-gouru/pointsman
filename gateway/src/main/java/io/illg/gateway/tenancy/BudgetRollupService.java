@@ -49,6 +49,8 @@ import java.util.UUID;
 @Service
 public class BudgetRollupService {
 
+    private final io.illg.gateway.core.store.LimitRuleRepository limitRules;
+
     private static final Logger log = LoggerFactory.getLogger(BudgetRollupService.class);
     private static final BigDecimal MICROS = new BigDecimal(1_000_000);
 
@@ -76,7 +78,9 @@ public class BudgetRollupService {
     private final BigDecimal globalBudgetDollars;   // top of every chain (null = no global cap)
 
     public BudgetRollupService(JdbcTemplate jdbc, OrganizationRepository orgs, AppRepository apps,
-                               UserRepository users, ApiKeyRepository apiKeys, RateLimitProperties props) {
+                               UserRepository users, ApiKeyRepository apiKeys, RateLimitProperties props,
+                               io.illg.gateway.core.store.LimitRuleRepository limitRules) {
+        this.limitRules = limitRules;
         this.jdbc = jdbc;
         this.orgs = orgs;
         this.apps = apps;
@@ -186,29 +190,46 @@ public class BudgetRollupService {
         appEntities.forEach(a -> { if (a.getOrgId() != null) orgIds.add(a.getOrgId()); });
         List<Organization> orgEntities = orgs.findAllById(orgIds);
 
+        // Own budgets re-sourced: each level's values batch-read from its RULE rows (the only
+        // place a budget lives since the columns retired) - one query per level, O(N) held.
+        Map<UUID, BigDecimal> orgOwn = ownBudgets("org", orgEntities.stream().map(Organization::getId).toList());
+        Map<UUID, BigDecimal> appOwn = ownBudgets("app", appEntities.stream().map(App::getId).toList());
+        Map<UUID, BigDecimal> userOwn = ownBudgets("user", userEntities.stream().map(User::getId).toList());
+        Map<UUID, BigDecimal> keyOwn = ownBudgets("key", keyEntities.stream().map(ApiKey::getId).toList());
+
         // The sweep: parent-effective is ALREADY resolved when a level reads it (org → app → user → key).
         Map<UUID, BigDecimal> orgEff = new HashMap<>();
         for (Organization o : orgEntities) {
-            orgEff.put(o.getId(), LimitClamp.tighterOf(o.getMaxBudget(), globalBudgetDollars));
+            orgEff.put(o.getId(), LimitClamp.tighterOf(orgOwn.get(o.getId()), globalBudgetDollars));
         }
         Map<UUID, BigDecimal> appEff = new HashMap<>();
         for (App a : appEntities) {
-            appEff.put(a.getId(), LimitClamp.tighterOf(a.getMaxBudget(), orgEff.get(a.getOrgId())));
+            appEff.put(a.getId(), LimitClamp.tighterOf(appOwn.get(a.getId()), orgEff.get(a.getOrgId())));
         }
         Map<UUID, BigDecimal> userEff = new HashMap<>();
         for (User u : userEntities) {
             // RAGGED: an org-direct user (no app) inherits the ORG's effective, never global.
             BigDecimal parent = u.getAppId() != null ? appEff.get(u.getAppId()) : orgEff.get(u.getOrgId());
-            userEff.put(u.getId(), LimitClamp.tighterOf(u.getMaxBudget(), parent));
+            userEff.put(u.getId(), LimitClamp.tighterOf(userOwn.get(u.getId()), parent));
         }
         Map<UUID, BigDecimal> keyEff = new HashMap<>();
         for (ApiKey k : keyEntities) {
             // RAGGED: user → else app → else org — the nearest present ancestor.
             BigDecimal parent = k.getUserId() != null ? userEff.get(k.getUserId())
                     : k.getAppId() != null ? appEff.get(k.getAppId()) : orgEff.get(k.getOrgId());
-            keyEff.put(k.getId(), LimitClamp.tighterOf(k.getMaxBudget(), parent));
+            keyEff.put(k.getId(), LimitClamp.tighterOf(keyOwn.get(k.getId()), parent));
         }
         return new Effective(orgEff, appEff, userEff, keyEff);
+    }
+
+    /** One level's own budgets, batch-read from the rule rows by derived id. */
+    private Map<UUID, BigDecimal> ownBudgets(String level, List<UUID> rowIds) {
+        Map<UUID, BigDecimal> out = new HashMap<>();
+        for (UUID rowId : rowIds) {
+            limitRules.findById(io.illg.gateway.core.store.Derivation.limitRuleId(level, "budget", rowId))
+                    .ifPresent(e -> out.put(rowId, e.toDomain().budget()));
+        }
+        return out;
     }
 
     private static Long toMicros(BigDecimal dollars) {

@@ -44,6 +44,8 @@ class ControlEffectiveApiTest {
     @LocalServerPort int port;
     @Autowired TestRestTemplate rest;
     @Autowired AdminAccountRepository users;
+    @Autowired
+    io.illg.gateway.core.store.LimitRuleRepository limitRules;
     @Autowired IdentityResolver resolver;
     @Autowired org.springframework.core.env.ConfigurableEnvironment environment;
     @Autowired io.illg.gateway.tenancy.AdminAuditEventRepository audits;
@@ -242,8 +244,11 @@ class ControlEffectiveApiTest {
 
         // IMMEDIATE BITE: the after-commit fan-out evicted the cached bundle — the next resolve
         // sees the new org limits NOW, not after a cache TTL (the quiet-lie failure mode)
-        var bundle = resolver.resolve(rawKey).orElseThrow();
-        assertThat(bundle.orgLimits().rpm()).as("limit changes must bite immediately").isEqualTo(42);
+        assertThat(limitRules.findById(io.illg.gateway.core.store.Derivation
+                        .limitRuleId("org", "rpm", orgId))
+                .orElseThrow().toDomain().budget().intValue())
+                .as("limit changes must bite immediately - the rule row IS the limit now")
+                .isEqualTo(42);
 
         // and the write audits (the ruling's second rider)
         assertThat(audits.findAll().stream()

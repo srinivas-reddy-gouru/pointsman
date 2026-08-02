@@ -77,9 +77,12 @@ public record IdentityBundle(
     /** Per-level limits; any field {@code null} = no limit at that level. (The per-level budget window
      *  was dropped in the V21 cleanup — it was resolved but never read; every budget counter buckets on
      *  the ONE engine-global window.) */
-    public record Limits(Integer rpm, Integer tpm, BigDecimal budget, Integer concurrency) {
+    /** SLIMMED TO CONCURRENCY ALONE since the columns retired: rpm/tpm/budget live as RULES in
+     *  limit_rules, resolved by the engine - concurrency is the one column-backed limit left,
+     *  a gauge of the present with no rule form by ruling. */
+    public record Limits(Integer concurrency) {
         /** A level that contributes no limits (an absent parent, or a key with no overrides). */
-        public static final Limits NONE = new Limits(null, null, null, null);
+        public static final Limits NONE = new Limits((Integer) null);
     }
 
     /** An all-INHERIT chain with the given limits — the anonymous identity's shape (REQ-S3-12)

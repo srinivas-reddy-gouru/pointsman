@@ -195,16 +195,10 @@ public class IdentityResolver {
 
         return new IdentityBundle(
                 key.getId(), active, key.getOrgId(), key.getAppId(), key.getUserId(),
-                limitsOfKey(key),
-                user == null ? Limits.NONE
-                        : limitsOf(user.getRpmLimit(), user.getTpmLimit(), user.getMaxBudget(),
-                                   user.getConcurrencyLimit()),
-                app == null ? Limits.NONE
-                        : limitsOf(app.getRpmLimit(), app.getTpmLimit(), app.getMaxBudget(),
-                                   app.getConcurrencyLimit()),
-                org == null ? Limits.NONE
-                        : limitsOf(org.getRpmLimit(), org.getTpmLimit(), org.getMaxBudget(),
-                                   org.getConcurrencyLimit()),
+                limitsOf(key.getConcurrencyLimit()),
+                user == null ? Limits.NONE : limitsOf(user.getConcurrencyLimit()),
+                app == null ? Limits.NONE : limitsOf(app.getConcurrencyLimit()),
+                org == null ? Limits.NONE : limitsOf(org.getConcurrencyLimit()),
                 // The scope chain (S2): an ABSENT parent is Inherit — the twin of Limits.NONE.
                 org == null ? AllowPolicy.inherit()
                         : AllowPolicy.of(org.getAllowPolicy(), org.getAllowedModels()),
@@ -230,17 +224,10 @@ public class IdentityResolver {
         return statusOrNull == AccountStatus.ACTIVE;   // suspended → fail closed
     }
 
-    private static Limits limitsOfKey(ApiKey k) {
-        return limitsOf(k.getRpmLimit(), k.getTpmLimit(), k.getMaxBudget(), k.getConcurrencyLimit());
-    }
-
-    private static Limits limitsOf(Integer rpm, Integer tpm, BigDecimal budget, Integer concurrency) {
-        // The per-level budget window is NOT resolved: enforcement buckets every budget counter on the
-        // ONE engine-global window (V21 cleanup — the per-level column is reserved, unread).
-        if (rpm == null && tpm == null && budget == null && concurrency == null) {
-            return Limits.NONE;
-        }
-        return new Limits(rpm, tpm, budget, concurrency);
+    private static Limits limitsOf(Integer concurrency) {
+        // SLIMMED since the columns retired: rpm/tpm/budget resolve as RULES in the engine;
+        // the bundle carries only concurrency, the surviving column-backed gauge.
+        return concurrency == null ? Limits.NONE : new Limits(concurrency);
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────────

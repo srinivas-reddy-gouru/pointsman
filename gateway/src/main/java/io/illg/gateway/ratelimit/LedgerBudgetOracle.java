@@ -9,60 +9,72 @@ import java.math.BigDecimal;
 import java.time.Instant;
 
 /**
- * The durable-ledger {@link BudgetOracle}: the fail-closed budget validator used when the Redis budget
- * counter is unavailable. It sums {@code usage_events} spend for each budget-limited scope in the bundle —
- * key → user → app → org, the <b>same scopes the Redis budget path enforces</b> — and admits only if every
- * one is under cap once the new cost is added. Being a {@code @Component}, it supersedes the interim
- * deny-all default ({@code RateLimitConfig}) via {@code @ConditionalOnMissingBean}: a Redis outage now
- * makes the correct under/over call against real spend, not a blanket denial.
- *
- * <h2>Window — current period only, never all-time</h2>
- * The sum is bounded to the <b>current tumbling budget window</b> ({@code floor(now / budgetWindowMillis) *
- * budgetWindowMillis} — the same bucket boundary the fixed-window Redis budget uses), so spend from a prior
- * period does not count. Summing all history would deny a tenant forever the instant they first hit their
- * monthly cap; only this period counts, and it resets each window exactly like the live path. This is the
- * same window-≠-all-time trap guarded on the Redis side, guarded here too.
+ * The durable-ledger {@link BudgetOracle}: the fail-closed budget validator used when the counter
+ * store is unavailable. RE-HOMED since the columns retired: each level's CAP now reads from its
+ * RULE row (the only place a budget lives), and the spend sum is bounded to that rule's OWN
+ * CALENDAR PERIOD ({@link io.illg.gateway.core.limit.CalendarBucket} - what is spent this month
+ * counts against a monthly cap, exactly as the live counters bucket it). Postgres serves both
+ * the rules and the ledger, so a Redis outage changes the source of truth, not its shape.
+ * key -> user -> app -> org, the same levels the rule engine enforces; a level with no budget
+ * rule is skipped, query and all.
  */
 @Component
 @ConditionalOnProperty(name = "illg.redis.enabled", havingValue = "true")
 public class LedgerBudgetOracle implements BudgetOracle {
 
     private final UsageEventRepository usageEvents;
-    private final long budgetWindowMillis;
+    private final io.illg.gateway.core.store.LimitRuleRepository limitRules;
+    private final java.time.Clock clock;
 
-    public LedgerBudgetOracle(UsageEventRepository usageEvents, RateLimitProperties props) {
+    public LedgerBudgetOracle(UsageEventRepository usageEvents,
+                              io.illg.gateway.core.store.LimitRuleRepository limitRules,
+                              java.time.Clock clock) {
         this.usageEvents = usageEvents;
-        this.budgetWindowMillis = props.getBudgetWindowMillis();
+        this.limitRules = limitRules;
+        this.clock = clock;
+    }
+
+    /** One level's cap + the start of ITS calendar period, from its rule row. Null = uncapped. */
+    private record Cap(BigDecimal value, Instant since) { }
+
+    private Cap capOf(String level, java.util.UUID rowId) {
+        return limitRules.findById(io.illg.gateway.core.store.Derivation.limitRuleId(level, "budget", rowId))
+                .map(e -> {
+                    var rule = e.toDomain();
+                    Instant since = rule.window().kind() == io.illg.gateway.core.limit.LimitWindow.Kind.CALENDAR
+                            ? io.illg.gateway.core.limit.CalendarBucket.of(rule.window(), clock.instant()).start()
+                            : Instant.EPOCH;   // a rolling cost rule is not projected; conservative if ever seen
+                    return new Cap(rule.budget(), since);
+                })
+                .orElse(null);
     }
 
     @Override
     public boolean withinBudget(IdentityBundle bundle, String model, BigDecimal additionalCost) {
-        Instant since = currentWindowStart();
         BigDecimal cost = additionalCost != null ? additionalCost : BigDecimal.ZERO;
 
-        // Check each budget-limited scope over the current window; deny if ANY would exceed its cap. A scope
-        // with no budget cap (null) is skipped — and so is its query, so we never sum a scope we don't enforce.
-        BigDecimal keyCap = bundle.keyLimits().budget();
-        if (keyCap != null && bundle.keyId() != null
-                && usageEvents.sumCostByApiKeyIdSince(bundle.keyId(), since).add(cost).compareTo(keyCap) > 0) {
+        // Check each budget-ruled level over ITS OWN calendar period; deny if ANY would exceed.
+        Cap keyCap = bundle.keyId() != null ? capOf("key", bundle.keyId()) : null;
+        if (keyCap != null && usageEvents.sumCostByApiKeyIdSince(bundle.keyId(), keyCap.since())
+                .add(cost).compareTo(keyCap.value()) > 0) {
             return false;
         }
-        BigDecimal userCap = bundle.userLimits().budget();
-        if (userCap != null && bundle.userId() != null
-                && usageEvents.sumCostByUserIdSince(bundle.userId(), since).add(cost).compareTo(userCap) > 0) {
+        Cap userCap = bundle.userId() != null ? capOf("user", bundle.userId()) : null;
+        if (userCap != null && usageEvents.sumCostByUserIdSince(bundle.userId(), userCap.since())
+                .add(cost).compareTo(userCap.value()) > 0) {
             return false;
         }
-        BigDecimal appCap = bundle.appLimits().budget();
-        if (appCap != null && bundle.appId() != null
-                && usageEvents.sumCostByAppIdSince(bundle.appId(), since).add(cost).compareTo(appCap) > 0) {
+        Cap appCap = bundle.appId() != null ? capOf("app", bundle.appId()) : null;
+        if (appCap != null && usageEvents.sumCostByAppIdSince(bundle.appId(), appCap.since())
+                .add(cost).compareTo(appCap.value()) > 0) {
             return false;
         }
-        BigDecimal orgCap = bundle.orgLimits().budget();
-        if (orgCap != null && bundle.orgId() != null
-                && usageEvents.sumCostByOrgIdSince(bundle.orgId(), since).add(cost).compareTo(orgCap) > 0) {
+        Cap orgCap = bundle.orgId() != null ? capOf("org", bundle.orgId()) : null;
+        if (orgCap != null && usageEvents.sumCostByOrgIdSince(bundle.orgId(), orgCap.since())
+                .add(cost).compareTo(orgCap.value()) > 0) {
             return false;
         }
-        return true;   // every budget-limited scope is under cap for this window
+        return true;   // every budget-ruled level is under cap for its period
     }
 
     /**
@@ -73,23 +85,26 @@ public class LedgerBudgetOracle implements BudgetOracle {
      */
     @Override
     public java.util.Optional<BigDecimal> tightestRemaining(IdentityBundle bundle) {
-        Instant since = currentWindowStart();
         BigDecimal tightest = null;
-        BigDecimal keyCap = bundle.keyLimits().budget();
-        if (keyCap != null && bundle.keyId() != null) {
-            tightest = min(tightest, keyCap.subtract(usageEvents.sumCostByApiKeyIdSince(bundle.keyId(), since)));
+        Cap keyCap = bundle.keyId() != null ? capOf("key", bundle.keyId()) : null;
+        if (keyCap != null) {
+            tightest = min(tightest, keyCap.value()
+                    .subtract(usageEvents.sumCostByApiKeyIdSince(bundle.keyId(), keyCap.since())));
         }
-        BigDecimal userCap = bundle.userLimits().budget();
-        if (userCap != null && bundle.userId() != null) {
-            tightest = min(tightest, userCap.subtract(usageEvents.sumCostByUserIdSince(bundle.userId(), since)));
+        Cap userCap = bundle.userId() != null ? capOf("user", bundle.userId()) : null;
+        if (userCap != null) {
+            tightest = min(tightest, userCap.value()
+                    .subtract(usageEvents.sumCostByUserIdSince(bundle.userId(), userCap.since())));
         }
-        BigDecimal appCap = bundle.appLimits().budget();
-        if (appCap != null && bundle.appId() != null) {
-            tightest = min(tightest, appCap.subtract(usageEvents.sumCostByAppIdSince(bundle.appId(), since)));
+        Cap appCap = bundle.appId() != null ? capOf("app", bundle.appId()) : null;
+        if (appCap != null) {
+            tightest = min(tightest, appCap.value()
+                    .subtract(usageEvents.sumCostByAppIdSince(bundle.appId(), appCap.since())));
         }
-        BigDecimal orgCap = bundle.orgLimits().budget();
-        if (orgCap != null && bundle.orgId() != null) {
-            tightest = min(tightest, orgCap.subtract(usageEvents.sumCostByOrgIdSince(bundle.orgId(), since)));
+        Cap orgCap = bundle.orgId() != null ? capOf("org", bundle.orgId()) : null;
+        if (orgCap != null) {
+            tightest = min(tightest, orgCap.value()
+                    .subtract(usageEvents.sumCostByOrgIdSince(bundle.orgId(), orgCap.since())));
         }
         // Floor at zero: an over-cap level reads $0 remaining, never a negative that would let cost through.
         return tightest == null ? java.util.Optional.empty()
@@ -98,11 +113,5 @@ public class LedgerBudgetOracle implements BudgetOracle {
 
     private static BigDecimal min(BigDecimal current, BigDecimal candidate) {
         return current == null ? candidate : current.min(candidate);
-    }
-
-    /** Start of the current tumbling budget window — the same boundary the fixed-window Redis budget uses. */
-    private Instant currentWindowStart() {
-        long now = System.currentTimeMillis();
-        return Instant.ofEpochMilli((now / budgetWindowMillis) * budgetWindowMillis);
     }
 }

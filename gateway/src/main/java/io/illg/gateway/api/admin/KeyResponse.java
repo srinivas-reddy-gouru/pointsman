@@ -29,17 +29,17 @@ public record KeyResponse(
         // Slice 3c: the rollup's as-of-consistent spend triple (null = no rollup row this window).
         @JsonProperty("rollup") io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup
 ) {
-    public static KeyResponse from(ApiKey key) {
-        return from(key, null, null);
+    public static KeyResponse from(ApiKey key, io.illg.gateway.identity.LimitRuleReads.LimitValues own) {
+        return from(key, own, null, null);
     }
 
     /** List-row view (Slice 2b) — effective limits only; no rollup (pre-3c callers). */
-    public static KeyResponse from(ApiKey key, io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits) {
-        return from(key, effectiveLimits, null);
+    public static KeyResponse from(ApiKey key, io.illg.gateway.identity.LimitRuleReads.LimitValues own, io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits) {
+        return from(key, own, effectiveLimits, null);
     }
 
     /** List-row view (Slice 3c) — effective limits + the rollup spend triple (the keys-leaf bar). */
-    public static KeyResponse from(ApiKey key, io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits,
+    public static KeyResponse from(ApiKey key, io.illg.gateway.identity.LimitRuleReads.LimitValues own, io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits,
                                    io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup) {
         return new KeyResponse(
                 key.getId(),
@@ -47,9 +47,9 @@ public record KeyResponse(
                 key.getLabel(),
                 key.getStatus(),
                 key.getAllowedModels(),
-                key.getMaxBudget(),
-                key.getRpmLimit(),
-                key.getTpmLimit(),
+                own.budget(),
+                own.rpm(),
+                own.tpm(),
                 key.getExpiresAt(),
                 key.getCreatedAt(),
                 effectiveLimits,

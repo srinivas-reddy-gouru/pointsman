@@ -53,6 +53,7 @@ public class HierarchyUserController {
     private final WorkspaceScope workspaceScope;
 
     private final io.illg.gateway.identity.LimitClamp limitClamp;
+    private final io.illg.gateway.identity.LimitRuleReads limitReads;
     private final io.illg.gateway.tenancy.BudgetRollupReader rollupReader;
     private final ControlPlaneAuthz authz;
     private final UserScope userScope;
@@ -60,11 +61,13 @@ public class HierarchyUserController {
     public HierarchyUserController(IdentityAdminService identityAdmin, WorkspaceScope workspaceScope,
                                    io.illg.gateway.identity.LimitClamp limitClamp,
                                    io.illg.gateway.tenancy.BudgetRollupReader rollupReader,
-                                   ControlPlaneAuthz authz, UserScope userScope) {
+                                   ControlPlaneAuthz authz, UserScope userScope,
+                                   io.illg.gateway.identity.LimitRuleReads limitReads) {
         this.userScope = userScope;
         this.identityAdmin = identityAdmin;
         this.workspaceScope = workspaceScope;
         this.limitClamp = limitClamp;
+        this.limitReads = limitReads;
         this.rollupReader = rollupReader;
         this.authz = authz;
     }
@@ -91,8 +94,9 @@ public class HierarchyUserController {
                                             @Valid @RequestBody CreateHierarchyUserRequest request) {
         App app = workspaceScope.requireVisible(appId);             // 404 probe guard FIRST
         workspaceScope.requireManage(app);                         // then 403: VIEWER/MEMBER never create
-        return HierarchyUserResponse.from(
-                identityAdmin.createUser(app.getOrgId(), appId, request.email(), IdentityAdminService.LimitSpec.NONE));
+        var createdUser = identityAdmin.createUser(app.getOrgId(), appId, request.email(),
+                IdentityAdminService.LimitSpec.NONE);
+        return HierarchyUserResponse.from(createdUser, limitReads.of("user", createdUser.getId()));
     }
 
     // ── Users under an org (path-scoped → 403 on mismatch) ───────────────────────
@@ -117,10 +121,14 @@ public class HierarchyUserController {
         var ceilings = limitClamp.ceilingsForOrgUsers(content, orgId);
         Map<UUID, Long> keyCounts = identityAdmin.keyCountsByUser(ids);
         var pr = rollupReader.pageRollup("USER", ids, java.time.Instant.now());
-        return PageResponse.of(result, u -> HierarchyUserResponse.from(u, keyCounts.getOrDefault(u.getId(), 0L),
-                limitClamp.effectiveWith(ceilings.get(u.getId()),
-                        u.getRpmLimit(), u.getTpmLimit(), u.getMaxBudget(), u.getConcurrencyLimit()),
-                pr.of(u.getId())),
+        var ownMap = limitReads.ofAll("user", ids);   // ONE query for the page
+        return PageResponse.of(result, u -> {
+                var own = ownMap.getOrDefault(u.getId(), io.illg.gateway.identity.LimitRuleReads.LimitValues.NONE);
+                return HierarchyUserResponse.from(u, own, keyCounts.getOrDefault(u.getId(), 0L),
+                        limitClamp.effectiveWith(ceilings.get(u.getId()),
+                                own.rpm(), own.tpm(), own.budget(), u.getConcurrencyLimit()),
+                        pr.of(u.getId()));
+                },
                 pr.asOf(), pr.staleWindow());
     }
 
@@ -130,7 +138,7 @@ public class HierarchyUserController {
     public HierarchyUserResponse getUser(@PathVariable UUID userId) {
         User user = identityAdmin.getUser(userId);                 // 404 if unknown
         userScope.requireVisible(user);                                  // 404 if the user's scope is foreign
-        return HierarchyUserResponse.from(user);
+        return HierarchyUserResponse.from(user, limitReads.of("user", user.getId()));
     }
 
     // ── A user's keys — the drill leaf (attributed keys). Scope inherits the user's app/org ──
@@ -151,9 +159,14 @@ public class HierarchyUserController {
         // Slice 3c: batched KEY rollup for this page (O(page)).
         var pr = rollupReader.pageRollup("KEY",
                 result.getContent().stream().map(ApiKey::getId).toList(), java.time.Instant.now());
-        return PageResponse.of(result, k -> KeyResponse.from(k, limitClamp.effectiveWith(ceiling,
-                        k.getRpmLimit(), k.getTpmLimit(), k.getMaxBudget(), k.getConcurrencyLimit()),
-                        pr.of(k.getId())),
+        var keyOwn = limitReads.ofAll("key",
+                result.getContent().stream().map(ApiKey::getId).toList());
+        return PageResponse.of(result, k -> {
+                var own = keyOwn.getOrDefault(k.getId(), io.illg.gateway.identity.LimitRuleReads.LimitValues.NONE);
+                return KeyResponse.from(k, own, limitClamp.effectiveWith(ceiling,
+                        own.rpm(), own.tpm(), own.budget(), k.getConcurrencyLimit()),
+                        pr.of(k.getId()));
+                },
                 pr.asOf(), pr.staleWindow());
     }
 
@@ -166,7 +179,7 @@ public class HierarchyUserController {
         userScope.requireCreate(user, app);                               // 403: VIEWER never creates
         IssueKeyRequest body = request == null ? IssueKeyRequest.empty() : request;
         IdentityAdminService.IssuedKey issued = identityAdmin.issueKey(body.toSpecForUser(userId));
-        return IssuedKeyResponse.from(issued.key(), issued.rawKey());
+        return IssuedKeyResponse.from(issued.key(), limitReads.of("key", issued.key().getId()), issued.rawKey());
     }
 
     // ── A user's limits (Slice 2a): visible (404-probe) → manage (403); the clamp is in the service ──
@@ -176,7 +189,8 @@ public class HierarchyUserController {
         User user = identityAdmin.getUser(userId);                 // 404 if unknown
         App app = userScope.requireVisible(user);                        // 404 if foreign
         userScope.requireManage(user, app);                               // 403: VIEWER/MEMBER never manage config
-        return HierarchyUserResponse.from(identityAdmin.updateUserLimits(userId, request.toSpec()));
+        return HierarchyUserResponse.from(identityAdmin.updateUserLimits(userId, request.toSpec()),
+                limitReads.of("user", userId));
     }
 
     /** The user's set + effective limits (resolved through its app? → org → global chain). Visible = readable. */
@@ -195,10 +209,14 @@ public class HierarchyUserController {
         Map<UUID, Long> keyCounts = identityAdmin.keyCountsByUser(ids);
         // Slice 3c: batched USER rollup for this page (O(page)), same window anchor as the ops view.
         var pr = rollupReader.pageRollup("USER", ids, java.time.Instant.now());
-        return PageResponse.of(result, u -> HierarchyUserResponse.from(u, keyCounts.getOrDefault(u.getId(), 0L),
-                ceiling == null ? null : limitClamp.effectiveWith(ceiling,
-                        u.getRpmLimit(), u.getTpmLimit(), u.getMaxBudget(), u.getConcurrencyLimit()),
-                pr.of(u.getId())),
+        var ownMap = limitReads.ofAll("user", ids);   // ONE query for the page
+        return PageResponse.of(result, u -> {
+                var own = ownMap.getOrDefault(u.getId(), io.illg.gateway.identity.LimitRuleReads.LimitValues.NONE);
+                return HierarchyUserResponse.from(u, own, keyCounts.getOrDefault(u.getId(), 0L),
+                        ceiling == null ? null : limitClamp.effectiveWith(ceiling,
+                                own.rpm(), own.tpm(), own.budget(), u.getConcurrencyLimit()),
+                        pr.of(u.getId()));
+                },
                 pr.asOf(), pr.staleWindow());
     }
 

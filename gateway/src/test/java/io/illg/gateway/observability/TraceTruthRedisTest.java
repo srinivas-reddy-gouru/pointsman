@@ -98,7 +98,7 @@ class TraceTruthRedisTest {
 
     @Test
     void healthAndTheFailClosedMetricTellTheTruthWhenRedisDies() {
-        IdentityBundle bundle = TestBundles.bundle(KEY, true, null, null, null, new IdentityBundle.Limits(null, null, new BigDecimal("100.00"), null), IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of());
+        IdentityBundle bundle = TestBundles.bundle(KEY, true, null, null, null, IdentityBundle.Limits.NONE /* budgets live as rules; the fail-closed signal needs no cap */, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of());
         when(identityResolver.resolve(anyString())).thenReturn(Optional.of(bundle));
         stubModel("gpt-e2e-a");
 

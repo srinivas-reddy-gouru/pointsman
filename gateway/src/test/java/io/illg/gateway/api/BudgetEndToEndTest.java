@@ -121,7 +121,7 @@ class BudgetEndToEndTest {
      *  - so these 402 pins assert the real (and only) enforcement mechanism. */
     private void seedBudgetRule(java.util.UUID keyId, String budgetUsd) {
         ruleRepo.save(io.illg.gateway.core.store.LimitRuleEntity.fromDomain(new io.illg.gateway.core.limit.LimitRule(
-                java.util.UUID.nameUUIDFromBytes(("e2e-budget-" + keyId).getBytes()),
+                io.illg.gateway.core.store.Derivation.limitRuleId("key", "budget", keyId),
                 io.illg.gateway.core.store.Derivation.rootScopeId(),
                 java.util.Map.of(io.illg.gateway.core.limit.LimitAttribute.CREDENTIAL, keyId.toString()),
                 java.util.List.of(io.illg.gateway.core.limit.LimitAttribute.CREDENTIAL),
@@ -171,7 +171,7 @@ class BudgetEndToEndTest {
         awaitApiKeySpend(DENY_KEY, new BigDecimal("0.20"));
 
         // The fail-closed ledger oracle, summing THOSE rows, makes the correct over/under call.
-        LedgerBudgetOracle oracle = new LedgerBudgetOracle(usageEvents, new RateLimitProperties());
+        LedgerBudgetOracle oracle = new LedgerBudgetOracle(usageEvents, ruleRepo, java.time.Clock.systemUTC());
         assertThat(oracle.withinBudget(bundle, "gpt-e2e-a", new BigDecimal("0.10"))).isFalse();  // 0.20+0.10 > 0.25
         assertThat(oracle.withinBudget(bundle, "gpt-e2e-a", new BigDecimal("0.01"))).isTrue();   // 0.20+0.01 < 0.25
     }
@@ -196,7 +196,7 @@ class BudgetEndToEndTest {
         // oracle also holds $0.20 TOTAL for the key — it denies the same next-$0.10 the counter just denied,
         // and admits a small spend the counter would also admit.
         awaitApiKeySpend(CROSS_MODEL_KEY, new BigDecimal("0.20"));
-        LedgerBudgetOracle oracle = new LedgerBudgetOracle(usageEvents, new RateLimitProperties());
+        LedgerBudgetOracle oracle = new LedgerBudgetOracle(usageEvents, ruleRepo, java.time.Clock.systemUTC());
         assertThat(oracle.withinBudget(bundle, "gpt-e2e-b", new BigDecimal("0.10"))).isFalse();
         assertThat(oracle.withinBudget(bundle, "gpt-e2e-b", new BigDecimal("0.01"))).isTrue();
         // …and the live counter agrees with that under-cap verdict: a small request still admits.
@@ -260,7 +260,7 @@ class BudgetEndToEndTest {
 
     /** A standalone key (no org/app/user) whose only limit is a budget cap. */
     private static IdentityBundle keyBudget(UUID keyId, String budget) {
-        return io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null, new IdentityBundle.Limits(null, null, new BigDecimal(budget), null), IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of());
+        return io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null, IdentityBundle.Limits.NONE /* the budget lives as a seeded RULE now */, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of());
     }
 
     /** Stubs the provider to answer every call with a 100-token (40 prompt / 60 completion) response

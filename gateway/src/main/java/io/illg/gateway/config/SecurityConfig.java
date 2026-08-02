@@ -220,9 +220,10 @@ public class SecurityConfig {
      * no parents (global scope only), active, with limits from the {@code default-key} config.
      */
     private static IdentityBundle anonIdentity(AuthProperties.DefaultKey config) {
-        IdentityBundle.Limits keyLimits = config == null ? IdentityBundle.Limits.NONE
-                : new IdentityBundle.Limits(config.rateLimitRpm(), config.rateLimitTpm(),
-                        config.budgetUsd(), null);
+        // SLIMMED since the columns retired: the default key's rpm/tpm/budget enforce as
+        // SYNTHESIZED RULES (DefaultKeyCeiling); the bundle carries only concurrency, and the
+        // anonymous consumer has none.
+        IdentityBundle.Limits keyLimits = IdentityBundle.Limits.NONE;
         // REQ-S3-12: the anonymous scope chain is all-INHERIT — "no key" never means "no filter":
         // A* = the serviceable catalog, E(r) = its capability-filtered subset. The one exception
         // is a config-authored default-key allow-list, which is the anon "key" level's own

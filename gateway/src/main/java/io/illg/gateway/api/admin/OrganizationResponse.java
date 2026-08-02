@@ -36,23 +36,26 @@ public record OrganizationResponse(
         @JsonProperty("rollup") io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup
 ) {
     /** Single-entity view (create/update/get) — no list counts, no effective, no rollup. */
-    public static OrganizationResponse from(Organization org) {
-        return from(org, null, null, null, null, null);
+    public static OrganizationResponse from(Organization org, io.illg.gateway.identity.LimitRuleReads.LimitValues own) {
+        return from(org, own, null, null, null, null, null);
     }
 
     /** Roster-row view (Slice 2b) — counts + effective limits; no rollup (pre-3c callers). */
-    public static OrganizationResponse from(Organization org, Long appsCount, Long keysCount, Long usersCount,
+    public static OrganizationResponse from(Organization org, io.illg.gateway.identity.LimitRuleReads.LimitValues own,
+                                            Long appsCount, Long keysCount, Long usersCount,
                                             io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits) {
-        return from(org, appsCount, keysCount, usersCount, effectiveLimits, null);
+        return from(org, own, appsCount, keysCount, usersCount, effectiveLimits, null);
     }
 
     /** Roster-row view (Slice 3c) — counts + effective limits + the rollup spend triple. */
-    public static OrganizationResponse from(Organization org, Long appsCount, Long keysCount, Long usersCount,
+    public static OrganizationResponse from(Organization org, io.illg.gateway.identity.LimitRuleReads.LimitValues own,
+                                            Long appsCount, Long keysCount, Long usersCount,
                                             io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits,
                                             io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup) {
-        return new OrganizationResponse(org.getId(), org.getName(), org.getMaxBudget(),
-                org.getRpmLimit(), org.getTpmLimit(), org.getConcurrencyLimit(),
-                org.getBudgetWindow(), org.getRetentionDays(), org.getStatus(), org.getCreatedAt(),
+        // same JSON shape as always - the limit values now read from the org's RULES
+        return new OrganizationResponse(org.getId(), org.getName(), own.budget(),
+                own.rpm(), own.tpm(), org.getConcurrencyLimit(),
+                own.window(), org.getRetentionDays(), org.getStatus(), org.getCreatedAt(),
                 appsCount, keysCount, usersCount, effectiveLimits, rollup);
     }
 }

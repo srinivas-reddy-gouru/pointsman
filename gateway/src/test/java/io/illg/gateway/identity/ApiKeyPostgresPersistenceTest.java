@@ -57,7 +57,6 @@ class ApiKeyPostgresPersistenceTest {
     void roundTripsAllowedModelsArrayOnPostgres() {
         ApiKey key = new ApiKey("sha-fix4", "ab12cd34");
         key.setAllowedModels(List.of("gpt-4o-mini", "claude-haiku-4-5"));
-        key.setMaxBudget(new BigDecimal("123.456789"));            // numeric(18,6): 6 decimals preserved
         ApiKey saved = keys.save(key);
 
         em.flush();
@@ -66,7 +65,7 @@ class ApiKeyPostgresPersistenceTest {
         ApiKey loaded = keys.findById(saved.getId()).orElseThrow();
         assertThat(loaded.getAllowedModels())
                 .containsExactly("gpt-4o-mini", "claude-haiku-4-5");   // text[] order preserved
-        assertThat(loaded.getMaxBudget()).isEqualByComparingTo("123.456789");
+        // (max_budget retired with the columns - a key's budget round-trips as a RULE, V30's pin)
     }
 
     @Test

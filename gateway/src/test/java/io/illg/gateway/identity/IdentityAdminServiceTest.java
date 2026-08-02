@@ -58,6 +58,8 @@ class IdentityAdminServiceTest {
     @Autowired ApiKeyRepository apiKeys;
     @Autowired io.illg.gateway.tenancy.UsageEventRepository usageEvents;
     @Autowired io.illg.gateway.tenancy.AdminAuditEventRepository auditEvents;
+    @Autowired io.illg.gateway.core.store.LimitRuleRepository limitRules;
+    @Autowired javax.sql.DataSource dataSource;
 
     private final ApiKeyFactory keyFactory = new ApiKeyFactory();
     private IdentityAdminService admin;
@@ -90,12 +92,17 @@ class IdentityAdminServiceTest {
                 freshResolver(),
                 org.mockito.Mockito.mock(io.illg.gateway.registry.ModelRegistry.class),
                 new EffectiveAllowSetCalculator(true),
-                new LimitClamp(orgs, apps, users, new io.illg.gateway.ratelimit.RateLimitProperties()),
+                new LimitClamp(orgs, apps, users, new io.illg.gateway.ratelimit.RateLimitProperties(),
+                        limitRules),
                 new io.illg.gateway.retention.RetentionService(
                         org.mockito.Mockito.mock(org.springframework.jdbc.core.JdbcTemplate.class),
                         new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
                         new io.illg.gateway.ratelimit.RateLimitProperties(),
-                        365, 730, 30, 10_000, false, 365, 90, 90, 3650));
+                        365, 730, 30, 10_000, false, 365, 90, 90, 3650),
+                new io.illg.gateway.core.store.CoreProjector(
+                        new org.springframework.jdbc.core.JdbcTemplate(dataSource)),
+                new io.illg.gateway.core.store.LimitRuleSnapshot(limitRules),
+                limitRules);
     }
 
     private IdentityResolver freshResolver() {
@@ -124,9 +131,10 @@ class IdentityAdminServiceTest {
         assertThat(bundle.active()).isTrue();
         assertThat(bundle.orgId()).isEqualTo(org.getId());
         assertThat(bundle.userId()).isEqualTo(user.getId());
-        assertThat(bundle.keyLimits().rpm()).isEqualTo(10);      // key override
-        assertThat(bundle.userLimits().rpm()).isEqualTo(50);     // user limit
-        assertThat(bundle.orgLimits().rpm()).isEqualTo(1000);    // org limit
+        // limits live as RULES now - same numbers, read from the only source
+        assertThat(limitRules.findById(io.illg.gateway.core.store.Derivation.limitRuleId("key", "rpm", issued.key().getId())).orElseThrow().toDomain().budget().intValue()).isEqualTo(10);      // key override
+        assertThat(limitRules.findById(io.illg.gateway.core.store.Derivation.limitRuleId("user", "rpm", user.getId())).orElseThrow().toDomain().budget().intValue()).isEqualTo(50);     // user limit
+        assertThat(limitRules.findById(io.illg.gateway.core.store.Derivation.limitRuleId("org", "rpm", org.getId())).orElseThrow().toDomain().budget().intValue()).isEqualTo(1000);    // org limit
         // Membership moved to the calculator (Spine ①); the bundle carries the POLICY: a populated
         // list is the key level's EXPLICIT set (D-S2-2 semantics at issue time).
         assertThat(bundle.keyAllow())
@@ -155,7 +163,7 @@ class IdentityAdminServiceTest {
 
         IdentityBundle bundle = freshResolver().resolve(issued.rawKey()).orElseThrow();
         assertThat(bundle.active()).isTrue();
-        assertThat(bundle.keyLimits().rpm()).isEqualTo(5);
+        assertThat(limitRules.findById(io.illg.gateway.core.store.Derivation.limitRuleId("key", "rpm", issued.key().getId())).orElseThrow().toDomain().budget().intValue()).isEqualTo(5);
         assertThat(bundle.keyAllow()).isEqualTo(AllowPolicy.inherit());   // no allow-list → INHERIT (all)
     }
 
@@ -254,9 +262,10 @@ class IdentityAdminServiceTest {
         assertThat(bundle.orgId()).isEqualTo(org.getId());
         assertThat(bundle.appId()).isEqualTo(app.getId());
         assertThat(bundle.userId()).isEqualTo(user.getId());
-        assertThat(bundle.keyLimits().rpm()).isEqualTo(11);
-        assertThat(bundle.keyLimits().tpm()).isEqualTo(2_000);
-        assertThat(bundle.keyLimits().budget()).isEqualByComparingTo("3.50");
+        // the rotation copied the old key's RULES to the fresh key - the same contract
+        assertThat(limitRules.findById(io.illg.gateway.core.store.Derivation.limitRuleId("key", "rpm", fresh.key().getId())).orElseThrow().toDomain().budget().intValue()).isEqualTo(11);
+        assertThat(limitRules.findById(io.illg.gateway.core.store.Derivation.limitRuleId("key", "tpm", fresh.key().getId())).orElseThrow().toDomain().budget().intValue()).isEqualTo(2000);
+        assertThat(limitRules.findById(io.illg.gateway.core.store.Derivation.limitRuleId("key", "budget", fresh.key().getId())).orElseThrow().toDomain().budget()).isEqualByComparingTo("3.50");
         assertThat(bundle.keyLimits().concurrency()).isEqualTo(2);
         assertThat(bundle.keyAllow())
                 .isEqualTo(new AllowPolicy.Explicit(java.util.Set.of("gpt-4o-mini")));
@@ -393,7 +402,7 @@ class IdentityAdminServiceTest {
 
         // A key-level change is not a fan-out: its own hash only, never the sibling under the same org.
         assertThat(recording.hashes).containsExactly(target.key().getKeyHash());
-        assertThat(apiKeys.findById(target.key().getId()).orElseThrow().getRpmLimit()).isEqualTo(99);
+        assertThat(limitRules.findById(io.illg.gateway.core.store.Derivation.limitRuleId("key", "rpm", target.key().getId())).orElseThrow().toDomain().budget().intValue()).isEqualTo(99);
     }
 
     // ── Spine ① allow-policy writes (REQ-S2-04 / REQ-S2-09 / REQ-S2-10) ────────

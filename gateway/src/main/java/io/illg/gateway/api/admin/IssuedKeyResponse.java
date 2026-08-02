@@ -24,16 +24,16 @@ public record IssuedKeyResponse(
         @JsonProperty("rate_limit_tpm") Integer rateLimitTpm,
         @JsonProperty("expires_at") Instant expiresAt
 ) {
-    public static IssuedKeyResponse from(ApiKey key, String rawKey) {
+    public static IssuedKeyResponse from(ApiKey key, io.illg.gateway.identity.LimitRuleReads.LimitValues own, String rawKey) {
         return new IssuedKeyResponse(
                 key.getId(),
                 rawKey,
                 key.getKeyPrefix(),
                 key.getLabel(),
                 key.getAllowedModels(),
-                key.getMaxBudget(),
-                key.getRpmLimit(),
-                key.getTpmLimit(),
+                own.budget(),
+                own.rpm(),
+                own.tpm(),
                 key.getExpiresAt());
     }
 }

@@ -57,12 +57,14 @@ public class WorkspaceAdminController {
     private final WorkspaceMembershipService members;
     private final ApiKeyRepository apiKeys;
     private final io.illg.gateway.identity.LimitClamp limitClamp;
+    private final io.illg.gateway.identity.LimitRuleReads limitReads;
     private final io.illg.gateway.tenancy.BudgetRollupReader rollupReader;
     private final ControlPlaneAuthz authz;
 
     public WorkspaceAdminController(IdentityAdminService identityAdmin, WorkspaceScope workspaceScope,
                                     WorkspaceMembershipService members, ApiKeyRepository apiKeys,
                                     io.illg.gateway.identity.LimitClamp limitClamp,
+                                    io.illg.gateway.identity.LimitRuleReads limitReads,
                                     io.illg.gateway.tenancy.BudgetRollupReader rollupReader,
                                     ControlPlaneAuthz authz) {
         this.authz = authz;
@@ -71,6 +73,7 @@ public class WorkspaceAdminController {
         this.members = members;
         this.apiKeys = apiKeys;
         this.limitClamp = limitClamp;
+        this.limitReads = limitReads;
         this.rollupReader = rollupReader;
     }
 
@@ -85,8 +88,9 @@ public class WorkspaceAdminController {
         authz.requireAtLeast("workspace.apps", TargetKind.ORG, orgId,
                 io.illg.gateway.core.grant.Role.ADMIN,
                 authz.oldOwnOrgRule(orgId, io.illg.gateway.tenancy.Role.TENANT_ADMIN));
-        return AppResponse.from(identityAdmin.createApp(orgId, request.name(),
-                new IdentityAdminService.LimitSpec(null, null, request.maxBudget(), null, null)));
+        var createdApp = identityAdmin.createApp(orgId, request.name(),
+                new IdentityAdminService.LimitSpec(null, null, request.maxBudget(), null, null));
+        return AppResponse.from(createdApp, limitReads.of("app", createdApp.getId()));
     }
 
     /** Slice 1a — an org's apps: paginated, name-searched, sorted (name / created_at), with the
@@ -114,10 +118,15 @@ public class WorkspaceAdminController {
         var ceiling = limitClamp.ceilingFor(null, null, orgId);
         // Slice 3c: batched rollup spend for the page (O(page)), same window anchor as the ops view.
         var pr = rollupReader.pageRollup("APP", appIds, java.time.Instant.now());
-        return PageResponse.of(result, a -> AppResponse.from(a,
-                keyCounts.getOrDefault(a.getId(), 0L), userCounts.getOrDefault(a.getId(), 0L),
-                limitClamp.effectiveWith(ceiling, a.getRpmLimit(), a.getTpmLimit(), a.getMaxBudget(), a.getConcurrencyLimit()),
-                pr.of(a.getId())),
+        var ownMap = limitReads.ofAll("app", appIds);   // ONE query for the page
+        return PageResponse.of(result, a -> {
+                var own = ownMap.getOrDefault(a.getId(), io.illg.gateway.identity.LimitRuleReads.LimitValues.NONE);
+                return AppResponse.from(a, own,
+                        keyCounts.getOrDefault(a.getId(), 0L), userCounts.getOrDefault(a.getId(), 0L),
+                        limitClamp.effectiveWith(ceiling, own.rpm(), own.tpm(), own.budget(),
+                                a.getConcurrencyLimit()),
+                        pr.of(a.getId()));
+                },
                 pr.asOf(), pr.staleWindow());
     }
 
@@ -125,7 +134,7 @@ public class WorkspaceAdminController {
 
     @GetMapping("/apps/{appId}")
     public AppResponse getApp(@PathVariable UUID appId) {
-        return AppResponse.from(workspaceScope.requireVisible(appId));
+        return AppResponse.from(workspaceScope.requireVisible(appId), limitReads.of("app", appId));
     }
 
     // ── Memberships ──────────────────────────────────────────────────────────────
@@ -180,7 +189,7 @@ public class WorkspaceAdminController {
         IssueKeyRequest body = request == null ? IssueKeyRequest.empty() : request;
         IdentityAdminService.IssuedKey issued =
                 identityAdmin.issueKey(body.toSpec(workspace.getOrgId(), workspace.getId()));
-        return IssuedKeyResponse.from(issued.key(), issued.rawKey());
+        return IssuedKeyResponse.from(issued.key(), limitReads.of("key", issued.key().getId()), issued.rawKey());
     }
 
     // ── An app's limits (Slice 2a): id-probed (404), then manage (403 for VIEWER/MEMBER); clamp is in the service ──
@@ -189,7 +198,8 @@ public class WorkspaceAdminController {
     public AppResponse updateAppLimits(@PathVariable UUID appId, @RequestBody LimitsRequest request) {
         App app = workspaceScope.requireVisible(appId);   // 404 probe guard FIRST
         workspaceScope.requireManage(app);                // then 403: config is a manage action
-        return AppResponse.from(identityAdmin.updateAppLimits(appId, request.toSpec()));
+        return AppResponse.from(identityAdmin.updateAppLimits(appId, request.toSpec()),
+                limitReads.of("app", appId));
     }
 
     /** The app's set + effective limits (resolved through its org → global chain). Visible = readable. */
@@ -220,9 +230,14 @@ public class WorkspaceAdminController {
         var pr = rollupReader.pageRollup("KEY",
                 result.getContent().stream().map(io.illg.gateway.identity.ApiKey::getId).toList(),
                 java.time.Instant.now());
-        return PageResponse.of(result, k -> KeyResponse.from(k, limitClamp.effectiveWith(ceiling,
-                        k.getRpmLimit(), k.getTpmLimit(), k.getMaxBudget(), k.getConcurrencyLimit()),
-                        pr.of(k.getId())),
+        var keyOwn = limitReads.ofAll("key",
+                result.getContent().stream().map(io.illg.gateway.identity.ApiKey::getId).toList());
+        return PageResponse.of(result, k -> {
+                var own = keyOwn.getOrDefault(k.getId(), io.illg.gateway.identity.LimitRuleReads.LimitValues.NONE);
+                return KeyResponse.from(k, own, limitClamp.effectiveWith(ceiling,
+                        own.rpm(), own.tpm(), own.budget(), k.getConcurrencyLimit()),
+                        pr.of(k.getId()));
+                },
                 pr.asOf(), pr.staleWindow());
     }
 }
