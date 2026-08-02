@@ -123,6 +123,7 @@ public class ChatCompletionsController {
     // New rate-limit path — active only when the identity-resolver flag is on (ApiKeyAuthentication present).
     private final ObjectProvider<RateLimitGateway> rateLimitGateway;   // empty when Redis disabled
     private final ObjectProvider<io.illg.gateway.ratelimit.LimitRuleShadow> limitRuleShadow;   // the limits shadow (columns still decide)
+    private final io.illg.gateway.ratelimit.LimitCountingShadow limitCountingShadow;   // rule counters count beside the columns; nothing refuses
     private final TokenEstimator         tokenEstimator;
     private final ModelRegistry          modelRegistry;      // per-model rates via the snapshot
     private final BigDecimal             pricePer1kTokens;   // flat fallback for models with no configured rate
@@ -153,6 +154,7 @@ public class ChatCompletionsController {
                                      Optional<RewardReporter> rewardReporter,
                                      ObjectProvider<RateLimitGateway> rateLimitGateway,
                                      ObjectProvider<io.illg.gateway.ratelimit.LimitRuleShadow> limitRuleShadow,
+                                     io.illg.gateway.ratelimit.LimitCountingShadow limitCountingShadow,
                                      TokenEstimator tokenEstimator,
                                      ModelRegistry modelRegistry,
                                      io.illg.gateway.observability.GatewayTracing tracing,
@@ -181,6 +183,7 @@ public class ChatCompletionsController {
         this.rewardReporter        = rewardReporter.orElse(null);
         this.rateLimitGateway      = rateLimitGateway;
         this.limitRuleShadow       = limitRuleShadow;
+        this.limitCountingShadow   = limitCountingShadow;
         this.tokenEstimator        = tokenEstimator;
         this.modelRegistry         = modelRegistry;
         this.tracing               = tracing;
@@ -363,6 +366,10 @@ public class ChatCompletionsController {
         // dropped in V21; per-level caps are the four Limits metrics.) With Redis disabled the
         // gateway bean is absent: rate limits are skipped (single-instance dev / H2).
         RateLimitLease lease = null;
+        // Rule counters count BESIDE the columns (nothing refuses): requests on ATTEMPT (the
+        // column rpm burns attempts too), tokens reserved only after admission allows.
+        io.illg.gateway.ratelimit.LimitCountingShadow.Count ruleCount =
+                limitCountingShadow.attempt(bundle, scopePath);
         if (bundle != null) {
             RateLimitGateway gateway = rateLimitGateway.getIfAvailable();
             if (gateway != null) {
@@ -375,6 +382,7 @@ public class ChatCompletionsController {
                             admission.rpmRemaining(), admission.tpmRemaining());   // 429 (handler sets headers)
                 }
                 lease = admission.lease();                    // reconcile + release after the provider call
+                ruleCount.reserveTokens(estPrompt + estOutput);   // the column reserve's rule-side twin
                 // Emit remaining-quota headers SYNCHRONOUSLY now (reserve-time values), BEFORE any streaming
                 // response commits and regardless of response path — so streaming / cache-hit / replay / sync
                 // all carry them (avoids LiteLLM #27748, where a post-call hook dropped them on streaming).
@@ -435,7 +443,7 @@ public class ChatCompletionsController {
                 // input AND output outcomes (the pin the live stream can't match).
                 emitGuardrailDisclosure(servletResponse, gOutcome);
                 // synchronous exit (buffered replay) → reconcile + release + record now
-                reconcileAndRelease(lease, bundle, full, wasCacheHit(servletResponse), routing.get());
+                reconcileAndRelease(lease, bundle, full, wasCacheHit(servletResponse), routing.get(), ruleCount);
                 return streamReplayer.replay(full);
             }
 
@@ -450,14 +458,14 @@ public class ChatCompletionsController {
                     setCacheHeaders(servletResponse, cached);
                     auditLogger.logResponse(req, cached.response(), 0);
                     // synchronous exit (cache hit) → reconcile + release + record (cost 0, no provider spend)
-                    reconcileAndRelease(lease, bundle, cached.response(), true, null);
+                    reconcileAndRelease(lease, bundle, cached.response(), true, null, ruleCount);
                     return streamReplayer.replay(cached.response());
                 }
                 servletResponse.setHeader("X-Cache", "MISS");
-                return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, lease, bundle, allHeaders,
+                return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, lease, ruleCount, bundle, allHeaders,
                         routing, pipeline, directives, budgetGate, servletResponse);
             }
-            return buildSseEmitter(req, null, null, null, null, lease, bundle, allHeaders,
+            return buildSseEmitter(req, null, null, null, null, lease, ruleCount, bundle, allHeaders,
                     routing, pipeline, directives, budgetGate, servletResponse);
         }
 
@@ -486,6 +494,7 @@ public class ChatCompletionsController {
                 lease.reconcile(hit ? 0L : actualTokens(response), cost);   // real usage; zero on a hit
                 reconciled = true;
             }
+            ruleCount.reconcileAndCompare(hit ? 0L : actualTokens(response));
             // Recorded whether or not a lease exists (Redis-off runs auth without rate limits) — usage
             // accounting must not depend on the budget backend. Same cost value as the reconcile above.
             recordNewPathUsage(bundle, response, cost, hit, tracing.currentTraceId());
@@ -504,6 +513,7 @@ public class ChatCompletionsController {
                 }
                 lease.release();                           // release fires on success AND error
             }
+            ruleCount.reconcileAndCompare(0);              // idempotent: no-op when already counted
         }
     }
 
@@ -761,7 +771,8 @@ public class ChatCompletionsController {
      *  decision) feeds the server span's illg.provider.selected / illg.cost.usd enrichment. */
     private void reconcileAndRelease(RateLimitLease lease, IdentityBundle bundle,
                                      ChatCompletionResponse response, boolean cacheHit,
-                                     RoutingOutcome outcome) {
+                                     RoutingOutcome outcome,
+                                     io.illg.gateway.ratelimit.LimitCountingShadow.Count ruleCount) {
         // A cache hit drew no provider tokens/cost → no TPM/budget draw: reconcile to zero, refunding the
         // reserve. Matches the legacy path (UsageRecorder charges 0 for a hit) and keeps the live counter
         // in step with the ledger row (also 0), so the two never diverge on cache hits.
@@ -772,6 +783,7 @@ public class ChatCompletionsController {
             lease.reconcile(tokens, cost);
             lease.release();
         }
+        ruleCount.reconcileAndCompare(tokens);
         recordNewPathUsage(bundle, response, cost, cacheHit, tracing.currentTraceId());
         recordGoldenSpend(cacheHit ? null : outcome, response, cost, cacheHit);   // O-5 $ signal
     }
@@ -959,7 +971,8 @@ public class ChatCompletionsController {
     private SseEmitter buildSseEmitter(ChatCompletionRequest request, String tenantId,
                                        CacheService.CacheControl cc, TemperatureMode tempMode,
                                        ContextMode ctxMode,
-                                       RateLimitLease lease, IdentityBundle bundle, Map<String, String> requestHeaders,
+                                       RateLimitLease lease,
+                                       io.illg.gateway.ratelimit.LimitCountingShadow.Count ruleCount, IdentityBundle bundle, Map<String, String> requestHeaders,
                                        RoutingOutcome.Capture routing, PipelineContext pipeline,
                                        RouteDirectives directives,
                                        BudgetGate budgetGate,
@@ -1031,6 +1044,7 @@ public class ChatCompletionsController {
                         lease.reconcile(tokens, cost);   // real usage on complete; partial on abort/error
                         lease.release();
                     }
+                    ruleCount.reconcileAndCompare(tokens);
                     // B-3: reconcile the SERVING attempt's budget with the real token tally. On a clean
                     // finish that's the provider's usage; on an abort with no provider usage, tally the
                     // partial stream locally (chars/4) so a truncated stream still charges — never free.
