@@ -416,6 +416,72 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
         }
     }
 
+    // ── the flip: the rule counters decide ────────────────────────────────────────────────
+
+    @SuppressWarnings("unchecked")
+    private LimitCountingShadow decideShadow(java.time.Clock clock) {
+        RateLimitStrategyRegistry reg = new RateLimitStrategyRegistry(
+                List.of(new TokenBucketStrategy(executor), new FixedWindowStrategy(executor, clock)),
+                "token-bucket");
+        ObjectProvider<RateLimitStrategyRegistry> registryProvider = mock(ObjectProvider.class);
+        when(registryProvider.getIfAvailable()).thenReturn(reg);
+        ObjectProvider<io.illg.gateway.redis.RedisScriptExecutor> executorProvider = mock(ObjectProvider.class);
+        when(executorProvider.getIfAvailable()).thenReturn(executor);
+        return new LimitCountingShadow(snapshot, props, registryProvider, executorProvider,
+                meters, clock, new PlatformCeilingRules(props));
+    }
+
+    @Test
+    @DisplayName("A CONFIGURED PLATFORM CEILING REFUSES WHEN EXCEEDED - enforced at level global, not tracked")
+    void platformCeilingRefusesWhenExceeded() {
+        props.setGlobalRpm(2L);   // BEFORE synthesis: the ceiling exists when the property does
+        LimitCountingShadow decider = decideShadow(java.time.Clock.systemUTC());
+        IdentityBundle bundle = bundle(100, 10_000);
+
+        assertThat(decider.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(decider.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        LimitCountingShadow.Count third = decider.attempt(bundle, orgPath, 0, null);
+        assertThat(third.wouldRefuse())
+                .as("the third request exceeds the gateway-wide ceiling of two - and the "
+                        + "verdict names the platform level")
+                .isEqualTo("rpm:global");
+        assertThat(third.coversRate("rpm", "global"))
+                .as("the rules COVER the global slot now - the column verdict no longer stands there")
+                .isTrue();
+    }
+
+    @Test
+    @DisplayName("THE MEASURED CHANGE DECIDES: a monthly budget accumulates across its period - a day later the spend is still there")
+    void monthlyBudgetAccumulatesAcrossItsPeriod() {
+        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
+        IdentityBundle bundle = budgetBundle("100");
+
+        // day one: spend 0.9 of the 1.0 monthly budget
+        LimitCountingShadow dayOne = decideShadow(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        LimitCountingShadow.Count first = dayOne.attempt(bundle, orgPath, 0, new BigDecimal("0.9"));
+        assertThat(first.wouldRefuse()).isNull();
+        first.reconcileAndCompare(0, new BigDecimal("0.9"));
+
+        // a day later: the engine's tumbling window has RESET - the monthly period has not
+        LimitCountingShadow dayTwo = decideShadow(java.time.Clock.fixed(
+                MID_MONTH.plus(java.time.Duration.ofDays(1)), java.time.ZoneOffset.UTC));
+        LimitCountingShadow.Count second = dayTwo.attempt(bundle, orgPath, 0, new BigDecimal("0.2"));
+        assertThat(second.wouldRefuse())
+                .as("yesterday's 0.9 still counts against the month: 0.9 + 0.2 > 1.0 - the "
+                        + "budget lasts its configured period instead of silently refreshing daily")
+                .isEqualTo("budget:org");
+        assertThat(second.costVerdict()).isEqualTo(RuleCostVerdict.REFUSE);
+
+        // and where no cost rule resolves at all, the verdict is UNSPOKEN, never REFUSE
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of());
+        LimitCountingShadow.Count none = dayTwo.attempt(bundle, orgPath, 0, new BigDecimal("0.2"));
+        assertThat(none.costVerdict())
+                .as("config-derived limits project no rows - absence is non-comparability, "
+                        + "and the column gate keeps deciding there")
+                .isEqualTo(RuleCostVerdict.UNSPOKEN);
+    }
+
     @Test
     @DisplayName("cost, measured: one full rule-side cycle against local Redis (printed, not asserted)")
     void costMeasured() {

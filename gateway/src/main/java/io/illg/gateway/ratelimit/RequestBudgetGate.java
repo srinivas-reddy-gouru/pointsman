@@ -40,23 +40,26 @@ public final class RequestBudgetGate implements BudgetGate {
     private final long estOutputTokens;
     private final Optional<BigDecimal> tightestRemaining;
     private final io.illg.gateway.observability.GatewayTracing tracing;
+    private final RuleCostVerdict ruleVerdict;
     private final AtomicReference<Attempt> serving = new AtomicReference<>();
 
-    /** Unit-fixture convenience — tracing off (identical to tracing-off production). */
+    /** Unit-fixture convenience — tracing off, rule verdict unspoken (the column gate decides,
+     *  exactly the pre-flip behaviour the router fixtures were written against). */
     public RequestBudgetGate(BudgetDimension budget, AffordabilityFilter affordability, MeterRegistry meters,
                              IdentityBundle bundle, Requirements requirements, RegistrySnapshot snapshot,
                              String requestType, long estPromptTokens, long estOutputTokens,
                              Optional<BigDecimal> tightestRemaining) {
         this(budget, affordability, meters, bundle, requirements, snapshot, requestType,
                 estPromptTokens, estOutputTokens, tightestRemaining,
-                io.illg.gateway.observability.GatewayTracing.disabled());
+                io.illg.gateway.observability.GatewayTracing.disabled(), RuleCostVerdict.UNSPOKEN);
     }
 
     public RequestBudgetGate(BudgetDimension budget, AffordabilityFilter affordability, MeterRegistry meters,
                              IdentityBundle bundle, Requirements requirements, RegistrySnapshot snapshot,
                              String requestType, long estPromptTokens, long estOutputTokens,
                              Optional<BigDecimal> tightestRemaining,
-                             io.illg.gateway.observability.GatewayTracing tracing) {
+                             io.illg.gateway.observability.GatewayTracing tracing,
+                             RuleCostVerdict ruleVerdict) {
         this.budget = budget;
         this.affordability = affordability;
         this.meters = meters;
@@ -68,6 +71,7 @@ public final class RequestBudgetGate implements BudgetGate {
         this.estOutputTokens = estOutputTokens;
         this.tightestRemaining = tightestRemaining == null ? Optional.empty() : tightestRemaining;
         this.tracing = tracing == null ? io.illg.gateway.observability.GatewayTracing.disabled() : tracing;
+        this.ruleVerdict = ruleVerdict == null ? RuleCostVerdict.UNSPOKEN : ruleVerdict;
     }
 
     @Override
@@ -91,8 +95,34 @@ public final class RequestBudgetGate implements BudgetGate {
                     + "the ledger-oracle estimate only (no reconcile to actual). Spend is estimate-bounded "
                     + "for this request.", model);
         }
-        if (!reservation.allowed()) {
+        // THE FLIP: where the rules spoke, their verdict decides; the column reservation above
+        // still computes and is compared (deleted next). UNSPOKEN - no cost rule resolved, e.g.
+        // the config-derived default-key budget - keeps the column verdict: absence is
+        // non-comparability, not disagreement.
+        boolean columnAllowed = reservation.allowed();
+        boolean allowed = switch (ruleVerdict) {
+            case UNSPOKEN -> columnAllowed;
+            case ADMIT -> true;
+            case REFUSE -> false;
+        };
+        if (ruleVerdict != RuleCostVerdict.UNSPOKEN && columnAllowed != allowed) {
+            meters.counter("illg.limits.decide.disagreement",
+                    "direction", allowed ? "column_refused_rule_admitted" : "rule_refused_column_admitted",
+                    "slot", "budget:" + model).increment();
+            log.warn("[limits-decide] DISAGREEMENT at budget (model {}): rule verdict {} vs column "
+                    + "{} - the rules' verdict stood", model, ruleVerdict,
+                    columnAllowed ? "admitted" : "refused");
+        }
+        if (!allowed) {
+            if (columnAllowed) {
+                reservation.reconcile(BigDecimal.ZERO);   // refund the overruled column reserve
+            }
             return DENIED;
+        }
+        if (!columnAllowed) {
+            // the rules admit what the column refused: proceed, billing nothing column-side (the
+            // denied column reserve held nothing) - the counting comparison records the divergence
+            reservation = BudgetReservation.noOp();
         }
         // O-1 (G-B): an instantaneous decision → a span EVENT on the current span (the attempt span on
         // the sync path, the server span on streaming), never a new span. The NONE gate emits nothing,

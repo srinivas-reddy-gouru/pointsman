@@ -22,10 +22,15 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * THE ENGINE LEARNS TO COUNT: rule counters increment BESIDE the column counters, in the same
- * store, and their values are compared after each request. NOTHING REFUSES - a rule counter
- * driven past its budget changes no request (acquisition outcomes are deliberately ignored), and
- * a counting failure is counted as error, never propagated (the shadow licence, inherited).
+ * THE RULES DECIDE: rule counters increment beside the column counters, and since the flip their
+ * verdict IS admission - the controller refuses on {@link Count#wouldRefuse()} (429 for
+ * rpm/tpm), and the budget gate refuses on {@link Count#costVerdict()} (402, on the ladder's own
+ * path so every side effect of the refusal is unchanged). The column path still computes and is
+ * compared; it is deleted next. Where the rules resolved NO counter for a slot the columns
+ * enforce - config-derived limits like the default key - the column verdict stands: absence is
+ * non-comparability, not disagreement. A counting FAILURE still never propagates (the shadow
+ * licence): a throwing rule side yields no verdict and the columns decide, so broken counting
+ * degrades to yesterday's behaviour rather than an outage.
  *
  * <h2>Requests and tokens roll; cost counts in CALENDAR buckets - the measured divergence</h2>
  * The REQUESTS and TOKENS rules were projected with rolling one-minute windows, exactly what the
@@ -142,9 +147,37 @@ public class LimitCountingShadow {
         }
 
         /** The counter the atomic reservation reported as out of room ({@code metric:level}), or
-         *  null when everything reserved. The caller ignores this for now - the flip listens. */
+         *  null when everything reserved. THE FLIP LISTENS: this is now the admission decision
+         *  for every slot the rules cover. */
         public String wouldRefuse() {
             return wouldRefuse;
+        }
+
+        /** Whether the rules RESOLVED a counter for this (dimension, scope) slot. Where they did
+         *  not - config-derived limits like the default key, which project no rows - the column
+         *  verdict STANDS: absence is non-comparability, not disagreement. */
+        public boolean coversRate(String dimension, String scope) {
+            for (Tracked t : requests) {
+                if (t.metric.equals(dimension) && t.level.equals(scope)) {
+                    return true;
+                }
+            }
+            for (Tracked t : tokens) {
+                if (t.metric.equals(dimension) && t.level.equals(scope)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** The rule side's cost decision for the budget gate: UNSPOKEN when no cost rule
+         *  resolved (the column gate decides, as before), REFUSE when the atomic reservation ran
+         *  out, ADMIT when it reserved. */
+        public RuleCostVerdict costVerdict() {
+            if (costs.isEmpty()) {
+                return RuleCostVerdict.UNSPOKEN;
+            }
+            return wouldRefuse != null ? RuleCostVerdict.REFUSE : RuleCostVerdict.ADMIT;
         }
 
         /** Adjust tokens and cost to the truth (as the column reconcile does), then compare
@@ -412,9 +445,8 @@ public class LimitCountingShadow {
 
     /** The resolution seam - INSIDE attempt's catch, so the never-affects pin can install a
      *  build of this that throws and prove the catch is load-bearing. The platform ceilings ride
-     *  along (empty in the shipped default), so a configured ceiling reaches the request path as
-     *  a rule; its counter is skipped by {@code track} today (no platform level mapping) - the
-     *  flip is what starts checking it. */
+     *  along (empty in the shipped default) and are counted and ENFORCED at level {@code global}
+     *  since the flip. */
     protected List<LimitCounter> resolveFor(IdentityBundle bundle, ScopePath path) {
         return LimitResolver.resolve(path, attributesOf(bundle), snapshot::rulesAt,
                 platformCeiling.rules());
@@ -461,7 +493,11 @@ public class LimitCountingShadow {
                 bucket, level, BudgetDimension.toMicros(counter.budget()));
     }
 
-    private static Long columnBudgetOf(String level, IdentityBundle bundle) {
+    private Long columnBudgetOf(String level, IdentityBundle bundle) {
+        if ("global".equals(level)) {
+            Long micros = props.getGlobalBudgetMicros();   // the property is ALREADY micros
+            return micros == null || micros <= 0 ? null : micros;
+        }
         IdentityBundle.Limits limits = switch (level) {
             case "key" -> bundle.keyLimits();
             case "user" -> bundle.userLimits();
@@ -499,6 +535,10 @@ public class LimitCountingShadow {
             return "key";
         }
         String scope = countBy.get(LimitAttribute.SCOPE);
+        if (scope != null
+                && scope.equals(io.illg.gateway.core.limit.PlatformCeiling.PLATFORM_SCOPE.toString())) {
+            return "global";   // THE FLIP: the platform ceiling is counted and enforced, not skipped
+        }
         if (scope != null && bundle.orgId() != null
                 && scope.equals(io.illg.gateway.core.store.Derivation.orgScopeId(bundle.orgId()).toString())) {
             return "org";
@@ -510,7 +550,11 @@ public class LimitCountingShadow {
         return null;
     }
 
-    private static Long columnLimitOf(String level, String metric, IdentityBundle bundle) {
+    private Long columnLimitOf(String level, String metric, IdentityBundle bundle) {
+        if ("global".equals(level)) {
+            Long value = "rpm".equals(metric) ? props.getGlobalRpm() : props.getGlobalTpm();
+            return value == null || value <= 0 ? null : value;
+        }
         IdentityBundle.Limits limits = switch (level) {
             case "key" -> bundle.keyLimits();
             case "user" -> bundle.userLimits();
@@ -527,6 +571,7 @@ public class LimitCountingShadow {
 
     private static String columnScopeOf(String level, IdentityBundle bundle) {
         return switch (level) {
+            case "global" -> "global";                 // the engine's own global counter key
             case "key" -> "key=" + bundle.keyId();
             case "user" -> "user=" + bundle.userId();
             case "app" -> "app=" + bundle.appId();

@@ -48,7 +48,7 @@ class LimitRuleShadowTest {
     private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
 
     private LimitRuleShadow shadow() {
-        return new LimitRuleShadow(snapshot, props, meters);
+        return new LimitRuleShadow(snapshot, props, meters, new PlatformCeilingRules(props));
     }
 
     private IdentityBundle orgBundle(Limits orgLimits) {
@@ -159,25 +159,29 @@ class LimitRuleShadowTest {
     }
 
     @Test
-    @DisplayName("a configured engine-global ceiling with no rule counts under its OWN kind - the hole the flip cannot proceed over")
-    void globalCeilingIsTheNamedHole() {
+    @DisplayName("RE-CLASSIFIED at the flip: a configured ceiling MATCHES its synthesized platform rule - the named hole is closed")
+    void globalCeilingMatchesItsSynthesizedRule() {
         props.setGlobalRpm(500L);
         when(snapshot.rulesAt(orgScope)).thenReturn(List.of(
                 orgRule("rpm", LimitAmount.REQUESTS, "100", rollingMinute())));
 
         shadow().observe(orgBundle(new Limits(100, null, null, null)), orgPath);
 
-        assertThat(outcome("disagree")).isEqualTo(1);
-        assertThat(detail("rpm", "global", "global_ceiling"))
-                .as("named, never quietly excluded - it needs its own decision before the flip")
+        assertThat(outcome("agree"))
+                .as("the column's global slot finds the platform rule: same budget, same window - "
+                        + "closed by construction, from one source of configuration")
                 .isEqualTo(1);
-        assertThat(detail("rpm", "org", "missing_rule")).as("the org counter itself agreed").isZero();
+        assertThat(outcome("disagree")).isZero();
+        assertThat(detail("rpm", "global", "global_ceiling"))
+                .as("the kind is GONE: column-with-no-rule-counterpart is no longer true")
+                .isZero();
+        assertThat(detail("rpm", "global", "missing_rule")).isZero();
     }
 
     @Test
     @DisplayName("a comparison that throws is COUNTED as error, never propagated")
     void aThrowingComparisonIsCountedNotPropagated() {
-        LimitRuleShadow broken = new LimitRuleShadow(snapshot, props, meters) {
+        LimitRuleShadow broken = new LimitRuleShadow(snapshot, props, meters, new PlatformCeilingRules(props)) {
             @Override protected String compare(IdentityBundle bundle, ScopePath path) {
                 throw new IllegalStateException("deliberately broken comparison");
             }

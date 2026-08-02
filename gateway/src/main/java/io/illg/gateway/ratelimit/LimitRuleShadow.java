@@ -22,9 +22,10 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * The limits shadow: rule-based resolution computed BESIDE column-based admission, compared, and
- * counted. THE COLUMNS STILL DECIDE - nothing this class says changes any request, and a shadow
- * that throws is counted, never propagated (the authorization shadow's licence, inherited).
+ * The limits SET shadow: rule-based resolution compared against the column-side counter set and
+ * counted. Since the flip THE RULES DECIDE admission (in {@code LimitCountingShadow} + the
+ * controller); this class remains pure observation - nothing it says changes any request, and a
+ * shadow that throws is counted, never propagated (the authorization shadow's licence).
  *
  * <h2>The comparison is a SET, not a boolean</h2>
  * The column path yields one counter per level per metric; the rule path yields counters with
@@ -43,21 +44,21 @@ import java.util.UUID;
  * so it cannot drown the signal. Both sides empty is AGREE: the empty set equals the empty set,
  * and a limitless credential is genuine agreement, not absent data.
  *
- * <h2>The two divergences known in advance, named rather than discovered</h2>
- * <b>Budget windows differ by construction:</b> the projection wrote CALENDAR windows from the
- * stored column; the engine enforces one global tumbling window and ignores it (V31 says so in
- * place). A budget counter agreeing in budget but differing in window therefore counts kind=
- * window in the detail meter WITHOUT flipping the request to disagree - distinguishing it in
- * the count is what keeps the expected divergence from hiding a real one. The same distinction
- * covers rpm/tpm when an operator moves the engine window off one minute.
- * <b>The engine-global ceiling has no rule:</b> global rpm/tpm/budget come from configuration,
- * not rows, so a configured ceiling yields a column-side counter with nothing corresponding.
- * That is a hole the flip cannot proceed over, so it is counted under its own kind
- * (global_ceiling) - visible in every report, never quietly excluded. In the shipped default
- * all three ceilings are null and the hole is closed. ({@code PlatformCeiling} now synthesizes
- * the rule-side counterpart, but THIS comparison deliberately keeps classifying the hole until
- * the flip re-classifies it - re-wiring the set comparison is the flip's step, not a side
- * effect of synthesis existing.)
+ * <h2>The named divergence, and the equivalence the calendar work measured</h2>
+ * <b>Weekly and monthly budget windows differ by construction:</b> the projection wrote
+ * CALENDAR windows from the stored column; the engine tumbles one shared window. Those count
+ * kind=window WITHOUT flipping the request to disagree - distinguishing them in the count is
+ * what keeps the expected divergence from hiding a real one. A DAILY budget anchored at UTC
+ * midnight is different: the calendar work MEASURED that the engine's epoch-aligned tumbling day
+ * IS that window, so it matches rather than diverges. The same distinction covers rpm/tpm when
+ * an operator moves the engine window off one minute.
+ *
+ * <h2>The global ceiling, RE-CLASSIFIED at the flip</h2>
+ * kind=global_ceiling used to mean the column side had a counter the rule side lacked - global
+ * ceilings came from configuration, not rows. {@code PlatformCeiling} now synthesizes the
+ * rule-side counterpart from the same configuration, so a configured ceiling MATCHES its
+ * platform rule (slot {@code global}) and the kind is gone: the hole the flip could not proceed
+ * over is closed, by construction, from one source.
  *
  * <h2>Cost</h2>
  * Pure memory per request: one snapshot map lookup per path level (at most three), the fold over
@@ -76,11 +77,14 @@ public class LimitRuleShadow {
     private final LimitRuleSnapshot snapshot;
     private final RateLimitProperties props;
     private final MeterRegistry meters;
+    private final PlatformCeilingRules platformCeiling;
 
-    public LimitRuleShadow(LimitRuleSnapshot snapshot, RateLimitProperties props, MeterRegistry meters) {
+    public LimitRuleShadow(LimitRuleSnapshot snapshot, RateLimitProperties props, MeterRegistry meters,
+                           PlatformCeilingRules platformCeiling) {
         this.snapshot = snapshot;
         this.props = props;
         this.meters = meters;
+        this.platformCeiling = platformCeiling;
     }
 
     /** NEVER throws: a shadow that can break the request it observes is not a shadow. */
@@ -98,7 +102,8 @@ public class LimitRuleShadow {
         if (path == null) {
             return columns.isEmpty() ? "agree" : "not_comparable";
         }
-        List<LimitCounter> ruleSide = LimitResolver.resolve(path, attributesOf(bundle), snapshot::rulesAt);
+        List<LimitCounter> ruleSide = LimitResolver.resolve(path, attributesOf(bundle),
+                snapshot::rulesAt, platformCeiling.rules());
         if (ruleSide.isEmpty()) {
             return columns.isEmpty() ? "agree" : "not_comparable";
         }
@@ -116,9 +121,11 @@ public class LimitRuleShadow {
             Slot slot = column.getKey();
             LimitCounter rule = rules.remove(slot);
             if (rule == null) {
-                String kind = "global".equals(slot.level()) ? "global_ceiling" : "missing_rule";
+                // RE-CLASSIFIED at the flip: a configured ceiling now matches its synthesized
+                // platform rule, so kind=global_ceiling is gone - any missing counterpart,
+                // global included, is a plain missing_rule finding.
                 disagree = true;
-                detail(slot, kind);
+                detail(slot, "missing_rule");
                 log.warn("[limits-shadow] {} {}: column side {} has NO rule counterpart",
                         slot.level(), slot.metric(), column.getValue());
                 continue;
@@ -205,6 +212,10 @@ public class LimitRuleShadow {
             return new Slot("key", metric);
         }
         String scope = countBy.get(LimitAttribute.SCOPE);
+        if (scope != null && scope.equals(
+                io.illg.gateway.core.limit.PlatformCeiling.PLATFORM_SCOPE.toString())) {
+            return new Slot("global", metric);   // the synthesized ceiling matches the engine's global slot
+        }
         if (scope != null && bundle != null) {
             if (bundle.orgId() != null && scope.equals(Derivation.orgScopeId(bundle.orgId()).toString())) {
                 return new Slot("org", metric);
@@ -219,9 +230,16 @@ public class LimitRuleShadow {
     private boolean windowsMatch(Slot slot, LimitCounter rule) {
         LimitWindow window = rule.identity().window();
         if ("budget".equals(slot.metric())) {
-            // the engine's budget window is ONE GLOBAL TUMBLING window; the rule's is calendar.
-            // They match only in the impossible case - recorded so the divergence stays visible.
-            return false;
+            // THE MEASURED EQUIVALENCE (the calendar commit): the engine's epoch-aligned tumbling
+            // day IS the calendar day anchored at UTC midnight - boundaries identical. That one
+            // combination matches; weekly/monthly stay the named kind=window divergence.
+            return props.getBudgetWindowMillis() == 86_400_000L
+                    && window.kind() == LimitWindow.Kind.CALENDAR
+                    && window.unit() == LimitWindow.Unit.DAY
+                    && window.count() == 1
+                    && window.anchor() != null
+                    && window.anchor().zone().equals(java.time.ZoneId.of("UTC"))
+                    && window.anchor().resetTime().equals(java.time.LocalTime.MIDNIGHT);
         }
         // rpm/tpm: the engine window is props-driven milliseconds; the rule says ROLLING 1 MINUTE
         long engineMillis = "rpm".equals(slot.metric())

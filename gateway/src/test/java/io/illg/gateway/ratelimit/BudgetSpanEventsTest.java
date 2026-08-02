@@ -69,7 +69,8 @@ class BudgetSpanEventsTest {
                 .thenReturn(new BigDecimal("0.05"));
         when(snapshot.isPriced(anyString())).thenReturn(true);
         return new RequestBudgetGate(budget, affordability, new SimpleMeterRegistry(),
-                null, Requirements.none(), snapshot, "chat", 10, 10, Optional.empty(), tracing);
+                null, Requirements.none(), snapshot, "chat", 10, 10, Optional.empty(), tracing,
+                RuleCostVerdict.UNSPOKEN);
     }
 
     private SpanData spanNamed(String name) {

@@ -369,24 +369,52 @@ public class ChatCompletionsController {
         long estPrompt = tokenEstimator.promptEstimate(request);      // counted from message content
         long estOutput = tokenEstimator.outputEstimate(request);      // max_tokens (512 default)
         BigDecimal estCost = costOf(request.model(), estPrompt, estOutput);
-        // Rule counters count BESIDE the columns (nothing refuses): ONE atomic reservation over
-        // every rule counter this request touches - requests, tokens, and cost together, all or
-        // nothing. Its would-refuse answer is deliberately ignored: the columns still decide.
+        // THE FLIP: one atomic reservation over every rule counter this request touches, and its
+        // verdict DECIDES admission. The column path still computes and is compared (deleted
+        // next); on disagreement the rules win, counted loudly - after the flip a disagreement
+        // means the two sides diverge on something the estate does not cover.
         io.illg.gateway.ratelimit.LimitCountingShadow.Count ruleCount =
                 limitCountingShadow.attempt(bundle, scopePath, estPrompt + estOutput, estCost);
         if (bundle != null) {
             RateLimitGateway gateway = rateLimitGateway.getIfAvailable();
             if (gateway != null) {
                 Admission admission = gateway.admit(bundle, estPrompt + estOutput, estCost, requestId());
-                if (!admission.allowed()) {
-                    throw new RateLimitDeniedException(admission.dimension(), admission.scope(),
-                            admission.rpmRemaining(), admission.tpmRemaining());   // 429 (handler sets headers)
+                String ruleRefusal = ruleCount.wouldRefuse();
+                boolean ruleRefusedRate = ruleRefusal != null
+                        && (ruleRefusal.startsWith("rpm:") || ruleRefusal.startsWith("tpm:"));
+                if (ruleRefusedRate) {
+                    if (admission.allowed()) {
+                        countLimitDisagreement("rule_refused_column_admitted", ruleRefusal);
+                        admission.lease().reconcile(0, BigDecimal.ZERO);   // refund the overruled column reserve
+                        admission.lease().release();
+                    }
+                    // The refusal rides the SAME exception through the SAME handler the column
+                    // path used, so status, headers, and body are identical by construction.
+                    String[] refused = ruleRefusal.split(":", 2);
+                    throw new RateLimitDeniedException(refused[0], refused[1],
+                            "rpm".equals(refused[0]) ? 0 : admission.rpmRemaining(),
+                            "tpm".equals(refused[0]) ? 0 : admission.tpmRemaining());
                 }
-                lease = admission.lease();                    // reconcile + release after the provider call
-                // Emit remaining-quota headers SYNCHRONOUSLY now (reserve-time values), BEFORE any streaming
-                // response commits and regardless of response path — so streaming / cache-hit / replay / sync
-                // all carry them (avoids LiteLLM #27748, where a post-call hook dropped them on streaming).
-                emitRemainingHeaders(servletResponse, admission.rpmRemaining(), admission.tpmRemaining());
+                if (!admission.allowed()) {
+                    // Concurrency has no rule form (the keying ruling) - the column decides it.
+                    // For rpm/tpm the column verdict STANDS only where the rules resolved no
+                    // counter for the slot (config-derived limits, e.g. the default key):
+                    // absence is non-comparability, not disagreement.
+                    if ("concurrency".equals(admission.dimension())
+                            || !ruleCount.coversRate(admission.dimension(), admission.scope())) {
+                        throw new RateLimitDeniedException(admission.dimension(), admission.scope(),
+                                admission.rpmRemaining(), admission.tpmRemaining());   // 429 (handler sets headers)
+                    }
+                    countLimitDisagreement("column_refused_rule_admitted",
+                            admission.dimension() + ":" + admission.scope());
+                    // the rules win: proceed without a lease (the denied column reserved nothing)
+                } else {
+                    lease = admission.lease();                    // reconcile + release after the provider call
+                    // Emit remaining-quota headers SYNCHRONOUSLY now (reserve-time values), BEFORE any streaming
+                    // response commits and regardless of response path — so streaming / cache-hit / replay / sync
+                    // all carry them (avoids LiteLLM #27748, where a post-call hook dropped them on streaming).
+                    emitRemainingHeaders(servletResponse, admission.rpmRemaining(), admission.tpmRemaining());
+                }
             }
         }
 
@@ -394,7 +422,7 @@ public class ChatCompletionsController {
         // ladder — this gate filters a RouteSet to the affordable subset (cheapest-first) and reserves per
         // attempt against the picked model's price. NONE when there's no identity or Redis budget is off.
         final BudgetGate budgetGate = buildBudgetGate(bundle, requirements, snapshot,
-                request, request.isStreaming() ? "stream" : "chat");
+                request, request.isStreaming() ? "stream" : "chat", ruleCount.costVerdict());
 
         // Per-request guardrail skip list (X-Guardrails). resolveOverride gates it behind the operator
         // opt-out flag, so an untrusted caller can't bypass guardrails when it's not allowed.
@@ -644,7 +672,8 @@ public class ChatCompletionsController {
      */
     private BudgetGate buildBudgetGate(IdentityBundle bundle, Requirements requirements,
                                        RegistrySnapshot snapshot, ChatCompletionRequest request,
-                                       String requestType) {
+                                       String requestType,
+                                       io.illg.gateway.ratelimit.RuleCostVerdict ruleVerdict) {
         if (bundle == null) {
             return BudgetGate.NONE;                      // no identity → nothing to charge against
         }
@@ -657,7 +686,15 @@ public class ChatCompletionsController {
                 ? oracle.tightestRemaining(bundle) : java.util.Optional.empty();
         return new RequestBudgetGate(budget, affordabilityFilter, meters, bundle, requirements, snapshot,
                 requestType, tokenEstimator.promptEstimate(request), tokenEstimator.outputEstimate(request),
-                tightest, tracing);   // O-1 (G-B): the gate emits budget.* span events at its own seams
+                tightest, tracing, ruleVerdict);   // THE FLIP: the rules' cost verdict decides the gate
+    }
+
+    /** After the flip a limits disagreement means the two deciders diverge on something the
+     *  estate does not cover - counted loudly, never silently resolved. */
+    private void countLimitDisagreement(String direction, String slot) {
+        meters.counter("illg.limits.decide.disagreement", "direction", direction, "slot", slot)
+                .increment();
+        log.warn("[limits-decide] DISAGREEMENT ({}) at {} - the rules' verdict stood", direction, slot);
     }
 
     private static void setCacheHeaders(jakarta.servlet.http.HttpServletResponse servletResponse, CacheResult cached) {

@@ -69,7 +69,7 @@ class LimitShadowNeverAffectsRequestTest {
         @Primary
         LimitRuleShadow brokenLimitShadow(LimitRuleSnapshot snapshot, RateLimitProperties props,
                                           MeterRegistry meters) {
-            return new LimitRuleShadow(snapshot, props, meters) {
+            return new LimitRuleShadow(snapshot, props, meters, new PlatformCeilingRules(props)) {
                 @Override protected String compare(IdentityBundle bundle, ScopePath path) {
                     throw new IllegalStateException("deliberately broken limits comparison");
                 }
