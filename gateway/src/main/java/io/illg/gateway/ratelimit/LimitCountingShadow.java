@@ -50,20 +50,36 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * begin {@code limitrule:} followed by the rule id - a prefix no column key can produce, so the
  * two populations are disjoint in the shared store by construction.
  *
- * <h2>The lifecycle matches the columns', or the comparison is meaningless</h2>
- * Requests count ON ATTEMPT (cost one, nothing to reconcile) - before admission's verdict,
- * because the column rpm counter burns attempts and sticks. Tokens RESERVE the estimate only
- * after admission allows (the column reserve is rolled back on a later denial, so a denied
- * request nets zero on both sides) and RECONCILE to the truth at completion through the same
- * strategy {@code adjust} the column path uses. The rule counters run under the ENGINE'S window
- * millis, deliberately: this commit measures counts-the-same, and the rule's own window
- * semantics are the flip's question, not this one's.
+ * <h2>The lifecycle matches the columns' AT COMPARE TIME, or the comparison is meaningless</h2>
+ * Everything reserves at ATTEMPT, inside the one atomic operation: requests cost one (the
+ * column rpm semantics - attempts burn and stick), tokens and cost reserve their estimates.
+ * That is EARLIER than the column token/cost reserves (which run at admission and in the
+ * per-attempt ladder), and the lead is transient by construction: every exit reconciles the
+ * rule counters to the same truth the columns settle on - a denied or failed request
+ * reconciles to zero exactly as the column rollback does - so by the time compare() reads
+ * both sides, the totals have converged. Tokens reconcile through the same strategy
+ * {@code adjust} the column path uses. The requests/tokens counters run under the ENGINE'S
+ * window millis, deliberately: counts-the-same is the measurement, and the rule's own window
+ * semantics arrive with the flip.
  *
- * <h2>What is OWED LATER, noted rather than built</h2>
- * The column path reserves each level atomically and rolls back if a later level denies; a
- * request touching several RULE counters wants ONE atomic operation over all of them. That
- * matters at the flip - a partial reservation could over-admit - and not while nothing enforces.
- * THE FLIP PROMPT INHERITS THIS.
+ * <h2>All counters, one operation</h2>
+ * A request touching several rule counters reserves on ALL of them or on NONE, in one atomic
+ * script ({@code limit_rule_reserve.lua}): requests, tokens, and cost together, CHECK-THEN-APPLY
+ * so nothing is written until every counter is known to have room - there is no partial state to
+ * roll back and no interleaving to defend against. When a counter lacks room the operation
+ * reports WHICH one ({@link Count#wouldRefuse()}, plus the {@code would_refuse} meter) and
+ * reserves nothing; the caller ignores that answer for now. It is the flip that starts
+ * listening. Before this, each counter was reserved separately, so a request could consume room
+ * on some and then find none on another - harmless while counters were only compared, a
+ * month-sized over-admission once a calendar counter genuinely holds a month of spend.
+ *
+ * <h2>Key distribution, reported</h2>
+ * A multi-key EVAL requires all keys in one hash slot under Redis Cluster, and the counters a
+ * request touches belong to DIFFERENT rules - different slots. This store is single-instance BY
+ * v0.1 DESIGN (the same decision that keeps circuit-breaker state local), where every key lives
+ * together trivially. If clustering ever lands, the grouping is an org-scoped hash tag on every
+ * rule counter key (all rules a request touches belong to the request's org hierarchy - revisit
+ * beside the flip's global-ceiling decision, which is the one counter that wouldn't).
  *
  * <h2>Cost</h2>
  * This roughly doubles the counter work per request where rules exist: one extra Lua acquire per
@@ -76,6 +92,7 @@ public class LimitCountingShadow {
 
     static final String COUNTER = "illg.shadow.limit_counts";
     static final String DETAIL = "illg.shadow.limit_counts.divergence";
+    static final String WOULD_REFUSE = "illg.shadow.limit_counts.would_refuse";
     static final String KEY_PREFIX = "limitrule:";
 
     private static final Logger log = LoggerFactory.getLogger(LimitCountingShadow.class);
@@ -93,6 +110,7 @@ public class LimitCountingShadow {
     private volatile RedisScript<Long> peekScript;
     private volatile RedisScript<Long> costScript;
     private volatile RedisScript<Long> costPeekScript;
+    private volatile RedisScript<Long> reserveScript;
 
     public LimitCountingShadow(LimitRuleSnapshot snapshot, RateLimitProperties props,
                                ObjectProvider<RateLimitStrategyRegistry> strategies,
@@ -106,7 +124,7 @@ public class LimitCountingShadow {
         this.clock = clock;
     }
 
-    /** One request's rule-side counting: created at attempt, tokens reserved on admission,
+    /** One request's rule-side counting: everything reserved atomically at attempt,
      *  reconciled-and-compared exactly once at completion. INERT when counting is off. */
     public final class Count {
         private final List<Tracked> requests = new ArrayList<>(4);
@@ -114,35 +132,16 @@ public class LimitCountingShadow {
         private final List<TrackedCost> costs = new ArrayList<>(4);
         private final IdentityBundle bundle;
         private final AtomicBoolean done = new AtomicBoolean();
+        private String wouldRefuse;
 
         private Count(IdentityBundle bundle) {
             this.bundle = bundle;
         }
 
-        /** Reserve the estimates - after admission allows, as the column reserves do: the token
-         *  estimate on every TOKENS rule counter, the cost estimate on every COST rule counter's
-         *  CURRENT calendar bucket. */
-        public void reserve(long estimatedTokens, BigDecimal estimatedCost) {
-            try {
-                RateLimitStrategy strategy = strategy();
-                if (strategy != null) {
-                    for (Tracked t : tokens) {
-                        t.acquisition = strategy.tryAcquire(t.ruleKey, estimatedTokens, t.limit);
-                        t.reserved = estimatedTokens;
-                    }
-                }
-                RedisScriptExecutor executor = redis.getIfAvailable();
-                if (executor != null && estimatedCost != null && !costs.isEmpty()) {
-                    long micros = BudgetDimension.toMicros(estimatedCost);
-                    for (TrackedCost c : costs) {
-                        touchCost(executor, c, micros);
-                        c.reservedMicros = micros;
-                        c.reserved = true;
-                    }
-                }
-            } catch (Throwable t) {
-                meters.counter(COUNTER, "outcome", "error").increment();
-            }
+        /** The counter the atomic reservation reported as out of room ({@code metric:level}), or
+         *  null when everything reserved. The caller ignores this for now - the flip listens. */
+        public String wouldRefuse() {
+            return wouldRefuse;
         }
 
         /** Adjust tokens and cost to the truth (as the column reconcile does), then compare
@@ -155,11 +154,16 @@ public class LimitCountingShadow {
                 if (requests.isEmpty() && tokens.isEmpty() && costs.isEmpty()) {
                     return;   // nothing counted -> nothing to compare; existence is the OTHER shadow's job
                 }
-                RateLimitStrategy strategy = strategy();
-                if (strategy != null) {
+                // Reconciliation stays PER-COUNTER, a decision: it only ever reduces a
+                // reservation toward the truth, so a partial reconcile cannot over-admit -
+                // atomicity buys nothing here that it doesn't already have. Adjusts go through
+                // token-bucket EXPLICITLY (the shape the atomic reserve wrote), never the
+                // configured column strategy.
+                RateLimitStrategy tokenBucket = tokenBucket();
+                if (tokenBucket != null) {
                     for (Tracked t : tokens) {
                         if (t.acquisition != null) {
-                            strategy.adjust(t.acquisition, actualTokens);
+                            tokenBucket.adjust(t.acquisition, actualTokens);
                         }
                     }
                 }
@@ -274,36 +278,43 @@ public class LimitCountingShadow {
         final CounterKey columnKey;
         final io.illg.gateway.core.limit.CalendarBucket bucket;
         final String level;
+        final long budgetMicros;
         long reservedMicros;
         boolean reserved;
 
         TrackedCost(String ruleKey, CounterKey columnKey,
-                    io.illg.gateway.core.limit.CalendarBucket bucket, String level) {
+                    io.illg.gateway.core.limit.CalendarBucket bucket, String level,
+                    long budgetMicros) {
             this.ruleKey = ruleKey;
             this.columnKey = columnKey;
             this.bucket = bucket;
             this.level = level;
+            this.budgetMicros = budgetMicros;
         }
     }
 
     /**
-     * Begin counting for one request: increment every applicable REQUESTS rule counter (cost
-     * one, on ATTEMPT - the column rpm semantics) and stage the TOKENS counters for the
-     * admission-time reserve. NEVER throws; returns an inert count when counting is off.
+     * Begin counting for one request: resolve every applicable rule counter and reserve across
+     * ALL of them in ONE atomic operation - requests (cost one, on ATTEMPT - the column rpm
+     * semantics), the token estimate, and the cost estimate's calendar bucket, all or nothing.
+     * If any counter lacks room, NONE is reserved and {@link Count#wouldRefuse()} names the one
+     * that ran out; the request proceeds regardless (NOTHING REFUSES - the columns decide).
+     * NEVER throws; returns an inert count when counting is off.
      */
-    public Count attempt(IdentityBundle bundle, ScopePath path) {
+    public Count attempt(IdentityBundle bundle, ScopePath path,
+                         long estimatedTokens, BigDecimal estimatedCost) {
         Count count = new Count(bundle);
         try {
-            RateLimitStrategy strategy = strategy();
-            if (strategy == null || bundle == null || path == null) {
+            RedisScriptExecutor executor = redis.getIfAvailable();
+            if (tokenBucket() == null || executor == null || bundle == null || path == null) {
                 return count;
             }
             List<LimitCounter> resolved = resolveFor(bundle, path);
             for (LimitCounter counter : resolved) {
                 if (counter.identity().amount() == LimitAmount.COST) {
                     TrackedCost cost = trackCost(counter, bundle);
-                    if (cost != null) {
-                        count.costs.add(cost);   // staged for the admission-time reserve
+                    if (cost != null && estimatedCost != null) {
+                        count.costs.add(cost);
                     }
                     continue;
                 }
@@ -312,16 +323,88 @@ public class LimitCountingShadow {
                     continue;   // an unmappable slot
                 }
                 if (counter.identity().amount() == LimitAmount.REQUESTS) {
-                    tracked.acquisition = strategy.tryAcquire(tracked.ruleKey, 1, tracked.limit);
-                    count.requests.add(tracked);   // outcome deliberately ignored: NOTHING REFUSES
+                    count.requests.add(tracked);
                 } else {
                     count.tokens.add(tracked);
                 }
             }
+            reserveAtomically(executor, count, estimatedTokens, estimatedCost);
         } catch (Throwable t) {
             meters.counter(COUNTER, "outcome", "error").increment();
         }
         return count;
+    }
+
+    /** ONE script over every counter the request touches: all reserved, or none and the first
+     *  that ran out named. Outcome deliberately unused by the caller: NOTHING REFUSES. */
+    private void reserveAtomically(RedisScriptExecutor executor, Count count,
+                                   long estimatedTokens, BigDecimal estimatedCost) {
+        int n = count.requests.size() + count.tokens.size() + count.costs.size();
+        if (n == 0) {
+            return;
+        }
+        long now = clock.millis();
+        long costMicros = estimatedCost == null ? 0 : BudgetDimension.toMicros(estimatedCost);
+        List<String> keys = new ArrayList<>(n);
+        List<String> labels = new ArrayList<>(n);
+        List<String> args = new ArrayList<>(1 + n * 5);
+        args.add(Long.toString(now));
+        for (Tracked t : count.requests) {
+            addTokenBucketEntry(keys, labels, args, t, 1);
+        }
+        for (Tracked t : count.tokens) {
+            addTokenBucketEntry(keys, labels, args, t, estimatedTokens);
+        }
+        for (TrackedCost c : count.costs) {
+            keys.add(c.ruleKey);
+            labels.add("budget:" + c.level);
+            args.add("cost");
+            args.add(Long.toString(costMicros));
+            args.add(Long.toString(c.budgetMicros));
+            args.add("0");
+            args.add(Long.toString(Math.max(1, c.bucket.end().toEpochMilli() - now) + BUCKET_GRACE_MILLIS));
+        }
+        if (reserveScript == null) {
+            reserveScript = executor.longScript("lua/limit_rule_reserve.lua");
+        }
+        Long ranOut = executor.evalLong(reserveScript, keys, args.toArray(String[]::new));
+        if (ranOut == null) {
+            return;   // no verdict (script result lost): nothing marked reserved, reconcile no-ops
+        }
+        if (ranOut != 0) {
+            count.wouldRefuse = labels.get((int) (ranOut - 1));
+            String[] parts = count.wouldRefuse.split(":", 2);
+            meters.counter(WOULD_REFUSE, "metric", parts[0], "level", parts[1]).increment();
+            return;   // all-or-nothing: nothing was reserved, nothing will reconcile
+        }
+        for (Tracked t : count.requests) {
+            t.acquisition = Acquisition.acquired(
+                    List.of(TokenBucketStrategy.bucketKey(t.ruleKey)), 1, t.limit.count(), 0);
+        }
+        for (Tracked t : count.tokens) {
+            t.acquisition = Acquisition.acquired(
+                    List.of(TokenBucketStrategy.bucketKey(t.ruleKey)), estimatedTokens, t.limit.count(), 0);
+            t.reserved = estimatedTokens;
+        }
+        for (TrackedCost c : count.costs) {
+            c.reservedMicros = costMicros;
+            c.reserved = true;
+        }
+    }
+
+    /** One token-bucket entry of the atomic reserve - the same capacity/refill/ttl arithmetic
+     *  {@link TokenBucketStrategy#tryAcquire} feeds its single-key script. */
+    private static void addTokenBucketEntry(List<String> keys, List<String> labels,
+                                            List<String> args, Tracked t, long amount) {
+        long capacity = t.limit.count();
+        double refillPerMs = (double) capacity / t.limit.windowMillis();
+        keys.add(TokenBucketStrategy.bucketKey(t.ruleKey));
+        labels.add(t.metric + ":" + t.level);
+        args.add("tb");
+        args.add(Long.toString(amount));
+        args.add(Long.toString(capacity));
+        args.add(Double.toString(refillPerMs));
+        args.add(Long.toString(Math.max(1, (long) Math.ceil(capacity / refillPerMs))));
     }
 
     /** The resolution seam - INSIDE attempt's catch, so the never-affects pin can install a
@@ -368,7 +451,7 @@ public class LimitCountingShadow {
                 KEY_PREFIX + counter.ruleId() + ":" + bucket.id(),
                 new CounterKey("budget:" + columnScopeOf(level, bundle),
                         CounterKey.UNQUALIFIED, CounterKey.UNQUALIFIED),
-                bucket, level);
+                bucket, level, BudgetDimension.toMicros(counter.budget()));
     }
 
     private static Long columnBudgetOf(String level, IdentityBundle bundle) {
@@ -444,9 +527,11 @@ public class LimitCountingShadow {
         };
     }
 
-    private RateLimitStrategy strategy() {
+    /** The rule counters' OWN strategy, explicitly token-bucket: the atomic reserve writes
+     *  token-bucket shape whatever the column strategy is configured to, so adjusts must too. */
+    private RateLimitStrategy tokenBucket() {
         RateLimitStrategyRegistry registry = strategies.getIfAvailable();
-        return registry == null ? null : registry.get(props.getStrategy());
+        return registry == null ? null : registry.get(TokenBucketStrategy.NAME);
     }
 
     private Long peek(RedisScriptExecutor executor, String bucketKey) {

@@ -366,23 +366,23 @@ public class ChatCompletionsController {
         // dropped in V21; per-level caps are the four Limits metrics.) With Redis disabled the
         // gateway bean is absent: rate limits are skipped (single-instance dev / H2).
         RateLimitLease lease = null;
-        // Rule counters count BESIDE the columns (nothing refuses): requests on ATTEMPT (the
-        // column rpm burns attempts too), tokens reserved only after admission allows.
+        long estPrompt = tokenEstimator.promptEstimate(request);      // counted from message content
+        long estOutput = tokenEstimator.outputEstimate(request);      // max_tokens (512 default)
+        BigDecimal estCost = costOf(request.model(), estPrompt, estOutput);
+        // Rule counters count BESIDE the columns (nothing refuses): ONE atomic reservation over
+        // every rule counter this request touches - requests, tokens, and cost together, all or
+        // nothing. Its would-refuse answer is deliberately ignored: the columns still decide.
         io.illg.gateway.ratelimit.LimitCountingShadow.Count ruleCount =
-                limitCountingShadow.attempt(bundle, scopePath);
+                limitCountingShadow.attempt(bundle, scopePath, estPrompt + estOutput, estCost);
         if (bundle != null) {
             RateLimitGateway gateway = rateLimitGateway.getIfAvailable();
             if (gateway != null) {
-                long estPrompt = tokenEstimator.promptEstimate(request);      // counted from message content
-                long estOutput = tokenEstimator.outputEstimate(request);      // max_tokens (512 default)
-                BigDecimal estCost = costOf(request.model(), estPrompt, estOutput);
                 Admission admission = gateway.admit(bundle, estPrompt + estOutput, estCost, requestId());
                 if (!admission.allowed()) {
                     throw new RateLimitDeniedException(admission.dimension(), admission.scope(),
                             admission.rpmRemaining(), admission.tpmRemaining());   // 429 (handler sets headers)
                 }
                 lease = admission.lease();                    // reconcile + release after the provider call
-                ruleCount.reserve(estPrompt + estOutput, estCost);   // the column reserve's rule-side twin
                 // Emit remaining-quota headers SYNCHRONOUSLY now (reserve-time values), BEFORE any streaming
                 // response commits and regardless of response path — so streaming / cache-hit / replay / sync
                 // all carry them (avoids LiteLLM #27748, where a post-call hook dropped them on streaming).

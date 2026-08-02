@@ -104,9 +104,8 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
 
         for (int i = 0; i < 3; i++) {
             // the rule side and the column side, same lifecycle, same instants
-            LimitCountingShadow.Count count = shadow.attempt(bundle, orgPath);
+            LimitCountingShadow.Count count = shadow.attempt(bundle, orgPath, 500, null);
             rpm.acquire(bundle);
-            count.reserve(500, null);
             TpmReservation res = tpm.reserve(bundle, 500);
             res.reconcile(700);                      // the truth is LARGER than the estimate
             count.reconcileAndCompare(700, null);
@@ -139,7 +138,7 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
 
         assertThatCode(() -> {
             for (int i = 0; i < 5; i++) {
-                LimitCountingShadow.Count count = shadow.attempt(bundle, orgPath);
+                LimitCountingShadow.Count count = shadow.attempt(bundle, orgPath, 0, null);
                 rpm.acquire(bundle);
                 count.reconcileAndCompare(0, null);
             }
@@ -232,9 +231,8 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
 
         for (int i = 0; i < 3; i++) {
             // the rule side and the column side, same lifecycle: estimate reserved, truth reconciled
-            LimitCountingShadow.Count count = costShadow.attempt(bundle, orgPath);
+            LimitCountingShadow.Count count = costShadow.attempt(bundle, orgPath, 0, new BigDecimal("0.05"));
             BudgetReservation res = columnBudget.reserve(bundle, "gpt-4o", "chat", new BigDecimal("0.05"));
-            count.reserve(0, new BigDecimal("0.05"));
             res.reconcile(new BigDecimal("0.07"));               // the truth is LARGER than the estimate
             count.reconcileAndCompare(0, new BigDecimal("0.07"));
         }
@@ -274,9 +272,8 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
         // tumbling day - the exact thing the flip will change about when a budget resets
         raw.opsForValue().set(costRuleKey(monthly), "999000");
 
-        LimitCountingShadow.Count count = costShadow.attempt(bundle, orgPath);
+        LimitCountingShadow.Count count = costShadow.attempt(bundle, orgPath, 0, new BigDecimal("0.05"));
         BudgetReservation res = columnBudget.reserve(bundle, "gpt-4o", "chat", new BigDecimal("0.05"));
-        count.reserve(0, new BigDecimal("0.05"));
         res.reconcile(new BigDecimal("0.05"));
         count.reconcileAndCompare(0, new BigDecimal("0.05"));
 
@@ -290,29 +287,133 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
     }
 
     @Test
-    @DisplayName("NOTHING REFUSES: a cost rule driven past its budget throws nothing and keeps counting")
+    @DisplayName("NOTHING REFUSES: a cost rule driven past its budget throws nothing - the reservation reports it and the request proceeds")
     void overBudgetCostRuleRefusesNothing() {
         LimitWindow daily = calendarWindow(LimitWindow.Unit.DAY, null);
-        // the rule's budget is 1 unit = 1,000,000 micros; each request spends 5 units
+        // the rule's budget is 1 unit = 1,000,000 micros; each request spends 0.4 units
         when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", daily)));
         costSetUp();
         IdentityBundle bundle = budgetBundle("100");
 
+        var refused = new java.util.ArrayList<String>();
         assertThatCode(() -> {
             for (int i = 0; i < 3; i++) {
-                LimitCountingShadow.Count count = costShadow.attempt(bundle, orgPath);
-                BudgetReservation res = columnBudget.reserve(bundle, "gpt-4o", "chat", new BigDecimal("5"));
-                count.reserve(0, new BigDecimal("5"));
-                res.reconcile(new BigDecimal("5"));
-                count.reconcileAndCompare(0, new BigDecimal("5"));
+                LimitCountingShadow.Count count =
+                        costShadow.attempt(bundle, orgPath, 0, new BigDecimal("0.4"));
+                refused.add(count.wouldRefuse());
+                BudgetReservation res = columnBudget.reserve(bundle, "gpt-4o", "chat", new BigDecimal("0.4"));
+                res.reconcile(new BigDecimal("0.4"));
+                count.reconcileAndCompare(0, new BigDecimal("0.4"));
             }
-        }).as("fifteen units against a budget of one: counted, never refused")
+        }).as("the third request breaches the budget: reported, never refused, never thrown")
                 .doesNotThrowAnyException();
 
+        assertThat(refused)
+                .as("two fit; the third is TOLD which counter ran out - and nothing more happens")
+                .containsExactly(null, null, "budget:org");
         assertThat(plainValue(costRuleKey(daily)))
-                .as("the counter kept counting PAST the budget - no floor, no refusal")
-                .isEqualTo(15_000_000L);
+                .as("all-or-nothing: the breaching request reserved nothing, the counter holds two")
+                .isEqualTo(800_000L);
         assertThat(outcome("error")).isZero();
+        var wr = meters.find(LimitCountingShadow.WOULD_REFUSE)
+                .tag("metric", "budget").tag("level", "org").counter();
+        assertThat(wr).isNotNull();
+        assertThat(wr.count()).isEqualTo(1);
+    }
+
+    // ── all counters, one operation ───────────────────────────────────────────────────────
+
+    private LimitRule ruleAt(UUID org, String kind, LimitAmount amount, String budget) {
+        return new LimitRule(Derivation.limitRuleId("org", kind, org), Derivation.orgScopeId(org),
+                Map.of(), List.of(), amount, new BigDecimal(budget),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.BLOCK, LimitAttribute.SCOPE, null);
+    }
+
+    private long usedOrAbsent(String bucketKeyScope, long capacity) {
+        String stored = (String) raw.opsForHash().get(
+                TokenBucketStrategy.bucketKey(new CounterKey(bucketKeyScope,
+                        CounterKey.UNQUALIFIED, CounterKey.UNQUALIFIED)), "tokens");
+        return stored == null ? -1 : capacity - (long) Double.parseDouble(stored);
+    }
+
+    @Test
+    @DisplayName("ALL OR NONE: a counter with no room leaves the others untouched, proven by reading them after")
+    void counterWithNoRoomLeavesOthersUntouched() {
+        // three counters; the token counter can never fit the estimate
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(
+                orgRule("rpm", LimitAmount.REQUESTS, "100"),
+                orgRule("tpm", LimitAmount.TOKENS, "300"),
+                orgCostRule("100", calendarWindow(LimitWindow.Unit.DAY, null))));
+        costSetUp();
+        IdentityBundle bundle = TestBundles.bundle(keyId, true, orgId, null, null,
+                Limits.NONE, Limits.NONE, Limits.NONE,
+                new Limits(100, 10_000, new BigDecimal("100"), null), List.of());
+
+        LimitCountingShadow.Count count =
+                costShadow.attempt(bundle, orgPath, 400, new BigDecimal("0.05"));
+
+        assertThat(count.wouldRefuse())
+                .as("the operation says WHICH counter ran out")
+                .isEqualTo("tpm:org");
+        assertThat(usedOrAbsent(LimitCountingShadow.KEY_PREFIX
+                + Derivation.limitRuleId("org", "rpm", orgId), 100))
+                .as("the request counter was never touched - not even created")
+                .isEqualTo(-1);
+        assertThat(raw.opsForValue().get(costRuleKey(calendarWindow(LimitWindow.Unit.DAY, null))))
+                .as("the cost counter was never touched - not even created")
+                .isNull();
+
+        count.reconcileAndCompare(0, new BigDecimal("0.05"));
+        assertThat(usedOrAbsent(LimitCountingShadow.KEY_PREFIX
+                + Derivation.limitRuleId("org", "rpm", orgId), 100))
+                .as("nothing was reserved, so nothing reconciles either")
+                .isEqualTo(-1);
+    }
+
+    @Test
+    @DisplayName("THE CONCURRENCY PIN: two requests arrive together where only one fits - exactly one reserves, the other is told which counter ran out")
+    void twoConcurrentRequestsWhereOnlyOneFits() throws InterruptedException {
+        // 200 repetitions: each round is a fresh org whose token counter fits ONE 400-token
+        // estimate (capacity 500), raced by two virtual threads through a barrier. A non-atomic
+        // per-counter implementation lets the loser burn the request counter before discovering
+        // the token counter is spent - caught by the request-counter read below.
+        final int rounds = 200;
+        for (int round = 0; round < rounds; round++) {
+            UUID org = UUID.randomUUID();
+            UUID orgScopeId = Derivation.orgScopeId(org);
+            ScopePath path = ScopePathShadow.derive(null, org).path();
+            when(snapshot.rulesAt(orgScopeId)).thenReturn(List.of(
+                    ruleAt(org, "rpm", LimitAmount.REQUESTS, "100"),
+                    ruleAt(org, "tpm", LimitAmount.TOKENS, "500")));
+            IdentityBundle bundle = TestBundles.bundle(keyId, true, org, null, null,
+                    Limits.NONE, Limits.NONE, Limits.NONE, new Limits(100, 10_000, null, null), List.of());
+
+            var barrier = new java.util.concurrent.CyclicBarrier(2);
+            String[] refused = new String[2];
+            int reservedCount = countAdmitted(2, idx -> {
+                try {
+                    barrier.await();
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+                LimitCountingShadow.Count c = shadow.attempt(bundle, path, 400, null);
+                refused[idx] = c.wouldRefuse();
+                return c.wouldRefuse() == null;
+            });
+
+            assertThat(reservedCount).as("round %d: exactly one reserves", round).isEqualTo(1);
+            assertThat(used(LimitCountingShadow.KEY_PREFIX
+                    + Derivation.limitRuleId("org", "tpm", org), 500))
+                    .as("round %d: the token counter holds ONE reservation", round).isEqualTo(400);
+            assertThat(used(LimitCountingShadow.KEY_PREFIX
+                    + Derivation.limitRuleId("org", "rpm", org), 100))
+                    .as("round %d: the loser burned NO request - all or nothing under the race", round)
+                    .isEqualTo(1);
+            assertThat(refused[0] == null ? refused[1] : refused[0])
+                    .as("round %d: the loser is told which counter ran out", round)
+                    .isEqualTo("tpm:org");
+        }
     }
 
     @Test
@@ -326,12 +427,11 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
         int iterations = 200;
         long start = System.nanoTime();
         for (int i = 0; i < iterations; i++) {
-            LimitCountingShadow.Count count = shadow.attempt(bundle, orgPath);
-            count.reserve(500, null);
+            LimitCountingShadow.Count count = shadow.attempt(bundle, orgPath, 500, null);
             count.reconcileAndCompare(700, null);
         }
         long perOpMicros = (System.nanoTime() - start) / iterations / 1_000;
-        System.out.println("[limit-counts cost] full rule-side cycle (attempt + reserve + "
+        System.out.println("[limit-counts cost] full rule-side cycle (atomic attempt-reserve + "
                 + "reconcile + compare, 2 counters): ~" + perOpMicros + " us per request");
         assertThat(perOpMicros).as("sanity ceiling only - not a benchmark").isLessThan(50_000);
     }
