@@ -1,0 +1,221 @@
+package io.illg.gateway.core.limit;
+
+import io.illg.gateway.core.scope.ScopePath;
+import io.illg.gateway.core.scope.ScopeRef;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.Function;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The resolver's pins: walk the path, collect the rules, compose by IDENTITY (amount + window +
+ * applies_when + count_by names and resolved values), produce the counter set. Nothing enforces.
+ *
+ * <p>The two load-bearing rulings, each with the mutation that would break it named in its pin:
+ * count_by SCOPE resolves to the RULE'S OWN scope (resolve it to the request's leaf and a company
+ * overspends by the number of its teams), and identical identities COMPOSE tightest-wins while
+ * everything else STACKS (drop the composition and a person gets every scope's allowance
+ * separately).
+ */
+class LimitResolverTest {
+
+    private static final UUID ROOT = UUID.randomUUID();
+    private static final UUID ORG_SCOPE = UUID.randomUUID();
+    private static final UUID APP_SCOPE = UUID.randomUUID();
+
+    private static final ScopePath FULL_PATH = new ScopePath(List.of(
+            new ScopeRef(APP_SCOPE, ScopeRef.Kind.GROUP),
+            new ScopeRef(ORG_SCOPE, ScopeRef.Kind.TENANT),
+            new ScopeRef(ROOT, ScopeRef.Kind.PLATFORM)));
+    private static final ScopePath ORG_PATH = new ScopePath(List.of(
+            new ScopeRef(ORG_SCOPE, ScopeRef.Kind.TENANT),
+            new ScopeRef(ROOT, ScopeRef.Kind.PLATFORM)));
+    private static final ScopePath ROOT_PATH = new ScopePath(List.of(
+            new ScopeRef(ROOT, ScopeRef.Kind.PLATFORM)));
+
+    private static LimitWindow rollingMinute() {
+        return new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null);
+    }
+
+    private static LimitWindow rollingDay() {
+        return new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.DAY, null);
+    }
+
+    private static LimitWindow calendarMonth() {
+        return new LimitWindow(LimitWindow.Kind.CALENDAR, 1, LimitWindow.Unit.MONTH,
+                new CalendarAnchor(ZoneId.of("UTC"), LocalTime.MIDNIGHT, 1));
+    }
+
+    private static LimitRule rule(UUID scope, Map<LimitAttribute, String> appliesWhen,
+                                  List<LimitAttribute> countBy, LimitAmount amount,
+                                  String budget, LimitWindow window) {
+        return new LimitRule(UUID.randomUUID(), scope, appliesWhen, countBy, amount,
+                new BigDecimal(budget), window, LimitAction.BLOCK, LimitAttribute.SCOPE, null);
+    }
+
+    private static Function<UUID, List<LimitRule>> rules(LimitRule... all) {
+        return scope -> java.util.Arrays.stream(all)
+                .filter(r -> r.scopeId().equals(scope)).toList();
+    }
+
+    private static LimitCounter only(List<LimitCounter> counters, LimitAmount amount) {
+        List<LimitCounter> matching = counters.stream()
+                .filter(c -> c.identity().amount() == amount).toList();
+        assertThat(matching).hasSize(1);
+        return matching.get(0);
+    }
+
+    // ── the projected rules resolve to today's counter set ──────────────────────
+
+    @Test
+    @DisplayName("the projected shapes resolve to the counters the current engine keeps - per level, per person, per credential")
+    void projectedRulesResolveToTodaysCounters() {
+        UUID userId = UUID.randomUUID();
+        UUID keyId = UUID.randomUUID();
+        // exactly V31's output shapes: shared org rpm, shared app tpm, principal-pinned user
+        // rule at the org, credential-pinned key rule at the app scope
+        LimitRule orgRpm = rule(ORG_SCOPE, Map.of(), List.of(), LimitAmount.REQUESTS, "100", rollingMinute());
+        LimitRule appTpm = rule(APP_SCOPE, Map.of(), List.of(), LimitAmount.TOKENS, "50000", rollingMinute());
+        LimitRule userRule = new LimitRule(UUID.randomUUID(), ORG_SCOPE,
+                Map.of(LimitAttribute.PRINCIPAL, userId.toString()), List.of(LimitAttribute.PRINCIPAL),
+                LimitAmount.COST, new BigDecimal("25"), calendarMonth(),
+                LimitAction.BLOCK, LimitAttribute.PRINCIPAL, null);
+        LimitRule keyRule = new LimitRule(UUID.randomUUID(), APP_SCOPE,
+                Map.of(LimitAttribute.CREDENTIAL, keyId.toString()), List.of(LimitAttribute.CREDENTIAL),
+                LimitAmount.REQUESTS, new BigDecimal("5"), rollingMinute(),
+                LimitAction.BLOCK, LimitAttribute.CREDENTIAL, null);
+        Function<UUID, List<LimitRule>> source = rules(orgRpm, appTpm, userRule, keyRule);
+        Map<LimitAttribute, String> attrs = Map.of(
+                LimitAttribute.PRINCIPAL, userId.toString(),
+                LimitAttribute.CREDENTIAL, keyId.toString());
+
+        List<LimitCounter> counters = LimitResolver.resolve(FULL_PATH, attrs, source);
+
+        assertThat(counters).as("one counter per level plus the person and the credential - "
+                + "the set the engine keeps today").hasSize(4);
+        assertThat(only(counters, LimitAmount.TOKENS).identity().countByResolved())
+                .as("the app's shared counter is the APP's")
+                .isEqualTo(Map.of(LimitAttribute.SCOPE, APP_SCOPE.toString()));
+        assertThat(only(counters, LimitAmount.COST).identity().countByResolved())
+                .as("the person's counter follows the person")
+                .isEqualTo(Map.of(LimitAttribute.PRINCIPAL, userId.toString()));
+
+        // an org-only credential sees only the org's rules; a rootless one sees none of these
+        assertThat(LimitResolver.resolve(ORG_PATH, attrs, source))
+                .extracting(c -> c.identity().amount())
+                .as("org-only credential: the org's shared rule and the user's rule")
+                .containsExactlyInAnyOrder(LimitAmount.REQUESTS, LimitAmount.COST);
+        assertThat(LimitResolver.resolve(ROOT_PATH, attrs, source))
+                .as("a credential under neither org nor app resolves none of their rules")
+                .isEmpty();
+    }
+
+    // ── the composition ruling, both directions ─────────────────────────────────
+
+    @Test
+    @DisplayName("two rules at different scopes counting by scope are TWO counters - a company budget aggregates, a team budget is the team's")
+    void scopeCountersAggregateAtTheRuleOwnScope() {
+        LimitRule company = rule(ORG_SCOPE, Map.of(), List.of(LimitAttribute.SCOPE),
+                LimitAmount.COST, "20000", calendarMonth());
+        LimitRule team = rule(APP_SCOPE, Map.of(), List.of(LimitAttribute.SCOPE),
+                LimitAmount.COST, "4000", calendarMonth());
+
+        List<LimitCounter> counters = LimitResolver.resolve(FULL_PATH, Map.of(), rules(company, team));
+
+        assertThat(counters).as("different resolved scope values: both stack, both checked").hasSize(2);
+        assertThat(counters).extracting(c -> c.identity().countByResolved().get(LimitAttribute.SCOPE))
+                .as("each counter aggregates at ITS RULE'S OWN scope - resolved to the request's "
+                        + "leaf instead, the company rule would collapse into the team's and four "
+                        + "teams could spend four times the company ceiling")
+                .containsExactlyInAnyOrder(ORG_SCOPE.toString(), APP_SCOPE.toString());
+        assertThat(counters).extracting(LimitCounter::budget)
+                .containsExactlyInAnyOrder(new BigDecimal("20000.000000"), new BigDecimal("4000.000000"));
+    }
+
+    @Test
+    @DisplayName("two scopes' per-person rules resolve ONE identity - they compose, and the person gets the tighter budget")
+    void perPersonRulesComposeTightestWins() {
+        String person = UUID.randomUUID().toString();
+        LimitRule companyPerPerson = new LimitRule(UUID.randomUUID(), ORG_SCOPE, Map.of(),
+                List.of(LimitAttribute.PRINCIPAL), LimitAmount.COST, new BigDecimal("1000"),
+                rollingDay(), LimitAction.WARN, LimitAttribute.PRINCIPAL, null);
+        LimitRule teamPerPerson = new LimitRule(UUID.randomUUID(), APP_SCOPE, Map.of(),
+                List.of(LimitAttribute.PRINCIPAL), LimitAmount.COST, new BigDecimal("300"),
+                rollingDay(), LimitAction.BLOCK, LimitAttribute.PRINCIPAL, null);
+
+        List<LimitCounter> counters = LimitResolver.resolve(FULL_PATH,
+                Map.of(LimitAttribute.PRINCIPAL, person), rules(companyPerPerson, teamPerPerson));
+
+        assertThat(counters).as("same identity - one counter, not one per scope").hasSize(1);
+        assertThat(counters.get(0).budget())
+                .as("tightest wins").isEqualTo(new BigDecimal("300.000000"));
+        assertThat(counters.get(0).action())
+                .as("the tighter rule wins WHOLESALE - its action rides with its budget")
+                .isEqualTo(LimitAction.BLOCK);
+        assertThat(counters.get(0).ruleId()).isEqualTo(teamPerPerson.id());
+    }
+
+    @Test
+    @DisplayName("different windows STACK - a daily and a weekly limit both apply, never merging")
+    void differentWindowsStack() {
+        String person = UUID.randomUUID().toString();
+        LimitRule daily = new LimitRule(UUID.randomUUID(), ORG_SCOPE, Map.of(),
+                List.of(LimitAttribute.PRINCIPAL), LimitAmount.COST, new BigDecimal("300"),
+                rollingDay(), LimitAction.BLOCK, LimitAttribute.PRINCIPAL, null);
+        LimitRule weekly = new LimitRule(UUID.randomUUID(), ORG_SCOPE, Map.of(),
+                List.of(LimitAttribute.PRINCIPAL), LimitAmount.COST, new BigDecimal("1000"),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 7, LimitWindow.Unit.DAY, null),
+                LimitAction.BLOCK, LimitAttribute.PRINCIPAL, null);
+
+        assertThat(LimitResolver.resolve(FULL_PATH, Map.of(LimitAttribute.PRINCIPAL, person),
+                rules(daily, weekly)))
+                .as("different keys are independent counters and both must pass")
+                .hasSize(2);
+    }
+
+    // ── the two absent-attribute rulings ────────────────────────────────────────
+
+    @Test
+    @DisplayName("applies_when naming an attribute the request does not carry DOES NOT MATCH - the safe direction, explicitly")
+    void appliesWhenAbsentAttributeDoesNotMatch() {
+        LimitRule sessionRule = rule(ORG_SCOPE,
+                Map.of(LimitAttribute.SESSION, "sess-1"), List.of(),
+                LimitAmount.REQUESTS, "10", rollingMinute());
+        LimitRule modelRule = rule(ORG_SCOPE,
+                Map.of(LimitAttribute.MODEL, "gpt-4o"), List.of(),
+                LimitAmount.REQUESTS, "20", rollingMinute());
+
+        // no session attribute, model carried but different: neither matches
+        assertThat(LimitResolver.resolve(FULL_PATH, Map.of(LimitAttribute.MODEL, "gpt-4o-mini"),
+                rules(sessionRule, modelRule))).isEmpty();
+
+        // the model matching is plain equality when carried
+        assertThat(LimitResolver.resolve(FULL_PATH, Map.of(LimitAttribute.MODEL, "gpt-4o"),
+                rules(sessionRule, modelRule))).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("count_by naming an attribute the request does not carry SKIPS the rule - no invented bucket")
+    void countByAbsentAttributeSkipsTheRule() {
+        LimitRule perSession = rule(ORG_SCOPE, Map.of(), List.of(LimitAttribute.SESSION),
+                LimitAmount.REQUESTS, "10", rollingMinute());
+
+        assertThat(LimitResolver.resolve(FULL_PATH, Map.of(), rules(perSession)))
+                .as("a request with no session has no honest bucket under a per-session rule - "
+                        + "inventing one would silently merge unrelated traffic")
+                .isEmpty();
+
+        assertThat(LimitResolver.resolve(FULL_PATH, Map.of(LimitAttribute.SESSION, "sess-9"),
+                rules(perSession)))
+                .as("carried, it buckets normally")
+                .hasSize(1);
+    }
+}
