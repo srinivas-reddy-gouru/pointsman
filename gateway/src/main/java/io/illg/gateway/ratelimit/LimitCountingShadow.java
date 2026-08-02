@@ -112,16 +112,19 @@ public class LimitCountingShadow {
     private volatile RedisScript<Long> costPeekScript;
     private volatile RedisScript<Long> reserveScript;
 
+    private final PlatformCeilingRules platformCeiling;
+
     public LimitCountingShadow(LimitRuleSnapshot snapshot, RateLimitProperties props,
                                ObjectProvider<RateLimitStrategyRegistry> strategies,
                                ObjectProvider<RedisScriptExecutor> redis, MeterRegistry meters,
-                               java.time.Clock clock) {
+                               java.time.Clock clock, PlatformCeilingRules platformCeiling) {
         this.snapshot = snapshot;
         this.props = props;
         this.strategies = strategies;
         this.redis = redis;
         this.meters = meters;
         this.clock = clock;
+        this.platformCeiling = platformCeiling;
     }
 
     /** One request's rule-side counting: everything reserved atomically at attempt,
@@ -408,9 +411,13 @@ public class LimitCountingShadow {
     }
 
     /** The resolution seam - INSIDE attempt's catch, so the never-affects pin can install a
-     *  build of this that throws and prove the catch is load-bearing. */
+     *  build of this that throws and prove the catch is load-bearing. The platform ceilings ride
+     *  along (empty in the shipped default), so a configured ceiling reaches the request path as
+     *  a rule; its counter is skipped by {@code track} today (no platform level mapping) - the
+     *  flip is what starts checking it. */
     protected List<LimitCounter> resolveFor(IdentityBundle bundle, ScopePath path) {
-        return LimitResolver.resolve(path, attributesOf(bundle), snapshot::rulesAt);
+        return LimitResolver.resolve(path, attributesOf(bundle), snapshot::rulesAt,
+                platformCeiling.rules());
     }
 
     private Tracked track(LimitCounter counter, IdentityBundle bundle) {

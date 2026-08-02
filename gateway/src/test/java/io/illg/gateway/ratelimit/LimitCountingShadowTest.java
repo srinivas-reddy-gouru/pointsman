@@ -65,7 +65,7 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
         when(executorProvider.getIfAvailable()).thenReturn(executor);
 
         shadow = new LimitCountingShadow(snapshot, props, registryProvider, executorProvider, meters,
-                java.time.Clock.systemUTC());
+                java.time.Clock.systemUTC(), new PlatformCeilingRules(props));
         rpm = new RpmDimension(new RateLimiter(), registry, props);
         tpm = new TpmDimension(new RateLimiter(), registry, props);
     }
@@ -183,7 +183,7 @@ class LimitCountingShadowTest extends AbstractRedisStrategyTest {
         ObjectProvider<io.illg.gateway.redis.RedisScriptExecutor> executorProvider = mock(ObjectProvider.class);
         when(executorProvider.getIfAvailable()).thenReturn(executor);
         costShadow = new LimitCountingShadow(snapshot, props, registryProvider, executorProvider,
-                meters, fixed);
+                meters, fixed, new PlatformCeilingRules(props));
         columnBudget = new BudgetDimension(new RateLimiter(), reg, props, mock(BudgetOracle.class));
     }
 

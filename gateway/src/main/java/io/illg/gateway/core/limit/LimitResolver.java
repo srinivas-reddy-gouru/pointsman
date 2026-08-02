@@ -61,6 +61,19 @@ public final class LimitResolver {
     public static List<LimitCounter> resolve(ScopePath path,
                                              Map<LimitAttribute, String> requestAttributes,
                                              Function<UUID, List<LimitRule>> rulesAtScope) {
+        return resolve(path, requestAttributes, rulesAtScope, List.of());
+    }
+
+    /**
+     * Resolve the counters for one request, with the platform ceiling appended.
+     *
+     * @param platformRules the synthesized platform ceilings ({@link PlatformCeiling}), applied
+     *                      AFTER the walk as a fixed platform level above every path
+     */
+    public static List<LimitCounter> resolve(ScopePath path,
+                                             Map<LimitAttribute, String> requestAttributes,
+                                             Function<UUID, List<LimitRule>> rulesAtScope,
+                                             List<LimitRule> platformRules) {
         Map<LimitAttribute, String> attributes =
                 requestAttributes == null ? Map.of() : requestAttributes;
         Map<CounterIdentity, LimitCounter> counters = new LinkedHashMap<>();
@@ -68,19 +81,36 @@ public final class LimitResolver {
         List<ScopeRef> refs = path.fromTargetToRoot();
         for (int i = refs.size() - 1; i >= 0; i--) {          // root-first, the walk's idiom
             for (LimitRule rule : rulesAtScope.apply(refs.get(i).id())) {
-                if (!appliesTo(rule, attributes)) {
-                    continue;
-                }
-                Map<LimitAttribute, String> countByResolved = resolveCountBy(rule, attributes);
-                if (countByResolved == null) {
-                    continue;   // count_by names an attribute this request does not carry: skipped
-                }
-                CounterIdentity identity = new CounterIdentity(
-                        rule.amount(), rule.window(), rule.appliesWhen(), countByResolved);
-                counters.merge(identity, counterOf(identity, rule), LimitResolver::tighter);
+                apply(rule, attributes, counters);
+            }
+        }
+        // THE PLATFORM LEVEL, appended once after the walk - DELIBERATELY NOT a scope in the
+        // tenant tree. The governing principle is that roles never navigate above the root, and
+        // this ceiling belongs to the operator's boundary rather than inside anyone's: even
+        // though every path ends at a PLATFORM-kind root ref, the ceiling does not attach to
+        // that per-deployment scope - it rides configuration, counts by its own fixed identity,
+        // and is therefore the same counter regardless of which tenant the request came from.
+        if (platformRules != null) {
+            for (LimitRule rule : platformRules) {
+                apply(rule, attributes, counters);
             }
         }
         return List.copyOf(counters.values());
+    }
+
+    /** One rule against one request: match, resolve its counting dimensions, merge by identity. */
+    private static void apply(LimitRule rule, Map<LimitAttribute, String> attributes,
+                              Map<CounterIdentity, LimitCounter> counters) {
+        if (!appliesTo(rule, attributes)) {
+            return;
+        }
+        Map<LimitAttribute, String> countByResolved = resolveCountBy(rule, attributes);
+        if (countByResolved == null) {
+            return;   // count_by names an attribute this request does not carry: skipped
+        }
+        CounterIdentity identity = new CounterIdentity(
+                rule.amount(), rule.window(), rule.appliesWhen(), countByResolved);
+        counters.merge(identity, counterOf(identity, rule), LimitResolver::tighter);
     }
 
     /** ALL applies_when pairs must hold; an attribute the request does not carry does not match. */

@@ -54,7 +54,10 @@ import java.util.UUID;
  * not rows, so a configured ceiling yields a column-side counter with nothing corresponding.
  * That is a hole the flip cannot proceed over, so it is counted under its own kind
  * (global_ceiling) - visible in every report, never quietly excluded. In the shipped default
- * all three ceilings are null and the hole is closed.
+ * all three ceilings are null and the hole is closed. ({@code PlatformCeiling} now synthesizes
+ * the rule-side counterpart, but THIS comparison deliberately keeps classifying the hole until
+ * the flip re-classifies it - re-wiring the set comparison is the flip's step, not a side
+ * effect of synthesis existing.)
  *
  * <h2>Cost</h2>
  * Pure memory per request: one snapshot map lookup per path level (at most three), the fold over
