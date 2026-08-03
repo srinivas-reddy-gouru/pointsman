@@ -128,6 +128,8 @@ export interface RenderedRule {
   rule: LimitRule;
   /** The folded warn threshold, when a warn rule collapsed into this sentence. */
   warnAt?: number;
+  /** The folded warn RULE - one thought, two rows: editing decomposes into both. */
+  warnRuleId?: string;
 }
 
 /** Fold warn rules into their enforcing partners; each warn folds into at most one enforcer
@@ -140,7 +142,7 @@ export function foldWarnPairs(list: LimitRule[]): RenderedRule[] {
     const warn = list.find((w) => !foldedWarnIds.has(w.id) && foldsInto(w, r));
     if (warn) {
       foldedWarnIds.add(warn.id);
-      out.push({ rule: r, warnAt: warn.budget });
+      out.push({ rule: r, warnAt: warn.budget, warnRuleId: warn.id });
     } else {
       out.push({ rule: r });
     }

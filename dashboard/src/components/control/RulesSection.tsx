@@ -1,10 +1,12 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { rules, type LimitRule } from "@/lib/rules";
 import {
   distinctPinnedValues, foldWarnPairs, partitionPinned, quantity, ruleSentence,
   windowPhrase, type RenderedRule,
 } from "@/lib/ruleSentences";
+import { RuleForm } from "@/components/control/RuleForm";
+import { Button } from "@/components/ui/button";
 import type { LimitLevel } from "@/lib/hierarchy";
 
 /**
@@ -25,10 +27,18 @@ const FROM_LABEL: Record<string, string> = { org: "the organization", root: "the
 
 export function RulesSection({ level, id }: { level: LimitLevel; id: string }) {
   const enabled = level === "org" || level === "app";
+  const qc = useQueryClient();
   const q = useQuery({
     queryKey: ["limit-rules", level, id],
     queryFn: () => rules.list(level, id),
     enabled,
+  });
+  // adding = the create form; editingId = one rule's clause form (the steer's landing place too)
+  const [adding, setAdding] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const remove = useMutation({
+    mutationFn: (ruleId: string) => rules.remove(level, id, ruleId),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["limit-rules", level, id] }),
   });
   if (!enabled) return null;   // user and key scopes have no rules door
   if (q.isLoading) return <div className="h-6" aria-busy="true" />;
@@ -40,6 +50,10 @@ export function RulesSection({ level, id }: { level: LimitLevel; id: string }) {
   const local = q.data.filter((r) => !r.inherited);
   const inherited = q.data.filter((r) => r.inherited);
   const byId = new Map(q.data.map((r) => [r.id, r]));
+  const closeForm = () => { setAdding(false); setEditingId(null); };
+  // A SAME-SHAPE CREATE IS A STEER, NOT AN ERROR: the door's 409 names the existing rule, and
+  // the form lands the user on that rule's editor instead of showing a failure.
+  const steerTo = (ruleId: string) => { setAdding(false); setEditingId(ruleId); };
 
   const localParts = partitionPinned(local);
   const localRendered = foldWarnPairs(localParts.general);
@@ -78,7 +92,11 @@ export function RulesSection({ level, id }: { level: LimitLevel; id: string }) {
         ) : (
           <>
             {localRendered.map((rr) => (
-              <LocalRule key={rr.rule.id} rendered={rr} scopeNoun={scopeNoun} byId={byId} />
+              <LocalRule key={rr.rule.id} rendered={rr} scopeNoun={scopeNoun} byId={byId}
+                editingId={editingId} level={level} id={id}
+                onEdit={(ruleId) => { setAdding(false); setEditingId(ruleId); }}
+                onDelete={(ruleId) => remove.mutate(ruleId)}
+                onDone={closeForm} />
             ))}
             <PinnedFold rules={localParts.perUser} kind="principal" label="per-user"
               scopeNoun={scopeNoun} testId="local-per-user" />
@@ -87,6 +105,14 @@ export function RulesSection({ level, id }: { level: LimitLevel; id: string }) {
           </>
         )}
       </div>
+
+      {adding
+        ? <RuleForm level={level} id={id} onDone={closeForm} onSteer={steerTo} />
+        : (
+          <Button variant="ghost" size="sm" onClick={() => { setEditingId(null); setAdding(true); }}>
+            Add rule
+          </Button>
+        )}
 
       <div className="space-y-0.5 text-[11px] text-ink-faint">
         <p>All rules apply together; this list has no order of precedence.</p>
@@ -97,15 +123,35 @@ export function RulesSection({ level, id }: { level: LimitLevel; id: string }) {
 }
 
 /** A local sentence, with the composure pair on the card where the person who set the tighter
- *  number is looking: "the organization allows $1,000 per day, your $300 applies". */
-function LocalRule({ rendered, scopeNoun, byId }: {
+ *  number is looking: "the organization allows $1,000 per day, your $300 applies". Edit and
+ *  delete live ONLY here - an inherited rule offers no affordance at all, rather than one that
+ *  refuses. A folded pair is one thought and two rules: editing DECOMPOSES it (Edit / Edit
+ *  warning), each half saved by its own atomic single-rule write - no compound write is
+ *  promised, so none can tear. */
+function LocalRule({ rendered, scopeNoun, byId, editingId, level, id, onEdit, onDelete, onDone }: {
   rendered: RenderedRule; scopeNoun: string; byId: Map<string, LimitRule>;
+  editingId: string | null; level: LimitLevel; id: string;
+  onEdit: (ruleId: string) => void; onDelete: (ruleId: string) => void; onDone: () => void;
 }) {
   const r = rendered.rule;
   const ancestor = r.composes_with ? byId.get(r.composes_with) : undefined;
+  const warnRule = rendered.warnRuleId ? byId.get(rendered.warnRuleId) : undefined;
+  const editingThis = editingId === r.id ? r : editingId === rendered.warnRuleId ? warnRule : undefined;
   return (
     <div>
-      <p className="text-[12.5px] text-ink">{ruleSentence(r, scopeNoun, rendered.warnAt)}</p>
+      <div className="flex items-baseline justify-between gap-2">
+        <p className="text-[12.5px] text-ink">{ruleSentence(r, scopeNoun, rendered.warnAt)}</p>
+        <span className="flex shrink-0 gap-1.5 text-[11px]">
+          <button type="button" className="text-ink-soft underline decoration-dotted"
+            onClick={() => onEdit(r.id)}>Edit</button>
+          {warnRule && (
+            <button type="button" className="text-ink-soft underline decoration-dotted"
+              onClick={() => onEdit(warnRule.id)}>Edit warning</button>
+          )}
+          <button type="button" className="text-ink-soft underline decoration-dotted"
+            onClick={() => onDelete(r.id)}>Delete</button>
+        </span>
+      </div>
       {ancestor && (
         <p className="text-[11.5px] text-ink-faint" data-testid={`composes-${r.id}`}>
           {(ancestor.from && FROM_LABEL[ancestor.from]
@@ -114,6 +160,11 @@ function LocalRule({ rendered, scopeNoun, byId }: {
           {" allows "}{quantity(ancestor)} {windowPhrase(ancestor.window)},
           {" your "}{quantity(r)} applies.
         </p>
+      )}
+      {editingThis && (
+        <div className="mt-1.5">
+          <RuleForm level={level} id={id} existing={editingThis} onDone={onDone} />
+        </div>
       )}
     </div>
   );

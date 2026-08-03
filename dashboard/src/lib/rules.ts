@@ -31,9 +31,28 @@ export interface LimitRule {
   composes_with?: string | null;   // the BINDING composable ancestor rule's id (server-identified)
 }
 
+/** A rule as the form says it: the create/update body (the door supplies id and scope). */
+export interface RuleWrite {
+  applies_when?: Record<string, string>;
+  count_by?: string[];
+  amount: string;
+  budget: number;
+  window: RuleWindow;
+  action: string;
+  action_duration_seconds?: number | null;
+  degrade_to?: string | null;
+}
+
+const base = (level: LimitLevel, id: string): string =>
+  level === "org" ? `/admin/organizations/${id}/rules` : `/admin/apps/${id}/rules`;
+
 export const rules = {
   list: (level: LimitLevel, id: string): Promise<LimitRule[]> =>
-    level === "org"
-      ? api<LimitRule[]>(`/admin/organizations/${id}/rules`)
-      : api<LimitRule[]>(`/admin/apps/${id}/rules`),
+    api<LimitRule[]>(base(level, id)),
+  create: (level: LimitLevel, id: string, body: RuleWrite): Promise<LimitRule> =>
+    api<LimitRule>(base(level, id), { method: "POST", body }),
+  update: (level: LimitLevel, id: string, ruleId: string, body: RuleWrite): Promise<LimitRule> =>
+    api<LimitRule>(`${base(level, id)}/${ruleId}`, { method: "PUT", body }),
+  remove: (level: LimitLevel, id: string, ruleId: string): Promise<void> =>
+    api<void>(`${base(level, id)}/${ruleId}`, { method: "DELETE" }),
 };
