@@ -131,6 +131,117 @@ class HierarchyLimitsApiTest {
         assertThat(((Number) b1.get("ceiling")).intValue()).isEqualTo(100);
     }
 
+    // ── THE RULES' DOOR (list / create / delete per scope) ───────────────────────────
+
+    /** The recurring wire shape: a per-person monthly budget - count_by [principal], cost,
+     *  calendar month, block. Shape-equal across calls, so conflict and composure both fire. */
+    private static Map<String, Object> perPersonMonthly(Object budget) {
+        return Map.of(
+                "count_by", java.util.List.of("principal"),
+                "amount", "cost",
+                "budget", budget,
+                "window", Map.of("kind", "calendar", "count", 1, "unit", "month",
+                        "anchor_zone", "UTC", "anchor_reset_time", "00:00", "anchor_day", 1),
+                "action", "block");
+    }
+
+    @SuppressWarnings("unchecked")
+    private org.springframework.http.ResponseEntity<Map> postRule(String path, Map<String, Object> body) {
+        return rest.withBasicAuth("admin", "pw").postForEntity(url(path), body, Map.class);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String errorMessage(Map body) {
+        return (String) ((Map<String, Object>) body.get("error")).get("message");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("DOOR: a same-shape create is a CONFLICT naming the existing rule - same-shape rules compose, and a second row would be a second number nobody knows about")
+    void doorSameShapeCreateIsAConflictNamingTheExistingRule() {
+        var first = postRule("/admin/organizations/" + orgA + "/rules", perPersonMonthly(100));
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        String firstId = (String) first.getBody().get("id");
+
+        var second = postRule("/admin/organizations/" + orgA + "/rules", perPersonMonthly(500));
+        assertThat(second.getStatusCode())
+                .as("the allow-duplicate mutation must redden this").isEqualTo(HttpStatus.CONFLICT);
+        assertThat(errorMessage(second.getBody()))
+                .as("names the existing rule so a client can steer the user to it")
+                .contains(firstId);
+    }
+
+    @Test
+    @DisplayName("DOOR: a value looser than a composable ancestor's is refused, naming the ancestor and its number - the honesty half, since the tighter parent would always bind")
+    void doorRefusesAValueLooserThanAnAncestors() {
+        assertThat(postRule("/admin/organizations/" + orgA + "/rules", perPersonMonthly(100))
+                .getStatusCode()).isEqualTo(HttpStatus.CREATED);
+
+        var loose = postRule("/admin/apps/" + appA + "/rules", perPersonMonthly(500));
+        assertThat(loose.getStatusCode())
+                .as("the dropped-refusal mutation must redden this").isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(errorMessage(loose.getBody()))
+                .as("names the ancestor and the number").contains("org").contains("100");
+
+        assertThat(postRule("/admin/apps/" + appA + "/rules", perPersonMonthly(50))
+                .getStatusCode()).as("a tighter value is welcome").isEqualTo(HttpStatus.CREATED);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("DOOR: deleting an inherited rule at a child scope refuses - provenance is not editable downward - and deleting a local rule works")
+    void doorDeleteOfAnInheritedRuleRefuses() {
+        String orgRuleId = (String) postRule("/admin/organizations/" + orgA + "/rules",
+                perPersonMonthly(100)).getBody().get("id");
+        String appRuleId = (String) postRule("/admin/apps/" + appA + "/rules",
+                perPersonMonthly(50)).getBody().get("id");
+
+        var refused = rest.withBasicAuth("admin", "pw").exchange(
+                url("/admin/apps/" + appA + "/rules/" + orgRuleId),
+                org.springframework.http.HttpMethod.DELETE, null, Map.class);
+        assertThat(refused.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(errorMessage(refused.getBody())).contains("inherited").contains("org");
+
+        assertThat(rest.withBasicAuth("admin", "pw").exchange(
+                url("/admin/apps/" + appA + "/rules/" + appRuleId),
+                org.springframework.http.HttpMethod.DELETE, null, Map.class).getStatusCode())
+                .as("a local rule deletes normally").isEqualTo(HttpStatus.NO_CONTENT);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("DOOR: list marks inherited rules with their scope and IDENTIFIES composure pairs - the server owns identity, the client never reimplements it")
+    void doorListMarksInheritanceAndIdentifiesComposure() {
+        String orgRuleId = (String) postRule("/admin/organizations/" + orgA + "/rules",
+                perPersonMonthly(100)).getBody().get("id");
+        String appRuleId = (String) postRule("/admin/apps/" + appA + "/rules",
+                perPersonMonthly(50)).getBody().get("id");
+
+        java.util.List<Map<String, Object>> rules = rest.withBasicAuth("admin", "pw")
+                .getForEntity(url("/admin/apps/" + appA + "/rules"), java.util.List.class).getBody();
+
+        Map<String, Object> local = rules.stream()
+                .filter(r -> appRuleId.equals(r.get("id"))).findFirst().orElseThrow();
+        assertThat(local.get("inherited")).isEqualTo(false);
+        assertThat(local.get("composes_with"))
+                .as("the local rule names the BINDING composable ancestor rule")
+                .isEqualTo(orgRuleId);
+
+        Map<String, Object> inherited = rules.stream()
+                .filter(r -> orgRuleId.equals(r.get("id"))).findFirst().orElseThrow();
+        assertThat(inherited.get("inherited")).isEqualTo(true);
+        assertThat(inherited.get("from")).as("marked with the scope it comes from").isEqualTo("org");
+        assertThat(inherited.get("composes_with")).isNull();
+
+        // the org's BOX budget (the seed's $100) is an ordinary inherited rule here - and it
+        // STACKS (scope-counted), so it pairs with nothing
+        Map<String, Object> boxRule = rules.stream()
+                .filter(r -> Boolean.TRUE.equals(r.get("inherited")))
+                .filter(r -> ((java.util.List<String>) r.get("count_by")).isEmpty())
+                .findFirst().orElseThrow();
+        assertThat(boxRule.get("composes_with")).isNull();
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────────────
 
     private HttpStatus putLimits(String user, String path, Map<String, Object> body) {

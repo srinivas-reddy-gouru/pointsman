@@ -486,6 +486,34 @@ class RulesDecideTest {
     }
 
     @Test
+    @DisplayName("A RULE CREATED THROUGH THE DOOR ENFORCES AT ITS NUMBER through the request path - including the door's own after-commit reload, with no manual nudge")
+    void aDoorCreatedRuleEnforcesThroughTheRequestPath() {
+        var org = admin.createOrganization("org-" + UUID.randomUUID(),
+                IdentityAdminService.LimitSpec.NONE);
+        var issued = admin.issueKey(new IdentityAdminService.KeySpec("door-key", null, null,
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+
+        // the door's service half (its HTTP skin is pinned in HierarchyLimitsApiTest): a shared
+        // rpm 2 at the org. DELIBERATELY no ruleSnapshot.reload() here - the door's after-commit
+        // reload is part of what this pin holds.
+        admin.createLimitRule("org", org.getId(), new IdentityAdminService.LimitRuleDraft(
+                Map.of(), List.of(),
+                io.illg.gateway.core.limit.LimitAmount.REQUESTS, new BigDecimal(2),
+                new io.illg.gateway.core.limit.LimitWindow(
+                        io.illg.gateway.core.limit.LimitWindow.Kind.ROLLING, 1,
+                        io.illg.gateway.core.limit.LimitWindow.Unit.MINUTE, null),
+                io.illg.gateway.core.limit.LimitAction.BLOCK, null, null));
+
+        assertThat(chat(issued.rawKey()).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(chat(issued.rawKey()).getStatusCode()).isEqualTo(HttpStatus.OK);
+        ResponseEntity<String> third = chat(issued.rawKey());
+        assertThat(third.getStatusCode())
+                .as("the door-created 2 IS the enforced 2").isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(third.getHeaders().getFirst("X-RateLimit-Dimension")).isEqualTo("rpm");
+        assertThat(third.getHeaders().getFirst("X-RateLimit-Scope")).isEqualTo("org");
+    }
+
+    @Test
     @DisplayName("the budget gate decides from the rules too: a tightened cost rule refuses 402 where the column's budget would admit")
     void tightenedCostRuleRefusesWhereColumnWouldAdmit() {
         String key = keyWithTightenedOrgRule(

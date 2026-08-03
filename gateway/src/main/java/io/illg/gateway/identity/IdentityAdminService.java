@@ -1033,6 +1033,170 @@ public class IdentityAdminService {
         return id == null ? null : id.toString();
     }
 
+    // ── THE RULES' DOOR (list / create / delete per scope) ──────────────────────────
+    // Everything the engine gained is expressible by writing a row; these are the endpoints'
+    // service half, adding nothing but the door: the construction refusals live in the domain
+    // constructor, the honesty clamp in LimitClamp, the reload in reloadRulesAfterCommit and
+    // the audit in the same transaction - all properties the write path already had.
+
+    /** A rule as the wire says it, before it has an id or a scope: the service supplies both.
+     *  {@code actionAppliesTo} is derived from the counting dimension (session > principal >
+     *  credential > scope) - it is descriptive vocabulary, not enforcement. */
+    public record LimitRuleDraft(java.util.Map<io.illg.gateway.core.limit.LimitAttribute, String> appliesWhen,
+                                 java.util.List<io.illg.gateway.core.limit.LimitAttribute> countBy,
+                                 io.illg.gateway.core.limit.LimitAmount amount,
+                                 BigDecimal budget,
+                                 io.illg.gateway.core.limit.LimitWindow window,
+                                 io.illg.gateway.core.limit.LimitAction action,
+                                 java.time.Duration actionDuration,
+                                 String degradeTo) {
+
+        io.illg.gateway.core.limit.LimitRule toRule(UUID id, UUID scopeId) {
+            var countByOrEmpty = countBy == null ? java.util.List.<io.illg.gateway.core.limit.LimitAttribute>of() : countBy;
+            io.illg.gateway.core.limit.LimitAttribute appliesTo =
+                    countByOrEmpty.contains(io.illg.gateway.core.limit.LimitAttribute.SESSION)
+                            ? io.illg.gateway.core.limit.LimitAttribute.SESSION
+                            : countByOrEmpty.contains(io.illg.gateway.core.limit.LimitAttribute.PRINCIPAL)
+                            ? io.illg.gateway.core.limit.LimitAttribute.PRINCIPAL
+                            : countByOrEmpty.contains(io.illg.gateway.core.limit.LimitAttribute.CREDENTIAL)
+                            ? io.illg.gateway.core.limit.LimitAttribute.CREDENTIAL
+                            : io.illg.gateway.core.limit.LimitAttribute.SCOPE;
+            return new io.illg.gateway.core.limit.LimitRule(id, scopeId, appliesWhen, countByOrEmpty,
+                    amount, budget, window, action, appliesTo, actionDuration, degradeTo);
+        }
+    }
+
+    /** One listed rule: local ({@code inheritedFrom} null) or an ancestor's, and - for a local
+     *  rule that composes with an inherited one - the id of the BINDING composable ancestor
+     *  rule, so the screen can render the pair without reimplementing identity. */
+    public record ScopedRule(io.illg.gateway.core.limit.LimitRule rule, String inheritedFrom,
+                             UUID composesWith) { }
+
+    /** The scope and labelled ancestor chain of a door level. Org rules see root above them;
+     *  app rules see org, then root. */
+    private record DoorScope(UUID scopeId, java.util.List<java.util.Map.Entry<String, UUID>> ancestors,
+                             String auditTarget) { }
+
+    private DoorScope doorScope(String level, UUID rowId) {
+        return switch (level) {
+            case "org" -> {
+                requireOrg(rowId);
+                yield new DoorScope(io.illg.gateway.core.store.Derivation.orgScopeId(rowId),
+                        java.util.List.of(java.util.Map.entry("root",
+                                io.illg.gateway.core.store.Derivation.rootScopeId())),
+                        "ORGANIZATION");
+            }
+            case "app" -> {
+                App app = requireApp(rowId);
+                yield new DoorScope(io.illg.gateway.core.store.Derivation.appScopeId(rowId),
+                        java.util.List.of(
+                                java.util.Map.entry("org",
+                                        io.illg.gateway.core.store.Derivation.orgScopeId(app.getOrgId())),
+                                java.util.Map.entry("root",
+                                        io.illg.gateway.core.store.Derivation.rootScopeId())),
+                        "APP");
+            }
+            default -> throw AdminException.badRequest("no rules door for level " + level);
+        };
+    }
+
+    private java.util.List<io.illg.gateway.core.limit.LimitRule> rulesAtScope(UUID scopeId) {
+        return limitRules.findByScopeIdIn(java.util.List.of(scopeId)).stream()
+                .map(io.illg.gateway.core.store.LimitRuleEntity::toDomain)
+                .sorted(java.util.Comparator.comparing(r -> r.id().toString()))
+                .toList();
+    }
+
+    /** Local rules first, then each ancestor's marked with its level. The server identifies
+     *  composure: a local rule that composes with inherited ones carries the id of the TIGHTEST
+     *  such ancestor rule - the number that binds - since the client must not reimplement
+     *  identity. Stacking rules are independent and carry nothing. */
+    @Transactional(readOnly = true)
+    public java.util.List<ScopedRule> listLimitRules(String level, UUID rowId) {
+        DoorScope door = doorScope(level, rowId);
+        java.util.List<ScopedRule> out = new java.util.ArrayList<>();
+        java.util.List<io.illg.gateway.core.limit.LimitRule> local = rulesAtScope(door.scopeId());
+        record Inherited(String from, io.illg.gateway.core.limit.LimitRule rule) { }
+        java.util.List<Inherited> inherited = new java.util.ArrayList<>();
+        for (var ancestor : door.ancestors()) {
+            for (var rule : rulesAtScope(ancestor.getValue())) {
+                inherited.add(new Inherited(ancestor.getKey(), rule));
+            }
+        }
+        for (var rule : local) {
+            UUID composesWith = inherited.stream()
+                    .filter(i -> rule.composesAcrossScopes(i.rule()))
+                    .min(java.util.Comparator.comparing(i -> i.rule().budget()))
+                    .map(i -> i.rule().id())
+                    .orElse(null);
+            out.add(new ScopedRule(rule, null, composesWith));
+        }
+        for (var i : inherited) {
+            out.add(new ScopedRule(i.rule(), i.from(), null));
+        }
+        return out;
+    }
+
+    /** The door's create: construction refusals (400), same-shape conflict (409, naming the
+     *  existing rule so a client can steer the user to it), the honesty clamp (400, naming the
+     *  ancestor and its number), then the row, the same-tx audit and the after-commit reload. */
+    @Transactional
+    public io.illg.gateway.core.limit.LimitRule createLimitRule(String level, UUID rowId,
+                                                                LimitRuleDraft draft) {
+        DoorScope door = doorScope(level, rowId);
+        io.illg.gateway.core.limit.LimitRule rule;
+        try {
+            rule = draft.toRule(UUID.randomUUID(), door.scopeId());
+        } catch (IllegalArgumentException e) {
+            throw AdminException.badRequest(e.getMessage());   // the record's own refusals, as 400s
+        }
+        for (var existing : rulesAtScope(door.scopeId())) {
+            if (rule.sameCounterShape(existing)) {
+                throw AdminException.conflict("a rule with this exact shape already exists at "
+                        + "this scope (rule " + existing.id() + ", value "
+                        + existing.budget().stripTrailingZeros().toPlainString()
+                        + ") - same-shape rules compose, so edit that rule rather than adding "
+                        + "a second number");
+            }
+        }
+        limitClamp.clampRule(rule, door.ancestors().stream()
+                .map(a -> new io.illg.gateway.identity.LimitClamp.AncestorRules(
+                        a.getKey(), rulesAtScope(a.getValue())))
+                .toList());
+        limitRules.save(io.illg.gateway.core.store.LimitRuleEntity.fromDomain(rule));
+        auditor.record("limit_rule.create", door.auditTarget(), rowId,
+                detail("rule_id", rule.id().toString(), "action", rule.action().name(),
+                        "amount", rule.amount().name(),
+                        "value", rule.budget().stripTrailingZeros().toPlainString()));
+        reloadRulesAfterCommit();
+        return rule;
+    }
+
+    /** The door's delete: local rules only. An ancestor's rule refuses by name - provenance is
+     *  not editable downward - and a rule from anywhere else 404s as missing (no probing). */
+    @Transactional
+    public void deleteLimitRule(String level, UUID rowId, UUID ruleId) {
+        DoorScope door = doorScope(level, rowId);
+        var entity = limitRules.findById(ruleId)
+                .orElseThrow(() -> AdminException.notFound("unknown rule " + ruleId));
+        io.illg.gateway.core.limit.LimitRule rule = entity.toDomain();
+        if (!rule.scopeId().equals(door.scopeId())) {
+            String from = door.ancestors().stream()
+                    .filter(a -> a.getValue().equals(rule.scopeId()))
+                    .map(java.util.Map.Entry::getKey).findFirst().orElse(null);
+            if (from != null) {
+                throw new AdminException(org.springframework.http.HttpStatus.FORBIDDEN,
+                        "forbidden_error", "rule " + ruleId + " is inherited from the " + from
+                        + " scope - provenance is not editable downward; delete it there");
+            }
+            throw AdminException.notFound("unknown rule " + ruleId);   // foreign: 404-as-missing
+        }
+        limitRules.delete(entity);
+        auditor.record("limit_rule.delete", door.auditTarget(), rowId,
+                detail("rule_id", ruleId.toString()));
+        reloadRulesAfterCommit();
+    }
+
     private ApiKey requireKey(UUID id) {
         return apiKeys.findById(id).orElseThrow(() -> AdminException.notFound("unknown key " + id));
     }

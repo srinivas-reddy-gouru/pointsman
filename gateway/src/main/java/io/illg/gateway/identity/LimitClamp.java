@@ -116,6 +116,35 @@ public class LimitClamp {
         check(nodeLabel, "concurrency", bd(proposed.concurrency()), c.concurrency(), false);
     }
 
+    /**
+     * THE HONESTY HALF FOR QUALIFIED RULES - the same restrict-only rule this clamp has always
+     * enforced, extended like-for-like. Composition already supplies the safety: a child rule
+     * looser than a composable ancestor's composes away and the tighter ancestor binds, so the
+     * loose number would be RECORDED AND NEVER APPLIED - the lying-control defect. Comparable
+     * precisely because composition means identical identity: only shape-equal, non-scope-counted
+     * rules ({@link io.illg.gateway.core.limit.LimitRule#composesAcrossScopes}) are compared;
+     * stacking rules are independent constraints and pass untouched.
+     */
+    public void clampRule(io.illg.gateway.core.limit.LimitRule proposed,
+                          List<AncestorRules> ancestors) {
+        for (AncestorRules ancestor : ancestors) {
+            for (io.illg.gateway.core.limit.LimitRule rule : ancestor.rules()) {
+                if (proposed.composesAcrossScopes(rule)
+                        && proposed.budget().compareTo(rule.budget()) > 0) {
+                    throw AdminException.badRequest("rule value " + proposed.budget().stripTrailingZeros().toPlainString()
+                            + " exceeds the " + ancestor.label() + " rule's "
+                            + rule.budget().stripTrailingZeros().toPlainString()
+                            + " (rule " + rule.id() + ") - identical-identity rules compose and "
+                            + "the tighter ancestor always binds, so the looser number would be "
+                            + "recorded and never applied");
+                }
+            }
+        }
+    }
+
+    /** One ancestor scope's rules, labelled with the level they come from ("org", "root"). */
+    public record AncestorRules(String label, List<io.illg.gateway.core.limit.LimitRule> rules) { }
+
     private static void check(String node, String metric, BigDecimal proposed, MetricCeiling ceiling, boolean money) {
         if (proposed == null || proposed.compareTo(BigDecimal.ZERO) <= 0) {
             return;   // null / 0 / negative = no own cap (inherit) → always allowed, mirrors enforcement

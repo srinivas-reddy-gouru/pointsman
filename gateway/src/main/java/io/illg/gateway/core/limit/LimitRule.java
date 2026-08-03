@@ -58,6 +58,34 @@ public record LimitRule(UUID id,
     private static final int BUDGET_SCALE = 6;
     private static final int BUDGET_INTEGER_DIGITS = 14;
 
+    /**
+     * WRITE-TIME SHAPE EQUALITY: same amount, window, applies_when, count_by and action. At ONE
+     * scope, two such rules resolve identical counter identity for every request - they would
+     * COMPOSE, tightest winning, and a reader would see one number in one place, another
+     * elsewhere, and enforcement at the tighter of two things they did not know were two. The
+     * door refuses the second as a conflict. Budget is deliberately NOT part of the shape: a
+     * same-shape create with a different number is an edit trying to be a row.
+     */
+    public boolean sameCounterShape(LimitRule other) {
+        return amount == other.amount()
+                && window.equals(other.window())
+                && appliesWhen.equals(other.appliesWhen())
+                && countBy.equals(other.countBy())
+                && action == other.action();
+    }
+
+    /**
+     * ACROSS scopes: shape-equal rules compose for EVERY request - their identities resolve the
+     * same wherever the request came from - UNLESS they count by scope. An empty count_by
+     * normalizes to [scope], and a scope-counted rule resolves ITS OWN scope, so such rules
+     * STACK across scopes: a company total and a team total are different constraints, both
+     * checked, and no honesty clamp compares them.
+     */
+    public boolean composesAcrossScopes(LimitRule other) {
+        return sameCounterShape(other)
+                && !countBy.isEmpty() && !countBy.contains(LimitAttribute.SCOPE);
+    }
+
     /** The pre-degrade shape: every existing rule kind, no target. Zero call-site churn - a
      *  DEGRADE rule built through here refuses in the canonical constructor (no target). */
     public LimitRule(UUID id, UUID scopeId, Map<LimitAttribute, String> appliesWhen,
