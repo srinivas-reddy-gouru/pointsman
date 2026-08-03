@@ -114,7 +114,11 @@ public class GatewayExceptionHandler {
         recordFailureToLedger(request, 429, "rate_limit_error",
                 io.illg.gateway.exception.ErrorCodes.RATE_LIMIT_EXCEEDED, null);
         HttpHeaders headers = new HttpHeaders();
-        headers.set(HttpHeaders.RETRY_AFTER, Integer.toString(jitteredRetryAfter(ex.dimension())));   // bare header
+        // A throttle's refusal carries its DERIVED wait - the real number, exact, no jitter
+        // (derived waits are naturally spread); everything else keeps the jittered default.
+        headers.set(HttpHeaders.RETRY_AFTER, ex.retryAfterSeconds() != null
+                ? Long.toString(ex.retryAfterSeconds())
+                : Integer.toString(jitteredRetryAfter(ex.dimension())));   // bare header
         headers.set("X-RateLimit-Dimension", ex.dimension());
         if (ex.scope() != null) {
             headers.set("X-RateLimit-Scope", ex.scope());

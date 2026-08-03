@@ -394,6 +394,26 @@ public class ChatCompletionsController {
                 }
                 slot = admitted;                              // released after the provider call
             }
+            // THROTTLE'S HOLD HAPPENS HERE - inside the concurrency slot this request now
+            // occupies, so held requests are bounded by the concurrency rung and back-pressure
+            // COMPOSES; a queue in front of the counters is the obvious-looking alternative,
+            // and it would be a second admission mechanism with a capacity nobody configured.
+            // (attempt() cannot hold: the slot is taken here, after the decision.) Inert unless
+            // a throttle rule reported a wait; the settle's fresh re-attempt decides, and a
+            // throttled refusal carries its DERIVED wait as the Retry-After hint.
+            if (ruleCount.holdPending()) {
+                limitRuleEngine.settleHold(ruleCount);
+                String throttled = ruleCount.wouldRefuse();
+                if (throttled != null
+                        && (throttled.startsWith("rpm:") || throttled.startsWith("tpm:"))) {
+                    String[] refused = throttled.split(":", 2);
+                    boolean rpmFired = "rpm".equals(refused[0]);
+                    throw new RateLimitDeniedException(refused[0], refused[1],
+                            rpmFired ? 0 : ruleCount.rpmRemaining(),
+                            rpmFired ? Long.MAX_VALUE : 0,
+                            ruleCount.retryAfterMillis());
+                }
+            }
             // Emit remaining-quota headers SYNCHRONOUSLY now (reserve-time values), BEFORE any streaming
             // response commits and regardless of response path — so streaming / cache-hit / replay / sync
             // all carry them (avoids LiteLLM #27748, where a post-call hook dropped them on streaming).

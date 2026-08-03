@@ -12,13 +12,25 @@ public class RateLimitDeniedException extends RuntimeException {
     private final String scope;       // "key" | "user" | "app" | "org" | "global" | null
     private final long rpmRemaining;
     private final long tpmRemaining;
+    private final Long retryAfterSeconds;   // a DERIVED wait (a throttle's), or null for the jittered default
 
     public RateLimitDeniedException(String dimension, String scope, long rpmRemaining, long tpmRemaining) {
+        this(dimension, scope, rpmRemaining, tpmRemaining, 0);
+    }
+
+    /** A refusal that KNOWS its wait: {@code retryAfterMillis} > 0 is a throttle's derived
+     *  time-to-room, surfaced as an exact {@code Retry-After} so the caller learns the real
+     *  number rather than a jittered guess (or the bound). */
+    public RateLimitDeniedException(String dimension, String scope, long rpmRemaining,
+                                    long tpmRemaining, long retryAfterMillis) {
         super("Rate limit exceeded: " + dimension + (scope != null ? " at scope " + scope : ""));
         this.dimension = dimension;
         this.scope = scope;
         this.rpmRemaining = rpmRemaining;
         this.tpmRemaining = tpmRemaining;
+        this.retryAfterSeconds = retryAfterMillis <= 0
+                ? null
+                : Math.max(1, (retryAfterMillis + 999) / 1000);
     }
 
     public String dimension() {
@@ -35,5 +47,10 @@ public class RateLimitDeniedException extends RuntimeException {
 
     public long tpmRemaining() {
         return tpmRemaining;
+    }
+
+    /** The derived wait in whole seconds (rounded up, min 1), or null when no wait was derived. */
+    public Long retryAfterSeconds() {
+        return retryAfterSeconds;
     }
 }

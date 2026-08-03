@@ -105,5 +105,15 @@ public record LimitRule(UUID id,
                         "an action duration must be positive, got " + actionDuration);
             }
         }
+        // THROTTLE's wait is DERIVED from the counter's refill, and a calendar budget has no
+        // refill until its period boundary - the derived delay would be the rest of the period,
+        // a block wearing a throttle's name. Same posture as a duration on WARN: refused rather
+        // than stored as a value nothing could honour.
+        if (action == LimitAction.THROTTLE && amount == LimitAmount.COST
+                && window.kind() == LimitWindow.Kind.CALENDAR) {
+            throw new IllegalArgumentException("a THROTTLE on a calendar cost rule is refused: "
+                    + "a budget has no refill until its period boundary, so no honest delay can "
+                    + "be derived - use BLOCK (or WARN)");
+        }
     }
 }

@@ -85,10 +85,21 @@ class LimitRuleMappingTest {
     }
 
     @Test
+    @DisplayName("a THROTTLE rule round-trips - the write path accepts the third rung now that the engine honours it")
+    void throttleRuleRoundTrips() {
+        LimitRule throttle = new LimitRule(UUID.randomUUID(), UUID.randomUUID(),
+                Map.of(), List.of(), LimitAmount.REQUESTS, new BigDecimal("100"),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.THROTTLE, LimitAttribute.SCOPE, null);
+        assertThat(LimitRuleEntity.fromDomain(throttle).toDomain()).isEqualTo(throttle);
+    }
+
+    @Test
     @DisplayName("an unimplemented action REFUSES AT THE WRITE PATH, naming itself - it is never silently stored as a value nothing honours")
     void unimplementedActionRefusesAtTheWritePath() {
-        for (LimitAction pending : List.of(LimitAction.THROTTLE, LimitAction.DEGRADE,
-                LimitAction.HALT_SESSION)) {
+        // THROTTLE left this list when its rung shipped; DEGRADE and HALT_SESSION remain
+        // behind their rulings
+        for (LimitAction pending : List.of(LimitAction.DEGRADE, LimitAction.HALT_SESSION)) {
             LimitRule rule = new LimitRule(UUID.randomUUID(), UUID.randomUUID(),
                     Map.of(), List.of(), LimitAmount.REQUESTS, new BigDecimal("100"),
                     new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),

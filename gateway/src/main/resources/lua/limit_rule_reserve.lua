@@ -5,12 +5,20 @@
 -- room the script writes NOTHING (not even a lazy refill or a TTL refresh) and returns WHICH
 -- counter ran out.
 --
--- THE ENGINE READS THE ACTION: each counter carries a GATE flag drawn from its rule's action.
--- A gating counter (BLOCK) is checked and can refuse; a counting-only counter (WARN) NEVER
--- vetoes and NEVER contributes to the remaining numbers - it counts with everyone else in the
--- apply phase (past its number it counts truthfully negative), and when the request crosses its
--- number the script reports the crossing back so the engine can emit. The line is per counter,
--- drawn here, because the check is where refusing and counting part ways.
+-- THE ENGINE READS THE ACTION: each counter carries a GATE flag drawn from its rule's action,
+-- and the channel is THREE-VALUED (degrade will be the fourth value of this same flag):
+--   '1' BLOCK    - checked, can refuse;
+--   '0' WARN     - never vetoes, never in the remaining; counts with everyone else in the apply
+--                  phase (past its number it counts truthfully negative), crossings reported;
+--   't' THROTTLE - checked and IN the remaining (it is the operative constraint - callers pacing
+--                  to it avoid delays), but lacking room it does not refuse: it reports its
+--                  TIME-TO-ROOM, derived from the counter's own refill, and the whole
+--                  reservation aborts so the engine can hold and re-attempt FRESH. Nothing is
+--                  reserved while a request waits - the re-attempt decides, not this attempt's
+--                  assumption. Refusal outranks wait: a block counter lacking room refuses even
+--                  when a throttle counter is also short.
+-- The line is per counter, drawn here, because the check is where refusing, waiting and
+-- counting part ways.
 --
 -- THE HEADERS TELL THE TRUTH: the check phase already computes every counter's state, so those
 -- numbers are RETURNED rather than discarded - the TIGHTEST remaining per metric, over GATING
@@ -35,17 +43,28 @@
 -- ARGV[base+4] = capacity  (tb: bucket capacity; cost: the rule's budget micros)
 -- ARGV[base+5] = aux       (tb: refill_per_ms; cost: unused, 0)
 -- ARGV[base+6] = ttl_ms
--- ARGV[base+7] = gate      ('1' = refuses at its number - BLOCK; '0' = counts only - WARN)
--- returns {ranOut, rpmRemaining, tpmRemaining, budgetRemainingMicros, warned...}:
---   ranOut = 0 when everything reserved, else the 1-based index of the FIRST gating counter
---   that lacked room (all-or-nothing: one refusal reserves none - warn counters do not count a
---   refused request either, exactly as no counter ever counted one). On success, elements 5+
---   are the 1-based indexes of counting-only counters this request crossed.
+-- ARGV[base+7] = gate      ('1' = refuses - BLOCK; '0' = counts only - WARN; 't' = THROTTLE,
+--                           reports its time-to-room instead of refusing. 't' arrives only on
+--                           'tb' counters: cost counters are calendar-bucketed and a THROTTLE
+--                           on a calendar cost rule is refused at construction; defensively, a
+--                           't' on a cost counter gates.)
+-- returns, by outcome:
+--   REFUSED:  {firstFail, rpm, tpm, budget}            - current values; nothing written
+--   WAIT:     {0, rpm, tpm, budget, waitMs, waitIdx}   - current values; nothing written; the
+--             engine holds waitMs (bounded) and re-attempts fresh. waitMs is the MAX
+--             time-to-room across short throttle counters (the wait that admits all of them),
+--             waitIdx its 1-based index.
+--   RESERVED: {0, rpm, tpm, budget, 0, 0, warned...}   - post-reserve values; elements 7+ are
+--             the 1-based indexes of counting-only counters this request crossed.
+--   Warn counters count nothing on REFUSED or WAIT - a request that did not proceed counts
+--   nowhere, exactly as before.
 local now = tonumber(ARGV[1])
 local n = #KEYS
 local newTokens = {}
 local newTs = {}
 local firstFail = 0
+local waitMax = 0
+local waitIdx = 0
 local warned = {}
 local current = { rpm = -1, tpm = -1, budget = -1 }   -- unconsumed state, the refusal's truth
 local post = { rpm = -1, tpm = -1, budget = -1 }      -- post-reserve state, the success's truth
@@ -67,7 +86,8 @@ for i = 1, n do
   local metric = ARGV[base + 2]
   local amount = tonumber(ARGV[base + 3])
   local capacity = tonumber(ARGV[base + 4])
-  local gate = ARGV[base + 7] == '1'
+  local g = ARGV[base + 7]
+  local counts = g == '0'                 -- WARN: never vetoes, never in the remaining
   if kind == 'tb' then
     local refill = tonumber(ARGV[base + 5])
     local state = redis.call('HMGET', KEYS[i], 'tokens', 'ts')
@@ -83,23 +103,29 @@ for i = 1, n do
         ts = now
       end
     end
-    if gate then
+    if not counts then
       tighten(current, metric, math.floor(tokens))
     end
     if tokens < amount then
-      if gate then
-        if firstFail == 0 then
-          firstFail = i                   -- ran out - nothing will be written, nothing to undo
-        end
-      else
+      if counts then
         warned[#warned + 1] = i           -- crossed its number: counts on, truthfully negative
         newTokens[i] = tokens - amount
         newTs[i] = ts
+      elseif g == 't' then
+        local wait = math.ceil((amount - tokens) / refill)   -- the counter's own arithmetic
+        if wait > waitMax then
+          waitMax = wait
+          waitIdx = i
+        end
+      else
+        if firstFail == 0 then
+          firstFail = i                   -- ran out - nothing will be written, nothing to undo
+        end
       end
     else
       newTokens[i] = tokens - amount
       newTs[i] = ts
-      if gate then
+      if not counts then
         tighten(post, metric, math.floor(tokens - amount))
       end
     end
@@ -108,19 +134,19 @@ for i = 1, n do
     if held == nil then
       held = 0
     end
-    if gate then
+    if not counts then
       tighten(current, metric, capacity - held)
     end
     if held + amount > capacity then
-      if gate then
-        if firstFail == 0 then
-          firstFail = i                   -- ran out - nothing will be written, nothing to undo
-        end
-      else
+      if counts then
         warned[#warned + 1] = i           -- crossed its number: the INCRBY still applies
+      else
+        if firstFail == 0 then
+          firstFail = i                   -- ran out (a 't' cost counter cannot occur; it gates)
+        end
       end
     else
-      if gate then
+      if not counts then
         tighten(post, metric, capacity - held - amount)
       end
     end
@@ -129,6 +155,13 @@ end
 
 if firstFail > 0 then
   return { firstFail, current.rpm, current.tpm, current.budget }
+end
+
+if waitMax > 0 then
+  -- WAIT: a throttle counter is short. NOTHING is applied - the engine holds (bounded) and
+  -- re-attempts, and that fresh attempt decides; reserving here and resuming after the hold
+  -- would quietly break the all-or-nothing this script exists for.
+  return { 0, current.rpm, current.tpm, current.budget, waitMax, waitIdx }
 end
 
 -- phase 2: APPLY - every gating counter has room, so every write below is safe (a counting-only
@@ -146,8 +179,8 @@ for i = 1, n do
   end
   redis.call('PEXPIRE', KEYS[i], ttl)
 end
-local out = { 0, post.rpm, post.tpm, post.budget }
+local out = { 0, post.rpm, post.tpm, post.budget, 0, 0 }
 for i = 1, #warned do
-  out[4 + i] = warned[i]
+  out[6 + i] = warned[i]
 end
 return out

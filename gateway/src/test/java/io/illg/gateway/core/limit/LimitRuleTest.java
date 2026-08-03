@@ -131,6 +131,27 @@ class LimitRuleTest {
         }
     }
 
+    @Test
+    @DisplayName("a THROTTLE on a calendar cost rule is rejected - a budget has no refill until its boundary, so no honest delay derives")
+    void throttleOnACalendarCostRuleIsRejected() {
+        LimitWindow calendarMonth =
+                new LimitWindow(LimitWindow.Kind.CALENDAR, 1, LimitWindow.Unit.MONTH, ANCHOR);
+        assertThatThrownBy(() -> rule(new BigDecimal("300"), calendarMonth, LimitAction.THROTTLE, null))
+                .as("a block wearing a throttle's name - refused, never stored (same posture "
+                        + "as a duration on WARN)")
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("THROTTLE")
+                .hasMessageContaining("calendar");
+        // the same window takes a BLOCK, and a throttle takes a rolling rate rule - the
+        // refusal is exactly the underivable combination
+        assertThatCode(() -> rule(new BigDecimal("300"), calendarMonth, LimitAction.BLOCK, null))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> new LimitRule(UUID.randomUUID(), UUID.randomUUID(), Map.of(),
+                List.of(), io.illg.gateway.core.limit.LimitAmount.REQUESTS, new BigDecimal("10"),
+                rolling(), LimitAction.THROTTLE, LimitAttribute.SCOPE, null))
+                .doesNotThrowAnyException();
+    }
+
     // ── the rejections found while building, reported and pinned ──────────────
 
     @Test

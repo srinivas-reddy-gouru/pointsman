@@ -119,6 +119,54 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         return stored == null ? -1 : capacity - (long) Double.parseDouble(stored);
     }
 
+    /** A rule that THROTTLES at its number: short of room it derives a wait, never refuses
+     *  outright. */
+    private LimitRule throttleRule(String seed, String budget) {
+        return new LimitRule(UUID.nameUUIDFromBytes((seed + orgId).getBytes()), orgScope,
+                Map.of(), List.of(), LimitAmount.REQUESTS, new BigDecimal(budget),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.THROTTLE, LimitAttribute.SCOPE, null);
+    }
+
+    /** A clock the hold hook can STEP - the throttle pins advance it by the held millis instead
+     *  of sleeping, so derived-wait arithmetic is exact and the pins never race real time. */
+    private static java.time.Clock steppingClock(long[] millis) {
+        return new java.time.Clock() {
+            @Override public java.time.ZoneId getZone() {
+                return java.time.ZoneOffset.UTC;
+            }
+            @Override public java.time.Clock withZone(java.time.ZoneId zone) {
+                return this;
+            }
+            @Override public java.time.Instant instant() {
+                return java.time.Instant.ofEpochMilli(millis[0]);
+            }
+            @Override public long millis() {
+                return millis[0];
+            }
+        };
+    }
+
+    /** The engine with {@code hold} overridden - the seam the room-taken pin uses, same
+     *  precedent as {@code resolveFor} in the failure-posture pin. */
+    @SuppressWarnings("unchecked")
+    private LimitRuleEngine engineWithHold(java.time.Clock clock,
+                                           java.util.function.LongConsumer onHold) {
+        RateLimitStrategyRegistry reg = new RateLimitStrategyRegistry(
+                List.of(new TokenBucketStrategy(executor, clock)), "token-bucket");
+        ObjectProvider<RateLimitStrategyRegistry> registryProvider = mock(ObjectProvider.class);
+        when(registryProvider.getIfAvailable()).thenReturn(reg);
+        ObjectProvider<io.illg.gateway.redis.RedisScriptExecutor> executorProvider = mock(ObjectProvider.class);
+        when(executorProvider.getIfAvailable()).thenReturn(executor);
+        return new LimitRuleEngine(snapshot, props, registryProvider, executorProvider,
+                meters, clock, new PlatformCeilingRules(props), noDefaultKey()) {
+            @Override
+            protected void hold(long millis) {
+                onHold.accept(millis);
+            }
+        };
+    }
+
     /** A rule that WARNS at its number: counts and emits, never refuses. */
     private LimitRule warnRule(String budget) {
         return new LimitRule(UUID.nameUUIDFromBytes(("warn-rule-" + orgId).getBytes()),
@@ -559,6 +607,116 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
                     .isEqualTo(Long.MAX_VALUE);
         }
         assertThat(warnedCount()).as("fired on every request past the number").isEqualTo(8);
+    }
+
+    @Test
+    @DisplayName("A THROTTLED REQUEST WAITS, THEN SUCCEEDS: the wait is the counter's own arithmetic, the hold's re-attempt admits")
+    void throttledRequestWaitsThenSucceeds() {
+        props.setRpmWindowMillis(600);   // cap 2 over 600ms: one token refills in exactly 300ms
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(throttleRule("throttle-", "2")));
+        long[] now = {MID_MONTH.toEpochMilli()};
+        List<Long> held = new java.util.ArrayList<>();
+        LimitRuleEngine engine = engineWithHold(steppingClock(now),
+                h -> { held.add(h); now[0] += h; });
+        IdentityBundle bundle = bundle(100, 10_000);
+
+        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+
+        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, null);
+        assertThat(third.holdPending()).as("the counter is empty: a wait, not a refusal").isTrue();
+        assertThat(third.wouldRefuse()).isNull();
+
+        engine.settleHold(third);
+        assertThat(held).as("the DERIVED wait, exact: one token at 2-per-600ms is 300ms - "
+                + "arithmetic, not configuration").containsExactly(300L);
+        assertThat(third.wouldRefuse())
+                .as("after the wait's worth of refill, the fresh re-attempt admits").isNull();
+        assertThat(third.holdPending()).isFalse();
+        assertThat(meters.counter(LimitRuleEngine.THROTTLED, "metric", "rpm", "level", "org")
+                .count()).isEqualTo(1.0);
+    }
+
+    @Test
+    @DisplayName("ROOM TAKEN DURING THE HOLD IS A REFUSAL: the re-attempt decides, never the first attempt's assumption - one hold, no loop")
+    void roomTakenDuringTheHoldIsRefusedByTheReattempt() {
+        props.setRpmWindowMillis(600);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(throttleRule("throttle-", "2")));
+        long[] now = {MID_MONTH.toEpochMilli()};
+        LimitRuleEngine thief = engineWithHold(steppingClock(now), h -> { });
+        IdentityBundle bundle = bundle(100, 10_000);
+        LimitRuleEngine engine = engineWithHold(steppingClock(now), h -> {
+            now[0] += h;   // the hold elapses, the token refills...
+            assertThat(thief.attempt(bundle, orgPath, 0, null).wouldRefuse())
+                    .as("...and a competing request takes it during the hold").isNull();
+        });
+
+        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+
+        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, null);
+        assertThat(third.holdPending()).isTrue();
+        engine.settleHold(third);
+
+        assertThat(third.wouldRefuse())
+                .as("the room the first attempt was promised is gone, and the re-attempt is "
+                        + "what decides - the reserve-then-resume mutation must redden this")
+                .isEqualTo("rpm:org");
+        assertThat(third.retryAfterMillis())
+                .as("the refusal carries the NEW derived wait").isEqualTo(300);
+    }
+
+    @Test
+    @DisplayName("A WAIT PAST THE BOUND REFUSES WITHOUT HOLDING - and the retry hint is the derived wait, never the bound")
+    void waitPastTheBoundRefusesWithTheDerivedHint() {
+        props.setRpmWindowMillis(600);            // derived wait for one token: 300ms
+        props.setThrottleMaxHoldMillis(100);      // the platform bound, tighter than the wait
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(throttleRule("throttle-", "2")));
+        long[] now = {MID_MONTH.toEpochMilli()};
+        List<Long> held = new java.util.ArrayList<>();
+        LimitRuleEngine engine = engineWithHold(steppingClock(now),
+                h -> { held.add(h); now[0] += h; });
+        IdentityBundle bundle = bundle(100, 10_000);
+
+        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, null);
+        engine.settleHold(third);
+
+        assertThat(held).as("past the bound the gateway does not hold at all - the "
+                + "dropped-bound mutation must redden this").isEmpty();
+        assertThat(third.wouldRefuse()).isEqualTo("rpm:org");
+        assertThat(third.retryAfterMillis())
+                .as("the caller learns the REAL number (300), never the bound (100)")
+                .isEqualTo(300);
+    }
+
+    @Test
+    @DisplayName("A THROTTLE COUNTER LACKING ROOM DOES NOT FAIL A BLOCK COUNTER'S RESERVATION - and the wait attempt reserves NOTHING")
+    void throttleLackingRoomDoesNotFailABlockCountersReservation() {
+        props.setRpmWindowMillis(600);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(
+                throttleRule("throttle-", "2"),
+                orgRule("tpm", LimitAmount.TOKENS, "1000")));   // BLOCK, frozen window: exact counts
+        long[] now = {MID_MONTH.toEpochMilli()};
+        LimitRuleEngine engine = engineWithHold(steppingClock(now), h -> now[0] += h);
+        IdentityBundle bundle = bundle(100, 10_000);
+
+        assertThat(engine.attempt(bundle, orgPath, 10, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, orgPath, 10, null).wouldRefuse()).isNull();
+
+        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 10, null);
+        assertThat(third.wouldRefuse())
+                .as("the block counter has plenty of room: a short throttle is a WAIT, "
+                        + "never a refusal").isNull();
+        assertThat(third.holdPending()).isTrue();
+        engine.settleHold(third);
+        assertThat(third.wouldRefuse()).isNull();
+
+        // ALL-OR-NOTHING ACROSS THE WAIT: the first (waiting) attempt applied nothing, so the
+        // block counter holds exactly three reservations - a first-attempt reserve would show 40
+        assertThat(used(LimitRuleEngine.KEY_PREFIX + Derivation.limitRuleId("org", "tpm", orgId), 1_000))
+                .isEqualTo(30);
     }
 
     @Test

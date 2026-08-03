@@ -19,6 +19,11 @@ public class RateLimitProperties {
     private long tpmWindowMillis = 60_000;          // 1 min
     private long budgetWindowMillis = 86_400_000;   // 1 day (the spend reset window)
 
+    /** THE PLATFORM BOUND on a throttle hold, order of seconds. The wait itself is never
+     *  configured - it is derived from the throttled counter's own refill - this only caps how
+     *  long the gateway will hold a request before refusing with the derived wait as the hint. */
+    private long throttleMaxHoldMillis = 5_000;
+
     private Long globalRpm;            // null = no global cap
     private Long globalTpm;
     private Long globalBudgetMicros;
@@ -54,6 +59,14 @@ public class RateLimitProperties {
 
     public void setBudgetWindowMillis(long budgetWindowMillis) {
         this.budgetWindowMillis = budgetWindowMillis;
+    }
+
+    public long getThrottleMaxHoldMillis() {
+        return throttleMaxHoldMillis;
+    }
+
+    public void setThrottleMaxHoldMillis(long throttleMaxHoldMillis) {
+        this.throttleMaxHoldMillis = throttleMaxHoldMillis;
     }
 
     public Long getGlobalRpm() {

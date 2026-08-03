@@ -41,11 +41,23 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <h2>The engine reads the action</h2>
  * Each counter carries its rule's action, collapsed here to a per-counter GATE flag the script
- * takes with the counter's other arguments: BLOCK gates (checked, can refuse), WARN counts only
- * (never vetoes, never in the remaining; a crossing comes back as a counter and a log line
- * naming the rule, the scope and the number crossed). THROTTLE, DEGRADE and HALT_SESSION never
+ * takes with the counter's other arguments - a three-valued channel (degrade will be the
+ * fourth value): BLOCK gates (checked, can refuse), WARN counts only (never vetoes, never in
+ * the remaining; a crossing comes back as a counter and a log line naming the rule, the scope
+ * and the number crossed), THROTTLE gates softly - short of room it reports its TIME-TO-ROOM,
+ * derived from the counter's own refill, never configured. DEGRADE and HALT_SESSION never
  * reach this class - the write path and the snapshot load refuse them by name until their
- * rulings land - and when they ship they will be new values of this same per-counter channel.
+ * rulings land.
+ *
+ * <h2>Throttle holds once, then a FRESH attempt decides</h2>
+ * A reported wait within the platform bound ({@link RateLimitProperties#getThrottleMaxHoldMillis})
+ * means {@link #settleHold hold}, then re-run the WHOLE reservation - nothing was reserved
+ * while the request slept, so the room may have been taken and the re-attempt decides, never
+ * the first attempt's assumption. One hold per request, never a loop: a re-attempt still short
+ * refuses, and a wait past the bound refuses without holding - both with the DERIVED wait as
+ * the retry hint, so the caller learns the real number rather than the bound. The hold is a
+ * separate step ({@code attempt} reports, the controller settles) because the wait must happen
+ * inside the concurrency slot, which the controller takes after the decision.
  *
  * <h2>Failure posture</h2>
  * A store failure NEVER propagates: the engine yields no verdict, rate limits fail OPEN (the
@@ -71,6 +83,7 @@ public class LimitRuleEngine {
     static final String ERRORS = "illg.limits.engine.errors";
     static final String WOULD_REFUSE = "illg.limits.engine.would_refuse";
     static final String WARNED = "illg.limits.warned";
+    static final String THROTTLED = "illg.limits.throttled";
     static final String KEY_PREFIX = "limitrule:";
 
     /** How long a cost bucket outlives its period: generous against late reconciliation
@@ -125,7 +138,25 @@ public class LimitRuleEngine {
         private long tpmRemaining = Long.MAX_VALUE;
         private long budgetRemainingMicros = Long.MAX_VALUE;
 
+        private long estimatedTokens;         // stashed at attempt for the hold's re-attempt
+        private BigDecimal estimatedCost;
+        private long pendingHoldMillis;       // a throttle's derived wait, awaiting settleHold
+        private String pendingHoldLabel;
+        private long retryAfterMillis;        // a throttled refusal's derived wait (the hint)
+
         private Count() {
+        }
+
+        /** True when a throttle counter reported a wait: nothing is reserved, and the caller
+         *  must {@link #settleHold} once it holds the concurrency slot. */
+        public boolean holdPending() {
+            return pendingHoldMillis > 0;
+        }
+
+        /** A throttled refusal's DERIVED wait (time-to-room), for the Retry-After hint - the
+         *  real number, never the bound. Zero when this refusal derived no wait. */
+        public long retryAfterMillis() {
+            return retryAfterMillis;
         }
 
         /** The tightest post-reserve requests remaining across the GATING rule counters, or
@@ -207,17 +238,17 @@ public class LimitRuleEngine {
         final String metric;
         final String level;
         final java.util.UUID ruleId;
-        final boolean gates;
+        final String gateFlag;
         Acquisition acquisition;
 
         Tracked(CounterKey ruleKey, Limit limit, String metric, String level,
-                java.util.UUID ruleId, boolean gates) {
+                java.util.UUID ruleId, String gateFlag) {
             this.ruleKey = ruleKey;
             this.limit = limit;
             this.metric = metric;
             this.level = level;
             this.ruleId = ruleId;
-            this.gates = gates;
+            this.gateFlag = gateFlag;
         }
     }
 
@@ -229,18 +260,18 @@ public class LimitRuleEngine {
         final String level;
         final long budgetMicros;
         final java.util.UUID ruleId;
-        final boolean gates;
+        final String gateFlag;
         long reservedMicros;
         boolean reserved;
 
         TrackedCost(String ruleKey, io.illg.gateway.core.limit.CalendarBucket bucket,
-                    String level, long budgetMicros, java.util.UUID ruleId, boolean gates) {
+                    String level, long budgetMicros, java.util.UUID ruleId, String gateFlag) {
             this.ruleKey = ruleKey;
             this.bucket = bucket;
             this.level = level;
             this.budgetMicros = budgetMicros;
             this.ruleId = ruleId;
-            this.gates = gates;
+            this.gateFlag = gateFlag;
         }
     }
 
@@ -267,6 +298,8 @@ public class LimitRuleEngine {
     public Count attempt(IdentityBundle bundle, ScopePath path,
                          long estimatedTokens, BigDecimal estimatedCost, String resolvedModel) {
         Count count = new Count();
+        count.estimatedTokens = estimatedTokens;
+        count.estimatedCost = estimatedCost;
         try {
             RedisScriptExecutor executor = redis.getIfAvailable();
             if (tokenBucket() == null || executor == null || bundle == null || path == null) {
@@ -290,7 +323,7 @@ public class LimitRuleEngine {
                     count.tokens.add(tracked);
                 }
             }
-            reserveAtomically(executor, count, estimatedTokens, estimatedCost);
+            reserveOnce(executor, count);
         } catch (Throwable t) {
             count.storeErrored = true;   // no verdict: rate fails open, budget fails closed via oracle
             meters.counter(ERRORS, "stage", "attempt").increment();
@@ -298,15 +331,75 @@ public class LimitRuleEngine {
         return count;
     }
 
+    /**
+     * SETTLE A PENDING THROTTLE HOLD - called by the controller AFTER it takes the concurrency
+     * slot, so the held request is already bounded by the concurrency rung and back-pressure
+     * composes; a queue in front of the counters is the obvious-looking alternative and would
+     * be a second admission mechanism with a capacity nobody configured. Within the platform
+     * bound: hold, then ONE fresh re-attempt of the whole reservation (nothing was reserved
+     * while sleeping - the re-attempt decides). Past the bound, or still short after the hold:
+     * refuse, with the DERIVED wait as the retry hint. Never a loop. NEVER throws.
+     */
+    public void settleHold(Count count) {
+        long wait = count.pendingHoldMillis;
+        if (wait <= 0) {
+            return;
+        }
+        count.pendingHoldMillis = 0;
+        String label = count.pendingHoldLabel;
+        try {
+            if (wait > props.getThrottleMaxHoldMillis()) {
+                refuseThrottled(count, label, wait);   // the caller learns the REAL number, not the bound
+                return;
+            }
+            String[] parts = label.split(":", 2);
+            meters.counter(THROTTLED, "metric", parts[0], "level", parts[1]).increment();
+            hold(wait);
+            RedisScriptExecutor executor = redis.getIfAvailable();
+            if (executor == null) {
+                count.storeErrored = true;
+                return;
+            }
+            reserveOnce(executor, count);              // the FRESH attempt - it decides
+            if (count.pendingHoldMillis > 0) {         // still short: one hold per request
+                long again = count.pendingHoldMillis;
+                count.pendingHoldMillis = 0;
+                refuseThrottled(count, count.pendingHoldLabel, again);
+            }
+        } catch (Throwable t) {
+            if (t instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            count.storeErrored = true;   // no verdict: rate fails open, budget fails closed via oracle
+            meters.counter(ERRORS, "stage", "hold").increment();
+        }
+    }
+
+    /** THE HOLD ITSELF - a bounded sleep on this request's own (virtual) thread, inside the
+     *  concurrency slot the caller already occupies. Protected: the room-taken pin overrides
+     *  this to steal the refilled room mid-hold and prove the re-attempt decides. */
+    protected void hold(long millis) throws InterruptedException {
+        Thread.sleep(millis);
+    }
+
+    private void refuseThrottled(Count count, String label, long derivedWaitMillis) {
+        count.wouldRefuse = label;
+        count.retryAfterMillis = derivedWaitMillis;
+        String[] parts = label.split(":", 2);
+        meters.counter(WOULD_REFUSE, "metric", parts[0], "level", parts[1]).increment();
+    }
+
     /** ONE script over every counter the request touches: all reserved (with the tightest
-     *  remaining per metric returned), or none and the first that ran out named. */
-    private void reserveAtomically(RedisScriptExecutor executor, Count count,
-                                   long estimatedTokens, BigDecimal estimatedCost) {
+     *  remaining per metric returned), or none - refused with the counter that ran out named,
+     *  or WAITING with a throttle's derived time-to-room pending. */
+    private void reserveOnce(RedisScriptExecutor executor, Count count) {
         int n = count.requests.size() + count.tokens.size() + count.costs.size();
         if (n == 0) {
             return;
         }
         long now = clock.millis();
+        long estimatedTokens = count.estimatedTokens;
+        BigDecimal estimatedCost = count.estimatedCost;
         long costMicros = estimatedCost == null ? 0 : toMicros(estimatedCost);
         List<String> keys = new ArrayList<>(n);
         List<String> labels = new ArrayList<>(n);
@@ -329,7 +422,7 @@ public class LimitRuleEngine {
             args.add(Long.toString(c.budgetMicros));
             args.add("0");
             args.add(Long.toString(Math.max(1, c.bucket.end().toEpochMilli() - now) + BUCKET_GRACE_MILLIS));
-            args.add(c.gates ? "1" : "0");
+            args.add(c.gateFlag);
         }
         if (reserveScript == null) {
             reserveScript = executor.listScript("lua/limit_rule_reserve.lua");
@@ -351,6 +444,15 @@ public class LimitRuleEngine {
             meters.counter(WOULD_REFUSE, "metric", parts[0], "level", parts[1]).increment();
             return;   // all-or-nothing: nothing was reserved, nothing will reconcile
         }
+        long waitMillis = result.size() >= 6 ? result.get(4) : 0;
+        if (waitMillis > 0) {
+            // WAIT: a throttle counter is short. Nothing was reserved - the hold's re-attempt
+            // is a FRESH reservation, and it decides (settleHold runs it once the caller holds
+            // the concurrency slot).
+            count.pendingHoldMillis = waitMillis;
+            count.pendingHoldLabel = labels.get(result.get(5).intValue() - 1);
+            return;
+        }
         for (Tracked t : count.tokens) {
             t.acquisition = Acquisition.acquired(
                     List.of(TokenBucketStrategy.bucketKey(t.ruleKey)), estimatedTokens, t.limit.count(), 0);
@@ -359,9 +461,10 @@ public class LimitRuleEngine {
             c.reservedMicros = costMicros;
             c.reserved = true;
         }
-        // elements 5+ name the counting-only counters this ADMITTED request crossed - a warn
-        // fires on traffic that proceeded, never on a refusal (a refused request counts nowhere)
-        for (int j = 4; j < result.size(); j++) {
+        // elements 7+ name the counting-only counters this ADMITTED request crossed - a warn
+        // fires on traffic that proceeded, never on a refusal or a hold (a request that did not
+        // proceed counts nowhere)
+        for (int j = 6; j < result.size(); j++) {
             warnCrossed(entries, labels, result.get(j).intValue());
         }
     }
@@ -399,7 +502,7 @@ public class LimitRuleEngine {
         args.add(Long.toString(capacity));
         args.add(Double.toString(refillPerMs));
         args.add(Long.toString(Math.max(1, (long) Math.ceil(capacity / refillPerMs))));
-        args.add(t.gates ? "1" : "0");
+        args.add(t.gateFlag);
     }
 
     /** The resolution seam - INSIDE attempt's catch, so the never-affects pin can install a
@@ -435,15 +538,16 @@ public class LimitRuleEngine {
                 new CounterKey(KEY_PREFIX + counter.ruleId(),
                         qualifierOf(counter.identity().countByResolved()), CounterKey.UNQUALIFIED),
                 new Limit(counter.budget().longValue(), windowMillis),
-                metric, level, counter.ruleId(), gates(counter));
+                metric, level, counter.ruleId(), gateFlagOf(counter));
     }
 
-    /** THE LINE between gating and counting-only, drawn once: BLOCK refuses at its number, WARN
-     *  counts and emits. Nothing else can reach here - the write path and the snapshot load
-     *  refuse the unimplemented actions by name - and each future rung (THROTTLE, DEGRADE) will
-     *  extend this same per-counter channel rather than grow a second decision path. */
-    private static boolean gates(LimitCounter counter) {
-        return counter.action() == LimitAction.BLOCK;
+    /** THE LINE between the rungs, drawn once - the script's three-valued channel (degrade will
+     *  be the fourth value): BLOCK refuses at its number, THROTTLE reports its time-to-room
+     *  instead of refusing, WARN counts and emits. Nothing else can reach here - the write path
+     *  and the snapshot load refuse the unimplemented actions by name. */
+    private static String gateFlagOf(LimitCounter counter) {
+        return counter.action() == LimitAction.BLOCK ? "1"
+                : counter.action() == LimitAction.THROTTLE ? "t" : "0";
     }
 
     /** A COST rule joins only with a CALENDAR window - the only kind projected or synthesized. */
@@ -462,7 +566,7 @@ public class LimitRuleEngine {
         String qualifierSegment = CounterKey.UNQUALIFIED.equals(qualifier) ? "" : ":" + qualifier;
         return new TrackedCost(
                 KEY_PREFIX + counter.ruleId() + qualifierSegment + ":" + bucket.id(),
-                bucket, level, toMicros(counter.budget()), counter.ruleId(), gates(counter));
+                bucket, level, toMicros(counter.budget()), counter.ruleId(), gateFlagOf(counter));
     }
 
     private static String levelOf(LimitCounter counter, IdentityBundle bundle) {
