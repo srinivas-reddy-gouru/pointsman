@@ -242,6 +242,71 @@ class HierarchyLimitsApiTest {
         assertThat(boxRule.get("composes_with")).isNull();
     }
 
+    @SuppressWarnings("unchecked")
+    private org.springframework.http.ResponseEntity<Map> putRule(String path, Map<String, Object> body) {
+        return rest.withBasicAuth("admin", "pw").exchange(url(path),
+                org.springframework.http.HttpMethod.PUT,
+                new org.springframework.http.HttpEntity<>(body), Map.class);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("DOOR UPDATE: the number changes in place - and a SHAPE change is refused saying why, an action change with the create-and-delete steer")
+    void doorUpdateChangesTheNumberAndRefusesAShapeChange() {
+        String ruleId = (String) postRule("/admin/organizations/" + orgA + "/rules",
+                perPersonMonthly(100)).getBody().get("id");
+        String path = "/admin/organizations/" + orgA + "/rules/" + ruleId;
+
+        var updated = putRule(path, perPersonMonthly(80));
+        assertThat(updated.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(((Number) updated.getBody().get("budget")).intValue()).isEqualTo(80);
+
+        // a count_by change is a different counter - refused, saying why. The allow-shape-change
+        // mutation must redden this.
+        Map<String, Object> reshaped = new java.util.HashMap<>(perPersonMonthly(80));
+        reshaped.put("count_by", java.util.List.of("credential"));
+        var shape = putRule(path, reshaped);
+        assertThat(shape.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(errorMessage(shape.getBody())).contains("never the shape");
+
+        // an action change is refused AS a shape change, with the identity ruling's steer
+        Map<String, Object> reactioned = new java.util.HashMap<>(perPersonMonthly(80));
+        reactioned.put("action", "warn");
+        var action = putRule(path, reactioned);
+        assertThat(action.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(errorMessage(action.getBody()))
+                .as("says why: a different rule under the identity ruling")
+                .contains("DIFFERENT rule").contains("create the new rule and delete this one");
+    }
+
+    @Test
+    @DisplayName("DOOR UPDATE: a new number looser than a composable ancestor's is refused, naming it - the clamp carries over")
+    void doorUpdateRefusesAValueLooserThanAnAncestors() {
+        assertThat(postRule("/admin/organizations/" + orgA + "/rules", perPersonMonthly(100))
+                .getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        String appRuleId = (String) postRule("/admin/apps/" + appA + "/rules",
+                perPersonMonthly(50)).getBody().get("id");
+        String path = "/admin/apps/" + appA + "/rules/" + appRuleId;
+
+        var loose = putRule(path, perPersonMonthly(500));
+        assertThat(loose.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(errorMessage(loose.getBody())).contains("org").contains("100");
+
+        assertThat(putRule(path, perPersonMonthly(90)).getStatusCode())
+                .as("a tighter move is welcome").isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    @DisplayName("DOOR UPDATE: an inherited rule refuses at a child scope, as deletion does - provenance is not editable downward")
+    void doorUpdateOfAnInheritedRuleRefuses() {
+        String orgRuleId = (String) postRule("/admin/organizations/" + orgA + "/rules",
+                perPersonMonthly(100)).getBody().get("id");
+
+        var refused = putRule("/admin/apps/" + appA + "/rules/" + orgRuleId, perPersonMonthly(80));
+        assertThat(refused.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(errorMessage(refused.getBody())).contains("inherited").contains("org");
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────────────
 
     private HttpStatus putLimits(String user, String path, Map<String, Object> body) {

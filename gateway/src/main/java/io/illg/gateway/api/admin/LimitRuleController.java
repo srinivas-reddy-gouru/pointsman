@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -69,6 +70,17 @@ public class LimitRuleController {
         return LimitRuleResponse.from(new IdentityAdminService.ScopedRule(created, null, null));
     }
 
+    /** WHERE THE STEER GOES: the same-shape conflict names an existing rule, and this is how a
+     *  client edits it. Same write floor as create; the body is the complete rule (the create
+     *  shape) - shape must match, the number and the action's own fields land as sent. */
+    @PutMapping("/organizations/{orgId}/rules/{ruleId}")
+    public LimitRuleResponse updateOrgRule(@PathVariable UUID orgId, @PathVariable UUID ruleId,
+                                           @RequestBody CreateLimitRuleRequest request) {
+        authz.requireAtLeast("admin.orgs", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
+        var updated = identityAdmin.updateLimitRule("org", orgId, ruleId, request.toDraft());
+        return LimitRuleResponse.from(new IdentityAdminService.ScopedRule(updated, null, null));
+    }
+
     @DeleteMapping("/organizations/{orgId}/rules/{ruleId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteOrgRule(@PathVariable UUID orgId, @PathVariable UUID ruleId) {
@@ -93,6 +105,15 @@ public class LimitRuleController {
         workspaceScope.requireManage(app);                 // then 403: config is a manage action
         var created = identityAdmin.createLimitRule("app", appId, request.toDraft());
         return LimitRuleResponse.from(new IdentityAdminService.ScopedRule(created, null, null));
+    }
+
+    @PutMapping("/apps/{appId}/rules/{ruleId}")
+    public LimitRuleResponse updateAppRule(@PathVariable UUID appId, @PathVariable UUID ruleId,
+                                           @RequestBody CreateLimitRuleRequest request) {
+        App app = workspaceScope.requireVisible(appId);    // 404 probe guard FIRST
+        workspaceScope.requireManage(app);                 // then 403: config is a manage action
+        var updated = identityAdmin.updateLimitRule("app", appId, ruleId, request.toDraft());
+        return LimitRuleResponse.from(new IdentityAdminService.ScopedRule(updated, null, null));
     }
 
     @DeleteMapping("/apps/{appId}/rules/{ruleId}")

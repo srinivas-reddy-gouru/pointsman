@@ -514,6 +514,35 @@ class RulesDecideTest {
     }
 
     @Test
+    @DisplayName("AN UPDATED NUMBER ENFORCES through the request path - the door's update, with its own after-commit reload and no manual nudge")
+    void anUpdatedNumberEnforcesThroughTheRequestPath() {
+        var org = admin.createOrganization("org-" + UUID.randomUUID(),
+                IdentityAdminService.LimitSpec.NONE);
+        var issued = admin.issueKey(new IdentityAdminService.KeySpec("update-key", null, null,
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+        var draftAt = (java.util.function.Function<String, IdentityAdminService.LimitRuleDraft>)
+                budget -> new IdentityAdminService.LimitRuleDraft(
+                        Map.of(), List.of(),
+                        io.illg.gateway.core.limit.LimitAmount.REQUESTS, new BigDecimal(budget),
+                        new io.illg.gateway.core.limit.LimitWindow(
+                                io.illg.gateway.core.limit.LimitWindow.Kind.ROLLING, 1,
+                                io.illg.gateway.core.limit.LimitWindow.Unit.MINUTE, null),
+                        io.illg.gateway.core.limit.LimitAction.BLOCK, null, null);
+
+        var created = admin.createLimitRule("org", org.getId(), draftAt.apply("5"));
+        admin.updateLimitRule("org", org.getId(), created.id(), draftAt.apply("2"));
+
+        assertThat(chat(issued.rawKey()).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(chat(issued.rawKey()).getStatusCode()).isEqualTo(HttpStatus.OK);
+        ResponseEntity<String> third = chat(issued.rawKey());
+        assertThat(third.getStatusCode())
+                .as("the UPDATED 2 enforces, not the created 5 - had the update not taken, "
+                        + "this request and two more would pass")
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(third.getHeaders().getFirst("X-RateLimit-Dimension")).isEqualTo("rpm");
+    }
+
+    @Test
     @DisplayName("the budget gate decides from the rules too: a tightened cost rule refuses 402 where the column's budget would admit")
     void tightenedCostRuleRefusesWhereColumnWouldAdmit() {
         String key = keyWithTightenedOrgRule(

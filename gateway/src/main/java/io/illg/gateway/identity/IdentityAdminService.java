@@ -1172,6 +1172,86 @@ public class IdentityAdminService {
         return rule;
     }
 
+    /**
+     * The door's update - where the same-shape conflict's steer now points. What may change:
+     * THE NUMBER, and the fields that belong to the action (a halt's duration, a degrade's
+     * target). Shape may not: amount, window, applies_when, count_by and action are what make
+     * this counter THIS counter - {@code sameCounterShape} in its third role, now as the
+     * immutability predicate. AN ACTION CHANGE IS REFUSED AS A SHAPE CHANGE, by ruling: the
+     * action is part of the counter's identity (a warn and a block over the same traffic are
+     * different counters - the ladder's own finding), the composable-ancestor set differs per
+     * action, and an in-place flip would silently reinterpret an alarm's accumulated history
+     * as a wall's under the same key. The honest operation is create-and-delete, which the
+     * door already offers, each half carrying its own validations.
+     *
+     * <p>The body is the COMPLETE statement of the rule (the create shape): shape fields must
+     * match, mutable fields land as sent. The stored {@code actionAppliesTo} is preserved -
+     * descriptive vocabulary, not the client's to churn through an update.
+     */
+    @Transactional
+    public io.illg.gateway.core.limit.LimitRule updateLimitRule(String level, UUID rowId,
+                                                                UUID ruleId, LimitRuleDraft draft) {
+        DoorScope door = doorScope(level, rowId);
+        var entity = limitRules.findById(ruleId)
+                .orElseThrow(() -> AdminException.notFound("unknown rule " + ruleId));
+        io.illg.gateway.core.limit.LimitRule existing = entity.toDomain();
+        if (!existing.scopeId().equals(door.scopeId())) {
+            refuseForeignOrInherited(door, existing, ruleId, "update");
+        }
+        io.illg.gateway.core.limit.LimitRule proposed;
+        try {
+            proposed = draft.toRule(existing.id(), existing.scopeId());
+        } catch (IllegalArgumentException e) {
+            throw AdminException.badRequest(e.getMessage());   // the record's own refusals, as 400s
+        }
+        if (!proposed.sameCounterShape(existing)) {
+            boolean actionChanged = proposed.action() != existing.action();
+            throw AdminException.badRequest("update may change the number and the action's own "
+                    + "fields (duration, degrade target) - never the shape: amount, window, "
+                    + "applies_when, count_by and action are what make this counter this counter"
+                    + (actionChanged
+                            ? "; an action change is a DIFFERENT rule under the identity ruling "
+                            + "(a warn and a block over the same traffic are different counters) "
+                            + "- create the new rule and delete this one"
+                            : ""));
+        }
+        io.illg.gateway.core.limit.LimitRule updated;
+        try {
+            updated = new io.illg.gateway.core.limit.LimitRule(existing.id(), existing.scopeId(),
+                    existing.appliesWhen(), existing.countBy(), existing.amount(),
+                    proposed.budget(), existing.window(), existing.action(),
+                    existing.actionAppliesTo(), proposed.actionDuration(), proposed.degradeTo());
+        } catch (IllegalArgumentException e) {
+            throw AdminException.badRequest(e.getMessage());
+        }
+        limitClamp.clampRule(updated, door.ancestors().stream()
+                .map(a -> new io.illg.gateway.identity.LimitClamp.AncestorRules(
+                        a.getKey(), rulesAtScope(a.getValue())))
+                .toList());
+        limitRules.save(io.illg.gateway.core.store.LimitRuleEntity.fromDomain(updated));
+        auditor.record("limit_rule.update", door.auditTarget(), rowId,
+                detail("rule_id", ruleId.toString(),
+                        "value", updated.budget().stripTrailingZeros().toPlainString()));
+        reloadRulesAfterCommit();
+        return updated;
+    }
+
+    /** The shared refusal posture for a rule that is not this scope's: an ancestor's refuses by
+     *  name - provenance is not editable downward - and anything else 404s as missing. */
+    private void refuseForeignOrInherited(DoorScope door,
+                                          io.illg.gateway.core.limit.LimitRule rule,
+                                          UUID ruleId, String verb) {
+        String from = door.ancestors().stream()
+                .filter(a -> a.getValue().equals(rule.scopeId()))
+                .map(java.util.Map.Entry::getKey).findFirst().orElse(null);
+        if (from != null) {
+            throw new AdminException(org.springframework.http.HttpStatus.FORBIDDEN,
+                    "forbidden_error", "rule " + ruleId + " is inherited from the " + from
+                    + " scope - provenance is not editable downward; " + verb + " it there");
+        }
+        throw AdminException.notFound("unknown rule " + ruleId);   // foreign: 404-as-missing
+    }
+
     /** The door's delete: local rules only. An ancestor's rule refuses by name - provenance is
      *  not editable downward - and a rule from anywhere else 404s as missing (no probing). */
     @Transactional
@@ -1181,15 +1261,7 @@ public class IdentityAdminService {
                 .orElseThrow(() -> AdminException.notFound("unknown rule " + ruleId));
         io.illg.gateway.core.limit.LimitRule rule = entity.toDomain();
         if (!rule.scopeId().equals(door.scopeId())) {
-            String from = door.ancestors().stream()
-                    .filter(a -> a.getValue().equals(rule.scopeId()))
-                    .map(java.util.Map.Entry::getKey).findFirst().orElse(null);
-            if (from != null) {
-                throw new AdminException(org.springframework.http.HttpStatus.FORBIDDEN,
-                        "forbidden_error", "rule " + ruleId + " is inherited from the " + from
-                        + " scope - provenance is not editable downward; delete it there");
-            }
-            throw AdminException.notFound("unknown rule " + ruleId);   // foreign: 404-as-missing
+            refuseForeignOrInherited(door, rule, ruleId, "delete");
         }
         limitRules.delete(entity);
         auditor.record("limit_rule.delete", door.auditTarget(), rowId,
