@@ -96,6 +96,29 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
                 Limits.NONE, Limits.NONE, Limits.NONE, Limits.NONE, List.of());
     }
 
+    /** The capability shape: count_by [principal], applies_when naming NOBODY - every person in
+     *  the scope gets their own counter at the same budget. */
+    private LimitRule perPersonRule(UUID scope, String seed, String budget) {
+        return new LimitRule(UUID.nameUUIDFromBytes((seed + orgId).getBytes()), scope,
+                Map.of(), List.of(LimitAttribute.PRINCIPAL), LimitAmount.REQUESTS,
+                new BigDecimal(budget),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.BLOCK, LimitAttribute.PRINCIPAL, null);
+    }
+
+    private IdentityBundle personBundle(UUID userId) {
+        return TestBundles.bundle(keyId, true, orgId, null, userId,
+                Limits.NONE, Limits.NONE, Limits.NONE, Limits.NONE, List.of());
+    }
+
+    /** A qualified counter's consumption: the qualifier rides the counter key's model slot. */
+    private long usedQualified(String bucketKeyScope, String qualifier, long capacity) {
+        String stored = (String) raw.opsForHash().get(
+                TokenBucketStrategy.bucketKey(new CounterKey(bucketKeyScope, qualifier,
+                        CounterKey.UNQUALIFIED)), "tokens");
+        return stored == null ? -1 : capacity - (long) Double.parseDouble(stored);
+    }
+
     /** A rule that WARNS at its number: counts and emits, never refuses. */
     private LimitRule warnRule(String budget) {
         return new LimitRule(UUID.nameUUIDFromBytes(("warn-rule-" + orgId).getBytes()),
@@ -409,6 +432,77 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         assertThat(engine.attempt(bundle, orgPath, 0, null, "m-cheap").wouldRefuse()).isNull();
         assertThat(used(LimitRuleEngine.KEY_PREFIX + Derivation.limitRuleId("org", "rpm", orgId), 100))
                 .isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("EACH PERSON GETS THEIR OWN: one rule, one counter per person - one person exhausting theirs affects nobody, and a latecomer starts full")
+    void onePersonExhaustingTheirBudgetDoesNotAffectAnother() {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(
+                perPersonRule(orgScope, "per-person-", "2")));
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        UUID personA = UUID.randomUUID();
+        UUID personB = UUID.randomUUID();
+
+        assertThat(engine.attempt(personBundle(personA), orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(personBundle(personA), orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(personBundle(personA), orgPath, 0, null).wouldRefuse())
+                .as("person A exhausts THEIR budget at the rule's number")
+                .isEqualTo("rpm:user");
+
+        assertThat(engine.attempt(personBundle(personB), orgPath, 0, null).wouldRefuse())
+                .as("person B is untouched by A's exhaustion - the mutation counting by scope "
+                        + "instead of principal must redden this")
+                .isNull();
+
+        // a person who did not exist when the rule was written: their counter appears on first
+        // contact, at the SAME budget, with no rule change - and runs out at the same number
+        UUID latecomer = UUID.randomUUID();
+        assertThat(engine.attempt(personBundle(latecomer), orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(personBundle(latecomer), orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(personBundle(latecomer), orgPath, 0, null).wouldRefuse())
+                .as("the latecomer's own counter, the rule's own number")
+                .isEqualTo("rpm:user");
+
+        // the partition is REAL in the store: one key per person under ONE rule id
+        String ruleKey = LimitRuleEngine.KEY_PREFIX
+                + UUID.nameUUIDFromBytes(("per-person-" + orgId).getBytes());
+        assertThat(usedQualified(ruleKey, "principal=" + personA, 2)).isEqualTo(2);
+        assertThat(usedQualified(ruleKey, "principal=" + personB, 2)).isEqualTo(1);
+        assertThat(usedQualified(ruleKey, "principal=" + latecomer, 2)).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("THE DESIGN'S OWN EXAMPLE: per-person at two scopes composes to ONE counter and the tighter binds - Health's people get three hundred")
+    void perPersonRulesAtTwoScopesComposeToOneCounter() {
+        UUID appId = UUID.randomUUID();
+        UUID appScope = Derivation.appScopeId(appId);
+        ScopePath fullPath = ScopePathShadow.derive(appId, orgId).path();
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(
+                perPersonRule(orgScope, "apple-per-person-", "5")));    // Apple: the wider number
+        when(snapshot.rulesAt(appScope)).thenReturn(List.of(
+                perPersonRule(appScope, "health-per-person-", "2")));   // Health: the tighter one
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        UUID person = UUID.randomUUID();
+        IdentityBundle bundle = TestBundles.bundle(keyId, true, orgId, appId, person,
+                Limits.NONE, Limits.NONE, Limits.NONE, Limits.NONE, List.of());
+
+        assertThat(engine.attempt(bundle, fullPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, fullPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, fullPath, 0, null).wouldRefuse())
+                .as("the tighter of the two composed rules binds")
+                .isEqualTo("rpm:user");
+
+        // COMPOSED, not stacked: the person's spend lives on ONE counter - the tighter rule's -
+        // and the wider rule's key was never created. The mutation adding scope to the count-by
+        // makes the resolved values differ, stacks them, and must redden this.
+        String healthKey = LimitRuleEngine.KEY_PREFIX
+                + UUID.nameUUIDFromBytes(("health-per-person-" + orgId).getBytes());
+        String appleKey = LimitRuleEngine.KEY_PREFIX
+                + UUID.nameUUIDFromBytes(("apple-per-person-" + orgId).getBytes());
+        assertThat(usedQualified(healthKey, "principal=" + person, 2))
+                .as("one counter, the tighter rule's").isEqualTo(2);
+        assertThat(usedQualified(appleKey, "principal=" + person, 5))
+                .as("the wider rule's counter does not exist").isEqualTo(-1);
     }
 
     @Test

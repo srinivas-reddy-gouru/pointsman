@@ -187,6 +187,54 @@ class LimitResolverTest {
     }
 
     @Test
+    @DisplayName("EVERY PERSON INDIVIDUALLY: one rule counting by principal, naming nobody - each person resolves their OWN counter, a newcomer included")
+    void everyPersonIndividuallyGetsTheirOwnCounter() {
+        // the capability shape: count_by [principal] with NO applies_when naming one. The
+        // migration's shape (applies_when pinning a principal) is pinned above in
+        // projectedRulesResolveToTodaysCounters - these are DIFFERENT rules.
+        LimitRule perPerson = new LimitRule(UUID.randomUUID(), ORG_SCOPE, Map.of(),
+                List.of(LimitAttribute.PRINCIPAL), LimitAmount.COST, new BigDecimal("300"),
+                calendarMonth(), LimitAction.BLOCK, LimitAttribute.PRINCIPAL, null);
+        String personA = UUID.randomUUID().toString();
+        String personB = UUID.randomUUID().toString();
+
+        List<LimitCounter> forA = LimitResolver.resolve(FULL_PATH,
+                Map.of(LimitAttribute.PRINCIPAL, personA), rules(perPerson));
+        List<LimitCounter> forB = LimitResolver.resolve(FULL_PATH,
+                Map.of(LimitAttribute.PRINCIPAL, personB), rules(perPerson));
+
+        assertThat(forA).hasSize(1);
+        assertThat(forA.get(0).identity().countByResolved())
+                .as("the counter follows THE PERSON - counted by the scope instead, everyone "
+                        + "would share one bucket and one person could exhaust it for all")
+                .isEqualTo(Map.of(LimitAttribute.PRINCIPAL, personA));
+        assertThat(forB.get(0).identity().countByResolved())
+                .as("a person the rule has never seen resolves their own counter - no rule edit")
+                .isEqualTo(Map.of(LimitAttribute.PRINCIPAL, personB));
+        assertThat(forA.get(0).identity()).isNotEqualTo(forB.get(0).identity());
+    }
+
+    @Test
+    @DisplayName("a per-person rule and a scope-wide rule at the SAME scope STACK - a team's total and each person's share are different constraints")
+    void perPersonAndScopeWideRulesStack() {
+        String person = UUID.randomUUID().toString();
+        LimitRule perPerson = new LimitRule(UUID.randomUUID(), ORG_SCOPE, Map.of(),
+                List.of(LimitAttribute.PRINCIPAL), LimitAmount.COST, new BigDecimal("300"),
+                calendarMonth(), LimitAction.BLOCK, LimitAttribute.PRINCIPAL, null);
+        LimitRule scopeWide = rule(ORG_SCOPE, Map.of(), List.of(LimitAttribute.SCOPE),
+                LimitAmount.COST, "5000", calendarMonth());
+
+        List<LimitCounter> counters = LimitResolver.resolve(FULL_PATH,
+                Map.of(LimitAttribute.PRINCIPAL, person), rules(perPerson, scopeWide));
+
+        assertThat(counters).as("both constraints stand, both are checked").hasSize(2);
+        assertThat(counters).extracting(c -> c.identity().countByResolved())
+                .containsExactlyInAnyOrder(
+                        Map.of(LimitAttribute.PRINCIPAL, person),
+                        Map.of(LimitAttribute.SCOPE, ORG_SCOPE.toString()));
+    }
+
+    @Test
     @DisplayName("different windows STACK - a daily and a weekly limit both apply, never merging")
     void differentWindowsStack() {
         String person = UUID.randomUUID().toString();
