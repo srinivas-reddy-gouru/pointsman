@@ -30,6 +30,12 @@ class LimitRuleTest {
         return new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.DAY, null);
     }
 
+    /** The helper's window since the cost-calendar guard: the fixture amount is COST, so its
+     *  window must be a calendar one for every pin whose refusal is about something else. */
+    private static LimitWindow calendar() {
+        return new LimitWindow(LimitWindow.Kind.CALENDAR, 1, LimitWindow.Unit.MONTH, ANCHOR);
+    }
+
     private static LimitRule rule(BigDecimal budget, LimitWindow window,
                                   LimitAction action, Duration actionDuration) {
         return new LimitRule(UUID.randomUUID(), UUID.randomUUID(),
@@ -104,31 +110,35 @@ class LimitRuleTest {
     @Test
     @DisplayName("a non-positive budget is rejected; so is one finer than the stored precision")
     void budgetMustBePositiveAndStorable() {
-        assertThatThrownBy(() -> rule(BigDecimal.ZERO, rolling(), LimitAction.BLOCK, null))
+        assertThatThrownBy(() -> rule(BigDecimal.ZERO, calendar(), LimitAction.BLOCK, null))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("positive");
-        assertThatThrownBy(() -> rule(new BigDecimal("-5"), rolling(), LimitAction.BLOCK, null))
+        assertThatThrownBy(() -> rule(new BigDecimal("-5"), calendar(), LimitAction.BLOCK, null))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("positive");
         // 7 decimal places would round silently in NUMERIC(20,6) - a budget that stores as a
         // different number than was configured is a lie with decimals
-        assertThatThrownBy(() -> rule(new BigDecimal("0.1234567"), rolling(), LimitAction.BLOCK, null))
+        assertThatThrownBy(() -> rule(new BigDecimal("0.1234567"), calendar(), LimitAction.BLOCK, null))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("decimal");
         // 15 integer digits overflow the stored precision
-        assertThatThrownBy(() -> rule(new BigDecimal("100000000000000"), rolling(), LimitAction.BLOCK, null))
+        assertThatThrownBy(() -> rule(new BigDecimal("100000000000000"), calendar(), LimitAction.BLOCK, null))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("integer digits");
     }
 
     @Test
     @DisplayName("an action duration on WARN is rejected - warn is an event, it cannot persist")
     void durationOnWarnIsRejected() {
-        assertThatThrownBy(() -> rule(new BigDecimal("10"), rolling(), LimitAction.WARN, Duration.ofMinutes(5)))
+        assertThatThrownBy(() -> rule(new BigDecimal("10"), calendar(), LimitAction.WARN, Duration.ofMinutes(5)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("cannot persist");
-        // and every persisting action accepts one (DEGRADE with its required target)
-        for (LimitAction persisting : List.of(LimitAction.THROTTLE,
-                LimitAction.BLOCK, LimitAction.HALT_SESSION)) {
-            assertThatCode(() -> rule(new BigDecimal("10"), rolling(), persisting, Duration.ofMinutes(5)))
+        // and every persisting action accepts one (DEGRADE with its required target; THROTTLE
+        // on a REQUESTS rule, since throttle on cost is impossible in any window now)
+        for (LimitAction persisting : List.of(LimitAction.BLOCK, LimitAction.HALT_SESSION)) {
+            assertThatCode(() -> rule(new BigDecimal("10"), calendar(), persisting, Duration.ofMinutes(5)))
                     .doesNotThrowAnyException();
         }
+        assertThatCode(() -> new LimitRule(UUID.randomUUID(), UUID.randomUUID(),
+                Map.of(), List.of(), LimitAmount.REQUESTS, new BigDecimal("10"),
+                rolling(), LimitAction.THROTTLE, LimitAttribute.SCOPE, Duration.ofMinutes(5)))
+                .doesNotThrowAnyException();
         assertThatCode(() -> new LimitRule(UUID.randomUUID(), UUID.randomUUID(),
                 Map.of(), List.of(), LimitAmount.REQUESTS, new BigDecimal("10"), rolling(),
                 LimitAction.DEGRADE, LimitAttribute.SCOPE, Duration.ofMinutes(5), "m-economy"))
@@ -160,7 +170,7 @@ class LimitRuleTest {
     @DisplayName("degrade_to is REQUIRED for DEGRADE and REFUSED for every other action - the action-duration discipline")
     void degradeTargetRequiredForDegradeRefusedElsewhere() {
         // a degrade with nowhere to fall is not a rule
-        assertThatThrownBy(() -> rule(new BigDecimal("10"), rolling(), LimitAction.DEGRADE, null))
+        assertThatThrownBy(() -> rule(new BigDecimal("10"), calendar(), LimitAction.DEGRADE, null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("requires degrade_to");
         // a target on any other action would be stored and never honoured
@@ -191,13 +201,47 @@ class LimitRuleTest {
     @Test
     @DisplayName("a HALT_SESSION rule without a duration is refused - an unbounded halt keyed to a caller-chosen identifier has no owner")
     void haltSessionRequiresADuration() {
-        assertThatThrownBy(() -> rule(new BigDecimal("10"), rolling(), LimitAction.HALT_SESSION, null))
+        assertThatThrownBy(() -> rule(new BigDecimal("10"), calendar(), LimitAction.HALT_SESSION, null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("HALT_SESSION")
                 .hasMessageContaining("action_duration");
         // with its duration it constructs (the persisting-actions loop above proves it too)
-        assertThatCode(() -> rule(new BigDecimal("10"), rolling(), LimitAction.HALT_SESSION,
+        assertThatCode(() -> rule(new BigDecimal("10"), calendar(), LimitAction.HALT_SESSION,
                 Duration.ofMinutes(30)))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    @DisplayName("A BUDGET METERS A CALENDAR PERIOD: a cost rule with a rolling window is rejected for EVERY action, saying why")
+    void costRequiresACalendarWindow() {
+        // each action with its own required fields supplied, so ONLY the window is wrong -
+        // except THROTTLE, refused on cost entirely under its own guard
+        assertThatThrownBy(() -> rule(new BigDecimal("10"), rolling(), LimitAction.BLOCK, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("meters a calendar period")
+                .hasMessageContaining("never tracked");
+        assertThatThrownBy(() -> rule(new BigDecimal("10"), rolling(), LimitAction.WARN, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("meters a calendar period");
+        assertThatThrownBy(() -> new LimitRule(UUID.randomUUID(), UUID.randomUUID(),
+                Map.of(), List.of(), LimitAmount.COST, new BigDecimal("10"), rolling(),
+                LimitAction.DEGRADE, LimitAttribute.SCOPE, null, "m-economy"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("meters a calendar period");
+        assertThatThrownBy(() -> rule(new BigDecimal("10"), rolling(), LimitAction.HALT_SESSION,
+                Duration.ofMinutes(10)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("meters a calendar period");
+        assertThatThrownBy(() -> rule(new BigDecimal("10"), rolling(), LimitAction.THROTTLE, null))
+                .as("throttle on cost is impossible in any window")
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // calendar cost still constructs, and non-cost rolling rules are unaffected
+        assertThatCode(() -> rule(new BigDecimal("10"), calendar(), LimitAction.BLOCK, null))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> new LimitRule(UUID.randomUUID(), UUID.randomUUID(),
+                Map.of(), List.of(), LimitAmount.REQUESTS, new BigDecimal("10"),
+                rolling(), LimitAction.BLOCK, LimitAttribute.SCOPE, null))
                 .doesNotThrowAnyException();
     }
 
@@ -206,7 +250,7 @@ class LimitRuleTest {
     @Test
     @DisplayName("found: a non-positive action duration is rejected - zero persistence is no persistence")
     void nonPositiveDurationIsRejected() {
-        assertThatThrownBy(() -> rule(new BigDecimal("10"), rolling(), LimitAction.BLOCK, Duration.ZERO))
+        assertThatThrownBy(() -> rule(new BigDecimal("10"), calendar(), LimitAction.BLOCK, Duration.ZERO))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("positive");
     }
 

@@ -45,8 +45,17 @@ class LimitResolverTest {
         return new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null);
     }
 
-    private static LimitWindow rollingDay() {
-        return new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.DAY, null);
+    /** The cost fixtures' windows since the cost-calendar guard: a budget meters a calendar
+     *  period, so the per-person cost rules here ride calendar day (and week, where the
+     *  two-windows premise needs a second one). */
+    private static LimitWindow calendarDay() {
+        return new LimitWindow(LimitWindow.Kind.CALENDAR, 1, LimitWindow.Unit.DAY,
+                new CalendarAnchor(ZoneId.of("UTC"), LocalTime.MIDNIGHT, null));
+    }
+
+    private static LimitWindow calendarWeek() {
+        return new LimitWindow(LimitWindow.Kind.CALENDAR, 1, LimitWindow.Unit.WEEK,
+                new CalendarAnchor(ZoneId.of("UTC"), LocalTime.MIDNIGHT, 1));
     }
 
     private static LimitWindow calendarMonth() {
@@ -149,10 +158,10 @@ class LimitResolverTest {
         String person = UUID.randomUUID().toString();
         LimitRule companyPerPerson = new LimitRule(UUID.randomUUID(), ORG_SCOPE, Map.of(),
                 List.of(LimitAttribute.PRINCIPAL), LimitAmount.COST, new BigDecimal("1000"),
-                rollingDay(), LimitAction.BLOCK, LimitAttribute.PRINCIPAL, null);
+                calendarDay(), LimitAction.BLOCK, LimitAttribute.PRINCIPAL, null);
         LimitRule teamPerPerson = new LimitRule(UUID.randomUUID(), APP_SCOPE, Map.of(),
                 List.of(LimitAttribute.PRINCIPAL), LimitAmount.COST, new BigDecimal("300"),
-                rollingDay(), LimitAction.BLOCK, LimitAttribute.PRINCIPAL, null);
+                calendarDay(), LimitAction.BLOCK, LimitAttribute.PRINCIPAL, null);
 
         List<LimitCounter> counters = LimitResolver.resolve(FULL_PATH,
                 Map.of(LimitAttribute.PRINCIPAL, person), rules(companyPerPerson, teamPerPerson));
@@ -240,11 +249,10 @@ class LimitResolverTest {
         String person = UUID.randomUUID().toString();
         LimitRule daily = new LimitRule(UUID.randomUUID(), ORG_SCOPE, Map.of(),
                 List.of(LimitAttribute.PRINCIPAL), LimitAmount.COST, new BigDecimal("300"),
-                rollingDay(), LimitAction.BLOCK, LimitAttribute.PRINCIPAL, null);
+                calendarDay(), LimitAction.BLOCK, LimitAttribute.PRINCIPAL, null);
         LimitRule weekly = new LimitRule(UUID.randomUUID(), ORG_SCOPE, Map.of(),
                 List.of(LimitAttribute.PRINCIPAL), LimitAmount.COST, new BigDecimal("1000"),
-                new LimitWindow(LimitWindow.Kind.ROLLING, 7, LimitWindow.Unit.DAY, null),
-                LimitAction.BLOCK, LimitAttribute.PRINCIPAL, null);
+                calendarWeek(), LimitAction.BLOCK, LimitAttribute.PRINCIPAL, null);
 
         assertThat(LimitResolver.resolve(FULL_PATH, Map.of(LimitAttribute.PRINCIPAL, person),
                 rules(daily, weekly)))

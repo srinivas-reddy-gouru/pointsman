@@ -81,7 +81,8 @@ class LimitRuleStoreTest {
                 LimitAction.BLOCK, LimitAttribute.SCOPE, null);
         LimitRule cost = new LimitRule(UUID.randomUUID(), UUID.randomUUID(),
                 Map.of(), List.of(), LimitAmount.COST, new BigDecimal("0.000001"),
-                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.DAY, null),
+                new LimitWindow(LimitWindow.Kind.CALENDAR, 1, LimitWindow.Unit.DAY,
+                        new CalendarAnchor(ZoneId.of("UTC"), LocalTime.MIDNIGHT, null)),
                 LimitAction.WARN, LimitAttribute.SCOPE, null);
 
         repo.saveAndFlush(LimitRuleEntity.fromDomain(requests));

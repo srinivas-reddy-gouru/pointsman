@@ -156,6 +156,23 @@ class HierarchyLimitsApiTest {
     }
 
     @Test
+    @DisplayName("DOOR: a rolling cost rule is a REFUSAL, not a success - a budget meters a calendar period, and the row would be stored and never tracked")
+    void doorRefusesARollingCostRule() {
+        var refused = postRule("/admin/organizations/" + orgA + "/rules", Map.of(
+                "count_by", java.util.List.of(),
+                "amount", "cost",
+                "budget", 100,
+                "window", Map.of("kind", "rolling", "count", 1, "unit", "minute"),
+                "action", "block"));
+        assertThat(refused.getStatusCode())
+                .as("the drop-the-refusal mutation must redden this")
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(errorMessage(refused.getBody()))
+                .as("the message explains rather than only forbids")
+                .contains("meters a calendar period").contains("never tracked");
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     @DisplayName("DOOR: a same-shape create is a CONFLICT naming the existing rule - same-shape rules compose, and a second row would be a second number nobody knows about")
     void doorSameShapeCreateIsAConflictNamingTheExistingRule() {
