@@ -36,6 +36,11 @@ import java.util.UUID;
  * @param actionAppliesTo what the action affects, from the same closed vocabulary
  * @param actionDuration  how long the action persists once tripped; only meaningful on actions
  *                        that CAN persist ({@link LimitAction#canPersist()}), optional
+ * @param degradeTo       the model over-the-number traffic falls to - REQUIRED for DEGRADE,
+ *                        REFUSED for every other action (the action-duration discipline). The
+ *                        rule names its own target: deriving it from the registry's
+ *                        error-fallback ladder would be a policy nobody wrote, and the two
+ *                        ladders answer different owners' questions
  */
 public record LimitRule(UUID id,
                         UUID scopeId,
@@ -46,11 +51,22 @@ public record LimitRule(UUID id,
                         LimitWindow window,
                         LimitAction action,
                         LimitAttribute actionAppliesTo,
-                        Duration actionDuration) {
+                        Duration actionDuration,
+                        String degradeTo) {
 
     /** The stored numeric is NUMERIC(20,6): 6 decimal places, 14 integer digits. */
     private static final int BUDGET_SCALE = 6;
     private static final int BUDGET_INTEGER_DIGITS = 14;
+
+    /** The pre-degrade shape: every existing rule kind, no target. Zero call-site churn - a
+     *  DEGRADE rule built through here refuses in the canonical constructor (no target). */
+    public LimitRule(UUID id, UUID scopeId, Map<LimitAttribute, String> appliesWhen,
+                     List<LimitAttribute> countBy, LimitAmount amount, BigDecimal budget,
+                     LimitWindow window, LimitAction action, LimitAttribute actionAppliesTo,
+                     Duration actionDuration) {
+        this(id, scopeId, appliesWhen, countBy, amount, budget, window, action, actionAppliesTo,
+                actionDuration, null);
+    }
 
     public LimitRule {
         Objects.requireNonNull(id, "id");
@@ -114,6 +130,22 @@ public record LimitRule(UUID id,
             throw new IllegalArgumentException("a THROTTLE on a calendar cost rule is refused: "
                     + "a budget has no refill until its period boundary, so no honest delay can "
                     + "be derived - use BLOCK (or WARN)");
+        }
+        // The degrade target: required for DEGRADE (a degrade with nowhere to fall is not a
+        // rule), refused elsewhere (a target nothing reads would be stored and never honoured),
+        // and never the model the rule itself governs (falling to yourself is a config error).
+        if (action == LimitAction.DEGRADE) {
+            if (degradeTo == null || degradeTo.isBlank()) {
+                throw new IllegalArgumentException(
+                        "a DEGRADE rule requires degrade_to - the model its traffic falls to");
+            }
+            if (degradeTo.equals(appliesWhen.get(LimitAttribute.MODEL))) {
+                throw new IllegalArgumentException("a DEGRADE rule may not name the model it "
+                        + "governs as its own target (" + degradeTo + ")");
+            }
+        } else if (degradeTo != null) {
+            throw new IllegalArgumentException("degrade_to is only meaningful on DEGRADE - on "
+                    + action + " it would be stored and never honoured");
         }
     }
 }

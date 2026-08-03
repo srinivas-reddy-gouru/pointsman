@@ -22,13 +22,17 @@ import java.util.UUID;
  * @param actionAppliesTo what that action affects
  * @param actionDuration  how long it persists once tripped, or null
  * @param ruleId   the winning rule - provenance for the surface that will explain a refusal
+ * @param degradeTo the winning DEGRADE rule's named target (null for every other action);
+ *                  where identical-identity degrade rules compose, the tighter rule's target
+ *                  rides with its budget - wholesale, one rule one decision
  */
 public record LimitCounter(CounterIdentity identity,
                            BigDecimal budget,
                            LimitAction action,
                            LimitAttribute actionAppliesTo,
                            Duration actionDuration,
-                           UUID ruleId) {
+                           UUID ruleId,
+                           String degradeTo) {
 
     public LimitCounter {
         Objects.requireNonNull(identity, "identity");

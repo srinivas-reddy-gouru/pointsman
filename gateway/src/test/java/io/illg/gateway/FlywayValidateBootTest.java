@@ -111,7 +111,8 @@ class FlywayValidateBootTest {
                 "29",    // V29 allowed-models rule retired: identity allow-set is the ONE model-access mechanism
                 "30",    // V30 limit_rules: the limit rule takes shape - stored, read by nothing yet
                 "31",
-                "32"    // V32 the limit columns go (rules are the one representation)
+                "32",   // V32 the limit columns go (rules are the one representation)
+                "33"    // V33 degrade names its target (degrade_to on limit_rules)
         );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.

@@ -156,7 +156,7 @@ public final class LimitResolver {
 
     private static LimitCounter counterOf(CounterIdentity identity, LimitRule rule) {
         return new LimitCounter(identity, rule.budget(), rule.action(),
-                rule.actionAppliesTo(), rule.actionDuration(), rule.id());
+                rule.actionAppliesTo(), rule.actionDuration(), rule.id(), rule.degradeTo());
     }
 
     /** Identical identities compose: the TIGHTER rule wins wholesale (budget AND action - one

@@ -98,7 +98,8 @@ class RulesDecideTest {
                          "model":"{{jsonPath request.body '$.model'}}",
                          "choices":[{"index":0,"message":{"role":"assistant","content":"reply"},"finish_reason":"stop"}],
                          "usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}""")));
-        RegistryFixture.registry().model("m-decide").alias("m-decide-nick").done()
+        RegistryFixture.registry().model("m-decide").alias("m-decide-nick")
+                .model("m-economy").done()
                 .install(providerRepo, modelRepo, modelRegistry);
     }
 
@@ -330,6 +331,100 @@ class RulesDecideTest {
     private double warnedTotal() {
         return meters.find("illg.limits.warned").counters().stream()
                 .mapToDouble(io.micrometer.core.instrument.Counter::count).sum();
+    }
+
+    /** An engine-only DEGRADE rule at the org scope (the admin surface for qualified rules is
+     *  separate, named work): REQUESTS, over {@code budget} fall to {@code target}. */
+    private void seedDegradeRule(UUID orgId, String seed, String model, String budget, String target) {
+        ruleRepo.save(io.illg.gateway.core.store.LimitRuleEntity.fromDomain(
+                new io.illg.gateway.core.limit.LimitRule(
+                        UUID.nameUUIDFromBytes((seed + orgId).getBytes()),
+                        Derivation.orgScopeId(orgId),
+                        model == null ? Map.of()
+                                : Map.of(io.illg.gateway.core.limit.LimitAttribute.MODEL, model),
+                        List.of(),
+                        io.illg.gateway.core.limit.LimitAmount.REQUESTS, new BigDecimal(budget),
+                        new io.illg.gateway.core.limit.LimitWindow(
+                                io.illg.gateway.core.limit.LimitWindow.Kind.ROLLING, 1,
+                                io.illg.gateway.core.limit.LimitWindow.Unit.MINUTE, null),
+                        io.illg.gateway.core.limit.LimitAction.DEGRADE,
+                        io.illg.gateway.core.limit.LimitAttribute.SCOPE, null, target)));
+    }
+
+    @Test
+    @DisplayName("A CROSSED DEGRADE SERVES THE SUBSTITUTE, DISCLOSED - the fall is named in the response, and the substitute actually serves")
+    void crossedDegradeServesTheSubstituteDisclosed() {
+        var org = admin.createOrganization("org-" + UUID.randomUUID(),
+                IdentityAdminService.LimitSpec.NONE);
+        var issued = admin.issueKey(new IdentityAdminService.KeySpec("degrade-key", null, null,
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+        seedDegradeRule(org.getId(), "degrade-pin-", null, "2", "m-economy");
+        ruleSnapshot.reload();
+
+        assertThat(chat(issued.rawKey()).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(chat(issued.rawKey()).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<String> third = chat(issued.rawKey());
+        assertThat(third.getStatusCode())
+                .as("over the number, traffic falls rather than fails").isEqualTo(HttpStatus.OK);
+        assertThat(third.getHeaders().getFirst("X-Degraded"))
+                .as("DISCLOSURE IS MANDATORY - a silent substitution is a lie about what served")
+                .isEqualTo("m-decide->m-economy");
+        assertThat(third.getBody())
+                .as("the substitute ACTUALLY served - the provider echoed it")
+                .contains("m-economy");
+    }
+
+    @Test
+    @DisplayName("THE LAUNDERING PIN: a degrade target outside the caller's allow-set REFUSES and never serves - substitution reopens no door the allow-set closed")
+    void degradeTargetOutsideTheAllowSetRefusesAndNeverServes() {
+        var org = admin.createOrganization("org-" + UUID.randomUUID(),
+                IdentityAdminService.LimitSpec.NONE);
+        // the key may use ONLY m-decide: the degrade target is a DENIED model for this caller
+        var issued = admin.issueKey(new IdentityAdminService.KeySpec("laundry-key", null, null,
+                org.getId(), IdentityAdminService.LimitSpec.NONE,
+                List.of("m-decide"), null, null));
+        seedDegradeRule(org.getId(), "laundry-pin-", null, "2", "m-economy");
+        ruleSnapshot.reload();
+
+        assertThat(chat(issued.rawKey()).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(chat(issued.rawKey()).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<String> third = chat(issued.rawKey());
+        assertThat(third.getStatusCode())
+                .as("the substitute re-enters the SAME resolution, where the allow-set refuses "
+                        + "it exactly as if requested - the variable-swap mutation must redden "
+                        + "this by serving it")
+                .isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(third.getBody()).contains("m-economy");
+        assertThat(third.getHeaders().getFirst("X-Degraded"))
+                .as("nothing served, nothing disclosed as served").isNull();
+    }
+
+    @Test
+    @DisplayName("A SECOND-HOP DEGRADE REFUSES, DISCLOSED: the substitute's own degrade rule is crossed and the hop is spent")
+    void secondHopDegradeRefusesDisclosed() {
+        var org = admin.createOrganization("org-" + UUID.randomUUID(),
+                IdentityAdminService.LimitSpec.NONE);
+        var issued = admin.issueKey(new IdentityAdminService.KeySpec("hop-key", null, null,
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+        seedDegradeRule(org.getId(), "hop-big-", "m-decide", "2", "m-economy");
+        seedDegradeRule(org.getId(), "hop-economy-", "m-economy", "1", "m-third");
+        ruleSnapshot.reload();
+
+        // drain the economy rule's counter, then cross the big one
+        assertThat(chatModel(issued.rawKey(), "m-economy").getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(chat(issued.rawKey()).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(chat(issued.rawKey()).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<String> third = chat(issued.rawKey());
+        assertThat(third.getStatusCode())
+                .as("the hop is spent: refused rather than served past a crossed number")
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(third.getHeaders().getFirst("X-RateLimit-Dimension")).isEqualTo("rpm");
+        assertThat(third.getHeaders().getFirst("X-Degraded"))
+                .as("the disclosure says why")
+                .isEqualTo("m-decide->m-economy refused: a second degrade crossed and the hop is spent");
     }
 
     @Test

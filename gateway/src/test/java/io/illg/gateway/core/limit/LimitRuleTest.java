@@ -123,12 +123,16 @@ class LimitRuleTest {
         assertThatThrownBy(() -> rule(new BigDecimal("10"), rolling(), LimitAction.WARN, Duration.ofMinutes(5)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("cannot persist");
-        // and every persisting action accepts one
-        for (LimitAction persisting : List.of(LimitAction.THROTTLE, LimitAction.DEGRADE,
+        // and every persisting action accepts one (DEGRADE with its required target)
+        for (LimitAction persisting : List.of(LimitAction.THROTTLE,
                 LimitAction.BLOCK, LimitAction.HALT_SESSION)) {
             assertThatCode(() -> rule(new BigDecimal("10"), rolling(), persisting, Duration.ofMinutes(5)))
                     .doesNotThrowAnyException();
         }
+        assertThatCode(() -> new LimitRule(UUID.randomUUID(), UUID.randomUUID(),
+                Map.of(), List.of(), LimitAmount.REQUESTS, new BigDecimal("10"), rolling(),
+                LimitAction.DEGRADE, LimitAttribute.SCOPE, Duration.ofMinutes(5), "m-economy"))
+                .doesNotThrowAnyException();
     }
 
     @Test
@@ -149,6 +153,38 @@ class LimitRuleTest {
         assertThatCode(() -> new LimitRule(UUID.randomUUID(), UUID.randomUUID(), Map.of(),
                 List.of(), io.illg.gateway.core.limit.LimitAmount.REQUESTS, new BigDecimal("10"),
                 rolling(), LimitAction.THROTTLE, LimitAttribute.SCOPE, null))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    @DisplayName("degrade_to is REQUIRED for DEGRADE and REFUSED for every other action - the action-duration discipline")
+    void degradeTargetRequiredForDegradeRefusedElsewhere() {
+        // a degrade with nowhere to fall is not a rule
+        assertThatThrownBy(() -> rule(new BigDecimal("10"), rolling(), LimitAction.DEGRADE, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("requires degrade_to");
+        // a target on any other action would be stored and never honoured
+        for (LimitAction other : List.of(LimitAction.WARN, LimitAction.THROTTLE,
+                LimitAction.BLOCK, LimitAction.HALT_SESSION)) {
+            assertThatThrownBy(() -> new LimitRule(UUID.randomUUID(), UUID.randomUUID(),
+                    Map.of(), List.of(), LimitAmount.REQUESTS, new BigDecimal("10"),
+                    rolling(), other, LimitAttribute.SCOPE, null, "m-economy"))
+                    .as("degrade_to on %s", other)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("only meaningful on DEGRADE");
+        }
+        // a rule may not fall to the model it governs
+        assertThatThrownBy(() -> new LimitRule(UUID.randomUUID(), UUID.randomUUID(),
+                Map.of(LimitAttribute.MODEL, "m-big"), List.of(), LimitAmount.REQUESTS,
+                new BigDecimal("10"), rolling(), LimitAction.DEGRADE, LimitAttribute.SCOPE,
+                null, "m-big"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("may not name the model it governs");
+        // the well-formed degrade constructs
+        assertThatCode(() -> new LimitRule(UUID.randomUUID(), UUID.randomUUID(),
+                Map.of(LimitAttribute.MODEL, "m-big"), List.of(), LimitAmount.REQUESTS,
+                new BigDecimal("10"), rolling(), LimitAction.DEGRADE, LimitAttribute.SCOPE,
+                null, "m-economy"))
                 .doesNotThrowAnyException();
     }
 

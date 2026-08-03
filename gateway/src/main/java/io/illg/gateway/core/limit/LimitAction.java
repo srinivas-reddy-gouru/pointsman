@@ -10,16 +10,16 @@ public enum LimitAction {
     /**
      * Does the engine honour this action today? {@code BLOCK} refuses; {@code WARN} counts and
      * emits without refusing; {@code THROTTLE} derives a wait from the counter's own refill,
-     * holds once inside the caller's concurrency slot, and re-attempts fresh. The remaining two
-     * each wait on an open ruling - DEGRADE needs a fallback policy (which model over-budget
-     * traffic falls to), HALT_SESSION needs sessions to exist (no session attribute is carried
-     * yet). They must NOT silently become BLOCK: stricter than asked is safe, but a control that
-     * accepts a value and does not honour it is the exact defect the lying-controls audit spent
-     * six commits removing - so the write path ({@code LimitRuleEntity.fromDomain}) and the
-     * snapshot load refuse them by name instead.
+     * holds once inside the caller's concurrency slot, and re-attempts fresh; {@code DEGRADE}
+     * falls to the model its rule names - the substitute RE-ENTERS the decision, single hop.
+     * The last rung waits on an open ruling - HALT_SESSION needs sessions to exist (no session
+     * attribute is carried yet). It must NOT silently become BLOCK: stricter than asked is safe,
+     * but a control that accepts a value and does not honour it is the exact defect the
+     * lying-controls audit spent six commits removing - so the write path
+     * ({@code LimitRuleEntity.fromDomain}) and the snapshot load refuse it by name instead.
      */
     public boolean isImplemented() {
-        return this == WARN || this == THROTTLE || this == BLOCK;
+        return this != HALT_SESSION;
     }
 
     /**

@@ -326,9 +326,8 @@ public class ChatCompletionsController {
         EffectiveAllowSet allowSet = stages.allowSet();
         Requirements requirements = stages.requirements();
         ResolutionOutcome outcome = stages.outcome();
-        final String routeKey = stages.routeKey();
+        String routeKey = stages.routeKey();   // re-bound if a DEGRADE rule substitutes below
         emitDisclosure(servletResponse, request, outcome, routingModeHeader);
-        final PipelineContext pipeline = new PipelineContext(snapshot, allowSet, requirements, outcome);
         // Boundary adapter (REQ-S3-10): downstream byte-consumers (cache keys, admission pricing,
         // provider bodies) read the OUTCOME-DERIVED name — the raw string lives only in
         // outcome.disclosure(); no later stage can re-read the original field.
@@ -371,6 +370,55 @@ public class ChatCompletionsController {
         io.illg.gateway.ratelimit.LimitRuleEngine.Count ruleCount =
                 limitRuleEngine.attempt(bundle, scopePath, estPrompt + estOutput, estCost,
                         outcome instanceof ResolutionOutcome.Target ? routeKey : null);
+        if (ruleCount.degradePending()) {
+            // DEGRADE, the fourth rung: THE SUBSTITUTE RE-ENTERS THE DECISION - never a
+            // variable swap. The rule's named target goes back through the SAME resolution
+            // (the allow-set is enforced there, so a target outside the caller's allow-set
+            // refuses exactly as if it had been requested - substitution cannot launder a
+            // denied model; the door the allow-set work closed stays closed) and the SAME
+            // admission (pricing and governance bind to what actually serves - REQ-S3-11 in
+            // both directions - and the substitute's own model-qualified rules apply to it).
+            // Single hop: the spent rule counts on but fires never, and any OTHER degrade
+            // crossing on the re-entry refuses (the engine converts it - degradeExhausted).
+            final String degradedFrom = routeKey;
+            final String degradeTarget = ruleCount.degradeTo();
+            java.util.UUID spentRule = ruleCount.degradeRuleId();
+            ResolutionOutcome substituted = tracing.in("resolve-degrade", span -> {
+                io.illg.gateway.observability.GatewayTracing.tag(span,
+                        "illg.degrade.from", degradedFrom);
+                io.illg.gateway.observability.GatewayTracing.tag(span,
+                        "illg.degrade.to", degradeTarget);
+                return modelResolver.resolve(
+                        new ModelResolver.RawModel(degradeTarget, chain.defaultModel(), intake),
+                        requirements, allowSet, snapshot,
+                        ResolutionPolicy.effective(globalUnknownModel, globalOnDenied, bundle,
+                                routingModeHeader));
+            });
+            routeKey = switch (substituted) {
+                case ResolutionOutcome.Target t -> t.modelId();
+                case ResolutionOutcome.RouteSet rs -> rs.tierOrGroup();
+                case ResolutionOutcome.Denied d -> throw new ModelAccessDeniedException(
+                        d.requested(), d.catalogModel(), List.copyOf(allowSet.modelIds()));
+                case ResolutionOutcome.NoCapable nc -> throw new NoCapableModelException(
+                        nc.missingCapabilities(), nc.namedModel(), List.copyOf(allowSet.modelIds()));
+                case ResolutionOutcome.UnservableStrict us ->
+                        throw new MissingModelException(us.requested());
+            };
+            outcome = substituted;
+            request = routeKey.equals(request.model()) ? request : request.withModel(routeKey);
+            estCost = costOf(request.model(), estPrompt, estOutput);
+            ruleCount = limitRuleEngine.attempt(bundle, scopePath, estPrompt + estOutput, estCost,
+                    substituted instanceof ResolutionOutcome.Target ? routeKey : null, spentRule);
+            // DISCLOSURE IS MANDATORY - a silent substitution is a lie about what served. The
+            // header names the fall; the resolution disclosure re-emits so X-Resolved-Model
+            // tells the truth about what serves now.
+            servletResponse.setHeader("X-Degraded", degradedFrom + "->" + routeKey
+                    + (ruleCount.degradeExhausted()
+                            ? " refused: a second degrade crossed and the hop is spent" : ""));
+            emitDisclosure(servletResponse, request, substituted, routingModeHeader);
+            tracing.tagCurrent("illg.model.resolved", routeKey);
+        }
+        final PipelineContext pipeline = new PipelineContext(snapshot, allowSet, requirements, outcome);
         String ruleRefusal = ruleCount.wouldRefuse();
         if (ruleRefusal != null
                 && (ruleRefusal.startsWith("rpm:") || ruleRefusal.startsWith("tpm:"))) {

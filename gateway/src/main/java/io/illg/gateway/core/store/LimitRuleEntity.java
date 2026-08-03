@@ -94,6 +94,9 @@ public class LimitRuleEntity {
     @Column(name = "action_duration_seconds")
     private Long actionDurationSeconds;
 
+    @Column(name = "degrade_to")
+    private String degradeTo;
+
     protected LimitRuleEntity() {
     }
 
@@ -123,6 +126,7 @@ public class LimitRuleEntity {
         e.action = rule.action().name();
         e.actionAppliesTo = rule.actionAppliesTo().name();
         e.actionDurationSeconds = rule.actionDuration() == null ? null : rule.actionDuration().toSeconds();
+        e.degradeTo = rule.degradeTo();
         return e;
     }
 
@@ -143,7 +147,8 @@ public class LimitRuleEntity {
                         LimitWindow.Unit.valueOf(windowUnit), anchor),
                 LimitAction.valueOf(action),
                 LimitAttribute.valueOf(actionAppliesTo),
-                actionDurationSeconds == null ? null : Duration.ofSeconds(actionDurationSeconds));
+                actionDurationSeconds == null ? null : Duration.ofSeconds(actionDurationSeconds),
+                degradeTo);
     }
 
     private static String writeAppliesWhen(Map<LimitAttribute, String> appliesWhen) {

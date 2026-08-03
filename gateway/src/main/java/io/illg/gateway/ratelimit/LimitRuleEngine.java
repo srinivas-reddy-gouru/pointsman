@@ -41,13 +41,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <h2>The engine reads the action</h2>
  * Each counter carries its rule's action, collapsed here to a per-counter GATE flag the script
- * takes with the counter's other arguments - a three-valued channel (degrade will be the
- * fourth value): BLOCK gates (checked, can refuse), WARN counts only (never vetoes, never in
- * the remaining; a crossing comes back as a counter and a log line naming the rule, the scope
- * and the number crossed), THROTTLE gates softly - short of room it reports its TIME-TO-ROOM,
- * derived from the counter's own refill, never configured. DEGRADE and HALT_SESSION never
- * reach this class - the write path and the snapshot load refuse them by name until their
- * rulings land.
+ * takes with the counter's other arguments - a four-valued channel: BLOCK gates (checked, can
+ * refuse), WARN counts only (never vetoes, never in the remaining; a crossing comes back as a
+ * counter and a log line naming the rule, the scope and the number crossed), THROTTLE gates
+ * softly - short of room it reports its TIME-TO-ROOM, derived from the counter's own refill -
+ * and DEGRADE reports THAT IT CROSSED: the caller re-enters the decision as the rule's named
+ * substitute (single hop; the spent rule then counts on but fires never). Precedence, stated:
+ * REFUSED &gt; DEGRADE &gt; WAIT &gt; RESERVED - a crossed block refuses whatever else crossed,
+ * and a crossed degrade outranks a short throttle (the substitute's re-entry evaluates the wait
+ * afresh). HALT_SESSION never reaches this class - the write path and the snapshot load refuse
+ * it by name until its ruling lands.
  *
  * <h2>Throttle holds once, then a FRESH attempt decides</h2>
  * A reported wait within the platform bound ({@link RateLimitProperties#getThrottleMaxHoldMillis})
@@ -84,6 +87,7 @@ public class LimitRuleEngine {
     static final String WOULD_REFUSE = "illg.limits.engine.would_refuse";
     static final String WARNED = "illg.limits.warned";
     static final String THROTTLED = "illg.limits.throttled";
+    static final String DEGRADED = "illg.limits.degraded";
     static final String KEY_PREFIX = "limitrule:";
 
     /** How long a cost bucket outlives its period: generous against late reconciliation
@@ -143,8 +147,37 @@ public class LimitRuleEngine {
         private long pendingHoldMillis;       // a throttle's derived wait, awaiting settleHold
         private String pendingHoldLabel;
         private long retryAfterMillis;        // a throttled refusal's derived wait (the hint)
+        private java.util.UUID spentDegradeRule;   // the rule whose crossing caused THIS attempt
+        private String pendingDegradeTo;      // a crossed degrade rule's named target
+        private java.util.UUID pendingDegradeRuleId;
+        private boolean degradeExhausted;     // a second-hop degrade crossed: refused, disclosed
 
         private Count() {
+        }
+
+        /** True when a degrade rule crossed: nothing is reserved, and the caller re-enters the
+         *  decision as {@link #degradeTo()} - through the SAME resolution (the allow-set is
+         *  enforced there) and the same admission, with {@link #degradeRuleId()} spent. */
+        public boolean degradePending() {
+            return pendingDegradeTo != null;
+        }
+
+        /** The crossed degrade rule's named target. */
+        public String degradeTo() {
+            return pendingDegradeTo;
+        }
+
+        /** The crossed rule - passed back as the SPENT rule on the re-entered attempt, where
+         *  its counter counts on but fires never (the substitution IS its enforcement). */
+        public java.util.UUID degradeRuleId() {
+            return pendingDegradeRuleId;
+        }
+
+        /** True when this refusal is a SECOND-HOP degrade: the hop was spent and another
+         *  degrade rule crossed - refused rather than served past a crossed number, and the
+         *  disclosure says why. */
+        public boolean degradeExhausted() {
+            return degradeExhausted;
         }
 
         /** True when a throttle counter reported a wait: nothing is reserved, and the caller
@@ -239,16 +272,18 @@ public class LimitRuleEngine {
         final String level;
         final java.util.UUID ruleId;
         final String gateFlag;
+        final String degradeTo;
         Acquisition acquisition;
 
         Tracked(CounterKey ruleKey, Limit limit, String metric, String level,
-                java.util.UUID ruleId, String gateFlag) {
+                java.util.UUID ruleId, String gateFlag, String degradeTo) {
             this.ruleKey = ruleKey;
             this.limit = limit;
             this.metric = metric;
             this.level = level;
             this.ruleId = ruleId;
             this.gateFlag = gateFlag;
+            this.degradeTo = degradeTo;
         }
     }
 
@@ -261,17 +296,20 @@ public class LimitRuleEngine {
         final long budgetMicros;
         final java.util.UUID ruleId;
         final String gateFlag;
+        final String degradeTo;
         long reservedMicros;
         boolean reserved;
 
         TrackedCost(String ruleKey, io.illg.gateway.core.limit.CalendarBucket bucket,
-                    String level, long budgetMicros, java.util.UUID ruleId, String gateFlag) {
+                    String level, long budgetMicros, java.util.UUID ruleId, String gateFlag,
+                    String degradeTo) {
             this.ruleKey = ruleKey;
             this.bucket = bucket;
             this.level = level;
             this.budgetMicros = budgetMicros;
             this.ruleId = ruleId;
             this.gateFlag = gateFlag;
+            this.degradeTo = degradeTo;
         }
     }
 
@@ -297,9 +335,24 @@ public class LimitRuleEngine {
      */
     public Count attempt(IdentityBundle bundle, ScopePath path,
                          long estimatedTokens, BigDecimal estimatedCost, String resolvedModel) {
+        return attempt(bundle, path, estimatedTokens, estimatedCost, resolvedModel, null);
+    }
+
+    /**
+     * The RE-ENTERED decision after a degrade: {@code spentDegradeRule} is the rule whose
+     * crossing caused this attempt. Its counter rides as count-only - it counts on (the
+     * substitute's spend still accrues to the budget that redirected it), it fires never (the
+     * substitution IS its enforcement). Any OTHER degrade rule crossing here is a SECOND HOP:
+     * the hop is spent, so the request refuses rather than serving past a crossed number -
+     * {@link Count#degradeExhausted()} carries the why.
+     */
+    public Count attempt(IdentityBundle bundle, ScopePath path,
+                         long estimatedTokens, BigDecimal estimatedCost, String resolvedModel,
+                         java.util.UUID spentDegradeRule) {
         Count count = new Count();
         count.estimatedTokens = estimatedTokens;
         count.estimatedCost = estimatedCost;
+        count.spentDegradeRule = spentDegradeRule;
         try {
             RedisScriptExecutor executor = redis.getIfAvailable();
             if (tokenBucket() == null || executor == null || bundle == null || path == null) {
@@ -307,13 +360,13 @@ public class LimitRuleEngine {
             }
             for (LimitCounter counter : resolveFor(bundle, path, resolvedModel)) {
                 if (counter.identity().amount() == LimitAmount.COST) {
-                    TrackedCost cost = trackCost(counter, bundle);
+                    TrackedCost cost = trackCost(counter, bundle, spentDegradeRule);
                     if (cost != null && estimatedCost != null) {
                         count.costs.add(cost);
                     }
                     continue;
                 }
-                Tracked tracked = track(counter, bundle);
+                Tracked tracked = track(counter, bundle, spentDegradeRule);
                 if (tracked == null) {
                     continue;   // an unmappable slot
                 }
@@ -444,7 +497,34 @@ public class LimitRuleEngine {
             meters.counter(WOULD_REFUSE, "metric", parts[0], "level", parts[1]).increment();
             return;   // all-or-nothing: nothing was reserved, nothing will reconcile
         }
-        long waitMillis = result.size() >= 6 ? result.get(4) : 0;
+        int degradeIdx = result.size() >= 7 ? result.get(6).intValue() : 0;
+        if (degradeIdx > 0) {
+            // DEGRADE: a degrade counter crossed; nothing was reserved. First hop: report the
+            // rule's named target - the caller re-enters the decision as the substitute.
+            // Second hop (this attempt already rode a spent rule): the hop is spent, so refuse
+            // rather than serve past a crossed number - the harder consequence, in the bounded
+            // edge where the softer one is impossible - and say why.
+            Object entry = entries.get(degradeIdx - 1);
+            String label = labels.get(degradeIdx - 1);
+            if (count.spentDegradeRule != null) {
+                count.degradeExhausted = true;
+                count.wouldRefuse = label;
+                String[] parts = label.split(":", 2);
+                meters.counter(WOULD_REFUSE, "metric", parts[0], "level", parts[1]).increment();
+                return;
+            }
+            if (entry instanceof Tracked t) {
+                count.pendingDegradeTo = t.degradeTo;
+                count.pendingDegradeRuleId = t.ruleId;
+            } else if (entry instanceof TrackedCost c) {
+                count.pendingDegradeTo = c.degradeTo;
+                count.pendingDegradeRuleId = c.ruleId;
+            }
+            meters.counter(DEGRADED, "metric", label.split(":", 2)[0],
+                    "level", label.split(":", 2)[1]).increment();
+            return;
+        }
+        long waitMillis = result.size() >= 7 ? result.get(4) : 0;
         if (waitMillis > 0) {
             // WAIT: a throttle counter is short. Nothing was reserved - the hold's re-attempt
             // is a FRESH reservation, and it decides (settleHold runs it once the caller holds
@@ -461,10 +541,10 @@ public class LimitRuleEngine {
             c.reservedMicros = costMicros;
             c.reserved = true;
         }
-        // elements 7+ name the counting-only counters this ADMITTED request crossed - a warn
-        // fires on traffic that proceeded, never on a refusal or a hold (a request that did not
-        // proceed counts nowhere)
-        for (int j = 6; j < result.size(); j++) {
+        // elements 8+ name the counting-only counters this ADMITTED request crossed - a warn
+        // fires on traffic that proceeded, never on a refusal, a degrade or a hold (a request
+        // that did not proceed counts nowhere)
+        for (int j = 7; j < result.size(); j++) {
             warnCrossed(entries, labels, result.get(j).intValue());
         }
     }
@@ -522,7 +602,7 @@ public class LimitRuleEngine {
         return LimitResolver.resolve(path, attributesOf(bundle, resolvedModel), snapshot::rulesAt, appended);
     }
 
-    private Tracked track(LimitCounter counter, IdentityBundle bundle) {
+    private Tracked track(LimitCounter counter, IdentityBundle bundle, java.util.UUID spent) {
         LimitAmount amount = counter.identity().amount();
         if (amount != LimitAmount.REQUESTS && amount != LimitAmount.TOKENS) {
             return null;
@@ -538,20 +618,26 @@ public class LimitRuleEngine {
                 new CounterKey(KEY_PREFIX + counter.ruleId(),
                         qualifierOf(counter.identity().countByResolved()), CounterKey.UNQUALIFIED),
                 new Limit(counter.budget().longValue(), windowMillis),
-                metric, level, counter.ruleId(), gateFlagOf(counter));
+                metric, level, counter.ruleId(), gateFlagOf(counter, spent), counter.degradeTo());
     }
 
-    /** THE LINE between the rungs, drawn once - the script's three-valued channel (degrade will
-     *  be the fourth value): BLOCK refuses at its number, THROTTLE reports its time-to-room
-     *  instead of refusing, WARN counts and emits. Nothing else can reach here - the write path
-     *  and the snapshot load refuse the unimplemented actions by name. */
-    private static String gateFlagOf(LimitCounter counter) {
-        return counter.action() == LimitAction.BLOCK ? "1"
-                : counter.action() == LimitAction.THROTTLE ? "t" : "0";
+    /** THE LINE between the rungs, drawn once - the script's four-valued channel: BLOCK refuses
+     *  at its number, DEGRADE reports that it crossed (the substitute re-enters the decision),
+     *  THROTTLE reports its time-to-room, WARN counts and emits. The SPENT degrade rule - the
+     *  one whose crossing caused a re-entered attempt - rides as count-only: it counts on, it
+     *  fires never; the substitution is its enforcement. HALT_SESSION cannot reach here - the
+     *  write path and the snapshot load refuse it by name. */
+    private static String gateFlagOf(LimitCounter counter, java.util.UUID spent) {
+        return switch (counter.action()) {
+            case BLOCK -> "1";
+            case THROTTLE -> "t";
+            case DEGRADE -> counter.ruleId().equals(spent) ? "0" : "d";
+            default -> "0";
+        };
     }
 
     /** A COST rule joins only with a CALENDAR window - the only kind projected or synthesized. */
-    private TrackedCost trackCost(LimitCounter counter, IdentityBundle bundle) {
+    private TrackedCost trackCost(LimitCounter counter, IdentityBundle bundle, java.util.UUID spent) {
         io.illg.gateway.core.limit.LimitWindow window = counter.identity().window();
         if (window.kind() != io.illg.gateway.core.limit.LimitWindow.Kind.CALENDAR) {
             return null;
@@ -566,7 +652,8 @@ public class LimitRuleEngine {
         String qualifierSegment = CounterKey.UNQUALIFIED.equals(qualifier) ? "" : ":" + qualifier;
         return new TrackedCost(
                 KEY_PREFIX + counter.ruleId() + qualifierSegment + ":" + bucket.id(),
-                bucket, level, toMicros(counter.budget()), counter.ruleId(), gateFlagOf(counter));
+                bucket, level, toMicros(counter.budget()), counter.ruleId(),
+                gateFlagOf(counter, spent), counter.degradeTo());
     }
 
     private static String levelOf(LimitCounter counter, IdentityBundle bundle) {

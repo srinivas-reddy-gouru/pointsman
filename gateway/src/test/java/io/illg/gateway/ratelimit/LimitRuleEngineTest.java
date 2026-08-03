@@ -167,6 +167,15 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         };
     }
 
+    /** A rule that DEGRADES at its number: over it, traffic falls to the named target. */
+    private LimitRule degradeRule(String seed, Map<LimitAttribute, String> appliesWhen,
+                                  String budget, String target) {
+        return new LimitRule(UUID.nameUUIDFromBytes((seed + orgId).getBytes()), orgScope,
+                appliesWhen, List.of(), LimitAmount.REQUESTS, new BigDecimal(budget),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.DEGRADE, LimitAttribute.SCOPE, null, target);
+    }
+
     /** A rule that WARNS at its number: counts and emits, never refuses. */
     private LimitRule warnRule(String budget) {
         return new LimitRule(UUID.nameUUIDFromBytes(("warn-rule-" + orgId).getBytes()),
@@ -717,6 +726,85 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         // block counter holds exactly three reservations - a first-attempt reserve would show 40
         assertThat(used(LimitRuleEngine.KEY_PREFIX + Derivation.limitRuleId("org", "tpm", orgId), 1_000))
                 .isEqualTo(30);
+    }
+
+    @Test
+    @DisplayName("DEGRADE CROSSED: the attempt reports the rule's named target and reserves NOTHING - and on re-entry the spent rule counts on but fires never")
+    void degradeCrossedReportsItsTargetAndTheSpentRuleCountsOn() {
+        LimitRule rule = degradeRule("degrade-", Map.of(), "2", "m-economy");
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(rule));
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        IdentityBundle bundle = bundle(100, 10_000);
+        String key = LimitRuleEngine.KEY_PREFIX + rule.id();
+
+        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+
+        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, null);
+        assertThat(third.degradePending()).as("crossed: a substitution, not a refusal").isTrue();
+        assertThat(third.wouldRefuse()).isNull();
+        assertThat(third.degradeTo()).isEqualTo("m-economy");
+        assertThat(third.degradeRuleId()).isEqualTo(rule.id());
+        assertThat(used(key, 2))
+                .as("NOTHING reserved on the degrade outcome - the substitute's re-entry does "
+                        + "its own fresh reservation").isEqualTo(2);
+
+        // the re-entered attempt: the spent rule rides count-only - it counts on (the
+        // substitute's traffic still accrues to the budget that redirected it), it fires never
+        LimitRuleEngine.Count reentry = engine.attempt(bundle, orgPath, 0, null,
+                "m-economy", rule.id());
+        assertThat(reentry.wouldRefuse()).isNull();
+        assertThat(reentry.degradePending()).isFalse();
+        assertThat(used(key, 2)).as("counted past its number, truthfully").isEqualTo(3);
+        assertThat(meters.counter(LimitRuleEngine.DEGRADED, "metric", "rpm", "level", "org")
+                .count()).isEqualTo(1.0);
+    }
+
+    @Test
+    @DisplayName("BLOCK OUTRANKS DEGRADE: a crossed block alongside a crossed degrade refuses - degrade cannot rescue a blocked request")
+    void blockOutranksDegrade() {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(
+                degradeRule("degrade-", Map.of(), "2", "m-economy"),
+                orgRule("rpm", LimitAmount.REQUESTS, "2")));   // BLOCK at the same number
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        IdentityBundle bundle = bundle(100, 10_000);
+
+        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+
+        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, null);
+        assertThat(third.wouldRefuse())
+                .as("both crossed: the refusal stands - the degrade-outranks-block mutation "
+                        + "must redden this").isEqualTo("rpm:org");
+        assertThat(third.degradePending()).isFalse();
+    }
+
+    @Test
+    @DisplayName("A SECOND-HOP DEGRADE REFUSES: the hop is spent, so a crossed degrade on the substitute is the harder consequence - disclosed")
+    void secondHopDegradeRefuses() {
+        LimitRule big = degradeRule("degrade-big-",
+                Map.of(LimitAttribute.MODEL, "m-big"), "2", "m-economy");
+        LimitRule economy = degradeRule("degrade-economy-",
+                Map.of(LimitAttribute.MODEL, "m-economy"), "1", "m-third");
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(big, economy));
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        IdentityBundle bundle = bundle(100, 10_000);
+
+        // drain the economy rule's counter, then cross the big rule
+        assertThat(engine.attempt(bundle, orgPath, 0, null, "m-economy").wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, orgPath, 0, null, "m-big").wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, orgPath, 0, null, "m-big").wouldRefuse()).isNull();
+        LimitRuleEngine.Count crossed = engine.attempt(bundle, orgPath, 0, null, "m-big");
+        assertThat(crossed.degradePending()).isTrue();
+        assertThat(crossed.degradeTo()).isEqualTo("m-economy");
+
+        // the re-entry: the substitute's OWN degrade rule is crossed and the hop is spent
+        LimitRuleEngine.Count reentry = engine.attempt(bundle, orgPath, 0, null,
+                "m-economy", big.id());
+        assertThat(reentry.degradePending()).as("never a second substitution").isFalse();
+        assertThat(reentry.wouldRefuse())
+                .as("refused rather than served past a crossed number").isEqualTo("rpm:org");
+        assertThat(reentry.degradeExhausted()).as("the disclosure's why").isTrue();
     }
 
     @Test

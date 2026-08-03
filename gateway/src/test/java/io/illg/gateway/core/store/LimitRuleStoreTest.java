@@ -100,12 +100,12 @@ class LimitRuleStoreTest {
     @DisplayName("a row storing an unimplemented action REFUSES STARTUP, naming it - the boot guard degrades on unreadable, never on unenforceable")
     void unimplementedActionRowRefusesStartup() {
         // such a row cannot arrive through the write path (fromDomain refuses) - hand-insert it,
-        // (DEGRADE here since THROTTLE's rung shipped)
+        // (HALT_SESSION - the one action still behind its ruling)
         // the hand-edited-row case the load-through-the-constructor guard exists for
         em.createNativeQuery("insert into limit_rules (id, scope_id, applies_when, count_by, "
                         + "amount, budget, window_kind, window_count, window_unit, action, "
                         + "action_applies_to) values (:id, :scope, '{}', '[]', 'REQUESTS', 10, "
-                        + "'ROLLING', 1, 'MINUTE', 'DEGRADE', 'SCOPE')")
+                        + "'ROLLING', 1, 'MINUTE', 'HALT_SESSION', 'SCOPE')")
                 .setParameter("id", UUID.randomUUID())
                 .setParameter("scope", UUID.randomUUID())
                 .executeUpdate();
@@ -114,12 +114,12 @@ class LimitRuleStoreTest {
         org.assertj.core.api.Assertions.assertThatThrownBy(snapshot::reload)
                 .as("a reload refuses the row by name")
                 .isInstanceOf(LimitRuleSnapshot.UnimplementedActionException.class)
-                .hasMessageContaining("DEGRADE")
+                .hasMessageContaining("HALT_SESSION")
                 .hasMessageContaining("not yet implemented");
         org.assertj.core.api.Assertions.assertThatThrownBy(snapshot::initialLoad)
                 .as("STARTUP refuses too - the mutation that lets boot treat it as BLOCK must "
                         + "redden this")
                 .isInstanceOf(LimitRuleSnapshot.UnimplementedActionException.class)
-                .hasMessageContaining("DEGRADE");
+                .hasMessageContaining("HALT_SESSION");
     }
 }

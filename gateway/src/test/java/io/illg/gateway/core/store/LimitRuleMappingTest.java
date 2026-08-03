@@ -31,7 +31,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class LimitRuleMappingTest {
 
-    /** Every component non-null, every collection non-empty, every optional present. */
+    /** Every component non-null, every collection non-empty, every optional present. DEGRADE
+     *  since the target column landed: it is the one action every component is legal on. */
     private static LimitRule fullyPopulated() {
         return new LimitRule(
                 UUID.fromString("11111111-2222-3333-4444-555555555555"),
@@ -43,9 +44,10 @@ class LimitRuleMappingTest {
                 new BigDecimal("300.5"),
                 new LimitWindow(LimitWindow.Kind.CALENDAR, 1, LimitWindow.Unit.MONTH,
                         new CalendarAnchor(ZoneId.of("Asia/Kolkata"), LocalTime.of(9, 0), 1)),
-                LimitAction.BLOCK,
+                LimitAction.DEGRADE,
                 LimitAttribute.SCOPE,
-                Duration.ofHours(6));
+                Duration.ofHours(6),
+                "gpt-4o-mini");
     }
 
     @Test
@@ -97,9 +99,9 @@ class LimitRuleMappingTest {
     @Test
     @DisplayName("an unimplemented action REFUSES AT THE WRITE PATH, naming itself - it is never silently stored as a value nothing honours")
     void unimplementedActionRefusesAtTheWritePath() {
-        // THROTTLE left this list when its rung shipped; DEGRADE and HALT_SESSION remain
-        // behind their rulings
-        for (LimitAction pending : List.of(LimitAction.DEGRADE, LimitAction.HALT_SESSION)) {
+        // THROTTLE and DEGRADE left this list when their rungs shipped; HALT_SESSION remains
+        // behind its ruling (sessions do not exist yet)
+        for (LimitAction pending : List.of(LimitAction.HALT_SESSION)) {
             LimitRule rule = new LimitRule(UUID.randomUUID(), UUID.randomUUID(),
                     Map.of(), List.of(), LimitAmount.REQUESTS, new BigDecimal("100"),
                     new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
