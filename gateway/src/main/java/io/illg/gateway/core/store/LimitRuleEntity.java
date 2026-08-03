@@ -97,8 +97,15 @@ public class LimitRuleEntity {
     protected LimitRuleEntity() {
     }
 
-    /** Domain → storage. Total: every component of the record lands in a column. */
+    /** Domain → storage. Total: every component of the record lands in a column. Refuses an
+     *  action the engine does not honour yet - the write path is HERE, the only place the domain
+     *  meets storage, and a stored value nothing honours is the lying-controls defect. */
     public static LimitRuleEntity fromDomain(LimitRule rule) {
+        if (!rule.action().isImplemented()) {
+            throw new IllegalArgumentException("limit action " + rule.action().name()
+                    + " is not yet implemented - refusing to store a value the engine would not "
+                    + "honour (it will not be silently treated as BLOCK)");
+        }
         LimitRuleEntity e = new LimitRuleEntity();
         e.id = rule.id();
         e.scopeId = rule.scopeId();

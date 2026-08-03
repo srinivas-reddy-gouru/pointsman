@@ -143,10 +143,13 @@ class LimitResolverTest {
     @Test
     @DisplayName("two scopes' per-person rules resolve ONE identity - they compose, and the person gets the tighter budget")
     void perPersonRulesComposeTightestWins() {
+        // Both BLOCK: the action is part of the identity since the engine reads actions, so this
+        // pin composes two rules of the SAME action (its original WARN fixture would stack now -
+        // that case is pinned separately below).
         String person = UUID.randomUUID().toString();
         LimitRule companyPerPerson = new LimitRule(UUID.randomUUID(), ORG_SCOPE, Map.of(),
                 List.of(LimitAttribute.PRINCIPAL), LimitAmount.COST, new BigDecimal("1000"),
-                rollingDay(), LimitAction.WARN, LimitAttribute.PRINCIPAL, null);
+                rollingDay(), LimitAction.BLOCK, LimitAttribute.PRINCIPAL, null);
         LimitRule teamPerPerson = new LimitRule(UUID.randomUUID(), APP_SCOPE, Map.of(),
                 List.of(LimitAttribute.PRINCIPAL), LimitAmount.COST, new BigDecimal("300"),
                 rollingDay(), LimitAction.BLOCK, LimitAttribute.PRINCIPAL, null);
@@ -157,10 +160,30 @@ class LimitResolverTest {
         assertThat(counters).as("same identity - one counter, not one per scope").hasSize(1);
         assertThat(counters.get(0).budget())
                 .as("tightest wins").isEqualTo(new BigDecimal("300.000000"));
-        assertThat(counters.get(0).action())
-                .as("the tighter rule wins WHOLESALE - its action rides with its budget")
-                .isEqualTo(LimitAction.BLOCK);
-        assertThat(counters.get(0).ruleId()).isEqualTo(teamPerPerson.id());
+        assertThat(counters.get(0).ruleId())
+                .as("the tighter rule wins WHOLESALE - its duration, applies-to and provenance "
+                        + "ride with its budget")
+                .isEqualTo(teamPerPerson.id());
+    }
+
+    @Test
+    @DisplayName("a WARN rule and a BLOCK rule over the same traffic are TWO counters - an alarm and a wall never compose")
+    void warnAndBlockOverTheSameTrafficAreTwoCounters() {
+        // the field's soft tier: warn at a LOWER number, block at a HIGHER one. Were the action
+        // outside the identity, these would compose and tightest-wins would keep the warn and
+        // discard the block - the only rule that refuses would never fire.
+        LimitRule warnLow = new LimitRule(UUID.randomUUID(), ORG_SCOPE, Map.of(), List.of(),
+                LimitAmount.REQUESTS, new BigDecimal("100"), rollingMinute(),
+                LimitAction.WARN, LimitAttribute.SCOPE, null);
+        LimitRule blockHigh = rule(ORG_SCOPE, Map.of(), List.of(),
+                LimitAmount.REQUESTS, "200", rollingMinute());
+
+        List<LimitCounter> counters =
+                LimitResolver.resolve(FULL_PATH, Map.of(), rules(warnLow, blockHigh));
+
+        assertThat(counters).as("different actions are different counters, both standing").hasSize(2);
+        assertThat(counters).extracting(LimitCounter::action)
+                .containsExactlyInAnyOrder(LimitAction.WARN, LimitAction.BLOCK);
     }
 
     @Test

@@ -10,11 +10,11 @@ import java.util.UUID;
  * the action the governing rule names. NOTHING ENFORCES THIS - it is the resolver's OUTPUT shape;
  * nothing calls the resolver, nothing counts, nothing refuses.
  *
- * <p>When identical identities compose, the TIGHTER rule wins WHOLESALE - its budget and its
- * action together (a rule is one decision; splicing one rule's budget with another's action would
- * enforce a rule nobody wrote). On equal budgets the earlier rule on the root-first walk stands -
- * deterministic, and the outermost setter of an equal ceiling is the one whose action was set
- * with the widest intent.
+ * <p>When identical identities compose, the TIGHTER rule wins WHOLESALE (a rule is one decision;
+ * splicing one rule's budget with another's would enforce a rule nobody wrote). The action is
+ * part of the identity, so composed rules SHARE it by construction - wholesale now governs the
+ * duration, the applies-to, and the provenance riding with the tighter budget. On equal budgets
+ * the earlier rule on the root-first walk stands - deterministic.
  *
  * @param identity what the counter counts under
  * @param budget   the ceiling (the tightest, where rules composed)

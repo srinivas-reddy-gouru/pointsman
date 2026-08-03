@@ -5,9 +5,16 @@ import java.util.Objects;
 
 /**
  * A counter's identity, AS RULED: the amount, the window, the applies_when pairs, the count_by
- * attribute names, and the RESOLVED VALUES of those attributes ({@code countByResolved} carries
- * names and values together). Two rules resolving to identical identity COMPOSE, tightest wins;
- * everything else STACKS.
+ * attribute names, the RESOLVED VALUES of those attributes ({@code countByResolved} carries
+ * names and values together) - and, since the engine reads actions, the ACTION. Two rules
+ * resolving to identical identity COMPOSE, tightest wins; everything else STACKS.
+ *
+ * <p><b>Why the action is part of the identity.</b> A warn rule and a block rule over the same
+ * traffic mean different things - one is an alarm, one is a wall - and the field's soft-tier
+ * pattern sets the warn at a LOWER number than the block. Were the action outside the identity,
+ * those two rules would compose and tightest-wins would keep the warn and discard the block: the
+ * only rule that refuses would never fire, a stored control silently unenforced. With the action
+ * inside, they are two counters, both counting the same stream, each honouring its own number.
  *
  * <p>Follow it through and it behaves correctly in both directions: two scopes' shared budgets
  * both count by scope but resolve DIFFERENT scope values - two counters, both checked (a company
@@ -23,11 +30,13 @@ import java.util.Objects;
 public record CounterIdentity(LimitAmount amount,
                               LimitWindow window,
                               Map<LimitAttribute, String> appliesWhen,
-                              Map<LimitAttribute, String> countByResolved) {
+                              Map<LimitAttribute, String> countByResolved,
+                              LimitAction action) {
 
     public CounterIdentity {
         Objects.requireNonNull(amount, "amount");
         Objects.requireNonNull(window, "window");
+        Objects.requireNonNull(action, "action");
         appliesWhen = Map.copyOf(appliesWhen == null ? Map.of() : appliesWhen);
         countByResolved = Map.copyOf(countByResolved == null ? Map.of() : countByResolved);
     }

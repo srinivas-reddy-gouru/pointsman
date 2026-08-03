@@ -1,5 +1,6 @@
 package io.illg.gateway.ratelimit;
 
+import io.illg.gateway.core.limit.LimitAction;
 import io.illg.gateway.core.limit.LimitAmount;
 import io.illg.gateway.core.limit.LimitAttribute;
 import io.illg.gateway.core.limit.LimitCounter;
@@ -10,6 +11,8 @@ import io.illg.gateway.core.store.LimitRuleSnapshot;
 import io.illg.gateway.identity.IdentityBundle;
 import io.illg.gateway.redis.RedisScriptExecutor;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Component;
@@ -36,6 +39,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * a decision: it only ever reduces a reservation toward the truth, so a partial reconcile cannot
  * over-admit. Adjusts go through token-bucket EXPLICITLY - the shape the atomic reserve writes.
  *
+ * <h2>The engine reads the action</h2>
+ * Each counter carries its rule's action, collapsed here to a per-counter GATE flag the script
+ * takes with the counter's other arguments: BLOCK gates (checked, can refuse), WARN counts only
+ * (never vetoes, never in the remaining; a crossing comes back as a counter and a log line
+ * naming the rule, the scope and the number crossed). THROTTLE, DEGRADE and HALT_SESSION never
+ * reach this class - the write path and the snapshot load refuse them by name until their
+ * rulings land - and when they ship they will be new values of this same per-counter channel.
+ *
  * <h2>Failure posture</h2>
  * A store failure NEVER propagates: the engine yields no verdict, rate limits fail OPEN (the
  * columns' own posture), and the budget gate fails CLOSED through the ledger oracle when
@@ -55,8 +66,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Component
 public class LimitRuleEngine {
 
+    private static final Logger log = LoggerFactory.getLogger(LimitRuleEngine.class);
+
     static final String ERRORS = "illg.limits.engine.errors";
     static final String WOULD_REFUSE = "illg.limits.engine.would_refuse";
+    static final String WARNED = "illg.limits.warned";
     static final String KEY_PREFIX = "limitrule:";
 
     /** How long a cost bucket outlives its period: generous against late reconciliation
@@ -114,19 +128,20 @@ public class LimitRuleEngine {
         private Count() {
         }
 
-        /** The tightest post-reserve requests remaining across the rule counters, or
-         *  {@link Long#MAX_VALUE} when no rule spoke for the metric (the emitters suppress it). */
+        /** The tightest post-reserve requests remaining across the GATING rule counters, or
+         *  {@link Long#MAX_VALUE} when no gating rule spoke for the metric (the emitters
+         *  suppress it). A warn counter's number never appears here - it will not stop anyone. */
         public long rpmRemaining() {
             return rpmRemaining;
         }
 
-        /** The tightest post-reserve tokens remaining - MAX_VALUE when no rule spoke. */
+        /** The tightest post-reserve tokens remaining - MAX_VALUE when no gating rule spoke. */
         public long tpmRemaining() {
             return tpmRemaining;
         }
 
-        /** The tightest budget remaining as money, or empty when no cost rule spoke. Mid-period
-         *  this is what is left of the calendar period. */
+        /** The tightest budget remaining as money, or empty when no gating cost rule spoke.
+         *  Mid-period this is what is left of the calendar period. */
         public java.util.Optional<BigDecimal> budgetRemaining() {
             return budgetRemainingMicros == Long.MAX_VALUE
                     ? java.util.Optional.empty()
@@ -191,13 +206,18 @@ public class LimitRuleEngine {
         final Limit limit;
         final String metric;
         final String level;
+        final java.util.UUID ruleId;
+        final boolean gates;
         Acquisition acquisition;
 
-        Tracked(CounterKey ruleKey, Limit limit, String metric, String level) {
+        Tracked(CounterKey ruleKey, Limit limit, String metric, String level,
+                java.util.UUID ruleId, boolean gates) {
             this.ruleKey = ruleKey;
             this.limit = limit;
             this.metric = metric;
             this.level = level;
+            this.ruleId = ruleId;
+            this.gates = gates;
         }
     }
 
@@ -208,15 +228,19 @@ public class LimitRuleEngine {
         final io.illg.gateway.core.limit.CalendarBucket bucket;
         final String level;
         final long budgetMicros;
+        final java.util.UUID ruleId;
+        final boolean gates;
         long reservedMicros;
         boolean reserved;
 
         TrackedCost(String ruleKey, io.illg.gateway.core.limit.CalendarBucket bucket,
-                    String level, long budgetMicros) {
+                    String level, long budgetMicros, java.util.UUID ruleId, boolean gates) {
             this.ruleKey = ruleKey;
             this.bucket = bucket;
             this.level = level;
             this.budgetMicros = budgetMicros;
+            this.ruleId = ruleId;
+            this.gates = gates;
         }
     }
 
@@ -286,23 +310,26 @@ public class LimitRuleEngine {
         long costMicros = estimatedCost == null ? 0 : toMicros(estimatedCost);
         List<String> keys = new ArrayList<>(n);
         List<String> labels = new ArrayList<>(n);
-        List<String> args = new ArrayList<>(1 + n * 6);
+        List<Object> entries = new ArrayList<>(n);   // key-ordered Tracked/TrackedCost, for warn reporting
+        List<String> args = new ArrayList<>(1 + n * 7);
         args.add(Long.toString(now));
         for (Tracked t : count.requests) {
-            addTokenBucketEntry(keys, labels, args, t, 1);
+            addTokenBucketEntry(keys, labels, entries, args, t, 1);
         }
         for (Tracked t : count.tokens) {
-            addTokenBucketEntry(keys, labels, args, t, estimatedTokens);
+            addTokenBucketEntry(keys, labels, entries, args, t, estimatedTokens);
         }
         for (TrackedCost c : count.costs) {
             keys.add(c.ruleKey);
             labels.add("budget:" + c.level);
+            entries.add(c);
             args.add("cost");
             args.add("budget");
             args.add(Long.toString(costMicros));
             args.add(Long.toString(c.budgetMicros));
             args.add("0");
             args.add(Long.toString(Math.max(1, c.bucket.end().toEpochMilli() - now) + BUCKET_GRACE_MILLIS));
+            args.add(c.gates ? "1" : "0");
         }
         if (reserveScript == null) {
             reserveScript = executor.listScript("lua/limit_rule_reserve.lua");
@@ -332,22 +359,47 @@ public class LimitRuleEngine {
             c.reservedMicros = costMicros;
             c.reserved = true;
         }
+        // elements 5+ name the counting-only counters this ADMITTED request crossed - a warn
+        // fires on traffic that proceeded, never on a refusal (a refused request counts nowhere)
+        for (int j = 4; j < result.size(); j++) {
+            warnCrossed(entries, labels, result.get(j).intValue());
+        }
+    }
+
+    /** What WARN emits: a counter and a log line naming the rule, the scope and the number
+     *  crossed. NOT a header - the remaining headers report the constraint that will actually
+     *  stop the caller, and a warn will not (see the reserve script and the header emitter). */
+    private void warnCrossed(List<Object> entries, List<String> labels, int oneBasedIndex) {
+        int i = oneBasedIndex - 1;
+        String[] parts = labels.get(i).split(":", 2);
+        meters.counter(WARNED, "metric", parts[0], "level", parts[1]).increment();
+        if (entries.get(i) instanceof Tracked t) {
+            log.warn("limit warn: rule {} crossed its number {} ({} at level {}) - counted and "
+                    + "admitted, a warn never refuses", t.ruleId, t.limit.count(), t.metric, t.level);
+        } else if (entries.get(i) instanceof TrackedCost c) {
+            log.warn("limit warn: rule {} crossed its budget {} (at level {}) - counted and "
+                    + "admitted, a warn never refuses",
+                    c.ruleId, BigDecimal.valueOf(c.budgetMicros, 6), c.level);
+        }
     }
 
     /** One token-bucket entry of the atomic reserve - the same capacity/refill/ttl arithmetic
      *  {@link TokenBucketStrategy#tryAcquire} feeds its single-key script. */
     private static void addTokenBucketEntry(List<String> keys, List<String> labels,
-                                            List<String> args, Tracked t, long amount) {
+                                            List<Object> entries, List<String> args,
+                                            Tracked t, long amount) {
         long capacity = t.limit.count();
         double refillPerMs = (double) capacity / t.limit.windowMillis();
         keys.add(TokenBucketStrategy.bucketKey(t.ruleKey));
         labels.add(t.metric + ":" + t.level);
+        entries.add(t);
         args.add("tb");
         args.add(t.metric);
         args.add(Long.toString(amount));
         args.add(Long.toString(capacity));
         args.add(Double.toString(refillPerMs));
         args.add(Long.toString(Math.max(1, (long) Math.ceil(capacity / refillPerMs))));
+        args.add(t.gates ? "1" : "0");
     }
 
     /** The resolution seam - INSIDE attempt's catch, so the never-affects pin can install a
@@ -383,7 +435,15 @@ public class LimitRuleEngine {
                 new CounterKey(KEY_PREFIX + counter.ruleId(),
                         qualifierOf(counter.identity().countByResolved()), CounterKey.UNQUALIFIED),
                 new Limit(counter.budget().longValue(), windowMillis),
-                metric, level);
+                metric, level, counter.ruleId(), gates(counter));
+    }
+
+    /** THE LINE between gating and counting-only, drawn once: BLOCK refuses at its number, WARN
+     *  counts and emits. Nothing else can reach here - the write path and the snapshot load
+     *  refuse the unimplemented actions by name - and each future rung (THROTTLE, DEGRADE) will
+     *  extend this same per-counter channel rather than grow a second decision path. */
+    private static boolean gates(LimitCounter counter) {
+        return counter.action() == LimitAction.BLOCK;
     }
 
     /** A COST rule joins only with a CALENDAR window - the only kind projected or synthesized. */
@@ -402,7 +462,7 @@ public class LimitRuleEngine {
         String qualifierSegment = CounterKey.UNQUALIFIED.equals(qualifier) ? "" : ":" + qualifier;
         return new TrackedCost(
                 KEY_PREFIX + counter.ruleId() + qualifierSegment + ":" + bucket.id(),
-                bucket, level, toMicros(counter.budget()));
+                bucket, level, toMicros(counter.budget()), counter.ruleId(), gates(counter));
     }
 
     private static String levelOf(LimitCounter counter, IdentityBundle bundle) {

@@ -1,14 +1,23 @@
 -- ALL COUNTERS, ONE OPERATION: reserve across every rule counter a request touches, all or
--- nothing. CHECK-THEN-APPLY inside one atomic script: nothing is written until every counter is
--- known to have room, so there is no partial state to roll back and no interleaving to defend
--- against - Redis runs the whole script single-threaded. If any counter lacks room the script
--- writes NOTHING (not even a lazy refill or a TTL refresh) and returns WHICH counter ran out.
+-- nothing. CHECK-THEN-APPLY inside one atomic script: nothing is written until every GATING
+-- counter is known to have room, so there is no partial state to roll back and no interleaving
+-- to defend against - Redis runs the whole script single-threaded. If any gating counter lacks
+-- room the script writes NOTHING (not even a lazy refill or a TTL refresh) and returns WHICH
+-- counter ran out.
+--
+-- THE ENGINE READS THE ACTION: each counter carries a GATE flag drawn from its rule's action.
+-- A gating counter (BLOCK) is checked and can refuse; a counting-only counter (WARN) NEVER
+-- vetoes and NEVER contributes to the remaining numbers - it counts with everyone else in the
+-- apply phase (past its number it counts truthfully negative), and when the request crosses its
+-- number the script reports the crossing back so the engine can emit. The line is per counter,
+-- drawn here, because the check is where refusing and counting part ways.
 --
 -- THE HEADERS TELL THE TRUTH: the check phase already computes every counter's state, so those
--- numbers are now RETURNED rather than discarded - the TIGHTEST remaining per metric (a client
--- needs the number that will actually stop them). POST-RESERVE values when everything fit;
--- CURRENT values when refused, because a refusal reserves nothing and the honest number is the
--- unconsumed one. -1 means no counter of that metric rode this call.
+-- numbers are RETURNED rather than discarded - the TIGHTEST remaining per metric, over GATING
+-- counters only: the headers report the constraint that will actually stop the caller, and a
+-- warn will not. POST-reserve values when everything fit; CURRENT values when refused, because
+-- a refusal reserves nothing and the honest number is the unconsumed one. -1 means no gating
+-- counter of that metric rode this call.
 --
 -- Two counter shapes ride in one call:
 --   'tb'   = a token-bucket hash {tokens, ts} - the REQUESTS/TOKENS rule counters, replicating
@@ -19,21 +28,25 @@
 --
 -- KEYS[i]  = the i-th rule counter key
 -- ARGV[1]  = now_ms
--- then 6 args per key, base = 1 + (i-1)*6:
+-- then 7 args per key, base = 1 + (i-1)*7:
 -- ARGV[base+1] = type      ('tb' | 'cost')
 -- ARGV[base+2] = metric    ('rpm' | 'tpm' | 'budget')
 -- ARGV[base+3] = amount    (tb: tokens to consume; cost: micros to add)
 -- ARGV[base+4] = capacity  (tb: bucket capacity; cost: the rule's budget micros)
 -- ARGV[base+5] = aux       (tb: refill_per_ms; cost: unused, 0)
 -- ARGV[base+6] = ttl_ms
--- returns {ranOut, rpmRemaining, tpmRemaining, budgetRemainingMicros}:
---   ranOut = 0 when everything reserved, else the 1-based index of the FIRST counter that
---   lacked room (all-or-nothing: one refusal reserves none).
+-- ARGV[base+7] = gate      ('1' = refuses at its number - BLOCK; '0' = counts only - WARN)
+-- returns {ranOut, rpmRemaining, tpmRemaining, budgetRemainingMicros, warned...}:
+--   ranOut = 0 when everything reserved, else the 1-based index of the FIRST gating counter
+--   that lacked room (all-or-nothing: one refusal reserves none - warn counters do not count a
+--   refused request either, exactly as no counter ever counted one). On success, elements 5+
+--   are the 1-based indexes of counting-only counters this request crossed.
 local now = tonumber(ARGV[1])
 local n = #KEYS
 local newTokens = {}
 local newTs = {}
 local firstFail = 0
+local warned = {}
 local current = { rpm = -1, tpm = -1, budget = -1 }   -- unconsumed state, the refusal's truth
 local post = { rpm = -1, tpm = -1, budget = -1 }      -- post-reserve state, the success's truth
 
@@ -49,11 +62,12 @@ end
 -- phase 1: CHECK - compute every counter's state, write none of it. The scan is FULL (no early
 -- return) so the remaining numbers cover every metric even when a counter refuses.
 for i = 1, n do
-  local base = 1 + (i - 1) * 6
+  local base = 1 + (i - 1) * 7
   local kind = ARGV[base + 1]
   local metric = ARGV[base + 2]
   local amount = tonumber(ARGV[base + 3])
   local capacity = tonumber(ARGV[base + 4])
+  local gate = ARGV[base + 7] == '1'
   if kind == 'tb' then
     local refill = tonumber(ARGV[base + 5])
     local state = redis.call('HMGET', KEYS[i], 'tokens', 'ts')
@@ -69,28 +83,46 @@ for i = 1, n do
         ts = now
       end
     end
-    tighten(current, metric, math.floor(tokens))
+    if gate then
+      tighten(current, metric, math.floor(tokens))
+    end
     if tokens < amount then
-      if firstFail == 0 then
-        firstFail = i                     -- ran out - nothing will be written, nothing to undo
+      if gate then
+        if firstFail == 0 then
+          firstFail = i                   -- ran out - nothing will be written, nothing to undo
+        end
+      else
+        warned[#warned + 1] = i           -- crossed its number: counts on, truthfully negative
+        newTokens[i] = tokens - amount
+        newTs[i] = ts
       end
     else
       newTokens[i] = tokens - amount
       newTs[i] = ts
-      tighten(post, metric, math.floor(tokens - amount))
+      if gate then
+        tighten(post, metric, math.floor(tokens - amount))
+      end
     end
   else
     local held = tonumber(redis.call('GET', KEYS[i]))
     if held == nil then
       held = 0
     end
-    tighten(current, metric, capacity - held)
+    if gate then
+      tighten(current, metric, capacity - held)
+    end
     if held + amount > capacity then
-      if firstFail == 0 then
-        firstFail = i                     -- ran out - nothing will be written, nothing to undo
+      if gate then
+        if firstFail == 0 then
+          firstFail = i                   -- ran out - nothing will be written, nothing to undo
+        end
+      else
+        warned[#warned + 1] = i           -- crossed its number: the INCRBY still applies
       end
     else
-      tighten(post, metric, capacity - held - amount)
+      if gate then
+        tighten(post, metric, capacity - held - amount)
+      end
     end
   end
 end
@@ -99,9 +131,10 @@ if firstFail > 0 then
   return { firstFail, current.rpm, current.tpm, current.budget }
 end
 
--- phase 2: APPLY - every counter has room, so every write below is safe
+-- phase 2: APPLY - every gating counter has room, so every write below is safe (a counting-only
+-- counter past its number applies too: it counts, that is its whole job)
 for i = 1, n do
-  local base = 1 + (i - 1) * 6
+  local base = 1 + (i - 1) * 7
   local kind = ARGV[base + 1]
   local amount = tonumber(ARGV[base + 3])
   local ttl = tonumber(ARGV[base + 6])
@@ -113,4 +146,8 @@ for i = 1, n do
   end
   redis.call('PEXPIRE', KEYS[i], ttl)
 end
-return { 0, post.rpm, post.tpm, post.budget }
+local out = { 0, post.rpm, post.tpm, post.budget }
+for i = 1, #warned do
+  out[4 + i] = warned[i]
+end
+return out

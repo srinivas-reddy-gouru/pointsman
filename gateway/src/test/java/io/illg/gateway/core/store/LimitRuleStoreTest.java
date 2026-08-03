@@ -53,6 +53,7 @@ class LimitRuleStoreTest {
     }
 
     @Autowired LimitRuleRepository repo;
+    @Autowired jakarta.persistence.EntityManager em;
 
     @Test
     @DisplayName("a rule survives real Postgres unchanged - JSON text, NUMERIC(20,6), anchor halves and all")
@@ -93,5 +94,31 @@ class LimitRuleStoreTest {
         assertThat(repo.findById(cost.id()).orElseThrow().toDomain().budget())
                 .as("one micro of money, intact")
                 .isEqualTo(new BigDecimal("0.000001"));
+    }
+
+    @Test
+    @DisplayName("a row storing an unimplemented action REFUSES STARTUP, naming it - the boot guard degrades on unreadable, never on unenforceable")
+    void unimplementedActionRowRefusesStartup() {
+        // such a row cannot arrive through the write path (fromDomain refuses) - hand-insert it,
+        // the hand-edited-row case the load-through-the-constructor guard exists for
+        em.createNativeQuery("insert into limit_rules (id, scope_id, applies_when, count_by, "
+                        + "amount, budget, window_kind, window_count, window_unit, action, "
+                        + "action_applies_to) values (:id, :scope, '{}', '[]', 'REQUESTS', 10, "
+                        + "'ROLLING', 1, 'MINUTE', 'THROTTLE', 'SCOPE')")
+                .setParameter("id", UUID.randomUUID())
+                .setParameter("scope", UUID.randomUUID())
+                .executeUpdate();
+
+        LimitRuleSnapshot snapshot = new LimitRuleSnapshot(repo);
+        org.assertj.core.api.Assertions.assertThatThrownBy(snapshot::reload)
+                .as("a reload refuses the row by name")
+                .isInstanceOf(LimitRuleSnapshot.UnimplementedActionException.class)
+                .hasMessageContaining("THROTTLE")
+                .hasMessageContaining("not yet implemented");
+        org.assertj.core.api.Assertions.assertThatThrownBy(snapshot::initialLoad)
+                .as("STARTUP refuses too - the mutation that lets boot treat it as BLOCK must "
+                        + "redden this")
+                .isInstanceOf(LimitRuleSnapshot.UnimplementedActionException.class)
+                .hasMessageContaining("THROTTLE");
     }
 }

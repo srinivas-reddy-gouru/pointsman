@@ -26,7 +26,11 @@ import java.util.function.Function;
  * the company ceiling, and four teams could spend four times what was configured.
  *
  * <p><b>Identity</b> = amount + window + applies_when pairs + count_by names and their RESOLVED
- * values. <b>Identical identities COMPOSE, tightest wins. Everything else STACKS.</b>
+ * values + the ACTION. <b>Identical identities COMPOSE, tightest wins. Everything else STACKS.</b>
+ * The action joined the identity when the engine learned to read it: rules whose actions differ
+ * mean different things (an alarm, a wall) and STACK - composed instead, a warn at a lower number
+ * would swallow a block at a higher one wholesale, and the only rule that refuses would never
+ * fire (the {@code CounterIdentity} doc holds the full argument).
  *
  * <h2>Empty {@code count_by} means count by the rule's scope - stated, because the pins force it</h2>
  * An empty {@code count_by} is "one shared counter" - and shared means shared AT THE RULE'S
@@ -109,7 +113,7 @@ public final class LimitResolver {
             return;   // count_by names an attribute this request does not carry: skipped
         }
         CounterIdentity identity = new CounterIdentity(
-                rule.amount(), rule.window(), rule.appliesWhen(), countByResolved);
+                rule.amount(), rule.window(), rule.appliesWhen(), countByResolved, rule.action());
         counters.merge(identity, counterOf(identity, rule), LimitResolver::tighter);
     }
 

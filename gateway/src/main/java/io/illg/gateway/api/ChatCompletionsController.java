@@ -959,6 +959,11 @@ public class ChatCompletionsController {
      * that is unlimited ({@link Long#MAX_VALUE}) or unknown ({@code < 0}). Called synchronously before the
      * response commits, so it lands on streaming, cache-hit, replay, and sync alike.
      */
+    /** A WARN rule's number NEVER appears here, however tight - deliberately, though the
+     *  opposite choice looks equally reasonable from the outside: these headers report the
+     *  constraint that will actually stop the caller, and a warn will not, so surfacing its
+     *  (often tighter) number would make a binding number ambiguous. The engine's reserve
+     *  folds only GATING counters into the remaining it returns. */
     private static void emitRemainingHeaders(jakarta.servlet.http.HttpServletResponse resp,
                                              long rpmRemaining, long tpmRemaining) {
         if (rpmRemaining >= 0 && rpmRemaining < Long.MAX_VALUE) {

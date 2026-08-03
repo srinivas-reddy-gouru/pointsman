@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The entity maps to the domain record and back WITH NOTHING LOST - the reflective preservation
@@ -81,5 +82,23 @@ class LimitRuleMappingTest {
                 new LimitWindow(LimitWindow.Kind.ROLLING, 5, LimitWindow.Unit.MINUTE, null),
                 LimitAction.WARN, LimitAttribute.SCOPE, null);
         assertThat(LimitRuleEntity.fromDomain(minimal).toDomain()).isEqualTo(minimal);
+    }
+
+    @Test
+    @DisplayName("an unimplemented action REFUSES AT THE WRITE PATH, naming itself - it is never silently stored as a value nothing honours")
+    void unimplementedActionRefusesAtTheWritePath() {
+        for (LimitAction pending : List.of(LimitAction.THROTTLE, LimitAction.DEGRADE,
+                LimitAction.HALT_SESSION)) {
+            LimitRule rule = new LimitRule(UUID.randomUUID(), UUID.randomUUID(),
+                    Map.of(), List.of(), LimitAmount.REQUESTS, new BigDecimal("100"),
+                    new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                    pending, LimitAttribute.SCOPE, null);
+            assertThatThrownBy(() -> LimitRuleEntity.fromDomain(rule))
+                    .as("%s must refuse, not become BLOCK - stricter-than-asked is still a "
+                            + "control that accepts a value and does not honour it", pending)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(pending.name())
+                    .hasMessageContaining("not yet implemented");
+        }
     }
 }

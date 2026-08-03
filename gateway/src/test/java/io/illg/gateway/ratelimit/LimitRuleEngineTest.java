@@ -96,6 +96,19 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
                 Limits.NONE, Limits.NONE, Limits.NONE, Limits.NONE, List.of());
     }
 
+    /** A rule that WARNS at its number: counts and emits, never refuses. */
+    private LimitRule warnRule(String budget) {
+        return new LimitRule(UUID.nameUUIDFromBytes(("warn-rule-" + orgId).getBytes()),
+                orgScope, Map.of(), List.of(), LimitAmount.REQUESTS, new BigDecimal(budget),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.WARN, LimitAttribute.SCOPE, null);
+    }
+
+    private double warnedCount() {
+        var counter = meters.find(LimitRuleEngine.WARNED).counter();
+        return counter == null ? 0 : counter.count();
+    }
+
     /** A rule NAMING A MODEL: governs only that model's traffic, stacks with the unqualified. */
     private LimitRule modelRule(String model, String budget) {
         return new LimitRule(UUID.nameUUIDFromBytes(("model-rule-" + model + orgId).getBytes()),
@@ -396,6 +409,62 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         assertThat(engine.attempt(bundle, orgPath, 0, null, "m-cheap").wouldRefuse()).isNull();
         assertThat(used(LimitRuleEngine.KEY_PREFIX + Derivation.limitRuleId("org", "rpm", orgId), 100))
                 .isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("THE SOFT TIER, WORKED: warn at 2 and block at 4 - both count, the warn fires and the request proceeds, the block refuses at ITS number")
+    void warnAtALowerNumberAndBlockAtAHigherBothStand() {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(
+                orgRule("rpm", LimitAmount.REQUESTS, "4"), warnRule("2")));
+        // frozen clock: zero refill, so the warn counter's negative excursion is EXACT
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        IdentityBundle bundle = bundle(100, 10_000);
+
+        LimitRuleEngine.Count first = engine.attempt(bundle, orgPath, 0, null);
+        assertThat(first.wouldRefuse()).isNull();
+        assertThat(first.rpmRemaining())
+                .as("the remaining is the BLOCK's number - the warn's tighter 1 must not appear, "
+                        + "or a binding number becomes ambiguous")
+                .isEqualTo(3);
+        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(warnedCount()).as("inside its number, the warn is silent").isEqualTo(0);
+
+        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, null);
+        assertThat(third.wouldRefuse())
+                .as("past the warn's 2: counted, warned, ADMITTED").isNull();
+        assertThat(warnedCount()).as("the warn fired").isEqualTo(1);
+        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+
+        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse())
+                .as("the block refuses at ITS number, the higher one")
+                .isEqualTo("rpm:org");
+
+        // BOTH counted the four admitted requests - the warn counter past its number, truthfully
+        assertThat(used(LimitRuleEngine.KEY_PREFIX + Derivation.limitRuleId("org", "rpm", orgId), 4))
+                .isEqualTo(4);
+        assertThat(used(LimitRuleEngine.KEY_PREFIX
+                + UUID.nameUUIDFromBytes(("warn-rule-" + orgId).getBytes()), 2))
+                .as("the warn counter kept counting past 2").isEqualTo(4);
+    }
+
+    @Test
+    @DisplayName("A WARN RULE ALONE NEVER REFUSES, however far past its number - and its number never reaches the remaining")
+    void aWarnRuleAloneNeverRefuses() {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(warnRule("2")));
+        LimitRuleEngine engine = engine(java.time.Clock.systemUTC());
+        IdentityBundle bundle = bundle(100, 10_000);
+
+        for (int i = 0; i < 10; i++) {
+            LimitRuleEngine.Count count = engine.attempt(bundle, orgPath, 0, null);
+            assertThat(count.wouldRefuse())
+                    .as("request %d: a warn never gates - the mutation that lets it must redden "
+                            + "this", i + 1)
+                    .isNull();
+            assertThat(count.rpmRemaining())
+                    .as("no gating rule spoke: the remaining stays suppressed")
+                    .isEqualTo(Long.MAX_VALUE);
+        }
+        assertThat(warnedCount()).as("fired on every request past the number").isEqualTo(8);
     }
 
     @Test

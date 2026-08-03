@@ -283,6 +283,56 @@ class RulesDecideTest {
     }
 
     @Test
+    @DisplayName("THE SOFT TIER END TO END: a WARN rule at 2 under a BLOCK at 4 - the warn fires and traffic proceeds, the headers name only the binding number, the block refuses at ITS number")
+    void warnAtALowerNumberProceedsAndTheBlockRefusesAtTheHigher() {
+        var org = admin.createOrganization("org-" + UUID.randomUUID(),
+                new IdentityAdminService.LimitSpec(4, null, null, null, null));   // the BLOCK at 4
+        var issued = admin.issueKey(new IdentityAdminService.KeySpec("warn-key", null, null,
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+        // the WARN at 2: an engine-only row (the admin surface for warn rules is the same
+        // separate, named work as the model-qualified ones)
+        ruleRepo.save(io.illg.gateway.core.store.LimitRuleEntity.fromDomain(
+                new io.illg.gateway.core.limit.LimitRule(
+                        UUID.nameUUIDFromBytes(("warn-pin-" + org.getId()).getBytes()),
+                        Derivation.orgScopeId(org.getId()), Map.of(), List.of(),
+                        io.illg.gateway.core.limit.LimitAmount.REQUESTS, new BigDecimal(2),
+                        new io.illg.gateway.core.limit.LimitWindow(
+                                io.illg.gateway.core.limit.LimitWindow.Kind.ROLLING, 1,
+                                io.illg.gateway.core.limit.LimitWindow.Unit.MINUTE, null),
+                        io.illg.gateway.core.limit.LimitAction.WARN,
+                        io.illg.gateway.core.limit.LimitAttribute.SCOPE, null)));
+        ruleSnapshot.reload();
+        double before = warnedTotal();
+
+        ResponseEntity<String> first = chat(issued.rawKey());
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(first.getHeaders().getFirst("X-RateLimit-Remaining-Requests"))
+                .as("NOT A HEADER for the warn: remaining reports the constraint that will "
+                        + "actually stop the caller - the block's 3, never the warn's tighter 1")
+                .isEqualTo("3");
+        assertThat(chat(issued.rawKey()).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<String> third = chat(issued.rawKey());
+        assertThat(third.getStatusCode())
+                .as("past the warn's number the request PROCEEDS").isEqualTo(HttpStatus.OK);
+        assertThat(warnedTotal()).as("and the warn fired - a counter, not a refusal")
+                .isEqualTo(before + 1);
+        assertThat(chat(issued.rawKey()).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<String> fifth = chat(issued.rawKey());
+        assertThat(fifth.getStatusCode())
+                .as("the block refuses at ITS number, the higher one")
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(fifth.getHeaders().getFirst("X-RateLimit-Dimension")).isEqualTo("rpm");
+        assertThat(fifth.getHeaders().getFirst("X-RateLimit-Remaining-Requests")).isEqualTo("0");
+    }
+
+    private double warnedTotal() {
+        return meters.find("illg.limits.warned").counters().stream()
+                .mapToDouble(io.micrometer.core.instrument.Counter::count).sum();
+    }
+
+    @Test
     @DisplayName("the budget gate decides from the rules too: a tightened cost rule refuses 402 where the column's budget would admit")
     void tightenedCostRuleRefusesWhereColumnWouldAdmit() {
         String key = keyWithTightenedOrgRule(
