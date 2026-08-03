@@ -8,6 +8,8 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { hierarchy } from "@/lib/hierarchy";
+import TeamGuardrails from "@/pages/control/TeamGuardrails";
 
 /**
  * Control › Guardrails, the TENANT view (P5c). A TENANT_ADMIN sees their org's guardrails as a
@@ -89,6 +91,7 @@ export default function TenantGuardrails({ orgId }: { orgId: string }) {
           <TenantCard key={r.rule} r={r} onSave={onSave} saved={savedRule === r.rule} />
         ))}
       </Section>
+      <TeamSection orgId={orgId} />
     </div>
   );
 }
@@ -227,12 +230,16 @@ function TenantCard({ r, onSave, saved }: {
   );
 }
 
-type CommitFn = (patch: Partial<TenantGuardrailWrite> & { param?: Record<string, unknown> }) => void;
+export type CommitFn = (patch: Partial<TenantGuardrailWrite> & { param?: Record<string, unknown> }) => void;
 
 /** The tenant-editable params: numeric caps (clamp: only lower) and the allowed-models list
- *  (clamp: only narrow). PII action/types are operator-global in v1 — shown on the floor line only. */
-function TenantParamControls({ r, capCeiling, relax, commit }: {
-  r: TenantRuleView; capCeiling: number | undefined; relax: boolean; commit: CommitFn;
+ *  (clamp: only narrow). PII action/types are operator-global in v1 — shown on the floor line only.
+ *  EXPORTED as the decided-direction gate: params whose composition direction is undecided are
+ *  NOT offered (the fall-through renders nothing), and the team page reuses exactly this gate
+ *  rather than growing a second list of what is editable. Structural props: any row carrying
+ *  rule + effective fits (the team view does). */
+export function TenantParamControls({ r, capCeiling, relax, commit }: {
+  r: Pick<TenantRuleView, "rule" | "effective">; capCeiling: number | undefined; relax: boolean; commit: CommitFn;
 }) {
   if (r.rule === "max-messages" || r.rule === "max-response-tokens") {
     return (
@@ -342,4 +349,34 @@ function buildTenantWrite(
     mode: patch.mode ?? r.effective.mode,
     params,
   };
+}
+
+/** The team drill: pick one of the organisation's workspaces and see (and tighten) its
+ *  three-level guardrails - the same place the tenant manages the rest of its boundary. */
+function TeamSection({ orgId }: { orgId: string }) {
+  const [selected, setSelected] = useState<string>("");
+  const appsQ = useQuery({
+    queryKey: ["tenant-guardrail-apps", orgId],
+    queryFn: () => hierarchy.apps(orgId, { size: 100 }),
+  });
+  const apps = appsQ.data?.items ?? [];
+  if (apps.length === 0) return null;
+  const chosen = apps.find((a) => a.id === selected);
+  return (
+    <div className="mt-10 space-y-3" data-testid="team-guardrails-section">
+      <div>
+        <h2 className="text-lg font-semibold tracking-tight text-ink">Team guardrails</h2>
+        <p className="text-sm text-ink-soft">
+          Each team starts from the effective values above and may only tighten them.
+        </p>
+      </div>
+      <select aria-label="Team" value={selected}
+        className="rounded-control border border-hairline bg-surface px-2 py-1.5 text-[13px]"
+        onChange={(e) => setSelected(e.target.value)}>
+        <option value="">choose a team</option>
+        {apps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+      </select>
+      {chosen && <TeamGuardrails workspaceId={chosen.id} workspaceName={chosen.name} />}
+    </div>
+  );
 }

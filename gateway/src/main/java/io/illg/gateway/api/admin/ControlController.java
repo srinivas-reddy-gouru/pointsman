@@ -124,6 +124,20 @@ public class ControlController {
     }
 
     /**
+     * The workspace's THREE-LEVEL projection: global floor, org row, group row, the effective,
+     * and WHICH LEVEL BINDS per facet - from the server's resolver, never a client refold
+     * (four declared operators re-implemented on a screen would drift the first time one
+     * changed). Same floor as {@link #workspaceView}: anti-probe 404, then manage.
+     */
+    @GetMapping("/guardrails/workspace-effective")
+    public List<ControlEffectiveService.GroupRuleView> workspaceEffective(
+            @RequestParam("workspace") UUID workspaceId) {
+        io.illg.gateway.identity.App workspace = workspaceScope.requireVisible(workspaceId);
+        workspaceScope.requireManage(workspace);
+        return effective.workspaceGuardrails(workspace.getOrgId(), workspace.getId());
+    }
+
+    /**
      * Write one workspace's GROUP row. WHO: the {@code WorkspaceScope} manage set — ADMIN, the
      * org's own TENANT_ADMIN, or the workspace's WORKSPACE_ADMIN; never MEMBER, never VIEWER —
      * the same seam every workspace-addressed endpoint uses, with the anti-probe 404 first (a

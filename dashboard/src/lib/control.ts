@@ -87,6 +87,30 @@ export interface TenantRuleView {
   patterns_source: string | null;
 }
 
+/** The team screen's three-level row: the operator's floor, the org's row, the team's row
+ *  (either may be null - absent rows inherit), the three-level effective, and WHICH LEVEL IS IN
+ *  FORCE per facet - named by the SERVER from prefix folds of the resolver's own operators; the
+ *  client never refolds (four declared operators re-implemented here would drift the first time
+ *  one changed). */
+export interface BindingView {
+  enabled: "global" | "organization" | "team";
+  mode: "global" | "organization" | "team";
+  params: Record<string, "global" | "organization" | "team">;
+}
+
+export interface WorkspaceRuleView {
+  rule: string;
+  stage: "input" | "output";
+  order: number;
+  tenant_policy: TenantPolicy;
+  global: FacetView;
+  tenant: FacetView | null;
+  group: FacetView | null;
+  effective: FacetView;
+  binding: BindingView;
+  patterns_source: string | null;
+}
+
 /** P5c — the tenant write body. NO `tenant_policy`: the operator's lever is structurally absent
  *  here (the surface can't express it; the clamp is the real restrict-only boundary). */
 export interface TenantGuardrailWrite {
@@ -123,6 +147,11 @@ export const control = {
   // P5c — the tenant surface (own-org for a TENANT_ADMIN; any org for ADMIN)
   tenantGuardrails: (orgId: string) =>
     api<TenantRuleView[]>(`/admin/control/guardrails/tenant?org=${orgId}`),
+  workspaceGuardrails: (workspaceId: string) =>
+    api<WorkspaceRuleView[]>(`/admin/control/guardrails/workspace-effective?workspace=${workspaceId}`),
+  updateWorkspaceGuardrail: (ruleKey: string, workspaceId: string, body: TenantGuardrailWrite) =>
+    api<void>(`/admin/control/guardrails/${ruleKey}/workspace?workspace=${workspaceId}`,
+      { method: "PUT", body }),
   updateTenantGuardrail: (ruleKey: string, orgId: string, body: TenantGuardrailWrite) =>
     api<void>(`/admin/control/guardrails/${ruleKey}/tenant?org=${orgId}`, { method: "PUT", body }),
 };

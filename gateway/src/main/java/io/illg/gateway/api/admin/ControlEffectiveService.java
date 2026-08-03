@@ -428,6 +428,110 @@ public class ControlEffectiveService {
         return m.name().toLowerCase(java.util.Locale.ROOT);
     }
 
+    // ── the WORKSPACE (three-level) guardrail projection ──────────────────────────
+
+    /** WHICH LEVEL IS IN FORCE, per facet: "global" | "organization" | "team". Computed from
+     *  PREFIX FOLDS of the resolver's own path-walking functions - the value at (global), at
+     *  (global+tenant), at (global+tenant+group) - and named as the level where the value last
+     *  changed. Operator-agnostic by construction: no operator is re-implemented here, so a
+     *  changed fold changes this answer automatically, and a level whose row exists but does
+     *  not move the value (an enforce over an enforce) is correctly NOT the binding one. */
+    public record BindingView(String enabled, String mode, Map<String, String> params) { }
+
+    public record GroupRuleView(String rule, String stage, int order, String tenant_policy,
+                                FacetView global, FacetView tenant, FacetView group,
+                                FacetView effective, BindingView binding,
+                                @JsonProperty("patterns_source") String patternsSource) { }
+
+    /** For one workspace: each rule's global floor, the org's row, the group's row (either may
+     *  be null - absent rows inherit), the THREE-LEVEL effective, and the binding level per
+     *  facet - all through the same resolver the eval loop uses (one source of truth). */
+    public List<GroupRuleView> workspaceGuardrails(java.util.UUID orgId, java.util.UUID workspaceId) {
+        io.illg.gateway.core.scope.ScopePath orgPath =
+                io.illg.gateway.core.shadow.ScopePathShadow.derive(null, orgId).path();
+        io.illg.gateway.core.scope.ScopePath groupPath =
+                io.illg.gateway.core.shadow.ScopePathShadow.derive(workspaceId, orgId).path();
+        String org = orgId.toString();
+        var groupRows = guardrailTenant.allForScope(
+                io.illg.gateway.core.store.Derivation.appScopeId(workspaceId));
+        List<io.illg.gateway.guardrail.Guardrail> ordered = guardrailBeans.stream()
+                .sorted(java.util.Comparator
+                        .comparing((io.illg.gateway.guardrail.Guardrail g) ->
+                                g.stages().contains(io.illg.gateway.guardrail.Stage.INPUT) ? 0 : 1)
+                        .thenComparingInt(io.illg.gateway.guardrail.Guardrail::order))
+                .toList();
+        List<GroupRuleView> out = new ArrayList<>();
+        for (io.illg.gateway.guardrail.Guardrail g : ordered) {
+            String name = g.name();
+            String stage = g.stages().contains(io.illg.gateway.guardrail.Stage.INPUT) ? "input" : "output";
+            Map<String, Object> globalParams = ruleParams(name);
+            FacetView global = new FacetView(g.enabled(), modeStr(g.mode()), globalParams);
+            var tOv = guardrailTenant.forRule(org, name);
+            FacetView tenant = tOv == null ? null
+                    : new FacetView(tOv.enabled(), modeStr(tOv.mode()), tOv.params());
+            var gOv = groupRows.get(name);
+            FacetView group = gOv == null ? null
+                    : new FacetView(gOv.enabled(), modeStr(gOv.mode()), gOv.params());
+
+            // the three prefix folds - the resolver's own operators, never a refold here
+            boolean e0 = g.enabled();
+            boolean e1 = guardrailResolver.effectiveEnabledAt(g, e0, orgPath);
+            boolean e2 = guardrailResolver.effectiveEnabledAt(g, e0, groupPath);
+            io.illg.gateway.guardrail.GuardrailMode m0 = g.mode();
+            io.illg.gateway.guardrail.GuardrailMode m1 = guardrailResolver.effectiveModeAt(g, m0, orgPath);
+            io.illg.gateway.guardrail.GuardrailMode m2 = guardrailResolver.effectiveModeAt(g, m0, groupPath);
+            Map<String, Object> p1 = effectiveParamsAt(name, globalParams, orgPath);
+            Map<String, Object> p2 = effectiveParamsAt(name, globalParams, groupPath);
+
+            Map<String, String> paramBinding = new LinkedHashMap<>();
+            for (String key : globalParams.keySet()) {
+                paramBinding.put(key, level(
+                        !java.util.Objects.equals(p2.get(key), p1.get(key)),
+                        !java.util.Objects.equals(p1.get(key), globalParams.get(key))));
+            }
+            out.add(new GroupRuleView(name, stage, g.order(),
+                    guardrailSettings.tenantPolicyFor(name),
+                    global, tenant, group,
+                    new FacetView(e2, modeStr(m2), p2),
+                    new BindingView(level(e2 != e1, e1 != e0), level(m2 != m1, m1 != m0), paramBinding),
+                    globalParams.get("patterns_source") == null ? null : "gateway-config"));
+        }
+        return out;
+    }
+
+    private static String level(boolean teamChanged, boolean orgChanged) {
+        return teamChanged ? "team" : orgChanged ? "organization" : "global";
+    }
+
+    /** The path-walking twin of {@link #effectiveParams}: the same declared-clamp walk, folded
+     *  by the resolver's {@code ...At} functions. Both adapters read the same descriptors, so
+     *  they cannot disagree about WHICH params compose. */
+    private Map<String, Object> effectiveParamsAt(String name, Map<String, Object> globalParams,
+                                                  io.illg.gateway.core.scope.ScopePath path) {
+        Map<String, Object> eff = new LinkedHashMap<>(globalParams);
+        for (io.illg.gateway.guardrail.ParamDescriptor d : descriptorsFor(name)) {
+            Object globalValue = globalParams.get(d.name());
+            switch (d.clamp()) {
+                case MIN -> {
+                    if (globalValue instanceof Number n) {
+                        eff.put(d.name(), guardrailResolver.effectiveIntParamAt(name, d.name(),
+                                n.intValue(), path, d.unsetValue()));
+                    }
+                }
+                case INTERSECTION -> {
+                    if (globalValue instanceof List<?> l) {
+                        @SuppressWarnings("unchecked")
+                        List<String> gm = (List<String>) l;
+                        eff.put(d.name(), java.util.List.copyOf(guardrailResolver.effectiveStringSetParamAt(
+                                name, d.name(), new java.util.LinkedHashSet<>(gm), path)));
+                    }
+                }
+                default -> { }   // MAX/NONE/UNRULED: the global value stands, as in the tenant view
+            }
+        }
+        return eff;
+    }
+
     /**
      * The clamped params for the tenant view, driven by EACH RULE'S DECLARED CLAMP rather than by
      * a switch over rule names. The switch was a frozen map keyed by rule name - exactly what

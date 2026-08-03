@@ -217,6 +217,68 @@ class GroupSettingsRowApiTest {
 
     // ── helpers ───────────────────────────────────────────────────────────────
 
+    // ── the three-level projection (the team screen's read) ─────────────────────
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> workspaceEffectiveRule(String user, UUID workspace, String rule) {
+        java.util.List<Map<String, Object>> rows = rest.withBasicAuth(user, "pw").getForEntity(
+                url("/admin/control/guardrails/workspace-effective?workspace=" + workspace),
+                java.util.List.class).getBody();
+        return rows.stream().filter(r -> rule.equals(r.get("rule"))).findFirst().orElseThrow();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("THE BINDING LEVEL COMES FROM THE RESOLVER'S OWN FOLDS: a team-tightened cap binds at team; a group mode row that moves nothing does NOT bind; untouched facets bind global")
+    void threeLevelProjectionNamesTheBindingLevelPerFacet() {
+        // the global floor is set to MONITOR explicitly (deterministic, whatever the shipped
+        // default); the org upgrades to enforce (that move binds mode at organization); the
+        // team's row carries enforce OVER the org's enforce, which changes nothing and must
+        // not bind
+        assertThat(rest.withBasicAuth("op", "pw").exchange(
+                url("/admin/control/guardrails/max-messages"), HttpMethod.PUT,
+                new HttpEntity<>(Map.of("enabled", true, "mode", "monitor",
+                        "params", Map.of("max", 100))), String.class)
+                .getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(putTenant("orgadmin", "max-messages",
+                Map.of("enabled", true, "mode", "enforce", "params", Map.of("max", 50)))
+                .getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(putWorkspace("lead-a", wsA, "max-messages",
+                Map.of("enabled", true, "mode", "enforce", "params", Map.of("max", 20)))
+                .getStatusCode().is2xxSuccessful()).isTrue();
+
+        Map<String, Object> row = workspaceEffectiveRule("lead-a", wsA, "max-messages");
+        Map<String, Object> binding = (Map<String, Object>) row.get("binding");
+        Map<String, Object> effective = (Map<String, Object>) row.get("effective");
+
+        assertThat(((Map<String, Object>) binding.get("params")).get("max"))
+                .as("the cap the team tightened binds at team").isEqualTo("team");
+        assertThat(((Map<String, Object>) effective.get("params")).get("max")).isEqualTo(20);
+        assertThat(binding.get("mode"))
+                .as("a group enforce over an org enforce moves nothing - a raw-row comparison "
+                        + "would say team; the prefix folds say organization")
+                .isEqualTo("organization");
+        assertThat(binding.get("enabled"))
+                .as("nobody moved enabled").isEqualTo("global");
+        // all three level views are present for the pair rendering
+        assertThat((Map<String, Object>) row.get("tenant")).isNotNull();
+        assertThat((Map<String, Object>) row.get("group")).isNotNull();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("an untouched rule inherits: no tenant or group row, every facet binding global, effective = the global floor")
+    void untouchedRuleBindsGlobalEverywhere() {
+        Map<String, Object> row = workspaceEffectiveRule("lead-a", wsA, "max-messages");
+        Map<String, Object> binding = (Map<String, Object>) row.get("binding");
+        assertThat(binding.get("enabled")).isEqualTo("global");
+        assertThat(binding.get("mode")).isEqualTo("global");
+        assertThat(row.get("tenant")).as("absent rows are null, not fabricated").isNull();
+        assertThat(row.get("group")).isNull();
+        assertThat(((Map<String, Object>) row.get("effective")).get("enabled"))
+                .isEqualTo(((Map<String, Object>) row.get("global")).get("enabled"));
+    }
+
     private ResponseEntity<String> putWorkspace(String user, UUID workspace, String rule, Map<String, Object> body) {
         return rest.withBasicAuth(user, "pw").exchange(
                 url("/admin/control/guardrails/" + rule + "/workspace?workspace=" + workspace),
