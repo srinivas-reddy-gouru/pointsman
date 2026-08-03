@@ -4,6 +4,7 @@ import { control } from "@/lib/control";
 import { orgs } from "@/lib/orgs";
 import { hierarchy, type EffectiveLimits, type LimitLevel, type MetricView, type NodeLimits } from "@/lib/hierarchy";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { RulesSection } from "@/components/control/RulesSection";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
@@ -46,14 +47,18 @@ export function LimitsEditor({ level, id, name, onClose, onSaved }: {
   const cfgQ = useQuery({ queryKey: ["control-effective"], queryFn: control.effective, enabled: level !== "key" });
   const windowMs = cfgQ.data?.budgets.find((e) => e.key === "illg.ratelimit.budget-window-millis")?.value as number | undefined;
 
+  // The rules section reads through the door, which exists at the two group scopes; user and
+  // key levels keep the compact dialog they had.
+  const hasRules = level === "org" || level === "app";
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-md">
+      <DialogContent className={hasRules ? "max-w-xl" : "max-w-md"}>
         <DialogHeader><DialogTitle>Limits — {name}</DialogTitle></DialogHeader>
         {effQ.isLoading || !effQ.data
           ? <div className="h-52" aria-busy="true" />
           : <LimitsForm level={level} id={id} eff={effQ.data} windowMs={windowMs ?? null}
               onClose={onClose} onSaved={onSaved} />}
+        {hasRules && <RulesSection level={level} id={id} />}
       </DialogContent>
     </Dialog>
   );

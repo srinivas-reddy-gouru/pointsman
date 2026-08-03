@@ -1,0 +1,148 @@
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { rules, type LimitRule } from "@/lib/rules";
+import {
+  distinctPinnedValues, foldWarnPairs, partitionPinned, quantity, ruleSentence,
+  windowPhrase, type RenderedRule,
+} from "@/lib/ruleSentences";
+import type { LimitLevel } from "@/lib/hierarchy";
+
+/**
+ * READ-ONLY: the scope's rules as sentences, beneath the boxes. The boxes stay and render the
+ * canonical rows they always rendered; this section says everything else the engine enforces.
+ * Creating, editing and deleting are the next commit - the door already has the endpoints.
+ *
+ * Local rules render as sentences (warn thresholds folded into their budget's sentence by the
+ * exact predicate in ruleSentences). A local rule that composes with an inherited one shows
+ * both numbers with the binding one clear - the server names the pair (composes_with); the
+ * client never decides what a pair is. Everything else inherited sits in its own section above,
+ * marked with its scope: separated is the edit affordance, and the single merged truth view
+ * already exists on the effective-control surface.
+ */
+
+const SCOPE_NOUN: Record<string, string> = { org: "This organization", app: "This app" };
+const FROM_LABEL: Record<string, string> = { org: "the organization", root: "the root scope" };
+
+export function RulesSection({ level, id }: { level: LimitLevel; id: string }) {
+  const enabled = level === "org" || level === "app";
+  const q = useQuery({
+    queryKey: ["limit-rules", level, id],
+    queryFn: () => rules.list(level, id),
+    enabled,
+  });
+  if (!enabled) return null;   // user and key scopes have no rules door
+  if (q.isLoading) return <div className="h-6" aria-busy="true" />;
+  // A failed or malformed read hides the section rather than crashing the limits dialog: the
+  // boxes above are the canonical rows and must survive whatever the rules read does.
+  if (q.isError || !Array.isArray(q.data)) return null;
+
+  const scopeNoun = SCOPE_NOUN[level] ?? "This scope";
+  const local = q.data.filter((r) => !r.inherited);
+  const inherited = q.data.filter((r) => r.inherited);
+  const byId = new Map(q.data.map((r) => [r.id, r]));
+
+  const localParts = partitionPinned(local);
+  const localRendered = foldWarnPairs(localParts.general);
+  const inheritedParts = partitionPinned(inherited);
+  const inheritedRendered = foldWarnPairs(inheritedParts.general);
+
+  return (
+    <div className="mt-4 space-y-3 border-t border-hairline pt-3" data-testid="rules-section">
+      <div className="text-[12px] font-medium text-ink-soft">Rules</div>
+
+      {inheritedRendered.length + inheritedParts.perUser.length + inheritedParts.perKey.length > 0 && (
+        <div className="space-y-1.5" data-testid="inherited-rules">
+          <div className="text-[11px] uppercase tracking-wide text-ink-faint">
+            Inherited (not editable here)
+          </div>
+          {inheritedRendered.map((rr) => (
+            <p key={rr.rule.id} className="text-[12.5px] text-ink-soft">
+              {ruleSentence(rr.rule, "This scope's parent", rr.warnAt)}
+              {rr.rule.from && (
+                <span className="ml-1 text-[11px] text-ink-faint">
+                  (from {FROM_LABEL[rr.rule.from] ?? rr.rule.from})
+                </span>
+              )}
+            </p>
+          ))}
+          <PinnedFold rules={inheritedParts.perUser} kind="principal" label="per-user"
+            scopeNoun="This scope's parent" testId="inherited-per-user" />
+          <PinnedFold rules={inheritedParts.perKey} kind="credential" label="per-key"
+            scopeNoun="This scope's parent" testId="inherited-per-key" />
+        </div>
+      )}
+
+      <div className="space-y-1.5" data-testid="local-rules">
+        {localRendered.length + localParts.perUser.length + localParts.perKey.length === 0 ? (
+          <p className="text-[12.5px] text-ink-faint">No rules at this scope.</p>
+        ) : (
+          <>
+            {localRendered.map((rr) => (
+              <LocalRule key={rr.rule.id} rendered={rr} scopeNoun={scopeNoun} byId={byId} />
+            ))}
+            <PinnedFold rules={localParts.perUser} kind="principal" label="per-user"
+              scopeNoun={scopeNoun} testId="local-per-user" />
+            <PinnedFold rules={localParts.perKey} kind="credential" label="per-key"
+              scopeNoun={scopeNoun} testId="local-per-key" />
+          </>
+        )}
+      </div>
+
+      <div className="space-y-0.5 text-[11px] text-ink-faint">
+        <p>All rules apply together; this list has no order of precedence.</p>
+        <p>Platform and default-key limits come from configuration and are not listed here.</p>
+      </div>
+    </div>
+  );
+}
+
+/** A local sentence, with the composure pair on the card where the person who set the tighter
+ *  number is looking: "the organization allows $1,000 per day, your $300 applies". */
+function LocalRule({ rendered, scopeNoun, byId }: {
+  rendered: RenderedRule; scopeNoun: string; byId: Map<string, LimitRule>;
+}) {
+  const r = rendered.rule;
+  const ancestor = r.composes_with ? byId.get(r.composes_with) : undefined;
+  return (
+    <div>
+      <p className="text-[12.5px] text-ink">{ruleSentence(r, scopeNoun, rendered.warnAt)}</p>
+      {ancestor && (
+        <p className="text-[11.5px] text-ink-faint" data-testid={`composes-${r.id}`}>
+          {(ancestor.from && FROM_LABEL[ancestor.from]
+            ? FROM_LABEL[ancestor.from].charAt(0).toUpperCase() + FROM_LABEL[ancestor.from].slice(1)
+            : "An ancestor")}
+          {" allows "}{quantity(ancestor)} {windowPhrase(ancestor.window)},
+          {" your "}{quantity(r)} applies.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The projected pinned rules, folded: a page that lists a hundred and fifty sentences is
+ *  unusable for exactly the customers who have the most rules. Collapsed to a one-line summary
+ *  with counts; expanding lists the sentences. */
+function PinnedFold({ rules: pinned, kind, label, scopeNoun, testId }: {
+  rules: LimitRule[]; kind: "principal" | "credential"; label: string;
+  scopeNoun: string; testId: string;
+}) {
+  const [open, setOpen] = useState(false);
+  if (pinned.length === 0) return null;
+  const owners = distinctPinnedValues(pinned, kind);
+  const noun = kind === "principal" ? (owners === 1 ? "user" : "users") : (owners === 1 ? "key" : "keys");
+  return (
+    <div data-testid={testId}>
+      <button type="button" className="text-[12px] text-ink-soft underline decoration-dotted"
+        aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {open ? "Hide" : "Show"} {pinned.length} {label} rule{pinned.length === 1 ? "" : "s"} across {owners} {noun}
+      </button>
+      {open && (
+        <div className="mt-1 space-y-1 pl-3">
+          {pinned.map((r) => (
+            <p key={r.id} className="text-[12px] text-ink-soft">{ruleSentence(r, scopeNoun)}</p>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
