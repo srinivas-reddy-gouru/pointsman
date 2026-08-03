@@ -39,6 +39,9 @@ export interface EffectiveLimits {
   tpm: MetricView;
   budget_usd: MetricView;
   concurrency: MetricView;
+  /** The scope's OWN budget rule's window (post-flip every budget rides its own calendar
+   *  window, monthly by the writer's default); absent/null when no budget is set. */
+  budget_window?: "DAILY" | "WEEKLY" | "MONTHLY" | null;
 }
 
 /** Slice 3c — the rollup's as-of-consistent spend triple for one row. {@code null} on a row = no rollup row

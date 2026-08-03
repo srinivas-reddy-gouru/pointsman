@@ -95,9 +95,18 @@ public class LimitClamp {
     public record MetricView(BigDecimal set, BigDecimal effective, BigDecimal ceiling,
                              @JsonProperty("ceiling_source") String ceilingSource) {}
 
-    /** A node's per-metric resolution (the effective-limits read the editor renders). */
+    /** A node's per-metric resolution (the effective-limits read the editor renders).
+     *  {@code budget_window} is THE SCOPE'S OWN BUDGET RULE'S window (post-flip: every budget
+     *  rides its own calendar window, monthly by the writer's default) - null when no budget is
+     *  set. The list-row overloads leave it null (their DTOs carry the window separately). */
     public record EffectiveLimits(MetricView rpm, MetricView tpm,
-                                  @JsonProperty("budget_usd") MetricView budget, MetricView concurrency) {}
+                                  @JsonProperty("budget_usd") MetricView budget, MetricView concurrency,
+                                  @JsonProperty("budget_window") String budgetWindow) {
+
+        public EffectiveLimits(MetricView rpm, MetricView tpm, MetricView budget, MetricView concurrency) {
+            this(rpm, tpm, budget, concurrency, null);
+        }
+    }
 
     // ── the write clamp ────────────────────────────────────────────────────────────
 
@@ -180,7 +189,10 @@ public class LimitClamp {
     }
 
     public EffectiveLimits effectiveWith(Ceilings c, LimitSpec own) {
-        return effectiveWith(c, own.rpm(), own.tpm(), own.budget(), own.concurrency());
+        EffectiveLimits e = effectiveWith(c, own.rpm(), own.tpm(), own.budget(), own.concurrency());
+        return own.budgetWindow() == null ? e
+                : new EffectiveLimits(e.rpm(), e.tpm(), e.budget(), e.concurrency(),
+                        own.budgetWindow().name());
     }
 
     private static MetricView view(BigDecimal set, MetricCeiling ceiling) {

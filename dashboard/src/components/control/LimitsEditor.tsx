@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { control } from "@/lib/control";
 import { orgs } from "@/lib/orgs";
 import { hierarchy, type EffectiveLimits, type LimitLevel, type MetricView, type NodeLimits } from "@/lib/hierarchy";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -16,11 +15,12 @@ import { Button } from "@/components/ui/button";
  *    source, never a client recomputation (M-CAP-FROM-SERVER). A metric with no ceiling shows no cap.
  *  · a value above its ceiling shows a soft hint but does NOT block submit — the server's 400 (naming the
  *    binding ancestor) is the authority, anchored under the offending field (M-REJECT-SURFACED).
- *  · budget_window is display-only (the engine-global window badge) and is NEVER sent on save — the API
- *    rejects it (V21); the key level omits the badge entirely (a key has no window column).
+ *  · budget_window is display-only and NEVER sent on save (the API rejects it) — the badge shows THE
+ *    SCOPE'S OWN BUDGET RULE'S WINDOW, post-flip truth: monthly by the writer's default, preserved on
+ *    update; an unset budget reads "monthly when set".
  */
 
-type Metric = { key: keyof EffectiveLimits; label: string; field: keyof NodeLimits; money: boolean; token: string };
+type Metric = { key: keyof Omit<EffectiveLimits, "budget_window">; label: string; field: keyof NodeLimits; money: boolean; token: string };
 const METRICS: Metric[] = [
   { key: "rpm", label: "RPM limit", field: "rpm_limit", money: false, token: "rpm" },
   { key: "tpm", label: "TPM limit", field: "tpm_limit", money: false, token: "tpm" },
@@ -30,12 +30,14 @@ const METRICS: Metric[] = [
 
 const fmt = (v: number, money: boolean) => (money ? `$${v}` : v.toLocaleString());
 
-/** ms → a compact human window ("resets every 24h" / "…7d"). */
-function windowLabel(ms: number | null): string {
-  if (ms == null) return "the engine-global window";
-  const h = ms / 3_600_000;
-  if (h % 24 === 0) return `resets every ${h / 24}d`;
-  return `resets every ${h}h`;
+/** THE SCOPE'S OWN BUDGET RULE'S WINDOW - never the engine-global setting. Post-flip, every
+ *  box-written budget rides its own calendar window (monthly by the writer's default,
+ *  preserved on update); the engine-wide setting survives only as the synthesis agreement
+ *  checks. Rendering it here showed a daily reset over a monthly budget - the display-side
+ *  sibling of the defect the flip removed from enforcement. */
+function windowLabel(window: string | null | undefined): string {
+  if (!window) return "monthly when set";
+  return "resets " + window.toLowerCase();
 }
 
 export function LimitsEditor({ level, id, name, onClose, onSaved }: {
@@ -43,9 +45,6 @@ export function LimitsEditor({ level, id, name, onClose, onSaved }: {
   onClose: () => void; onSaved?: () => void;
 }) {
   const effQ = useQuery({ queryKey: ["effective-limits", level, id], queryFn: () => hierarchy.effectiveLimits(level, id) });
-  // The enforced (global) window for the read-only badge — from the P5a effective config. Not needed at key level.
-  const cfgQ = useQuery({ queryKey: ["control-effective"], queryFn: control.effective, enabled: level !== "key" });
-  const windowMs = cfgQ.data?.budgets.find((e) => e.key === "illg.ratelimit.budget-window-millis")?.value as number | undefined;
 
   // The rules section reads through the door, which exists at the two group scopes; user and
   // key levels keep the compact dialog they had.
@@ -53,10 +52,10 @@ export function LimitsEditor({ level, id, name, onClose, onSaved }: {
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className={hasRules ? "max-w-xl" : "max-w-md"}>
-        <DialogHeader><DialogTitle>Limits — {name}</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle>Limits - {name}</DialogTitle></DialogHeader>
         {effQ.isLoading || !effQ.data
           ? <div className="h-52" aria-busy="true" />
-          : <LimitsForm level={level} id={id} eff={effQ.data} windowMs={windowMs ?? null}
+          : <LimitsForm level={level} id={id} eff={effQ.data}
               onClose={onClose} onSaved={onSaved} />}
         {hasRules && <RulesSection level={level} id={id} />}
       </DialogContent>
@@ -64,8 +63,8 @@ export function LimitsEditor({ level, id, name, onClose, onSaved }: {
   );
 }
 
-function LimitsForm({ level, id, eff, windowMs, onClose, onSaved }: {
-  level: LimitLevel; id: string; eff: EffectiveLimits; windowMs: number | null;
+function LimitsForm({ level, id, eff, onClose, onSaved }: {
+  level: LimitLevel; id: string; eff: EffectiveLimits;
   onClose: () => void; onSaved?: () => void;
 }) {
   const qc = useQueryClient();
@@ -81,8 +80,8 @@ function LimitsForm({ level, id, eff, windowMs, onClose, onSaved }: {
         rpm_limit: num(vals.rpm_limit), tpm_limit: num(vals.tpm_limit),
         max_budget: num(vals.max_budget), concurrency_limit: num(vals.concurrency_limit),
       };
-      // V21: budget_window is never sent — the API rejects it (the engine window is global), and the
-      // stored column is preserved by NOT being touched (which retires 2b's silent-nulling concern).
+      // budget_window is never sent — the API rejects it (the window rides the budget RULE,
+      // monthly by default, preserved on update; a box write must not silently move a reset).
       if (level === "org") {
         return orgs.updateLimits(id, mags);
       }
@@ -106,10 +105,13 @@ function LimitsForm({ level, id, eff, windowMs, onClose, onSaved }: {
 
   return (
     <>
-      <p className="text-[12.5px] text-ink-soft">
-        Blank means inherit the parent. A child limit can’t exceed its parent’s effective ceiling —
-        the server enforces it.
-      </p>
+      <div>
+        <div className="text-[12px] font-medium text-ink-soft">This scope's own totals</div>
+        <p className="text-[12.5px] text-ink-faint">
+          Stored as rules, like everything below. Blank means inherit the parent. A child limit
+          cannot exceed its parent's effective ceiling - the server enforces it.
+        </p>
+      </div>
       <div className="grid grid-cols-2 gap-3">
         {METRICS.map((m) => {
           const view = eff[m.key];
@@ -127,7 +129,7 @@ function LimitsForm({ level, id, eff, windowMs, onClose, onSaved }: {
                 <p className={"font-data text-[11px] " + (over ? "text-[#9a6516]" : "text-ink-faint")}>
                   {over
                     ? `above the ${fmt(view.ceiling, m.money)} ${view.ceiling_source ?? "parent"} ceiling`
-                    : `≤ ${fmt(view.ceiling, m.money)} (${view.ceiling_source})`}
+                    : `up to ${fmt(view.ceiling, m.money)} (${view.ceiling_source})`}
                 </p>
               ) : (
                 <p className="font-data text-[11px] text-ink-faint">no cap</p>
@@ -137,20 +139,19 @@ function LimitsForm({ level, id, eff, windowMs, onClose, onSaved }: {
           );
         })}
 
-        {/* budget_window: display-only badge showing the GLOBAL window (V21: never sent, API rejects it). */}
-        {level !== "key" && (
-          <div className="col-span-2 flex items-center justify-between gap-2 rounded-control border border-dashed border-hairline bg-surface px-3 py-2.5">
-            <div>
-              <div className="text-[12px] font-medium text-ink-soft">Budget window</div>
-              <div className="font-data text-[12px] text-ink">{windowLabel(windowMs)}</div>
-            </div>
-            <span data-testid="window-readonly"
-              className="whitespace-nowrap rounded-full border border-hairline bg-ground px-2 py-0.5 text-[10px] font-semibold text-ink-faint"
-              title="The per-entity window isn’t enforced yet — the engine-global window applies.">
-              engine-global window applies · read-only
-            </span>
+        {/* budget_window: display-only, never sent on save - the badge renders the scope's OWN
+            budget rule's window (every level has one once a budget is set). */}
+        <div className="col-span-2 flex items-center justify-between gap-2 rounded-control border border-dashed border-hairline bg-surface px-3 py-2.5">
+          <div>
+            <div className="text-[12px] font-medium text-ink-soft">Budget window</div>
+            <div className="font-data text-[12px] text-ink">{windowLabel(eff.budget_window)}</div>
           </div>
-        )}
+          <span data-testid="window-readonly"
+            className="whitespace-nowrap rounded-full border border-hairline bg-ground px-2 py-0.5 text-[10px] font-semibold text-ink-faint"
+            title="The window rides the budget rule and is preserved on update; changing it is a rule edit, not a limits write.">
+            from this scope's budget rule, read-only
+          </span>
+        </div>
       </div>
 
       {/* form-level fallback: a 400 whose message didn't map to a field still surfaces (never swallowed) */}

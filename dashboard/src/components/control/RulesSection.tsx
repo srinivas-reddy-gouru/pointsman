@@ -62,7 +62,7 @@ export function RulesSection({ level, id }: { level: LimitLevel; id: string }) {
 
   return (
     <div className="mt-4 space-y-3 border-t border-hairline pt-3" data-testid="rules-section">
-      <div className="text-[12px] font-medium text-ink-soft">Rules</div>
+      <div className="text-[12px] font-medium text-ink-soft">More specific rules</div>
 
       {inheritedRendered.length + inheritedParts.perUser.length + inheritedParts.perKey.length > 0 && (
         <div className="space-y-1.5" data-testid="inherited-rules">

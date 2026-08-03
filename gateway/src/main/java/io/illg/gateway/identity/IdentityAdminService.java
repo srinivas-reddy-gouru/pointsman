@@ -961,19 +961,18 @@ public class IdentityAdminService {
 
 
     /**
-     * V21 (config-surface cleanup): the per-level {@code budget_window} is RESERVED and never read —
-     * every budget counter buckets on the ONE engine-global window
-     * ({@code illg.ratelimit.budget-window-millis}). Accepting-and-storing it was the residual half of
-     * the 2a lying control, so a present value is rejected loudly (a 200 that does nothing IS the lie),
-     * and the stored column is never touched by a limits write (preserved by omission). Per-level
-     * windows would break the clamp's cross-level budget comparison (only valid under one shared
-     * window), so it returns only as a designed feature that reaches the clamp.
+     * The {@code budget_window} wire field stays rejected, with its POST-FLIP reason: the window
+     * rides the budget RULE now (monthly by the writer's default, preserved on update), so a
+     * value here would either be ignored - a 200 that does nothing IS the lie (the V21 ruling,
+     * unchanged) - or silently move a running budget's reset mid-period. Changing a window is a
+     * rule edit, not a limits-box write.
      */
     private static void rejectPerLevelWindow(LimitSpec l) {
         if (l.budgetWindow() != null) {
             throw new AdminException(HttpStatus.BAD_REQUEST, "invalid_request_error",
-                    "budget_window is not configurable per level — the engine budget window is global "
-                            + "(illg.ratelimit.budget-window-millis); remove the field from the request");
+                    "budget_window is not a limits write field - the window rides the budget rule "
+                            + "(monthly by default, preserved on update); remove the field from "
+                            + "the request");
         }
     }
 
@@ -1021,7 +1020,8 @@ public class IdentityAdminService {
      *  live), concurrency from its surviving column. */
     private LimitSpec ownOf(String level, UUID rowId, Integer concurrency) {
         return new LimitSpec(ruleBudgetOf(level, "rpm", rowId), ruleBudgetOf(level, "tpm", rowId),
-                ruleDecimalOf(level, "budget", rowId), concurrency, null);
+                ruleDecimalOf(level, "budget", rowId), concurrency,
+                currentWindowOf(level, rowId));   // the budget RULE's own window, for the badge
     }
 
     /** A node's own limits as a spec (budget window is not part of the magnitude resolution). */

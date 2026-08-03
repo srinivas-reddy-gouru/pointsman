@@ -125,10 +125,15 @@ class HierarchyLimitsApiTest {
 
         // set userA budget $50 (< $100) → set=50, effective=50 (its own, tighter), ceiling still 100
         assertThat(putLimits("admin", "/admin/users/" + userA + "/limits", Map.of("max_budget", 50))).isEqualTo(HttpStatus.OK);
-        Map<String, Object> b1 = (Map<String, Object>) get("admin", "/admin/users/" + userA + "/effective-limits").get("budget_usd");
+        Map<String, Object> after = get("admin", "/admin/users/" + userA + "/effective-limits");
+        Map<String, Object> b1 = (Map<String, Object>) after.get("budget_usd");
         assertThat(((Number) b1.get("set")).intValue()).isEqualTo(50);
         assertThat(((Number) b1.get("effective")).intValue()).isEqualTo(50);
         assertThat(((Number) b1.get("ceiling")).intValue()).isEqualTo(100);
+        // THE DIALOG'S WINDOW BADGE READS THIS: the scope's own budget rule's window - monthly
+        // by the writer's default, never the engine-global setting (a monthly budget must not
+        // render as daily)
+        assertThat(after.get("budget_window")).isEqualTo("MONTHLY");
     }
 
     // ── THE RULES' DOOR (list / create / delete per scope) ───────────────────────────

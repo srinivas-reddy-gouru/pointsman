@@ -92,12 +92,12 @@ describe("the editor reads caps from the effective-read (M-CAP-FROM-SERVER) + wi
     renderWithQC(<LimitsEditor level="app" id="a1" name="Billing" onClose={vi.fn()} />);
 
     // caps come from the server's ceiling + source
-    expect(await screen.findByText("≤ 1,000 (global)")).toBeInTheDocument();   // rpm
-    expect(screen.getByText("≤ $300 (org)")).toBeInTheDocument();              // budget
+    expect(await screen.findByText("up to 1,000 (global)")).toBeInTheDocument();   // rpm
+    expect(screen.getByText("up to $300 (org)")).toBeInTheDocument();              // budget
     // a metric with a null ceiling shows NO cap — never "≤ 0" / "≤ ∞"
     const caps = screen.getAllByText(/no cap/);
     expect(caps.length).toBeGreaterThanOrEqual(2);   // tpm + concurrency
-    expect(screen.queryByText(/≤\s*0\b/)).toBeNull();
+    expect(screen.queryByText(/up to\s*\$?0\b/)).toBeNull();
     expect(screen.queryByText(/∞/)).toBeNull();
 
     // M-WINDOW-READONLY: a provenance badge, not an editable control
@@ -105,11 +105,11 @@ describe("the editor reads caps from the effective-read (M-CAP-FROM-SERVER) + wi
     expect(screen.queryByLabelText("Budget window")).toBeNull();
   });
 
-  it("the key level omits the window field entirely", async () => {
+  it("the key level shows the window badge too - post-flip a key's budget rides its own rule", async () => {
     effMock.mockResolvedValue(eff);
     renderWithQC(<LimitsEditor level="key" id="k1" name="sk-…" onClose={vi.fn()} />);
     expect(await screen.findByLabelText("Budget (USD)")).toBeInTheDocument();
-    expect(screen.queryByTestId("window-readonly")).toBeNull();
+    expect(screen.getByTestId("window-readonly")).toBeInTheDocument();
   });
 });
 
@@ -126,5 +126,40 @@ describe("a clamp 400 surfaces the server's message (M-REJECT-SURFACED)", () => 
 
     await user.click(await screen.findByTestId("save-limits"));
     expect(await screen.findByText(/exceeds the effective ceiling \$300 \(org Acme\)/)).toBeInTheDocument();
+  });
+});
+
+// ── The dialog tells the truth (the walkthrough's three findings) ────────────────
+describe("the dialog tells the truth", () => {
+  const eff = { rpm: view(null, null, null, null), tpm: view(null, null, null, null),
+    budget_usd: view(400, 400, null, null), concurrency: view(null, null, null, null),
+    budget_window: "MONTHLY" } as EffectiveLimits;
+
+  it("labels the split: this scope's own totals above, more specific rules below", async () => {
+    effMock.mockResolvedValue(eff);
+    renderWithQC(<LimitsEditor level="org" id="o1" name="Acme" onClose={vi.fn()} />);
+    expect(await screen.findByText("This scope's own totals")).toBeInTheDocument();
+    expect(screen.getByText(/Stored as rules, like everything below/)).toBeInTheDocument();
+  });
+
+  it("A MONTHLY BUDGET DOES NOT RENDER AS DAILY - the badge shows the scope's own rule's window (the engine-global mutation must redden this)", async () => {
+    effMock.mockResolvedValue(eff);
+    renderWithQC(<LimitsEditor level="org" id="o1" name="Acme" onClose={vi.fn()} />);
+    expect(await screen.findByText("resets monthly")).toBeInTheDocument();
+    expect(screen.queryByText(/every 1d|resets daily|engine-global/)).toBeNull();
+  });
+
+  it("an unset budget reads as monthly when set", async () => {
+    effMock.mockResolvedValue({ ...eff, budget_usd: view(null, null, null, null), budget_window: null });
+    renderWithQC(<LimitsEditor level="org" id="o1" name="Acme" onClose={vi.fn()} />);
+    expect(await screen.findByText("monthly when set")).toBeInTheDocument();
+  });
+
+  it("the dialog copy is plain ASCII", async () => {
+    effMock.mockResolvedValue(eff);
+    renderWithQC(<LimitsEditor level="org" id="o1" name="Acme" onClose={vi.fn()} />);
+    await screen.findByText("This scope's own totals");
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toMatch(/^[\x20-\x7e\s]*$/);
   });
 });

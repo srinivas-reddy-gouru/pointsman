@@ -84,7 +84,7 @@ class BudgetWindowRejectApiTest {
             assertThat(r.getStatusCode()).as("%s must reject budget_window", path).isEqualTo(HttpStatus.BAD_REQUEST);
             assertThat(r.getBody().toString())
                     .contains("budget_window")
-                    .contains("illg.ratelimit.budget-window-millis");   // the message points at the real knob
+                    .contains("rides the budget rule");   // the post-flip reason: the window is the rule's own
         }
     }
 

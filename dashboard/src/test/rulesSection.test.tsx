@@ -128,6 +128,8 @@ describe("the page's two statements", () => {
     expect(await screen.findByText(
       "All rules apply together; this list has no order of precedence.",
     )).toBeInTheDocument();
+    expect(screen.getByText("More specific rules"))
+      .toBeInTheDocument();   // the split's other half: totals above, qualified below
     expect(screen.getByText(
       "Platform and default-key limits come from configuration and are not listed here.",
     )).toBeInTheDocument();
