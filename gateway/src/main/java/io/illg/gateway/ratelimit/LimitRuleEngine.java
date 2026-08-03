@@ -52,6 +52,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * afresh). HALT_SESSION never reaches this class - the write path and the snapshot load refuse
  * it by name until its ruling lands.
  *
+ * <h2>Halt-session persists a refusal</h2>
+ * A crossing HALT_SESSION counter refuses like a block AND writes a marker against
+ * (credential, session) with a lifetime of exactly the rule's duration; every later request
+ * carrying that session refuses BEFORE any counter is touched, with the remaining halt as its
+ * retry hint. The marker is credential-scoped because callers choose their session values -
+ * unscoped, one caller halting their session would halt a stranger's. A session limit is an
+ * ops control inside a credential, never a security boundary (the header-read site holds the
+ * full sentence), so the marker fails OPEN: unreadable, the halt does not bite.
+ *
  * <h2>Throttle holds once, then a FRESH attempt decides</h2>
  * A reported wait within the platform bound ({@link RateLimitProperties#getThrottleMaxHoldMillis})
  * means {@link #settleHold hold}, then re-run the WHOLE reservation - nothing was reserved
@@ -88,7 +97,9 @@ public class LimitRuleEngine {
     static final String WARNED = "illg.limits.warned";
     static final String THROTTLED = "illg.limits.throttled";
     static final String DEGRADED = "illg.limits.degraded";
+    static final String SESSION_HALTED = "illg.limits.session_halted";
     static final String KEY_PREFIX = "limitrule:";
+    static final String HALT_PREFIX = "sessionhalt:";
 
     /** How long a cost bucket outlives its period: generous against late reconciliation
      *  (which arrives in seconds to minutes), cheap to hold. */
@@ -105,6 +116,8 @@ public class LimitRuleEngine {
     private final PlatformCeilingRules platformCeiling;
     private final DefaultKeyCeilingRules defaultKeyCeiling;
     private volatile RedisScript<Long> costScript;
+    private volatile RedisScript<Long> haltSetScript;
+    private volatile RedisScript<Long> haltCheckScript;
     @SuppressWarnings("rawtypes")
     private volatile RedisScript<java.util.List> reserveScript;
 
@@ -151,6 +164,7 @@ public class LimitRuleEngine {
         private String pendingDegradeTo;      // a crossed degrade rule's named target
         private java.util.UUID pendingDegradeRuleId;
         private boolean degradeExhausted;     // a second-hop degrade crossed: refused, disclosed
+        private String sessionHaltKey;        // (credential, session) - where a halt would live
 
         private Count() {
         }
@@ -273,10 +287,11 @@ public class LimitRuleEngine {
         final java.util.UUID ruleId;
         final String gateFlag;
         final String degradeTo;
+        final long haltMillis;
         Acquisition acquisition;
 
         Tracked(CounterKey ruleKey, Limit limit, String metric, String level,
-                java.util.UUID ruleId, String gateFlag, String degradeTo) {
+                java.util.UUID ruleId, String gateFlag, String degradeTo, long haltMillis) {
             this.ruleKey = ruleKey;
             this.limit = limit;
             this.metric = metric;
@@ -284,6 +299,7 @@ public class LimitRuleEngine {
             this.ruleId = ruleId;
             this.gateFlag = gateFlag;
             this.degradeTo = degradeTo;
+            this.haltMillis = haltMillis;
         }
     }
 
@@ -297,12 +313,13 @@ public class LimitRuleEngine {
         final java.util.UUID ruleId;
         final String gateFlag;
         final String degradeTo;
+        final long haltMillis;
         long reservedMicros;
         boolean reserved;
 
         TrackedCost(String ruleKey, io.illg.gateway.core.limit.CalendarBucket bucket,
                     String level, long budgetMicros, java.util.UUID ruleId, String gateFlag,
-                    String degradeTo) {
+                    String degradeTo, long haltMillis) {
             this.ruleKey = ruleKey;
             this.bucket = bucket;
             this.level = level;
@@ -310,6 +327,7 @@ public class LimitRuleEngine {
             this.ruleId = ruleId;
             this.gateFlag = gateFlag;
             this.degradeTo = degradeTo;
+            this.haltMillis = haltMillis;
         }
     }
 
@@ -335,20 +353,30 @@ public class LimitRuleEngine {
      */
     public Count attempt(IdentityBundle bundle, ScopePath path,
                          long estimatedTokens, BigDecimal estimatedCost, String resolvedModel) {
-        return attempt(bundle, path, estimatedTokens, estimatedCost, resolvedModel, null);
+        return attempt(bundle, path, estimatedTokens, estimatedCost, resolvedModel, null, null);
     }
 
-    /**
-     * The RE-ENTERED decision after a degrade: {@code spentDegradeRule} is the rule whose
-     * crossing caused this attempt. Its counter rides as count-only - it counts on (the
-     * substitute's spend still accrues to the budget that redirected it), it fires never (the
-     * substitution IS its enforcement). Any OTHER degrade rule crossing here is a SECOND HOP:
-     * the hop is spent, so the request refuses rather than serving past a crossed number -
-     * {@link Count#degradeExhausted()} carries the why.
-     */
+    /** The degrade re-entry shape without a session (engine tests); the controller always
+     *  passes the session through - a re-entered substitute is still the same session. */
     public Count attempt(IdentityBundle bundle, ScopePath path,
                          long estimatedTokens, BigDecimal estimatedCost, String resolvedModel,
                          java.util.UUID spentDegradeRule) {
+        return attempt(bundle, path, estimatedTokens, estimatedCost, resolvedModel,
+                spentDegradeRule, null);
+    }
+
+    /**
+     * The full decision. {@code spentDegradeRule} is the degrade rule whose crossing caused a
+     * re-entered attempt: its counter rides as count-only - it counts on (the substitute's
+     * spend still accrues to the budget that redirected it), it fires never (the substitution
+     * IS its enforcement); any OTHER degrade rule crossing on a re-entry is a SECOND HOP and
+     * refuses ({@link Count#degradeExhausted()}). {@code sessionId} is the caller-declared
+     * session: a standing halt against it refuses BEFORE any counter is touched (a halted
+     * session burns nothing), and a HALT_SESSION rule crossing writes the halt marker.
+     */
+    public Count attempt(IdentityBundle bundle, ScopePath path,
+                         long estimatedTokens, BigDecimal estimatedCost, String resolvedModel,
+                         java.util.UUID spentDegradeRule, String sessionId) {
         Count count = new Count();
         count.estimatedTokens = estimatedTokens;
         count.estimatedCost = estimatedCost;
@@ -358,7 +386,17 @@ public class LimitRuleEngine {
             if (tokenBucket() == null || executor == null || bundle == null || path == null) {
                 return count;
             }
-            for (LimitCounter counter : resolveFor(bundle, path, resolvedModel)) {
+            if (sessionId != null) {
+                count.sessionHaltKey = haltKey(bundle, sessionId);
+                long remaining = haltRemaining(executor, count.sessionHaltKey);
+                if (remaining > 0) {
+                    count.wouldRefuse = "session:key";
+                    count.retryAfterMillis = remaining;   // the honest hint: when the halt ends
+                    meters.counter(WOULD_REFUSE, "metric", "session", "level", "key").increment();
+                    return count;
+                }
+            }
+            for (LimitCounter counter : resolveFor(bundle, path, resolvedModel, sessionId)) {
                 if (counter.identity().amount() == LimitAmount.COST) {
                     TrackedCost cost = trackCost(counter, bundle, spentDegradeRule);
                     if (cost != null && estimatedCost != null) {
@@ -486,6 +524,22 @@ public class LimitRuleEngine {
             return;
         }
         long ranOut = result.get(0);
+        if (ranOut != 0) {
+            // A refusing HALT_SESSION counter halts the session: the marker persists the
+            // refusal against (credential, session) for the rule's duration, and the retry
+            // hint tells the caller when it ends. Written only when a session was carried -
+            // an unqualified halt rule crossing sessionless traffic is a plain refusal with
+            // nothing to halt.
+            Object refusedEntry = entries.get((int) (ranOut - 1));
+            long haltMillis = refusedEntry instanceof Tracked t ? t.haltMillis
+                    : refusedEntry instanceof TrackedCost c ? c.haltMillis : 0;
+            if (haltMillis > 0 && count.sessionHaltKey != null) {
+                haltSession(executor, count.sessionHaltKey, haltMillis);
+                count.retryAfterMillis = haltMillis;
+                String[] parts = labels.get((int) (ranOut - 1)).split(":", 2);
+                meters.counter(SESSION_HALTED, "metric", parts[0], "level", parts[1]).increment();
+            }
+        }
         // The tightest remaining per metric, computed in the same atomic pass that decided -
         // -1 (no counter of that metric) maps to MAX, which the header emitters suppress.
         count.rpmRemaining = result.get(1) < 0 ? Long.MAX_VALUE : result.get(1);
@@ -591,7 +645,7 @@ public class LimitRuleEngine {
      *  rules join ONLY for the anonymous bundle - a null key id is the anonymous consumer's
      *  marker; an authenticated key never meets them. */
     protected List<LimitCounter> resolveFor(IdentityBundle bundle, ScopePath path,
-                                            String resolvedModel) {
+                                            String resolvedModel, String sessionId) {
         List<LimitRule> appended = platformCeiling.rules();
         if (bundle.keyId() == null && !defaultKeyCeiling.rules().isEmpty()) {
             List<LimitRule> both = new ArrayList<>(appended.size() + defaultKeyCeiling.rules().size());
@@ -599,7 +653,8 @@ public class LimitRuleEngine {
             both.addAll(defaultKeyCeiling.rules());
             appended = both;
         }
-        return LimitResolver.resolve(path, attributesOf(bundle, resolvedModel), snapshot::rulesAt, appended);
+        return LimitResolver.resolve(path, attributesOf(bundle, resolvedModel, sessionId),
+                snapshot::rulesAt, appended);
     }
 
     private Tracked track(LimitCounter counter, IdentityBundle bundle, java.util.UUID spent) {
@@ -618,22 +673,70 @@ public class LimitRuleEngine {
                 new CounterKey(KEY_PREFIX + counter.ruleId(),
                         qualifierOf(counter.identity().countByResolved()), CounterKey.UNQUALIFIED),
                 new Limit(counter.budget().longValue(), windowMillis),
-                metric, level, counter.ruleId(), gateFlagOf(counter, spent), counter.degradeTo());
+                metric, level, counter.ruleId(), gateFlagOf(counter, spent), counter.degradeTo(),
+                haltMillisOf(counter));
+    }
+
+    private static long haltMillisOf(LimitCounter counter) {
+        return counter.action() == LimitAction.HALT_SESSION
+                ? counter.actionDuration().toMillis()   // required at construction, never null
+                : 0;
     }
 
     /** THE LINE between the rungs, drawn once - the script's four-valued channel: BLOCK refuses
      *  at its number, DEGRADE reports that it crossed (the substitute re-enters the decision),
-     *  THROTTLE reports its time-to-room, WARN counts and emits. The SPENT degrade rule - the
-     *  one whose crossing caused a re-entered attempt - rides as count-only: it counts on, it
-     *  fires never; the substitution is its enforcement. HALT_SESSION cannot reach here - the
-     *  write path and the snapshot load refuse it by name. */
+     *  THROTTLE reports its time-to-room, WARN counts and emits. HALT_SESSION rides '1' - at
+     *  the script it refuses exactly as a block does; what persists is the MARKER, written by
+     *  the engine when the refusing counter carries a halt duration. The SPENT degrade rule -
+     *  the one whose crossing caused a re-entered attempt - rides as count-only: it counts on,
+     *  it fires never; the substitution is its enforcement. */
     private static String gateFlagOf(LimitCounter counter, java.util.UUID spent) {
         return switch (counter.action()) {
-            case BLOCK -> "1";
+            case BLOCK, HALT_SESSION -> "1";
             case THROTTLE -> "t";
             case DEGRADE -> counter.ruleId().equals(spent) ? "0" : "d";
-            default -> "0";
+            case WARN -> "0";
         };
+    }
+
+    /** THE HAZARD BOUND HERE: callers CHOOSE their session values, so two unrelated callers can
+     *  send the same one - the marker is scoped to the CREDENTIAL, or one caller halting their
+     *  session would halt a stranger's. The anonymous consumer is one credential. */
+    private static String haltKey(IdentityBundle bundle, String sessionId) {
+        return HALT_PREFIX
+                + (bundle.keyId() == null ? "anon" : bundle.keyId().toString())
+                + ":" + sessionId;
+    }
+
+    /** The standing halt against this (credential, session), as REMAINING millis - or zero.
+     *  If the marker cannot be read, the halt DOES NOT BITE - deliberately, not an oversight:
+     *  a session limit is an ops control inside a credential, never a security boundary, so
+     *  its failure posture is open like the rate side's, never closed like the budget's. */
+    private long haltRemaining(RedisScriptExecutor executor, String key) {
+        try {
+            if (haltCheckScript == null) {
+                haltCheckScript = executor.longScript("lua/session_halt_check.lua");
+            }
+            Long remaining = executor.evalLong(haltCheckScript, List.of(key));
+            return remaining == null ? 0 : Math.max(0, remaining);
+        } catch (Throwable t) {
+            meters.counter(ERRORS, "stage", "halt-check").increment();
+            return 0;
+        }
+    }
+
+    /** Persist the halt: a refusal that outlives its request, for exactly the rule's duration.
+     *  A write failure leaves the crossing refusal standing and the halt unpersisted - the same
+     *  ops-control posture as the check. */
+    private void haltSession(RedisScriptExecutor executor, String key, long ttlMillis) {
+        try {
+            if (haltSetScript == null) {
+                haltSetScript = executor.longScript("lua/session_halt_set.lua");
+            }
+            executor.evalLong(haltSetScript, List.of(key), Long.toString(ttlMillis));
+        } catch (Throwable t) {
+            meters.counter(ERRORS, "stage", "halt-set").increment();
+        }
     }
 
     /** A COST rule joins only with a CALENDAR window - the only kind projected or synthesized. */
@@ -653,11 +756,14 @@ public class LimitRuleEngine {
         return new TrackedCost(
                 KEY_PREFIX + counter.ruleId() + qualifierSegment + ":" + bucket.id(),
                 bucket, level, toMicros(counter.budget()), counter.ruleId(),
-                gateFlagOf(counter, spent), counter.degradeTo());
+                gateFlagOf(counter, spent), counter.degradeTo(), haltMillisOf(counter));
     }
 
     private static String levelOf(LimitCounter counter, IdentityBundle bundle) {
         Map<LimitAttribute, String> countBy = counter.identity().countByResolved();
+        if (countBy.containsKey(LimitAttribute.SESSION)) {
+            return "session";   // most specific: a (credential, session) counter is per-session
+        }
         if (countBy.containsKey(LimitAttribute.PRINCIPAL)) {
             return "user";
         }
@@ -702,7 +808,8 @@ public class LimitRuleEngine {
         return registry == null ? null : registry.get(TokenBucketStrategy.NAME);
     }
 
-    private static Map<LimitAttribute, String> attributesOf(IdentityBundle bundle, String resolvedModel) {
+    private static Map<LimitAttribute, String> attributesOf(IdentityBundle bundle,
+                                                            String resolvedModel, String sessionId) {
         Map<LimitAttribute, String> attrs = new java.util.LinkedHashMap<>();
         if (bundle.userId() != null) {
             attrs.put(LimitAttribute.PRINCIPAL, bundle.userId().toString());
@@ -712,6 +819,10 @@ public class LimitRuleEngine {
         }
         if (resolvedModel != null) {
             attrs.put(LimitAttribute.MODEL, resolvedModel);   // the RESOLVED id, never the requested name
+        }
+        if (sessionId != null) {
+            // caller-declared: absent, session rules do not govern (the absent-attribute ruling)
+            attrs.put(LimitAttribute.SESSION, sessionId);
         }
         return attrs;
     }

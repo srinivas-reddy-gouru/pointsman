@@ -176,6 +176,18 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
                 LimitAction.DEGRADE, LimitAttribute.SCOPE, null, target);
     }
 
+    /** A rule that HALTS THE SESSION at its number. Counts by (CREDENTIAL, SESSION), not by
+     *  session alone: callers choose their session values, and a bare per-session counter at a
+     *  shared scope would pool strangers' traffic under whichever ids collide - the same hazard
+     *  the credential-scoped marker exists for, one layer down. */
+    private LimitRule haltRule(String budget, java.time.Duration halt) {
+        return new LimitRule(UUID.nameUUIDFromBytes(("halt-rule-" + orgId).getBytes()), orgScope,
+                Map.of(), List.of(LimitAttribute.CREDENTIAL, LimitAttribute.SESSION),
+                LimitAmount.REQUESTS, new BigDecimal(budget),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.HALT_SESSION, LimitAttribute.SESSION, halt);
+    }
+
     /** A rule that WARNS at its number: counts and emits, never refuses. */
     private LimitRule warnRule(String budget) {
         return new LimitRule(UUID.nameUUIDFromBytes(("warn-rule-" + orgId).getBytes()),
@@ -805,6 +817,94 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         assertThat(reentry.wouldRefuse())
                 .as("refused rather than served past a crossed number").isEqualTo("rpm:org");
         assertThat(reentry.degradeExhausted()).as("the disclosure's why").isTrue();
+    }
+
+    @Test
+    @DisplayName("A SESSION CROSSING ITS BUDGET IS HALTED: the crossing refuses, and the halt outlives it - a later request refuses under EVERY budget")
+    void sessionCrossingItsBudgetIsHalted() {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(
+                haltRule("2", java.time.Duration.ofMinutes(10))));
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        IdentityBundle bundle = bundle(100, 10_000);
+
+        assertThat(engine.attempt(bundle, orgPath, 0, null, null, null, "s-agent").wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, orgPath, 0, null, null, null, "s-agent").wouldRefuse()).isNull();
+
+        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, null, null, null, "s-agent");
+        assertThat(third.wouldRefuse())
+                .as("the session's own budget refuses at its number").isEqualTo("rpm:session");
+        assertThat(third.retryAfterMillis())
+                .as("the crossing's hint: the FULL halt just written").isEqualTo(600_000);
+
+        // THE HALT OUTLIVES ITS REQUEST: with no rules at all - under every budget - the
+        // marker alone refuses, and the hint is the REMAINING halt
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of());
+        LimitRuleEngine.Count fourth = engine.attempt(bundle, orgPath, 0, null, null, null, "s-agent");
+        assertThat(fourth.wouldRefuse())
+                .as("the persisted refusal bites first - the do-not-persist mutation must "
+                        + "redden this").isEqualTo("session:key");
+        assertThat(fourth.retryAfterMillis()).isGreaterThan(0).isLessThanOrEqualTo(600_000);
+        assertThat(meters.counter(LimitRuleEngine.SESSION_HALTED, "metric", "rpm",
+                "level", "session").count()).isEqualTo(1.0);
+    }
+
+    @Test
+    @DisplayName("A DIFFERENT CALLER SENDING THE SAME SESSION VALUE IS UNAFFECTED - and the same caller's other sessions proceed")
+    void differentCallerSameSessionValueIsUnaffected() {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(
+                haltRule("2", java.time.Duration.ofMinutes(10))));
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        IdentityBundle caller = bundle(100, 10_000);
+        for (int i = 0; i < 3; i++) {
+            engine.attempt(caller, orgPath, 0, null, null, null, "s-shared");   // 3rd halts s-shared
+        }
+
+        // callers CHOOSE their session values: a stranger picking the same one must not
+        // inherit the halt - the marker is credential-scoped, and the mutation dropping the
+        // credential from its key must redden this
+        IdentityBundle stranger = TestBundles.bundle(UUID.randomUUID(), true, orgId, null, null,
+                Limits.NONE, Limits.NONE, Limits.NONE, new Limits(null), List.of());
+        assertThat(engine.attempt(stranger, orgPath, 0, null, null, null, "s-shared").wouldRefuse())
+                .as("same session value, different credential: unaffected").isNull();
+
+        // and the halted caller's OTHER sessions proceed - the halt is per session, not per key
+        assertThat(engine.attempt(caller, orgPath, 0, null, null, null, "s-other").wouldRefuse())
+                .as("a different session of the same caller proceeds").isNull();
+    }
+
+    @Test
+    @DisplayName("THE HALT EXPIRES after the rule's duration - required at construction, so every halt has an end")
+    void haltExpiresAfterTheRulesDuration() throws InterruptedException {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(
+                haltRule("2", java.time.Duration.ofMillis(200))));
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        IdentityBundle bundle = bundle(100, 10_000);
+        for (int i = 0; i < 3; i++) {
+            engine.attempt(bundle, orgPath, 0, null, null, null, "s-brief");   // halted for 200ms
+        }
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of());
+        assertThat(engine.attempt(bundle, orgPath, 0, null, null, null, "s-brief").wouldRefuse())
+                .as("inside the duration the halt stands").isEqualTo("session:key");
+
+        Thread.sleep(600);   // comfortably past the marker's real-time TTL
+        assertThat(engine.attempt(bundle, orgPath, 0, null, null, null, "s-brief").wouldRefuse())
+                .as("the halt ended when the rule said it would").isNull();
+    }
+
+    @Test
+    @DisplayName("NO SESSION HEADER, NO SESSION GOVERNANCE: the absent-attribute ruling holds - session rules skip sessionless traffic")
+    void noSessionHeaderIsNotGovernedBySessionRules() {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(
+                haltRule("2", java.time.Duration.ofMinutes(10))));
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        IdentityBundle bundle = bundle(100, 10_000);
+
+        for (int i = 0; i < 5; i++) {
+            assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse())
+                    .as("request %d: count_by names an attribute this request does not carry - "
+                            + "the rule is skipped, no invented bucket", i + 1)
+                    .isNull();
+        }
     }
 
     @Test

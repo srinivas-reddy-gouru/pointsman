@@ -78,7 +78,7 @@ class LimitCountingNeverAffectsRequestTest {
             return new LimitRuleEngine(snapshot, props, strategies, redis, meters, clock,
                     platformCeiling, defaultKeyCeiling) {
                 @Override protected List<LimitCounter> resolveFor(IdentityBundle bundle, ScopePath path,
-                                                                  String resolvedModel) {
+                                                                  String resolvedModel, String sessionId) {
                     throw new IllegalStateException("deliberately broken counting");
                 }
             };

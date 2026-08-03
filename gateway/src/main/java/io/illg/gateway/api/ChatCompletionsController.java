@@ -215,6 +215,16 @@ public class ChatCompletionsController {
             // Slice ② (D-S9-1): the ladder directives. NOTE X-Route-Mode ≠ the pre-existing
             // X-Routing-Mode above (smart-routing tier override) — one character apart by ruling;
             // parsed independently, never conflated (V-14 hazard, pinned by test).
+            // A SESSION LIMIT IS AN OPS CONTROL INSIDE A CREDENTIAL, NEVER A SECURITY BOUNDARY.
+            // The session is caller-declared: this one header, mapped to the session attribute
+            // at the decision. A caller can mint fresh identifiers at will, so the credential
+            // remains the boundary - session rules exist for the caller's OWN runaway agents
+            // and loops, not against adversaries; never treat a halt as containment. The
+            // sub-agent contract is documentation, not mechanism: calls made on behalf of the
+            // same task carry the same value, so a runaway agent tree halts as ONE session -
+            // and a caller who mints fresh identifiers escapes the halt, which is the boundary
+            // just stated rather than a defect to fix.
+            @RequestHeader(value = "X-Session-Id", required = false) String sessionHeader,
             @RequestHeader(value = "X-Route-Mode", required = false) String routeModeHeader,
             @RequestHeader(value = "X-Route-Preference", required = false) String routePreferenceHeader,
             @RequestHeader Map<String, String> allHeaders,
@@ -369,7 +379,8 @@ public class ChatCompletionsController {
         // ruling), and per-arm governance belongs to the ladder.
         io.illg.gateway.ratelimit.LimitRuleEngine.Count ruleCount =
                 limitRuleEngine.attempt(bundle, scopePath, estPrompt + estOutput, estCost,
-                        outcome instanceof ResolutionOutcome.Target ? routeKey : null);
+                        outcome instanceof ResolutionOutcome.Target ? routeKey : null,
+                        null, sessionHeader);
         if (ruleCount.degradePending()) {
             // DEGRADE, the fourth rung: THE SUBSTITUTE RE-ENTERS THE DECISION - never a
             // variable swap. The rule's named target goes back through the SAME resolution
@@ -408,7 +419,8 @@ public class ChatCompletionsController {
             request = routeKey.equals(request.model()) ? request : request.withModel(routeKey);
             estCost = costOf(request.model(), estPrompt, estOutput);
             ruleCount = limitRuleEngine.attempt(bundle, scopePath, estPrompt + estOutput, estCost,
-                    substituted instanceof ResolutionOutcome.Target ? routeKey : null, spentRule);
+                    substituted instanceof ResolutionOutcome.Target ? routeKey : null, spentRule,
+                    sessionHeader);   // the substitute is still the same session
             // DISCLOSURE IS MANDATORY - a silent substitution is a lie about what served. The
             // header names the fall; the resolution disclosure re-emits so X-Resolved-Model
             // tells the truth about what serves now.
@@ -421,16 +433,21 @@ public class ChatCompletionsController {
         final PipelineContext pipeline = new PipelineContext(snapshot, allowSet, requirements, outcome);
         String ruleRefusal = ruleCount.wouldRefuse();
         if (ruleRefusal != null
-                && (ruleRefusal.startsWith("rpm:") || ruleRefusal.startsWith("tpm:"))) {
+                && (ruleRefusal.startsWith("rpm:") || ruleRefusal.startsWith("tpm:")
+                        || ruleRefusal.startsWith("session:"))) {
             // The refusal rides the same exception through the same handler the column path
             // used, so its shape survives the columns. An rpm refusal suppresses the tokens
             // header (the column never emitted it there); a tpm refusal carries the requests
-            // remaining - the deciding counters' own numbers.
+            // remaining - the deciding counters' own numbers. A "session:" refusal is a
+            // STANDING HALT (or the crossing that wrote one): its retry hint is the remaining
+            // halt, so the caller learns when it ends rather than guessing. Zero hint keeps
+            // the handler's jittered default - byte-identical for every plain refusal.
             String[] refused = ruleRefusal.split(":", 2);
             boolean rpmFired = "rpm".equals(refused[0]);
             throw new RateLimitDeniedException(refused[0], refused[1],
                     rpmFired ? 0 : ruleCount.rpmRemaining(),
-                    rpmFired ? Long.MAX_VALUE : 0);
+                    rpmFired ? Long.MAX_VALUE : 0,
+                    ruleCount.retryAfterMillis());
         }
         if (bundle != null) {
             ConcurrencyDimension concurrency = concurrencyDimension.getIfAvailable();

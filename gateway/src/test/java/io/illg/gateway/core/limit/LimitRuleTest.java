@@ -188,6 +188,19 @@ class LimitRuleTest {
                 .doesNotThrowAnyException();
     }
 
+    @Test
+    @DisplayName("a HALT_SESSION rule without a duration is refused - an unbounded halt keyed to a caller-chosen identifier has no owner")
+    void haltSessionRequiresADuration() {
+        assertThatThrownBy(() -> rule(new BigDecimal("10"), rolling(), LimitAction.HALT_SESSION, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("HALT_SESSION")
+                .hasMessageContaining("action_duration");
+        // with its duration it constructs (the persisting-actions loop above proves it too)
+        assertThatCode(() -> rule(new BigDecimal("10"), rolling(), LimitAction.HALT_SESSION,
+                Duration.ofMinutes(30)))
+                .doesNotThrowAnyException();
+    }
+
     // ── the rejections found while building, reported and pinned ──────────────
 
     @Test

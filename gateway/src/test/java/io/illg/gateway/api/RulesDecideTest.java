@@ -428,6 +428,64 @@ class RulesDecideTest {
     }
 
     @Test
+    @DisplayName("A SESSION CAN BE HALTED, END TO END: the crossing 429s with the halt as its hint, the halt outlives the crossing, and sessionless traffic is untouched")
+    void aSessionCanBeHaltedEndToEnd() {
+        var org = admin.createOrganization("org-" + UUID.randomUUID(),
+                IdentityAdminService.LimitSpec.NONE);
+        var issued = admin.issueKey(new IdentityAdminService.KeySpec("halt-key", null, null,
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+        // engine-only row (the admin surface for qualified rules is the same separate work):
+        // per (credential, session), 2 requests, then the session halts for 10 minutes
+        ruleRepo.save(io.illg.gateway.core.store.LimitRuleEntity.fromDomain(
+                new io.illg.gateway.core.limit.LimitRule(
+                        UUID.nameUUIDFromBytes(("halt-pin-" + org.getId()).getBytes()),
+                        Derivation.orgScopeId(org.getId()), Map.of(),
+                        List.of(io.illg.gateway.core.limit.LimitAttribute.CREDENTIAL,
+                                io.illg.gateway.core.limit.LimitAttribute.SESSION),
+                        io.illg.gateway.core.limit.LimitAmount.REQUESTS, new BigDecimal(2),
+                        new io.illg.gateway.core.limit.LimitWindow(
+                                io.illg.gateway.core.limit.LimitWindow.Kind.ROLLING, 1,
+                                io.illg.gateway.core.limit.LimitWindow.Unit.MINUTE, null),
+                        io.illg.gateway.core.limit.LimitAction.HALT_SESSION,
+                        io.illg.gateway.core.limit.LimitAttribute.SESSION,
+                        java.time.Duration.ofMinutes(10))));
+        ruleSnapshot.reload();
+
+        assertThat(chatSession(issued.rawKey(), "sess-e2e").getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(chatSession(issued.rawKey(), "sess-e2e").getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<String> crossing = chatSession(issued.rawKey(), "sess-e2e");
+        assertThat(crossing.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(crossing.getHeaders().getFirst("X-RateLimit-Dimension")).isEqualTo("rpm");
+        assertThat(crossing.getHeaders().getFirst("X-RateLimit-Scope")).isEqualTo("session");
+        assertThat(crossing.getHeaders().getFirst(HttpHeaders.RETRY_AFTER))
+                .as("the crossing's hint is the FULL halt: when it ends, not a jittered guess")
+                .isEqualTo("600");
+
+        // the halt outlives the crossing: refused by the MARKER, hint = the remaining halt
+        ResponseEntity<String> halted = chatSession(issued.rawKey(), "sess-e2e");
+        assertThat(halted.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(halted.getHeaders().getFirst("X-RateLimit-Dimension")).isEqualTo("session");
+        assertThat(halted.getHeaders().getFirst("X-RateLimit-Scope")).isEqualTo("key");
+        assertThat(Long.parseLong(halted.getHeaders().getFirst(HttpHeaders.RETRY_AFTER)))
+                .isGreaterThan(0).isLessThanOrEqualTo(600);
+
+        // no session header, no session governance: the same key proceeds freely
+        assertThat(chat(issued.rawKey()).getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    private ResponseEntity<String> chatSession(String key, String sessionId) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(key);
+        headers.set("X-Session-Id", sessionId);
+        return rest.postForEntity("http://localhost:" + port + "/v1/chat/completions",
+                new HttpEntity<>(Map.of("model", "m-decide",
+                        "messages", List.of(Map.of("role", "user", "content", "hi"))), headers),
+                String.class);
+    }
+
+    @Test
     @DisplayName("the budget gate decides from the rules too: a tightened cost rule refuses 402 where the column's budget would admit")
     void tightenedCostRuleRefusesWhereColumnWouldAdmit() {
         String key = keyWithTightenedOrgRule(

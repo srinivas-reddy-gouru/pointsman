@@ -147,5 +147,12 @@ public record LimitRule(UUID id,
             throw new IllegalArgumentException("degrade_to is only meaningful on DEGRADE - on "
                     + action + " it would be stored and never honoured");
         }
+        // A halt persists against a CALLER-CHOSEN identifier, so its lifetime must be said:
+        // an unbounded halt keyed to a cooperative value is a footgun with no owner.
+        if (action == LimitAction.HALT_SESSION && actionDuration == null) {
+            throw new IllegalArgumentException("a HALT_SESSION rule requires an action_duration "
+                    + "- how long the halt persists; an unbounded halt keyed to a caller-chosen "
+                    + "identifier has no owner");
+        }
     }
 }

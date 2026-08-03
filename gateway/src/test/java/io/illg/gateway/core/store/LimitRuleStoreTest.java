@@ -53,7 +53,6 @@ class LimitRuleStoreTest {
     }
 
     @Autowired LimitRuleRepository repo;
-    @Autowired jakarta.persistence.EntityManager em;
 
     @Test
     @DisplayName("a rule survives real Postgres unchanged - JSON text, NUMERIC(20,6), anchor halves and all")
@@ -96,30 +95,6 @@ class LimitRuleStoreTest {
                 .isEqualTo(new BigDecimal("0.000001"));
     }
 
-    @Test
-    @DisplayName("a row storing an unimplemented action REFUSES STARTUP, naming it - the boot guard degrades on unreadable, never on unenforceable")
-    void unimplementedActionRowRefusesStartup() {
-        // such a row cannot arrive through the write path (fromDomain refuses) - hand-insert it,
-        // (HALT_SESSION - the one action still behind its ruling)
-        // the hand-edited-row case the load-through-the-constructor guard exists for
-        em.createNativeQuery("insert into limit_rules (id, scope_id, applies_when, count_by, "
-                        + "amount, budget, window_kind, window_count, window_unit, action, "
-                        + "action_applies_to) values (:id, :scope, '{}', '[]', 'REQUESTS', 10, "
-                        + "'ROLLING', 1, 'MINUTE', 'HALT_SESSION', 'SCOPE')")
-                .setParameter("id", UUID.randomUUID())
-                .setParameter("scope", UUID.randomUUID())
-                .executeUpdate();
-
-        LimitRuleSnapshot snapshot = new LimitRuleSnapshot(repo);
-        org.assertj.core.api.Assertions.assertThatThrownBy(snapshot::reload)
-                .as("a reload refuses the row by name")
-                .isInstanceOf(LimitRuleSnapshot.UnimplementedActionException.class)
-                .hasMessageContaining("HALT_SESSION")
-                .hasMessageContaining("not yet implemented");
-        org.assertj.core.api.Assertions.assertThatThrownBy(snapshot::initialLoad)
-                .as("STARTUP refuses too - the mutation that lets boot treat it as BLOCK must "
-                        + "redden this")
-                .isInstanceOf(LimitRuleSnapshot.UnimplementedActionException.class)
-                .hasMessageContaining("HALT_SESSION");
-    }
+    // (The unimplemented-action startup-refusal pin retired with the ladder's last rung:
+    // every stored action is honoured, so the refusal it guarded no longer exists.)
 }
