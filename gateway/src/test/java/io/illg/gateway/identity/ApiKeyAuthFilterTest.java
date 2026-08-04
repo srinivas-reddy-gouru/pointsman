@@ -34,6 +34,19 @@ class ApiKeyAuthFilterTest {
     @AfterEach
     void clearContext() {
         SecurityContextHolder.clearContext();
+        // The filter writes the tenant namespace into the MDC; in production the outer
+        // RequestCorrelationFilter clears the MDC in its finally, but a direct doFilter has no
+        // outer filter — without this, the tenant UUID survives on the shared surefire worker
+        // thread and any later class in the JVM that reads the MDC tenant sees it.
+        org.slf4j.MDC.clear();
+        // THE PIN: the worker thread leaves every test with an EMPTY context map, asserted here
+        // rather than inferred from the next class passing. The victim now sets its own tenant,
+        // so without this assertion nothing reddens if the clear above quietly goes away — the
+        // leak would return silently for whichever class finds it next.
+        // Mutation: delete the clear() and this reddens on every test where the filter attached.
+        assertThat(org.slf4j.MDC.getCopyOfContextMap())
+                .as("MDC must be empty when this class releases the worker thread")
+                .isNullOrEmpty();
     }
 
     private ApiKeyAuthFilter filter(boolean requireKey, IdentityBundle anon) {

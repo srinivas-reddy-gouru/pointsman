@@ -61,6 +61,19 @@ class BanditOutcomeCorrelationTest {
     private static final String ARM_A = "openai:gpt-4o-mini";
     private static final String ARM_B = "anthropic:claude-haiku-4-5";
 
+    @org.junit.jupiter.api.BeforeEach
+    void tenantInMdc() {
+        // The router derives the sampling key's tenant from the MDC (as production's filters set
+        // it); a bare fixture must set it explicitly — the "_anon:chat" assertions below must not
+        // depend on the worker thread's MDC being clean when a prior class ran on it.
+        org.slf4j.MDC.put(io.illg.gateway.observability.RequestCorrelationFilter.MDC_TENANT_ID, "_anon");
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void clearMdc() {
+        org.slf4j.MDC.clear();
+    }
+
     @Mock io.illg.gateway.routing.LlmProvider openAiProvider;
     @Mock io.illg.gateway.routing.LlmProvider anthropicProvider;
 
