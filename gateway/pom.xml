@@ -31,6 +31,19 @@
              gateway-wide. This replaced Jedis, whose default pool (8 conns, INFINITE checkout
              wait) wedged request virtual threads en masse under load (docs/perf-baseline.md). -->
         <lettuce.version>6.8.1.RELEASE</lettuce.version>
+        <!-- THE FORKING LEVER, MEASURED AND DECLINED ON THIS MACHINE (2026-08-03). The suite
+             was fully serial (wall 13:54 = sum of class times, 856.5s). At forkCount=2 the wall
+             came back FLAT (14:11) while the sum of class times nearly DOUBLED (1582.6s): the
+             two JVMs contended - the Docker VM behind Testcontainers has 2 CPUs / ~2GB, so
+             concurrent container classes throttle each other, and every shared Spring context
+             boots once PER FORK. forkCount=4 was skipped on that curve: strictly more of the
+             same contention. The redistribution also exposed an ORDER-DEPENDENT class
+             (BanditOutcomeCorrelationTest expects the anonymous tenant and inherits a real
+             tenant id from whichever class precedes it in a reused context - it passes 4/4
+             alone), reported rather than worked around. Default stays 1 (serial); the property
+             exists so a machine with a real Docker allocation can re-measure with
+             -Dsurefire.forkCount=N without touching the pom. -->
+        <surefire.forkCount>1</surefire.forkCount>
         <java.version>21</java.version>
         <spring-ai.version>1.1.0</spring-ai.version>
         <!-- The logback→OTel LOGS bridge (the third signal). NOT managed by the Boot BOM —
@@ -289,6 +302,12 @@
                          (JUnit @Tag("hardening")) are gated OUT of the inner loop and run with -Phardening.
                          No existing test carries the tag, so this is a no-op for the current suite. -->
                     <excludedGroups>hardening</excludedGroups>
+                    <!-- Class-level parallelism seam (see the surefire.forkCount property for
+                         the measurement that keeps the default at 1). N persistent JVMs,
+                         classes distributed; context caches and Testcontainers are per-JVM.
+                         Surefire configuration is a hazard surface: tier 3. -->
+                    <forkCount>${surefire.forkCount}</forkCount>
+                    <reuseForks>true</reuseForks>
                 </configuration>
             </plugin>
         </plugins>
