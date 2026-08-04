@@ -1,0 +1,4 @@
+# Registered for every Spring test in the estate: closes unreusable (per-class-backend)
+# contexts at class end, while their containers/stubs are still alive. See the listener's
+# javadoc for why caching those contexts costs everything and buys nothing.
+org.springframework.test.context.TestExecutionListener=io.illg.gateway.UniqueContextCloseListener
