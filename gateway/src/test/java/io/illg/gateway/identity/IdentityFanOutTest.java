@@ -75,7 +75,7 @@ class IdentityFanOutTest {
     @Autowired io.illg.gateway.tenancy.UsageEventRepository usageEvents;
     @Autowired io.illg.gateway.tenancy.AdminAuditEventRepository auditEvents;
 
-    private final ApiKeyFactory keyFactory = new ApiKeyFactory();
+    private final ApiKeyFactory keyFactory = new ApiKeyFactory("test-pepper", new KeyFormat("test"));
     private final JsonMapper json = JsonMapper.builder().addModule(new ParameterNamesModule()).build();
 
     private LettuceConnectionFactory redisFactory;

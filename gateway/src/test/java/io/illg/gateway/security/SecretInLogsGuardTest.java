@@ -29,7 +29,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Tag("security-guard")
 class SecretInLogsGuardTest {
 
-    private static final String SECRET = "sk-illg-deadbeefdeadbeefdeadbeefdeadbeef";
+    private static final String SECRET = "illg_live_deadbeef_deadbeefdeadbeefdeadbeefdeadbeefcafebabe";
 
     private final ProviderCallLogger logger = new ProviderCallLogger();
     private Logger auditLogger;

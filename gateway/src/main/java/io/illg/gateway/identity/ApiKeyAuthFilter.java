@@ -52,15 +52,18 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
     private final boolean requireKey;
     private final IdentityBundle anonymousIdentity;   // used only when requireKey == false
     private final io.illg.gateway.observability.GatewayTracing tracing;
+    private final KeyFormat keyFormat;                // format refusals happen HERE, before any lookup
 
     public ApiKeyAuthFilter(IdentityResolver resolver, ObjectMapper objectMapper,
                             boolean requireKey, IdentityBundle anonymousIdentity,
-                            io.illg.gateway.observability.GatewayTracing tracing) {
+                            io.illg.gateway.observability.GatewayTracing tracing,
+                            KeyFormat keyFormat) {
         this.resolver = resolver;
         this.objectMapper = objectMapper;
         this.requireKey = requireKey;
         this.anonymousIdentity = anonymousIdentity;
         this.tracing = tracing;
+        this.keyFormat = keyFormat;
     }
 
     @Override
@@ -84,12 +87,40 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
                     io.illg.gateway.observability.GatewayTracing.tag(span, "illg.auth.outcome", "rejected_missing_key");
                     writeErrorUnchecked(response, HttpStatus.UNAUTHORIZED, "authentication_error",
                             io.illg.gateway.exception.ErrorCodes.INVALID_API_KEY,
-                            "Missing API key. Provide a key as 'Authorization: Bearer sk-illg-...'.");
+                            "Missing API key. Provide a key as 'Authorization: Bearer illg_...'.");
                     return null;
                 }
                 // No-auth mode: keyless traffic runs as the shared anonymous standalone identity.
                 io.illg.gateway.observability.GatewayTracing.tag(span, "illg.auth.outcome", "anonymous");
                 return anonymousIdentity;
+            }
+
+            // ── Present credential — the FORMAT speaks first, before any lookup ──
+            // Malformed shapes and corrupted checksums are refused without touching cache or
+            // database; a wrong-environment key gets a refusal that SAYS WHY, because the holder
+            // of a real key pasted into the wrong configuration deserves the diagnosis.
+            switch (keyFormat.parse(rawKey)) {
+                case KeyFormat.Malformed m -> {
+                    io.illg.gateway.observability.GatewayTracing.tag(span, "illg.auth.outcome", "rejected_malformed_key");
+                    writeErrorUnchecked(response, HttpStatus.UNAUTHORIZED, "authentication_error",
+                            io.illg.gateway.exception.ErrorCodes.INVALID_API_KEY, "Invalid API key.");
+                    return null;
+                }
+                case KeyFormat.BadChecksum b -> {
+                    io.illg.gateway.observability.GatewayTracing.tag(span, "illg.auth.outcome", "rejected_bad_checksum");
+                    writeErrorUnchecked(response, HttpStatus.UNAUTHORIZED, "authentication_error",
+                            io.illg.gateway.exception.ErrorCodes.INVALID_API_KEY, "Invalid API key.");
+                    return null;
+                }
+                case KeyFormat.WrongEnvironment we -> {
+                    io.illg.gateway.observability.GatewayTracing.tag(span, "illg.auth.outcome", "rejected_wrong_environment");
+                    writeErrorUnchecked(response, HttpStatus.UNAUTHORIZED, "authentication_error",
+                            io.illg.gateway.exception.ErrorCodes.INVALID_API_KEY,
+                            "This key is for environment '" + we.keyEnvironment() + "' but this gateway is '"
+                                    + keyFormat.environment() + "'.");
+                    return null;
+                }
+                case KeyFormat.Ok ok -> { /* fall through to resolution */ }
             }
 
             // ── Present credential — resolve ONCE ────────────────────────────────

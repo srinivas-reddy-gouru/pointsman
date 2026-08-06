@@ -101,8 +101,8 @@ class AdminApiIntegrationTest {
                 Map.of("label", "prod-backend", "kind", "service", "allowed_models", List.of("gpt-4o-mini")), Map.class);
         assertThat(keyResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         Map<String, Object> issued = keyResp.getBody();
-        assertThat((String) issued.get("key")).startsWith("sk-illg-");
-        assertThat((String) issued.get("key_prefix")).hasSize(8);
+        assertThat((String) issued.get("key")).startsWith("illg_test_");
+        assertThat((String) issued.get("key_prefix")).hasSize(18).startsWith("illg_test_");   // the credential id, never the secret
         assertThat((String) issued.get("label")).isEqualTo("prod-backend");
         assertThat((List<String>) issued.get("allowed_models")).containsExactly("gpt-4o-mini");
         String keyId = (String) issued.get("id");
@@ -254,7 +254,7 @@ class AdminApiIntegrationTest {
         var rotated = rest.withBasicAuth("ta-rot", "pw")
                 .postForEntity(url("/admin/keys/" + keyId + "/rotate"), Map.of("grace_hours", 1), Map.class);
         assertThat(rotated.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        assertThat((String) rotated.getBody().get("key")).startsWith("sk-illg-");
+        assertThat((String) rotated.getBody().get("key")).startsWith("illg_test_");
         assertThat(rotated.getBody().get("label")).isEqualTo("rotate-me");
         String newKeyId = (String) rotated.getBody().get("id");
         assertThat(newKeyId).isNotEqualTo(keyId);

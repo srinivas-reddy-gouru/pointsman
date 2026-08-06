@@ -41,6 +41,9 @@ illg:
   rollup:
     interval-ms: 3600000
   auth:
+    # Every Spring test context needs A pepper (the factory refuses to start without one) - the
+    # value is meaningless in tests, only its presence and stability within a run matter.
+    pepper: test-pepper-not-a-secret
     # Existing /v1 tests send no key and must keep working as the "_anon" tenant. Auth-specific tests
     # opt back into enforcement with @SpringBootTest(properties = "illg.auth.require-virtual-key=true").
     require-virtual-key: false

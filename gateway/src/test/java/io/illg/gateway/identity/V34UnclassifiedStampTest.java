@@ -37,14 +37,17 @@ class V34UnclassifiedStampTest {
                 .load();
         toV33.migrate();
 
+
         try (Connection c = DriverManager.getConnection(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword());
              Statement s = c.createStatement()) {
             // a key issued in the pre-distinction world: nothing about it claims a kind
             s.execute("insert into api_keys (key_hash, key_prefix) values ('pre-v34-hash', 'sk-illg-')");
 
+            // to V34 exactly: the stamp under test (V35 is the clean break, proven after)
             Flyway.configure()
                     .dataSource(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword())
                     .locations("classpath:db/migration")
+                    .target("34")
                     .load()
                     .migrate();
 
@@ -58,6 +61,19 @@ class V34UnclassifiedStampTest {
                 rs.next();
                 assertThat(rs.getInt(1))
                         .as("the migration must not launder nobody-was-asked into a declaration")
+                        .isZero();
+            }
+
+            // …and V35 is the clean break: migrating to head VOIDS the pre-format key entirely.
+            Flyway.configure()
+                    .dataSource(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword())
+                    .locations("classpath:db/migration")
+                    .load()
+                    .migrate();
+            try (ResultSet rs = s.executeQuery("select count(*) from api_keys")) {
+                rs.next();
+                assertThat(rs.getInt(1))
+                        .as("every key issued before the format change is void - rows deleted, not kept")
                         .isZero();
             }
         }

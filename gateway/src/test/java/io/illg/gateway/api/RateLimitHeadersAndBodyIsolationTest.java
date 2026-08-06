@@ -121,7 +121,8 @@ class RateLimitHeadersAndBodyIsolationTest {
             return Optional.of(io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null, new IdentityBundle.Limits(null), IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of()));
         });
         for (String bearer : List.of("sync-decrement", "stream-headers", "in-primary", "in-fallback", "one-counter")) {
-            seedKeyRules(UUID.nameUUIDFromBytes(bearer.getBytes()));
+            // V35: the wire carries TestTokens.token(name), so the seeded keyId maps the TOKEN
+            seedKeyRules(UUID.nameUUIDFromBytes(io.illg.gateway.identity.TestTokens.token(bearer).getBytes()));
         }
         ruleSnapshot.reload();
 
@@ -242,7 +243,7 @@ class RateLimitHeadersAndBodyIsolationTest {
     private ResponseEntity<String> postChat(String content, String model, boolean stream) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth("one-counter");   // SAME key for all four → same rpm=3 counter
+        headers.setBearerAuth(io.illg.gateway.identity.TestTokens.token("one-counter"));   // SAME key for all four → same rpm=3 counter
         String body = "{\"model\":\"" + model + "\",\"messages\":[{\"role\":\"user\",\"content\":\"" + content + "\"}],"
                 + "\"stream\":" + stream + "}";
         return rest.exchange("http://localhost:" + port + "/v1/chat/completions",
@@ -278,7 +279,7 @@ class RateLimitHeadersAndBodyIsolationTest {
         // within a test still decrements the quota on cache hits.
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth(content);   // unique Bearer per test → unique keyId → independent counter
+        headers.setBearerAuth(io.illg.gateway.identity.TestTokens.token(content));   // unique Bearer per test → unique keyId → independent counter
         String body = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\",\"content\":\"" + content + "\"}],"
                 + "\"stream\":" + stream + "}";
         return rest.exchange("http://localhost:" + port + "/v1/chat/completions",

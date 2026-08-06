@@ -204,7 +204,7 @@ class WorkspaceScopeSecurityTest {
         ResponseEntity<Map> issued = as("member-x").postForEntity(url("/admin/apps/" + wsX + "/keys"),
                 Map.of("label", "member-key", "kind", "service"), Map.class);
         assertThat(issued.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        assertThat((String) issued.getBody().get("key")).startsWith("sk-illg-");
+        assertThat((String) issued.getBody().get("key")).startsWith("illg_test_");
 
         // use: read the workspace + its keys + its member list
         assertThat(as("member-x").getForEntity(url("/admin/apps/" + wsX + "/keys"), Map.class)

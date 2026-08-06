@@ -31,6 +31,13 @@ class ApiKeyAuthFilterTest {
     private final IdentityResolver resolver = mock(IdentityResolver.class);
     private final ObjectMapper json = new ObjectMapper();
 
+    // V35: the filter parses the FORMAT before any lookup, so bearer fixtures must be REAL
+    // tokens of the filter's environment - a mock resolver never sees a malformed one.
+    private static final KeyFormat FORMAT = new KeyFormat("test");
+    private static final ApiKeyFactory FACTORY = new ApiKeyFactory("test-pepper", FORMAT);
+    private static final String VALID_KEY = FACTORY.newKey().rawKey();
+    private static final String OTHER_VALID_KEY = FACTORY.newKey().rawKey();
+
     @AfterEach
     void clearContext() {
         SecurityContextHolder.clearContext();
@@ -51,7 +58,7 @@ class ApiKeyAuthFilterTest {
 
     private ApiKeyAuthFilter filter(boolean requireKey, IdentityBundle anon) {
         return new ApiKeyAuthFilter(resolver, json, requireKey, anon,
-                io.illg.gateway.observability.GatewayTracing.disabled());
+                io.illg.gateway.observability.GatewayTracing.disabled(), new KeyFormat("test"));
     }
 
     private MockHttpServletResponse run(ApiKeyAuthFilter filter, String bearer, MockFilterChain chain)
@@ -72,7 +79,7 @@ class ApiKeyAuthFilterTest {
         when(resolver.resolve(any())).thenThrow(new DataAccessResourceFailureException("Postgres down"));
         MockFilterChain chain = new MockFilterChain();
 
-        MockHttpServletResponse res = run(filter(true, null), "sk-illg-key", chain);
+        MockHttpServletResponse res = run(filter(true, null), VALID_KEY, chain);
 
         assertThat(res.getStatus()).isEqualTo(503);            // infra down → 503, genuinely NOT 401
         assertThat(res.getContentAsString()).contains("service_unavailable");
@@ -84,7 +91,7 @@ class ApiKeyAuthFilterTest {
         when(resolver.resolve(any())).thenReturn(Optional.empty());
         MockFilterChain chain = new MockFilterChain();
 
-        MockHttpServletResponse res = run(filter(true, null), "sk-illg-key", chain);
+        MockHttpServletResponse res = run(filter(true, null), VALID_KEY, chain);
 
         assertThat(res.getStatus()).isEqualTo(401);
         assertThat(res.getContentAsString()).contains("authentication_error");
@@ -96,7 +103,7 @@ class ApiKeyAuthFilterTest {
         when(resolver.resolve(any())).thenReturn(Optional.of(bundle(false)));
         MockFilterChain chain = new MockFilterChain();
 
-        MockHttpServletResponse res = run(filter(true, null), "sk-illg-key", chain);
+        MockHttpServletResponse res = run(filter(true, null), VALID_KEY, chain);
 
         assertThat(res.getStatus()).isEqualTo(401);
         assertThat(chain.getRequest()).isNull();
@@ -110,7 +117,7 @@ class ApiKeyAuthFilterTest {
         when(resolver.resolve(any())).thenReturn(Optional.of(active));
         MockFilterChain chain = new MockFilterChain();
 
-        run(filter(true, null), "sk-illg-key", chain);
+        run(filter(true, null), VALID_KEY, chain);
 
         assertThat(chain.getRequest()).isNotNull();            // proceeded
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
@@ -122,7 +129,7 @@ class ApiKeyAuthFilterTest {
     @Test
     void resolvesExactlyOncePerRequest() throws Exception {
         when(resolver.resolve(any())).thenReturn(Optional.of(bundle(true)));
-        run(filter(true, null), "sk-illg-key", new MockFilterChain());
+        run(filter(true, null), VALID_KEY, new MockFilterChain());
         verify(resolver, times(1)).resolve(any());
     }
 
@@ -158,11 +165,48 @@ class ApiKeyAuthFilterTest {
         when(resolver.resolve(any())).thenReturn(Optional.empty());
         MockFilterChain chain = new MockFilterChain();
 
-        MockHttpServletResponse res = run(filter(false, anonBundle()), "sk-illg-bad", chain);
+        MockHttpServletResponse res = run(filter(false, anonBundle()), OTHER_VALID_KEY, chain);
 
         assertThat(res.getStatus()).isEqualTo(401);
         assertThat(chain.getRequest()).isNull();
         assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+    }
+
+    // ── V35: the format speaks first, before any lookup ─────────────────────────
+
+    @Test
+    void corruptedChecksumIsRefusedBeforeAnyLookup() throws Exception {
+        // flip the last checksum character - shape survives, checksum does not
+        char last = VALID_KEY.charAt(VALID_KEY.length() - 1);
+        String corrupted = VALID_KEY.substring(0, VALID_KEY.length() - 1) + (last == '0' ? '1' : '0');
+        MockFilterChain chain = new MockFilterChain();
+
+        MockHttpServletResponse res = run(filter(true, null), corrupted, chain);
+
+        assertThat(res.getStatus()).isEqualTo(401);
+        assertThat(chain.getRequest()).isNull();
+        verifyNoInteractions(resolver);                        // refused BEFORE any lookup
+    }
+
+    @Test
+    void malformedTokenIsRefusedBeforeAnyLookup() throws Exception {
+        MockHttpServletResponse res = run(filter(true, null), "sk-illg-oldformat", new MockFilterChain());
+        assertThat(res.getStatus()).isEqualTo(401);
+        verifyNoInteractions(resolver);
+    }
+
+    @Test
+    void wrongEnvironmentKeyIsRefusedAndTheRefusalSaysWhy() throws Exception {
+        String liveKey = new ApiKeyFactory("test-pepper", new KeyFormat("live")).newKey().rawKey();
+        MockFilterChain chain = new MockFilterChain();
+
+        MockHttpServletResponse res = run(filter(true, null), liveKey, chain);
+
+        assertThat(res.getStatus()).isEqualTo(401);
+        assertThat(res.getContentAsString())
+                .as("the holder of a real key in the wrong configuration deserves the diagnosis")
+                .contains("live").contains("test");
+        verifyNoInteractions(resolver);
     }
 
     private static IdentityBundle bundle(boolean active) {

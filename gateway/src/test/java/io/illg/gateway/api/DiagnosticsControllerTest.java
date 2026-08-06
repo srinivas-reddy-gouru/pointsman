@@ -26,7 +26,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 @org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability   // the intake gate (a Filter component in this slice) needs a MeterRegistry
 @WebMvcTest(DiagnosticsController.class)
-@Import(io.illg.gateway.config.SecurityConfig.class)
+@Import({io.illg.gateway.config.SecurityConfig.class, io.illg.gateway.identity.KeyFormat.class})
 class DiagnosticsControllerTest {
 
     @Autowired

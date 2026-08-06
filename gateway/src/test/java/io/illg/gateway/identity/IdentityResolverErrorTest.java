@@ -31,7 +31,7 @@ class IdentityResolverErrorTest {
     private final AppRepository apps = mock(AppRepository.class);
     private final UserRepository users = mock(UserRepository.class);
     private final io.illg.gateway.tenancy.AdminAccountRepository adminAccounts = mock(io.illg.gateway.tenancy.AdminAccountRepository.class);
-    private final ApiKeyFactory keyFactory = new ApiKeyFactory();
+    private final ApiKeyFactory keyFactory = new ApiKeyFactory("test-pepper", new KeyFormat("test"));
     private final JsonMapper json = JsonMapper.builder().addModule(new ParameterNamesModule()).build();
 
     private final IdentityResolver resolver = new IdentityResolver(

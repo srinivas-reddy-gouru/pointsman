@@ -217,6 +217,18 @@ illg:
   # Control-plane admins are real accounts in the `users` table (bcrypt). Virtual keys authenticate
   # /v1/** data-plane traffic and carry per-key scope (allowed models + budget). See docs (Week 4).
   auth:
+    # The key-hash pepper (the HMAC-SHA256 key mixed into every stored key hash). REQUIRED:
+    # the gateway REFUSES TO START without it (ApiKeyFactory names this property), because keys
+    # hashed without a pepper can never verify once one is configured. CHANGING the pepper after
+    # keys exist voids EVERY key ever issued - hashes stored under the old pepper cannot verify
+    # under a new one. That is by design (a database dump alone must not verify guesses offline)
+    # and there is deliberately no rotation machinery in v0.1: treat this value like the database
+    # password - set once, back up, never casually change.
+    pepper: ${ILLG_AUTH_PEPPER:}
+    # The environment segment minted into every key (illg_<env>_...). A key presented to a
+    # gateway of a DIFFERENT environment is refused outright with a message naming both sides.
+    # Default 'test' so a production deployment must declare itself 'live' deliberately.
+    key-environment: ${ILLG_KEY_ENVIRONMENT:test}
     # Require a valid API key on every /v1/** request. Default true (secure). When true a request
     # with no key gets 401; when false it proceeds anonymously as the "_anon" tenant (handy for a local
     # no-auth trial — the test profile sets this false). A present-but-invalid key is ALWAYS 401.

@@ -287,7 +287,7 @@ class BudgetEndToEndTest {
     private ResponseEntity<String> chat(String model, String content, int maxTokens) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth("budget-key");
+        headers.setBearerAuth(io.illg.gateway.identity.TestTokens.token("budget-key"));
         // Unique content per request → a cache miss → the provider is actually called and spend recorded.
         String body = "{\"model\":\"" + model + "\",\"messages\":[{\"role\":\"user\",\"content\":\"" + content
                 + "\"}],\"max_tokens\":" + maxTokens + ",\"stream\":false}";

@@ -142,7 +142,7 @@ class SseAbortConcurrencyReleaseTest {
             OutputStream out = socket.getOutputStream();
             out.write(("POST /v1/chat/completions HTTP/1.1\r\n"
                     + "Host: localhost:" + port + "\r\n"
-                    + "Authorization: Bearer test-key\r\n"
+                    + "Authorization: Bearer " + io.illg.gateway.identity.TestTokens.token("test-key") + "\r\n"
                     + "Content-Type: application/json\r\n"
                     + "Content-Length: " + body.getBytes(StandardCharsets.UTF_8).length + "\r\n"
                     + "\r\n" + body).getBytes(StandardCharsets.UTF_8));
@@ -193,7 +193,7 @@ class SseAbortConcurrencyReleaseTest {
             OutputStream out = socket.getOutputStream();
             out.write(("POST /v1/chat/completions HTTP/1.1\r\n"
                     + "Host: localhost:" + port + "\r\n"
-                    + "Authorization: Bearer test-key\r\n"
+                    + "Authorization: Bearer " + io.illg.gateway.identity.TestTokens.token("test-key") + "\r\n"
                     + "Content-Type: application/json\r\n"
                     + "Content-Length: " + body.getBytes(StandardCharsets.UTF_8).length + "\r\n"
                     + "Connection: close\r\n"
@@ -269,7 +269,7 @@ class SseAbortConcurrencyReleaseTest {
         OutputStream out = socket.getOutputStream();
         out.write(("POST /v1/chat/completions HTTP/1.1\r\n"
                 + "Host: localhost:" + port + "\r\n"
-                + "Authorization: Bearer test-key\r\n"
+                + "Authorization: Bearer " + io.illg.gateway.identity.TestTokens.token("test-key") + "\r\n"
                 + "Content-Type: application/json\r\n"
                 + "Content-Length: " + body.getBytes(StandardCharsets.UTF_8).length + "\r\n"
                 + "\r\n" + body).getBytes(StandardCharsets.UTF_8));

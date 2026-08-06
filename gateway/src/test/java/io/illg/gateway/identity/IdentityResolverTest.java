@@ -61,7 +61,7 @@ class IdentityResolverTest {
     @Autowired io.illg.gateway.tenancy.AdminAccountRepository adminAccounts;
     @Autowired TestEntityManager em;
 
-    private final ApiKeyFactory keyFactory = new ApiKeyFactory();
+    private final ApiKeyFactory keyFactory = new ApiKeyFactory("test-pepper", new KeyFormat("test"));
     private final JsonMapper json = JsonMapper.builder().addModule(new ParameterNamesModule()).build();
 
     private LettuceConnectionFactory redisFactory;
@@ -207,6 +207,27 @@ class IdentityResolverTest {
         // enforce as service until somebody classifies it
         assertThat(resolver.buildBundle(reload(service)).active()).isTrue();
         assertThat(resolver.buildBundle(reload(unclassified)).active()).isTrue();
+    }
+
+    /**
+     * V35: VERIFICATION uses the pepper - a row hashed under a different pepper does not
+     * resolve, which is exactly what makes a database dump alone useless for verifying guesses.
+     */
+    @Test
+    void verificationUsesThePepper_theWrongOneFailsToResolve() {
+        ApiKeyFactory wrongPepper = new ApiKeyFactory("a-different-pepper", new KeyFormat("test"));
+        ApiKeyFactory.GeneratedKey mintedElsewhere = wrongPepper.newKey();
+        apiKeys.saveAndFlush(new ApiKey(mintedElsewhere.keyHash(), mintedElsewhere.keyPrefix(), KeyKind.SERVICE, null));
+
+        assertThat(resolver.resolve(mintedElsewhere.rawKey()))
+                .as("the resolver's pepper computes a DIFFERENT hash - wrong pepper, no identity")
+                .isEmpty();
+
+        ApiKeyFactory.GeneratedKey mintedHere = keyFactory.newKey();
+        apiKeys.saveAndFlush(new ApiKey(mintedHere.keyHash(), mintedHere.keyPrefix(), KeyKind.SERVICE, null));
+        assertThat(resolver.resolve(mintedHere.rawKey()))
+                .as("control: the matching pepper resolves")
+                .isPresent();
     }
 
     /**

@@ -36,7 +36,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 @org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability   // the intake gate (a Filter component in this slice) needs a MeterRegistry
 @WebMvcTest(FeedbackController.class)
-@Import(io.illg.gateway.config.SecurityConfig.class)
+@Import({io.illg.gateway.config.SecurityConfig.class, io.illg.gateway.identity.KeyFormat.class})
 class FeedbackControllerTest {
 
     @Autowired MockMvc mockMvc;
@@ -50,13 +50,10 @@ class FeedbackControllerTest {
     @BeforeEach
     void setupAuth() {
         when(identityResolver.resolve(anyString())).thenAnswer(inv -> {
+            // V35: tokens are format-valid (not UUIDs) - derive a stable keyId from the token,
+            // preserving the one property this stub exists for: unique token, unique window.
             String token = inv.getArgument(0);
-            UUID keyId;
-            try {
-                keyId = UUID.fromString(token);
-            } catch (IllegalArgumentException e) {
-                return Optional.empty();
-            }
+            UUID keyId = UUID.nameUUIDFromBytes(token.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             return Optional.of(io.illg.gateway.identity.TestBundles.bundle(keyId, true, null, null, null, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of()));
         });
     }
@@ -65,7 +62,8 @@ class FeedbackControllerTest {
 
     /** Each call produces a unique UUID token → independent rate-limit window in the controller. */
     private static String freshToken() {
-        return UUID.randomUUID().toString();
+        // V35: the filter parses the format before the mocked resolve - the token must be real
+        return io.illg.gateway.identity.TestTokens.token(UUID.randomUUID().toString());
     }
 
     private static String body(String decisionId, int rating) {

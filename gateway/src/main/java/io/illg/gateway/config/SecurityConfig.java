@@ -57,7 +57,7 @@ public class SecurityConfig {
      * Chain 1 (control plane, humans): {@code /admin/**} only. Two credentials are accepted —
      * a session cookie minted by {@code POST /admin/auth/login} (the UI), or HTTP Basic (scripts,
      * CI, curl — the pre-P1a surface, unchanged). A data-plane virtual key is NEITHER: a
-     * {@code Bearer sk-illg-…} header matches no authentication mechanism on this chain and gets
+     * {@code Bearer illg_…} header matches no authentication mechanism on this chain and gets
      * 401 — the two auth worlds never cross.
      *
      * <h2>The CSRF asymmetry (asserted by {@code AdminSessionAuthTest})</h2>
@@ -162,6 +162,7 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http,
                                            IdentityResolver identityResolver,
+                                           io.illg.gateway.identity.KeyFormat keyFormat,
                                            ObjectMapper objectMapper,
                                            AuthProperties authProperties,
                                            // ObjectProvider: @WebMvcTest slices import THIS config without
@@ -185,7 +186,8 @@ public class SecurityConfig {
         OncePerRequestFilter dataPlaneAuthFilter = new ApiKeyAuthFilter(
                 identityResolver, objectMapper, requireVirtualKey,
                 anonIdentity(authProperties.defaultKey()),
-                tracing.getIfAvailable(io.illg.gateway.observability.GatewayTracing::disabled));
+                tracing.getIfAvailable(io.illg.gateway.observability.GatewayTracing::disabled),
+                keyFormat);
 
         http
             .csrf(AbstractHttpConfigurer::disable)

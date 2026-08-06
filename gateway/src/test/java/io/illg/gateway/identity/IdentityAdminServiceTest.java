@@ -64,7 +64,7 @@ class IdentityAdminServiceTest {
     @Autowired io.illg.gateway.tenancy.AdminAccountRepository adminAccounts;
     @Autowired javax.sql.DataSource dataSource;
 
-    private final ApiKeyFactory keyFactory = new ApiKeyFactory();
+    private final ApiKeyFactory keyFactory = new ApiKeyFactory("test-pepper", new KeyFormat("test"));
     private IdentityAdminService admin;
     private RecordingInvalidator recording;
 

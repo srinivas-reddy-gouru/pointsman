@@ -149,7 +149,7 @@ class CacheHitBudgetRefundTest {
     private ResponseEntity<String> chat(boolean streaming) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth("cache-key");
+        headers.setBearerAuth(io.illg.gateway.identity.TestTokens.token("cache-key"));
         String body = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],"
                 + "\"max_tokens\":50,\"stream\":" + streaming + "}";
         return rest.exchange("http://localhost:" + port + "/v1/chat/completions",

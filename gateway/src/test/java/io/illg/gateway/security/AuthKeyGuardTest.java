@@ -1,6 +1,7 @@
 package io.illg.gateway.security;
 
 import io.illg.gateway.identity.ApiKeyFactory;
+import io.illg.gateway.identity.KeyFormat;
 import io.illg.gateway.testkit.SecurityGuard;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -24,12 +25,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Tag("security-guard")
 class AuthKeyGuardTest {
 
-    private final ApiKeyFactory keys = new ApiKeyFactory();
+    private final ApiKeyFactory keys = new ApiKeyFactory("test-pepper", new KeyFormat("test"));
 
     @Test
     void g5_keysSharingALongCommonPrefixResolveToDifferentHashes() {
         // Two keys identical for 32 chars, differing only in the final 2 — the LiteLLM prefix-collision shape.
-        String common = ApiKeyFactory.KEY_PREFIX + "aaaaaaaaaaaaaaaaaaaaaaaa";   // 8 + 24 = 32-char prefix
+        String common = "illg_test_aaaaaaaa_aaaaaaaaaaaaaa";   // long shared prefix, the LiteLLM collision shape
         String keyA = common + "01";
         String keyB = common + "02";
 

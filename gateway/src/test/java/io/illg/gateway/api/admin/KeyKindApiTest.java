@@ -193,7 +193,7 @@ class KeyKindApiTest {
 
     /** Pre-V34 keys exist only via the migration's stamp; tests seed the same state directly. */
     private UUID seedUnclassifiedKey() {
-        ApiKey key = new ApiKey("hash-" + UUID.randomUUID(), "sk-illg-", KeyKind.UNCLASSIFIED, null);
+        ApiKey key = new ApiKey("hash-" + UUID.randomUUID(), "illg_test_00000000", KeyKind.UNCLASSIFIED, null);
         key.setOrgId(orgId);
         return apiKeys.save(key).getId();
     }
