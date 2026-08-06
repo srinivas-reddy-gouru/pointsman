@@ -24,6 +24,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -207,6 +208,26 @@ class IdentityResolverTest {
         // enforce as service until somebody classifies it
         assertThat(resolver.buildBundle(reload(service)).active()).isTrue();
         assertThat(resolver.buildBundle(reload(unclassified)).active()).isTrue();
+    }
+
+    /**
+     * V36: only a ROTATION window rides the bundle - a user-set expiry has no forgotten
+     * deployment to warn, so it must carry nothing.
+     */
+    @Test
+    void onlyARotationWindowRidesTheBundle_userSetExpiryCarriesNothing() {
+        java.time.Instant windowEnd = java.time.Instant.now().plusSeconds(3600);
+
+        ApiKey rotated = new ApiKey("h-rot", "p", KeyKind.SERVICE, null);
+        rotated.setExpiresAt(windowEnd);
+        rotated.setRotatedTo(UUID.randomUUID());
+        apiKeys.saveAndFlush(rotated);
+        assertThat(resolver.buildBundle(reload(rotated)).rotationExpiresAt()).isEqualTo(windowEnd);
+
+        ApiKey userExpiry = new ApiKey("h-exp", "p", KeyKind.SERVICE, null);
+        userExpiry.setExpiresAt(windowEnd);   // an expiry somebody CHOSE - nobody forgot it
+        apiKeys.saveAndFlush(userExpiry);
+        assertThat(resolver.buildBundle(reload(userExpiry)).rotationExpiresAt()).isNull();
     }
 
     /**

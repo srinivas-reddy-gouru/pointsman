@@ -265,6 +265,12 @@ class IdentityAdminServiceTest {
         assertThat(bundle.orgId()).isEqualTo(org.getId());
         assertThat(bundle.appId()).isEqualTo(app.getId());
         assertThat(bundle.userId()).isEqualTo(user.getId());
+        // V36: the OLD key is marked as the rotation's old half, pointing at its successor -
+        // and its bundle carries the window end, which the filter turns into the client warning.
+        IdentityBundle oldBundle = freshResolver().resolve(old.rawKey()).orElseThrow();
+        assertThat(oldBundle.rotationExpiresAt()).isNotNull();
+        assertThat(apiKeys.findById(old.key().getId()).orElseThrow().getRotatedTo())
+                .isEqualTo(fresh.key().getId());
         // the rotation copied the old key's RULES to the fresh key - the same contract
         assertThat(limitRules.findById(io.illg.gateway.core.store.Derivation.limitRuleId("key", "rpm", fresh.key().getId())).orElseThrow().toDomain().budget().intValue()).isEqualTo(11);
         assertThat(limitRules.findById(io.illg.gateway.core.store.Derivation.limitRuleId("key", "tpm", fresh.key().getId())).orElseThrow().toDomain().budget().intValue()).isEqualTo(2000);

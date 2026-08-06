@@ -148,6 +148,12 @@ public class ApiKey {
     @Column(name = "owner_account_id")
     private UUID ownerAccountId;
 
+    /** V36 - set on the OLD key when a rotation issues its successor: the rotation window is
+     *  {@code rotated_to != null && now < expires_at}, distinct from a user-set expiry (which
+     *  must NOT warn - only a rotation has a forgotten deployment to reach). */
+    @Column(name = "rotated_to")
+    private UUID rotatedTo;
+
     protected ApiKey() {
     }
 
@@ -244,6 +250,8 @@ public class ApiKey {
     public void setLabel(String label) { this.label = label; }
     public KeyStatus getStatus() { return status; }
     public void setStatus(KeyStatus status) { this.status = status; }
+    public UUID getRotatedTo() { return rotatedTo; }
+    public void setRotatedTo(UUID rotatedTo) { this.rotatedTo = rotatedTo; }
     public KeyKind getKind() { return kind; }
     public UUID getOwnerAccountId() { return ownerAccountId; }   // mutated only via classify()
     public UUID getUserId() { return userId; }

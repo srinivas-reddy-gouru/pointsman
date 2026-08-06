@@ -151,6 +151,17 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
                         "Revoked, expired, or suspended API key.");
                 return null;
             }
+            // V36 rotation warning - the ONE surface that reaches the deployment nobody
+            // remembers: whoever runs the client sees this header on every response while the
+            // old key still works, with the time remaining so it is actionable. Absent outside
+            // a rotation; gone after the window because the key itself is gone (401).
+            if (bundle.rotationExpiresAt() != null) {
+                long remaining = Math.max(0,
+                        java.time.Duration.between(java.time.Instant.now(), bundle.rotationExpiresAt()).toSeconds());
+                response.setHeader("X-Key-Rotation-Remaining-Seconds", Long.toString(remaining));
+                response.setHeader("X-Key-Rotation",
+                        "this key has been rotated; it stops working in " + remaining + " seconds - switch to the new key");
+            }
             io.illg.gateway.observability.GatewayTracing.tag(span, "illg.auth.outcome", "authenticated");
             return bundle;
         });

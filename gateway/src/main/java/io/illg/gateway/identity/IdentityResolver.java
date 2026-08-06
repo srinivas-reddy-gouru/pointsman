@@ -222,7 +222,9 @@ public class IdentityResolver {
                 key.getDefaultModel(),
                 key.getResolutionUnknownModel(), key.getResolutionOnDenied(),
                 key.getSuccessorInheritsAllowlist(),
-                key.getFallbackMode(), key.getRoutePreference());
+                key.getFallbackMode(), key.getRoutePreference(),
+                // V36: only a ROTATION window warns - a user-set expiry has no forgotten deployment
+                key.getRotatedTo() != null ? key.getExpiresAt() : null);
     }
 
     /** A referenced parent (non-null id) must exist and be ACTIVE; an absent (null id) parent is fine. */

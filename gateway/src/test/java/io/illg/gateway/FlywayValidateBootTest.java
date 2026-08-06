@@ -116,7 +116,8 @@ class FlywayValidateBootTest {
                 "32",   // V32 the limit columns go (rules are the one representation)
                 "33",   // V33 degrade names its target (degrade_to on limit_rules)
                 "34",   // V34 a credential says whose it is (kind + owner_account_id on api_keys)
-                "35"    // V35 the key format breaks clean (pre-V35 keys are VOID, rows deleted)
+                "35",   // V35 the key format breaks clean (pre-V35 keys are VOID, rows deleted)
+                "36"    // V36 a forgotten deployment says so (rotated_to + pepper_fingerprint)
         );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.

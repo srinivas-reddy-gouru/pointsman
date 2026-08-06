@@ -52,7 +52,10 @@ public record IdentityBundle(
         String resolutionOnDenied,
         Boolean successorInheritsAllowlist,
         String fallbackMode,
-        String routePreference) {
+        String routePreference,
+        /** Non-null iff the key is the OLD half of a rotation: when its overlap window ends.
+         *  Rides the bundle so the filter can warn the still-deployed client (V36). */
+        java.time.Instant rotationExpiresAt) {
 
     public IdentityBundle {
         // Defensive: a level is never null — absent means Inherit (keeps L2-deserialized and
@@ -71,7 +74,20 @@ public record IdentityBundle(
                           String resolutionOnDenied, Boolean successorInheritsAllowlist) {
         this(keyId, active, orgId, appId, userId, keyLimits, userLimits, appLimits, orgLimits,
                 orgAllow, appAllow, userAllow, keyAllow, defaultModel,
-                resolutionUnknownModel, resolutionOnDenied, successorInheritsAllowlist, null, null);
+                resolutionUnknownModel, resolutionOnDenied, successorInheritsAllowlist, null, null, null);
+    }
+
+    /** Pre-V36 shape (existing producers/tests): not the old half of any rotation. */
+    public IdentityBundle(UUID keyId, boolean active, UUID orgId, UUID appId, UUID userId,
+                          Limits keyLimits, Limits userLimits, Limits appLimits, Limits orgLimits,
+                          AllowPolicy orgAllow, AllowPolicy appAllow, AllowPolicy userAllow,
+                          AllowPolicy keyAllow, String defaultModel, String resolutionUnknownModel,
+                          String resolutionOnDenied, Boolean successorInheritsAllowlist,
+                          String fallbackMode, String routePreference) {
+        this(keyId, active, orgId, appId, userId, keyLimits, userLimits, appLimits, orgLimits,
+                orgAllow, appAllow, userAllow, keyAllow, defaultModel,
+                resolutionUnknownModel, resolutionOnDenied, successorInheritsAllowlist,
+                fallbackMode, routePreference, null);
     }
 
     /** Per-level limits; any field {@code null} = no limit at that level. (The per-level budget window

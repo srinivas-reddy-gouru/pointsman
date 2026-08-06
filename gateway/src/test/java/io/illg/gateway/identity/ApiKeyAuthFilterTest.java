@@ -172,6 +172,40 @@ class ApiKeyAuthFilterTest {
         assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
     }
 
+    // ── V36: the rotation window says so (mutation M-NO-ROTATION-WARNING: drop the
+    // header inside the window -> the carries-the-warning pin reddens) ─────────────
+
+    @Test
+    void aRequestInsideTheRotationWindowCarriesTheWarningWithTimeRemaining() throws Exception {
+        IdentityBundle rotating = rotatingBundle(java.time.Instant.now().plusSeconds(3600));
+        when(resolver.resolve(any())).thenReturn(Optional.of(rotating));
+        MockFilterChain chain = new MockFilterChain();
+
+        MockHttpServletResponse res = run(filter(true, null), VALID_KEY, chain);
+
+        assertThat(chain.getRequest()).isNotNull();            // the old key still WORKS - that is the window
+        String remaining = res.getHeader("X-Key-Rotation-Remaining-Seconds");
+        assertThat(remaining).as("the warning carries how long remains - actionable, not just alarming").isNotNull();
+        assertThat(Long.parseLong(remaining)).isPositive().isLessThanOrEqualTo(3600);
+        assertThat(res.getHeader("X-Key-Rotation")).contains("switch to the new key");
+    }
+
+    @Test
+    void aRequestOutsideAnyRotationCarriesNothing() throws Exception {
+        when(resolver.resolve(any())).thenReturn(Optional.of(bundle(true)));   // no rotation
+        MockHttpServletResponse res = run(filter(true, null), VALID_KEY, new MockFilterChain());
+
+        assertThat(res.getHeader("X-Key-Rotation-Remaining-Seconds")).isNull();
+        assertThat(res.getHeader("X-Key-Rotation")).isNull();
+    }
+
+    private static IdentityBundle rotatingBundle(java.time.Instant windowEnd) {
+        return new IdentityBundle(UUID.randomUUID(), true, null, null, null,
+                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                null, null, null, null, null, null, null, null, null, null, windowEnd);
+    }
+
     // ── V35: the format speaks first, before any lookup ─────────────────────────
 
     @Test

@@ -665,7 +665,8 @@ public class IdentityAdminService {
 
         Instant graceEnd = Instant.now().plus(grace);
         old.setExpiresAt(graceEnd);
-        apiKeys.save(old);
+        old.setRotatedTo(fresh.getId());   // V36: the window is now VISIBLE - requests on the old
+        apiKeys.save(old);                 // key carry a warning with the time remaining
         invalidateAfterCommit(List.of(old.getKeyHash()));   // expires_at is a cached bundle field
 
         // Both halves audited, linked via detail (the compliance story of a rotation is one unit).
