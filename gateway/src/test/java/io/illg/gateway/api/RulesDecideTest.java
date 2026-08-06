@@ -1,5 +1,7 @@
 package io.illg.gateway.api;
 
+import io.illg.gateway.identity.KeyKind;
+
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import io.illg.gateway.core.store.Derivation;
 import io.illg.gateway.core.store.LimitRuleSnapshot;
@@ -117,7 +119,7 @@ class RulesDecideTest {
                                            String metric, String ruleBudget) {
         var org = admin.createOrganization("org-" + UUID.randomUUID(), orgLimits);
         var issued = admin.issueKey(new IdentityAdminService.KeySpec("decide-key", null, null,
-                org.getId(), keyLimits, null, null, null));
+                org.getId(), keyLimits, null, null, null, KeyKind.SERVICE, null));
         int updated = jdbc.update("update limit_rules set budget = ? where id = ?",
                 new BigDecimal(ruleBudget), Derivation.limitRuleId("org", metric, org.getId()));
         assertThat(updated).as("the projected org %s rule exists to tighten", metric).isEqualTo(1);
@@ -188,7 +190,7 @@ class RulesDecideTest {
         var org = admin.createOrganization("org-" + UUID.randomUUID(),
                 new IdentityAdminService.LimitSpec(2, null, null, null, null));
         var issued = admin.issueKey(new IdentityAdminService.KeySpec("plain-key", null, null,
-                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null, KeyKind.SERVICE, null));
         String key = issued.rawKey();
 
         assertThat(chat(key).getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -206,7 +208,7 @@ class RulesDecideTest {
         var org = admin.createOrganization("org-" + UUID.randomUUID(),
                 new IdentityAdminService.LimitSpec(null, null, new BigDecimal("0.15"), null, null));
         var issued = admin.issueKey(new IdentityAdminService.KeySpec("budget-key", null, null,
-                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null, KeyKind.SERVICE, null));
 
         ResponseEntity<String> refused = chat(issued.rawKey());
         assertThat(refused.getStatusCode())
@@ -222,7 +224,7 @@ class RulesDecideTest {
         var org = admin.createOrganization("org-" + UUID.randomUUID(),
                 IdentityAdminService.LimitSpec.NONE);
         var issued = admin.issueKey(new IdentityAdminService.KeySpec("alias-key", null, null,
-                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null, KeyKind.SERVICE, null));
         // an engine-only row (the admin surface for model-qualified rules is separate, named
         // work): rpm 2 on the TARGET model, at the org scope
         ruleRepo.save(io.illg.gateway.core.store.LimitRuleEntity.fromDomain(
@@ -289,7 +291,7 @@ class RulesDecideTest {
         var org = admin.createOrganization("org-" + UUID.randomUUID(),
                 new IdentityAdminService.LimitSpec(4, null, null, null, null));   // the BLOCK at 4
         var issued = admin.issueKey(new IdentityAdminService.KeySpec("warn-key", null, null,
-                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null, KeyKind.SERVICE, null));
         // the WARN at 2: an engine-only row (the admin surface for warn rules is the same
         // separate, named work as the model-qualified ones)
         ruleRepo.save(io.illg.gateway.core.store.LimitRuleEntity.fromDomain(
@@ -357,7 +359,7 @@ class RulesDecideTest {
         var org = admin.createOrganization("org-" + UUID.randomUUID(),
                 IdentityAdminService.LimitSpec.NONE);
         var issued = admin.issueKey(new IdentityAdminService.KeySpec("degrade-key", null, null,
-                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null, KeyKind.SERVICE, null));
         seedDegradeRule(org.getId(), "degrade-pin-", null, "2", "m-economy");
         ruleSnapshot.reload();
 
@@ -383,7 +385,7 @@ class RulesDecideTest {
         // the key may use ONLY m-decide: the degrade target is a DENIED model for this caller
         var issued = admin.issueKey(new IdentityAdminService.KeySpec("laundry-key", null, null,
                 org.getId(), IdentityAdminService.LimitSpec.NONE,
-                List.of("m-decide"), null, null));
+                List.of("m-decide"), null, null, KeyKind.SERVICE, null));
         seedDegradeRule(org.getId(), "laundry-pin-", null, "2", "m-economy");
         ruleSnapshot.reload();
 
@@ -407,7 +409,7 @@ class RulesDecideTest {
         var org = admin.createOrganization("org-" + UUID.randomUUID(),
                 IdentityAdminService.LimitSpec.NONE);
         var issued = admin.issueKey(new IdentityAdminService.KeySpec("hop-key", null, null,
-                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null, KeyKind.SERVICE, null));
         seedDegradeRule(org.getId(), "hop-big-", "m-decide", "2", "m-economy");
         seedDegradeRule(org.getId(), "hop-economy-", "m-economy", "1", "m-third");
         ruleSnapshot.reload();
@@ -433,7 +435,7 @@ class RulesDecideTest {
         var org = admin.createOrganization("org-" + UUID.randomUUID(),
                 IdentityAdminService.LimitSpec.NONE);
         var issued = admin.issueKey(new IdentityAdminService.KeySpec("halt-key", null, null,
-                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null, KeyKind.SERVICE, null));
         // engine-only row (the admin surface for qualified rules is the same separate work):
         // per (credential, session), 2 requests, then the session halts for 10 minutes
         ruleRepo.save(io.illg.gateway.core.store.LimitRuleEntity.fromDomain(
@@ -491,7 +493,7 @@ class RulesDecideTest {
         var org = admin.createOrganization("org-" + UUID.randomUUID(),
                 IdentityAdminService.LimitSpec.NONE);
         var issued = admin.issueKey(new IdentityAdminService.KeySpec("door-key", null, null,
-                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null, KeyKind.SERVICE, null));
 
         // the door's service half (its HTTP skin is pinned in HierarchyLimitsApiTest): a shared
         // rpm 2 at the org. DELIBERATELY no ruleSnapshot.reload() here - the door's after-commit
@@ -519,7 +521,7 @@ class RulesDecideTest {
         var org = admin.createOrganization("org-" + UUID.randomUUID(),
                 IdentityAdminService.LimitSpec.NONE);
         var issued = admin.issueKey(new IdentityAdminService.KeySpec("update-key", null, null,
-                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null));
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null, KeyKind.SERVICE, null));
         var draftAt = (java.util.function.Function<String, IdentityAdminService.LimitRuleDraft>)
                 budget -> new IdentityAdminService.LimitRuleDraft(
                         Map.of(), List.of(),

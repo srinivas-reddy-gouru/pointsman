@@ -98,7 +98,7 @@ class AdminApiIntegrationTest {
 
         // 2. Issue a scoped key — the raw secret is returned exactly once.
         var keyResp = admin.postForEntity(url("/admin/organizations/" + orgId + "/keys"),
-                Map.of("label", "prod-backend", "allowed_models", List.of("gpt-4o-mini")), Map.class);
+                Map.of("label", "prod-backend", "kind", "service", "allowed_models", List.of("gpt-4o-mini")), Map.class);
         assertThat(keyResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         Map<String, Object> issued = keyResp.getBody();
         assertThat((String) issued.get("key")).startsWith("sk-illg-");
@@ -153,7 +153,7 @@ class AdminApiIntegrationTest {
     @Test
     void issuingKeyForUnknownOrgReturns404() {
         var resp = asAdmin().postForEntity(
-                url("/admin/organizations/" + UUID.randomUUID() + "/keys"), Map.of(), Map.class);
+                url("/admin/organizations/" + UUID.randomUUID() + "/keys"), Map.of("kind", "service"), Map.class);
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 
@@ -181,7 +181,7 @@ class AdminApiIntegrationTest {
 
         // TENANT_ADMIN can issue a key for their own org.
         var keyResp = taAlice.postForEntity(url("/admin/organizations/" + orgId + "/keys"),
-                Map.of("label", "my-key"), Map.class);
+                Map.of("label", "my-key", "kind", "service"), Map.class);
         assertThat(keyResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
 
         // TENANT_ADMIN can list keys for their own org (paginated page envelope).
@@ -219,7 +219,7 @@ class AdminApiIntegrationTest {
 
         // Seed one key so the list is non-empty.
         asAdmin().postForEntity(url("/admin/organizations/" + orgId + "/keys"),
-                Map.of("label", "existing"), Map.class);
+                Map.of("label", "existing", "kind", "service"), Map.class);
 
         asAdmin().postForEntity(url("/admin/users"),
                 Map.of("username", "viewer-bob", "password", "bob-pw",
@@ -244,7 +244,7 @@ class AdminApiIntegrationTest {
         var orgResp = asAdmin().postForEntity(url("/admin/organizations"), Map.of("name", "Rotate Co"), Map.class);
         String orgId = (String) orgResp.getBody().get("id");
         var keyResp = asAdmin().postForEntity(url("/admin/organizations/" + orgId + "/keys"),
-                Map.of("label", "rotate-me"), Map.class);
+                Map.of("label", "rotate-me", "kind", "service"), Map.class);
         String keyId = (String) keyResp.getBody().get("id");
         asAdmin().postForEntity(url("/admin/users"),
                 Map.of("username", "ta-rot", "password", "pw", "role", "TENANT_ADMIN", "org_id", orgId),
@@ -297,7 +297,7 @@ class AdminApiIntegrationTest {
         var orgResp = asAdmin().postForEntity(url("/admin/organizations"), Map.of("name", "Revoke Co"), Map.class);
         String orgId = (String) orgResp.getBody().get("id");
         var keyResp = asAdmin().postForEntity(url("/admin/organizations/" + orgId + "/keys"),
-                Map.of("label", "revoke-me"), Map.class);
+                Map.of("label", "revoke-me", "kind", "service"), Map.class);
         String keyId = (String) keyResp.getBody().get("id");
         asAdmin().postForEntity(url("/admin/users"),
                 Map.of("username", "ta-rev", "password", "pw", "role", "TENANT_ADMIN", "org_id", orgId),

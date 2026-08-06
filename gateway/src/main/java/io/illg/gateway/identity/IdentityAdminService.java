@@ -64,6 +64,7 @@ public class IdentityAdminService {
     private final io.illg.gateway.core.store.LimitRuleSnapshot ruleSnapshot;
     private final io.illg.gateway.core.store.LimitRuleRepository limitRules;
     private final RetentionService retention;                             // Retention-b: the ceiling's ONE owner
+    private final io.illg.gateway.tenancy.AdminAccountRepository adminAccounts;   // V34: classify-to-personal names a REAL account
 
     public IdentityAdminService(OrganizationRepository organizations, AppRepository apps,
                                 UserRepository users, ApiKeyRepository apiKeys, ApiKeyFactory keyFactory,
@@ -76,7 +77,8 @@ public class IdentityAdminService {
                                 RetentionService retention,
                                 io.illg.gateway.core.store.CoreProjector ruleWriter,
                                 io.illg.gateway.core.store.LimitRuleSnapshot ruleSnapshot,
-                                io.illg.gateway.core.store.LimitRuleRepository limitRules) {
+                                io.illg.gateway.core.store.LimitRuleRepository limitRules,
+                                io.illg.gateway.tenancy.AdminAccountRepository adminAccounts) {
         this.organizations = organizations;
         this.apps = apps;
         this.users = users;
@@ -93,6 +95,7 @@ public class IdentityAdminService {
         this.ruleWriter = ruleWriter;
         this.ruleSnapshot = ruleSnapshot;
         this.limitRules = limitRules;
+        this.adminAccounts = adminAccounts;
     }
 
     // ── the rule write path (the columns are gone) ────────────────────────────────
@@ -167,12 +170,15 @@ public class IdentityAdminService {
      * limits; {@code allowedModels} is the allow-list.
      */
     public record KeySpec(String label, UUID userId, UUID appId, UUID orgId, LimitSpec overrides,
-                          List<String> allowedModels, Instant expiresAt, String defaultModel) {
+                          List<String> allowedModels, Instant expiresAt, String defaultModel,
+                          KeyKind kind, UUID ownerAccountId) {
 
-        /** Pre-V11 shape (existing callers/tests): no default model. */
+        /** V34: kind is REQUIRED with no default, so there is no convenience arity without it.
+         *  {@code ownerAccountId} is the SESSION's account for PERSONAL keys (captured by the
+         *  door, never accepted from a request body) and null otherwise. */
         public KeySpec(String label, UUID userId, UUID appId, UUID orgId, LimitSpec overrides,
-                       List<String> allowedModels, Instant expiresAt) {
-            this(label, userId, appId, orgId, overrides, allowedModels, expiresAt, null);
+                       List<String> allowedModels, Instant expiresAt, KeyKind kind, UUID ownerAccountId) {
+            this(label, userId, appId, orgId, overrides, allowedModels, expiresAt, null, kind, ownerAccountId);
         }
     }
 
@@ -572,8 +578,17 @@ public class IdentityAdminService {
         }
         // else: fully standalone key (all parents null) â valid; that scope simply doesn't apply.
 
+        // V34 - the kind refusal every door shares: required, no default, never UNCLASSIFIED.
+        if (spec.kind() == null) {
+            throw AdminException.badRequest(KeyKind.DECLARE_MESSAGE);
+        }
+        if (spec.kind() == KeyKind.UNCLASSIFIED) {
+            throw AdminException.badRequest(
+                    "unclassified records that nobody was asked - it cannot be declared; " + KeyKind.DECLARE_MESSAGE);
+        }
+
         ApiKeyFactory.GeneratedKey gen = keyFactory.newKey();
-        ApiKey key = new ApiKey(gen.keyHash(), gen.keyPrefix());
+        ApiKey key = new ApiKey(gen.keyHash(), gen.keyPrefix(), spec.kind(), spec.ownerAccountId());
         key.setLabel(spec.label());
         key.setUserId(userId);
         key.setAppId(appId);
@@ -594,7 +609,8 @@ public class IdentityAdminService {
         reloadRulesAfterCommit();
         auditor.record("key.issue", "API_KEY", key.getId(), detail("label", spec.label(),
                 "key_prefix", gen.keyPrefix(), "org_id", str(orgId), "app_id", str(appId),
-                "user_id", str(userId)));
+                "user_id", str(userId), "kind", key.getKind().name(),
+                "owner_account_id", str(key.getOwnerAccountId())));
         return new IssuedKey(gen.rawKey(), key);
     }
 
@@ -625,7 +641,9 @@ public class IdentityAdminService {
         }
 
         ApiKeyFactory.GeneratedKey gen = keyFactory.newKey();
-        ApiKey fresh = new ApiKey(gen.keyHash(), gen.keyPrefix());
+        // V34: kind + owner CARRY - rotation is not a declaration, so UNCLASSIFIED rotates as
+        // UNCLASSIFIED, and a personal key's bound survives its secret changing.
+        ApiKey fresh = new ApiKey(gen.keyHash(), gen.keyPrefix(), old.getKind(), old.getOwnerAccountId());
         fresh.setLabel(old.getLabel());
         fresh.setUserId(old.getUserId());
         fresh.setAppId(old.getAppId());
@@ -705,6 +723,46 @@ public class IdentityAdminService {
         apiKeys.save(key);
         invalidateAfterCommit(List.of(key.getKeyHash()));
         auditor.record("key.reactivate", "API_KEY", keyId, detail("label", key.getLabel()));
+    }
+
+    /**
+     * V34 - settles an UNCLASSIFIED key's kind, once. A DECLARED kind is immutable and the
+     * refusal steers to reissue (409, the rules door's locked-shape steer). Resolving to
+     * PERSONAL names the owner - a real {@code admin_accounts} row, validated here because the
+     * column is a D3 flat pointer, not a foreign key. Resolving to SERVICE names nobody.
+     * The entity's {@link ApiKey#classify} enforces the same rules; these checks exist to give
+     * each refusal its HTTP status and message.
+     */
+    @Transactional
+    public ApiKey classifyKey(UUID keyId, KeyKind declared, UUID ownerAccountId) {
+        ApiKey key = requireKey(keyId);
+        if (key.getKind() != KeyKind.UNCLASSIFIED) {
+            throw AdminException.conflict("this key's kind was declared " + key.getKind()
+                    + " at creation and is immutable - to change whose a credential is, reissue it");
+        }
+        if (declared == null || declared == KeyKind.UNCLASSIFIED) {
+            throw AdminException.badRequest(
+                    "unclassified records that nobody was asked - it cannot be declared; " + KeyKind.DECLARE_MESSAGE);
+        }
+        if (declared == KeyKind.PERSONAL) {
+            if (ownerAccountId == null) {
+                throw AdminException.badRequest(
+                        "resolving to personal means naming the account this key is bounded by (owner_account_id)");
+            }
+            if (!adminAccounts.existsById(ownerAccountId)) {
+                throw AdminException.badRequest("unknown account " + ownerAccountId
+                        + " - a personal key's owner must be a real account");
+            }
+        } else if (ownerAccountId != null) {
+            throw AdminException.badRequest(
+                    "a service key has no owner - naming one while declaring service is a contradiction");
+        }
+        key.classify(declared, declared == KeyKind.PERSONAL ? ownerAccountId : null);
+        apiKeys.save(key);
+        invalidateAfterCommit(List.of(key.getKeyHash()));
+        auditor.record("key.classify", "API_KEY", keyId, detail("kind", declared.name(),
+                "owner_account_id", str(key.getOwnerAccountId())));
+        return key;
     }
 
     /** Replaces the key's limit overrides with {@code limits} ({@code null} field = inherit); invalidates it. */

@@ -1,5 +1,7 @@
 package io.illg.gateway.api.admin;
 
+import io.illg.gateway.identity.KeyKind;
+
 import io.illg.gateway.identity.ApiKey;
 import io.illg.gateway.identity.ApiKeyRepository;
 import io.illg.gateway.identity.IdentityAdminService;
@@ -149,7 +151,7 @@ class HierarchyRollupApiTest {
         identityAdmin.createUser(org, freeApp, "u-free@acme.dev", NONE);
         identityAdmin.createUser(org, null, "u-orgdirect@acme.dev", NONE);
 
-        keyUnderCappedApp = issue(new KeySpec("svc-capped", null, cappedApp, null, NONE, null, null));
+        keyUnderCappedApp = issue(new KeySpec("svc-capped", null, cappedApp, null, NONE, null, null, KeyKind.SERVICE, null));
         spend(keyUnderCappedApp, "40");   // $40 / $100 → 40%
         rollup.rebuild(Instant.now());
     }

@@ -188,7 +188,7 @@ public class WorkspaceAdminController {
         workspaceScope.requireUse(workspace);                          // then 403: VIEWER is read-only
         IssueKeyRequest body = request == null ? IssueKeyRequest.empty() : request;
         IdentityAdminService.IssuedKey issued =
-                identityAdmin.issueKey(body.toSpec(workspace.getOrgId(), workspace.getId()));
+                identityAdmin.issueKey(body.toSpec(workspace.getOrgId(), workspace.getId(), Sessions.accountId()));
         return IssuedKeyResponse.from(issued.key(), limitReads.of("key", issued.key().getId()), issued.rawKey());
     }
 

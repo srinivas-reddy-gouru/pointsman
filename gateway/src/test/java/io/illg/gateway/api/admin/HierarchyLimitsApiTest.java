@@ -344,7 +344,7 @@ class HierarchyLimitsApiTest {
 
     private UUID issueKeyUnderUser(UUID userId) {
         return UUID.fromString((String) rest.withBasicAuth("admin", "pw")
-                .postForEntity(url("/admin/users/" + userId + "/keys"), Map.of("label", "k"), Map.class).getBody().get("id"));
+                .postForEntity(url("/admin/users/" + userId + "/keys"), Map.of("label", "k", "kind", "service"), Map.class).getBody().get("id"));
     }
 
     private UUID createOrg(String name) {

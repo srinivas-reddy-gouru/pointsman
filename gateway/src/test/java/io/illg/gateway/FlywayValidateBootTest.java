@@ -1,5 +1,7 @@
 package io.illg.gateway;
 
+import io.illg.gateway.identity.KeyKind;
+
 import io.illg.gateway.identity.IdentityAdminService;
 import io.illg.gateway.identity.IdentityAdminService.KeySpec;
 import io.illg.gateway.identity.IdentityAdminService.LimitSpec;
@@ -112,13 +114,14 @@ class FlywayValidateBootTest {
                 "30",    // V30 limit_rules: the limit rule takes shape - stored, read by nothing yet
                 "31",
                 "32",   // V32 the limit columns go (rules are the one representation)
-                "33"    // V33 degrade names its target (degrade_to on limit_rules)
+                "33",   // V33 degrade names its target (degrade_to on limit_rules)
+                "34"    // V34 a credential says whose it is (kind + owner_account_id on api_keys)
         );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.
         Organization org = admin.createOrganization("boot-proof",
                 new LimitSpec(100, 10_000, new BigDecimal("12.50"), 5, null));
-        var issued = admin.issueKey(new KeySpec("boot-key", null, null, org.getId(), new LimitSpec(10, null, new BigDecimal("0.123456"), null, null), List.of("gpt-4o-mini", "claude-haiku-4-5"), null));
+        var issued = admin.issueKey(new KeySpec("boot-key", null, null, org.getId(), new LimitSpec(10, null, new BigDecimal("0.123456"), null, null), List.of("gpt-4o-mini", "claude-haiku-4-5"), null, KeyKind.SERVICE, null));
 
         IdentityBundle bundle = resolver.resolve(issued.rawKey()).orElseThrow();
         assertThat(bundle.active()).isTrue();
@@ -209,7 +212,7 @@ class FlywayValidateBootTest {
         Organization org = admin.createOrganization("restrict-org", LimitSpec.NONE);
         var app = admin.createApp(org.getId(), "restrict-app", LimitSpec.NONE);
         var user = admin.createUser(null, app.getId(), "restrict@x.com", LimitSpec.NONE);
-        admin.issueKey(new KeySpec("restrict-key", user.getId(), null, null, null, null, null));
+        admin.issueKey(new KeySpec("restrict-key", user.getId(), null, null, null, null, null, KeyKind.SERVICE, null));
 
         assertThatThrownBy(() -> orgs.deleteById(org.getId()))
                 .as("org with live keys/apps/users must be undeletable")

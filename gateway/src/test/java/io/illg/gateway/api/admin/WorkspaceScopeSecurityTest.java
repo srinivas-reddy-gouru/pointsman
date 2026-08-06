@@ -202,7 +202,7 @@ class WorkspaceScopeSecurityTest {
     void aMemberCanUseTheWorkspaceButNeverManageItsMembers() {
         // use: create a key in their workspace
         ResponseEntity<Map> issued = as("member-x").postForEntity(url("/admin/apps/" + wsX + "/keys"),
-                Map.of("label", "member-key"), Map.class);
+                Map.of("label", "member-key", "kind", "service"), Map.class);
         assertThat(issued.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat((String) issued.getBody().get("key")).startsWith("sk-illg-");
 
@@ -255,7 +255,7 @@ class WorkspaceScopeSecurityTest {
                 .isEqualTo(HttpStatus.OK);
         // a workspace-scoped key carries the full scope chain (app AND org)
         ResponseEntity<Map> issued = as("ta-a").postForEntity(url("/admin/apps/" + wsX + "/keys"),
-                Map.of("label", "chain-check"), Map.class);
+                Map.of("label", "chain-check", "kind", "service"), Map.class);
         assertThat(issued.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         UUID keyId = UUID.fromString((String) issued.getBody().get("id"));
         assertThat(keys.findById(keyId).orElseThrow().getAppId()).isEqualTo(wsX);

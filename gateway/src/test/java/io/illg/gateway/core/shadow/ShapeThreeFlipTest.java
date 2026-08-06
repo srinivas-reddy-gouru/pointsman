@@ -1,5 +1,7 @@
 package io.illg.gateway.core.shadow;
 
+import io.illg.gateway.identity.KeyKind;
+
 import io.illg.gateway.core.store.Derivation;
 import io.illg.gateway.identity.ApiKey;
 import io.illg.gateway.identity.ApiKeyRepository;
@@ -85,10 +87,10 @@ class ShapeThreeFlipTest {
         taId = accounts.save(new AdminAccount("s3-ta", pw, Role.TENANT_ADMIN, orgA)).getId();
         accounts.save(new AdminAccount("s3-viewer", pw, Role.VIEWER, orgA));
 
-        ApiKey orgKey = new ApiKey("s3-hash-org", "illg-org");
+        ApiKey orgKey = new ApiKey("s3-hash-org", "illg-org", KeyKind.SERVICE, null);
         orgKey.setOrgId(orgA);
         orgKeyId = apiKeys.save(orgKey).getId();
-        strayKeyId = apiKeys.save(new ApiKey("s3-hash-stray", "illg-stray")).getId();   // org null
+        strayKeyId = apiKeys.save(new ApiKey("s3-hash-stray", "illg-stray", KeyKind.SERVICE, null)).getId();   // org null
 
         User orgUser = new User("s3-user@example.com", orgA, null);
         orgUserId = users.save(orgUser).getId();

@@ -1,5 +1,7 @@
 package io.illg.gateway.identity;
 
+import io.illg.gateway.identity.KeyKind;
+
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.module.paramnames.ParameterNamesModule;
 import io.illg.gateway.testkit.ConcurrencyHarness;
@@ -81,7 +83,7 @@ class IdentityStaleInvalidationRaceTest {
         ApiKeyFactory.GeneratedKey gk = keyFactory.newKey();
         String sha = keyFactory.hash(gk.rawKey());
         UUID orgId = UUID.randomUUID();
-        ApiKey key = new ApiKey(sha, gk.keyPrefix());
+        ApiKey key = new ApiKey(sha, gk.keyPrefix(), KeyKind.SERVICE, null);
         key.setOrgId(orgId);
         Organization org = new Organization("Org");
         when(apiKeys.findByKeyHash(sha)).thenReturn(Optional.of(key));

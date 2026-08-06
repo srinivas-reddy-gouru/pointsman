@@ -1,5 +1,7 @@
 package io.illg.gateway.identity;
 
+import io.illg.gateway.identity.KeyKind;
+
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.module.paramnames.ParameterNamesModule;
 import org.junit.jupiter.api.AfterEach;
@@ -92,7 +94,7 @@ class IdentityResolverTest {
         Organization orgB = orgs.save(orgWithConcurrency("B", 999));
         User user = users.save(new User("u@x.com", orgA.getId(), null));   // user belongs to orgA
 
-        ApiKey key = new ApiKey("h-d3", "p");
+        ApiKey key = new ApiKey("h-d3", "p", KeyKind.SERVICE, null);
         key.setUserId(user.getId());
         key.setOrgId(orgB.getId());   // KEY points at orgB — deliberately inconsistent (AdminService would
         apiKeys.saveAndFlush(key);    // reject this at write time; here it proves the resolver trusts the key)
@@ -114,7 +116,7 @@ class IdentityResolverTest {
         app.setConcurrencyLimit(500);
         apps.saveAndFlush(app);
 
-        ApiKey key = new ApiKey("h-svc", "p");
+        ApiKey key = new ApiKey("h-svc", "p", KeyKind.SERVICE, null);
         key.setOrgId(org.getId());
         key.setAppId(app.getId());   // no userId
         apiKeys.saveAndFlush(key);
@@ -133,7 +135,7 @@ class IdentityResolverTest {
     @Test
     void suspendedParentFailsClosed() {
         Organization org = orgs.save(orgWithConcurrency("Org", 1000));
-        ApiKey key = new ApiKey("h-susp", "p");
+        ApiKey key = new ApiKey("h-susp", "p", KeyKind.SERVICE, null);
         key.setOrgId(org.getId());
         apiKeys.saveAndFlush(key);
 
@@ -167,7 +169,7 @@ class IdentityResolverTest {
         Organization org = orgs.save(orgWithConcurrency("Org", 1000));
         ApiKeyFactory.GeneratedKey gk = keyFactory.newKey();
         String sha = keyFactory.hash(gk.rawKey());
-        ApiKey key = new ApiKey(sha, gk.keyPrefix());
+        ApiKey key = new ApiKey(sha, gk.keyPrefix(), KeyKind.SERVICE, null);
         key.setOrgId(org.getId());
         apiKeys.saveAndFlush(key);
 
@@ -216,7 +218,7 @@ class IdentityResolverTest {
     void resolvesViaPostgresWhenRedisErrors() {
         Organization org = orgs.save(orgWithConcurrency("Org", 1000));
         ApiKeyFactory.GeneratedKey gk = keyFactory.newKey();
-        ApiKey key = new ApiKey(keyFactory.hash(gk.rawKey()), gk.keyPrefix());
+        ApiKey key = new ApiKey(keyFactory.hash(gk.rawKey()), gk.keyPrefix(), KeyKind.SERVICE, null);
         key.setOrgId(org.getId());
         apiKeys.saveAndFlush(key);
         em.clear();

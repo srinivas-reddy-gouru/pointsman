@@ -1,5 +1,7 @@
 package io.illg.gateway.cache;
 
+import io.illg.gateway.identity.KeyKind;
+
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import io.illg.gateway.identity.IdentityAdminService;
 import io.illg.gateway.identity.IdentityAdminService.KeySpec;
@@ -81,7 +83,7 @@ class CacheTenantIsolationTest {
 
     private String issueKey(String orgName) {
         Organization org = admin.createOrganization(orgName, IdentityAdminService.LimitSpec.NONE);
-        return admin.issueKey(new KeySpec(orgName, null, null, org.getId(), null, List.of(), null)).rawKey();
+        return admin.issueKey(new KeySpec(orgName, null, null, org.getId(), null, List.of(), null, KeyKind.SERVICE, null)).rawKey();
     }
 
     private ResponseEntity<Map> chat(String rawKey, String prompt) {

@@ -8,9 +8,11 @@ import { ApiError } from "@/lib/api";
 import { keys, type IssuedKey, type IssueKeyRequest } from "@/lib/keys";
 
 /**
- * The create-key form (drawer body). Every field optional except nothing — an empty form is a
- * valid "all models, no limits" key; each field's why-copy says what leaving it blank means.
- * On 201, hands the IssuedKey (raw key, once) straight UP to the reveal — never stored here.
+ * The create-key form (drawer body). Every field optional EXCEPT kind (V34): a key must say
+ * whose it is, and there is deliberately no preselected answer - defaulting to service would
+ * mean nobody ever declares personal, defaulting to personal would kill team integrations when
+ * their creator leaves. Each other field's why-copy says what leaving it blank means.
+ * On 201, hands the IssuedKey (raw key, once) straight UP to the reveal - never stored here.
  */
 export function KeyForm({
   orgId,
@@ -30,6 +32,7 @@ export function KeyForm({
   onCancel: () => void;
 }) {
   const [label, setLabel] = useState("");
+  const [kind, setKind] = useState<"personal" | "service" | "">("");
   const [allowed, setAllowed] = useState<string[]>([]);
   const [budget, setBudget] = useState("");
   const [rpm, setRpm] = useState("");
@@ -39,6 +42,7 @@ export function KeyForm({
   const create = useMutation({
     mutationFn: () => {
       const body: IssueKeyRequest = {
+        kind: kind as "personal" | "service",   // submit is gated until chosen
         label: label.trim() || null,
         allowed_models: allowed,
         budget_usd: budget.trim() ? Number(budget) : null,
@@ -67,6 +71,27 @@ export function KeyForm({
         <Label htmlFor="kf-label">Label</Label>
         <Input id="kf-label" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="prod-checkout-bot" />
         <p className="text-xs text-ink-faint">A name you'll recognize in the list — the key itself is unreadable by design.</p>
+      </div>
+
+      <div className="space-y-1.5">
+        <Label>Kind</Label>
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" onClick={() => setKind("personal")} aria-pressed={kind === "personal"}
+            className={"rounded-control border p-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary "
+              + (kind === "personal" ? "border-primary bg-primary/5" : "border-hairline")}>
+            <div className="text-[12.5px] font-medium">Personal</div>
+            <p className="text-xs text-ink-faint">Tied to your account. For your own use.</p>
+          </button>
+          <button type="button" onClick={() => setKind("service")} aria-pressed={kind === "service"}
+            className={"rounded-control border p-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary "
+              + (kind === "service" ? "border-primary bg-primary/5" : "border-hairline")}>
+            <div className="text-[12.5px] font-medium">Service</div>
+            <p className="text-xs text-ink-faint">Belongs to this scope. Outlives its creator.</p>
+          </button>
+        </div>
+        <p className="text-xs text-ink-faint">
+          {kind === "" ? "Required - a key says whose it is before it can exist." : "\u00A0"}
+        </p>
       </div>
 
       <div className="space-y-1.5">
@@ -124,7 +149,7 @@ export function KeyForm({
 
       <div className="flex justify-end gap-2 pt-1">
         <Button type="button" variant="outline" onClick={onCancel} disabled={create.isPending}>Cancel</Button>
-        <Button type="submit" disabled={create.isPending || !numbersOk}>
+        <Button type="submit" disabled={create.isPending || !numbersOk || kind === ""}>
           {create.isPending ? "Creating…" : "Create key"}
         </Button>
       </div>

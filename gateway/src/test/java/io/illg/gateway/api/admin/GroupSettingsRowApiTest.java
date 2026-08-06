@@ -1,5 +1,7 @@
 package io.illg.gateway.api.admin;
 
+import io.illg.gateway.identity.KeyKind;
+
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import io.illg.gateway.guardrail.Guardrail;
 import io.illg.gateway.guardrail.GuardrailContext;
@@ -131,9 +133,9 @@ class GroupSettingsRowApiTest {
         wsA = admin.createApp(orgId, "team-a-" + UUID.randomUUID(), IdentityAdminService.LimitSpec.NONE).getId();
         wsB = admin.createApp(orgId, "team-b-" + UUID.randomUUID(), IdentityAdminService.LimitSpec.NONE).getId();
         keyInA = admin.issueKey(new IdentityAdminService.KeySpec("a-key", null, wsA, orgId,
-                IdentityAdminService.LimitSpec.NONE, List.of("m-grp"), null, null)).rawKey();
+                IdentityAdminService.LimitSpec.NONE, List.of("m-grp"), null, null, KeyKind.SERVICE, null)).rawKey();
         keyInB = admin.issueKey(new IdentityAdminService.KeySpec("b-key", null, wsB, orgId,
-                IdentityAdminService.LimitSpec.NONE, List.of("m-grp"), null, null)).rawKey();
+                IdentityAdminService.LimitSpec.NONE, List.of("m-grp"), null, null, KeyKind.SERVICE, null)).rawKey();
 
         accounts.deleteAll();
         accounts.save(new AdminAccount("op", passwordEncoder.encode("pw"), Role.ADMIN));

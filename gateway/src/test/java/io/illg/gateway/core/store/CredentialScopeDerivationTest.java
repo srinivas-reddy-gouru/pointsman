@@ -1,5 +1,7 @@
 package io.illg.gateway.core.store;
 
+import io.illg.gateway.identity.KeyKind;
+
 import io.illg.gateway.identity.ApiKey;
 import io.illg.gateway.identity.ApiKeyRepository;
 import org.junit.jupiter.api.DisplayName;
@@ -119,7 +121,7 @@ class CredentialScopeDerivationTest {
         insertOrg(org);
         insertApp(app, org);
 
-        ApiKey key = new ApiKey("hash-" + UUID.randomUUID(), "illg_test");
+        ApiKey key = new ApiKey("hash-" + UUID.randomUUID(), "illg_test", KeyKind.SERVICE, null);
         key.setOrgId(org);
         key.setAppId(app);
         ApiKey saved = keys.saveAndFlush(key);
@@ -157,8 +159,8 @@ class CredentialScopeDerivationTest {
         UUID id = UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO api_keys (id, key_hash, key_prefix, status, app_id, org_id, user_id,
-                                      allow_policy, created_at, scope_id)
-                VALUES (?, ?, 'illg_test', 'ACTIVE', ?, ?, ?, 'INHERIT', now(), NULL)
+                                      allow_policy, created_at, scope_id, kind)
+                VALUES (?, ?, 'illg_test', 'ACTIVE', ?, ?, ?, 'INHERIT', now(), NULL, 'UNCLASSIFIED')
                 """, id, "legacy-" + id, appId, orgId, userId);
         return id;
     }

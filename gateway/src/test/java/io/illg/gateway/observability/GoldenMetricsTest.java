@@ -1,5 +1,7 @@
 package io.illg.gateway.observability;
 
+import io.illg.gateway.identity.KeyKind;
+
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import io.illg.gateway.cache.WithSemanticCache;
 import io.illg.gateway.identity.IdentityAdminService;
@@ -102,7 +104,7 @@ class GoldenMetricsTest {
         String orgName = "Golden Metrics IT " + System.nanoTime();
         io.illg.gateway.identity.Organization org =
                 admin.createOrganization(orgName, IdentityAdminService.LimitSpec.NONE);
-        rawKey = admin.issueKey(new IdentityAdminService.KeySpec(orgName, null, null, org.getId(), null, List.of(), null)).rawKey();
+        rawKey = admin.issueKey(new IdentityAdminService.KeySpec(orgName, null, null, org.getId(), null, List.of(), null, KeyKind.SERVICE, null)).rawKey();
         stubOpenAiEcho();
         providerMock.stubFor(post(urlPathEqualTo("/v1/messages")).willReturn(aResponse()
                 .withStatus(200).withHeader("Content-Type", "application/json").withBody("""

@@ -1,5 +1,7 @@
 package io.illg.gateway.routing;
 
+import io.illg.gateway.identity.KeyKind;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
@@ -125,7 +127,7 @@ class PipelineIntegrationTest {
                 IdentityAdminService.LimitSpec.NONE);
         var user = admin.createUser(org.getId(), null, "u-" + UUID.randomUUID() + "@t.io",
                 IdentityAdminService.LimitSpec.NONE);
-        String key = admin.issueKey(new IdentityAdminService.KeySpec("inv-key", user.getId(), null, org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null)).rawKey();
+        String key = admin.issueKey(new IdentityAdminService.KeySpec("inv-key", user.getId(), null, org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null, KeyKind.SERVICE, null)).rawKey();
 
         // Warm the identity cache through a real serve.
         assertThat(chat(key, "m-cut").getStatusCode().value()).isEqualTo(200);
@@ -191,7 +193,7 @@ class PipelineIntegrationTest {
                 .anySatisfy(w -> assertThat(w).contains("dangling_model_warning")
                         .contains("m-typo-nonexistent"));
 
-        String key = admin.issueKey(new IdentityAdminService.KeySpec("dangle-key", null, null, org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null)).rawKey();
+        String key = admin.issueKey(new IdentityAdminService.KeySpec("dangle-key", null, null, org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null, KeyKind.SERVICE, null)).rawKey();
         // Sibling serves; the dangling grant contributes nothing and breaks nothing.
         assertThat(chat(key, "m-real").getStatusCode().value()).isEqualTo(200);
         assertThat(listModelIdsUnchecked(key)).containsExactly("m-real");

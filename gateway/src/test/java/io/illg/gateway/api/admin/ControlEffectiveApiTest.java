@@ -220,7 +220,7 @@ class ControlEffectiveApiTest {
                 url("/admin/organizations"), Map.of("name", "Limits Co"), Map.class).getBody();
         UUID orgId = UUID.fromString((String) created.get("id"));
         Map<String, Object> issued = rest.withBasicAuth("admin", "pw").postForEntity(
-                url("/admin/organizations/" + orgId + "/keys"), Map.of("label", "bite"), Map.class).getBody();
+                url("/admin/organizations/" + orgId + "/keys"), Map.of("label", "bite", "kind", "service"), Map.class).getBody();
         String rawKey = (String) issued.get("key");
         assertThat(resolver.resolve(rawKey)).isPresent();   // cached now, org limits all null
 

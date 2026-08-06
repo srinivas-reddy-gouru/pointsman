@@ -1,5 +1,7 @@
 package io.illg.gateway.routing;
 
+import io.illg.gateway.identity.KeyKind;
+
 import io.illg.gateway.identity.AllowPolicyKind;
 import io.illg.gateway.identity.IdentityAdminService;
 import io.illg.gateway.registry.Lifecycle;
@@ -204,7 +206,7 @@ public final class PipelineFixtures {
                 userId = endUser.getId();
                 applyPolicy(admin, IdentityAdminService.Level.USER, userId, user);
             }
-            var issued = admin.issueKey(new IdentityAdminService.KeySpec("case-key", userId, appId, orgId, IdentityAdminService.LimitSpec.NONE, key != null && key.kind() == AllowPolicyKind.EXPLICIT ? key.models() : null, null, defaultModel));
+            var issued = admin.issueKey(new IdentityAdminService.KeySpec("case-key", userId, appId, orgId, IdentityAdminService.LimitSpec.NONE, key != null && key.kind() == AllowPolicyKind.EXPLICIT ? key.models() : null, null, defaultModel, KeyKind.SERVICE, null));
             return issued.rawKey();
         }
 

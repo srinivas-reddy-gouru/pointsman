@@ -1,5 +1,7 @@
 package io.illg.gateway.guardrail;
 
+import io.illg.gateway.identity.KeyKind;
+
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import io.illg.gateway.core.shadow.ScopePathShadow;
 import io.illg.gateway.identity.IdentityAdminService;
@@ -129,7 +131,7 @@ class RequestWalksThePathApiTest {
         var org = admin.createOrganization("org-" + UUID.randomUUID(),
                 IdentityAdminService.LimitSpec.NONE);
         var issued = admin.issueKey(new IdentityAdminService.KeySpec("path-key", null, null,
-                org.getId(), IdentityAdminService.LimitSpec.NONE, List.of("m-path"), null, null));
+                org.getId(), IdentityAdminService.LimitSpec.NONE, List.of("m-path"), null, null, KeyKind.SERVICE, null));
         tenantRepo.saveAndFlush(new GuardrailTenantSetting(org.getId(), "max-messages", true,
                 "enforce", Map.of("max", ceiling)));
         tenantSettings.reload();

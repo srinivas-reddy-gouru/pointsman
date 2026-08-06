@@ -1,5 +1,7 @@
 package io.illg.gateway.api;
 
+import io.illg.gateway.identity.KeyKind;
+
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import io.illg.gateway.identity.ApiKeyRepository;
 import io.illg.gateway.identity.IdentityAdminService;
@@ -106,7 +108,7 @@ class ApiKeyAuthIntegrationTest {
     /** Creates an org + a key under it with the given model allow-list; returns the raw key. */
     private String issueKey(String orgName, List<String> allowedModels) {
         Organization org = admin.createOrganization(orgName, IdentityAdminService.LimitSpec.NONE);
-        return admin.issueKey(new KeySpec(orgName, null, null, org.getId(), null, allowedModels, null)).rawKey();
+        return admin.issueKey(new KeySpec(orgName, null, null, org.getId(), null, allowedModels, null, KeyKind.SERVICE, null)).rawKey();
     }
 
     private ResponseEntity<Map> chat(String rawKey, String model, String prompt) {

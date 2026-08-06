@@ -53,6 +53,7 @@ describe("keys client", () => {
   it("create → POST with a snake_case body, returns the 201 IssuedKey (raw key present once)", async () => {
     respond(201, { id: "k1", key: "sk-illg-RAW", key_prefix: "sk-illg-ab12" });
     const issued = await keys.create("org1", {
+      kind: "service",
       label: "prod",
       allowed_models: ["gpt-4o-mini"],
       budget_usd: 25,

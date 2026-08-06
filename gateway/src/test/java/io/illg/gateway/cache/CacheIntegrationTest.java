@@ -1,5 +1,7 @@
 package io.illg.gateway.cache;
 
+import io.illg.gateway.identity.KeyKind;
+
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import io.illg.gateway.identity.IdentityAdminService;
 import io.illg.gateway.identity.IdentityAdminService.KeySpec;
@@ -84,7 +86,7 @@ class CacheIntegrationTest {
     void seedKey() {
         String orgName = "Cache IT " + System.nanoTime();
         Organization org = admin.createOrganization(orgName, IdentityAdminService.LimitSpec.NONE);
-        rawKey = admin.issueKey(new KeySpec(orgName, null, null, org.getId(), null, List.of(), null)).rawKey();
+        rawKey = admin.issueKey(new KeySpec(orgName, null, null, org.getId(), null, List.of(), null, KeyKind.SERVICE, null)).rawKey();
     }
 
     private static final String OPENAI_CHAT_RESPONSE = """

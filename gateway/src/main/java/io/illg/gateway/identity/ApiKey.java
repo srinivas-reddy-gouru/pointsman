@@ -135,14 +135,80 @@ public class ApiKey {
     @Column(name = "last_used_at")
     private Instant lastUsedAt;
 
+    /**
+     * V34 - whose this credential is (never WHERE it acts; that is the scope chain above).
+     * {@code owner_account_id} is set iff {@code kind == PERSONAL}: the {@code admin_accounts}
+     * row this credential's authority is bounded by. Nothing enforces it yet - the next slice
+     * makes the owner a fourth fail-closed parent at resolution.
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private KeyKind kind;
+
+    @Column(name = "owner_account_id")
+    private UUID ownerAccountId;
+
     protected ApiKey() {
     }
 
-    public ApiKey(String keyHash, String keyPrefix) {
+    /**
+     * The one construction path. The kind-owner pairing is UNREPRESENTABLE wrong:
+     * <ul>
+     *   <li>no kind - refused; every key says whose it is (the message names both kinds);</li>
+     *   <li>PERSONAL without an owner - refused; "bounded by its owner" needs an owner;</li>
+     *   <li>SERVICE / UNCLASSIFIED with an owner - refused; the owner column means exactly one
+     *       thing, and a non-personal key has none.</li>
+     * </ul>
+     * UNCLASSIFIED is constructible here ONLY because rotation carries the old key's kind
+     * forward (a rotation is a new secret for the same contract, and it is not a declaration).
+     * The creation doors refuse to DECLARE it - that refusal lives at the wire.
+     */
+    public ApiKey(String keyHash, String keyPrefix, KeyKind kind, UUID ownerAccountId) {
+        if (kind == null) {
+            throw new IllegalArgumentException(KeyKind.DECLARE_MESSAGE);
+        }
+        if (kind == KeyKind.PERSONAL && ownerAccountId == null) {
+            throw new IllegalArgumentException(
+                    "a personal key is bounded by its owner's account - it cannot exist without one");
+        }
+        if (kind != KeyKind.PERSONAL && ownerAccountId != null) {
+            throw new IllegalArgumentException("only a personal key has an owner - a " + kind
+                    + " key belongs to its scope, not to a person");
+        }
         this.keyHash = keyHash;
         this.keyPrefix = keyPrefix;
+        this.kind = kind;
+        this.ownerAccountId = ownerAccountId;
         this.status = KeyStatus.ACTIVE;
         this.createdAt = Instant.now();
+    }
+
+    /**
+     * Classification is settle-once. A DECLARED kind is immutable - to change whose a credential
+     * is, reissue it (the same locked-shape steer as the rules door). UNCLASSIFIED - the
+     * migration's "nobody was asked" - may be resolved exactly once, either way: to PERSONAL by
+     * naming the owner (a tightening), or to SERVICE (what handing an integration to a team is
+     * for). The kind-owner pairing rules are the constructor's, verbatim.
+     */
+    public void classify(KeyKind declared, UUID owner) {
+        if (this.kind != KeyKind.UNCLASSIFIED) {
+            throw new IllegalStateException("this key's kind was declared " + this.kind
+                    + " at creation and is immutable - to change whose a credential is, reissue it");
+        }
+        if (declared == null || declared == KeyKind.UNCLASSIFIED) {
+            throw new IllegalArgumentException(
+                    "unclassified records that nobody was asked - it cannot be declared; " + KeyKind.DECLARE_MESSAGE);
+        }
+        if (declared == KeyKind.PERSONAL && owner == null) {
+            throw new IllegalArgumentException(
+                    "resolving to personal means naming the account this key is bounded by");
+        }
+        if (declared == KeyKind.SERVICE && owner != null) {
+            throw new IllegalArgumentException(
+                    "a service key has no owner - naming one while declaring service is a contradiction");
+        }
+        this.kind = declared;
+        this.ownerAccountId = owner;
     }
 
     /**
@@ -178,6 +244,8 @@ public class ApiKey {
     public void setLabel(String label) { this.label = label; }
     public KeyStatus getStatus() { return status; }
     public void setStatus(KeyStatus status) { this.status = status; }
+    public KeyKind getKind() { return kind; }
+    public UUID getOwnerAccountId() { return ownerAccountId; }   // mutated only via classify()
     public UUID getUserId() { return userId; }
     public void setUserId(UUID userId) { this.userId = userId; }
     public UUID getAppId() { return appId; }

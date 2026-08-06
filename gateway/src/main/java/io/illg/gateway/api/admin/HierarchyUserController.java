@@ -178,7 +178,7 @@ public class HierarchyUserController {
         App app = userScope.requireVisible(user);                        // 404 if foreign
         userScope.requireCreate(user, app);                               // 403: VIEWER never creates
         IssueKeyRequest body = request == null ? IssueKeyRequest.empty() : request;
-        IdentityAdminService.IssuedKey issued = identityAdmin.issueKey(body.toSpecForUser(userId));
+        IdentityAdminService.IssuedKey issued = identityAdmin.issueKey(body.toSpecForUser(userId, Sessions.accountId()));
         return IssuedKeyResponse.from(issued.key(), limitReads.of("key", issued.key().getId()), issued.rawKey());
     }
 

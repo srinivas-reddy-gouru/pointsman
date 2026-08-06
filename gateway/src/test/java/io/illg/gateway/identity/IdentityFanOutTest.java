@@ -1,5 +1,7 @@
 package io.illg.gateway.identity;
 
+import io.illg.gateway.identity.KeyKind;
+
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.module.paramnames.ParameterNamesModule;
 import io.illg.gateway.identity.IdentityAdminService.IssuedKey;
@@ -101,7 +103,8 @@ class IdentityFanOutTest {
                         365, 730, 30, 10_000, false, 365, 90, 90, 3650),
                 org.mockito.Mockito.mock(io.illg.gateway.core.store.CoreProjector.class),
                 org.mockito.Mockito.mock(io.illg.gateway.core.store.LimitRuleSnapshot.class),
-                org.mockito.Mockito.mock(io.illg.gateway.core.store.LimitRuleRepository.class));
+                org.mockito.Mockito.mock(io.illg.gateway.core.store.LimitRuleRepository.class),
+                org.mockito.Mockito.mock(io.illg.gateway.tenancy.AdminAccountRepository.class));
     }
 
     @AfterEach
@@ -118,8 +121,8 @@ class IdentityFanOutTest {
         Organization org = admin.createOrganization("fanout-org", LimitSpec.NONE);
         App app = admin.createApp(org.getId(), "fanout-app", LimitSpec.NONE);
         User user = admin.createUser(null, app.getId(), "fan@x.com", LimitSpec.NONE);
-        IssuedKey viaUser = admin.issueKey(new KeySpec(null, user.getId(), null, null, null, null, null));
-        IssuedKey viaOrg = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, null));
+        IssuedKey viaUser = admin.issueKey(new KeySpec(null, user.getId(), null, null, null, null, null, KeyKind.SERVICE, null));
+        IssuedKey viaOrg = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, null, KeyKind.SERVICE, null));
 
         // "Instance B": own L1 with a 5-MINUTE TTL (a flip within seconds can only be the push, not
         // expiry) + its own invalidation listener — exactly what a second gateway process runs.

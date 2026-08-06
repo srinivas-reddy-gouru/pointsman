@@ -115,9 +115,19 @@ describe("ONCE-ONLY (A3): create → reveal → gone", () => {
     renderKeys();
     const user = userEvent.setup();
 
-    // create (empty form = all-models key) — header + empty-state both offer the button
+    // create — header + empty-state both offer the button. V34 pin (M-KIND-PRESELECTED):
+    // the form preselects NO kind and submit stays disabled until the creator declares one -
+    // preselect either kind (or drop the gate) and this reddens.
     await user.click((await screen.findAllByRole("button", { name: /create a key/i }))[0]);
-    await user.click(await screen.findByRole("button", { name: /^create key$/i }));
+    const submit = await screen.findByRole("button", { name: /^create key$/i });
+    expect(submit).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: /^Personal/ }));
+    await user.click(submit);
+
+    // …and the body carries the declared kind (the server refuses without it)
+    const createCall = fetchMock.mock.calls.find((c) =>
+      String(c[0]).includes("/keys") && (c[1] as RequestInit | undefined)?.method === "POST");
+    expect(JSON.parse((createCall![1] as RequestInit).body as string).kind).toBe("personal");
 
     // 1 — the reveal MOMENT: the raw key is visible, with the warning + curl
     const reveal = await screen.findByTestId("raw-key");

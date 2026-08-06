@@ -140,7 +140,7 @@ class HierarchyListApiTest {
 
     private void createKey(UUID orgId) {
         rest.withBasicAuth("admin", "pw")
-                .postForEntity(url("/admin/organizations/" + orgId + "/keys"), Map.of(), Map.class);
+                .postForEntity(url("/admin/organizations/" + orgId + "/keys"), Map.of("kind", "service"), Map.class);
     }
 
     private org.springframework.http.ResponseEntity<String> get(String user, String path) {

@@ -1,5 +1,7 @@
 package io.illg.gateway.identity;
 
+import io.illg.gateway.identity.KeyKind;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
@@ -55,7 +57,7 @@ class ApiKeyPostgresPersistenceTest {
 
     @Test
     void roundTripsAllowedModelsArrayOnPostgres() {
-        ApiKey key = new ApiKey("sha-fix4", "ab12cd34");
+        ApiKey key = new ApiKey("sha-fix4", "ab12cd34", KeyKind.SERVICE, null);
         key.setAllowedModels(List.of("gpt-4o-mini", "claude-haiku-4-5"));
         ApiKey saved = keys.save(key);
 
@@ -70,7 +72,7 @@ class ApiKeyPostgresPersistenceTest {
 
     @Test
     void findsByKeyHashAndTreatsAbsentAllowListAsAllModels() {
-        ApiKey key = new ApiKey("sha-nolist", "ffff0000");   // no allowed_models set
+        ApiKey key = new ApiKey("sha-nolist", "ffff0000", KeyKind.SERVICE, null);   // no allowed_models set
         keys.save(key);
         em.flush();
         em.clear();

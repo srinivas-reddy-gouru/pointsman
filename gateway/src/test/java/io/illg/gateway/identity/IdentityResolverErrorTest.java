@@ -1,5 +1,7 @@
 package io.illg.gateway.identity;
 
+import io.illg.gateway.identity.KeyKind;
+
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.module.paramnames.ParameterNamesModule;
 import org.junit.jupiter.api.Test;
@@ -59,7 +61,7 @@ class IdentityResolverErrorTest {
         // Postgres recovers and the key now exists. If the earlier exception (or an empty) had been
         // cached, this would still throw / return empty. It resolves → nothing was poisoned in L1.
         reset(apiKeys);
-        when(apiKeys.findByKeyHash(hash)).thenReturn(Optional.of(new ApiKey(hash, gk.keyPrefix())));
+        when(apiKeys.findByKeyHash(hash)).thenReturn(Optional.of(new ApiKey(hash, gk.keyPrefix(), KeyKind.SERVICE, null)));
 
         Optional<IdentityBundle> resolved = resolver.resolve(gk.rawKey());
         assertThat(resolved).isPresent();

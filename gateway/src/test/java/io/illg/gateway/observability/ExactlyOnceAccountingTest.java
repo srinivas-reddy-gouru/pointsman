@@ -1,5 +1,7 @@
 package io.illg.gateway.observability;
 
+import io.illg.gateway.identity.KeyKind;
+
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import io.illg.gateway.cache.WithSemanticCache;
 import io.illg.gateway.identity.IdentityAdminService;
@@ -89,7 +91,7 @@ class ExactlyOnceAccountingTest {
         usageEvents.deleteAll();
         String orgName = "Accounting IT " + System.nanoTime();
         Organization org = admin.createOrganization(orgName, IdentityAdminService.LimitSpec.NONE);
-        rawKey = admin.issueKey(new KeySpec(orgName, null, null, org.getId(), null, List.of(), null)).rawKey();
+        rawKey = admin.issueKey(new KeySpec(orgName, null, null, org.getId(), null, List.of(), null, KeyKind.SERVICE, null)).rawKey();
     }
 
     @Test

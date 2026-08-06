@@ -102,7 +102,7 @@ class HierarchyUserApiTest {
         assertThat(userKeyCount(userA)).isZero();
 
         var issued = rest.withBasicAuth("admin", "pw")
-                .postForEntity(url("/admin/users/" + userA + "/keys"), Map.of("label", "attributed"), Map.class);
+                .postForEntity(url("/admin/users/" + userA + "/keys"), Map.of("label", "attributed", "kind", "service"), Map.class);
         assertThat(issued.getStatusCode()).isEqualTo(HttpStatus.CREATED);
 
         // the key now appears under userA (user_id set), and NOT under userB
@@ -120,9 +120,9 @@ class HierarchyUserApiTest {
     @DisplayName("M-STANDALONE-ONLY: the app's standalone view shows only user-less keys (attributed keys have one home)")
     void standaloneViewShowsOnlyUserlessKeys() {
         // one standalone (service) key directly under the app …
-        rest.withBasicAuth("admin", "pw").postForEntity(url("/admin/apps/" + appA + "/keys"), Map.of("label", "service"), Map.class);
+        rest.withBasicAuth("admin", "pw").postForEntity(url("/admin/apps/" + appA + "/keys"), Map.of("label", "service", "kind", "service"), Map.class);
         // … and one attributed key under a user in the SAME app
-        rest.withBasicAuth("admin", "pw").postForEntity(url("/admin/users/" + userA + "/keys"), Map.of("label", "attributed"), Map.class);
+        rest.withBasicAuth("admin", "pw").postForEntity(url("/admin/users/" + userA + "/keys"), Map.of("label", "attributed", "kind", "service"), Map.class);
 
         // the standalone view shows ONLY the user-less one (mutation: drop the user_id-null filter → 2 → red)
         Map<String, Object> body = get("admin", "/admin/apps/" + appA + "/keys", Map.class).getBody();
@@ -139,7 +139,7 @@ class HierarchyUserApiTest {
     @SuppressWarnings("unchecked")
     @DisplayName("the users list is the shared page envelope with a batched keys_count")
     void usersPageShape() {
-        rest.withBasicAuth("admin", "pw").postForEntity(url("/admin/users/" + userA + "/keys"), Map.of(), Map.class);
+        rest.withBasicAuth("admin", "pw").postForEntity(url("/admin/users/" + userA + "/keys"), Map.of("kind", "service"), Map.class);
         Map<String, Object> body = get("admin", "/admin/apps/" + appA + "/users", Map.class).getBody();
         assertThat(body).containsKeys("items", "page", "size", "total_items", "total_pages");
         var items = (java.util.List<Map<String, Object>>) body.get("items");

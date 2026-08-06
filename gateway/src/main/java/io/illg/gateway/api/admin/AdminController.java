@@ -256,7 +256,7 @@ public class AdminController {
         authz.requireAtLeast("admin.org.keys", TargetKind.ORG, orgId, Role.ADMIN,
                 authz.oldOwnOrgRule(orgId, io.illg.gateway.tenancy.Role.TENANT_ADMIN));
         IssueKeyRequest body = request == null ? IssueKeyRequest.empty() : request;
-        IdentityAdminService.IssuedKey issued = identityAdmin.issueKey(body.toSpec(orgId));
+        IdentityAdminService.IssuedKey issued = identityAdmin.issueKey(body.toSpec(orgId, Sessions.accountId()));
         return IssuedKeyResponse.from(issued.key(), limitReads.of("key", issued.key().getId()), issued.rawKey());
     }
 
@@ -362,6 +362,32 @@ public class AdminController {
                 authz.oldAnyRoleRule(io.illg.gateway.tenancy.Role.ADMIN, io.illg.gateway.tenancy.Role.TENANT_ADMIN),
                 authz.oldOrgVisibilityRule(key.getOrgId()), "unknown key " + keyId);
         identityAdmin.revokeKey(keyId);
+    }
+
+    /**
+     * V34 — settles an UNCLASSIFIED key's kind, once. Same floor as the other key lifecycle
+     * mutations (revoke, above), reused verbatim including the missing-key refusal order and the
+     * null-org degradation: classification changes what a credential IS, which is lifecycle work.
+     */
+    @PutMapping("/keys/{keyId}/kind")
+    public KeyResponse classifyKey(@PathVariable UUID keyId,
+                                   @RequestBody(required = false) ClassifyKeyRequest request) {
+        io.illg.gateway.identity.ApiKey key = apiKeys.findById(keyId).orElse(null);
+        if (key == null) {
+            if (!authz.oldAnyRoleRule(io.illg.gateway.tenancy.Role.ADMIN, io.illg.gateway.tenancy.Role.TENANT_ADMIN)) {
+                throw new org.springframework.security.access.AccessDeniedException("Access denied");
+            }
+            throw io.illg.gateway.tenancy.AdminException.notFound("unknown key " + keyId);
+        }
+        authz.requireAtLeastLayered("admin.keys.lifecycle",
+                key.getOrgId() == null ? TargetKind.ROOT : TargetKind.ORG, key.getOrgId(),
+                Role.ADMIN,
+                authz.oldAnyRoleRule(io.illg.gateway.tenancy.Role.ADMIN, io.illg.gateway.tenancy.Role.TENANT_ADMIN),
+                authz.oldOrgVisibilityRule(key.getOrgId()), "unknown key " + keyId);
+        ClassifyKeyRequest body = request == null ? new ClassifyKeyRequest(null, null) : request;
+        io.illg.gateway.identity.ApiKey classified =
+                identityAdmin.classifyKey(keyId, body.declaredKind(), body.ownerAccountId());
+        return KeyResponse.from(classified, limitReads.of("key", classified.getId()));
     }
 
     /**

@@ -46,6 +46,9 @@ export interface Key {
 }
 
 export interface IssueKeyRequest {
+  /** V34: REQUIRED, no default - the server refuses an absent kind. The owner of a personal
+   *  key is the SESSION's account, captured server-side; the body never carries an owner. */
+  kind: "personal" | "service";
   label?: string | null;
   allowed_models?: string[];      // empty/absent = all models
   budget_usd?: number | null;
