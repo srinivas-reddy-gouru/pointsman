@@ -57,12 +57,16 @@ public class HierarchyUserController {
     private final io.illg.gateway.tenancy.BudgetRollupReader rollupReader;
     private final ControlPlaneAuthz authz;
     private final UserScope userScope;
+    private final io.illg.gateway.tenancy.AdminAccountService accounts;
+
 
     public HierarchyUserController(IdentityAdminService identityAdmin, WorkspaceScope workspaceScope,
                                    io.illg.gateway.identity.LimitClamp limitClamp,
                                    io.illg.gateway.tenancy.BudgetRollupReader rollupReader,
                                    ControlPlaneAuthz authz, UserScope userScope,
-                                   io.illg.gateway.identity.LimitRuleReads limitReads) {
+                                   io.illg.gateway.identity.LimitRuleReads limitReads,
+            io.illg.gateway.tenancy.AdminAccountService accounts) {
+        this.accounts = accounts;
         this.userScope = userScope;
         this.identityAdmin = identityAdmin;
         this.workspaceScope = workspaceScope;
@@ -161,11 +165,13 @@ public class HierarchyUserController {
                 result.getContent().stream().map(ApiKey::getId).toList(), java.time.Instant.now());
         var keyOwn = limitReads.ofAll("key",
                 result.getContent().stream().map(ApiKey::getId).toList());
+        var owners = accounts.usernamesOf(
+                result.getContent().stream().map(ApiKey::getOwnerAccountId).toList());
         return PageResponse.of(result, k -> {
                 var own = keyOwn.getOrDefault(k.getId(), io.illg.gateway.identity.LimitRuleReads.LimitValues.NONE);
                 return KeyResponse.from(k, own, limitClamp.effectiveWith(ceiling,
                         own.rpm(), own.tpm(), own.budget(), k.getConcurrencyLimit()),
-                        pr.of(k.getId()));
+                        pr.of(k.getId()), owners.get(k.getOwnerAccountId()));
                 },
                 pr.asOf(), pr.staleWindow());
     }

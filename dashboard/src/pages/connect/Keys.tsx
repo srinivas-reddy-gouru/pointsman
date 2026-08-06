@@ -5,6 +5,8 @@ import { AuroraWash } from "@/components/AuroraWash";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
+import { KindCell } from "@/components/keys/KindCell";
+import { ClassifyDialog } from "@/components/keys/ClassifyDialog";
 import { RegistryTable, Td, Th } from "@/components/registry/RegistryTable";
 import { ConfirmDialog } from "@/components/registry/ConfirmDialog";
 import { KeyReveal } from "@/components/registry/KeyReveal";
@@ -37,6 +39,8 @@ export default function Keys() {
   const list = useQuery({ queryKey: ["keys", orgId], queryFn: () => keys.list(orgId!), enabled: !!orgId });
 
   const [creating, setCreating] = useState(false);
+  const [classifying, setClassifying] = useState<Key | null>(null);
+  const [onlyUnclassified, setOnlyUnclassified] = useState(false);
   const [issued, setIssued] = useState<IssuedKey | null>(null);   // the once-only raw key, in state ONLY
   const [testKey, setTestKey] = useState<{ raw?: string; allowed: string[] | null } | null>(null);
   const [revoking, setRevoking] = useState<Key | null>(null);
@@ -95,11 +99,30 @@ export default function Keys() {
     );
   }
 
-  const rows = list.data ?? [];
+  const all = list.data ?? [];
+  // The debt, countable (V34): unclassified keys predate the personal/service distinction and
+  // stay unprotected until classified - the count-that-filters keeps that visible.
+  const unclassifiedCount = all.filter((k) => k.kind === "UNCLASSIFIED").length;
+  const rows = onlyUnclassified ? all.filter((k) => k.kind === "UNCLASSIFIED") : all;
 
   return (
     <div>
       <Header onAdd={() => setCreating(true)} />
+
+      {unclassifiedCount > 0 && (
+        <div data-testid="unclassified-bar"
+          className="mt-6 flex items-center justify-between gap-3 rounded-control border border-warn/30 bg-warn/5 px-3 py-2.5">
+          <p className="text-[12.5px] text-ink-soft">
+            <b className="text-ink">{unclassifiedCount} key{unclassifiedCount > 1 ? "s are" : " is"} unclassified</b>: issued
+            before keys said whose they are, so nobody was asked. A personal key stops working when its
+            owner's account is disabled; a service key does not. Classify them so offboarding reaches the
+            right keys.
+          </p>
+          <Button variant="outline" size="sm" onClick={() => setOnlyUnclassified((v) => !v)}>
+            {onlyUnclassified ? "Show all" : "Show unclassified only"}
+          </Button>
+        </div>
+      )}
 
       {rows.length === 0 ? (
         <AuroraWash className="mt-6 flex min-h-[50vh] items-center justify-center rounded-(--radius-card) border border-hairline">
@@ -114,7 +137,7 @@ export default function Keys() {
         </AuroraWash>
       ) : (
         <RegistryTable className="mt-6" head={
-          <><Th>Key</Th><Th>Models</Th><Th className="text-right">Budget</Th><Th className="text-right">RPM / TPM</Th><Th>Expires</Th><Th /></>
+          <><Th>Key</Th><Th>Kind</Th><Th>Models</Th><Th className="text-right">Budget</Th><Th className="text-right">RPM / TPM</Th><Th>Expires</Th><Th /></>
         }>
           {rows.map((k) => (
             <tr key={k.id} className="hover:bg-surface/50">
@@ -122,6 +145,7 @@ export default function Keys() {
                 <div className="font-data text-ink">{k.key_prefix}…</div>
                 {k.label && <div className="text-xs text-ink-faint">{k.label}</div>}
               </Td>
+              <Td><KindCell k={k} /></Td>
               <Td>
                 {(k.allowed_models && k.allowed_models.length > 0)
                   ? <div className="flex flex-wrap gap-1">{k.allowed_models.map((m) => <Badge key={m} variant="neutral"><span className="font-data">{m}</span></Badge>)}</div>
@@ -132,6 +156,9 @@ export default function Keys() {
               <Td className="font-data text-ink-soft">{k.expires_at ? new Date(k.expires_at).toLocaleDateString() : "never"}</Td>
               <Td className="text-right">
                 <div className="flex justify-end gap-1">
+                  {k.kind === "UNCLASSIFIED" && (
+                    <Button variant="ghost" size="sm" onClick={() => setClassifying(k)}>Classify</Button>
+                  )}
                   <Button variant="ghost" size="sm" onClick={() => setTestKey({ allowed: k.allowed_models })}>Test</Button>
                   <Button variant="ghost" size="sm" disabled={rotate.isPending} onClick={() => rotate.mutate(k)}>Rotate</Button>
                   <Button variant="ghost" size="sm" className="text-danger hover:text-danger" onClick={() => setRevoking(k)}>Revoke</Button>
@@ -140,6 +167,11 @@ export default function Keys() {
             </tr>
           ))}
         </RegistryTable>
+      )}
+
+      {classifying && (
+        <ClassifyDialog keyRow={classifying} onClose={() => setClassifying(null)}
+          onDone={() => { setClassifying(null); qc.invalidateQueries({ queryKey: ["keys", orgId] }); }} />
       )}
 
       {/* create drawer */}

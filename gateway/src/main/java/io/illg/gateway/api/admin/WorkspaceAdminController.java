@@ -60,13 +60,17 @@ public class WorkspaceAdminController {
     private final io.illg.gateway.identity.LimitRuleReads limitReads;
     private final io.illg.gateway.tenancy.BudgetRollupReader rollupReader;
     private final ControlPlaneAuthz authz;
+    private final io.illg.gateway.tenancy.AdminAccountService accounts;
+
 
     public WorkspaceAdminController(IdentityAdminService identityAdmin, WorkspaceScope workspaceScope,
                                     WorkspaceMembershipService members, ApiKeyRepository apiKeys,
                                     io.illg.gateway.identity.LimitClamp limitClamp,
                                     io.illg.gateway.identity.LimitRuleReads limitReads,
                                     io.illg.gateway.tenancy.BudgetRollupReader rollupReader,
-                                    ControlPlaneAuthz authz) {
+                                    ControlPlaneAuthz authz,
+            io.illg.gateway.tenancy.AdminAccountService accounts) {
+        this.accounts = accounts;
         this.authz = authz;
         this.identityAdmin = identityAdmin;
         this.workspaceScope = workspaceScope;
@@ -232,11 +236,13 @@ public class WorkspaceAdminController {
                 java.time.Instant.now());
         var keyOwn = limitReads.ofAll("key",
                 result.getContent().stream().map(io.illg.gateway.identity.ApiKey::getId).toList());
+        var owners = accounts.usernamesOf(
+                result.getContent().stream().map(io.illg.gateway.identity.ApiKey::getOwnerAccountId).toList());
         return PageResponse.of(result, k -> {
                 var own = keyOwn.getOrDefault(k.getId(), io.illg.gateway.identity.LimitRuleReads.LimitValues.NONE);
                 return KeyResponse.from(k, own, limitClamp.effectiveWith(ceiling,
                         own.rpm(), own.tpm(), own.budget(), k.getConcurrencyLimit()),
-                        pr.of(k.getId()));
+                        pr.of(k.getId()), owners.get(k.getOwnerAccountId()));
                 },
                 pr.asOf(), pr.staleWindow());
     }

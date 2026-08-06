@@ -28,6 +28,11 @@ export interface IssuedKey {
 
 /** The listable shape — prefix only, no raw key ever. */
 export interface Key {
+  /** V34 surface: whose the credential is. UNCLASSIFIED = issued before the distinction
+   *  existed and nobody was asked - enforces as service, must SURFACE as itself. */
+  kind: "PERSONAL" | "SERVICE" | "UNCLASSIFIED";
+  owner_account_id?: string | null;
+  owner_username?: string | null;
   id: string;
   key_prefix: string;
   label: string | null;
@@ -79,6 +84,9 @@ export const keys = {
   /** Slice 1b — issue a key ATTRIBUTED to a user; the server derives app + org from the user. */
   createForUser: (userId: string, body: IssueKeyRequest) =>
     api<IssuedKey>(`/admin/users/${userId}/keys`, { method: "POST", body }),
+  /** V34: settle an UNCLASSIFIED key's kind, once. Declared kinds 409 with a reissue steer. */
+  classify: (keyId: string, body: { kind: "personal" | "service"; owner_account_id?: string }) =>
+    api<Key>(`/admin/keys/${keyId}/kind`, { method: "PUT", body }),
   /** New raw key returned ONCE; old key rides a grace window server-side. */
   rotate: (keyId: string) =>
     api<IssuedKey>(`/admin/keys/${keyId}/rotate`, { method: "POST" }),

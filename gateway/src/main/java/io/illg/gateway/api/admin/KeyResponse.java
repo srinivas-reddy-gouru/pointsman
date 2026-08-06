@@ -27,20 +27,36 @@ public record KeyResponse(
         // Slice 2b: server-resolved set/effective per metric (null outside the key listings). M-EFFECTIVE-FROM-SERVER.
         @JsonProperty("effective_limits") io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits,
         // Slice 3c: the rollup's as-of-consistent spend triple (null = no rollup row this window).
-        @JsonProperty("rollup") io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup
+        @JsonProperty("rollup") io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup,
+        // V34 surface: whose the credential is. kind always travels; owner_username is resolved
+        // by the LIST endpoints in one O(page) batch (null elsewhere, and for non-personal kinds).
+        io.illg.gateway.identity.KeyKind kind,
+        @JsonProperty("owner_account_id") UUID ownerAccountId,
+        @JsonProperty("owner_username") String ownerUsername
 ) {
     public static KeyResponse from(ApiKey key, io.illg.gateway.identity.LimitRuleReads.LimitValues own) {
-        return from(key, own, null, null);
+        return from(key, own, null, null, null);
+    }
+
+    /** Org-list row: effective limits resolve elsewhere; the O(page) username batch fills whose. */
+    public static KeyResponse from(ApiKey key, io.illg.gateway.identity.LimitRuleReads.LimitValues own, String ownerUsername) {
+        return from(key, own, null, null, ownerUsername);
     }
 
     /** List-row view (Slice 2b) — effective limits only; no rollup (pre-3c callers). */
     public static KeyResponse from(ApiKey key, io.illg.gateway.identity.LimitRuleReads.LimitValues own, io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits) {
-        return from(key, own, effectiveLimits, null);
+        return from(key, own, effectiveLimits, null, null);
     }
 
-    /** List-row view (Slice 3c) — effective limits + the rollup spend triple (the keys-leaf bar). */
+    /** List-row view (Slice 3c shape, pre-V34 callers): no username batch. */
     public static KeyResponse from(ApiKey key, io.illg.gateway.identity.LimitRuleReads.LimitValues own, io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits,
                                    io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup) {
+        return from(key, own, effectiveLimits, rollup, null);
+    }
+
+    /** The canonical row: limits + rollup + the batch-resolved owner username (V34 surface). */
+    public static KeyResponse from(ApiKey key, io.illg.gateway.identity.LimitRuleReads.LimitValues own, io.illg.gateway.identity.LimitClamp.EffectiveLimits effectiveLimits,
+                                   io.illg.gateway.tenancy.BudgetRollupReader.RollupView rollup, String ownerUsername) {
         return new KeyResponse(
                 key.getId(),
                 key.getKeyPrefix(),
@@ -53,6 +69,9 @@ public record KeyResponse(
                 key.getExpiresAt(),
                 key.getCreatedAt(),
                 effectiveLimits,
-                rollup);
+                rollup,
+                key.getKind(),
+                key.getOwnerAccountId(),
+                ownerUsername);
     }
 }

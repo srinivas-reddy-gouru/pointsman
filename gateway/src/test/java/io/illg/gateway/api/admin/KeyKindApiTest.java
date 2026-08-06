@@ -162,6 +162,33 @@ class KeyKindApiTest {
         assertThat(refused.getBody().toString()).contains("reissue");
     }
 
+    // ── V34 surface: the list says whose (the ruling's promised surface reads truthfully) ──
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void theListCarriesKindAndWhose_andUnclassifiedIsNeverShownAsService() {
+        post("/admin/organizations/" + orgId + "/keys", Map.of("label", "mine", "kind", "personal"));
+        post("/admin/organizations/" + orgId + "/keys", Map.of("label", "integration", "kind", "service"));
+        seedUnclassifiedKey();
+
+        ResponseEntity<Map> resp = rest.withBasicAuth("admin", "pw")
+                .getForEntity(url("/admin/organizations/" + orgId + "/keys?size=100"), Map.class);
+        java.util.List<Map<String, Object>> items =
+                (java.util.List<Map<String, Object>>) resp.getBody().get("items");
+        Map<String, Object> personal = items.stream().filter(k -> "mine".equals(k.get("label"))).findFirst().orElseThrow();
+        Map<String, Object> service = items.stream().filter(k -> "integration".equals(k.get("label"))).findFirst().orElseThrow();
+        Map<String, Object> unclassified = items.stream().filter(k -> "UNCLASSIFIED".equals(k.get("kind"))).findFirst().orElseThrow();
+
+        assertThat(personal.get("kind")).isEqualTo("PERSONAL");
+        assertThat(personal.get("owner_username"))
+                .as("a personal key shows WHOSE it is - the batch-resolved username, not a bare UUID")
+                .isEqualTo("admin");
+        assertThat(service.get("kind")).isEqualTo("SERVICE");
+        assertThat(service.get("owner_username")).isNull();
+        // the ruling's whole point: the honest nobody-was-asked record travels AS ITSELF
+        assertThat(unclassified.get("kind")).isEqualTo("UNCLASSIFIED");
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────────────
 
     /** Pre-V34 keys exist only via the migration's stamp; tests seed the same state directly. */

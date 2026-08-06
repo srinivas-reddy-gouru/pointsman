@@ -16,6 +16,8 @@ import { LimitsEditor } from "@/components/control/LimitsEditor";
 import { useAuth } from "@/auth/AuthContext";
 import { hierarchy } from "@/lib/hierarchy";
 import { keys as keysClient, type IssuedKey, type Key } from "@/lib/keys";
+import { KindCell } from "@/components/keys/KindCell";
+import { ClassifyDialog } from "@/components/keys/ClassifyDialog";
 import { models as modelsClient } from "@/lib/registry";
 
 /**
@@ -36,6 +38,7 @@ export default function KeysLeaf() {
   const [sort, setSort] = useState("");
   const [page, setPage] = useState(0);
   const [creating, setCreating] = useState(false);
+  const [classifying, setClassifying] = useState<Key | null>(null);
   const [issued, setIssued] = useState<IssuedKey | null>(null);         // reveal-once, state ONLY
   const [testKey, setTestKey] = useState<{ raw?: string; allowed: string[] | null } | null>(null);
   const [revoking, setRevoking] = useState<Key | null>(null);
@@ -93,6 +96,8 @@ export default function KeysLeaf() {
         {k.label && <div className="mt-0.5 text-[11px] text-ink-faint">{k.label}</div>}
       </div>
     ) },
+    // V34: whose the credential is - unclassified renders as ITSELF, never as service.
+    { key: "kind", label: "Kind", render: (k) => <KindCell k={k} /> },
     // BOUNDED summary only — the full allow-list (may be thousands) lives in the detail panel.
     { key: "models", label: "Models", render: (k) => <ModelsSummary models={k.allowed_models} /> },
     // Slice 3c: Budget shows the spend bar against the key's effective, with the set→effective / divergence
@@ -168,6 +173,11 @@ export default function KeysLeaf() {
         }
       />
 
+      {classifying && (
+        <ClassifyDialog keyRow={classifying} onClose={() => setClassifying(null)}
+          onDone={() => { setClassifying(null); invalidate(); }} />
+      )}
+
       <Dialog open={creating} onOpenChange={setCreating}>
         <DialogContent>
           <DialogHeader><DialogTitle>Create a key</DialogTitle></DialogHeader>
@@ -187,6 +197,7 @@ export default function KeysLeaf() {
         onTest={(k) => { setDetail(null); setTestKey({ allowed: k.allowed_models }); }}
         onRotate={(k) => { setDetail(null); rotate.mutate(k); }}
         onRevoke={(k) => { setDetail(null); setRevoking(k); }}
+        onClassify={(k) => { setDetail(null); setClassifying(k); }}
         onEditLimits={(k) => { setDetail(null); setEditingLimits(k); }}
       />
 

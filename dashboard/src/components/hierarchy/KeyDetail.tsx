@@ -14,12 +14,14 @@ import type { Key } from "@/lib/keys";
  * glanceable; the complete detail lives here, one click deep. Lifecycle actions (Test / Rotate /
  * Revoke) move here too, so the list row is uncluttered.
  */
-export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, onEditLimits, rotating, jobRan = false }: {
+export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, onEditLimits, onClassify, rotating, jobRan = false }: {
   keyRow: Key | null;
   onClose: () => void;
   onTest: (k: Key) => void;
   onRotate: (k: Key) => void;
   onRevoke: (k: Key) => void;
+  /** V34: offered for UNCLASSIFIED keys only - a declared kind has no affordance at all. */
+  onClassify?: (k: Key) => void;
   onEditLimits?: (k: Key) => void;   // Slice 2b — opens the shared limit editor at the key level
   rotating: boolean;
   jobRan?: boolean;                  // Slice 3c — did the rollup run this window (page-level)
@@ -108,6 +110,10 @@ export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, onEditL
               {onEditLimits && (
                 <Button variant="outline" size="sm" className="mr-auto" data-testid="edit-limits"
                   onClick={() => onEditLimits(keyRow)}>Edit limits</Button>
+              )}
+              {keyRow.kind === "UNCLASSIFIED" && onClassify && (
+                <Button variant="outline" size="sm" data-testid="classify-action"
+                  onClick={() => onClassify(keyRow)}>Classify</Button>
               )}
               <Button variant="outline" size="sm" onClick={() => onTest(keyRow)}>Test</Button>
               <Button variant="outline" size="sm" disabled={rotating} onClick={() => onRotate(keyRow)}>Rotate</Button>

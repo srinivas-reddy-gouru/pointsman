@@ -64,6 +64,19 @@ public class AdminAccountService {
         return users.findAll();
     }
 
+    /** V34 surface: usernames for a page of owner ids, ONE batched read (the O(page) rule). */
+    @Transactional(readOnly = true)
+    public Map<UUID, String> usernamesOf(java.util.Collection<UUID> accountIds) {
+        java.util.List<UUID> distinct = accountIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        // HashMap, never Map.of(): callers look up with the row's owner id, which is NULL for
+        // every non-personal key, and an immutable map throws on get(null) instead of answering it.
+        java.util.Map<UUID, String> byId = new java.util.HashMap<>();
+        if (!distinct.isEmpty()) {
+            users.findAllById(distinct).forEach(a -> byId.put(a.getId(), a.getUsername()));
+        }
+        return byId;
+    }
+
     /**
      * Updates mutable account fields. A {@code null} argument leaves that field unchanged, so this
      * serves both "enable/disable" and "reset password" without separate endpoints.

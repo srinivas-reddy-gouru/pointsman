@@ -42,7 +42,7 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
 }
 
 const KEY_ROW = {
-  id: "k1", key_prefix: "sk-illg-ab12", label: "prod-bot",
+  id: "k1", key_prefix: "sk-illg-ab12", label: "prod-bot", kind: "SERVICE",
   allowed_models: ["gpt-4o-mini"], budget_usd: 25, rate_limit_rpm: 60,
   rate_limit_tpm: 100000, expires_at: null, created_at: "2026-07-10T00:00:00Z",
 };

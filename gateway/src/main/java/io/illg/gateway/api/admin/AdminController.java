@@ -278,8 +278,12 @@ public class AdminController {
         var keyPage = identityAdmin.pageKeysByOrg(orgId, search, pageable);
         var keyOwn = limitReads.ofAll("key",
                 keyPage.getContent().stream().map(io.illg.gateway.identity.ApiKey::getId).toList());
+        // V34 surface: whose - one batched username read for the page's personal keys (O(page)).
+        var owners = accounts.usernamesOf(
+                keyPage.getContent().stream().map(io.illg.gateway.identity.ApiKey::getOwnerAccountId).toList());
         return PageResponse.of(keyPage,
-                k -> KeyResponse.from(k, keyOwn.getOrDefault(k.getId(), io.illg.gateway.identity.LimitRuleReads.LimitValues.NONE)));
+                k -> KeyResponse.from(k, keyOwn.getOrDefault(k.getId(), io.illg.gateway.identity.LimitRuleReads.LimitValues.NONE),
+                        owners.get(k.getOwnerAccountId())));
     }
 
     // ── S2 allow-policy writes (Spine ①) ────────────────────────────────────────
