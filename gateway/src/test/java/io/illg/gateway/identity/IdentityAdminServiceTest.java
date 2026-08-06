@@ -110,7 +110,7 @@ class IdentityAdminServiceTest {
 
     private IdentityResolver freshResolver() {
         // A fresh resolver has a cold L1, so it reads the current DB row rather than a cached bundle.
-        return new IdentityResolver(apiKeys, orgs, apps, users, keyFactory,
+        return new IdentityResolver(apiKeys, orgs, apps, users, adminAccounts, keyFactory,
                 Optional.empty(), new ObjectMapper(), 50_000L, 10L, 3L, 60L, 5L, 0.2);
     }
 

@@ -726,6 +726,17 @@ public class IdentityAdminService {
     }
 
     /**
+     * V34 enforcement - the owner-mutation fan-out, beside its org/app/user siblings: called by
+     * {@code AdminAccountService} when an account's enabled flag CHANGES, so a disable (or a
+     * re-enable) bites this account's personal keys on the next request rather than after a
+     * cache lifetime. The resolver's TTLs remain the backstop when Redis is off.
+     */
+    @Transactional
+    public void invalidateKeysOwnedBy(UUID accountId) {
+        invalidateAfterCommit(apiKeys.findKeyHashesByOwnerAccountId(accountId));
+    }
+
+    /**
      * V34 - settles an UNCLASSIFIED key's kind, once. A DECLARED kind is immutable and the
      * refusal steers to reissue (409, the rules door's locked-shape steer). Resolving to
      * PERSONAL names the owner - a real {@code admin_accounts} row, validated here because the

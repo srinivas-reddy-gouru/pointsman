@@ -71,6 +71,7 @@ class IdentityFanOutTest {
     @Autowired OrganizationRepository orgs;
     @Autowired AppRepository apps;
     @Autowired UserRepository users;
+    @Autowired io.illg.gateway.tenancy.AdminAccountRepository adminAccountsRepo;
     @Autowired io.illg.gateway.tenancy.UsageEventRepository usageEvents;
     @Autowired io.illg.gateway.tenancy.AdminAuditEventRepository auditEvents;
 
@@ -126,7 +127,7 @@ class IdentityFanOutTest {
 
         // "Instance B": own L1 with a 5-MINUTE TTL (a flip within seconds can only be the push, not
         // expiry) + its own invalidation listener — exactly what a second gateway process runs.
-        IdentityResolver resolverB = new IdentityResolver(apiKeys, orgs, apps, users, keyFactory,
+        IdentityResolver resolverB = new IdentityResolver(apiKeys, orgs, apps, users, adminAccountsRepo, keyFactory,
                 Optional.of(authRedis), json, 50_000, 300, 300, 600, 5, 0.0);
         RedisMessageListenerContainer listenerB = new RedisMessageListenerContainer();
         listenerB.setConnectionFactory(redisFactory);
@@ -151,6 +152,57 @@ class IdentityFanOutTest {
             admin.reactivateOrganization(org.getId());
             awaitActive(resolverB, viaUser.rawKey(), true, "via-user key active after org reactivate");
             awaitActive(resolverB, viaOrg.rawKey(), true, "via-org key active after org reactivate");
+        } finally {
+            listenerB.stop();
+            listenerB.destroy();
+        }
+    }
+
+    /**
+     * V34 enforcement - the OWNER fan-out, same two-instance shape as the parent test above:
+     * disabling an account through the account service must stop that account's personal keys
+     * on another instance within seconds (push), and re-enabling must restore them - the
+     * reversibility the bounded-not-severed shape was chosen for. B's 5-minute TTL means a flip
+     * inside the 3-second await can only be the invalidation, never expiry.
+     */
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void accountDisableAndReEnablePropagateToItsPersonalKeysOnAnotherInstance() throws Exception {
+        io.illg.gateway.tenancy.AdminAccount owner = adminAccountsRepo.save(
+                new io.illg.gateway.tenancy.AdminAccount("fanout-owner", "hash", io.illg.gateway.tenancy.Role.ADMIN));
+        io.illg.gateway.tenancy.AdminAccountService accountService =
+                new io.illg.gateway.tenancy.AdminAccountService(adminAccountsRepo,
+                        org.springframework.security.crypto.password.NoOpPasswordEncoder.getInstance(),
+                        new io.illg.gateway.tenancy.AdminAuditor(auditEvents), admin);
+
+        Organization org = admin.createOrganization("owner-org", LimitSpec.NONE);
+        IssuedKey personal = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, null,
+                KeyKind.PERSONAL, owner.getId()));
+        IssuedKey service = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, null,
+                KeyKind.SERVICE, null));
+
+        IdentityResolver resolverB = new IdentityResolver(apiKeys, orgs, apps, users, adminAccountsRepo, keyFactory,
+                Optional.of(authRedis), json, 50_000, 300, 300, 600, 5, 0.0);
+        RedisMessageListenerContainer listenerB = new RedisMessageListenerContainer();
+        listenerB.setConnectionFactory(redisFactory);
+        listenerB.afterPropertiesSet();
+        listenerB.start();
+        listenerB.addMessageListener(
+                (m, p) -> resolverB.evictLocal(new String(m.getBody(), StandardCharsets.UTF_8)),
+                new ChannelTopic(IdentityCacheKeys.INVALIDATE_CHANNEL));
+        Thread.sleep(300);
+
+        try {
+            assertThat(resolverB.resolve(personal.rawKey()).orElseThrow().active()).isTrue();
+            assertThat(resolverB.resolve(service.rawKey()).orElseThrow().active()).isTrue();
+
+            accountService.updateUser(owner.getId(), false, null);
+            awaitActive(resolverB, personal.rawKey(), false, "personal key inactive after owner disable");
+            // the service key is untouched - no owner, no fourth parent, no fan-out membership
+            assertThat(resolverB.resolve(service.rawKey()).orElseThrow().active()).isTrue();
+
+            accountService.updateUser(owner.getId(), true, null);
+            awaitActive(resolverB, personal.rawKey(), true, "personal key active after owner re-enable");
         } finally {
             listenerB.stop();
             listenerB.destroy();

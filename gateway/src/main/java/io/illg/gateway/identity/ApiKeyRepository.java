@@ -86,4 +86,9 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, UUID> {
     /** Hashes of every key under a user (any status) — the user-mutation fan-out set. */
     @Query("select k.keyHash from ApiKey k where k.userId = :userId")
     List<String> findKeyHashesByUserId(@Param("userId") UUID userId);
+
+    /** Hashes of every PERSONAL key bounded by an account (any status) — the owner-mutation
+     *  fan-out set (V34 enforcement: disable/enable bites on the next request, not a TTL). */
+    @Query("select k.keyHash from ApiKey k where k.ownerAccountId = :accountId")
+    List<String> findKeyHashesByOwnerAccountId(@Param("accountId") UUID accountId);
 }

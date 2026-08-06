@@ -21,12 +21,15 @@ public class AdminAccountService {
     private final AdminAccountRepository users;
     private final PasswordEncoder passwordEncoder;
     private final AdminAuditor auditor;
+    private final io.illg.gateway.identity.IdentityAdminService identityAdmin;   // owner fan-out (V34 enforcement)
 
     public AdminAccountService(AdminAccountRepository users, PasswordEncoder passwordEncoder,
-                               AdminAuditor auditor) {
+                               AdminAuditor auditor,
+                               io.illg.gateway.identity.IdentityAdminService identityAdmin) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.auditor = auditor;
+        this.identityAdmin = identityAdmin;
     }
 
     /**
@@ -69,6 +72,7 @@ public class AdminAccountService {
     public AdminAccount updateUser(UUID userId, Boolean enabled, String newRawPassword) {
         AdminAccount account = users.findById(userId)
                 .orElseThrow(() -> AdminException.notFound("No account with id " + userId));
+        boolean enabledChanged = enabled != null && account.isEnabled() != enabled;
         if (enabled != null) {
             account.setEnabled(enabled);
         }
@@ -84,6 +88,11 @@ public class AdminAccountService {
         }
         detail.put("password_changed", passwordChanged);
         auditor.record("account.update", "ADMIN_ACCOUNT", userId, detail);
+        if (enabledChanged) {
+            // The flag is a fourth parent now: fan out so the account's personal keys stop (or
+            // resume) on the NEXT request. Idempotent re-sends of the same flag fan out nothing.
+            identityAdmin.invalidateKeysOwnedBy(userId);
+        }
         return saved;
     }
 }

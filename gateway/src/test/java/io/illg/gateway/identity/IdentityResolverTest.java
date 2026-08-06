@@ -58,6 +58,7 @@ class IdentityResolverTest {
     @Autowired OrganizationRepository orgs;
     @Autowired AppRepository apps;
     @Autowired UserRepository users;
+    @Autowired io.illg.gateway.tenancy.AdminAccountRepository adminAccounts;
     @Autowired TestEntityManager em;
 
     private final ApiKeyFactory keyFactory = new ApiKeyFactory();
@@ -83,7 +84,7 @@ class IdentityResolverTest {
     }
 
     private IdentityResolver newResolver(AuthRedis redis) {
-        return new IdentityResolver(apiKeys, orgs, apps, users, keyFactory, Optional.of(redis), json,
+        return new IdentityResolver(apiKeys, orgs, apps, users, adminAccounts, keyFactory, Optional.of(redis), json,
                 50_000, 10, 3, 60, 5, 0.2);
     }
 
@@ -145,6 +146,99 @@ class IdentityResolverTest {
         orgs.saveAndFlush(org);
 
         assertThat(resolver.buildBundle(reload(key)).active()).isFalse();  // org SUSPENDED → inactive
+    }
+
+    // ── V34 enforcement: the owner is the FOURTH fail-closed parent ──────────────
+    // Mutations, each proven RED then restored:
+    //  - M-SKIP-OWNER: ownerOk returns true unconditionally → the disabled-owner pin reddens
+    //  - M-MISSING-OWNER-OK: a missing owner row tolerated → the deleted-owner pin reddens
+
+    @Test
+    void personalKeyStopsWhenItsOwnerIsDisabled_andReEnablingRestoresIt() {
+        io.illg.gateway.tenancy.AdminAccount owner = adminAccounts.save(
+                new io.illg.gateway.tenancy.AdminAccount("meera", "hash", io.illg.gateway.tenancy.Role.ADMIN));
+        ApiKey key = new ApiKey("h-owner", "p", KeyKind.PERSONAL, owner.getId());
+        apiKeys.saveAndFlush(key);
+
+        assertThat(resolver.buildBundle(reload(key)).active()).isTrue();
+
+        owner.setEnabled(false);
+        adminAccounts.saveAndFlush(owner);
+        assertThat(resolver.buildBundle(reload(key)).active())
+                .as("bounded by the owner's live grants - a disabled owner stops the key")
+                .isFalse();
+
+        owner.setEnabled(true);
+        adminAccounts.saveAndFlush(owner);
+        assertThat(resolver.buildBundle(reload(key)).active())
+                .as("bounded, not severed - re-enabling restores the key; a revocation sweep could not")
+                .isTrue();
+    }
+
+    @Test
+    void deletedOwnerRowKillsThePersonalKey_thePathNoEventCovers() {
+        io.illg.gateway.tenancy.AdminAccount owner = adminAccounts.save(
+                new io.illg.gateway.tenancy.AdminAccount("raj", "hash", io.illg.gateway.tenancy.Role.ADMIN));
+        ApiKey key = new ApiKey("h-gone", "p", KeyKind.PERSONAL, owner.getId());
+        apiKeys.saveAndFlush(key);
+        assertThat(resolver.buildBundle(reload(key)).active()).isTrue();
+
+        adminAccounts.delete(owner);
+        adminAccounts.flush();
+
+        assertThat(resolver.buildBundle(reload(key)).active())
+                .as("an account row deleted outright kills its personal keys with no code having fired")
+                .isFalse();
+    }
+
+    @Test
+    void serviceAndUnclassifiedKeysAreUntouchedByAnyAccountsState() {
+        io.illg.gateway.tenancy.AdminAccount creator = adminAccounts.save(
+                new io.illg.gateway.tenancy.AdminAccount("creator", "hash", io.illg.gateway.tenancy.Role.ADMIN));
+        creator.setEnabled(false);
+        adminAccounts.saveAndFlush(creator);
+
+        ApiKey service = new ApiKey("h-svc-untouched", "p", KeyKind.SERVICE, null);
+        apiKeys.saveAndFlush(service);
+        ApiKey unclassified = new ApiKey("h-uncls-untouched", "p", KeyKind.UNCLASSIFIED, null);
+        apiKeys.saveAndFlush(unclassified);
+
+        // no owner recorded, no fourth parent - which is exactly what makes UNCLASSIFIED
+        // enforce as service until somebody classifies it
+        assertThat(resolver.buildBundle(reload(service)).active()).isTrue();
+        assertThat(resolver.buildBundle(reload(unclassified)).active()).isTrue();
+    }
+
+    /**
+     * The fetch-count pin. No pre-existing pin counts the resolver's flat fetches (searched:
+     * proxy-datasource, Hibernate statistics, Mockito verifies), so the fourth fetch is OBSERVED
+     * here rather than assumed: exactly one owner fetch for a PERSONAL key, and none at all for
+     * SERVICE / UNCLASSIFIED - the fetch is conditional, never skipped where it matters.
+     */
+    @Test
+    void theFourthFetchHappensForPersonalKeysOnly() {
+        io.illg.gateway.tenancy.AdminAccount owner = adminAccounts.save(
+                new io.illg.gateway.tenancy.AdminAccount("counted", "hash", io.illg.gateway.tenancy.Role.ADMIN));
+        ApiKey personal = new ApiKey("h-count-p", "p", KeyKind.PERSONAL, owner.getId());
+        apiKeys.saveAndFlush(personal);
+        ApiKey service = new ApiKey("h-count-s", "p", KeyKind.SERVICE, null);
+        apiKeys.saveAndFlush(service);
+        ApiKey unclassified = new ApiKey("h-count-u", "p", KeyKind.UNCLASSIFIED, null);
+        apiKeys.saveAndFlush(unclassified);
+        em.clear();
+
+        io.illg.gateway.tenancy.AdminAccountRepository counting = org.mockito.Mockito.mock(
+                io.illg.gateway.tenancy.AdminAccountRepository.class,
+                org.mockito.AdditionalAnswers.delegatesTo(adminAccounts));
+        IdentityResolver counted = new IdentityResolver(apiKeys, orgs, apps, users, counting,
+                keyFactory, Optional.of(authRedis), json, 50_000, 10, 3, 60, 5, 0.2);
+
+        counted.buildBundle(reload(personal));
+        org.mockito.Mockito.verify(counting, org.mockito.Mockito.times(1)).findById(owner.getId());
+
+        counted.buildBundle(reload(service));
+        counted.buildBundle(reload(unclassified));
+        org.mockito.Mockito.verifyNoMoreInteractions(counting);
     }
 
     // 3. An unknown key is negative-cached in L1 AND L2.

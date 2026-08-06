@@ -30,11 +30,12 @@ class IdentityResolverErrorTest {
     private final OrganizationRepository orgs = mock(OrganizationRepository.class);
     private final AppRepository apps = mock(AppRepository.class);
     private final UserRepository users = mock(UserRepository.class);
+    private final io.illg.gateway.tenancy.AdminAccountRepository adminAccounts = mock(io.illg.gateway.tenancy.AdminAccountRepository.class);
     private final ApiKeyFactory keyFactory = new ApiKeyFactory();
     private final JsonMapper json = JsonMapper.builder().addModule(new ParameterNamesModule()).build();
 
     private final IdentityResolver resolver = new IdentityResolver(
-            apiKeys, orgs, apps, users, keyFactory, Optional.empty(), json,
+            apiKeys, orgs, apps, users, adminAccounts, keyFactory, Optional.empty(), json,
             50_000, 10, 3, 60, 5, 0.2);
 
     @Test

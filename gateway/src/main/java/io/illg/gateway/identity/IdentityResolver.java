@@ -55,6 +55,7 @@ public class IdentityResolver {
     private final OrganizationRepository orgs;
     private final AppRepository apps;
     private final UserRepository users;
+    private final io.illg.gateway.tenancy.AdminAccountRepository adminAccounts;   // the FOURTH parent (V34 enforcement)
     private final ApiKeyFactory keyFactory;
     private final AuthRedis redis;   // null when illg.redis.enabled=false → L1 + Postgres only
     private final ObjectMapper json;
@@ -69,6 +70,7 @@ public class IdentityResolver {
 
     public IdentityResolver(
             ApiKeyRepository apiKeys, OrganizationRepository orgs, AppRepository apps, UserRepository users,
+            io.illg.gateway.tenancy.AdminAccountRepository adminAccounts,
             ApiKeyFactory keyFactory, Optional<AuthRedis> redis, ObjectMapper json,
             @Value("${illg.identity.l1-max-size:50000}") long l1MaxSize,
             @Value("${illg.identity.l1-ttl-seconds:10}") long l1TtlSeconds,
@@ -80,6 +82,7 @@ public class IdentityResolver {
         this.orgs = orgs;
         this.apps = apps;
         this.users = users;
+        this.adminAccounts = adminAccounts;
         this.keyFactory = keyFactory;
         this.redis = redis.orElse(null);
         this.json = json;
@@ -187,11 +190,20 @@ public class IdentityResolver {
         Organization org = key.getOrgId() == null ? null : orgs.findById(key.getOrgId()).orElse(null);
         App app = key.getAppId() == null ? null : apps.findById(key.getAppId()).orElse(null);
         User user = key.getUserId() == null ? null : users.findById(key.getUserId()).orElse(null);
+        // V34 enforcement - the owner is the FOURTH fail-closed parent, fetched for PERSONAL keys
+        // only: service and unclassified carry no owner, gain no fetch, and are untouched by any
+        // account's state (which is exactly what makes UNCLASSIFIED enforce as service). Bounded,
+        // not severed: this is a computed condition, so re-enabling the account restores the key,
+        // and a deleted account row kills its keys with no code having fired.
+        io.illg.gateway.tenancy.AdminAccount owner =
+                key.getKind() == KeyKind.PERSONAL && key.getOwnerAccountId() != null
+                        ? adminAccounts.findById(key.getOwnerAccountId()).orElse(null) : null;
 
         boolean active = key.isActive(Instant.now())
                 && parentOk(key.getOrgId(), org == null ? null : org.getStatus())
                 && parentOk(key.getAppId(), app == null ? null : app.getStatus())
-                && parentOk(key.getUserId(), user == null ? null : user.getStatus());
+                && parentOk(key.getUserId(), user == null ? null : user.getStatus())
+                && ownerOk(key, owner);
 
         return new IdentityBundle(
                 key.getId(), active, key.getOrgId(), key.getAppId(), key.getUserId(),
@@ -222,6 +234,18 @@ public class IdentityResolver {
             return false;                   // referenced but row missing → fail closed (defensive)
         }
         return statusOrNull == AccountStatus.ACTIVE;   // suspended → fail closed
+    }
+
+    /**
+     * The fourth parent's clause: a PERSONAL key's owner must exist and be enabled - a missing
+     * row (account deleted, or a personal key that somehow lost its owner pointer) and a
+     * disabled account fail closed alike. Non-personal kinds have no owner and no clause.
+     */
+    private static boolean ownerOk(ApiKey key, io.illg.gateway.tenancy.AdminAccount owner) {
+        if (key.getKind() != KeyKind.PERSONAL) {
+            return true;
+        }
+        return owner != null && owner.isEnabled();
     }
 
     private static Limits limitsOf(Integer concurrency) {
