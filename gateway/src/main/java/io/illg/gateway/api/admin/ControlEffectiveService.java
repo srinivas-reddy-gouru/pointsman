@@ -128,7 +128,8 @@ public class ControlEffectiveService {
                 env.getProperty("illg.resolution.unknown-model", "reject"), "boot",
                 "what an unknown model name resolves to"));
         out.add(entry("illg.bandit.policy-service-url",
-                env.getProperty("illg.bandit.policy-service-url", "http://localhost:8081"), "boot",
+                env.getProperty("illg.bandit.policy-service-url",
+                        env.getProperty("illg.policy.base-url", "http://localhost:8081")), "boot",
                 "the Thompson-sampling sidecar — 50ms budget, fail-static to yaml weights"));
         out.add(entry("illg.bandit.exploration.floor", exploration.floor(), "boot",
                 "ε floor — a drifted arm is never permanently abandoned"));

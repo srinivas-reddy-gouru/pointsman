@@ -199,7 +199,10 @@ public class SecurityConfig {
             .addFilterBefore(dataPlaneAuthFilter, UsernamePasswordAuthenticationFilter.class)
             .authorizeHttpRequests(auth -> auth
                 // Actuator health/info/prometheus — open (Prometheus scrapes these)
-                .requestMatchers("/actuator/health", "/actuator/info", "/actuator/prometheus").permitAll()
+                // health + its probe sub-paths (/liveness, /readiness): an orchestrator or LB probes
+                // unauthenticated, and a 401 probe reads as a dead instance - the overstatement
+                // this surface exists to remove.
+                .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info", "/actuator/prometheus").permitAll()
                 // Spring Cloud refresh + WRITABLE env (retunes the cache cosine threshold at runtime) —
                 // env mutation + config exposure, so ADMIN-only over HTTP Basic. The retune flow is the
                 // same, just authenticated: POST /actuator/env with admin credentials.

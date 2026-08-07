@@ -107,7 +107,11 @@ services:
       policy-service:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-qO", "/dev/null", "http://localhost:8080/actuator/health"]
+      # READINESS, deliberately - "is this instance able to serve?" gates depends_on and the
+      # operator's docker ps view. Liveness (/actuator/health/liveness) is for restart
+      # decisions and never depends on a downstream dependency; an orchestrator that restarts
+      # on failed checks must point at liveness, or a database blip restarts every instance.
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://localhost:8080/actuator/health/readiness"]
       interval: 10s
       timeout: 5s
       retries: 10

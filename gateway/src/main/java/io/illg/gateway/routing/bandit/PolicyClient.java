@@ -47,7 +47,11 @@ public class PolicyClient {
 
     public PolicyClient(
             WebClient.Builder webClientBuilder,
-            @Value("${illg.bandit.policy-service-url:http://localhost:8081}") String baseUrl,
+            // Falls back to the SHARED policy base-url: the compose stack sets only
+            // POLICY_SERVICE_URL (illg.policy.base-url), and a bandit-specific property that
+            // silently defaulted to localhost meant the shipped container dialed itself and
+            // weighted-random served every request - the differentiator off, and nothing said so.
+            @Value("${illg.bandit.policy-service-url:${illg.policy.base-url:http://localhost:8081}}") String baseUrl,
             @Value("${illg.bandit.timeout-ms:50}") long timeoutMs) {
 
         this.webClient = webClientBuilder

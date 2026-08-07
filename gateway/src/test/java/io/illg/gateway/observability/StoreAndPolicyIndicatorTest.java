@@ -1,0 +1,84 @@
+package io.illg.gateway.observability;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.actuate.health.Health;
+import org.springframework.boot.actuate.health.Status;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * The two new indicators, checked-not-asserted: a dead dependency must never read as up, a
+ * disabled one must never read as dead, and each TRANSITION logs once - the late-death
+ * announcement the startup announcer cannot give.
+ */
+class StoreAndPolicyIndicatorTest {
+
+    private ListAppender<ILoggingEvent> appender;
+    private Logger logger;
+
+    private void capture(Class<?> owner) {
+        logger = (Logger) LoggerFactory.getLogger(owner);
+        appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+    }
+
+    @AfterEach
+    void detach() {
+        if (logger != null) {
+            logger.detachAppender(appender);
+        }
+    }
+
+    @Test
+    @DisplayName("disabled store: UP with enabled=false - configured-away is a posture, not an outage")
+    void disabledStoreReadsUp() {
+        Health health = new CounterStoreHealthIndicator(null).health();
+        assertThat(health.getStatus()).isEqualTo(Status.UP);
+        assertThat(health.getDetails().get("enabled")).isEqualTo(false);
+    }
+
+    @Test
+    @DisplayName("a store that dies later: DOWN, checked by a real ping, and the transition logs exactly once")
+    void deadStoreReadsDownAndLogsTransitionOnce() {
+        capture(CounterStoreHealthIndicator.class);
+        LettuceConnectionFactory dead = mock(LettuceConnectionFactory.class);
+        when(dead.getConnection()).thenThrow(new IllegalStateException("connection refused"));
+        CounterStoreHealthIndicator indicator = new CounterStoreHealthIndicator(dead);
+
+        assertThat(indicator.health().getStatus()).isEqualTo(Status.DOWN);
+        assertThat(indicator.health().getStatus()).isEqualTo(Status.DOWN);
+
+        long transitions = appender.list.stream()
+                .filter(e -> e.getFormattedMessage().contains("UNREACHABLE")).count();
+        assertThat(transitions).as("one log per transition, never per probe").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("policy service unreachable: DEGRADED naming the weighted-random consequence, never UP, never DOWN")
+    void unreachablePolicyReadsDegraded() {
+        capture(PolicyServiceHealthIndicator.class);
+        // A port nothing listens on: the probe is real, the refusal immediate.
+        PolicyServiceHealthIndicator indicator =
+                new PolicyServiceHealthIndicator("http://localhost:59999", 300);
+
+        Health first = indicator.health();
+        assertThat(first.getStatus().getCode()).isEqualTo("DEGRADED");
+        assertThat(String.valueOf(first.getDetails().get("consequence"))).contains("weighted random");
+
+        indicator.health();
+        long transitions = appender.list.stream()
+                .filter(e -> e.getFormattedMessage().contains("weighted random")).count();
+        assertThat(transitions).as("the differentiator going quiet is one log line, not spam").isEqualTo(1);
+    }
+}

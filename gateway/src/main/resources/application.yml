@@ -97,6 +97,33 @@ management:
   endpoint:
     health:
       show-details: always
+      # ── Liveness and readiness answer DIFFERENT questions and must not share a check ──
+      # Liveness = "restart this process?" - it must NEVER depend on a downstream dependency,
+      # or a database blip restarts every instance at once and a recoverable outage becomes an
+      # unrecoverable one. Readiness = "send it traffic?" - it SHOULD depend on what makes
+      # serving impossible: the DB (auth fails closed without it) and the counter store
+      # (admission fails closed when it is enabled and dead; disabled-by-config stays UP).
+      # Degradations that still serve (policy service gone -> weighted-random routing; an open
+      # provider breaker -> the fallback chain) are deliberately NOT in readiness: every
+      # instance degrades equally, so unreadiness would remove capacity and help nobody. They
+      # stay visible on the aggregate as DEGRADED / CIRCUIT_OPEN, which map to HTTP 200.
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState,db,counterStore
+      status:
+        order: DOWN,OUT_OF_SERVICE,CIRCUIT_OPEN,CIRCUIT_HALF_OPEN,DEGRADED,UNKNOWN,UP
+        # The map REPLACES Boot's defaults, so the 503s are restated - dropping them silently
+        # turns "unready" into HTTP 200, which is this slice's failure mode in miniature.
+        http-mapping:
+          DOWN: 503
+          OUT_OF_SERVICE: 503
+          DEGRADED: 200
+          CIRCUIT_OPEN: 200
+          CIRCUIT_HALF_OPEN: 200
     env:
       post:
         enabled: true   # allow POST /actuator/env to set illg.cache.modalities.*.threshold live
@@ -483,6 +510,9 @@ resilience4j:
     instances:
       openai:
         register-health-indicator: true
+        # An OPEN circuit is a routing fact the fallback chain handles, not a dead instance:
+        # report CIRCUIT_OPEN (aggregate-visible, HTTP 200) instead of DOWN.
+        allow-health-indicator-to-fail: false
         failure-rate-threshold: 50
         minimum-number-of-calls: 5
         wait-duration-in-open-state: 10s
@@ -490,6 +520,9 @@ resilience4j:
         sliding-window-size: 10
       anthropic:
         register-health-indicator: true
+        # An OPEN circuit is a routing fact the fallback chain handles, not a dead instance:
+        # report CIRCUIT_OPEN (aggregate-visible, HTTP 200) instead of DOWN.
+        allow-health-indicator-to-fail: false
         failure-rate-threshold: 50
         minimum-number-of-calls: 5
         wait-duration-in-open-state: 10s
@@ -497,6 +530,9 @@ resilience4j:
         sliding-window-size: 10
       ollama:
         register-health-indicator: true
+        # An OPEN circuit is a routing fact the fallback chain handles, not a dead instance:
+        # report CIRCUIT_OPEN (aggregate-visible, HTTP 200) instead of DOWN.
+        allow-health-indicator-to-fail: false
         failure-rate-threshold: 50
         minimum-number-of-calls: 5
         wait-duration-in-open-state: 10s
