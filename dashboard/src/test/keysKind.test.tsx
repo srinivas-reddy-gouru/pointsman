@@ -37,7 +37,8 @@ const base = {
   expires_at: null, created_at: "2026-07-10T00:00:00Z",
 };
 const PERSONAL = { ...base, id: "kp", key_prefix: "illg_test_pp01aa01", label: "meeras",
-  kind: "PERSONAL", owner_account_id: "acc-1", owner_username: "meera" };
+  kind: "PERSONAL", owner_account_id: "acc-1", owner_username: "meera",
+  last_used_at: "2025-08-01T00:00:00Z" };   // long-unused: a forgotten integration's story
 const SERVICE = { ...base, id: "ks", key_prefix: "illg_test_ss01aa01", label: "integration",
   kind: "SERVICE" };
 const UNCLASSIFIED = { ...base, id: "ku", key_prefix: "illg_test_uu01aa01", label: "old-one",
@@ -130,6 +131,20 @@ describe("the classify affordance", () => {
     await user.click(await screen.findByRole("button", { name: /^Classify$/ }));
     await user.click(screen.getByRole("button", { name: /^Service/ }));
     expect(screen.getByTestId("classify-submit")).toBeEnabled();
+  });
+});
+
+describe("never-used vs long-unused are different stories (M-NEVER-AS-OLD)", () => {
+  it("null renders as 'never used'; a date renders as a date - never each other", async () => {
+    stubWorld([PERSONAL, SERVICE]);   // PERSONAL: last used 2025-08-01; SERVICE: never used
+    renderKeys();
+
+    const longUnused = await screen.findByTestId("last-used-kp");
+    expect(longUnused.textContent).not.toContain("never used");
+    expect(longUnused.textContent).toMatch(/\d/);              // a real date, the forgotten integration
+
+    const neverUsed = screen.getByTestId("last-used-ks");
+    expect(neverUsed.textContent).toContain("never used");     // the mistaken provisioning
   });
 });
 

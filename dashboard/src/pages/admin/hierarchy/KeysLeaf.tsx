@@ -107,6 +107,11 @@ export default function KeysLeaf() {
       <span className="font-data text-ink-soft">{k.rate_limit_rpm ?? "—"} / {k.rate_limit_tpm ?? "—"}</span> },
     { key: "expires", label: "Expires", render: (k) =>
       <span className="text-[12.5px] text-ink-soft">{k.expires_at ? new Date(k.expires_at).toLocaleDateString() : "never"}</span> },
+    // V37 semantics: coarse to a window; null = NEVER used, a different story from long-unused
+    { key: "last_used", label: "Last used", render: (k) =>
+      <span className="text-[12.5px] text-ink-soft">
+        {k.last_used_at ? new Date(k.last_used_at).toLocaleDateString() : "never used"}
+      </span> },
     { key: "drill", label: "", align: "right", render: () => <span className="text-ink-faint">›</span> },
   ];
 

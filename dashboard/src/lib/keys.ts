@@ -33,6 +33,9 @@ export interface Key {
   kind: "PERSONAL" | "SERVICE" | "UNCLASSIFIED";
   owner_account_id?: string | null;
   owner_username?: string | null;
+  /** V37 semantics: COARSE (first request of a window, per instance). Null = NEVER used -
+   *  a different story from long-unused (mistaken provisioning vs forgotten integration). */
+  last_used_at?: string | null;
   id: string;
   key_prefix: string;
   label: string | null;

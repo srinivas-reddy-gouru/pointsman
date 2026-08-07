@@ -137,7 +137,7 @@ export default function Keys() {
         </AuroraWash>
       ) : (
         <RegistryTable className="mt-6" head={
-          <><Th>Key</Th><Th>Kind</Th><Th>Models</Th><Th className="text-right">Budget</Th><Th className="text-right">RPM / TPM</Th><Th>Expires</Th><Th /></>
+          <><Th>Key</Th><Th>Kind</Th><Th>Models</Th><Th className="text-right">Budget</Th><Th className="text-right">RPM / TPM</Th><Th>Expires</Th><Th>Last used</Th><Th /></>
         }>
           {rows.map((k) => (
             <tr key={k.id} className="hover:bg-surface/50">
@@ -154,6 +154,13 @@ export default function Keys() {
               <Td className="text-right font-data text-ink-soft">{k.budget_usd != null ? `$${k.budget_usd}` : "—"}</Td>
               <Td className="text-right font-data text-ink-soft">{(k.rate_limit_rpm ?? "—")} / {(k.rate_limit_tpm ?? "—")}</Td>
               <Td className="font-data text-ink-soft">{k.expires_at ? new Date(k.expires_at).toLocaleDateString() : "never"}</Td>
+              <Td className="font-data text-ink-soft">
+                <span data-testid={`last-used-${k.id}`}>
+                  {k.last_used_at
+                    ? new Date(k.last_used_at).toLocaleDateString()
+                    : <span className="text-ink-faint">never used</span>}
+                </span>
+              </Td>
               <Td className="text-right">
                 <div className="flex justify-end gap-1">
                   {k.kind === "UNCLASSIFIED" && (

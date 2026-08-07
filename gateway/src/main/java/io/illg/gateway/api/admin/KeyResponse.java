@@ -32,7 +32,10 @@ public record KeyResponse(
         // by the LIST endpoints in one O(page) batch (null elsewhere, and for non-personal kinds).
         io.illg.gateway.identity.KeyKind kind,
         @JsonProperty("owner_account_id") UUID ownerAccountId,
-        @JsonProperty("owner_username") String ownerUsername
+        @JsonProperty("owner_username") String ownerUsername,
+        // V37 semantics: COARSE - the first request of a window, per instance; null = never used.
+        // Null vs old is two different stories (mistaken provisioning vs forgotten integration).
+        @JsonProperty("last_used_at") java.time.Instant lastUsedAt
 ) {
     public static KeyResponse from(ApiKey key, io.illg.gateway.identity.LimitRuleReads.LimitValues own) {
         return from(key, own, null, null, null);
@@ -72,6 +75,7 @@ public record KeyResponse(
                 rollup,
                 key.getKind(),
                 key.getOwnerAccountId(),
-                ownerUsername);
+                ownerUsername,
+                key.getLastUsedAt());
     }
 }

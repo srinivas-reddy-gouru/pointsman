@@ -39,6 +39,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({io.illg.gateway.config.SecurityConfig.class, io.illg.gateway.identity.KeyFormat.class})
 class FeedbackControllerTest {
 
+    // V37 semantics: SecurityConfig wires the recorder; the slice has no DataSource, so mock it.
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    io.illg.gateway.identity.LastUsedRecorder lastUsedRecorder;
+
     @Autowired MockMvc mockMvc;
 
     @Autowired FeedbackController controller;

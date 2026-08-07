@@ -163,6 +163,7 @@ public class SecurityConfig {
     public SecurityFilterChain filterChain(HttpSecurity http,
                                            IdentityResolver identityResolver,
                                            io.illg.gateway.identity.KeyFormat keyFormat,
+                                           io.illg.gateway.identity.LastUsedRecorder lastUsedRecorder,
                                            ObjectMapper objectMapper,
                                            AuthProperties authProperties,
                                            // ObjectProvider: @WebMvcTest slices import THIS config without
@@ -187,7 +188,7 @@ public class SecurityConfig {
                 identityResolver, objectMapper, requireVirtualKey,
                 anonIdentity(authProperties.defaultKey()),
                 tracing.getIfAvailable(io.illg.gateway.observability.GatewayTracing::disabled),
-                keyFormat);
+                keyFormat, lastUsedRecorder);
 
         http
             .csrf(AbstractHttpConfigurer::disable)

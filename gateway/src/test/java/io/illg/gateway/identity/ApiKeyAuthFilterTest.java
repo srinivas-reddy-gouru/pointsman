@@ -29,6 +29,7 @@ import static org.mockito.Mockito.when;
 class ApiKeyAuthFilterTest {
 
     private final IdentityResolver resolver = mock(IdentityResolver.class);
+    private final LastUsedRecorder lastUsed = mock(LastUsedRecorder.class);
     private final ObjectMapper json = new ObjectMapper();
 
     // V35: the filter parses the FORMAT before any lookup, so bearer fixtures must be REAL
@@ -58,7 +59,7 @@ class ApiKeyAuthFilterTest {
 
     private ApiKeyAuthFilter filter(boolean requireKey, IdentityBundle anon) {
         return new ApiKeyAuthFilter(resolver, json, requireKey, anon,
-                io.illg.gateway.observability.GatewayTracing.disabled(), new KeyFormat("test"));
+                io.illg.gateway.observability.GatewayTracing.disabled(), new KeyFormat("test"), lastUsed);
     }
 
     private MockHttpServletResponse run(ApiKeyAuthFilter filter, String bearer, MockFilterChain chain)
@@ -170,6 +171,22 @@ class ApiKeyAuthFilterTest {
         assertThat(res.getStatus()).isEqualTo(401);
         assertThat(chain.getRequest()).isNull();
         assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+    }
+
+    // ── V37 semantics: an ACCEPTED request records the key's use; a refusal is not a use ──
+
+    @Test
+    void anAcceptedRequestRecordsUse_aRefusalNever() throws Exception {
+        IdentityBundle active = bundle(true);
+        when(resolver.resolve(any())).thenReturn(Optional.of(active));
+        run(filter(true, null), VALID_KEY, new MockFilterChain());
+        verify(lastUsed, times(1)).record(active.keyId());
+
+        org.mockito.Mockito.reset(lastUsed);
+        when(resolver.resolve(any())).thenReturn(Optional.empty());
+        run(filter(true, null), OTHER_VALID_KEY, new MockFilterChain());   // unknown -> 401
+        run(filter(true, null), "not-even-a-key", new MockFilterChain());  // malformed -> 401
+        verifyNoInteractions(lastUsed);
     }
 
     // ── V36: the rotation window says so (mutation M-NO-ROTATION-WARNING: drop the

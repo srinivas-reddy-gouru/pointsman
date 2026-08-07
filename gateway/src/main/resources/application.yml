@@ -229,6 +229,11 @@ illg:
     # gateway of a DIFFERENT environment is refused outright with a message naming both sides.
     # Default 'test' so a production deployment must declare itself 'live' deliberately.
     key-environment: ${ILLG_KEY_ENVIRONMENT:test}
+    # How often a busy key's last_used_at is written: once per window, per instance - NOT per
+    # request (a hot row for a fact nobody needs to the second). The stored value lags true
+    # last use by up to one window; it answers "which keys has nobody touched in months",
+    # never "when was the last request". Idle keys are SURFACED, never expired.
+    last-used-window: PT1H
     # Require a valid API key on every /v1/** request. Default true (secure). When true a request
     # with no key gets 401; when false it proceeds anonymously as the "_anon" tenant (handy for a local
     # no-auth trial — the test profile sets this false). A present-but-invalid key is ALWAYS 401.

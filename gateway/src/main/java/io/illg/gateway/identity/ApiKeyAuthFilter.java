@@ -53,17 +53,19 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
     private final IdentityBundle anonymousIdentity;   // used only when requireKey == false
     private final io.illg.gateway.observability.GatewayTracing tracing;
     private final KeyFormat keyFormat;                // format refusals happen HERE, before any lookup
+    private final LastUsedRecorder lastUsed;          // coarse, accepted-requests-only (V37 semantics)
 
     public ApiKeyAuthFilter(IdentityResolver resolver, ObjectMapper objectMapper,
                             boolean requireKey, IdentityBundle anonymousIdentity,
                             io.illg.gateway.observability.GatewayTracing tracing,
-                            KeyFormat keyFormat) {
+                            KeyFormat keyFormat, LastUsedRecorder lastUsed) {
         this.resolver = resolver;
         this.objectMapper = objectMapper;
         this.requireKey = requireKey;
         this.anonymousIdentity = anonymousIdentity;
         this.tracing = tracing;
         this.keyFormat = keyFormat;
+        this.lastUsed = lastUsed;
     }
 
     @Override
@@ -163,6 +165,7 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
                         "this key has been rotated; it stops working in " + remaining + " seconds - switch to the new key");
             }
             io.illg.gateway.observability.GatewayTracing.tag(span, "illg.auth.outcome", "authenticated");
+            lastUsed.record(bundle.keyId());   // accepted requests only - a refusal is not a use
             return bundle;
         });
 
