@@ -107,11 +107,16 @@ class RetentionServiceTest {
         props.setBudgetWindowMillis(windowMillis);
         return new RetentionService(jdbc, new SimpleMeterRegistry(), props,
                 tenantDefault, usageDays, cap, batch, reportOnly,
-                guardrailCompliance, guardrailFlag, guardrailDegraded, 3650);
+                guardrailCompliance, guardrailFlag, guardrailDegraded, 3650, 30);
     }
 
     private RetentionService service() {
         return service(365, 730, 30, 10_000, false, DAY);
+    }
+
+    private void cacheHitSample(Instant at) {
+        jdbc.update("insert into cache_hit_samples (occurred_at, hit_type, tenant_id, similarity) "
+                + "values (?, 'semantic', 'org-x', 0.95)", Timestamp.from(at));
     }
 
     private void guardrailEvent(String action, Instant at) {
@@ -416,6 +421,17 @@ class RetentionServiceTest {
                 .as("the 30-day window the page offers still holds its evidence").isEqualTo(1);
         assertThat(pii.activity().flag().input())
                 .as("the enablement decision's evidence survives the purge").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("cache_hit_samples age out at cache-samples-days - the startup announcer's bounded-retention promise, kept")
+    void cacheHitSamplesBothSidesOfTheCutoff() {
+        Instant now = Instant.parse("2026-08-07T03:40:00Z");
+        cacheHitSample(now.minus(31, java.time.temporal.ChronoUnit.DAYS));   // past the 30-day default: goes
+        cacheHitSample(now.minus(29, java.time.temporal.ChronoUnit.DAYS));   // inside the window: stays
+        RetentionService.RunReport r = service().purge(now);
+        assertThat(r.cacheHitSamples()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from cache_hit_samples", Long.class)).isEqualTo(1);
     }
 
     @Test

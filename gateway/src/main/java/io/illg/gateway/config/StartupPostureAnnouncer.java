@@ -75,7 +75,7 @@ public class StartupPostureAnnouncer implements InitializingBean {
             log.warn("illg.cache.debug-sample-content=true - cache-hit debug samples will store "
                     + "customer PROMPT AND RESPONSE TEXT durably in cache_hit_samples. This is a "
                     + "debugging-window setting: turn it off when the window closes (the nightly "
-                    + "purge bounds retention, not exposure).");
+                    + "purge bounds retention at illg.retention.cache-samples-days, not exposure).");
         }
         if (allowRequestOverride) {
             log.warn("illg.guardrails.allow-request-override=true - any caller can skip guardrail "

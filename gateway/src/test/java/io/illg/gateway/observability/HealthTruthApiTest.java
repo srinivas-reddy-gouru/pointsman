@@ -57,10 +57,12 @@ class HealthTruthApiTest {
     }
 
     @Test
-    @DisplayName("readiness includes what makes serving impossible: the availability state, the db, the counter store")
+    @DisplayName("readiness includes what makes serving impossible - and NOT the counter store, whose death serves degraded")
     void readinessGroupIncludesServingDependencies() {
+        // Corrected ruling (launch-board slice): a dead store leaves serving possible (rate fails
+        // open, budget enforces via the ledger), so it announces DEGRADED and never unreadies.
         assertThat(healthProperties.getGroup().get("readiness").getInclude())
-                .containsExactlyInAnyOrder("readinessState", "db", "counterStore");
+                .containsExactlyInAnyOrder("readinessState", "db");
     }
 
     @Test
@@ -105,9 +107,9 @@ class HealthTruthApiTest {
     }
 
     @Test
-    @DisplayName("the disabled counter store reads UP-with-enabled=false in readiness, not DOWN: configured-away is not dead")
+    @DisplayName("the disabled counter store reads UP-with-enabled=false on the aggregate, not DOWN: configured-away is not dead")
     void disabledStoreIsNotDown() {
-        ResponseEntity<Map> readiness = rest.getForEntity(url("/actuator/health/readiness"), Map.class);
+        ResponseEntity<Map> readiness = rest.getForEntity(url("/actuator/health"), Map.class);
         assertThat(readiness.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> components = (Map<String, Object>) readiness.getBody().get("components");
         Map<String, Object> store = (Map<String, Object>) components.get("counterStore");

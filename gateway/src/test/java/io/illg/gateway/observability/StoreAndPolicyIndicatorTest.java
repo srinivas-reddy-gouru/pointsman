@@ -49,15 +49,20 @@ class StoreAndPolicyIndicatorTest {
     }
 
     @Test
-    @DisplayName("a store that dies later: DOWN, checked by a real ping, and the transition logs exactly once")
-    void deadStoreReadsDownAndLogsTransitionOnce() {
+    @DisplayName("a store that dies later: DEGRADED naming the overshoot window, checked by a real ping, transition logged once")
+    void deadStoreReadsDegradedAndLogsTransitionOnce() {
         capture(CounterStoreHealthIndicator.class);
         LettuceConnectionFactory dead = mock(LettuceConnectionFactory.class);
         when(dead.getConnection()).thenThrow(new IllegalStateException("connection refused"));
         CounterStoreHealthIndicator indicator = new CounterStoreHealthIndicator(dead);
 
-        assertThat(indicator.health().getStatus()).isEqualTo(Status.DOWN);
-        assertThat(indicator.health().getStatus()).isEqualTo(Status.DOWN);
+        Health first = indicator.health();
+        assertThat(first.getStatus().getCode())
+                .as("serving continues on the ledger - degraded, never DOWN, never UP")
+                .isEqualTo("DEGRADED");
+        assertThat(String.valueOf(first.getDetails().get("consequence")))
+                .contains("check-then-act").contains("illg_budget_failclosed_active");
+        indicator.health();
 
         long transitions = appender.list.stream()
                 .filter(e -> e.getFormattedMessage().contains("UNREACHABLE")).count();

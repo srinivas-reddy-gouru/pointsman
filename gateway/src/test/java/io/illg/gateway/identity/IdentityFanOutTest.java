@@ -101,7 +101,7 @@ class IdentityFanOutTest {
                         org.mockito.Mockito.mock(org.springframework.jdbc.core.JdbcTemplate.class),
                         new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
                         new io.illg.gateway.ratelimit.RateLimitProperties(),
-                        365, 730, 30, 10_000, false, 365, 90, 90, 3650),
+                        365, 730, 30, 10_000, false, 365, 90, 90, 3650, 30),
                 org.mockito.Mockito.mock(io.illg.gateway.core.store.CoreProjector.class),
                 org.mockito.Mockito.mock(io.illg.gateway.core.store.LimitRuleSnapshot.class),
                 org.mockito.Mockito.mock(io.illg.gateway.core.store.LimitRuleRepository.class),

@@ -101,19 +101,21 @@ management:
       # Liveness = "restart this process?" - it must NEVER depend on a downstream dependency,
       # or a database blip restarts every instance at once and a recoverable outage becomes an
       # unrecoverable one. Readiness = "send it traffic?" - it SHOULD depend on what makes
-      # serving impossible: the DB (auth fails closed without it) and the counter store
-      # (admission fails closed when it is enabled and dead; disabled-by-config stays UP).
-      # Degradations that still serve (policy service gone -> weighted-random routing; an open
-      # provider breaker -> the fallback chain) are deliberately NOT in readiness: every
-      # instance degrades equally, so unreadiness would remove capacity and help nobody. They
-      # stay visible on the aggregate as DEGRADED / CIRCUIT_OPEN, which map to HTTP 200.
+      # serving impossible: the DB (auth fails closed without it). Degradations that still
+      # serve (policy service gone -> weighted-random routing; the COUNTER STORE dead -> rate
+      # fails open and budget enforces estimate-only via the ledger, with a check-then-act
+      # overshoot window; an open provider breaker -> the fallback chain) are deliberately NOT
+      # in readiness: every instance degrades equally, so unreadiness would remove capacity
+      # and help nobody. They stay visible on the aggregate as DEGRADED / CIRCUIT_OPEN (HTTP
+      # 200). The store ruling was CORRECTED in the launch-board slice: the health slice
+      # first marked a dead store unready, but the code serves through it on the ledger.
       probes:
         enabled: true
       group:
         liveness:
           include: livenessState
         readiness:
-          include: readinessState,db,counterStore
+          include: readinessState,db
       status:
         order: DOWN,OUT_OF_SERVICE,CIRCUIT_OPEN,CIRCUIT_HALF_OPEN,DEGRADED,UNKNOWN,UP
         # The map REPLACES Boot's defaults, so the 503s are restated - dropping them silently

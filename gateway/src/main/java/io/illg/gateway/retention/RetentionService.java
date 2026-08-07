@@ -19,7 +19,8 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Retention-a: the ONE owner of data retention across the three prunable tables. One job, one set of
+ * Retention-a: the ONE owner of data retention across the prunable tables (three at retention-a,
+ * guardrail_events at retention-c, cache_hit_samples at the launch-board close-out). One job, one set of
  * cutoff rules — the predecessor ({@code DecisionLogger.prune()}, a second independent deleter on
  * {@code decision_log}) retired in the same commit, so the table never has two owners that can drift
  * and never has zero.
@@ -124,6 +125,7 @@ public class RetentionService {
     private final int guardrailFlagDays;
     private final int guardrailDegradedDays;
     private final int tenantMaxDays;
+    private final int cacheSamplesDays;
     private final MeterRegistry meters;
 
     public RetentionService(JdbcTemplate jdbc, MeterRegistry meters,
@@ -136,7 +138,8 @@ public class RetentionService {
                             @Value("${illg.retention.guardrail-compliance-days:365}") int guardrailComplianceDays,
                             @Value("${illg.retention.guardrail-flag-days:90}") int guardrailFlagDays,
                             @Value("${illg.retention.guardrail-degraded-days:90}") int guardrailDegradedDays,
-                            @Value("${illg.retention.tenant-max-days:3650}") int tenantMaxDays) {
+                            @Value("${illg.retention.tenant-max-days:3650}") int tenantMaxDays,
+                            @Value("${illg.retention.cache-samples-days:30}") int cacheSamplesDays) {
         if (usageEventsDays < USAGE_EVENTS_FLOOR_DAYS) {
             throw new IllegalStateException("illg.retention.usage-events-days=" + usageEventsDays
                     + " is below the billing floor of " + USAGE_EVENTS_FLOOR_DAYS
@@ -188,6 +191,7 @@ public class RetentionService {
         this.guardrailFlagDays = guardrailFlagDays;
         this.guardrailDegradedDays = guardrailDegradedDays;
         this.tenantMaxDays = tenantMaxDays;
+        this.cacheSamplesDays = cacheSamplesDays;
     }
 
     // ── retention-b: the effective projection (ONE owner for the cap rule — the same reason
@@ -213,8 +217,10 @@ public class RetentionService {
 
     /** Per-run counts (rows deleted, or rows that WOULD be deleted under report-only). */
     public record RunReport(long usageEvents, long decisionLog, long budgetRollup,
-                            long guardrailEvents, boolean reportOnly) {
-        public long total() { return usageEvents + decisionLog + budgetRollup + guardrailEvents; }
+                            long guardrailEvents, long cacheHitSamples, boolean reportOnly) {
+        public long total() {
+            return usageEvents + decisionLog + budgetRollup + guardrailEvents + cacheHitSamples;
+        }
     }
 
     /** The nightly driver. Failures are logged and retried next night — retention is maintenance, and a
@@ -238,13 +244,16 @@ public class RetentionService {
         long decisions = purgeDecisionLog(now);
         long rollup = purgeBudgetRollup(now);
         long guardrails = purgeGuardrailEvents(now);
-        RunReport report = new RunReport(usage, decisions, rollup, guardrails, reportOnly);
+        long samples = purgeCacheHitSamples(now);
+        RunReport report = new RunReport(usage, decisions, rollup, guardrails, samples, reportOnly);
         log.info("retention {}: usage_events={} decision_log={} budget_rollup={} guardrail_events={} "
-                        + "(usage_events_days={} tenant_default_days={} decision_log_cap_days={} "
-                        + "guardrail_days=compliance:{}/flag:{}/degraded:{})",
+                        + "cache_hit_samples={} (usage_events_days={} tenant_default_days={} "
+                        + "decision_log_cap_days={} guardrail_days=compliance:{}/flag:{}/degraded:{} "
+                        + "cache_samples_days={})",
                 reportOnly ? "report-only (nothing deleted)" : "purged",
-                usage, decisions, rollup, guardrails, usageEventsDays, tenantDefaultDays, decisionLogCapDays,
-                guardrailComplianceDays, guardrailFlagDays, guardrailDegradedDays);
+                usage, decisions, rollup, guardrails, samples, usageEventsDays, tenantDefaultDays,
+                decisionLogCapDays, guardrailComplianceDays, guardrailFlagDays, guardrailDegradedDays,
+                cacheSamplesDays);
         return report;
     }
 
@@ -376,6 +385,26 @@ public class RetentionService {
     }
 
     /** Report-only counts; otherwise batched-deletes until the predicate is empty. */
+    // -- cache_hit_samples: the fifth table (launch-board retention close-out) ----------------
+
+    /**
+     * Debug samples age out at {@code illg.retention.cache-samples-days} (default 30, operator-only):
+     * they exist for offline grading of recent hits, no read surface promises a longer window, and
+     * under {@code illg.cache.debug-sample-content=true} they carry customer text - the startup
+     * announcer's "the nightly purge bounds retention" is a promise THIS method keeps. Rides
+     * {@code idx_cache_hit_samples_occurred}.
+     *
+     * <p>The one growing table deliberately NOT here: {@code admin_audit_events}. RULED retained
+     * indefinitely - an audit trail that silently self-deletes is worse than growth bounded by
+     * config-change frequency (rows arrive per admin action, not per request). Revisit only with a
+     * compliance requirement in hand.
+     */
+    private long purgeCacheHitSamples(Instant now) {
+        return apply("cache_hit_samples",
+                "from cache_hit_samples where occurred_at < ?",
+                new Object[]{ts(now, cacheSamplesDays)});
+    }
+
     private long apply(String table, String fromWhere, Object[] args) {
         if (reportOnly) {
             Long n = jdbc.queryForObject("select count(*) " + fromWhere, Long.class, args);

@@ -23,3 +23,14 @@ groups:
             out-of-set/RETIRED/incapable deployment that reached dispatch (the request was refused with
             500). Grep the gateway ERROR log for "GATE 2 FIRED" to find the candidate and requested model.
           runbook: "docs/request-pipeline-design.md#stage-8"
+
+      # The launch board's degraded-mode visibility: budget admission running on the lagging
+      # ledger (counter store unreachable) opens a check-then-act overshoot window. The counter
+      # already fires per degraded admit; this makes it an alert, not just a queryable series.
+      - alert: BudgetFailClosedActive
+        expr: increase(illg_budget_failclosed_active_total[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Budget admission is in fail-closed (ledger) mode"
+          description: "The counter store is unreachable: rate limits fail open and budget is enforced estimate-only against the usage ledger, where concurrent requests can overshoot. Restore Redis; see the counterStore health component."

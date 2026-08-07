@@ -20,7 +20,7 @@ class RetentionProjectionTest {
     private RetentionService service(int cap, int tenantDefault, int max) {
         return new RetentionService(mock(org.springframework.jdbc.core.JdbcTemplate.class),
                 new SimpleMeterRegistry(), new RateLimitProperties(),
-                tenantDefault, 730, cap, 10_000, false, 365, 90, 90, max);
+                tenantDefault, 730, cap, 10_000, false, 365, 90, 90, max, 30);
     }
 
     @Test

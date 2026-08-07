@@ -11,14 +11,22 @@ import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactor
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 
+import org.springframework.boot.actuate.health.Status;
+
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The counter store's health, CHECKED rather than asserted. Before this indicator the store had
  * no health presence at all (the Redis auto-config and its indicator are excluded by design), so
- * a dead store read as UP - the exact overstatement this slice exists to remove: budget and rate
- * admission fail closed when the store dies, which makes serving impossible, which is a
- * READINESS fact (the readiness group includes this indicator by name).
+ * a dead store read as UP - the exact overstatement the health slice removed.
+ *
+ * <p>CORRECTED RULING (the launch-board slice): a dead store is DEGRADED, not unready. The health
+ * slice first put this indicator in the readiness group on the claim that admission fails closed;
+ * the code says otherwise (LimitRuleEngine: "rate fails open, budget fails closed via oracle") -
+ * SERVING CONTINUES on the durable ledger, estimate-only, with the check-then-act race the launch
+ * board names. By this arc's own equal-degradation test the store is shared, every instance
+ * degrades together, and unreadiness would remove all capacity while requests still serve. So:
+ * DEGRADED on the aggregate, out of readiness, consequence named.
  *
  * <p>DISABLED is not DOWN: with {@code illg.redis.enabled=false} the store is a configured-away
  * dev posture, announced at startup and refused at the limit-write path - reporting it DOWN here
@@ -32,6 +40,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class CounterStoreHealthIndicator implements HealthIndicator {
 
     private static final Logger log = LoggerFactory.getLogger(CounterStoreHealthIndicator.class);
+
+    static final Status DEGRADED =
+            new Status("DEGRADED", "counter store unreachable; serving continues degraded");
 
     private final LettuceConnectionFactory counterFactory;   // null = store disabled by config
     private final AtomicBoolean lastUp = new AtomicBoolean(true);
@@ -54,19 +65,23 @@ public class CounterStoreHealthIndicator implements HealthIndicator {
         try (RedisConnection connection = counterFactory.getConnection()) {
             connection.ping();
             if (!lastUp.getAndSet(true)) {
-                log.warn("counter store is REACHABLE again - limit admission resumes");
+                log.warn("counter store is REACHABLE again - atomic limit admission resumes");
             }
             return Health.up().withDetail("enabled", true).build();
         } catch (RuntimeException e) {
             if (lastUp.getAndSet(false)) {
-                log.warn("counter store UNREACHABLE - budget and rate admission fail closed, so "
-                        + "this instance cannot serve; readiness turns false until the store returns: {}",
-                        e.getMessage());
+                log.warn("counter store UNREACHABLE - rate limits fail open; budget enforces "
+                        + "estimate-only against the lagging ledger (check-then-act: concurrent "
+                        + "requests can each pass before the writes land, so spend can overshoot; "
+                        + "illg_budget_failclosed_active counts the window). Serving continues; the "
+                        + "instance stays ready: {}", e.getMessage());
             }
-            return Health.down()
+            return Health.status(DEGRADED)
                     .withDetail("enabled", true)
-                    .withDetail("consequence", "admission fails closed - instance unready")
-                    .withException(e)
+                    .withDetail("consequence", "rate limits fail open; budget is estimate-only "
+                            + "against the ledger with a check-then-act overshoot window "
+                            + "(illg_budget_failclosed_active counts it)")
+                    .withDetail("error", e.getClass().getSimpleName() + ": " + e.getMessage())
                     .build();
         }
     }
