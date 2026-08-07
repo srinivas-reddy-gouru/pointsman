@@ -1,0 +1,12 @@
+# Build context hygiene: the compose builds use the repo root as context, so everything not
+# COPY'd should be excluded - otherwise every build ships node_modules, build outputs, and
+# review zips to the daemon.
+**/node_modules
+**/target
+**/dist
+**/.git
+*.zip
+p3-screenshots
+docs
+.claude
+**/.claude

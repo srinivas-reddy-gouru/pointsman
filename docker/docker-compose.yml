@@ -3,6 +3,7 @@ name: intelligent-llm-gateway
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: illg
       POSTGRES_USER: illg
@@ -10,7 +11,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "${ILLG_PG_HOST_PORT:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U illg -d illg"]
       interval: 5s
@@ -19,13 +20,14 @@ services:
 
   redis-stack:
     image: redis/redis-stack:latest
+    restart: unless-stopped
     environment:
       REDIS_ARGS: "--save 60 1 --loglevel warning"
     volumes:
       - redis_data:/data
     ports:
-      - "6379:6379"   # Redis
-      - "8001:8001"   # RedisInsight
+      - "${ILLG_REDIS_HOST_PORT:-6379}:6379"           # Redis
+      - "${ILLG_REDISINSIGHT_HOST_PORT:-8001}:8001"    # RedisInsight
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -36,15 +38,22 @@ services:
     build:
       context: ..
       dockerfile: docker/policy-service.Dockerfile
+    restart: unless-stopped
     environment:
       DATABASE_URL: postgresql://illg:illg@postgres:5432/illg
+      WEB_CONCURRENCY: 1   # invariant #7: bandit state is process-local; >1 silently drops rewards
+      BANDIT_DB_PATH: /data/bandit_state.db
+    volumes:
+      - policy_data:/data
     ports:
-      - "8081:8081"
+      - "${ILLG_POLICY_HOST_PORT:-8081}:8081"
     depends_on:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8081/health"]
+      # python:slim carries no curl - the old check could never pass, so nothing that
+      # depended on "policy healthy" ever started. Checked with the runtime it has.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8081/health')"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -53,18 +62,43 @@ services:
     build:
       context: ..
       dockerfile: docker/gateway.Dockerfile
+    restart: unless-stopped
     environment:
+      # The two the image must NEVER carry and compose must never invent:
+      # - the pepper: required, stable across restarts, treat like the database password.
+      #   Missing -> compose refuses HERE with this message, before any container starts.
+      # - the key environment: DECLARED, not defaulted. A quiet default of 'test' would mint
+      #   test-marked keys in production; a quiet 'live' would do the reverse in staging.
+      ILLG_AUTH_PEPPER: ${ILLG_AUTH_PEPPER:?set the key-hash pepper (stable across restarts - a changed pepper voids every key)}
+      ILLG_KEY_ENVIRONMENT: ${ILLG_KEY_ENVIRONMENT:?declare the key environment deliberately - 'live' or 'test'}
+      # Bootstrap admin: optional; seeds ONLY into an empty admin table (first boot).
+      ILLG_ADMIN_USERNAME: ${ILLG_ADMIN_USERNAME:-}
+      ILLG_ADMIN_PASSWORD: ${ILLG_ADMIN_PASSWORD:-}
+      # Provider keys: absent -> the gateway REFUSES TO START naming the missing key (Spring AI
+      # builds clients at boot). Placeholders suffice for control-plane-only runs; see .env.example.
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"   # the yml's default is the DEV port 5433 - in-network it is 5432
       POSTGRES_DB: illg
       POSTGRES_USER: illg
       POSTGRES_PASSWORD: illg
-      REDIS_HOST: redis-stack
+      # TWO connections by design (cache + counters, splittable to two hosts for memory
+      # isolation) - the old compose's REDIS_HOST matched nothing and the gateway dialed
+      # localhost; found by running the image.
+      REDIS_CACHE_HOST: redis-stack
+      REDIS_COUNTER_HOST: redis-stack
       POLICY_SERVICE_URL: http://policy-service:8081
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
     ports:
-      - "8080:8080"
+      # A RANGE, so `docker compose up --scale gateway=2` publishes the second instance on the
+      # next port with no file edit - counters, cache invalidation, and session state are
+      # Redis-shared by design, and this is where multi-instance correctness becomes testable.
+      - "${ILLG_GATEWAY_HOST_PORTS:-8080-8081}:8080"
+    volumes:
+      # The embedding model + tokenizer, fetched at first boot - pinned here so restarts and
+      # rebuilds do not re-download (and an air-gapped host can pre-seed it).
+      - model_cache:/home/illg/.djl.ai
     depends_on:
       postgres:
         condition: service_healthy
@@ -73,7 +107,7 @@ services:
       policy-service:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/actuator/health"]
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://localhost:8080/actuator/health"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -144,6 +178,8 @@ services:
       - "3200:3200"   # Tempo query API (the Grafana datasource target)
 
 volumes:
+  model_cache:
+  policy_data:
   postgres_data:
   redis_data:
   grafana_data:
