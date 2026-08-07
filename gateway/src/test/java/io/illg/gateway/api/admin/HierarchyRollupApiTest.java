@@ -68,6 +68,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         properties = "illg.test.context-fork=hierarchy-rollup")
 @ActiveProfiles("test")
 @Testcontainers(disabledWithoutDocker = true)
+@org.springframework.context.annotation.Import(io.illg.gateway.testsupport.CounterStorePresentConfig.class)
 class HierarchyRollupApiTest {
 
     @Container

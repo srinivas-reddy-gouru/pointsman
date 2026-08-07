@@ -36,6 +36,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Testcontainers(disabledWithoutDocker = true)
+@org.springframework.context.annotation.Import(io.illg.gateway.testsupport.CounterStorePresentConfig.class)
 class IdentityAdminServiceTest {
 
     @Container
@@ -105,7 +106,8 @@ class IdentityAdminServiceTest {
                 new io.illg.gateway.core.store.CoreProjector(
                         new org.springframework.jdbc.core.JdbcTemplate(dataSource)),
                 new io.illg.gateway.core.store.LimitRuleSnapshot(limitRules),
-                limitRules, adminAccounts);
+                limitRules, adminAccounts,
+                io.illg.gateway.identity.LimitWriteGuard.enforcerPresent());
     }
 
     private IdentityResolver freshResolver() {

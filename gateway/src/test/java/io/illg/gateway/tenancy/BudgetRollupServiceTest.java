@@ -50,6 +50,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         properties = "illg.test.context-fork=budget-rollup")
 @ActiveProfiles("test")
 @Testcontainers(disabledWithoutDocker = true)
+@org.springframework.context.annotation.Import(io.illg.gateway.testsupport.CounterStorePresentConfig.class)
 class BudgetRollupServiceTest {
 
     // budget_rollup is a native-SQL, migration-defined read-model (no JPA entity), so the test runs on a

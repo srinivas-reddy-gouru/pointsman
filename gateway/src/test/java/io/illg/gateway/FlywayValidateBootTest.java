@@ -41,6 +41,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @SpringBootTest
 @ActiveProfiles("test")
 @Testcontainers(disabledWithoutDocker = true)
+@org.springframework.context.annotation.Import(io.illg.gateway.testsupport.CounterStorePresentConfig.class)
 class FlywayValidateBootTest {
 
     @Container

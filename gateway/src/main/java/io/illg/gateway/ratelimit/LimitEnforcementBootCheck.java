@@ -1,5 +1,6 @@
 package io.illg.gateway.ratelimit;
 
+import io.illg.gateway.tenancy.AuthProperties;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
@@ -27,8 +28,13 @@ import java.util.List;
  * database and are created and edited at runtime through the admin API, so a boot-time count
  * would catch only the limits that happened to exist at boot and would silently miss every one
  * created afterwards - false assurance, which is the same disease this check exists to cure.
- * Closing that half honestly needs a WRITE-time refusal on the admin path (a limit write while
- * the store is disabled), which is a separate fix on a separate surface.
+ * That half is closed by {@link io.illg.gateway.identity.LimitWriteGuard}: the admin path
+ * refuses a limit write while the store is disabled, so no per-level limit can come to exist
+ * that this check would have missed.
+ *
+ * <p>The DEFAULT-KEY ceilings ({@code illg.auth.default-key.*}) joined the boot read for the
+ * same reason the globals are here: they are configuration, definitively readable at startup,
+ * and synthesized into rules that the disabled store would silently not enforce.
  */
 @Component
 @ConditionalOnProperty(name = "illg.redis.enabled", havingValue = "false")
@@ -37,9 +43,11 @@ public class LimitEnforcementBootCheck implements InitializingBean {
     static final String SETTING = "illg.redis.enabled";
 
     private final RateLimitProperties properties;
+    private final AuthProperties.DefaultKey defaultKey;
 
-    public LimitEnforcementBootCheck(RateLimitProperties properties) {
+    public LimitEnforcementBootCheck(RateLimitProperties properties, AuthProperties authProperties) {
         this.properties = properties;
+        this.defaultKey = authProperties.defaultKey();
     }
 
     @Override
@@ -49,6 +57,15 @@ public class LimitEnforcementBootCheck implements InitializingBean {
         addIfPositive(configured, "illg.ratelimit.global-tpm", properties.getGlobalTpm());
         addIfPositive(configured, "illg.ratelimit.global-budget-micros", properties.getGlobalBudgetMicros());
         addIfPositive(configured, "illg.ratelimit.global-concurrency", properties.getGlobalConcurrency());
+        if (defaultKey != null) {
+            addIfPositive(configured, "illg.auth.default-key.rate-limit-rpm",
+                    defaultKey.rateLimitRpm() == null ? null : defaultKey.rateLimitRpm().longValue());
+            addIfPositive(configured, "illg.auth.default-key.rate-limit-tpm",
+                    defaultKey.rateLimitTpm() == null ? null : defaultKey.rateLimitTpm().longValue());
+            if (defaultKey.budgetUsd() != null && defaultKey.budgetUsd().signum() > 0) {
+                configured.add("illg.auth.default-key.budget-usd=" + defaultKey.budgetUsd().stripTrailingZeros().toPlainString());
+            }
+        }
         if (configured.isEmpty()) {
             return;
         }

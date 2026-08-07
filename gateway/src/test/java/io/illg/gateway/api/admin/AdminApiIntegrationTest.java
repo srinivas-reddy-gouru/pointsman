@@ -33,6 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
+@org.springframework.context.annotation.Import(io.illg.gateway.testsupport.CounterStorePresentConfig.class)
 class AdminApiIntegrationTest {
 
     @LocalServerPort

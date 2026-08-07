@@ -37,6 +37,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "illg.test.context-fork=hierarchy-limits")
 @ActiveProfiles("test")
+@org.springframework.context.annotation.Import(io.illg.gateway.testsupport.CounterStorePresentConfig.class)
 class HierarchyLimitsApiTest {
 
     @LocalServerPort int port;

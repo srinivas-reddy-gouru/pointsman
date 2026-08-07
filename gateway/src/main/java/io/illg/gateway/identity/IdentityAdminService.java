@@ -60,6 +60,7 @@ public class IdentityAdminService {
     private final io.illg.gateway.registry.ModelRegistry modelRegistry;   // dangling-name warnings (REQ-S2-11)
     private final EffectiveAllowSetCalculator allowSetCalculator;         // shadowed-grant preview (one-function rule)
     private final LimitClamp limitClamp;                                  // Slice 2a: the restrict-only write clamp + effective read
+    private final LimitWriteGuard limitWriteGuard;   // refuses limit writes the disabled store could never enforce
     private final io.illg.gateway.core.store.CoreProjector ruleWriter;    // the columns are gone: limits WRITE AS RULES, nothing else
     private final io.illg.gateway.core.store.LimitRuleSnapshot ruleSnapshot;
     private final io.illg.gateway.core.store.LimitRuleRepository limitRules;
@@ -78,8 +79,10 @@ public class IdentityAdminService {
                                 io.illg.gateway.core.store.CoreProjector ruleWriter,
                                 io.illg.gateway.core.store.LimitRuleSnapshot ruleSnapshot,
                                 io.illg.gateway.core.store.LimitRuleRepository limitRules,
-                                io.illg.gateway.tenancy.AdminAccountRepository adminAccounts) {
+                                io.illg.gateway.tenancy.AdminAccountRepository adminAccounts,
+                                LimitWriteGuard limitWriteGuard) {
         this.organizations = organizations;
+        this.limitWriteGuard = limitWriteGuard;
         this.apps = apps;
         this.users = users;
         this.apiKeys = apiKeys;
@@ -192,6 +195,7 @@ public class IdentityAdminService {
     public Organization createOrganization(String name, LimitSpec limits) {
         Organization org = new Organization(name);
         LimitSpec l = orNone(limits);
+        limitWriteGuard.requireStoreToWrite(l);
         limitClamp.clamp("organization", l, null, null, null);   // org's only ceiling is the engine global
         org.setConcurrencyLimit(l.concurrency());
         Organization saved = organizations.save(org);
@@ -367,6 +371,7 @@ public class IdentityAdminService {
         Organization org = requireOrg(orgId);
         LimitSpec l = orNone(limits);
         rejectPerLevelWindow(l);                                  // V21: reserved, never written
+        limitWriteGuard.requireStoreToWrite(l);
         limitClamp.clamp("organization", l, null, null, null);   // ceiling: engine global only
         org.setConcurrencyLimit(l.concurrency());
         ruleWriter.projectOrganizationLimits(orgId, l.rpm(), l.tpm(), l.budget(),
@@ -428,6 +433,7 @@ public class IdentityAdminService {
         requireOrg(orgId);
         App app = new App(name, orgId);
         LimitSpec l = orNone(limits);
+        limitWriteGuard.requireStoreToWrite(l);
         limitClamp.clamp("app", l, null, null, orgId);           // ceiling: org → global
         app.setConcurrencyLimit(l.concurrency());
         App saved = apps.save(app);
@@ -456,6 +462,7 @@ public class IdentityAdminService {
         App app = requireApp(appId);
         LimitSpec l = orNone(limits);
         rejectPerLevelWindow(l);                                  // V21: reserved, never written
+        limitWriteGuard.requireStoreToWrite(l);
         limitClamp.clamp("app " + app.getName(), l, null, null, app.getOrgId());   // ceiling: org → global
         app.setConcurrencyLimit(l.concurrency());
         ruleWriter.projectAppLimits(appId, l.rpm(), l.tpm(), l.budget(),
@@ -495,6 +502,7 @@ public class IdentityAdminService {
         }
         User user = new User(email, orgId, appId);
         LimitSpec l = orNone(limits);
+        limitWriteGuard.requireStoreToWrite(l);
         limitClamp.clamp("user", l, null, appId, orgId);         // ceiling: app? → org → global (chain resolved above)
         user.setConcurrencyLimit(l.concurrency());
         User saved = users.save(user);
@@ -524,6 +532,7 @@ public class IdentityAdminService {
         User user = requireUser(userId);
         LimitSpec l = orNone(limits);
         rejectPerLevelWindow(l);                                  // V21: reserved, never written
+        limitWriteGuard.requireStoreToWrite(l);
         limitClamp.clamp("user " + user.getEmail(), l, null, user.getAppId(), user.getOrgId());   // ceiling: app? → org → global
         user.setConcurrencyLimit(l.concurrency());
         ruleWriter.projectUserLimits(userId, user.getOrgId(), user.getAppId(),
@@ -594,6 +603,7 @@ public class IdentityAdminService {
         key.setAppId(appId);
         key.setOrgId(orgId);
         LimitSpec o = orNone(spec.overrides());
+        limitWriteGuard.requireStoreToWrite(o);
         limitClamp.clamp("key", o, userId, appId, orgId);        // ceiling: user? → app? → org → global (chain resolved above)
         key.setConcurrencyLimit(o.concurrency());
         key.setAllowedModels(spec.allowedModels());
@@ -783,6 +793,7 @@ public class IdentityAdminService {
         ApiKey key = requireKey(keyId);
         LimitSpec l = orNone(limits);
         rejectPerLevelWindow(l);                                  // V21: a key never had a window column
+        limitWriteGuard.requireStoreToWrite(l);
         limitClamp.clamp("key", l, key.getUserId(), key.getAppId(), key.getOrgId());   // ceiling: user? -> app? -> org -> global
         key.setConcurrencyLimit(l.concurrency());
         ruleWriter.projectKeyLimits(keyId, key.getScopeId(), key.getAppId(), key.getOrgId(),
@@ -1214,6 +1225,7 @@ public class IdentityAdminService {
     public io.illg.gateway.core.limit.LimitRule createLimitRule(String level, UUID rowId,
                                                                 LimitRuleDraft draft) {
         DoorScope door = doorScope(level, rowId);
+        limitWriteGuard.requireStore();   // a rule always configures; nothing may store an unenforceable one
         io.illg.gateway.core.limit.LimitRule rule;
         try {
             rule = draft.toRule(UUID.randomUUID(), door.scopeId());
@@ -1262,6 +1274,7 @@ public class IdentityAdminService {
     public io.illg.gateway.core.limit.LimitRule updateLimitRule(String level, UUID rowId,
                                                                 UUID ruleId, LimitRuleDraft draft) {
         DoorScope door = doorScope(level, rowId);
+        limitWriteGuard.requireStore();   // same refusal as create: an updated number is still a configured limit
         var entity = limitRules.findById(ruleId)
                 .orElseThrow(() -> AdminException.notFound("unknown rule " + ruleId));
         io.illg.gateway.core.limit.LimitRule existing = entity.toDomain();

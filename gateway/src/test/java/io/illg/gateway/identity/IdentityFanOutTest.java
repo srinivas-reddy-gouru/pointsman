@@ -105,7 +105,8 @@ class IdentityFanOutTest {
                 org.mockito.Mockito.mock(io.illg.gateway.core.store.CoreProjector.class),
                 org.mockito.Mockito.mock(io.illg.gateway.core.store.LimitRuleSnapshot.class),
                 org.mockito.Mockito.mock(io.illg.gateway.core.store.LimitRuleRepository.class),
-                org.mockito.Mockito.mock(io.illg.gateway.tenancy.AdminAccountRepository.class));
+                org.mockito.Mockito.mock(io.illg.gateway.tenancy.AdminAccountRepository.class),
+                io.illg.gateway.identity.LimitWriteGuard.enforcerPresent());
     }
 
     @AfterEach

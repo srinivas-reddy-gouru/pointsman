@@ -23,9 +23,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class LimitEnforcementBootCheckTest {
 
     private static LimitEnforcementBootCheck checkWith(Consumer<RateLimitProperties> configure) {
+        return checkWith(configure, new io.illg.gateway.tenancy.AuthProperties(null, null));
+    }
+
+    private static LimitEnforcementBootCheck checkWith(Consumer<RateLimitProperties> configure,
+                                                       io.illg.gateway.tenancy.AuthProperties auth) {
         RateLimitProperties props = new RateLimitProperties();
         configure.accept(props);
-        return new LimitEnforcementBootCheck(props);
+        return new LimitEnforcementBootCheck(props, auth);
     }
 
     @Test
@@ -36,6 +41,28 @@ class LimitEnforcementBootCheckTest {
                 .hasMessageContaining("illg.redis.enabled")
                 .hasMessageContaining("global-rpm=100")
                 .hasMessageContaining("enforced by nothing");
+    }
+
+    @Test
+    @DisplayName("default-key ceilings are config too: configured while the store is disabled, they refuse by name")
+    void defaultKeyCeilingsAreCheckedLikeTheGlobals() {
+        var auth = new io.illg.gateway.tenancy.AuthProperties(null,
+                new io.illg.gateway.tenancy.AuthProperties.DefaultKey(
+                        new java.math.BigDecimal("25"), null, null, null));
+        assertThatThrownBy(() -> checkWith(p -> { }, auth).afterPropertiesSet())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("illg.auth.default-key.budget-usd=25")
+                .hasMessageContaining("illg.redis.enabled");
+        var rpmAuth = new io.illg.gateway.tenancy.AuthProperties(null,
+                new io.illg.gateway.tenancy.AuthProperties.DefaultKey(null, 600, null, null));
+        assertThatThrownBy(() -> checkWith(p -> { }, rpmAuth).afterPropertiesSet())
+                .hasMessageContaining("illg.auth.default-key.rate-limit-rpm=600");
+        assertThatCode(() -> checkWith(p -> { },
+                new io.illg.gateway.tenancy.AuthProperties(null,
+                        new io.illg.gateway.tenancy.AuthProperties.DefaultKey(null, null, null, java.util.List.of())))
+                .afterPropertiesSet())
+                .as("an allow-list-only default key configures no counter ceiling")
+                .doesNotThrowAnyException();
     }
 
     @Test
