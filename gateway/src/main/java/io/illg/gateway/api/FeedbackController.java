@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>Only meaningful when the bandit is enabled ({@code illg.bandit.enabled=true}). Returns
  * 503 when the {@link RewardReporter} bean is absent so callers can detect misconfiguration.
  *
- * <p>Rate-limited to {@value #FEEDBACK_RPM_LIMIT} feedback calls per key per minute using a
+ * <p>Rate-limited to {@value #feedbackRpmLimit} feedback calls per key per minute using a
  * separate Caffeine window — independent of the per-key request RPM configured on the virtual key
  * — to prevent reward poisoning via bulk feedback injection.
  */
@@ -42,8 +42,10 @@ public class FeedbackController {
 
     private static final Logger log = LoggerFactory.getLogger(FeedbackController.class);
 
-    /** Max feedback submissions per virtual key per minute. */
-    static final int FEEDBACK_RPM_LIMIT = 5;
+    /** Max feedback submissions per virtual key per minute (default 5). Configurable because a
+     *  legitimate integration can rate every answer (an agent loop, the learning demo) - but the
+     *  DEFAULT stays the anti-poisoning floor, so raising it is a deliberate operator act. */
+    private final int feedbackRpmLimit;
 
     /** Null when {@code illg.bandit.enabled != true}. Dispatch is WP3 1d's bounded reward queue —
      *  this controller's own mini bounded writer (and its awaitRewards seam) is retired in favor of
@@ -55,8 +57,10 @@ public class FeedbackController {
             .maximumSize(100_000)
             .build();
 
-    public FeedbackController(Optional<RewardReporter> rewardReporter) {
+    public FeedbackController(Optional<RewardReporter> rewardReporter,
+                              @org.springframework.beans.factory.annotation.Value("${illg.bandit.feedback-rpm-limit:5}") int feedbackRpmLimit) {
         this.rewardReporter = rewardReporter.orElse(null);
+        this.feedbackRpmLimit = feedbackRpmLimit;
     }
 
     @PostMapping("/feedback")
@@ -78,7 +82,7 @@ public class FeedbackController {
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                     .headers(headers)
                     .body(Map.of("error", Map.of(
-                            "message", "feedback rate limit exceeded: max " + FEEDBACK_RPM_LIMIT + " per minute",
+                            "message", "feedback rate limit exceeded: max " + feedbackRpmLimit + " per minute",
                             "type", "rate_limit_error")));
         }
 
@@ -120,6 +124,6 @@ public class FeedbackController {
 
     private boolean tryAcquire(UUID keyId) {
         AtomicInteger counter = feedbackWindows.get(keyId, k -> new AtomicInteger(0));
-        return counter.incrementAndGet() <= FEEDBACK_RPM_LIMIT;
+        return counter.incrementAndGet() <= feedbackRpmLimit;
     }
 }

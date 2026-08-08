@@ -1,0 +1,22 @@
+{
+  "_comment": "The learning demo's arm profiles - ONE source of truth, read by scripts/demo-learning.sh and by BanditConvergenceTest (which fails loudly if this file moves). Equal pricing is deliberate: the cost term is neutral, so separation is attributable to latency and feedback alone. The tuned gateway knobs are declared here so both consumers disclose them.",
+  "tuned_knobs": {
+    "ILLG_BANDIT_REWARD_LATENCY_TARGET_MS": { "demo": 200, "default": 2000,
+      "why": "at the 2000ms default both arms clamp to a perfect latency score and fast/good never separates from slow/good" },
+    "ILLG_BANDIT_PARAMS_POLL_MS": { "demo": 2000, "default": 10000,
+      "why": "at 10s the posterior table moves in nine visible steps over a 90s demo; at 2s it moves smoothly. The polling architecture is a feature to understand, not hide" },
+    "ILLG_BANDIT_FEEDBACK_RPM_LIMIT": { "demo": 1000, "default": 5,
+      "why": "the demo rates every answer; the default is the anti-poisoning floor" }
+  },
+  "question": "What is 7 times 8? Answer with just the number.",
+  "expected_answer": "56",
+  "arms": [
+    { "model": "demo-arm-a", "path": "/arm-a", "delay_ms": 120, "answer": "56",
+      "profile": "fast/good", "expected_posterior": "high" },
+    { "model": "demo-arm-b", "path": "/arm-b", "delay_ms": 500, "answer": "56",
+      "profile": "slow/good", "expected_posterior": "middle" },
+    { "model": "demo-arm-c", "path": "/arm-c", "delay_ms": 120, "answer": "54",
+      "profile": "fast/poor", "expected_posterior": "low" }
+  ],
+  "disclosure": "These are stub providers with deliberately designed profiles. This demonstrates that the mechanism works, not that any real provider is better than another."
+}

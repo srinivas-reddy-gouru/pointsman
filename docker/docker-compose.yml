@@ -88,6 +88,20 @@ services:
       # localhost; found by running the image.
       REDIS_CACHE_HOST: redis-stack
       REDIS_COUNTER_HOST: redis-stack
+      # Tracing exports default OFF here: without the collector (the opt-in tracing profile)
+      # the exporter dials an absent localhost:4318 and fills the logs with export errors -
+      # a fresh install's first docker logs should not read as broken. Set true alongside
+      # --profile tracing.
+      ILLG_OBSERVABILITY_OTEL_ENABLED: ${ILLG_OTEL_ENABLED:-false}
+      # The bandit is ON in this stack - outcome-learning routing is the product's thesis and
+      # the learner is right here in the compose. (The bare-jar default stays off: a gateway
+      # without a learner beside it should not pretend to learn.) The three knobs below carry
+      # their product defaults; the learning demo overrides them for its fixture and SAYS SO
+      # in its output.
+      ILLG_BANDIT_ENABLED: ${ILLG_BANDIT_ENABLED:-true}
+      ILLG_BANDIT_PARAMS_POLL_MS: ${ILLG_BANDIT_PARAMS_POLL_MS:-10000}
+      ILLG_BANDIT_REWARD_LATENCY_TARGET_MS: ${ILLG_BANDIT_REWARD_LATENCY_TARGET_MS:-2000}
+      ILLG_BANDIT_FEEDBACK_RPM_LIMIT: ${ILLG_BANDIT_FEEDBACK_RPM_LIMIT:-5}
       POLICY_SERVICE_URL: http://policy-service:8081
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
     ports:
@@ -180,6 +194,17 @@ services:
       - tempo_data:/var/tempo
     ports:
       - "3200:3200"   # Tempo query API (the Grafana datasource target)
+
+  # The learning demo's stub providers (scripts/demo-learning.sh): three OpenAI-shaped arms
+  # with deliberately designed latency and answer profiles. Opt-in via --profile demo; the
+  # mappings live in scripts/demo/wiremock/.
+  demo-arms:
+    image: wiremock/wiremock:3.9.1
+    profiles: ["demo"]
+    volumes:
+      - ../scripts/demo/wiremock:/home/wiremock
+    ports:
+      - "${ILLG_DEMO_ARMS_HOST_PORT:-8089}:8080"
 
 volumes:
   model_cache:

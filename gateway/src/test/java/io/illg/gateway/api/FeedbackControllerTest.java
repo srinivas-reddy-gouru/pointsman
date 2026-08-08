@@ -39,6 +39,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({io.illg.gateway.config.SecurityConfig.class, io.illg.gateway.identity.KeyFormat.class})
 class FeedbackControllerTest {
 
+    /** The shipped default of illg.bandit.feedback-rpm-limit - the anti-poisoning floor. */
+    private static final int DEFAULT_FEEDBACK_RPM_LIMIT = 5;
+
     // V37 semantics: SecurityConfig wires the recorder; the slice has no DataSource, so mock it.
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     io.illg.gateway.identity.LastUsedRecorder lastUsedRecorder;
@@ -185,7 +188,7 @@ class FeedbackControllerTest {
         String token = freshToken();
         String content = body("dec-rl", 1);
 
-        for (int i = 0; i < FeedbackController.FEEDBACK_RPM_LIMIT; i++) {
+        for (int i = 0; i < DEFAULT_FEEDBACK_RPM_LIMIT; i++) {
             mockMvc.perform(post("/v1/feedback")
                     .header("Authorization", "Bearer " + token)
                     .contentType(MediaType.APPLICATION_JSON)
@@ -209,7 +212,7 @@ class FeedbackControllerTest {
         String tokenB = freshToken();
         String content = body("dec-perkey", 1);
 
-        for (int i = 0; i < FeedbackController.FEEDBACK_RPM_LIMIT; i++) {
+        for (int i = 0; i < DEFAULT_FEEDBACK_RPM_LIMIT; i++) {
             mockMvc.perform(post("/v1/feedback")
                     .header("Authorization", "Bearer " + tokenA)
                     .contentType(MediaType.APPLICATION_JSON)
