@@ -21,7 +21,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 GATEWAY_URL=${GATEWAY_URL:-http://localhost:8080}
-COMPOSE="docker compose -f docker/docker-compose.yml"
+# Plugin form when present, hyphenated binary otherwise - same stacks, older hosts.
+if docker compose version >/dev/null 2>&1; then
+  COMPOSE="docker compose -f docker/docker-compose.yml"
+else
+  COMPOSE="docker-compose -f docker/docker-compose.yml"
+fi
 ADMIN_USER=${ILLG_ADMIN_USERNAME:?"export ILLG_ADMIN_USERNAME - the quickstart admin user"}
 ADMIN_PASS=${ILLG_ADMIN_PASSWORD:?"export ILLG_ADMIN_PASSWORD"}
 ADMIN="-u $ADMIN_USER:$ADMIN_PASS"
@@ -37,32 +42,57 @@ say() { printf '%s\n' "$*"; }
 
 # -- preflight ---------------------------------------------------------------------
 command -v jq >/dev/null || { say "jq is required"; exit 1; }
-curl -sf -o /dev/null "$GATEWAY_URL/actuator/health/readiness" \
-  || { say "gateway not ready at $GATEWAY_URL - run the quickstart first"; exit 1; }
+# Bounded wait, not a one-shot: a previous run's restore-restart may still be settling.
+TRIES=0
+until curl -sf -o /dev/null "$GATEWAY_URL/actuator/health/readiness"; do
+  TRIES=$((TRIES+1))
+  [ $TRIES -ge 45 ] && { say "gateway not ready at $GATEWAY_URL - run the quickstart first"; exit 1; }
+  sleep 4
+done
 
 say "starting the stub arms (WireMock, --profile demo) ..."
 $COMPOSE --profile demo up -d demo-arms >/dev/null
 
-say "restarting the gateway with the demo's tuned knobs (disclosed below, restored after) ..."
+say "restarting the gateway with the demo's tuned knobs and routing group (disclosed below, restored after) ..."
+# The bandit routes GROUPS; requests name the group. Groups are boot config, so the demo's
+# group arrives via SPRING_APPLICATION_JSON on this restart and leaves on the restore restart.
+DEMO_GROUP=$(jq -c '{illg:{routing:{groups:{"demo-learning":{strategy:"bandit",
+  candidates:[.arms[] | {provider:.model, model:.model, weight:1}]}}}}}' $ARMS_JSON)
+SPRING_APPLICATION_JSON="$DEMO_GROUP" \
 ILLG_BANDIT_REWARD_LATENCY_TARGET_MS=$(jq -r '.tuned_knobs.ILLG_BANDIT_REWARD_LATENCY_TARGET_MS.demo' $ARMS_JSON) \
 ILLG_BANDIT_PARAMS_POLL_MS=$(jq -r '.tuned_knobs.ILLG_BANDIT_PARAMS_POLL_MS.demo' $ARMS_JSON) \
 ILLG_BANDIT_FEEDBACK_RPM_LIMIT=$(jq -r '.tuned_knobs.ILLG_BANDIT_FEEDBACK_RPM_LIMIT.demo' $ARMS_JSON) \
   $COMPOSE up -d gateway >/dev/null
-until curl -sf -o /dev/null "$GATEWAY_URL/actuator/health/readiness"; do sleep 2; done
+# Three consecutive OKs: a single probe can land on the boundary between the old
+# container dying and the new one booting, and the next call gets an empty reply.
+OKS=0
+until [ $OKS -ge 3 ]; do
+  if curl -sf -o /dev/null "$GATEWAY_URL/actuator/health/readiness"; then OKS=$((OKS+1)); else OKS=0; fi
+  sleep 2
+done
 
 # -- seed: three provider rows, three equal-priced models, one org + service key ---
 API="$GATEWAY_URL/admin/registry"
 say "seeding the three arms as provider rows ..."
 for arm in $(jq -c '.arms[]' $ARMS_JSON); do
   model=$(jq -r .model <<<"$arm"); path=$(jq -r .path <<<"$arm")
-  curl -sf $ADMIN -X POST "$API/providers" -H "Content-Type: application/json" -d "{
+  PAYLOAD="{
     \"name\": \"$model\", \"adapter_type\": \"openai_compatible\",
-    \"base_url\": \"http://demo-arms:8080$path/v1\",
+    \"base_url\": \"http://demo-arms:8080$path\",
     \"credential_ref\": \"env:OPENAI_API_KEY\", \"quirks\": {},
-    \"timeout_ms\": 10000, \"enabled\": true}" | jq -r '"  provider " + .name'
-  curl -sf $ADMIN -X POST "$API/models" -H "Content-Type: application/json" -d "{
+    \"timeout_ms\": 10000, \"enabled\": true}"
+  # UPSERT, not create-or-skip: a previous run (or its teardown) may have left the row
+  # disabled or with a stale base_url, and "reusing" a broken row is a silent 503.
+  if ! curl -sf --retry 3 --retry-all-errors --retry-delay 2 $ADMIN -X POST "$API/providers" -H "Content-Type: application/json" \
+      -d "$PAYLOAD" | jq -r '"  provider " + .name'; then
+    ID=$(curl -sf $ADMIN "$API/providers" | jq -r ".[] | select(.name==\"$model\") | .id")
+    curl -sf $ADMIN -X PUT "$API/providers/$ID" -H "Content-Type: application/json" \
+      -d "$PAYLOAD" | jq -r '"  provider " + .name + " (updated in place)"'
+  fi
+  curl -sf --retry 3 --retry-all-errors --retry-delay 2 $ADMIN -X POST "$API/models" -H "Content-Type: application/json" -d "{
     \"provider_name\": \"$model\", \"model_id\": \"$model\",
-    \"input_per1k\": 0.001, \"output_per1k\": 0.001, \"enabled\": true}" >/dev/null
+    \"input_per1k\": 0.001, \"output_per1k\": 0.001, \"enabled\": true}" >/dev/null \
+    || true
 done
 
 ORG=$(curl -sf $ADMIN -X POST "$GATEWAY_URL/admin/organizations" -H "Content-Type: application/json" \
@@ -80,15 +110,19 @@ printf '%-10s %-19s %-19s %-19s %s\n' "requests" "arm-a (fast/good)" "arm-b (slo
 
 for ((i=1; i<=N; i++)); do
   RESP_HDRS=$(mktemp); RESP_BODY=$(mktemp)
+  # no-cache per request: the demo is about ROUTING, and the semantic tier would happily
+  # serve request 37 from request 3's answer (cosine ~0.99) - a cache hit never routes,
+  # and a request that never routes teaches the bandit nothing.
   curl -s -D "$RESP_HDRS" -o "$RESP_BODY" -X POST "$GATEWAY_URL/v1/chat/completions" \
     -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-    -d "{\"model\":\"\",\"messages\":[{\"role\":\"user\",\"content\":\"$QUESTION\"}]}"
+    -H "X-Cache-Control: no-cache" \
+    -d "{\"model\":\"demo-learning\",\"messages\":[{\"role\":\"user\",\"content\":\"$QUESTION (request $i)\"}]}"
   ANSWER=$(jq -r '.choices[0].message.content // ""' "$RESP_BODY" 2>/dev/null | tr -dc '0-9')
   [ "$ANSWER" = "$EXPECTED" ] && RATING=1 || RATING=-1
 
-  # decision_id: the newest decision for this org - sequential driving makes it this request's.
-  # (A data-plane caller has no header for this today; the driver uses the operator feed.)
-  DECISION=$(curl -sf $ADMIN "$GATEWAY_URL/admin/ops/decisions?size=1" | jq -r '.items[0].decision_id // empty')
+  # STRUCTURAL correlation: this response's own X-Decision-Id header - never the newest row of
+  # the async decision feed, which is a race that silently lands a rating on the wrong arm.
+  DECISION=$(grep -i '^X-Decision-Id:' "$RESP_HDRS" | tr -d '\r' | awk '{print $2}' || true)
   if [ -n "$DECISION" ]; then
     curl -sf -o /dev/null -X POST "$GATEWAY_URL/v1/feedback" \
       -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
@@ -98,11 +132,11 @@ for ((i=1; i<=N; i++)); do
 
   if (( i % REPORT_EVERY == 0 )); then
     STATE=$(curl -sf $ADMIN "$GATEWAY_URL/admin/bandit/state")
-    MA=$(jq -r '[.workloads[].arms[] | select(.arm|test("demo-arm-a"))][0].mean // 0.5' <<<"$STATE")
-    MB=$(jq -r '[.workloads[].arms[] | select(.arm|test("demo-arm-b"))][0].mean // 0.5' <<<"$STATE")
-    MC=$(jq -r '[.workloads[].arms[] | select(.arm|test("demo-arm-c"))][0].mean // 0.5' <<<"$STATE")
-    PROV=$(curl -sf $ADMIN "$GATEWAY_URL/admin/ops/decisions?size=$REPORT_EVERY" \
-      | jq -r '[.items[].provenance] | group_by(.) | map({(.[0]): length}) | add // {} | to_entries | map(.key + " " + ((.value*100/'"$REPORT_EVERY"')|floor|tostring) + "%") | join(", ")')
+    MA=$(jq -r --arg org "$ORG" '[.workloads[] | select(.sampling_key|startswith($org)) | .arms[] | select(.arm|test("demo-arm-a"))][0].mean // 0.5' <<<"$STATE")
+    MB=$(jq -r --arg org "$ORG" '[.workloads[] | select(.sampling_key|startswith($org)) | .arms[] | select(.arm|test("demo-arm-b"))][0].mean // 0.5' <<<"$STATE")
+    MC=$(jq -r --arg org "$ORG" '[.workloads[] | select(.sampling_key|startswith($org)) | .arms[] | select(.arm|test("demo-arm-c"))][0].mean // 0.5' <<<"$STATE")
+    PROV=$(curl -sf $ADMIN "$GATEWAY_URL/admin/ops/decisions?size=$REPORT_EVERY&org=$ORG" \
+      | jq -r '[.items[].provenance // "none"] | group_by(.) | map({(.[0]): length}) | add // {} | to_entries | map(.key + " " + ((.value*100/'"$REPORT_EVERY"')|floor|tostring) + "%") | join(", ")')
     printf '%-10s %-19s %-19s %-19s %s\n' "$((i-REPORT_EVERY+1))-$i" \
       "$(printf '%.2f' "$MA")" "$(printf '%.2f' "$MB")" "$(printf '%.2f' "$MC")" "$PROV"
   fi
@@ -110,9 +144,9 @@ done
 
 # -- verdict, by the belief surface's own math (>=2 sigma between best and worst) --
 STATE=$(curl -sf $ADMIN "$GATEWAY_URL/admin/bandit/state")
-jq -r '
+jq -r --arg org "$ORG" '
   def var(a; b): (a*b) / (((a+b)*(a+b)) * (a+b+1));
-  [.workloads[].arms[] | select(.arm|test("demo-arm"))] | sort_by(-.mean) |
+  [.workloads[] | select(.sampling_key|startswith($org)) | .arms[] | select(.arm|test("demo-arm"))] | sort_by(-.mean) |
   if length < 2 then "verdict: not enough arms observed"
   else (.[0]) as $best | (.[-1]) as $worst |
     (($best.mean - $worst.mean) / ((var($best.alpha; $best.beta) + var($worst.alpha; $worst.beta)) | sqrt)) as $sigmas |

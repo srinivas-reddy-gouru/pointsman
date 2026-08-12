@@ -27,12 +27,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * {@code POST /v1/feedback} — accepts a thumbs-up or thumbs-down rating from API clients
- * and forwards it to the policy service as a quality signal for the bandit update.
+ * and forwards it to the policy service as a quality signal for the bandit update. The caller
+ * correlates by the {@code X-Decision-Id} header its own chat response carried.
  *
  * <p>Only meaningful when the bandit is enabled ({@code illg.bandit.enabled=true}). Returns
  * 503 when the {@link RewardReporter} bean is absent so callers can detect misconfiguration.
  *
- * <p>Rate-limited to {@value #feedbackRpmLimit} feedback calls per key per minute using a
+ * <p>Rate-limited per key per minute ({@code illg.bandit.feedback-rpm-limit}, default 5) using a
  * separate Caffeine window — independent of the per-key request RPM configured on the virtual key
  * — to prevent reward poisoning via bulk feedback injection.
  */

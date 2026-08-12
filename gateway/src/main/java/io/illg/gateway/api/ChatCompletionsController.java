@@ -783,6 +783,14 @@ public class ChatCompletionsController {
             resp.setHeader("X-Served-Provider",
                     cut > 0 ? served.armId().substring(0, cut) : served.armId());
         }
+        // The feedback correlation surface: a caller rating THIS response needs THIS response's
+        // decision id, structurally - not the newest row of an async feed, which is a race (the
+        // decision log only ever offers to a bounded queue; there is no happens-before between
+        // this response and the row's visibility). Present only when a bandit decision exists,
+        // same condition as the reward path itself.
+        if (served != null && served.decisionId() != null) {
+            resp.setHeader("X-Decision-Id", served.decisionId());
+        }
         io.illg.gateway.routing.FallbackLadder.LadderState ladder =
                 routing == null ? null : routing.ladder();
         if (ladder != null && ladder.laddered()) {

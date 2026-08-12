@@ -99,6 +99,9 @@ services:
       # their product defaults; the learning demo overrides them for its fixture and SAYS SO
       # in its output.
       ILLG_BANDIT_ENABLED: ${ILLG_BANDIT_ENABLED:-true}
+      # Pass-through for ad-hoc boot config (the learning demo injects its routing group here;
+      # empty is a no-op). Anything set this way is boot-scoped and leaves on the next re-up.
+      SPRING_APPLICATION_JSON: ${SPRING_APPLICATION_JSON:-}
       ILLG_BANDIT_PARAMS_POLL_MS: ${ILLG_BANDIT_PARAMS_POLL_MS:-10000}
       ILLG_BANDIT_REWARD_LATENCY_TARGET_MS: ${ILLG_BANDIT_REWARD_LATENCY_TARGET_MS:-2000}
       ILLG_BANDIT_FEEDBACK_RPM_LIMIT: ${ILLG_BANDIT_FEEDBACK_RPM_LIMIT:-5}

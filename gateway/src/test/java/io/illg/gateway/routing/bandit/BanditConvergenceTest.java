@@ -181,6 +181,10 @@ class BanditConvergenceTest {
 
     @BeforeEach
     void seed() {
+        // Static state cleared per method: fine with one test, a trap the moment a second arrives.
+        BELIEFS.clear();
+        VERSION.set(1);
+        orgId = null;
         for (JsonNode arm : ARMS.path("arms")) {
             String model = arm.path("model").asText();
             String answer = arm.path("answer").asText();
@@ -257,16 +261,43 @@ class BanditConvergenceTest {
                     .path("choices").get(0).path("message").path("content").asText();
             int rating = rating(answer, expected);
 
-            String decisionId = new ObjectMapper().readTree(
-                            rest.withBasicAuth("admin", "pw")
-                                    .getForEntity(url("/admin/ops/decisions?size=1"), String.class).getBody())
-                    .path("items").path(0).path("decision_id").asText("");
-            if (!decisionId.isBlank()) {
+            // STRUCTURAL correlation: this response's own X-Decision-Id - never the newest row
+            // of the async decision feed, which is a silent race (the log only ever offers to a
+            // bounded queue; a lost race lands this rating on the PREVIOUS request's arm).
+            String decisionId = resp.getHeaders().getFirst("X-Decision-Id");
+            if (decisionId != null && !decisionId.isBlank()) {
+                // The status is deliberately unchecked, and that is LOAD-BEARING TWICE: if
+                // feedback were silently failing, arm-a and arm-c would both score 1.0 on
+                // latency and the meanB > meanC assertion below could not pass - the ordering
+                // assertions are self-checking on the feedback path working. Do not "fix" this
+                // by asserting the status (that would mask nothing) and do not weaken b-vs-c
+                // (that would un-check the feedback path).
                 rest.exchange(url("/v1/feedback"), org.springframework.http.HttpMethod.POST,
                         new HttpEntity<>("{\"decision_id\":\"" + decisionId + "\",\"rating\":" + rating + "}",
                                 keyed), String.class);
             }
         }
+
+        // The demo's headline is that provenance SHIFTS to posterior - so the regression
+        // asserts it. This also gives the sampling-key coupling a legible failure: if the
+        // classifier's task type ever stops matching the published key, every decision falls
+        // back to uniform_prior and THIS fails by name, not as "arms didn't separate".
+        JsonNode recent = new ObjectMapper().readTree(rest.withBasicAuth("admin", "pw")
+                .getForEntity(url("/admin/ops/decisions?size=50"), String.class).getBody());
+        long posterior = 0, total = 0;
+        for (JsonNode d : recent.path("items")) {
+            total++;
+            if ("posterior".equals(d.path("provenance").asText())) {
+                posterior++;
+            }
+        }
+        assertThat(total).isGreaterThan(0);
+        assertThat((double) posterior / total)
+                .as("by the end of the run, decisions are predominantly posterior-sampled "
+                        + "(%d of %d) - if this fails while the means are flat, suspect the "
+                        + "sampling key (published '%s' vs the classifier's task type)",
+                        posterior, total, samplingKey())
+                .isGreaterThan(0.7);
 
         // Read the verdict from the product's own belief surface, like the demo does.
         JsonNode state = new ObjectMapper().readTree(rest.withBasicAuth("admin", "pw")
