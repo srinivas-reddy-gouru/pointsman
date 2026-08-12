@@ -151,7 +151,7 @@ jq -r --arg org "$ORG" '
   else (.[0]) as $best | (.[-1]) as $worst |
     (($best.mean - $worst.mean) / ((var($best.alpha; $best.beta) + var($worst.alpha; $worst.beta)) | sqrt)) as $sigmas |
     "verdict: " + (if $sigmas >= 2 then "SEPARATED" else "not yet separated" end)
-      + " - " + $best.arm + " over " + $worst.arm
+      + " - " + ($best.arm | split(":")[0]) + " over " + ($worst.arm | split(":")[0])
       + " by " + ($sigmas*100|floor/100|tostring) + " sigma (the belief surface'\''s own >=2-sigma rule)"
   end' <<<"$STATE"
 
