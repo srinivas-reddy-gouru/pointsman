@@ -62,6 +62,7 @@ SPRING_APPLICATION_JSON="$DEMO_GROUP" \
 ILLG_BANDIT_REWARD_LATENCY_TARGET_MS=$(jq -r '.tuned_knobs.ILLG_BANDIT_REWARD_LATENCY_TARGET_MS.demo' $ARMS_JSON) \
 ILLG_BANDIT_PARAMS_POLL_MS=$(jq -r '.tuned_knobs.ILLG_BANDIT_PARAMS_POLL_MS.demo' $ARMS_JSON) \
 ILLG_BANDIT_FEEDBACK_RPM_LIMIT=$(jq -r '.tuned_knobs.ILLG_BANDIT_FEEDBACK_RPM_LIMIT.demo' $ARMS_JSON) \
+ILLG_BANDIT_EXPLORATION_FLOOR=$(jq -r '.tuned_knobs.ILLG_BANDIT_EXPLORATION_FLOOR.demo' $ARMS_JSON) \
   $COMPOSE up -d gateway >/dev/null
 # Three consecutive OKs: a single probe can land on the boundary between the old
 # container dying and the new one booting, and the next call gets an empty reply.

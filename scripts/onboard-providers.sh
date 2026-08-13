@@ -6,30 +6,33 @@
 # Flow per vendor: create DISABLED → bind a model → 1-token probe → enable (PUT). The probe is
 # advisory — if you know better than it, enable anyway (force-enable is just… enable).
 #
-# Requires: the gateway up, an ADMIN session/token in ILLG_ADMIN_AUTH (e.g. "Bearer <token>"),
-# and the vendor API keys exported: DEEPSEEK_API_KEY, XAI_API_KEY, GROQ_API_KEY, GEMINI_API_KEY.
+# Requires: the gateway up, admin credentials in ILLG_ADMIN_USERNAME / ILLG_ADMIN_PASSWORD
+# (HTTP Basic - the control plane's script auth; there are no bearer admin tokens), and the
+# vendor API keys exported: DEEPSEEK_API_KEY, XAI_API_KEY, GROQ_API_KEY, GEMINI_API_KEY.
 
 set -euo pipefail
 GATEWAY_URL=${GATEWAY_URL:-http://localhost:8080}
-AUTH_HEADER="Authorization: ${ILLG_ADMIN_AUTH:?export ILLG_ADMIN_AUTH='Bearer <admin token>'}"
+ADMIN_USER=${ILLG_ADMIN_USERNAME:?"export ILLG_ADMIN_USERNAME"}
+ADMIN_PASS=${ILLG_ADMIN_PASSWORD:?"export ILLG_ADMIN_PASSWORD"}
+ADMIN="-u $ADMIN_USER:$ADMIN_PASS"
 API="$GATEWAY_URL/admin/registry"
 
 # create <name> <json-payload> → provider id
 create_provider() {
-  curl -sf -X POST "$API/providers" -H "$AUTH_HEADER" -H "Content-Type: application/json" \
+  curl -sf -X POST "$API/providers" $ADMIN -H "Content-Type: application/json" \
     -d "$2" | tee /dev/stderr | jq -r .id
 }
 
 create_model() {
-  curl -sf -X POST "$API/models" -H "$AUTH_HEADER" -H "Content-Type: application/json" \
+  curl -sf -X POST "$API/models" $ADMIN -H "Content-Type: application/json" \
     -d "$1" | jq -r .id > /dev/null
 }
 
 probe_then_enable() { # id name payload
   echo "probing $2 ..."
-  curl -sf -X POST "$API/providers/$1/probe" -H "$AUTH_HEADER" | jq '{name, probe_status, probe_at}'
+  curl -sf -X POST "$API/providers/$1/probe" $ADMIN | jq '{name, probe_status, probe_at}'
   echo "enabling $2 ..."
-  curl -sf -X PUT "$API/providers/$1" -H "$AUTH_HEADER" -H "Content-Type: application/json" \
+  curl -sf -X PUT "$API/providers/$1" $ADMIN -H "Content-Type: application/json" \
     -d "$3" | jq '{name, enabled, credential_resolves}'
 }
 

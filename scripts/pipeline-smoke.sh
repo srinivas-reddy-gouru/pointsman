@@ -197,7 +197,10 @@ export SPRING_APPLICATION_JSON=$(cat <<JSON
  "resilience4j.circuitbreaker.instances.ollama.sliding-window-size": 10000}
 JSON
 )
+# main-class pinned: the hardening testkit's ConcurrencyOrphanHolder also has a main(),
+# and test-run picks it up from the test classpath - the gateway must be named explicitly.
 ( cd "$ROOT/gateway" && ./mvnw -q spring-boot:test-run -Dspring-boot.run.profiles=test \
+    -Dspring-boot.run.main-class=io.illg.gateway.GatewayApplication \
     > /tmp/pipeline-smoke-gateway.log 2>&1 ) &
 GW_PID=$!
 say "gateway booting on :$GW_PORT (pid $GW_PID, log /tmp/pipeline-smoke-gateway.log)"
@@ -227,13 +230,13 @@ admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-outsi
 
 ORG_ID=$(admin POST /admin/organizations '{"name":"smoke-org"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 admin PUT "/admin/allow-policy/org/$ORG_ID" '{"allow_policy":"EXPLICIT","allowed_models":["m-alpha","m-alpha-vision","m-base","m-old"]}' >/dev/null
-KEY=$(admin POST "/admin/organizations/$ORG_ID/keys" '{"label":"smoke-key"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
-KEY_TEXT=$(admin POST "/admin/organizations/$ORG_ID/keys" '{"label":"text-only","allowed_models":["m-base"]}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
-KEY_DEF=$(admin POST "/admin/organizations/$ORG_ID/keys" '{"label":"with-default","default_model":"m-base"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
+KEY=$(admin POST "/admin/organizations/$ORG_ID/keys" '{"label":"smoke-key","kind":"service"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
+KEY_TEXT=$(admin POST "/admin/organizations/$ORG_ID/keys" '{"label":"text-only","kind":"service","allowed_models":["m-base"]}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
+KEY_DEF=$(admin POST "/admin/organizations/$ORG_ID/keys" '{"label":"with-default","kind":"service","default_model":"m-base"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
 
 ORG2_ID=$(admin POST /admin/organizations '{"name":"smoke-org-retired"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 admin PUT "/admin/allow-policy/org/$ORG2_ID" '{"allow_policy":"EXPLICIT","allowed_models":["m-dead"]}' >/dev/null
-KEY_RETIRED=$(admin POST "/admin/organizations/$ORG2_ID/keys" '{"label":"all-retired"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
+KEY_RETIRED=$(admin POST "/admin/organizations/$ORG2_ID/keys" '{"label":"all-retired","kind":"service"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
 
 # ── slice ② seeds: dual-deployment, families, the tier chain, streaming, preference, RFC ──
 admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-dual","input_per1k":0.001,"output_per1k":0.001,"context_window":32000,"enabled":true,"capabilities":{},"family":"dual-fam"}' >/dev/null
@@ -253,8 +256,8 @@ admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-depr"
 admin POST /admin/registry/models '{"provider_name":"openai","model_id":"m-only","input_per1k":0.001,"output_per1k":0.001,"context_window":32000,"enabled":true,"capabilities":{}}' >/dev/null
 
 ORG3_ID=$(admin POST /admin/organizations '{"name":"smoke-org-ladder"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-KEY_L=$(admin POST "/admin/organizations/$ORG3_ID/keys" '{"label":"ladder-key"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
-KEY_ONLY=$(admin POST "/admin/organizations/$ORG3_ID/keys" '{"label":"one-model","allowed_models":["m-only"]}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
+KEY_L=$(admin POST "/admin/organizations/$ORG3_ID/keys" '{"label":"ladder-key","kind":"service"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
+KEY_ONLY=$(admin POST "/admin/organizations/$ORG3_ID/keys" '{"label":"one-model","kind":"service","allowed_models":["m-only"]}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
 
 control() {
   local resp
@@ -384,7 +387,7 @@ control '{"fail":{"m-dual":500}}'   # kills only the openai wire attempt? No —
 # wire RECEIVED an m-dual attempt (proof rung 1 ran before rung 2).
 ORG14_ID=$(admin POST /admin/organizations '{"name":"smoke-s14"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 admin PUT "/admin/allow-policy/org/$ORG14_ID" '{"allow_policy":"EXPLICIT","allowed_models":["m-dual","m-dual-kin"]}' >/dev/null
-KEY14=$(admin POST "/admin/organizations/$ORG14_ID/keys" '{"label":"s14"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
+KEY14=$(admin POST "/admin/organizations/$ORG14_ID/keys" '{"label":"s14","kind":"service"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
 CODE=$(chat "$KEY14" '"model":"m-dual",' '"S14 rung1 walk"')
 [ "$CODE" = 200 ] && [ "$(body_model)" = "m-dual-kin" ] \
   && echo "$(header X-Attempted-Models)" | grep -q 'm-dual' \
