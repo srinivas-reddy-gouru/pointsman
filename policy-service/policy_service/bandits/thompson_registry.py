@@ -124,6 +124,7 @@ class ThompsonRegistry:
         self, tenant: str, task_type: str, arm: str, reward: float,
         provenance: str | None = None,
         log_prompt_length: float | None = None,
+        weight: float = 1.0,
     ) -> None:
         """Self-describing reward: attribute ``reward`` to ``arm`` under the key's posterior.
 
@@ -154,7 +155,7 @@ class ThompsonRegistry:
                     logger.warning(
                         "CHANGE-POINT detected: key=%s arm=%s — posterior RESET to the prior "
                         "(a provider may have changed; Page-Hinkley downward shift)", key, arm)
-            sampler.update(arm, reward)
+            sampler.update(arm, reward, weight)
             # R5: LinTS state learns from the same reward when the context is buildable.
             # (Delta documented in §R5: the learner trains on provider-reported prompt tokens,
             # the gateway samples with its decision-time estimate — both normalised+clamped.)

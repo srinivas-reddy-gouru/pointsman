@@ -52,6 +52,37 @@ class RewardReporterProvenanceTest {
     }
 
     @Test
+    void feedbackCarriesTheExplicitWeightAndTheRequestRewardCarriesNone() {
+        // The whole point of the weight travelling: an explicit rating arrives too late to be
+        // composed with latency and length, so it must carry on the wire the weight it would
+        // have had in the composition. Without it the two events are equal and a fast,
+        // well-formed, CONFIDENTLY WRONG arm pins at exactly 0.5 forever.
+        RoutingOutcome outcome = new RoutingOutcome("gw-d-9", System.currentTimeMillis(),
+                "openai:gpt-4o-mini", BanditStrategy.NAME,
+                "tenant-42:chat", BanditStrategy.PROVENANCE_POSTERIOR, null);
+        reporter.reportAsync(outcome, 80L, "gpt-4o-mini", new Usage(10, 5, 15), "stop",
+                java.util.UUID.fromString("00000000-0000-0000-0000-0000000000aa"));
+        reporter.reportFeedback("gw-d-9", 0.0,
+                java.util.UUID.fromString("00000000-0000-0000-0000-0000000000aa"));
+        reporter.awaitIdle(java.time.Duration.ofSeconds(5));
+
+        ArgumentCaptor<PolicyRewardRequest> sent = ArgumentCaptor.forClass(PolicyRewardRequest.class);
+        verify(policyClient, org.mockito.Mockito.atLeast(2)).rewardOrThrow(sent.capture());
+
+        PolicyRewardRequest request = sent.getAllValues().stream()
+                .filter(w -> w.qualityScore() == null).findFirst().orElseThrow();
+        PolicyRewardRequest feedback = sent.getAllValues().stream()
+                .filter(w -> w.qualityScore() != null).findFirst().orElseThrow();
+
+        assertThat(request.weight())
+                .as("the request-time reward IS the composition - it carries no extra weight")
+                .isEqualTo(1.0);
+        assertThat(feedback.weight())
+                .as("the late rating carries the configured explicit weight, or the knob is dead")
+                .isEqualTo(3.0);
+    }
+
+    @Test
     void posteriorRewardIsDistinguishableOnTheSameWire() {
         RoutingOutcome outcome = new RoutingOutcome("gw-d-8", System.currentTimeMillis(),
                 "openai:gpt-4o-mini", BanditStrategy.NAME,

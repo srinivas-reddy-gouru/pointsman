@@ -69,19 +69,39 @@ class ThompsonSampler:
 
         return chosen, probabilities, is_exploration
 
-    def update(self, arm: str, reward: float) -> None:
+    def update(self, arm: str, reward: float, weight: float = 1.0) -> None:
         """Binarized Bernoulli update (R1.1) with R4 forgetting and bounded confidence:
 
-        α ← γ·α + b,  β ← γ·β + (1−b)   (b ~ Bernoulli(reward))
+        α ← γ·α + b,  β ← γ·β + (w−b)   (b = sum of w Bernoulli(reward) draws)
 
         then, if α+β exceeds the cap, both rescale proportionally to sum to the cap —
         preserving the mean, bounding the confidence, keeping exploration alive forever.
         Effective memory ≈ 1/(1−γ) observations. γ=1.0 (this class's default) is exact R1.
+
+        ``weight`` is a PSEUDOCOUNT: the event counts as w observations, which is how the
+        gateway's reward weights (an explicit human rating outweighs latency) survive the
+        trip over the wire when a signal arrives too late to be composed with the others.
+        Drawn w times rather than scaled once — w·Bernoulli has w² the variance of w draws,
+        and "three observations" should behave like three observations, not like one loud one.
+
+        THE COST, stated because it is easy to miss: a pseudocount inflates CONFIDENCE, not
+        just influence. α+β is the evidence count every downstream reader trusts — the σ
+        convergence predicate on the belief surface reads it directly — so a w=3 event
+        narrows the posterior three times faster than three independent requests would
+        justify. A workload that rates everything reaches "converged" on roughly a third of
+        the traffic an unrated workload needs. That is a real distortion of a real surface,
+        accepted deliberately: the alternative (recomposing the reward once, late) requires
+        per-decision state in this service, which is exactly what the self-describing design
+        removed and what the single-worker invariant exists around.
         """
         self._ensure_arm(arm)
-        b = 1.0 if self._rng.random() < reward else 0.0
+        whole, frac = divmod(max(weight, 0.0), 1.0)
+        b = sum(1.0 if self._rng.random() < reward else 0.0 for _ in range(int(whole)))
+        if frac > 0.0:
+            b += frac * (1.0 if self._rng.random() < reward else 0.0)
+        w = whole + frac
         self._alpha[arm] = self._gamma * self._alpha[arm] + b
-        self._beta[arm] = self._gamma * self._beta[arm] + (1.0 - b)
+        self._beta[arm] = self._gamma * self._beta[arm] + (w - b)
         if self._cap is not None:
             total = self._alpha[arm] + self._beta[arm]
             if total > self._cap:

@@ -54,6 +54,12 @@ public class RewardComputer {
         this.props = props;
     }
 
+    /** The configured weight of one component for one tenant - what a LATE signal must carry
+     *  on the wire, since it cannot be composed with the signals that already left. */
+    public double weightFor(String tenant, String component) {
+        return props.weightFor(tenant, component);
+    }
+
     /** Composes the reward for {@code tenant} from the present components. */
     public RewardBreakdown compute(RewardSignals s, String tenant) {
         Map<String, Double> components = new LinkedHashMap<>();

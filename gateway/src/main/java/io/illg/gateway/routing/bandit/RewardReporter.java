@@ -319,8 +319,18 @@ public class RewardReporter implements SmartLifecycle {
             if (decisionLogger != null) {
                 decisionLogger.recordFeedback(p.decisionId(), p.feedbackScore());
             }
+            // THE WEIGHT TRAVELS WITH THE EVENT. Feedback arrives long after the request-time
+            // reward was composed and sent, so it cannot join that composition - it goes as its
+            // own event carrying the weight it WOULD have had in it. Without this the configured
+            // explicit weight applies to nothing on the live path: two equal events, and a
+            // provider that is fast, well-formed and CONFIDENTLY WRONG earns a perfect
+            // request-time score that one contradicting rating exactly cancels, forever. That is
+            // the most dangerous failure mode in model routing, and it was structurally
+            // unlearnable. (Cost, stated at ThompsonSampler.update: a pseudocount narrows the
+            // posterior as well as moving it.)
             return new PolicyRewardRequest(p.decisionId(), p.feedbackScore(), 0L, 0.0,
-                    p.feedbackScore(), p.tenant(), p.taskType(), p.arm(), p.provenance());
+                    p.feedbackScore(), p.tenant(), p.taskType(), p.arm(), p.provenance(),
+                    rewardComputer.weightFor(p.tenant(), RewardProperties.EXPLICIT), null);
         }
         if (p.failed()) {
             RewardComputer.RewardBreakdown floor = rewardComputer.compute(
@@ -365,6 +375,7 @@ public class RewardReporter implements SmartLifecycle {
         Double logPromptLength = prompt > 0 ? Math.log(prompt) : null;
         return new PolicyRewardRequest(p.decisionId(), breakdown.reward(), p.latencyMs(),
                 cost.doubleValue(), null, p.tenant(), p.taskType(), p.arm(), p.provenance(),
+                1.0,   // the request-time reward IS the composition - it carries no extra weight
                 logPromptLength);
     }
 

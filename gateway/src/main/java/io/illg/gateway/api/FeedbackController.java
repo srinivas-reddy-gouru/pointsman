@@ -36,6 +36,14 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>Rate-limited per key per minute ({@code illg.bandit.feedback-rpm-limit}, default 5) using a
  * separate Caffeine window — independent of the per-key request RPM configured on the virtual key
  * — to prevent reward poisoning via bulk feedback injection.
+ *
+ * <p><b>THIS LIMIT AND THE EXPLICIT REWARD WEIGHT ARE ONE CONTROL IN TWO PROPERTIES.</b> Each
+ * accepted rating is delivered to the learner as {@code illg.bandit.reward.weights.explicit}
+ * OBSERVATIONS, not one, so the real ceiling on how far a single key can move a posterior per
+ * minute is {@code feedback-rpm-limit × weights.explicit} — today 5 × 3 = 15 observations. The
+ * limit was sized when every event was worth one observation; raising EITHER property raises the
+ * poisoning ceiling multiplicatively. Whoever changes one must price the other, which is why the
+ * arithmetic is written here rather than left to be rediscovered.
  */
 @RestController
 @RequestMapping("/v1")

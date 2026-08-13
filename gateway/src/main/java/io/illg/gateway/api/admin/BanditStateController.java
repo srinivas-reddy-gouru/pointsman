@@ -156,7 +156,18 @@ public class BanditStateController {
 
     // ── wire shapes (snake_case) ─────────────────────────────────────────────────────
 
-    /** One arm's current Beta belief. The posterior mean travels with it so the UI ranks identically. */
+    /**
+     * One arm's current Beta belief. The posterior mean travels with it so the UI ranks identically.
+     *
+     * <p><b>alpha+beta is an OBSERVATION COUNT, and not every observation cost one request.</b> A
+     * late signal (an explicit rating) is delivered as {@code weights.explicit} observations so its
+     * configured weight survives arriving after the composition it belonged to. That inflates
+     * CONFIDENCE as well as influence: a workload that rates every answer accumulates evidence
+     * several times faster per request than one that rates none, so any σ-based convergence
+     * predicate computed from these numbers — including the one this surface's own consumers use —
+     * reads "converged" sooner for rating workloads. The ranking is unaffected; the tightness is
+     * not. Documented at {@code ThompsonSampler.update}, where the trade was taken.
+     */
     public record ArmBelief(String arm, double alpha, double beta, double mean) { }
 
     /** One sampling key = one workload (tenant × task type), arms ranked by posterior mean. */

@@ -36,6 +36,12 @@ class RewardRequest(BaseModel):
     # Persisted per arm so blind-period data stays distinguishable/excludable later; today the
     # posterior update is identical for both (see thompson_registry for the reasoning).
     decision_provenance: str | None = None
+    # How many OBSERVATIONS this event is worth. The gateway composes most signals into one
+    # reward at request time, but a signal arriving later (an explicit human rating, a judge
+    # score) cannot be composed with them — it travels as its own event carrying the weight it
+    # would have had in the composition. 1.0 = an ordinary event. See ThompsonSampler.update
+    # for the pseudocount's cost (it narrows the posterior, not just moves it).
+    weight: float = Field(default=1.0, ge=0.0, le=100.0)
     # R5: raw ln(prompt tokens) so the learner can build the LinTS feature vector for this
     # reward (normalised learner-side; absent → LinTS state simply doesn't update).
     log_prompt_length: float | None = None
