@@ -160,6 +160,12 @@ class BanditConvergenceTest {
         // default a 120ms arm and a 500ms arm both clamp to a perfect latency score.
         registry.add("illg.bandit.reward.latency-target-ms",
                 () -> ARMS.path("tuned_knobs").path("ILLG_BANDIT_REWARD_LATENCY_TARGET_MS").path("demo").asText());
+        // The fixture's exploration floor too: at the 0.01 product default a clear winner starves
+        // the losers to ~1 pull per 300 requests, and an arm with one observation is noise, not a
+        // measurement. The fixture is the ONE source of the demo's tuned knobs - the test reads
+        // every one of them, or it is testing a different configuration than the demo ships.
+        registry.add("illg.bandit.exploration.floor",
+                () -> ARMS.path("tuned_knobs").path("ILLG_BANDIT_EXPLORATION_FLOOR").path("demo").asText());
         registry.add("spring.ai.openai.base-url", providers::baseUrl);
         // One routing group, three candidates, all on the openai dialect (three native dialects
         // would triple the stub grammar and prove nothing extra about the LOOP).
@@ -305,6 +311,32 @@ class BanditConvergenceTest {
         double meanA = meanOf(state, "demo-arm-a");
         double meanB = meanOf(state, "demo-arm-b");
         double meanC = meanOf(state, "demo-arm-c");
+        // The observed state, printed ALWAYS - not only on failure. This exists because a run
+        // once showed arm-c at 0.33 (the intended composite, to two decimals) computed from a
+        // SINGLE pull whose cold-start latency happened to zero the latency term: a number that
+        // was right for the wrong reason, and would have certified a reward-semantics change it
+        // never exercised. Pull counts beside the means are what made that legible.
+        for (String arm : new String[]{"demo-arm-a", "demo-arm-b", "demo-arm-c"}) {
+            double[] ab = betaOf(state, arm);
+            System.out.printf("[convergence] %s alpha=%.2f beta=%.2f mean=%.4f observations=%.0f%n",
+                    arm, ab[0], ab[1], ab[0] / (ab[0] + ab[1]), observations(ab));
+        }
+
+        // A mean is only evidence if something was observed, so the SAMPLE is asserted before any
+        // mean is. What this IS: a backstop against collapse-to-noise - the case that actually
+        // occurred, an arm at one pull whose mean read 0.33 and looked like the intended composite.
+        // What this is NOT, measured rather than assumed: a detector for an exploration-floor
+        // regression. Dropping the floor to the 0.01 product default left arm-c with 2 observations
+        // in one run and 12 in the next, while the fixture's 0.15 gave 22 - the distributions
+        // overlap at N=300, so no threshold here separates the two configurations without either
+        // missing regressions or flaking. The floor is asserted where it can be: as configuration,
+        // read from the fixture above.
+        for (String arm : new String[]{"demo-arm-b", "demo-arm-c"}) {
+            assertThat(observations(betaOf(state, arm)))
+                    .as("%s must be pulled enough for its posterior to mean anything - a mean from "
+                            + "one pull is noise wearing a number", arm)
+                    .isGreaterThanOrEqualTo(10.0);
+        }
 
         assertThat(meanA).as("fast/good above slow/good (latency separates them; a=%s b=%s c=%s)",
                 meanA, meanB, meanC).isGreaterThan(meanB + 0.03);
@@ -338,6 +370,12 @@ class BanditConvergenceTest {
             }
         }
         throw new AssertionError("arm " + arm + " never appeared on the belief surface: " + state);
+    }
+
+    /** Events folded into this posterior: every update adds exactly 1.0 across alpha+beta,
+     *  so the count is the total minus the Beta(1,1) prior. */
+    private static double observations(double[] ab) {
+        return (ab[0] + ab[1]) - 2.0;
     }
 
     private static double variance(double[] ab) {
