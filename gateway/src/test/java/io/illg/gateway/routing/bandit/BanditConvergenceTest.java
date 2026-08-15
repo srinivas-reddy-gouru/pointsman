@@ -160,7 +160,7 @@ class BanditConvergenceTest {
         // default a 120ms arm and a 500ms arm both clamp to a perfect latency score.
         registry.add("illg.bandit.reward.latency-target-ms",
                 () -> ARMS.path("tuned_knobs").path("ILLG_BANDIT_REWARD_LATENCY_TARGET_MS").path("demo").asText());
-        // The fixture's exploration floor too: at the 0.01 product default a clear winner starves
+        // The fixture's exploration floor too: at the product default a clear winner starves
         // the losers to ~1 pull per 300 requests, and an arm with one observation is noise, not a
         // measurement. The fixture is the ONE source of the demo's tuned knobs - the test reads
         // every one of them, or it is testing a different configuration than the demo ships.

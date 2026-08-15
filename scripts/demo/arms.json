@@ -18,8 +18,8 @@
     },
     "ILLG_BANDIT_EXPLORATION_FLOOR": {
       "demo": 0.15,
-      "default": 0.01,
-      "why": "at the 1% default Thompson abandons the losers within ~50 pulls and their posteriors sit at the prior (6 of 7 measured runs) - the winner is still found and held, but you watch one arm move instead of three. 15% keeps every arm alive enough to see all three posteriors go where their profiles say"
+      "default": 0.05,
+      "why": "the demo wants every arm visibly alive in ninety seconds, which is worth 15% of traffic going to known-worse arms here and is NOT worth it in production - a paying operator would notice. The product default is 0.05 (raised from 0.01, which starved the arms Page-Hinkley needs to watch)"
     }
   },
   "question": "What is 7 times 8? Answer with just the number.",
