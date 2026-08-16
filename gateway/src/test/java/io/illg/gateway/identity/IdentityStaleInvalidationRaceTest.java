@@ -117,4 +117,5 @@ class IdentityStaleInvalidationRaceTest {
                 .as("#25553: no stale ACTIVE bundle survives the invalidation under concurrent read load")
                 .isFalse();
     }
+
 }

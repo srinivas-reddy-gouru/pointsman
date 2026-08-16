@@ -146,4 +146,13 @@ class CooldownCacheTest {
         c.cooldown("openai");   // second call just refreshes the window
         assertThat(c.isOnCooldown("openai")).isTrue();
     }
+
+    @org.junit.jupiter.api.Test
+    @org.junit.jupiter.api.DisplayName("the cooldown key prefix is FROZEN - a rename resets cooldown state")
+    void cooldownPrefixSeedIsFrozen() {
+        // A Redis key prefix, not an identifier. Renaming it orphans live cooldown state once
+        // (mild - it re-accrues), but it must be a DECISION, not a side effect of a brand sweep.
+        org.assertj.core.api.Assertions.assertThat(CooldownCache.KEY_PREFIX)
+                .isEqualTo("illg:cooldown:");
+    }
 }

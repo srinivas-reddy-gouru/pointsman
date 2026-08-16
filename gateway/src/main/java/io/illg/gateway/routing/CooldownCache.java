@@ -51,7 +51,10 @@ import java.util.concurrent.ConcurrentHashMap;
 public class CooldownCache {
 
     private static final Logger log = LoggerFactory.getLogger(CooldownCache.class);
-    private static final String KEY_PREFIX = "illg:cooldown:";
+    /** Package-private, not private, so {@code CooldownCacheTest} can PIN the literal: this
+     *  is a Redis key prefix rather than an identifier, and a brand sweep that rewrote it
+     *  would orphan live cooldown state as a side effect rather than a decision. */
+    static final String KEY_PREFIX = "illg:cooldown:";
 
     private static final long DEFAULT_JITTER_MS = 2_000;
 
