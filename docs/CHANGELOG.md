@@ -19,7 +19,7 @@ format — scrape with `Accept: application/openmetrics-text`. Reused, NOT dupli
 ## Unreleased — Observability O-4 (evaluation plane — note for dashboard/query authors)
 
 No API change, no behavior change (representation only). One TRACE attribute rename (update saved trace
-queries): the bandit reward on the `bandit.reward` span, `illg.reward` → `gen_ai.evaluation.score.value`
+queries): the bandit reward on the `bandit.reward` span, `pointsman.reward` → `gen_ai.evaluation.score.value`
 (+ `gen_ai.evaluation.name = "bandit_reward"`) — the [0,1] outcome-quality score, now a SemConv GenAI
 evaluation signal. Added (additive): a `gen_ai.evaluation.result` event on the `guardrail.input`/
 `guardrail.output` span for every non-trivial guardrail outcome (`score.label` ∈
@@ -31,8 +31,8 @@ status. Clean passes emit no event (rates live on the existing `gateway.guardrai
 
 No API change. Three TRACE attribute names changed (observability-internal; update any saved trace
 queries): `gen_ai.response.time_to_first_chunk` → `gen_ai.server.time_to_first_token` (the SemConv
-v1.37 name); `gen_ai.request.stream` → `illg.request.stream` (SemConv has no such attribute — no
-invented gen_ai.\* names); `illg.resolved_model` → `illg.model.resolved` (duplicate collapsed onto the
+v1.37 name); `gen_ai.request.stream` → `pointsman.request.stream` (SemConv has no such attribute — no
+invented gen_ai.\* names); `pointsman.resolved_model` → `pointsman.model.resolved` (duplicate collapsed onto the
 established name). Added: `gen_ai.provider.name` on the per-attempt span.
 
 ## Unreleased — Observability O-1 (trace legibility + the correlation contract)
@@ -41,20 +41,20 @@ established name). Added: `gen_ai.provider.name` on the per-attempt span.
 
 - Every served `/v1/*` response now carries **`X-Trace-Id`** (the 32-hex W3C trace id) alongside the
   existing `X-Request-ID` echo — a support ticket can quote either id and the operator can find the
-  request by both (the root span carries `illg.request.id`; the usage ledger already stores
+  request by both (the root span carries `pointsman.request.id`; the usage ledger already stores
   `trace_id`). With tracing disabled the header is **absent** — never a fabricated correlation.
 
 ## Unreleased — Hardening 2b (TIME axis)
 
 ### Changed — mid-stream idle timeout on streaming responses (NG-1)
 
-- A streaming response that goes **silent for longer than `illg.streaming.stream-idle-timeout-ms`
+- A streaming response that goes **silent for longer than `pointsman.streaming.stream-idle-timeout-ms`
   (default 45s) after its first chunk** is now terminated with an in-band SSE error event
   (`provider_timeout`), instead of being held open until the coarse 5-minute total SSE timeout.
   The idle window **resets on every chunk**, so normal inter-chunk pacing is unaffected — only a
   genuine mid-stream stall trips it. Set to `0` to disable.
 - Pre-first-byte behavior is **unchanged**: a stream that never produces a first chunk is still the
-  fallback ladder's concern (`illg.fallback.stream-first-chunk-timeout-ms`), and a committed stream
+  fallback ladder's concern (`pointsman.fallback.stream-first-chunk-timeout-ms`), and a committed stream
   is never re-routed to another model after its first chunk.
 
 ## Unreleased — Pipeline slice ② (S9 fallback ladder + S10 transparency contract)
@@ -98,7 +98,7 @@ When every eligible model fails, the response is **503** with `error.type =
 ### Changed — mid-stream failure contract (documented)
 
 Fallback is **pre-first-byte only**. A stream that fails before any chunk (including a
-first-chunk stall beyond `illg.fallback.stream-first-chunk-timeout-ms`, default 10s) falls back
+first-chunk stall beyond `pointsman.fallback.stream-first-chunk-timeout-ms`, default 10s) falls back
 transparently. After the first chunk, the model never changes: a failure terminates the stream
 with an in-band OpenAI-shaped error event (`data: {"error": {...}}`) followed by stream end —
 clients must handle the error event, not expect an HTTP error status.
@@ -114,7 +114,7 @@ Pipeline 4xx/5xx bodies may now carry `error.details` with coarse fields
 ### Changed — blank / unresolvable model now serves instead of 400 (BREAKING for clients relying on the 400)
 
 A request with a **blank** `model` (or an unresolvable garbage name, under the default
-`illg.resolution.unknown-model: fallback-to-allowed`) previously returned **400**. It now
+`pointsman.resolution.unknown-model: fallback-to-allowed`) previously returned **400**. It now
 **resolves within the key's effective allowed set** and serves: key default → semantic → tier →
 cheapest-eligible, and only returns 4xx when the allowed-and-capable set is genuinely empty. A
 client that treated blank-model 400 as a validation signal will now get a 200 completion instead.
@@ -122,7 +122,7 @@ The served model is disclosed via the `X-Model-Resolution` / `X-Resolved-Model` 
 
 - Rationale: availability by removing a special case (the LiteLLM #9663 gap). See
   [`request-pipeline-design.md`](request-pipeline-design.md) §BLANK/UNRESOLVABLE and REQ-S3-06/07.
-- Opt back into strict behavior per-key or globally: `illg.resolution.unknown-model: resolve-only`
+- Opt back into strict behavior per-key or globally: `pointsman.resolution.unknown-model: resolve-only`
   (ladder runs, unresolvable ⇒ 400) or `reject` (only exact ids accepted).
 - Unchanged: a request naming a model **outside** the key's allow-set is still **403**
   `model_not_allowed` (never laundered into a serve); an image request with no vision-capable

@@ -12,7 +12,7 @@
 ## KI-1 🟡 OPEN-UNREPRODUCED — `StreamingErrorEventTest` fails rarely under full-estate load
 
 **Symptom.** In a full `./mvnw test` run, two of the three methods in
-`io.illg.gateway.api.StreamingErrorEventTest` fail together, each getting
+`dev.pointsman.gateway.api.StreamingErrorEventTest` fail together, each getting
 `all_allowed_models_unavailable` instead of the stream their own WireMock stub set up:
 
 - `midStreamFailureDeliversAnInBandErrorEventAndNoDone` — expected the body to contain `"Hel"`
@@ -32,7 +32,7 @@ reproduction attempts. It is NOT the ~1-in-3 rate an early 3-run window suggeste
 |---|---|---|
 | Circuit-breaker state leaking **between classes** | **eliminated** | Identity experiment: 8 test classes logged 8 DISTINCT `System.identityHashCode(CircuitBreakerRegistry)` values in one estate run. Each class gets its own context, so its own registry. No predecessor can reach it. |
 | Circuit-breaker state leaking **within the class** | **eliminated** | The class runs 5/5 green standalone. Standalone is the REDDER condition — methods run closer together, landing more firmly inside the 10s `wait-duration-in-open-state`. Green there refutes it. Independently: opening a breaker needs ≥5 calls at >50% failure (`minimum-number-of-calls: 5`), and the whole class makes ~5 mixed calls total. |
-| `CooldownCache` contamination | **eliminated** | `illg.redis.enabled: false` in the test profile ⇒ `redis == null` ⇒ local-map only ⇒ per-context. Also gated on 429 (`ProviderCallOutcome.cooldownsProvider()` is `instanceof RateLimited`); this class stubs a broken stream, a 401, and a clean stream — no 429. |
+| `CooldownCache` contamination | **eliminated** | `pointsman.redis.enabled: false` in the test profile ⇒ `redis == null` ⇒ local-map only ⇒ per-context. Also gated on 429 (`ProviderCallOutcome.cooldownsProvider()` is `instanceof RateLimited`); this class stubs a broken stream, a 401, and a clean stream — no 429. |
 | `ProviderHealthRegistry` / quota buckets | **eliminated** | Per-context `@Component`; same isolation argument as the registry. |
 | Static mutable state in the call path | **eliminated** | No static mutable fields in `proxy/` or `routing/` — the apparent hits are static *methods*. |
 
@@ -40,7 +40,7 @@ reproduction attempts. It is NOT the ~1-in-3 rate an early 3-run window suggeste
 
 ### Best-fit remaining hypothesis (UNCONFIRMED — do not fix on it)
 
-An environmental **first-chunk stream timeout**: `illg.fallback.stream-first-chunk-timeout-ms: 10000`.
+An environmental **first-chunk stream timeout**: `pointsman.fallback.stream-first-chunk-timeout-ms: 10000`.
 Under full-estate load (dozens of cached Spring contexts, Tomcat instances, GC pressure) a first chunk
 could arrive >10s late; the rung fails, the ladder advances, and since all three providers in this class
 point at the same mock, every rung fails → `all_allowed_models_unavailable`.

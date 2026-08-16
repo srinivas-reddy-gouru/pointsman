@@ -100,9 +100,9 @@ HTTP Response
 
 | Rule class | What it checks | Default | Config key |
 |---|---|---|---|
-| `MaxMessagesRule` | Number of messages in the array | 200 | `illg.guardrails.rules.max-messages` |
-| `BlockedPatternRule` | Regex list matched against the full prompt | Empty list (operator-supplied) | `illg.guardrails.rules.blocked-pattern` |
-| `MaxResponseTokensRule` | `usage.total_tokens` on the response | 32,768 | `illg.guardrails.rules.max-response-tokens` |
+| `MaxMessagesRule` | Number of messages in the array | 200 | `pointsman.guardrails.rules.max-messages` |
+| `BlockedPatternRule` | Regex list matched against the full prompt | Empty list (operator-supplied) | `pointsman.guardrails.rules.blocked-pattern` |
+| `MaxResponseTokensRule` | `usage.total_tokens` on the response | 32,768 | `pointsman.guardrails.rules.max-response-tokens` |
 
 Rules are checked in the order listed. The first failing rule short-circuits the
 chain and returns an error response immediately.
@@ -110,7 +110,7 @@ chain and returns an error response immediately.
 ### Key classes
 
 ```
-gateway/src/main/java/io/illg/gateway/guardrail/
+gateway/src/main/java/dev/pointsman/gateway/guardrail/
 ├── GuardrailService.java          @Service — evaluates rule list for request and response
 ├── GuardrailFilter.java           OncePerRequestFilter, @Order(HIGHEST_PRECEDENCE + 10)
 ├── GuardrailRule.java             interface: check(request) → Optional<GuardrailViolation>
@@ -119,7 +119,7 @@ gateway/src/main/java/io/illg/gateway/guardrail/
 │   ├── MaxMessagesRule.java
 │   ├── BlockedPatternRule.java
 │   └── MaxResponseTokensRule.java
-└── GuardrailProperties.java       @ConfigurationProperties("illg.guardrails")
+└── GuardrailProperties.java       @ConfigurationProperties("pointsman.guardrails")
 ```
 
 ### Error response (OpenAI-compatible)
@@ -139,7 +139,7 @@ HTTP 400 Bad Request
 ### Config (`routing.yml`)
 
 ```yaml
-illg:
+pointsman:
   guardrails:
     enabled: true
     rules:
@@ -168,12 +168,12 @@ weeks would mean scaffolding the key table twice.
 
 #### Design
 
-Every call to `/v1/**` must carry `Authorization: Bearer sk-illg-<32 hex chars>`.
+Every call to `/v1/**` must carry `Authorization: Bearer sk-pointsman-<32 hex chars>`.
 A Spring Security filter resolves the key to a `TenantContext` and stores it in
 `SecurityContextHolder` + MDC.
 
 ```
-Client → Authorization: Bearer sk-illg-a1b2c3…
+Client → Authorization: Bearer sk-pointsman-a1b2c3…
               │
               ▼
       VirtualKeyAuthFilter
@@ -236,7 +236,7 @@ CREATE TABLE usage_events (
 #### Key classes
 
 ```
-gateway/src/main/java/io/illg/gateway/tenancy/
+gateway/src/main/java/dev/pointsman/gateway/tenancy/
 ├── VirtualKeyAuthFilter.java      OncePerRequestFilter — hash, lookup, reject/allow
 ├── TenantContext.java             record: tenantId, keyId, rateLimitRpm, budgetId
 ├── VirtualKeyRepository.java      Spring Data JPA
@@ -261,7 +261,7 @@ not a virtual key.
 
 #### Done means
 
-- [ ] `curl -H "Authorization: Bearer sk-illg-invalid" /v1/...` → 401
+- [ ] `curl -H "Authorization: Bearer sk-pointsman-invalid" /v1/...` → 401
 - [ ] Valid key resolves tenant; `tenantId` appears in every log line via MDC
 - [ ] Revoked key rejected immediately (no cache — check DB on every request)
 - [ ] Key not committed to logs (only `key_prefix` logged)
@@ -317,7 +317,7 @@ Retry-After: 14
 #### Key classes
 
 ```
-gateway/src/main/java/io/illg/gateway/tenancy/
+gateway/src/main/java/dev/pointsman/gateway/tenancy/
 └── InboundRateLimitFilter.java    OncePerRequestFilter — Bucket4j + Redis check
 ```
 
@@ -363,7 +363,7 @@ UsageRecordingInterceptor (post-flight, runs in @Async virtual thread)
 #### Model cost table (`routing.yml`)
 
 ```yaml
-illg:
+pointsman:
   model-costs:
     # format: model-prefix: { input: $/1K tokens, output: $/1K tokens }
     "gpt-4o":             { input: 0.005,   output: 0.015 }
@@ -405,7 +405,7 @@ HTTP 402 Payment Required
 #### Key classes
 
 ```
-gateway/src/main/java/io/illg/gateway/tenancy/
+gateway/src/main/java/dev/pointsman/gateway/tenancy/
 ├── BudgetPreflightFilter.java     OncePerRequestFilter — estimate + gate
 ├── UsageRecordingInterceptor.java runs post-response, @Async
 ├── ModelCostTable.java            @Component — prefix lookup → {inputPrice, outputPrice}
@@ -511,7 +511,7 @@ estimated_tokens = (total_message_chars / 3.5) + 500
 ### Model context window table (`routing.yml`)
 
 ```yaml
-illg:
+pointsman:
   model-context-windows:
     "gpt-4o":             128000
     "gpt-4o-mini":        128000
@@ -550,7 +550,7 @@ too small but Claude's 200k context fits).
 ### Key classes
 
 ```
-gateway/src/main/java/io/illg/gateway/routing/
+gateway/src/main/java/dev/pointsman/gateway/routing/
 └── ModelContextWindowTable.java   @Component — prefix lookup → max context tokens
                                    estimateTokens(ChatCompletionRequest) → int
 ```
@@ -620,7 +620,7 @@ recordOutbound(providerName, promptTokens, completionTokens):
 ### Provider limit configuration (`routing.yml`)
 
 ```yaml
-illg:
+pointsman:
   providers:
     openai:
       fallback-model:  gpt-4o-mini
@@ -671,7 +671,7 @@ local Ollama instances.
 ### Key classes
 
 ```
-gateway/src/main/java/io/illg/gateway/routing/
+gateway/src/main/java/dev/pointsman/gateway/routing/
 └── ProviderHealthRegistry.java    @Service — Redis sliding-window RPM/TPM tracking
                                    isAvailable(name, estimatedTokens) → boolean
                                    recordOutbound(name, promptTokens, completionTokens)
@@ -775,6 +775,6 @@ Outbound Provider Health Registry (Week 8)
 | Redis counter drift under pod restarts | Periodic Postgres flush every 60s; Redis is the fast path, Postgres is the source of truth |
 | Blocked-pattern regex DoS (ReDoS) | Compile patterns at startup, validate with `jregex` checker; reject patterns with catastrophic backtracking |
 | Budget pre-flight estimation too conservative → legitimate requests blocked | Estimation is opt-in strict mode; default is soft-warn only; hard-block is tenant-configurable |
-| Context window estimation inaccuracy — over-estimate skips a viable provider | Safety buffer is intentional; if over-estimation is a real problem, add `illg.guardrails.context-window-buffer-multiplier: 0.95` to reduce the buffer |
+| Context window estimation inaccuracy — over-estimate skips a viable provider | Safety buffer is intentional; if over-estimation is a real problem, add `pointsman.guardrails.context-window-buffer-multiplier: 0.95` to reduce the buffer |
 | Outbound RPM/TPM limits wrong in config → incorrect skipping | Emit a `WARN` metric `gateway.provider.health.skipped{provider}` so operators can observe over-skipping; limits tunable at runtime via Actuator refresh |
 | ProviderHealthRegistry adds a Redis round-trip to every routing decision | Use Lettuce pipelining; the two ZCARD/GET ops are batched in a single pipeline call (~0.5 ms p99 on local Redis). Gate behind a feature flag for operators who don't configure limits |

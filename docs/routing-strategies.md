@@ -2,7 +2,7 @@
 
 > **Context:** The gateway ships with bandit-based adaptive routing (Thompson Sampling →
 > LinUCB) as its headline feature. This document covers what happens when a user sets
-> `illg.routing.strategy` to anything other than `bandit` — and how the common
+> `pointsman.routing.strategy` to anything other than `bandit` — and how the common
 > infrastructure underneath is shared by both modes.
 
 ---
@@ -10,8 +10,8 @@
 ## 1. The Two-Mode System
 
 ```
-illg.routing.strategy: weighted-random   ← static mode (one of 5 options)
-illg.routing.strategy: bandit            ← adaptive mode (default)
+pointsman.routing.strategy: weighted-random   ← static mode (one of 5 options)
+pointsman.routing.strategy: bandit            ← adaptive mode (default)
 ```
 
 Regardless of which mode is active, the call always flows through the same three-layer
@@ -259,7 +259,7 @@ their overhead unless you have a specific problem to solve.
 
 **Configuration:**
 ```yaml
-illg:
+pointsman:
   routing:
     strategy: weighted-random
     weights:
@@ -324,7 +324,7 @@ refreshes with real measurements.
 
 **Configuration:**
 ```yaml
-illg:
+pointsman:
   routing:
     strategy: latency-based
     latency-buffer-multiplier: 1.5   # consider providers within 150% of fastest
@@ -384,7 +384,7 @@ Not recommended for interactive chat (always picks the cheapest, which may be sl
 
 **Configuration:**
 ```yaml
-illg:
+pointsman:
   routing:
     strategy: cost-based
   model-costs:           # reused from budget controls (Week 7)
@@ -434,7 +434,7 @@ connection capacity. Use together in custom routing if needed.
 
 **Configuration:**
 ```yaml
-illg:
+pointsman:
   routing:
     strategy: least-busy
 ```
@@ -489,7 +489,7 @@ in `weighted-random` mode, severely over-quota providers are already excluded by
 
 **Configuration:**
 ```yaml
-illg:
+pointsman:
   routing:
     strategy: rate-limit-aware
   providers:
@@ -676,7 +676,7 @@ public ChatCompletionResponse complete(ChatCompletionRequest request) {
 ## 8. Configuration Reference
 
 ```yaml
-illg:
+pointsman:
   routing:
     # ── Strategy selection ──────────────────────────────────────────────────
     strategy: weighted-random   # weighted-random | latency-based | cost-based |
@@ -792,14 +792,14 @@ The design deliberately makes switching strategies a one-line config change:
 
 ```yaml
 # Start with zero overhead (recommended for first deployment)
-illg.routing.strategy: weighted-random
+pointsman.routing.strategy: weighted-random
 
 # Add latency awareness once you observe latency variance between providers
-illg.routing.strategy: latency-based
+pointsman.routing.strategy: latency-based
 
 # Enable bandit once traffic volume is sufficient to learn from
 # (rule of thumb: ~1,000+ requests/day so arms get meaningful signal)
-illg.routing.strategy: bandit
+pointsman.routing.strategy: bandit
 ```
 
 No code changes, no restart required (hot-reload via Spring Actuator `@RefreshScope`

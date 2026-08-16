@@ -103,7 +103,7 @@ cache/
 ├── ExactMatchCache.java       L1 Caffeine, keyed by composite fingerprint           [v0.1]
 ├── SemanticCache.java         L2 Redis vector, per-modality namespace               [v0.1]
 ├── CacheResult.java           record(hit, source, modality, similarity, response)   [v0.1]
-├── CacheProperties.java       @ConfigurationProperties("illg.cache"), @RefreshScope [v0.1]
+├── CacheProperties.java       @ConfigurationProperties("pointsman.cache"), @RefreshScope [v0.1]
 ├── content/
 │   ├── ContentPart.java       sealed: TextPart | ImagePart | AudioPart | DocPart    [v0.1: Text]
 │   ├── Modality.java                                                                [v0.1]
@@ -230,7 +230,7 @@ Caching decision: do `gpt-4o-2024-08-06` and `gpt-4o` share a cache entry?
 
 - **L1 (exact):** key on the **exact** model string the client sent. Safe, predictable.
 - **L2 (semantic):** key the namespace on the **routing family** (e.g. `gpt-4o`) so a paraphrase to
-  the same family can hit. Configurable via `illg.cache.model-key: exact | family`. Default `exact`
+  the same family can hit. Configurable via `pointsman.cache.model-key: exact | family`. Default `exact`
   for v0.1 (conservative); `family` is an opt-in once you trust your replay metrics.
 
 ### 3.4 Temperature gate / mode (critical)
@@ -238,7 +238,7 @@ Caching decision: do `gpt-4o-2024-08-06` and `gpt-4o` share a cache entry?
 If `temperature > 0`, two calls are *supposed* to differ — reusing a cached one returns a stale
 sample and silently reduces output diversity. But always bypassing the cache throws away real savings
 on the (common) identical-retry case. How aggressively to cache `temperature > 0` is therefore a
-**selectable mode** (`illg.cache.temperature-mode`), resolved by `TemperatureCachePolicy` and
+**selectable mode** (`pointsman.cache.temperature-mode`), resolved by `TemperatureCachePolicy` and
 implemented as `TemperatureMode`. The three points on the trade-off — and how LiteLLM and GPTCache
 each sit on it — are documented in `docs/semantic-cache-audit.md`.
 
@@ -255,7 +255,7 @@ the exact (L1) layer always serves byte-identical retries. The mode only governs
 | `probabilistic` | enabled | no (preserve per-call variety) | **yes** — `P = 1/(1+e^(1/t))` (GPTCache) |
 
 - **Backward compat:** when `temperature-mode` is unset, the default is derived from the legacy
-  `illg.cache.allow-nondeterministic-semantic` flag (`true ⇒ full`, else `exact-only`).
+  `pointsman.cache.allow-nondeterministic-semantic` flag (`true ⇒ full`, else `exact-only`).
 - **Runtime + per-request:** the global mode is read live from the `Environment`
   (`POST /actuator/env`), and a request can override it with the `X-Cache-Temperature-Mode` header.
 - **Hard bypass** is still `X-Cache-Control: no-store | no-cache` (independent of the mode).
@@ -267,7 +267,7 @@ the exact (L1) layer always serves byte-identical retries. The mode only governs
 ### 3.5 Context mode (multi-turn conversations)
 
 For a request carrying history (`[system, user, assistant, user, …]`), *what* L2 embeds and *how* prior
-turns scope the match is a selectable mode (`illg.cache.context-mode`), resolved by
+turns scope the match is a selectable mode (`pointsman.cache.context-mode`), resolved by
 `ContextCachePolicy` and applied by `ContextResolver`. Embedding the whole history makes long
 conversations collide at cosine ≥ threshold (each appended turn barely moves the vector → false hit);
 embedding only the last turn loses the context that disambiguates it. The modes span that trade-off:
@@ -449,7 +449,7 @@ incomparable. → **Per-modality namespaces**, each its own index, dimension, an
 | **gate** (decompose) | Embed each part in its own namespace; require **all** parts to match above their own threshold **and** resolve to the same `responseId` | Reuses per-modality embedders; explainable; no new model | Stricter — needs every part near-matched | v0.2 default |
 | **joint** | One multimodal encoder (CLIP text+image, or Gemini for all) → one vector, one index, one threshold | Simplest matching; cross-modal semantics | Needs a true multimodal model (heavy local CLIP or paid API call) | v0.3 |
 
-`illg.cache.multimodal-match: gate | joint`.
+`pointsman.cache.multimodal-match: gate | joint`.
 
 ### 6.2 Per-modality technique table
 
@@ -487,7 +487,7 @@ so the expensive CLIP embed fires rarely.
 | E3 | **Tool / function calls** *(future — no `tools` field in the DTO yet)* | Do **not** semantic-cache by default — the tool result depends on external state. Allow exact L1 only if `tools` are identical and `tool_choice` is deterministic. Config flag, default off. Inert until the DTO grows `tools`. |
 | E4 | **`response_format: json_schema`** *(future — no `response_format` field yet)* | When added, include the schema in the canonical key; a different schema is a different request. |
 | E5 | **System-prompt variance** | The system message is part of the canonical key. A changed system prompt correctly misses (it changes behaviour). |
-| E6 | **Very short / ambiguous prompts** | Min-length guard: skip L2 below `illg.cache.min-prompt-chars` (default 20). "ok", "yes", "hi" must not collide semantically. |
+| E6 | **Very short / ambiguous prompts** | Min-length guard: skip L2 below `pointsman.cache.min-prompt-chars` (default 20). "ok", "yes", "hi" must not collide semantically. |
 | E7 | **Huge base64 payloads (image/audio)** | Never store raw bytes in the cache *value* or logs (satisfies log-redaction invariant). Store a content hash/reference; embeddings + responseId only. |
 | E8 | **Embedding model failure / timeout** | Fail **open**: skip L2, proceed to provider. A cache is never on the critical path for correctness. Emit `gateway.cache.embed_errors`. |
 | E9 | **Redis down** | Fail open: L1 still serves; L2 lookups short-circuit to miss. Circuit-breaker the Redis client so a dead Redis doesn't add latency. |
@@ -495,7 +495,7 @@ so the expensive CLIP embed fires rarely.
 | E11 | **Cache stampede** (N identical misses concurrently) | Optional single-flight: in-process per-key lock so only one of N concurrent identical misses calls the provider; the rest await and share the result. v0.2 enhancement. |
 | E12 | **TTL expiry mid-traffic** | Expected; expiry → miss → recompute → re-store. No special handling. |
 | E13 | **Invalidation** | `DELETE /v1/admin/cache?tenant=X` flushes that tenant's L1 entries and L2 namespaces. Scoped — never global by accident. |
-| E14 | **Model upgrade changes outputs** | Cache keyed on model (or family). Bump `illg.cache.version` salt to invalidate everything on a deliberate behaviour change. |
+| E14 | **Model upgrade changes outputs** | Cache keyed on model (or family). Bump `pointsman.cache.version` salt to invalidate everything on a deliberate behaviour change. |
 | E15 | **PII in cached responses** | Cache inherits the same tenant boundary as live traffic; tenant-scoped keys mean no cross-tenant leakage. No extra exposure beyond the provider response itself. |
 | E16 | **Per-request opt-out** | `X-Cache-Control: no-cache` (don't read, do write) and `no-store` (don't read or write). |
 | E17 | **Mixed-modality partial hit** | In `gate` mode, if text matches but image doesn't → **miss** (all parts required). Never serve a response whose image part wasn't matched. |
@@ -509,7 +509,7 @@ so the expensive CLIP embed fires rarely.
 |---|---|---|
 | Time-sensitive | Heuristics: `today`, `current`, `now`, `latest`, date/price patterns | 5 min |
 | Stable factual | Default | 24 h |
-| Per-tenant override | `illg.cache.ttl.<tenant>` | configurable |
+| Per-tenant override | `pointsman.cache.ttl.<tenant>` | configurable |
 
 Short-TTL detection is a cheap regex pre-pass on the canonical text. False "stable" classification is
 the dangerous direction (serving stale time-sensitive answers), so the heuristic errs toward short.
@@ -558,7 +558,7 @@ failure and tune conservatively from the warn-band data, not by intuition.
 ## 11. Configuration reference
 
 ```yaml
-illg:
+pointsman:
   cache:
     enabled: true
     model-key: exact                 # exact | family
@@ -584,12 +584,12 @@ illg:
 
 ### `CacheProperties` (mirrors `RoutingProperties`'s record style)
 
-Follows the existing `@ConfigurationProperties(prefix = "illg.routing")` record convention: a top-level
+Follows the existing `@ConfigurationProperties(prefix = "pointsman.routing")` record convention: a top-level
 record with nested records and a compact constructor that applies defaults so a partial YAML (or none)
 still binds.
 
 ```java
-@ConfigurationProperties(prefix = "illg.cache")
+@ConfigurationProperties(prefix = "pointsman.cache")
 public record CacheProperties(
         boolean        enabled,
         String         modelKey,                       // "exact" | "family"
@@ -692,7 +692,7 @@ anonymised prompt prefixes.
 ### 16.1 Configuration (matches `application.yml` / `CacheProperties`)
 
 ```yaml
-illg:
+pointsman:
   cache:
     enabled: true
     vector-backend: memory          # memory (InMemoryVectorIndex) | redis (RediSearch HNSW, shared)
@@ -714,7 +714,7 @@ illg:
 ```
 
 The response **body** store follows `vector-backend` (memory → Caffeine, redis → Redis key
-`illgcache:resp:{id}`), so an L2 hit written by one instance is serveable by another (multi-instance
+`pointsmancache:resp:{id}`), so an L2 hit written by one instance is serveable by another (multi-instance
 correctness).
 
 ### 16.2 Threshold tuning guide
@@ -723,7 +723,7 @@ correctness).
 - Tune from **data, not intuition**: the warn band `(warn-threshold, threshold]` and the full
   distribution are metered as `gateway_cache_similarity_score`; inspect it before moving the line.
 - **Retune live, no restart**:
-  `curl -X POST :8080/actuator/env -d '{"name":"illg.cache.modalities.text.threshold","value":"0.95"}'`
+  `curl -X POST :8080/actuator/env -d '{"name":"pointsman.cache.modalities.text.threshold","value":"0.95"}'`
   (read from the live Environment by `CacheThresholds`; see 16.6).
 - With `embedder: minilm`, pair a higher threshold with `verification: lexical` (16.3) to catch
   semantic over-generalisations.
@@ -787,7 +787,7 @@ The benchmark (16.7) asserts **100% precision**, so the hit rate can't be gamed 
   gauge (30/70), L1-vs-L2 split, hits/misses rate, provider calls & tokens saved, avg L2 similarity.
 - **Hit-rate benchmark (M1 gate)** — `CacheReplayBenchmarkTest` replays a documented `ReplayCorpus`
   and asserts hit rate ≥ 30% with 100% precision. Point it at your own traffic with
-  `-Dillg.benchmark.corpus=/path` (hit-rate-only on unlabeled logs). The *real* client number is the
+  `-Dpointsman.benchmark.corpus=/path` (hit-rate-only on unlabeled logs). The *real* client number is the
   live Grafana panel; the corpus is a deterministic CI regression gate.
 
 ### 16.8 Fail-open (chaos-validated)
@@ -815,7 +815,7 @@ stream is forwarded to the client *and* accumulated (`StreamAccumulator`), then 
 completion only. On a **hit** the stored answer is re-emitted by `StreamingCacheReplayer` as
 `chat.completion.chunk` SSE events + `[DONE]` — re-shaping `message` → `delta` (dumping the raw
 `chat.completion` JSON is the well-known SSE-break bug). Replay chunking is configurable —
-`illg.cache.streaming.replay: single` (one content chunk, instant; default) or `paced` (word-by-word
+`pointsman.cache.streaming.replay: single` (one content chunk, instant; default) or `paced` (word-by-word
 with `pace-delay-ms`, cosmetic typewriter effect). A non-streamed answer serves a streamed request and
 vice-versa.
 

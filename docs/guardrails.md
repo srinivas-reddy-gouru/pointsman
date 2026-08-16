@@ -55,7 +55,7 @@ This document goes from *why* to *what* to *how*, so you can stop wherever you h
   that runs the chain, where it hooks into the request flow, and how streaming and fail-open work.
 - **§5 — v0.1 rule catalog.** Every rule that ships now, what it checks, and its default action.
 - **§6 — v0.2 plugin roadmap.** The ML/external detectors that slot into the same interface later.
-- **§7 — Configuration.** The `illg.guardrails.*` YAML and how a rule reads its settings.
+- **§7 — Configuration.** The `pointsman.guardrails.*` YAML and how a rule reads its settings.
 - **§8 — Observability & error shape.** Metrics, logging, and the OpenAI-compatible error a block returns.
 - **§9 — File layout, build order, done-means.** Where the code lives and what "finished" meant.
 - **§10 — Open decisions** and **§11 — References.**
@@ -258,7 +258,7 @@ additions, which is the whole point of designing the SPI now.
 ## 7. Configuration
 
 ```yaml
-illg:
+pointsman:
   guardrails:
     enabled: true
     short-circuit: true              # stop at first block, or evaluate-all for full reporting
@@ -306,13 +306,13 @@ HTTP 400
 ## 9. File layout, build order, done-means
 
 ```
-gateway/src/main/java/io/illg/gateway/guardrail/
+gateway/src/main/java/dev/pointsman/gateway/guardrail/
 ├── Guardrail.java                    SPI (the plug point)
 ├── GuardrailDecision.java            sealed: Allow | Block | Redact
 ├── GuardrailContext.java
 ├── GuardrailService.java             chain eval + mode + fail-open + metrics
 ├── GuardrailViolationException.java  extends GatewayException → existing OpenAI envelope
-├── GuardrailProperties.java          @ConfigurationProperties("illg.guardrails")
+├── GuardrailProperties.java          @ConfigurationProperties("pointsman.guardrails")
 ├── detect/                           shared, unit-tested matchers
 │   ├── PiiPatterns.java  ├── SecretPatterns.java  ├── Luhn.java  ├── RegexScan.java  └── BoundedCharSequence.java
 └── rules/
