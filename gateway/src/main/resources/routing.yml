@@ -60,7 +60,13 @@ pointsman:
   #       cost-per-1k: 0.0004
   #       modality: [text, image]
   #       context: 128000
-  #       params: [tools, json]
+  #       params: [tools, json]   # READ-INERT: see docs/tools-t1-registry-audit.md.
+  #                               # CapabilityVector.parse does not read `params`, so this
+  #                               # declares nothing today - it is not a route to Feature.TOOLS,
+  #                               # and the yaml seed has no other one. A DB row written through
+  #                               # the admin API with capabilities {"features":["tools"]} does
+  #                               # work. Closing the yaml gap is a prerequisite for the commit
+  #                               # that makes the extractor read tools off the wire.
   #       tags: [fast]
   #     llama3.3:
   #       provider: ollama
