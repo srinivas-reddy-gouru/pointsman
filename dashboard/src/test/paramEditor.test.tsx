@@ -43,7 +43,7 @@ const ADMIN: Me = { accountId: "a", username: "admin", role: "ADMIN", orgId: nul
 // The fixture rule is DELIBERATELY fictional — "frobnicator" and its params exist nowhere in
 // the FE source, so everything that renders below is proof of descriptor-driven-ness.
 const FROBNICATOR = {
-  key: "illg.guardrails.rules.frobnicator",
+  key: "pointsman.guardrails.rules.frobnicator",
   value: {
     enabled: true, mode: "monitor", stage: "input", stages: ["input"], order: 300,
     "quux-level": 4,
@@ -64,7 +64,7 @@ const FROBNICATOR = {
 const EFFECTIVE = {
   routing: [], budgets: [], cache: [],
   guardrails: [
-    { key: "illg.guardrails.enabled", value: true, source: "default", mutability: "boot", description: "d" },
+    { key: "pointsman.guardrails.enabled", value: true, source: "default", mutability: "boot", description: "d" },
     FROBNICATOR,
   ],
 };

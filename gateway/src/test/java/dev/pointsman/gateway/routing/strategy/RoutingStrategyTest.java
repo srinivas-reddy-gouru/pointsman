@@ -1,0 +1,117 @@
+package dev.pointsman.gateway.routing.strategy;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+import java.util.stream.IntStream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** Unit tests for the routing strategy ladder ({@link RoutingStrategy} implementations + registry). */
+class RoutingStrategyTest {
+
+    private final RouteCandidate a = RouteCandidate.of("openai", "gpt-4o-mini");
+    private final RouteCandidate b = RouteCandidate.of("anthropic", "claude-haiku-4-5");
+    private final RouteCandidate c = RouteCandidate.of("ollama", "llama3.3");
+    private final List<RouteCandidate> candidates = List.of(a, b, c);
+    private final RoutingContext ctx = RoutingContext.of("chat-smart", "_anon");
+
+    // ── value types ──────────────────────────────────────────────────────────────
+
+    @Test
+    void candidateCoercesNonPositiveWeightToOne() {
+        assertThat(RouteCandidate.of("openai", "gpt-4o-mini", 0).weight()).isEqualTo(1);
+        assertThat(RouteCandidate.of("openai", "gpt-4o-mini", -5).weight()).isEqualTo(1);
+        assertThat(RouteCandidate.of("openai", "gpt-4o-mini").id()).isEqualTo("openai:gpt-4o-mini");
+    }
+
+    @Test
+    void decisionCarriesCandidateStrategyAndUniqueId() {
+        RoutingDecision d1 = RoutingDecision.of(a, "priority");
+        RoutingDecision d2 = RoutingDecision.of(a, "priority");
+        assertThat(d1.candidate()).isEqualTo(a);
+        assertThat(d1.strategy()).isEqualTo("priority");
+        assertThat(d1.decisionId()).isNotBlank().isNotEqualTo(d2.decisionId());
+    }
+
+    // ── strategies ───────────────────────────────────────────────────────────────
+
+    @Test
+    void priorityAlwaysPicksTheFirstCandidate() {
+        PriorityStrategy s = new PriorityStrategy();
+        IntStream.range(0, 20).forEach(i ->
+                assertThat(s.select(ctx, candidates).candidate()).isEqualTo(a));
+        assertThat(s.select(ctx, candidates).strategy()).isEqualTo("priority");
+    }
+
+    @Test
+    void randomAlwaysReturnsAMemberCandidate() {
+        RandomStrategy s = new RandomStrategy();
+        IntStream.range(0, 100).forEach(i ->
+                assertThat(candidates).contains(s.select(ctx, candidates).candidate()));
+    }
+
+    @Test
+    void roundRobinRotatesThroughCandidates() {
+        RoundRobinStrategy s = new RoundRobinStrategy();
+        List<RouteCandidate> picks = IntStream.range(0, 6)
+                .mapToObj(i -> s.select(ctx, candidates).candidate())
+                .toList();
+        assertThat(picks).containsExactly(a, b, c, a, b, c);
+    }
+
+    @Test
+    void weightedRandomRespectsWeightsRoughly() {
+        RouteCandidate heavy = RouteCandidate.of("openai", "gpt-4o-mini", 9);
+        RouteCandidate light = RouteCandidate.of("ollama", "llama3.3", 1);
+        WeightedRandomStrategy s = new WeightedRandomStrategy();
+
+        long heavyHits = IntStream.range(0, 2000)
+                .filter(i -> s.select(ctx, List.of(heavy, light)).candidate().equals(heavy))
+                .count();
+        // Expected ~1800/2000; a loose lower bound that is statistically impossible to flake.
+        assertThat(heavyHits).isGreaterThan(1500L);
+    }
+
+    @Test
+    void weightedRandomWithSingleCandidateAlwaysPicksIt() {
+        WeightedRandomStrategy s = new WeightedRandomStrategy();
+        assertThat(s.select(ctx, List.of(a)).candidate()).isEqualTo(a);
+    }
+
+    // ── registry ─────────────────────────────────────────────────────────────────
+
+    private RoutingStrategyRegistry registry(String defaultName) {
+        return new RoutingStrategyRegistry(
+                List.of(new PriorityStrategy(), new RandomStrategy(),
+                        new RoundRobinStrategy(), new WeightedRandomStrategy()),
+                defaultName);
+    }
+
+    @Test
+    void registryResolvesByNameAndFallsBackToDefault() {
+        RoutingStrategyRegistry reg = registry("priority");
+        assertThat(reg.get("round-robin").name()).isEqualTo("round-robin");
+        assertThat(reg.getDefault().name()).isEqualTo("priority");
+        assertThat(reg.get(null).name()).isEqualTo("priority");        // null → default
+        assertThat(reg.get("does-not-exist").name()).isEqualTo("priority"); // unknown → default
+    }
+
+    @Test
+    void registryFallsBackToWeightedRandomWhenConfiguredDefaultMissing() {
+        assertThat(registry("nonexistent-default").getDefault().name()).isEqualTo("weighted-random");
+    }
+
+    @Test
+    void allStrategiesHaveDistinctNames() {
+        RoutingStrategyRegistry reg = registry("priority");
+        // build a name set indirectly by resolving each known name
+        Map<String, String> names = Map.of(
+                "priority", reg.get("priority").name(),
+                "random", reg.get("random").name(),
+                "round-robin", reg.get("round-robin").name(),
+                "weighted-random", reg.get("weighted-random").name());
+        names.forEach((requested, resolved) -> assertThat(resolved).isEqualTo(requested));
+    }
+}

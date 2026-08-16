@@ -45,7 +45,7 @@ methodology and recorded runs.
 
 ```bash
 RPS=50 WARMUP_SEC=60 MEASURE_MIN=5 JAVA_HOME=$(/usr/libexec/java_home -v 21) \
-  mvn -q compile exec:java -Dexec.mainClass=io.illg.loadtest.OverheadScenario
+  mvn -q compile exec:java -Dexec.mainClass=dev.pointsman.loadtest.OverheadScenario
 ```
 
 ## Scenarios 2–6 (built on demand, in this priority order)
@@ -75,7 +75,7 @@ cd load-test
 docker compose up -d
 INTAKE_MAX=32 ./run-gateways.sh          # a deliberately small ceiling on :8080
 JAVA_HOME=$(/usr/libexec/java_home -v 21) mvn -q compile \
-    exec:java -Dexec.mainClass=io.illg.loadtest.BackpressureScenario
+    exec:java -Dexec.mainClass=dev.pointsman.loadtest.BackpressureScenario
 ./stop-gateways.sh && docker compose down
 ```
 

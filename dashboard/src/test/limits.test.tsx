@@ -38,7 +38,7 @@ function renderWithQC(ui: React.ReactElement) {
 beforeEach(() => {
   vi.clearAllMocks();
   cfgMock.mockResolvedValue({ routing: [], guardrails: [], cache: [],
-    budgets: [{ key: "illg.ratelimit.budget-window-millis", value: 86_400_000, source: "default", mutability: "refreshable", description: "" }] });
+    budgets: [{ key: "pointsman.ratelimit.budget-window-millis", value: 86_400_000, source: "default", mutability: "refreshable", description: "" }] });
   updateMock.mockResolvedValue({});
 });
 

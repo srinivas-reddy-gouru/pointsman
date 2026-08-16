@@ -13,7 +13,7 @@ spring:
     # on suite order — bit DecisionLogIntegrationTest, DynamicProviderOnboardingTest, and (on
     # CI's different ordering) AdminLoginThrottleIntegrationTest. Per-context names end the
     # whole failure class; contexts never legitimately shared data across boots anyway.
-    url: jdbc:h2:mem:illg-${random.uuid};DB_CLOSE_DELAY=-1;MODE=PostgreSQL
+    url: jdbc:h2:mem:pointsman-${random.uuid};DB_CLOSE_DELAY=-1;MODE=PostgreSQL
     driver-class-name: org.h2.Driver
     username: sa
     password: ""
@@ -34,7 +34,7 @@ spring:
     anthropic:
       api-key: test-key
 
-illg:
+pointsman:
   # The spend-rollup @Scheduled job is idle in the fast suite: a 1h interval (with matching initial delay)
   # means it never fires mid-test, so the H2 contexts (which have no budget_rollup table) never hit it.
   # BudgetRollupServiceTest runs on a real Postgres and drives rebuild() directly.
@@ -45,14 +45,14 @@ illg:
     # value is meaningless in tests, only its presence and stability within a run matter.
     pepper: test-pepper-not-a-secret
     # Existing /v1 tests send no key and must keep working as the "_anon" tenant. Auth-specific tests
-    # opt back into enforcement with @SpringBootTest(properties = "illg.auth.require-virtual-key=true").
+    # opt back into enforcement with @SpringBootTest(properties = "pointsman.auth.require-virtual-key=true").
     require-virtual-key: false
   # No Redis in the fast suite — the explicit Lettuce factories (RedisConfig) and the pub/sub
   # listeners (IdentityInvalidationListener, RegistryChangedListener) are guarded off, so a full
   # @SpringBootTest context boots with ZERO external Redis. This line MUST live here: `classpath:`
   # resolves application-test.yml to the FIRST match only, so this test-classpath copy shadows the
   # one in main/resources entirely — a value omitted here silently falls through to the base
-  # application.yml (illg.redis.enabled: true), which is exactly the CI break this fixes.
+  # application.yml (pointsman.redis.enabled: true), which is exactly the CI break this fixes.
   # Redis-backed correctness tests opt in via Testcontainers + their own LettuceConnectionFactory.
   redis:
     enabled: false
@@ -61,7 +61,7 @@ illg:
     # BYPASSES the path under test (routing, rate-limit admit, provider call, reconcile, bandit
     # decision) — the test passes while testing the cache instead of what it claims. Tests that
     # are genuinely ABOUT the cache opt in with @WithSemanticCache (one line, see
-    # io.illg.gateway.cache.WithSemanticCache). Production/default behavior is untouched — the
+    # dev.pointsman.gateway.cache.WithSemanticCache). Production/default behavior is untouched — the
     # base application.yml keeps the cache ON.
     enabled: false
     # Pin the dependency-free backends so opted-in tests never need a Redis container or the
@@ -75,6 +75,6 @@ illg:
       # into management.tracing.enabled by the base yaml, so otel-off contexts have NO Tracer and NO
       # exporter bean — the same absence production gets from the one flag. Tests that are genuinely
       # ABOUT tracing opt in with @WithOtelTracing (in-memory exporter, no OTLP; see
-      # io.illg.gateway.observability.WithOtelTracing). Production/default behavior is untouched —
+      # dev.pointsman.gateway.observability.WithOtelTracing). Production/default behavior is untouched —
       # the base application.yml keeps tracing ON.
       enabled: false

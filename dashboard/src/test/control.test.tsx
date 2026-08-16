@@ -30,21 +30,21 @@ const entry = (key: string, value: unknown, mutability: string, source = "yaml",
 
 const EFFECTIVE = {
   routing: [
-    entry("illg.routing.default-strategy", "weighted-random", "refreshable", "default"),
-    entry("illg.routing.groups.chat-smart", {
+    entry("pointsman.routing.default-strategy", "weighted-random", "refreshable", "default"),
+    entry("pointsman.routing.groups.chat-smart", {
       strategy: "weighted-random", downgrade_to: null, when: "#headers['X-Priority'] == 'high'",
       description: "Fast multi-provider chat", learned_weights: true,
       candidates: [{ provider: "openai", model: "gpt-4o-mini", weight: 7 },
                    { provider: "anthropic", model: "claude-haiku-4-5", weight: 3 }],
     }, "boot"),
-    entry("illg.fallback.max-attempts", 3, "boot"),
-    entry("illg.routing.rules", [], "boot", "yaml",
+    entry("pointsman.fallback.max-attempts", 3, "boot"),
+    entry("pointsman.routing.rules", [], "boot", "yaml",
       "cold-boot seed patterns — not live routing (the registry routes)"),
   ],
   guardrails: [
-    entry("illg.guardrails.enabled", true, "boot", "default"),
-    entry("illg.guardrails.allow-request-override", false, "boot", "default"),
-    entry("illg.guardrails.audit-sample-rate", 1.0, "boot", "default"),
+    entry("pointsman.guardrails.enabled", true, "boot", "default"),
+    entry("pointsman.guardrails.allow-request-override", false, "boot", "default"),
+    entry("pointsman.guardrails.audit-sample-rate", 1.0, "boot", "default"),
     // DELIBERATELY SHUFFLED — the page must sort by (stage, order), the data, never the array.
     // P5b: rule entries are mutability "live"; cheap params (max/types) present; regex rules
     // carry a boot `patterns` facet.
@@ -64,20 +64,20 @@ const EFFECTIVE = {
       ["response-blocked-pattern", "output", 150, true, "enforce", { patterns: [], patterns_source: "gateway-config" }],
       ["prompt-injection-heuristic", "input", 220, true, "monitor", {}],
     ] as [string, string, number, boolean, string, Record<string, unknown>][])
-      .map(([r, stage, order, enabled, mode, params]) => entry(`illg.guardrails.rules.${r}`,
+      .map(([r, stage, order, enabled, mode, params]) => entry(`pointsman.guardrails.rules.${r}`,
         { enabled, mode, stage, stages: [stage], order, ...params }, "live", "default")),
   ],
   budgets: [
-    entry("illg.ratelimit.strategy", "token-bucket", "refreshable", "default"),
-    entry("illg.ratelimit.global-rpm", null, "refreshable", "default",
+    entry("pointsman.ratelimit.strategy", "token-bucket", "refreshable", "default"),
+    entry("pointsman.ratelimit.global-rpm", null, "refreshable", "default",
       "tenant-wide RPM ceiling — null means uncapped"),
   ],
   cache: [
-    entry("illg.cache.enabled", true, "boot"),
-    entry("illg.cache.l1.max-size", 10000, "boot", "default"),
-    entry("illg.cache.modalities.text.threshold", 0.95, "live", "env-override",
+    entry("pointsman.cache.enabled", true, "boot"),
+    entry("pointsman.cache.l1.max-size", 10000, "boot", "default"),
+    entry("pointsman.cache.modalities.text.threshold", 0.95, "live", "env-override",
       "L2 cosine match floor — tunable at runtime via the operator's actuator flow"),
-    entry("illg.cache.l2.ttl-hours", 24, "boot"),
+    entry("pointsman.cache.l2.ttl-hours", 24, "boot"),
   ],
 };
 
@@ -179,7 +179,7 @@ describe("NO-LYING-CONTROLS (the phase's load-bearing pin)", () => {
     const badges = screen.getAllByTestId("mutability-badge");
     expect(badges.some((b) => b.textContent === "set in gateway config")).toBe(true);
     expect(badges.some((b) => b.textContent === "live")).toBe(true);
-    expect(screen.getByText("illg.cache.l1.max-size")).toBeInTheDocument();   // the mono key
+    expect(screen.getByText("pointsman.cache.l1.max-size")).toBeInTheDocument();   // the mono key
   });
 });
 

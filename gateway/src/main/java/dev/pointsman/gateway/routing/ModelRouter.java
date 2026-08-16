@@ -1,0 +1,986 @@
+package dev.pointsman.gateway.routing;
+
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.github.resilience4j.reactor.circuitbreaker.operator.CircuitBreakerOperator;
+import io.github.resilience4j.retry.Retry;
+import io.github.resilience4j.retry.RetryRegistry;
+import dev.pointsman.gateway.api.dto.ChatChunk;
+import dev.pointsman.gateway.api.dto.ChatCompletionRequest;
+import dev.pointsman.gateway.api.dto.ChatCompletionResponse;
+import dev.pointsman.gateway.api.dto.ChatMessage;
+import dev.pointsman.gateway.exception.ModelCapabilityException;
+import dev.pointsman.gateway.exception.RateLimitException;
+import dev.pointsman.gateway.observability.RequestCorrelationFilter;
+import dev.pointsman.gateway.proxy.ProviderCallOutcome;
+import dev.pointsman.gateway.ratelimit.BudgetGate;
+import dev.pointsman.gateway.routing.CandidateResolver.ResolvedGroup;
+import dev.pointsman.gateway.routing.strategy.PriorityStrategy;
+import dev.pointsman.gateway.routing.strategy.RouteCandidate;
+import dev.pointsman.gateway.routing.strategy.RoutingContext;
+import dev.pointsman.gateway.routing.strategy.RoutingDecision;
+import dev.pointsman.gateway.routing.strategy.RoutingStrategyRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
+import org.springframework.stereotype.Service;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.SignalType;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+/**
+ * Routes a {@link ChatCompletionRequest} to the correct upstream provider and
+ * executes a fallback chain when the primary provider fails.
+ *
+ * <h2>Routing</h2>
+ * <p>ONE hardened path. A configured model group routes via the strategy ladder over its
+ * candidate deployments; a concrete model is routed by the pinned registry snapshot, which
+ * NAMES its provider ({@link #concreteRoute}) — every concrete-model request arrives with a
+ * {@link PipelineContext} from Gate-1 resolution. The old provider-by-prefix selection
+ * (a {@code RouterStrategy}/{@code StaticRulesRouter} that guessed the provider from the model
+ * name, plus a {@code supports()} substitution that silently swapped an unrecognized id for the
+ * provider's fallback model) is removed: the registry row is the routing truth.
+ *
+ * <h2>Fallback chain</h2>
+ * <p>On provider failure the remaining providers form the availability tail — each with its
+ * snapshot-configured fallback model ({@code pointsman.providers.*}) — navigated by the
+ * {@link FallbackLadder}, with the {@link RouteFilterChain} keeping only in-contract candidates.
+ * Non-retryable errors (context window exceeded, content policy, bad request) skip the fallback
+ * chain — retrying with the same prompt at another provider would fail for the same reason.
+ *
+ * <h2>Resilience4j</h2>
+ * <p>Each provider call is wrapped with a per-provider {@link CircuitBreaker} and
+ * {@link Retry}. Instance names match {@link LlmProvider#name()} (e.g. {@code "openai"}).
+ * If no named instance exists in the registry the library falls back to defaults.
+ */
+@Service
+public class ModelRouter {
+
+    private static final Logger log = LoggerFactory.getLogger(ModelRouter.class);
+
+    /** MDC key carrying the resolver's inferred provider family — a soft preference within a tier. */
+    public static final String PREFERRED_PROVIDER = "pointsman-preferred-provider";
+
+    /**
+     * MDC key carrying the client's {@code X-Include-Reasoning: true} opt-in (the Portkey-style
+     * strict-compliance escape hatch): providers with the {@code reasoningField} quirk pass
+     * {@code reasoning_content} through to the client ONLY when this is set. Rides MDC like
+     * {@link #PREFERRED_PROVIDER} — request-scoped, cleared by RequestCorrelationFilter, and
+     * snapshot-propagated across the streaming pipeline (invariant #3).
+     */
+    public static final String INCLUDE_REASONING = "pointsman-include-reasoning";
+
+    private final List<LlmProvider>       providers;
+    private final CircuitBreakerRegistry  cbRegistry;
+    private final RetryRegistry           retryRegistry;
+    private final CandidateResolver       candidateResolver;
+    private final RoutingStrategyRegistry strategyRegistry;
+    private final DeploymentRegistry      deploymentRegistry;
+    private final RouteFilterChain        filterChain;
+    private final ProviderHealthRegistry  healthRegistry;
+    private final CooldownCache           cooldownCache;
+    private final SemanticGroupRouter     semanticGroupRouter;   // null when no groups have descriptions
+    /** R2 propensity log (nullable in unit fixtures): non-bandit decisions log here; the bandit
+     *  logs its own (it alone holds the exact posterior snapshot it sampled from). */
+    private final DecisionLogger decisionLogger;
+    /** R5 bandit-as-advisor (nullable in unit fixtures): posterior-derived weights for flagged
+     *  weighted-random groups, fail-static to the operator's weights. */
+    private final dev.pointsman.gateway.routing.bandit.LearnedWeightsAdvisor learnedWeightsAdvisor;
+    /** S9: THE fallback mechanism (subsumes the pre-slice chain + tier loops; V-13 ruling). */
+    private final FallbackLadder fallbackLadder;
+    /** REQ-S9-05: first-chunk stall deadline; a stream that never starts is a Transient. */
+    @org.springframework.beans.factory.annotation.Value("${pointsman.fallback.stream-first-chunk-timeout-ms:10000}")
+    private long streamFirstChunkTimeoutMs = 10_000;
+
+    /** Row-backed providers (registry Phase 2); optional so the ctor (and its many tests) is untouched. */
+    private volatile DynamicProviderSource dynamicProviders;
+
+    /** The route-span seam (setter-injected like the dynamic source, so unit fixtures stay untouched;
+     *  the default no-ops exactly like tracing-off production). */
+    private volatile dev.pointsman.gateway.observability.GatewayTracing tracing =
+            dev.pointsman.gateway.observability.GatewayTracing.disabled();
+
+    public ModelRouter(List<LlmProvider> providers,
+                       CircuitBreakerRegistry cbRegistry,
+                       RetryRegistry retryRegistry,
+                       CandidateResolver candidateResolver,
+                       RoutingStrategyRegistry strategyRegistry,
+                       DeploymentRegistry deploymentRegistry,
+                       RouteFilterChain filterChain,
+                       ProviderHealthRegistry healthRegistry,
+                       CooldownCache cooldownCache,
+                       SemanticGroupRouter semanticGroupRouter,
+                       DecisionLogger decisionLogger,
+                       // Bandit-gated bean (pointsman.bandit.enabled) — @Nullable so bandit-off
+                       // contexts wire the router with the advisor simply absent (fail-static).
+                       @org.springframework.lang.Nullable
+                       dev.pointsman.gateway.routing.bandit.LearnedWeightsAdvisor learnedWeightsAdvisor,
+                       FallbackLadder fallbackLadder) {
+        this.providers           = providers;
+        this.cbRegistry          = cbRegistry;
+        this.retryRegistry       = retryRegistry;
+        this.candidateResolver   = candidateResolver;
+        this.strategyRegistry    = strategyRegistry;
+        this.deploymentRegistry  = deploymentRegistry;
+        this.filterChain         = filterChain;
+        this.healthRegistry      = healthRegistry;
+        this.cooldownCache       = cooldownCache;
+        this.semanticGroupRouter = semanticGroupRouter;
+        this.decisionLogger = decisionLogger;
+        this.learnedWeightsAdvisor = learnedWeightsAdvisor;
+        this.fallbackLadder = fallbackLadder;
+        log.info("ModelRouter initialised with providers: {} | strategy ladder: {}",
+                providers.stream().map(LlmProvider::name).toList(),
+                strategyRegistry.getDefault().name());
+    }
+
+    // ── Public API ─────────────────────────────────────────────────────────────
+
+    /**
+     * Non-streaming entry point. Every request — a configured group <em>or</em> a concrete model —
+     * resolves to a candidate set and runs the one pipeline: filter chain (constraint → budget →
+     * health) → strategy selection → execute with per-candidate fallback.
+     *
+     * <p>HTTP request headers are forwarded for {@code when:} SpEL conditional routing.
+     */
+    public ChatCompletionResponse complete(ChatCompletionRequest request, Map<String, String> requestHeaders) {
+        return complete(request, requestHeaders, new RoutingOutcome.Capture());
+    }
+
+    /**
+     * Non-streaming entry point that also reports WHICH decision served the request: the router
+     * records a {@link RoutingOutcome} into {@code outcome} at decision time, and the controller
+     * reads decisionId/callStartMs off it for reward correlation — the explicit replacement for
+     * the ThreadLocal side-channel {@code BanditStrategy} used to carry.
+     */
+    public ChatCompletionResponse complete(ChatCompletionRequest request, Map<String, String> requestHeaders,
+                                           RoutingOutcome.Capture outcome) {
+        return complete(request, requestHeaders, outcome, null);
+    }
+
+    /**
+     * The PIPELINE entry point (Spine ①): {@code pipeline} carries the request's pinned snapshot,
+     * A\*, requires(r), and the resolution outcome — {@code CapabilityFilter} narrows every
+     * candidate set to E(r) with it, a {@code Target} outcome pins strategy freedom to that
+     * model's deployments (inv. 10), and Gate 2 asserts each candidate pre-dispatch (inv. 8).
+     */
+    public ChatCompletionResponse complete(ChatCompletionRequest request, Map<String, String> requestHeaders,
+                                           RoutingOutcome.Capture outcome, PipelineContext pipeline) {
+        return complete(request, requestHeaders, outcome, pipeline, null);
+    }
+
+    /**
+     * Slice ② (S9): the full entry point with the caller's {@link RouteDirectives}. The tier
+     * loop that lived here ({@code routeAcrossTiers}: capability→escalate, budget→downgrade)
+     * is SUBSUMED by the {@link FallbackLadder} (rungs 4–5 navigate the same group chain);
+     * one fallback mechanism, per the V-13 ruling.
+     */
+    public ChatCompletionResponse complete(ChatCompletionRequest request, Map<String, String> requestHeaders,
+                                           RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                                           dev.pointsman.gateway.api.RouteDirectives directives) {
+        return complete(request, requestHeaders, outcome, pipeline, directives, BudgetGate.NONE);
+    }
+
+    /** Slice ③ (S4): the full entry point with the caller's per-attempt {@link BudgetGate} — the reserve
+     *  is the gate, applied inside the ladder (budget moved out of the up-front admit). */
+    public ChatCompletionResponse complete(ChatCompletionRequest request, Map<String, String> requestHeaders,
+                                           RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                                           dev.pointsman.gateway.api.RouteDirectives directives,
+                                           BudgetGate budgetGate) {
+        ResolvedGroup group = resolveRoute(request.model(), requestHeaders, request, pipeline);
+        return completeViaGroup(request, group, outcome, pipeline, directives,
+                budgetGate == null ? BudgetGate.NONE : budgetGate);
+    }
+
+    /** Overload for callers that don't have headers (e.g. tests, internal use). */
+    public ChatCompletionResponse complete(ChatCompletionRequest request) {
+        return complete(request, Map.of());
+    }
+
+    /**
+     * Streaming entry point. Headers are forwarded for {@code when:} evaluation.
+     */
+    public Flux<ChatChunk> stream(ChatCompletionRequest request, Map<String, String> requestHeaders) {
+        return stream(request, requestHeaders, new RoutingOutcome.Capture());
+    }
+
+    /** Streaming twin of the outcome-capturing entry point (see the non-streaming overload). */
+    public Flux<ChatChunk> stream(ChatCompletionRequest request, Map<String, String> requestHeaders,
+                                  RoutingOutcome.Capture outcome) {
+        return stream(request, requestHeaders, outcome, null);
+    }
+
+    /** Streaming twin of the pipeline entry point. */
+    public Flux<ChatChunk> stream(ChatCompletionRequest request, Map<String, String> requestHeaders,
+                                  RoutingOutcome.Capture outcome, PipelineContext pipeline) {
+        return stream(request, requestHeaders, outcome, pipeline, null);
+    }
+
+    /** Slice ② (S9): streaming with directives — the pre-first-byte ladder lives inside the Flux. */
+    public Flux<ChatChunk> stream(ChatCompletionRequest request, Map<String, String> requestHeaders,
+                                  RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                                  dev.pointsman.gateway.api.RouteDirectives directives) {
+        return stream(request, requestHeaders, outcome, pipeline, directives, BudgetGate.NONE);
+    }
+
+    /** Slice ③ (S4): streaming with the per-attempt {@link BudgetGate}. */
+    public Flux<ChatChunk> stream(ChatCompletionRequest request, Map<String, String> requestHeaders,
+                                  RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                                  dev.pointsman.gateway.api.RouteDirectives directives, BudgetGate budgetGate) {
+        ResolvedGroup group = resolveRoute(request.model(), requestHeaders, request, pipeline);
+        return streamViaGroup(request, group, outcome, pipeline, directives,
+                budgetGate == null ? BudgetGate.NONE : budgetGate);
+    }
+
+    /** Overload for callers without headers. */
+    public Flux<ChatChunk> stream(ChatCompletionRequest request) {
+        return stream(request, Map.of());
+    }
+
+    // ── Model-group routing (strategy ladder) ──────────────────────────────────
+
+    /**
+     * Routes via a configured model group: the group's strategy picks a primary candidate, then the
+     * router executes it and falls back through the remaining candidates (in configured order) on a
+     * retryable failure — the same error taxonomy as the legacy path ({@code isRetryable()}).
+     */
+    /**
+     * The attempt loop (REQ-S9-02/04/06/07): strategy picks the primary; each failure is
+     * CLASSIFIED ({@link ProviderCallOutcome}), bookkept (cooldown / drift / per-attempt arm
+     * penalty snapshot), and walked to the next {@link FallbackLadder} hop — Gate 2 asserted
+     * before EVERY dispatch. Exhaustion is the structured 503; a caller error fails fast with
+     * its own typed contract (no ladder, no penalty).
+     */
+    private ChatCompletionResponse completeViaGroup(ChatCompletionRequest request, ResolvedGroup group,
+                                                    RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                                                    dev.pointsman.gateway.api.RouteDirectives directives,
+                                                    BudgetGate budgetGate) {
+        dev.pointsman.gateway.api.RouteDirectives dirs =
+                directives == null ? dev.pointsman.gateway.api.RouteDirectives.DEFAULTS : directives;
+        Routed routed = routeWithCapabilityEscalation(request, group, outcome, pipeline, dirs, budgetGate);
+        RoutingDecision decision = routed.decision();
+        RoutingOutcome decided = routed.decided();
+        log.info("[group '{}'] strategy={} chose {} (decisionId={})",
+                request.model(), decision.strategy(), decision.candidate().id(), decision.decisionId());
+
+        FallbackLadder.LadderState ladder =
+                fallbackLadder.start(decision.candidate(), group.candidates().isEmpty()
+                        ? group : new ResolvedGroup(group.name(), routed.candidates(),
+                                group.strategyName(), group.downgradeTo(), group.description(),
+                                group.learnedWeights()),
+                        pipeline, dirs);
+        outcome.ladder(ladder);
+        RouteCandidate candidate = decision.candidate();
+        boolean isTarget = isTargetOutcome(pipeline);
+        Throwable lastFailure = null;
+        while (true) {
+            // O-1 (G-C): each ladder attempt is its OWN child span — a fallback trace shows the failed and
+            // the serving attempt side by side, each wrapping Spring AI's provider span. try-with-resources
+            // (not in()'s lambda) because the loop body's continue/return/throw must keep working verbatim;
+            // with tracing off begin() returns the no-op handle and allocates nothing.
+            try (dev.pointsman.gateway.observability.GatewayTracing.SpanHandle attempt = tracing.begin("attempt")) {
+            attempt.tag("pointsman.arm", candidate.id());
+            attempt.tag("pointsman.fallback.rung", String.valueOf(ladder.attempts()));
+            // O-2: the SemConv v1.37 provider name (gen_ai.system on Spring AI's span is the deprecated
+            // predecessor); per-call scope here, distinct from the server-level pointsman.provider.selected.
+            attempt.tag("gen_ai.provider.name", candidate.providerName());
+            // Per-attempt budget reserve (REQ-S4-02/B-1): the RESERVE is the gate. A lost race is a
+            // BudgetReserved rung; a Target never falls cross-model on budget (402 immediately).
+            BudgetGate.Attempt budgetAttempt = budgetGate.reserve(candidate.model());
+            if (!budgetAttempt.allowed()) {
+                ladder.markBudgetEliminated();
+                if (isTarget) {
+                    throw budgetExhausted(ladder, budgetGate);
+                }
+                ProviderCallOutcome oc = new ProviderCallOutcome.BudgetReserved(candidate.model());
+                attempt.tag("pointsman.outcome", oc.label());
+                attemptBookkeeping(oc, candidate, decided, outcome);
+                Optional<RouteCandidate> hop = fallbackLadder.next(ladder, oc);
+                if (hop.isEmpty()) {
+                    throw terminalError(ladder, dirs, lastFailure, budgetGate);
+                }
+                candidate = hop.get();
+                attempt.event("fallback.hop", "pointsman.fallback.to", candidate.id());
+                continue;
+            }
+            LlmProvider provider = providerByName(candidate.providerName());
+            ProviderCallOutcome callOutcome;
+            if (provider == null) {
+                budgetAttempt.release();
+                log.warn("[ladder] candidate {} references unknown provider '{}' — advancing",
+                        candidate.id(), candidate.providerName());
+                callOutcome = ProviderCallOutcome.classify(
+                        new RuntimeException("unknown provider '" + candidate.providerName() + "'"),
+                        candidate.providerName(), candidate.model());
+            } else {
+                ChatCompletionRequest effective = effectiveRequest(request, candidate, pipeline);
+                deploymentRegistry.started(candidate.id());
+                long startNanos = System.nanoTime();
+                boolean success = false;
+                try {
+                    gateTwo(candidate, pipeline);   // inv. 8 — per ATTEMPT (REQ-S9-06)
+                    ChatCompletionResponse response = resilientComplete(provider, effective);
+                    success = true;
+                    if (response.usage() != null) {
+                        healthRegistry.recordOutbound(candidate.providerName(),
+                                response.usage().promptTokens(), response.usage().completionTokens());
+                    }
+                    // Reward-attribution invariant: the reward lands on the arm that ACTUALLY served.
+                    // RT-3 (REQ-S7-04): re-base the reward cost-baseline to the SERVING rung's candidates.
+                    if (!candidate.id().equals(decided.armId())) {
+                        outcome.record(decided.withArm(candidate.id(),
+                                ladder.servingRungCandidateIds(candidate.id())));
+                    }
+                    // B-2/B-4: charge THIS attempt's actual cost, landing on its reserving window.
+                    budgetAttempt.reconcile(promptTokensOf(response), completionTokensOf(response));
+                    attempt.tag("pointsman.served", "true");
+                    // O-5 golden signal: the serving rung as a distribution (depth 1 = no fallback, 2+ =
+                    // recovered by fallback). count-at-depth≥2 ÷ total = the fallback rate; the histogram
+                    // = how deep. No labels — one bounded distribution. The differentiator's health.
+                    meters.summary("gateway.fallback.rung_depth").record(ladder.attempts());
+                    return response;
+                } catch (dev.pointsman.gateway.exception.GateTwoBreachException breach) {
+                    budgetAttempt.release();
+                    attempt.error(breach);
+                    throw breach;   // inv. 8: NEVER laddered — a gate breach is surfaced, not recovered
+                } catch (Exception ex) {
+                    lastFailure = ex;
+                    callOutcome = ProviderCallOutcome.classify(ex, candidate.providerName(), candidate.model());
+                    // B-2: a failed attempt reports no usage → refund the estimate + count the unbilled
+                    // failure (a provider that partially billed a failure is beyond the adapter contract).
+                    budgetAttempt.reconcile(0L, 0L);
+                    attempt.error(ex);
+                    attempt.tag("pointsman.outcome", callOutcome.label());
+                    log.warn("[ladder] attempt {} ({}) failed [{}]: {}", ladder.attempts(),
+                            candidate.id(), callOutcome.label(), ex.getMessage());
+                } finally {
+                    deploymentRegistry.finished(candidate.id(), millisSince(startNanos), success);
+                }
+            }
+            attemptBookkeeping(callOutcome, candidate, decided, outcome);
+            if (!callOutcome.advancesLadder()) {
+                throw asRuntime(callOutcome.cause());   // caller error: typed 4xx passthrough
+            }
+            Optional<RouteCandidate> hop = fallbackLadder.next(ladder, callOutcome);
+            if (hop.isEmpty()) {
+                throw terminalError(ladder, dirs, lastFailure, budgetGate);
+            }
+            candidate = hop.get();
+            attempt.event("fallback.hop", "pointsman.fallback.to", candidate.id());
+            }   // end attempt span (O-1 G-C)
+        }
+    }
+
+    /** REQ-S4-07 (B-7): 402 when a candidate was eliminated for BUDGET (a request more budget would
+     *  satisfy), else the S9 availability 503. */
+    private RuntimeException terminalError(FallbackLadder.LadderState ladder,
+                                           dev.pointsman.gateway.api.RouteDirectives dirs,
+                                           Throwable lastFailure, BudgetGate budgetGate) {
+        return ladder.budgetEliminated()
+                ? budgetExhausted(ladder, budgetGate)
+                : exhausted(ladder, dirs, lastFailure);
+    }
+
+    private dev.pointsman.gateway.exception.BudgetExhaustedException budgetExhausted(
+            FallbackLadder.LadderState ladder, BudgetGate budgetGate) {
+        java.math.BigDecimal cheapest = budgetGate.cheapestEstCost(ladder.attemptedModels());
+        java.math.BigDecimal remaining = budgetGate.remaining().orElse(null);
+        // O-1 (G-B): the 402 is an instantaneous terminal decision — one event, at the single site every
+        // budget-exhausted path funnels through (sync target, sync terminal, streaming terminal).
+        tracing.eventCurrent("budget.exhausted",
+                "pointsman.budget.cheapest_usd", cheapest == null ? null : cheapest.toPlainString(),
+                "pointsman.budget.remaining_usd", remaining == null ? null : remaining.toPlainString());
+        return dev.pointsman.gateway.exception.BudgetExhaustedException.of(cheapest, remaining);
+    }
+
+    private static boolean isTargetOutcome(PipelineContext pipeline) {
+        return pipeline != null && pipeline.outcome() instanceof ResolutionOutcome.Target;
+    }
+
+    /** REQ-S7-02: is this concrete model DEPRECATED per the pinned snapshot (alias-resolved)? */
+    private static boolean isDeprecated(dev.pointsman.gateway.registry.RegistrySnapshot snapshot, String model) {
+        dev.pointsman.gateway.registry.RegistrySnapshot.ModelEntry e = snapshot.entry(model);
+        return e != null && e.lifecycle() == dev.pointsman.gateway.registry.Lifecycle.DEPRECATED;
+    }
+
+    private static long promptTokensOf(ChatCompletionResponse response) {
+        return response.usage() != null ? response.usage().promptTokens() : 0L;
+    }
+
+    private static long completionTokensOf(ChatCompletionResponse response) {
+        return response.usage() != null ? response.usage().completionTokens() : 0L;
+    }
+
+    /** Failure-side bookkeeping shared by both serve paths (REQ-S9-04/07). */
+    private void attemptBookkeeping(ProviderCallOutcome callOutcome, RouteCandidate candidate,
+                                    RoutingOutcome decided, RoutingOutcome.Capture outcome) {
+        if (callOutcome.penalizesArm() && decided != null) {
+            outcome.recordFailedAttempt(decided.withArm(candidate.id()));   // REQ-S9-07
+        }
+        if (callOutcome.cooldownsProvider()) {
+            cooldownCache.cooldown(candidate.id());   // REQ-S7-03: cool THIS deployment, not its siblings
+        }
+        if (callOutcome.emitsDriftEvent()) {
+            meters.counter("gateway.registry.drift_suspect", "kind", callOutcome.label()).increment();
+            log.warn("[registry-suspect] {} on {} — upstream disagrees with the snapshot's claim",
+                    callOutcome.label(), candidate.id());
+        }
+        if (callOutcome instanceof ProviderCallOutcome.UpstreamServerError(var c, boolean unmapped)
+                && unmapped) {
+            meters.counter("gateway.provider.unmapped_errors").increment();
+        }
+    }
+
+    /** The structured 503 (REQ-S9-02/03 exhaustion): mode-flavored, with the attempt path. */
+    private dev.pointsman.gateway.exception.AllModelsUnavailableException exhausted(
+            FallbackLadder.LadderState ladder, dev.pointsman.gateway.api.RouteDirectives dirs,
+            Throwable lastFailure) {
+        // The 503 tells the CALLER which models were attempted (X-Attempted-Models + error.details),
+        // but until now nothing told the OPERATOR why the ladder ran out. On a real outage that is the
+        // first question asked, and the answer was only reconstructable by correlating per-rung logs.
+        // One WARN at the single point every exhaustion funnels through closes that gap.
+        // WARN, not ERROR: an exhausted ladder is a real 503 but an EXPECTED shape when upstreams are
+        // down — ERROR here would cry wolf through every provider outage.
+        log.warn("[ladder-exhausted] every candidate failed — attempted={} deployments={} terminalCause={}",
+                ladder.attemptedModels(), ladder.attemptedDeployments(), describeFailureChain(lastFailure));
+
+        int retryAfter = fallbackLadder.retryAfterSeconds();
+        return dirs.consistency()
+                ? dev.pointsman.gateway.exception.AllModelsUnavailableException.consistency(
+                        ladder.primary().model(), ladder.attemptedDeployments(), retryAfter, lastFailure)
+                : dev.pointsman.gateway.exception.AllModelsUnavailableException.exhausted(
+                        ladder.attemptedModels(), retryAfter, lastFailure);
+    }
+
+    /**
+     * A one-line, bounded description of the terminal failure behind an exhausted ladder.
+     *
+     * <p><b>Secret safety (invariant #5 — redact by default).</b> Only {@link
+     * dev.pointsman.gateway.exception.GatewayException} messages are printed verbatim: those are FIXED and
+     * sanitized at mapping time by construction — {@code UpstreamAuthException} exists precisely
+     * because a provider's 401 body embeds a partially-redacted key fragment that must never be
+     * echoed. For every other throwable the CLASS NAME is logged and the message is DROPPED, because
+     * a raw upstream exception can carry the provider's response body verbatim. Never widen this to
+     * {@code t.getMessage()} unconditionally.
+     *
+     * <p>Depth-bounded (and self-reference guarded) so a pathological cause chain cannot produce an
+     * unbounded log line.
+     */
+    private static String describeFailureChain(Throwable failure) {
+        if (failure == null) {
+            return "none-recorded";
+        }
+        StringBuilder chain = new StringBuilder();
+        Throwable t = failure;
+        for (int depth = 0; t != null && depth < 5; depth++) {
+            if (depth > 0) {
+                chain.append(" <- ");
+            }
+            chain.append(t.getClass().getSimpleName());
+            if (t instanceof dev.pointsman.gateway.exception.GatewayException) {
+                chain.append('(').append(t.getMessage()).append(')');   // fixed + sanitized by construction
+            }
+            if (t.getCause() == t) {
+                break;
+            }
+            t = t.getCause();
+        }
+        return chain.toString();
+    }
+
+    private static RuntimeException asRuntime(Throwable t) {
+        return t instanceof RuntimeException re ? re : new RuntimeException(t);
+    }
+
+    /** Per-attempt effective request: the hop's model + the service_tier gate (REQ-S9-08):
+     *  forwarded ONLY when the target model's record claims SERVICE_TIERS; stripped otherwise
+     *  (incl. when there is no pipeline to verify against — conservative). */
+    private ChatCompletionRequest effectiveRequest(ChatCompletionRequest request,
+                                                   RouteCandidate candidate, PipelineContext pipeline) {
+        ChatCompletionRequest effective = withModel(request, candidate.model());
+        if (effective.serviceTier() == null) {
+            return effective;
+        }
+        boolean supportsTiers = pipeline != null
+                && pipeline.snapshot().models().get(candidate.model()) != null
+                && pipeline.snapshot().models().get(candidate.model()).capabilityVector().features()
+                        .contains(dev.pointsman.gateway.registry.CapabilityVector.Feature.SERVICE_TIERS);
+        return supportsTiers ? effective : effective.withServiceTier(null);
+    }
+
+    /**
+     * Streaming group route with the PRE-FIRST-BYTE ladder (REQ-S9-05): failures and first-chunk
+     * stalls BEFORE any chunk was emitted walk the same {@link FallbackLadder}; once the first
+     * chunk crosses this Flux, NO model switch — a later failure propagates downstream where the
+     * controller emits the in-band SSE error event. Gate 2 asserts before every attempt's
+     * subscribe (REQ-S9-06 — strictly pre-call: streams have no post-call recovery).
+     */
+    private Flux<ChatChunk> streamViaGroup(ChatCompletionRequest request, ResolvedGroup group,
+                                           RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                                           dev.pointsman.gateway.api.RouteDirectives directives,
+                                           BudgetGate budgetGate) {
+        dev.pointsman.gateway.api.RouteDirectives dirs =
+                directives == null ? dev.pointsman.gateway.api.RouteDirectives.DEFAULTS : directives;
+        Routed routed = routeWithCapabilityEscalation(request, group, outcome, pipeline, dirs, budgetGate);
+        RoutingDecision decision = routed.decision();
+        RoutingOutcome decided = routed.decided();
+        FallbackLadder.LadderState ladder =
+                fallbackLadder.start(decision.candidate(), group, pipeline, dirs);
+        outcome.ladder(ladder);
+        log.debug("[group '{}'] stream via {} (decisionId={})",
+                request.model(), decision.candidate().id(), decision.decisionId());
+        // The FIRST-CHUNK boundary flag, shared across attempts: once ANY attempt emitted a
+        // chunk, the ladder is closed (headers + 200 are committed at the client).
+        java.util.concurrent.atomic.AtomicBoolean firstChunkEmitted =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        // defer so the FIRST attempt's budget reserve fires at subscribe (not Flux assembly).
+        return Flux.defer(() -> streamAttempt(request, decision.candidate(), decided, outcome, pipeline,
+                dirs, ladder, firstChunkEmitted, null, budgetGate));
+    }
+
+    /** One streaming attempt; recurses (lazily, via defer) onto the next ladder hop on a
+     *  pre-first-byte failure. */
+    private Flux<ChatChunk> streamAttempt(ChatCompletionRequest request, RouteCandidate candidate,
+                                          RoutingOutcome decided, RoutingOutcome.Capture outcome,
+                                          PipelineContext pipeline,
+                                          dev.pointsman.gateway.api.RouteDirectives dirs,
+                                          FallbackLadder.LadderState ladder,
+                                          java.util.concurrent.atomic.AtomicBoolean firstChunkEmitted,
+                                          Throwable previousFailure, BudgetGate budgetGate) {
+        // Per-attempt budget reserve (REQ-S4-02/B-1), at subscribe (this method is deferred).
+        BudgetGate.Attempt budgetAttempt = budgetGate.reserve(candidate.model());
+        if (!budgetAttempt.allowed()) {
+            ladder.markBudgetEliminated();
+            if (isTargetOutcome(pipeline)) {
+                return Flux.error(budgetExhausted(ladder, budgetGate));
+            }
+            return hopOrFail(request, new ProviderCallOutcome.BudgetReserved(candidate.model()),
+                    candidate, decided, outcome, pipeline, dirs, ladder, firstChunkEmitted,
+                    previousFailure, budgetGate);
+        }
+        LlmProvider provider = providerByName(candidate.providerName());
+        if (provider == null) {
+            budgetAttempt.release();
+            ProviderCallOutcome oc = ProviderCallOutcome.classify(
+                    new RuntimeException("unknown provider '" + candidate.providerName() + "'"),
+                    candidate.providerName(), candidate.model());
+            return hopOrFail(request, oc, candidate, decided, outcome, pipeline, dirs, ladder,
+                    firstChunkEmitted, previousFailure, budgetGate);
+        }
+        try {
+            gateTwo(candidate, pipeline);   // inv. 8 — per attempt, strictly pre-subscribe
+        } catch (dev.pointsman.gateway.exception.GateTwoBreachException breach) {
+            budgetAttempt.release();
+            return Flux.error(breach);      // never laddered (surfaced, not recovered)
+        }
+        CircuitBreaker cb = cbRegistry.circuitBreaker(provider.name());
+        AtomicLong startNanos = new AtomicLong();
+        RouteCandidate attempt = candidate;
+        return provider.stream(effectiveRequest(request, attempt, pipeline))
+                .transform(CircuitBreakerOperator.of(cb))
+                // First-chunk stall (REQ-S9-05): a deadline on the FIRST element only — later
+                // inter-chunk gaps are the provider's pacing, not a stall.
+                .timeout(reactor.core.publisher.Mono.delay(
+                                java.time.Duration.ofMillis(streamFirstChunkTimeoutMs)),
+                        chunk -> Flux.never())
+                .doOnSubscribe(s -> {
+                    deploymentRegistry.started(attempt.id());
+                    startNanos.set(System.nanoTime());
+                })
+                .doOnNext(chunk -> {
+                    if (firstChunkEmitted.compareAndSet(false, true)) {
+                        // O-5: the serving rung for the streaming path too (same distribution as sync).
+                        meters.summary("gateway.fallback.rung_depth").record(ladder.attempts());
+                        // The serving arm is the one whose first chunk reached the client. Its budget
+                        // reconcile DEFERS to stream completion (B-3): the controller has the tally.
+                        if (!attempt.id().equals(decided.armId())) {
+                            outcome.record(decided.withArm(attempt.id(),           // RT-3 (REQ-S7-04)
+                                    ladder.servingRungCandidateIds(attempt.id())));
+                        }
+                        budgetAttempt.markServingDeferred();
+                    }
+                })
+                .doFinally(signal -> deploymentRegistry.finished(
+                        attempt.id(), millisSince(startNanos.get()), signal == SignalType.ON_COMPLETE))
+                .onErrorResume(ex -> {
+                    if (firstChunkEmitted.get()) {
+                        // Post-first-chunk: the boundary is closed. The controller's error callback owns
+                        // the in-band event + the serving-arm penalty; budget reconciles via the deferred
+                        // serving attempt at stream completion.
+                        return Flux.error(ex);
+                    }
+                    budgetAttempt.release();   // pre-first-byte failure of THIS attempt → refund estimate
+                    ProviderCallOutcome oc = ProviderCallOutcome.classify(
+                            ex, attempt.providerName(), attempt.model());
+                    log.warn("[ladder/stream] attempt {} ({}) failed pre-first-byte [{}]: {}",
+                            ladder.attempts(), attempt.id(), oc.label(), ex.getMessage());
+                    return hopOrFail(request, oc, attempt, decided, outcome, pipeline, dirs,
+                            ladder, firstChunkEmitted, ex, budgetGate);
+                });
+    }
+
+    /** Shared ladder-advance for the streaming path: bookkeeping → hop (deferred) or terminal error. */
+    private Flux<ChatChunk> hopOrFail(ChatCompletionRequest request, ProviderCallOutcome oc,
+                                      RouteCandidate failed, RoutingOutcome decided,
+                                      RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                                      dev.pointsman.gateway.api.RouteDirectives dirs,
+                                      FallbackLadder.LadderState ladder,
+                                      java.util.concurrent.atomic.AtomicBoolean firstChunkEmitted,
+                                      Throwable failure, BudgetGate budgetGate) {
+        attemptBookkeeping(oc, failed, decided, outcome);
+        if (!oc.advancesLadder()) {
+            return Flux.error(asRuntime(oc.cause()));
+        }
+        Optional<RouteCandidate> hop = fallbackLadder.next(ladder, oc);
+        if (hop.isEmpty()) {
+            return Flux.error(terminalError(ladder, dirs, failure, budgetGate));
+        }
+        // O-1: the streaming pre-first-byte hop as a span EVENT (the reactive path keeps Spring AI's
+        // per-attempt provider spans; the gateway marks the hop on whatever span the propagated context
+        // makes current — no attempt-span scope juggling across reactive boundaries in this phase).
+        tracing.eventCurrent("fallback.hop",
+                "pointsman.fallback.from", failed.id(),
+                "pointsman.fallback.to", hop.get().id(),
+                "pointsman.outcome", oc.label());
+        return Flux.defer(() -> streamAttempt(request, hop.get(), decided, outcome, pipeline,
+                dirs, ladder, firstChunkEmitted, failure, budgetGate));
+    }
+
+    /** The routing decision's full result: the filtered candidate set, the strategy's decision,
+     *  and the recorded outcome — everything both serve paths need after the route span closes. */
+    private record Routed(List<RouteCandidate> candidates, RoutingDecision decision,
+                          RoutingOutcome decided) { }
+
+    /**
+     * The one decision pipeline (filter chain → learned-weights advice → strategy selection →
+     * outcome record → decision log), wrapped in the {@code route} span carrying strategy, chosen
+     * arm, decision id, and provenance — the routing decision made visible in the waterfall. The
+     * span covers only the DECISION; provider execution is a sibling under the server span.
+     */
+    /**
+     * PRE-DECISION capability escalation — the one tier-loop semantic the ladder cannot own,
+     * because no provider was called yet (nothing failed; the constraint filter emptied the
+     * tier). Rung-4 logic applied before a primary exists: escalate up the configured chain,
+     * bounded by the visited set. Reachable only on the LEGACY null-pipeline path — the Spine-①
+     * resolver keeps incapable tiers out of E(r) before routing ever sees them. Post-failure
+     * escalation rides the {@link FallbackLadder} exclusively (V-13: one fallback mechanism).
+     */
+    private Routed routeWithCapabilityEscalation(ChatCompletionRequest request, ResolvedGroup group,
+                                                 RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                                                 dev.pointsman.gateway.api.RouteDirectives directives,
+                                                 BudgetGate budgetGate) {
+        Set<String> visited = new HashSet<>();
+        visited.add(group.name());
+        while (true) {
+            try {
+                return route(request, group, outcome, pipeline, directives, budgetGate);
+            } catch (ModelCapabilityException capabilityGap) {
+                ResolvedGroup up = candidateResolver.escalationTarget(group.name()).orElse(null);
+                if (up == null || !visited.add(up.name())) {
+                    throw capabilityGap;
+                }
+                log.info("[tier '{}'] no capable candidate pre-decision → escalate up to '{}'",
+                        group.name(), up.name());
+                group = up;
+            }
+        }
+    }
+
+    private Routed route(ChatCompletionRequest request, ResolvedGroup group,
+                         RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                         dev.pointsman.gateway.api.RouteDirectives directives, BudgetGate budgetGate) {
+        return tracing.in("route", span -> {
+            List<RouteCandidate> filtered =
+                    filterChain.apply(group.candidates(), new RouteContext(request, request.model(), pipeline));
+            // Intent fidelity (inv. 10): a Target outcome fixes the MODEL — the strategy (bandit
+            // included) SELECTS only among that model's deployments; model-level freedom exists
+            // only for RouteSet outcomes. Post-failure cross-model advance is the FallbackLadder
+            // (S9) — never the strategy's own choice. Narrowing yields nothing (target's
+            // deployments all health-filtered away) → the full set stands.
+            List<RouteCandidate> selectable = filtered;
+            if (pipeline != null
+                    && pipeline.outcome() instanceof ResolutionOutcome.Target(String modelId, var r, var d)) {
+                List<RouteCandidate> ofTarget = filtered.stream()
+                        .filter(c -> modelId.equals(c.model()))
+                        .toList();
+                if (!ofTarget.isEmpty()) {
+                    selectable = ofTarget;
+                }
+            }
+            // REQ-S4-01: reduce a RouteSet to the affordable subset, cheapest-first (best-effort; the
+            // per-attempt reserve is the gate). A Target is not filtered — one price; unaffordable is an
+            // honest 402 at reserve time. An empty affordable set leaves the full set (the reserve loop
+            // then eliminates each for budget → terminal 402, B-7).
+            List<RouteCandidate> affordable = budgetGate.filterAffordable(
+                    selectable, isTargetOutcome(pipeline));
+            if (!affordable.isEmpty()) {
+                selectable = affordable;
+            }
+            // REQ-S9-09: preference is an ORDERING within E(r) — stable sort over the selectable
+            // set (affects order-sensitive strategies; weighted/bandit sampling is unaffected;
+            // never excludes, never widens).
+            if (directives != null && directives.preferenceNonDefault() && pipeline != null) {
+                selectable = selectable.stream()
+                        .sorted(fallbackLadder.preferenceComparator(
+                                directives.preference(), pipeline.snapshot()))
+                        .toList();
+            }
+            // REQ-S7-02: stamp each candidate with its lifecycle deprecation from the pinned snapshot, so
+            // the bandit deprioritizes (never excludes) a DEPRECATED deployment at SELECTION — a policy
+            // weight on choice, never a reward term (REQ-S7-01). No snapshot → nothing stamped (ACTIVE).
+            if (pipeline != null && pipeline.snapshot() != null) {
+                dev.pointsman.gateway.registry.RegistrySnapshot snap = pipeline.snapshot();
+                selectable = selectable.stream()
+                        .map(c -> c.withDeprecated(isDeprecated(snap, c.model())))
+                        .toList();
+            }
+            Advised advised = advise(group, request, selectable);
+            List<RouteCandidate> candidates = advised.candidates();
+            RoutingDecision decision = withAdvisedProvenance(
+                    decide(request, group, candidates), advised);
+            RoutingOutcome decided = RoutingOutcome.from(decision, System.currentTimeMillis(),
+                    candidates.stream().map(RouteCandidate::id).toList());
+            outcome.record(decided);
+            logDecision(decision, candidates);
+            dev.pointsman.gateway.observability.GatewayTracing.tag(span, "pointsman.strategy", decision.strategy());
+            dev.pointsman.gateway.observability.GatewayTracing.tag(span, "pointsman.arm", decision.candidate().id());
+            dev.pointsman.gateway.observability.GatewayTracing.tag(span, "pointsman.decision_id", decision.decisionId());
+            dev.pointsman.gateway.observability.GatewayTracing.tag(span, "pointsman.provenance", decided.provenance());
+            dev.pointsman.gateway.observability.GatewayTracing.tag(span, "pointsman.candidates",
+                    Integer.toString(candidates.size()));
+            // The chain sees the FULL filtered set (failure-fallback may cross models within E(r));
+            // the decision above came from the intent-narrowed selectable set.
+            return new Routed(filtered, decision, decided);
+        });
+    }
+
+    /** R5 bandit-as-advisor: the effective candidates + the provenance of how they were chosen. */
+    private record Advised(List<RouteCandidate> candidates, String provenance) { }
+
+    /**
+     * For a flagged weighted-random group, substitute posterior-derived weights (or fall back to
+     * the operator's static weights — the degradation ladder). Unflagged groups pass through
+     * untouched with null provenance: NO existing group's behavior changes (R5 acceptance 7).
+     */
+    private Advised advise(ResolvedGroup group, ChatCompletionRequest request,
+                           List<RouteCandidate> candidates) {
+        if (learnedWeightsAdvisor == null || !group.learnedWeights()
+                || !dev.pointsman.gateway.routing.strategy.WeightedRandomStrategy.NAME.equals(group.strategyName())) {
+            return new Advised(candidates, null);
+        }
+        String samplingKey = currentTenant() + ":"
+                + dev.pointsman.gateway.routing.bandit.TaskTypeClassifier.classify(request.messages());
+        return learnedWeightsAdvisor.learnedCandidates(samplingKey, candidates)
+                .map(learned -> new Advised(learned, "learned_weights"))
+                .orElseGet(() -> new Advised(candidates, "static_weights"));
+    }
+
+    private static RoutingDecision withAdvisedProvenance(RoutingDecision decision, Advised advised) {
+        if (advised.provenance() == null) {
+            return decision;
+        }
+        return new RoutingDecision(decision.candidate(), decision.decisionId(),
+                decision.strategy(), decision.samplingKey(), advised.provenance());
+    }
+
+    /** R2: log non-bandit decisions (the bandit logs its own, with its exact posterior snapshot). */
+    private void logDecision(RoutingDecision decision, List<RouteCandidate> candidates) {
+        if (decisionLogger != null
+                && !dev.pointsman.gateway.routing.bandit.BanditStrategy.NAME.equals(decision.strategy())
+                && !dev.pointsman.gateway.routing.bandit.LinTSStrategy.NAME.equals(decision.strategy())) {
+            decisionLogger.logStatic(decision, candidates);   // learning strategies log their own
+        }
+    }
+
+    /** Elapsed wall-clock milliseconds since a {@code System.nanoTime()} mark. */
+    private static long millisSince(long startNanos) {
+        return (System.nanoTime() - startNanos) / 1_000_000;
+    }
+
+    private LlmProvider providerByName(String name) {
+        LlmProvider bean = providers.stream().filter(p -> p.name().equals(name)).findFirst().orElse(null);
+        if (bean != null) {
+            return bean;
+        }
+        // No code bean carries the name → a providers ROW may (registry Phase 2, openai_compatible).
+        DynamicProviderSource source = dynamicProviders;
+        return source == null ? null : source.forName(name).orElse(null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setDynamicProviderSource(DynamicProviderSource source) {
+        this.dynamicProviders = source;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setGatewayTracing(dev.pointsman.gateway.observability.GatewayTracing tracing) {
+        this.tracing = tracing;
+    }
+
+    /** Alert-metric registry for Gate-2 firings (setter-injected like tracing; unit fixtures keep
+     *  a local SimpleMeterRegistry). */
+    private volatile io.micrometer.core.instrument.MeterRegistry meters =
+            new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setMeterRegistry(io.micrometer.core.instrument.MeterRegistry meters) {
+        this.meters = meters;
+    }
+
+    /**
+     * GATE 2 (design stage 8, inv. 8): {@code assert candidate ∈ A* ∧ lifecycle ≠ RETIRED ∧
+     * satisfies(requires(r))} immediately before the upstream call — one snapshot lookup via the
+     * SAME predicate the E(r) filter uses. Gate 1 constructs the universe, so a firing means a
+     * routing bug escaped it (a strategy inventing a candidate, a chain built outside the
+     * filters): respond 500 + the {@code invariant_breach} alert metric — never a silent
+     * re-route. Skipped only when no pipeline context exists (non-HTTP unit callers; the HTTP
+     * pipeline always supplies it).
+     */
+    private void gateTwo(RouteCandidate candidate, PipelineContext pipeline) {
+        if (pipeline == null) {
+            return;
+        }
+        String violation = pipeline.violation(candidate.model());
+        if (violation != null) {
+            meters.counter("gateway.invariant_breach").increment();
+            log.error("GATE 2 FIRED — candidate '{}' reached dispatch but {} (requested='{}'). "
+                            + "A routing bug escaped Gate 1; refusing the request.",
+                    candidate.id(), violation,
+                    pipeline.outcome() == null ? "?" : pipeline.outcome().disclosure().requested());
+            throw new dev.pointsman.gateway.exception.GateTwoBreachException(candidate.id(), violation);
+        }
+    }
+
+    /** The tenant for the current request from the MDC ({@code "_anon"} when auth is disabled). */
+    private static String currentTenant() {
+        return MDC.get(RequestCorrelationFilter.MDC_TENANT_ID);
+    }
+
+    /**
+     * Chooses a candidate. Soft <b>family preference</b> first: when an unknown model entered this tier,
+     * the resolver recorded its inferred provider family (e.g. {@code gpt-9-ultra} → {@code openai}); if a
+     * candidate from that family survived the filters, prefer it so the request stays in-family. Otherwise
+     * the tier's configured strategy decides.
+     */
+    private RoutingDecision decide(ChatCompletionRequest request, ResolvedGroup group, List<RouteCandidate> candidates) {
+        String preferred = MDC.get(PREFERRED_PROVIDER);
+        if (preferred != null && !preferred.isBlank()) {
+            RouteCandidate match = candidates.stream()
+                    .filter(c -> preferred.equals(c.providerName()))
+                    .findFirst().orElse(null);
+            if (match != null) {
+                return RoutingDecision.of(match, "family-preference");
+            }
+        }
+        return strategyRegistry.get(group.strategyName())
+                .select(RoutingContext.of(request.model(), currentTenant(), request.messages()), candidates);
+    }
+
+    /**
+     * Resolves any requested model to a routable candidate set.
+     *
+     * <ol>
+     *   <li>Try exact group match, evaluating the group's {@code when:} SpEL condition.</li>
+     *   <li>If model is blank and {@link SemanticGroupRouter} is wired, try semantic group selection.</li>
+     *   <li>Fall through to provider-by-rules ({@link #concreteRoute}).</li>
+     * </ol>
+     */
+    private ResolvedGroup resolveRoute(String model, Map<String, String> headers,
+                                       ChatCompletionRequest request, PipelineContext pipeline) {
+        String tenantId = currentTenant();
+
+        // 1. Exact group match (with when: evaluation when headers are present)
+        Optional<CandidateResolver.ResolvedGroup> group = (headers == null || headers.isEmpty())
+                ? candidateResolver.resolve(model)
+                : candidateResolver.resolve(model, headers, tenantId);
+        if (group.isPresent()) {
+            return group.get();
+        }
+
+        // 2. Semantic routing for blank-model requests
+        if (semanticGroupRouter != null && (model == null || model.isBlank())) {
+            Optional<SemanticGroupRouter.SemanticMatch> semanticMatch =
+                    semanticGroupRouter.resolveGroup(request.messages());
+            if (semanticMatch.isPresent()) {
+                return candidateResolver.resolve(semanticMatch.get().groupName())
+                        .orElseGet(() -> concreteRoute(model, pipeline));
+            }
+        }
+
+        // 3. Concrete model — snapshot-routed: Gate-1 resolution guaranteed a registry record.
+        return concreteRoute(model, pipeline);
+    }
+
+    /**
+     * Turns a concrete model into a candidate set — THE one (hardened) path: the pinned snapshot
+     * NAMES the model's provider (the {@code priority} head), then every other provider joins the
+     * availability tail with its configured fallback model (e.g. Ollama can't serve a
+     * {@code claude-*} model → {@code llama3.2}); the E(r) filter keeps only in-contract hops and
+     * the filter chain + per-candidate fallback in {@link #completeViaGroup} do the rest.
+     *
+     * <p>The legacy no-pipeline branch (provider-by-prefix {@code selectPrimary} + the
+     * {@code supports()} substitution that silently swapped any unrecognized id for the
+     * provider's fallback model) is REMOVED: production always routes through Gate-1 resolution,
+     * which pins {@code pipeline} and guarantees the model's registry record in the SAME
+     * snapshot. Reaching here without either is a broken caller contract, and it fails loudly —
+     * never a silent wrong-provider substitution.
+     */
+    private ResolvedGroup concreteRoute(String requestedModel, PipelineContext pipeline) {
+        if (pipeline == null || pipeline.snapshot() == null) {
+            throw new IllegalStateException("concreteRoute('" + requestedModel + "') reached without "
+                    + "a pipeline context — every concrete-model request must pass Gate-1 resolution "
+                    + "(the legacy no-pipeline path was removed)");
+        }
+        dev.pointsman.gateway.registry.RegistrySnapshot snapshot = pipeline.snapshot();
+        dev.pointsman.gateway.registry.RegistrySnapshot.ModelEntry entry =
+                snapshot.models().get(requestedModel);
+        if (entry == null) {
+            // Impossible by construction (the route key is outcome-derived from THIS snapshot);
+            // if it ever fires, resolution and routing disagreed — an invariant breach, not a 404.
+            throw new IllegalStateException("concreteRoute('" + requestedModel + "') has no registry "
+                    + "record in the pinned snapshot (version " + snapshot.version() + ") — "
+                    + "resolution/routing snapshot mismatch");
+        }
+        List<RouteCandidate> candidates = new ArrayList<>();
+        candidates.add(RouteCandidate.of(entry.provider(), requestedModel));
+        providers.stream()
+                .filter(p -> !p.name().equals(entry.provider()))
+                .forEach(p -> {
+                    String fallback = snapshot.providerFallbacks().get(p.name());
+                    if (fallback != null && !fallback.isBlank()) {
+                        candidates.add(RouteCandidate.of(p.name(), fallback));
+                    }
+                });
+        return new ResolvedGroup(requestedModel, candidates, PriorityStrategy.NAME, null, null);
+    }
+
+    /** Creates a copy of {@code req} with only the model field replaced (V-14: carries service_tier). */
+    private static ChatCompletionRequest withModel(ChatCompletionRequest req, String model) {
+        return new ChatCompletionRequest(
+                model, req.messages(), req.maxTokens(), req.temperature(), req.stream(),
+                req.serviceTier());
+    }
+
+    // ── Resilience4j wrappers ──────────────────────────────────────────────────
+
+    private ChatCompletionResponse resilientComplete(LlmProvider provider,
+                                                     ChatCompletionRequest req) {
+        CircuitBreaker cb    = cbRegistry.circuitBreaker(provider.name());
+        Retry          retry = retryRegistry.retry(provider.name());
+
+        Supplier<ChatCompletionResponse> decorated =
+                Retry.decorateSupplier(retry,
+                        CircuitBreaker.decorateSupplier(cb,
+                                () -> provider.complete(req)));
+        return decorated.get();
+    }
+}

@@ -15,7 +15,7 @@
 #   every answer).
 #
 # Requires: the quickstart's stack up (docker compose -f docker/docker-compose.yml),
-# jq, and the same ILLG_* env the quickstart exported.
+# jq, and the same POINTSMAN_* env the quickstart exported.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -27,11 +27,15 @@ if docker compose version >/dev/null 2>&1; then
 else
   COMPOSE="docker-compose -f docker/docker-compose.yml"
 fi
-ADMIN_USER=${ILLG_ADMIN_USERNAME:?"export ILLG_ADMIN_USERNAME - the quickstart admin user"}
-ADMIN_PASS=${ILLG_ADMIN_PASSWORD:?"export ILLG_ADMIN_PASSWORD"}
+ADMIN_USER=${POINTSMAN_ADMIN_USERNAME:?"export POINTSMAN_ADMIN_USERNAME - the quickstart admin user"}
+ADMIN_PASS=${POINTSMAN_ADMIN_PASSWORD:?"export POINTSMAN_ADMIN_PASSWORD"}
 ADMIN="-u $ADMIN_USER:$ADMIN_PASS"
 N=${N:-300}
-REPORT_EVERY=${REPORT_EVERY:-50}
+# Report where the learning HAPPENS, not on a fixed stride. With the tuned floor and weighted
+# feedback the arms separate well inside the first fifty requests, so even-50 buckets printed
+# six near-identical rows: a table captioned "watch it learn" in which nothing moved. Dense
+# early, sparse late - the shape of the thing being shown.
+CHECKPOINTS=${CHECKPOINTS:-"5 10 20 35 50 100 200 300"}
 KEEP=${1:-}
 
 ARMS_JSON=scripts/demo/arms.json
@@ -56,13 +60,13 @@ $COMPOSE --profile demo up -d demo-arms >/dev/null
 say "restarting the gateway with the demo's tuned knobs and routing group (disclosed below, restored after) ..."
 # The bandit routes GROUPS; requests name the group. Groups are boot config, so the demo's
 # group arrives via SPRING_APPLICATION_JSON on this restart and leaves on the restore restart.
-DEMO_GROUP=$(jq -c '{illg:{routing:{groups:{"demo-learning":{strategy:"bandit",
+DEMO_GROUP=$(jq -c '{pointsman:{routing:{groups:{"demo-learning":{strategy:"bandit",
   candidates:[.arms[] | {provider:.model, model:.model, weight:1}]}}}}}' $ARMS_JSON)
 SPRING_APPLICATION_JSON="$DEMO_GROUP" \
-ILLG_BANDIT_REWARD_LATENCY_TARGET_MS=$(jq -r '.tuned_knobs.ILLG_BANDIT_REWARD_LATENCY_TARGET_MS.demo' $ARMS_JSON) \
-ILLG_BANDIT_PARAMS_POLL_MS=$(jq -r '.tuned_knobs.ILLG_BANDIT_PARAMS_POLL_MS.demo' $ARMS_JSON) \
-ILLG_BANDIT_FEEDBACK_RPM_LIMIT=$(jq -r '.tuned_knobs.ILLG_BANDIT_FEEDBACK_RPM_LIMIT.demo' $ARMS_JSON) \
-ILLG_BANDIT_EXPLORATION_FLOOR=$(jq -r '.tuned_knobs.ILLG_BANDIT_EXPLORATION_FLOOR.demo' $ARMS_JSON) \
+POINTSMAN_BANDIT_REWARD_LATENCY_TARGET_MS=$(jq -r '.tuned_knobs.POINTSMAN_BANDIT_REWARD_LATENCY_TARGET_MS.demo' $ARMS_JSON) \
+POINTSMAN_BANDIT_PARAMS_POLL_MS=$(jq -r '.tuned_knobs.POINTSMAN_BANDIT_PARAMS_POLL_MS.demo' $ARMS_JSON) \
+POINTSMAN_BANDIT_FEEDBACK_RPM_LIMIT=$(jq -r '.tuned_knobs.POINTSMAN_BANDIT_FEEDBACK_RPM_LIMIT.demo' $ARMS_JSON) \
+POINTSMAN_BANDIT_EXPLORATION_FLOOR=$(jq -r '.tuned_knobs.POINTSMAN_BANDIT_EXPLORATION_FLOOR.demo' $ARMS_JSON) \
   $COMPOSE up -d gateway >/dev/null
 # Three consecutive OKs: a single probe can land on the boundary between the old
 # container dying and the new one booting, and the next call gets an empty reply.
@@ -107,7 +111,8 @@ say "org $ORG, key ${KEY:0:14}..."
 jq -r '"\n" + .disclosure + "\n"' $ARMS_JSON
 jq -r '.tuned_knobs | to_entries[] | "  tuned: " + .key + "=" + (.value.demo|tostring) + "  (default " + (.value.default|tostring) + ") - " + .value.why' $ARMS_JSON
 say ""
-printf '%-10s %-19s %-19s %-19s %s\n' "requests" "arm-a (fast/good)" "arm-b (slow/good)" "arm-c (fast/poor)" "provenance (last $REPORT_EVERY)"
+printf '%-10s %-19s %-19s %-19s %s\n' "requests" "arm-a (fast/good)" "arm-b (slow/good)" "arm-c (fast/poor)" "provenance (this bucket)"
+PREV=0
 
 for ((i=1; i<=N; i++)); do
   RESP_HDRS=$(mktemp); RESP_BODY=$(mktemp)
@@ -131,15 +136,18 @@ for ((i=1; i<=N; i++)); do
   fi
   rm -f "$RESP_HDRS" "$RESP_BODY"
 
-  if (( i % REPORT_EVERY == 0 )); then
+  case " $CHECKPOINTS " in *" $i "*) REPORT=yes ;; *) REPORT=no ;; esac
+  if [ "$REPORT" = yes ]; then
+    BUCKET=$((i - PREV))
     STATE=$(curl -sf $ADMIN "$GATEWAY_URL/admin/bandit/state")
     MA=$(jq -r --arg org "$ORG" '[.workloads[] | select(.sampling_key|startswith($org)) | .arms[] | select(.arm|test("demo-arm-a"))][0].mean // 0.5' <<<"$STATE")
     MB=$(jq -r --arg org "$ORG" '[.workloads[] | select(.sampling_key|startswith($org)) | .arms[] | select(.arm|test("demo-arm-b"))][0].mean // 0.5' <<<"$STATE")
     MC=$(jq -r --arg org "$ORG" '[.workloads[] | select(.sampling_key|startswith($org)) | .arms[] | select(.arm|test("demo-arm-c"))][0].mean // 0.5' <<<"$STATE")
-    PROV=$(curl -sf $ADMIN "$GATEWAY_URL/admin/ops/decisions?size=$REPORT_EVERY&org=$ORG" \
-      | jq -r '[.items[].provenance // "none"] | group_by(.) | map({(.[0]): length}) | add // {} | to_entries | map(.key + " " + ((.value*100/'"$REPORT_EVERY"')|floor|tostring) + "%") | join(", ")')
-    printf '%-10s %-19s %-19s %-19s %s\n' "$((i-REPORT_EVERY+1))-$i" \
+    PROV=$(curl -sf $ADMIN "$GATEWAY_URL/admin/ops/decisions?size=$BUCKET&org=$ORG" \
+      | jq -r '[.items[].provenance // "none"] | group_by(.) | map({(.[0]): length}) | add // {} | to_entries | map(.key + " " + ((.value*100/'"$BUCKET"')|floor|tostring) + "%") | join(", ")')
+    printf '%-10s %-19s %-19s %-19s %s\n' "$((PREV+1))-$i" \
       "$(printf '%.2f' "$MA")" "$(printf '%.2f' "$MB")" "$(printf '%.2f' "$MC")" "$PROV"
+    PREV=$i
   fi
 done
 

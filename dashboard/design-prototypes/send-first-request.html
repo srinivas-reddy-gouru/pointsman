@@ -1,0 +1,610 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Gateway · Send your first request</title>
+
+<!-- Type: Geist Sans (UI/headings), Geist Mono (data/IDs/code), Inter fallback -->
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<style>
+  :root{
+    --paper:#FBFBFE;
+    --ink:#191A2E;
+    --ink-soft:#5A5D78;
+    --ink-faint:#8C8FA6;
+    --line:rgba(25,26,46,.09);
+    --line-soft:rgba(25,26,46,.055);
+
+    --sky:#74C7FF;    /* resolve  */
+    --aqua:#59D3DD;   /* cache    */
+    --iris:#5B6CFF;   /* route    */
+    --violet:#A177FF; /* provider */
+    --mint:#4FDDB8;   /* result   */
+    --blush:#FF9EC4;  /* warmth   */
+
+    --glass:rgba(255,255,255,.72);
+    --glass-strong:rgba(255,255,255,.86);
+    --radius:20px;
+
+    --font-sans:"Geist","Inter",system-ui,-apple-system,sans-serif;
+    --font-mono:"Geist Mono",ui-monospace,"SF Mono",Menlo,monospace;
+
+    --shadow-card:0 1px 2px rgba(25,26,46,.04), 0 18px 44px -20px rgba(60,60,120,.28);
+    --shadow-lift:0 2px 6px rgba(25,26,46,.06), 0 26px 60px -24px rgba(70,60,150,.42);
+  }
+
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    font-family:var(--font-sans);
+    color:var(--ink);
+    background:var(--paper);
+    -webkit-font-smoothing:antialiased;
+    text-rendering:optimizeLegibility;
+    min-height:100vh;
+    overflow-x:hidden;
+  }
+
+  /* ─── Ambient aurora: the product's signature atmosphere ─── */
+  .aurora{
+    position:fixed; inset:-25vmax; z-index:-2; pointer-events:none;
+    filter:blur(70px) saturate(118%);
+    opacity:.72;
+    transition:opacity 1.1s ease;
+  }
+  .aurora span{
+    position:absolute; border-radius:50%;
+    mix-blend-mode:multiply;
+    will-change:transform;
+  }
+  .aurora .b1{ width:58vmax;height:58vmax; left:-6vmax; top:-8vmax;
+    background:radial-gradient(circle at 50% 50%, var(--sky), transparent 66%);
+    animation:drift1 34s ease-in-out infinite; }
+  .aurora .b2{ width:46vmax;height:46vmax; right:-10vmax; top:-4vmax; opacity:.55;
+    background:radial-gradient(circle at 50% 50%, var(--iris), transparent 64%);
+    animation:drift2 40s ease-in-out infinite; }
+  .aurora .b3{ width:48vmax;height:48vmax; left:8vmax; bottom:-26vmax; opacity:.45;
+    background:radial-gradient(circle at 50% 50%, var(--violet), transparent 66%);
+    animation:drift3 46s ease-in-out infinite; }
+  .aurora .b4{ width:46vmax;height:46vmax; right:-4vmax; bottom:-16vmax;
+    background:radial-gradient(circle at 50% 50%, var(--blush), transparent 68%);
+    animation:drift1 38s ease-in-out infinite reverse; }
+  .aurora .b5{ width:44vmax;height:44vmax; left:34vmax; top:20vmax;
+    background:radial-gradient(circle at 50% 50%, var(--mint), transparent 70%);
+    opacity:.12; transition:opacity 1.2s ease;
+    animation:drift2 30s ease-in-out infinite; }
+
+  /* the flow lights up the atmosphere as the request routes */
+  body[data-flow="live"]  .aurora{ opacity:.9; }
+  body[data-flow="done"]  .aurora{ opacity:.96; }
+  body[data-flow="done"]  .aurora .b5{ opacity:.5; }   /* success mint blooms in */
+
+  @keyframes drift1{ 0%,100%{transform:translate3d(0,0,0) scale(1)} 50%{transform:translate3d(4vmax,3vmax,0) scale(1.08)} }
+  @keyframes drift2{ 0%,100%{transform:translate3d(0,0,0) scale(1)} 50%{transform:translate3d(-5vmax,4vmax,0) scale(1.1)} }
+  @keyframes drift3{ 0%,100%{transform:translate3d(0,0,0) scale(1)} 50%{transform:translate3d(3vmax,-4vmax,0) scale(1.06)} }
+
+  .grain{ position:fixed; inset:0; z-index:-1; pointer-events:none;
+    background:
+      radial-gradient(120% 90% at 50% -10%, rgba(255,255,255,.55), transparent 60%),
+      linear-gradient(180deg, rgba(255,255,255,.35), rgba(255,255,255,0) 30%);
+  }
+
+  /* ─── Shell ─── */
+  .shell{ max-width:820px; margin:0 auto; padding:26px 24px 96px; }
+
+  .topbar{ display:flex; align-items:center; justify-content:space-between; margin-bottom:52px; }
+  .wordmark{ display:flex; align-items:center; gap:10px; }
+  .wordmark .name{ font-weight:600; font-size:16px; letter-spacing:-.01em; }
+  .wordmark .tag{ font-family:var(--font-mono); font-size:10px; color:var(--ink-faint);
+    border:1px solid var(--line); border-radius:999px; padding:2px 7px; margin-left:2px; }
+  .steps{ display:flex; align-items:center; gap:10px; font-size:12.5px; color:var(--ink-soft); }
+  .steps b{ font-weight:500; color:var(--ink); }
+  .pips{ display:flex; gap:5px; }
+  .pip{ width:16px; height:4px; border-radius:999px; background:var(--line); }
+  .pip.on{ background:linear-gradient(90deg,var(--sky),var(--iris)); }
+
+  /* ─── Hero copy ─── */
+  .hero{ margin-bottom:26px; }
+  .eyebrow{ font-family:var(--font-mono); font-size:11.5px; letter-spacing:.06em;
+    text-transform:uppercase; color:var(--iris); font-weight:500; margin:0 0 12px; }
+  h1{ font-size:44px; line-height:1.04; letter-spacing:-.028em; font-weight:600; margin:0 0 12px; }
+  .lede{ font-size:16.5px; line-height:1.5; color:var(--ink-soft); max-width:46ch; margin:0; }
+
+  /* ─── Compose card ─── */
+  .card{ background:var(--glass); backdrop-filter:blur(22px) saturate(140%);
+    -webkit-backdrop-filter:blur(22px) saturate(140%);
+    border:1px solid rgba(255,255,255,.6); border-radius:var(--radius);
+    box-shadow:var(--shadow-card); }
+  .card + .card{ margin-top:16px; }
+
+  .compose{ padding:8px; margin-top:26px; }
+  .compose-head{ display:flex; align-items:center; justify-content:space-between;
+    padding:12px 12px 12px 14px; }
+  .modelchip{ display:flex; align-items:center; gap:9px; font-size:13px; }
+  .modelchip .dot{ width:7px; height:7px; border-radius:50%; background:var(--mint);
+    box-shadow:0 0 0 3px rgba(79,221,184,.18); }
+  .modelchip .m{ font-family:var(--font-mono); font-weight:500; }
+  .modelchip .via{ color:var(--ink-faint); }
+  .curlbtn{ font-family:var(--font-mono); font-size:11.5px; color:var(--ink-soft);
+    background:transparent; border:1px solid var(--line); border-radius:999px;
+    padding:5px 11px; cursor:pointer; transition:.18s; }
+  .curlbtn:hover{ color:var(--ink); border-color:rgba(91,108,255,.45); background:rgba(91,108,255,.05); }
+
+  .promptwrap{ position:relative; padding:2px 4px 4px; }
+  textarea{ width:100%; border:0; resize:none; background:transparent;
+    font-family:var(--font-sans); font-size:16px; line-height:1.55; color:var(--ink);
+    padding:6px 12px 4px; min-height:64px; outline:none; }
+  textarea::placeholder{ color:var(--ink-faint); }
+
+  .compose-foot{ display:flex; align-items:center; justify-content:space-between;
+    padding:10px 12px 12px; }
+  .hint{ font-size:12.5px; color:var(--ink-faint); }
+  .hint kbd{ font-family:var(--font-mono); font-size:11px; border:1px solid var(--line);
+    border-bottom-width:2px; border-radius:6px; padding:1px 6px; color:var(--ink-soft); }
+
+  .send{ position:relative; border:0; cursor:pointer; color:#fff; font-family:var(--font-sans);
+    font-size:14.5px; font-weight:500; letter-spacing:-.005em; padding:12px 20px; border-radius:13px;
+    background:linear-gradient(115deg,#3E63F2,var(--iris) 70%,#7B87FF);
+    box-shadow:0 1px 2px rgba(30,45,120,.25), 0 12px 26px -10px rgba(62,99,242,.55);
+    transition:transform .16s ease, box-shadow .16s ease, filter .2s; overflow:hidden; }
+  .send:hover{ transform:translateY(-1px); box-shadow:0 2px 4px rgba(30,45,120,.28), 0 18px 34px -10px rgba(62,99,242,.65); }
+  .send:active{ transform:translateY(0); }
+  .send:disabled{ cursor:default; filter:saturate(.9); }
+  .send .arrow{ display:inline-block; margin-left:7px; transition:transform .2s; }
+  .send:hover .arrow{ transform:translateX(3px); }
+  .send .shimmer{ position:absolute; inset:0; background:linear-gradient(105deg,transparent 30%,rgba(255,255,255,.35) 50%,transparent 70%);
+    transform:translateX(-100%); }
+  .send.busy .shimmer{ animation:shine 1.1s linear infinite; }
+  @keyframes shine{ to{ transform:translateX(100%); } }
+
+  /* ─── Response ─── */
+  .stage-block{ margin-top:16px; opacity:0; transform:translateY(8px);
+    transition:opacity .5s ease, transform .5s ease; }
+  .stage-block.show{ opacity:1; transform:none; }
+
+  .response{ padding:20px 22px; }
+  .response .rhead{ display:flex; align-items:center; gap:9px; margin-bottom:12px;
+    font-family:var(--font-mono); font-size:11px; letter-spacing:.05em; text-transform:uppercase; color:var(--ink-faint); }
+  .response .rhead .live{ width:6px;height:6px;border-radius:50%;background:var(--mint); }
+  .response .rhead .live.pulse{ animation:blink 1s ease-in-out infinite; background:var(--iris); }
+  @keyframes blink{ 50%{opacity:.3} }
+  .response p{ margin:0; font-size:16px; line-height:1.62; color:var(--ink); }
+  .caret{ display:inline-block; width:8px; height:18px; margin-left:1px; vertical-align:-3px;
+    background:linear-gradient(var(--iris),var(--violet)); border-radius:2px; animation:blink .9s steps(1) infinite; }
+
+  /* ─── The Conduit (signature) ─── */
+  .trace{ padding:26px 24px 22px; }
+  .trace-title{ font-family:var(--font-mono); font-size:11px; letter-spacing:.06em; text-transform:uppercase;
+    color:var(--ink-faint); margin-bottom:24px; display:flex; gap:8px; align-items:center; }
+
+  .conduit{ position:relative; height:76px; margin:0 6px; }
+  .track{ position:absolute; left:10%; right:10%; top:20px; height:3px; border-radius:999px;
+    background:var(--line); overflow:visible; }
+  .fill{ position:absolute; left:0; top:0; height:100%; width:0%; border-radius:999px;
+    background:linear-gradient(90deg,var(--sky),var(--aqua) 25%,var(--iris) 50%,var(--violet) 75%,var(--mint));
+    transition:width .42s cubic-bezier(.4,0,.2,1); }
+  .pulse{ position:absolute; top:21px; left:0; width:16px; height:16px; margin:-8px 0 0 -8px;
+    border-radius:50%; opacity:0;
+    background:radial-gradient(circle,#fff,var(--iris) 55%,transparent 72%);
+    box-shadow:0 0 16px 4px rgba(91,108,255,.55);
+    transition:left .42s cubic-bezier(.4,0,.2,1), opacity .3s; }
+  body[data-flow="live"] .pulse{ opacity:1; }
+
+  .nodes{ position:absolute; inset:0; display:flex; }
+  .node{ flex:1; display:flex; flex-direction:column; align-items:center; }
+  .node .bead{ width:16px; height:16px; flex:0 0 16px; border-radius:50%; margin-top:12px;
+    background:#fff; border:2px solid var(--line);
+    transition:transform .3s, border-color .35s, box-shadow .35s, background .35s; }
+  .node.lit .bead{ transform:scale(1.18); border-color:transparent;
+    background:radial-gradient(circle,#fff 18%, var(--nodehue) 60%); }
+  .node.lit[data-h="sky"]{ --nodehue:var(--sky); }
+  .node.lit[data-h="aqua"]{ --nodehue:var(--aqua); }
+  .node.lit[data-h="iris"]{ --nodehue:var(--iris); }
+  .node.lit[data-h="violet"]{ --nodehue:var(--violet); }
+  .node.lit[data-h="mint"]{ --nodehue:var(--mint); }
+  .node.lit .bead{ box-shadow:0 0 0 5px color-mix(in srgb, var(--nodehue) 16%, transparent),
+                              0 4px 14px -2px color-mix(in srgb, var(--nodehue) 55%, transparent); }
+  .node .lab{ margin-top:12px; font-size:12.5px; font-weight:500; color:var(--ink-faint); transition:color .35s; }
+  .node.lit .lab{ color:var(--ink); }
+
+  .node .detail{ margin-top:5px; font-family:var(--font-mono); font-size:10.5px; line-height:1.4;
+    color:var(--ink-faint); text-align:center; max-width:15ch; opacity:0; transform:translateY(3px);
+    transition:opacity .4s .05s, transform .4s .05s; min-height:26px; }
+  .node.lit .detail{ opacity:1; transform:none; }
+  /* a stage the request skipped (cache hit short-circuits route + provider) */
+  .node.skip .detail{ opacity:.7; transform:none; }
+  .node.skip .lab{ color:var(--ink-faint); }
+
+  /* route node gets an extra "why" ribbon — the product's wedge */
+  .why{ margin-top:18px; padding:11px 14px; border-radius:13px; opacity:0; transform:translateY(6px);
+    background:linear-gradient(100deg, rgba(91,108,255,.08), rgba(116,199,255,.08));
+    border:1px solid rgba(91,108,255,.16);
+    transition:opacity .5s, transform .5s; }
+  .why.show{ opacity:1; transform:none; }
+  .why .k{ font-family:var(--font-mono); font-size:10.5px; letter-spacing:.05em; text-transform:uppercase;
+    color:var(--iris); font-weight:500; }
+  .why p{ margin:4px 0 0; font-size:13.5px; line-height:1.5; color:var(--ink); }
+  .why .m{ font-family:var(--font-mono); font-weight:500; }
+
+  /* ─── Stat rail ─── */
+  .stats{ display:grid; grid-template-columns:repeat(4,1fr); gap:1px; margin-top:22px;
+    background:var(--line-soft); border-radius:14px; overflow:hidden; border:1px solid var(--line-soft); }
+  .stat{ background:rgba(255,255,255,.55); padding:14px 15px; }
+  .stat .k{ font-size:11px; color:var(--ink-faint); margin-bottom:6px; }
+  .stat .v{ font-family:var(--font-mono); font-size:18px; font-weight:500; letter-spacing:-.01em; }
+  .stat .v small{ font-size:12px; color:var(--ink-faint); font-weight:400; margin-left:2px; }
+
+  .traceid{ display:flex; align-items:center; justify-content:space-between; margin-top:16px;
+    font-family:var(--font-mono); font-size:12px; color:var(--ink-soft); }
+  .traceid .id{ color:var(--ink); }
+  .traceid a{ color:var(--iris); text-decoration:none; border-bottom:1px solid rgba(91,108,255,.3); }
+
+  /* ─── Celebration ─── */
+  .celebrate{ margin-top:22px; padding:18px 20px; border-radius:16px; position:relative; overflow:hidden;
+    background:linear-gradient(105deg, rgba(79,221,184,.12), rgba(116,199,255,.10), rgba(255,158,196,.10));
+    border:1px solid rgba(79,221,184,.24);
+    opacity:0; transform:translateY(10px); transition:opacity .6s, transform .6s; }
+  .celebrate.show{ opacity:1; transform:none; }
+  .celebrate .title{ font-weight:600; font-size:15.5px; letter-spacing:-.01em; margin-bottom:4px; }
+  .celebrate .sub{ font-size:14px; color:var(--ink-soft); line-height:1.5; }
+  .spark{ position:absolute; width:7px; height:7px; border-radius:50%; top:26px; left:26px; opacity:0; }
+
+  /* ─── cURL drawer ─── */
+  .curl{ margin-top:14px; max-height:0; overflow:hidden; transition:max-height .35s ease, opacity .3s;
+    opacity:0; }
+  .curl.open{ max-height:220px; opacity:1; }
+  .curl pre{ margin:0; font-family:var(--font-mono); font-size:12px; line-height:1.7; color:var(--ink);
+    background:rgba(25,26,46,.035); border:1px solid var(--line-soft); border-radius:13px;
+    padding:14px 16px; overflow-x:auto; white-space:pre; }
+  .curl .tok{ color:var(--iris); }
+  .curl .str{ color:#0f9d78; }
+
+  .replay{ margin-top:22px; display:flex; justify-content:center; }
+  .replay button{ font-family:var(--font-sans); font-size:13px; color:var(--ink-soft);
+    background:var(--glass); border:1px solid var(--line); border-radius:999px; padding:8px 16px; cursor:pointer;
+    backdrop-filter:blur(10px); transition:.18s; }
+  .replay button:hover{ color:var(--ink); border-color:rgba(91,108,255,.4); }
+
+  :focus-visible{ outline:2px solid var(--iris); outline-offset:3px; border-radius:6px; }
+  .compose:focus-within{ box-shadow:var(--shadow-lift), 0 0 0 3px rgba(91,108,255,.14); }
+
+  @media (max-width:640px){
+    .shell{ padding:20px 16px 80px; }
+    h1{ font-size:33px; }
+    .lede{ font-size:15px; }
+    .topbar{ margin-bottom:36px; }
+    .stats{ grid-template-columns:repeat(2,1fr); }
+    .node .lab{ font-size:11px; }
+    .node .detail{ display:none; }
+    .compose-foot{ flex-direction:column; gap:12px; align-items:stretch; }
+    .send{ width:100%; }
+    .hint{ text-align:center; }
+  }
+
+  /* ─── Reduced motion: calm, causal, no travel ─── */
+  @media (prefers-reduced-motion:reduce){
+    *{ animation:none !important; }
+    .aurora{ filter:blur(70px) saturate(118%); }
+    .fill, .pulse{ transition:none; }
+    .pulse{ display:none; }
+    .caret{ display:none; }
+    .send .shimmer{ display:none; }
+    .stage-block, .why, .celebrate, .node .detail{ transition:opacity .3s ease; transform:none !important; }
+  }
+</style>
+</head>
+<body data-flow="idle">
+  <div class="aurora"><span class="b1"></span><span class="b2"></span><span class="b3"></span><span class="b4"></span><span class="b5"></span></div>
+  <div class="grain"></div>
+  <div id="root"></div>
+
+<script type="text/babel">
+const { useState, useRef, useEffect, useCallback } = React;
+
+const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const PROMPT = "In one sentence, what does an LLM gateway do?";
+const ANSWER = "An LLM gateway sits between your app and the model providers — it routes each call to the model most likely to do well, keeps your limits and budgets enforced, and records the full trace so nothing about the request stays a black box.";
+
+const STAGES = [
+  { key:'resolve',  h:'sky',    lab:'Resolve',  detail:'key + tenant\nvk_live_2f…' },
+  { key:'cache',    h:'aqua',   lab:'Cache',    detail:'semantic · miss\n1.8ms' },
+  { key:'route',    h:'iris',   lab:'Route',    detail:'learning router\ngpt-4o chosen' },
+  { key:'provider', h:'violet', lab:'Provider', detail:'openai\n200 OK' },
+  { key:'result',   h:'mint',   lab:'Result',   detail:'stream complete\n29 tokens' },
+];
+const NODE_POS = [10, 30, 50, 70, 90]; // % centers of 5 equal columns
+
+function useCountUp(target, active, decimals, dur){
+  const [v,setV] = useState(0);
+  useEffect(()=>{
+    if(!active){ setV(0); return; }
+    if(REDUCED){ setV(target); return; }
+    let raf, start;
+    const step = (t)=>{ if(!start) start=t;
+      const p = Math.min(1,(t-start)/dur);
+      const e = 1-Math.pow(1-p,3);
+      setV(target*e);
+      if(p<1) raf=requestAnimationFrame(step);
+    };
+    raf=requestAnimationFrame(step);
+    // rAF is suspended in background tabs — guarantee the final value settles
+    const settle=setTimeout(()=>setV(target), dur+80);
+    return ()=>{ cancelAnimationFrame(raf); clearTimeout(settle); };
+  },[active,target]);
+  return decimals!=null ? v.toFixed(decimals) : Math.round(v);
+}
+
+function App(){
+  const [phase,setPhase] = useState('idle');   // idle | busy | done
+  const [hit,setHit]     = useState(false);     // 2nd send onward: semantic cache hit
+  const runs = useRef(0);
+  const [stage,setStage] = useState(-1);        // -1..4 which node is lit
+  const [text,setText]   = useState('');        // streamed answer
+  const [streaming,setStreaming] = useState(false);
+  const [showResp,setShowResp] = useState(false);
+  const [showTrace,setShowTrace] = useState(false);
+  const [showWhy,setShowWhy]   = useState(false);
+  const [celebrate,setCelebrate] = useState(false);
+  const [curlOpen,setCurlOpen] = useState(false);
+  const timers = useRef([]);
+
+  const done = phase==='done';
+  const at = (fn,ms)=> timers.current.push(setTimeout(fn,ms));
+  const clearAll = ()=>{ timers.current.forEach(clearTimeout); timers.current=[]; };
+
+  useEffect(()=>()=>clearAll(),[]);
+
+  const streamWords = (delay)=>{
+    const words = ANSWER.split(' ');
+    if(REDUCED){ setText(ANSWER); return delay + 40; }
+    words.forEach((w,i)=> at(()=> setText(words.slice(0,i+1).join(' ')), delay + i*38));
+    return delay + words.length*38;
+  };
+
+  const run = useCallback(()=>{
+    clearAll();
+    const isHit = runs.current > 0; runs.current++;
+    setHit(isHit);
+    setPhase('busy'); setStage(-1); setText(''); setStreaming(false);
+    setShowResp(false); setShowTrace(false); setShowWhy(false); setCelebrate(false);
+    document.body.dataset.flow='live';
+
+    if(REDUCED){
+      setShowTrace(true);
+      if(isHit){
+        at(()=>setStage(0),120); at(()=>setStage(1),300);
+        at(()=>{ setStage(4); setShowResp(true); setText(ANSWER); setShowWhy(true); },520);
+        at(()=>{ setPhase('done'); document.body.dataset.flow='done'; setCelebrate(true); },800);
+        return;
+      }
+      at(()=>setStage(0),120); at(()=>setStage(1),300); at(()=>setStage(2),480);
+      at(()=>{ setStage(3); setShowResp(true); setText(ANSWER); },660);
+      at(()=>setShowWhy(true),760);
+      at(()=>{ setStage(4); setPhase('done'); document.body.dataset.flow='done'; setCelebrate(true); },1040);
+      return;
+    }
+
+    setShowTrace(true);
+    if(isHit){
+      // cache hit: the journey short-circuits — no route, no provider, no cost
+      at(()=> setStage(0), 160);                  // resolve
+      at(()=> setStage(1), 600);                  // cache lookup — hit
+      at(()=> setShowWhy(true), 900);             // ribbon: served from cache
+      at(()=>{ setStage(4); setShowResp(true); setText(ANSWER); }, 1100); // pulse glides past skipped stages
+      at(()=>{ setPhase('done'); document.body.dataset.flow='done'; }, 1300);
+      at(()=> setCelebrate(true), 1600);
+      return;
+    }
+
+    at(()=> setStage(0), 160);                    // resolve ignites
+    at(()=> setStage(1), 600);                    // cache lookup — miss
+    at(()=> setStage(2), 1040);                   // pulse reaches route
+    at(()=> setShowWhy(true), 1300);              // why-ribbon reveals
+    at(()=> setStage(3), 1560);                   // provider call
+    at(()=>{ setShowResp(true); setStreaming(true); }, 1900); // TTFT → stream begins
+    const streamEnd = streamWords(1940);
+    at(()=>{
+      setStreaming(false);
+      setStage(4);
+      setPhase('done');
+      document.body.dataset.flow='done';
+    }, streamEnd + 120);
+    at(()=> setCelebrate(true), streamEnd + 360);
+  },[]);
+
+  const onKey = (e)=>{ if((e.metaKey||e.ctrlKey) && e.key==='Enter' && phase!=='busy') run(); };
+
+  const cost   = useCountUp(hit?0:0.0023, done, 4, 620);
+  const tokens = useCountUp(41, done, null, 620);
+  const ttft   = useCountUp(hit?2:340, done, null, 560);
+  const total  = useCountUp(hit?3:612, done, null, 680);
+
+  // per-run mock data
+  const traceId = hit ? 'trc_4b8e02d1a7' : 'trc_9f2a1c7b4e';
+  const stages = STAGES.map(s=>{
+    if(!hit) return s;
+    if(s.key==='cache')    return {...s, detail:'semantic · hit\ncosine 0.98'};
+    if(s.key==='route')    return {...s, detail:'skipped'};
+    if(s.key==='provider') return {...s, detail:'skipped'};
+    return s;
+  });
+  const nodeLit  = (i)=> hit ? (stage>=i && i!==2 && i!==3) : stage>=i;
+  const nodeSkip = (i)=> hit && stage>=4 && (i===2 || i===3);
+
+  // fill is % of the track (which spans 10%→90% of the conduit); pulse is % of the conduit
+  const fillW = stage>=0 ? ((NODE_POS[stage]-10)/80)*100 : 0;
+  const pulseLeft = stage>=0 ? NODE_POS[stage] : 10;
+
+  return (
+    <div className="shell">
+      <header className="topbar">
+        {/* ── swappable wordmark slot ── */}
+        <div className="wordmark">
+          <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="gm" x1="0" y1="0" x2="26" y2="26">
+                <stop stopColor="#5B6CFF"/><stop offset="1" stopColor="#A177FF"/>
+              </linearGradient>
+            </defs>
+            <rect x="3.5" y="3.5" width="19" height="19" rx="6" stroke="url(#gm)" strokeWidth="2"/>
+            <path d="M13 3.5V22.5" stroke="url(#gm)" strokeWidth="2" opacity=".35"/>
+            <circle cx="18.5" cy="13" r="2.4" fill="url(#gm)"/>
+          </svg>
+          <span className="name">Gateway</span>
+          <span className="tag">v0.1</span>
+        </div>
+        <div className="steps">
+          <span>Setup · <b>Send your first request</b></span>
+          <span className="pips"><i className="pip on"></i><i className="pip on"></i><i className="pip on"></i></span>
+        </div>
+      </header>
+
+      <section className="hero">
+        <p className="eyebrow">Step 3 of 3 — you're connected</p>
+        <h1>Send your first request</h1>
+        <p className="lede">Everything's wired up. Fire one test call and watch it travel through the gateway — routed, measured, and fully traced.</p>
+      </section>
+
+      <div className="card compose">
+        <div className="compose-head">
+          <div className="modelchip">
+            <span className="dot" aria-hidden="true"></span>
+            <span className="m">gpt-4o</span>
+            <span className="via">via OpenAI</span>
+          </div>
+          <button className="curlbtn" onClick={()=>setCurlOpen(o=>!o)} aria-expanded={curlOpen}>
+            {curlOpen ? 'Hide cURL' : 'Prefer the terminal?'}
+          </button>
+        </div>
+
+        <div className="promptwrap">
+          <textarea defaultValue={PROMPT} onKeyDown={onKey} aria-label="Request prompt" spellCheck="false" />
+        </div>
+
+        <div className="compose-foot">
+          <span className="hint"><kbd>⌘</kbd> <kbd>↵</kbd> to send · goes to your gateway, not the provider directly</span>
+          <button
+            className={"send"+(phase==='busy'?' busy':'')}
+            onClick={run}
+            disabled={phase==='busy'}
+          >
+            <span className="shimmer" aria-hidden="true"></span>
+            {phase==='busy' ? 'Routing…' : phase==='done' ? 'Send again' : 'Send request'}
+            {phase!=='busy' && <span className="arrow" aria-hidden="true">→</span>}
+          </button>
+        </div>
+
+        <div className={"curl"+(curlOpen?' open':'')} style={{padding:'0 8px 8px'}}>
+          <pre>{`curl `}<span className="tok">https://localhost:8080/v1/chat/completions</span>{` \\
+  -H `}<span className="str">"Authorization: Bearer sk-illg-••••"</span>{` \\
+  -d `}<span className="str">{`'{"model":"gpt-4o","messages":[{"role":"user","content":"In one sentence, what does an LLM gateway do?"}]}'`}</span></pre>
+        </div>
+      </div>
+
+      {/* ── Response ── */}
+      <div className={"stage-block"+(showResp?' show':'')}>
+        <div className="card response">
+          <div className="rhead">
+            <span className={"live"+(streaming?' pulse':'')} aria-hidden="true"></span>
+            {streaming ? 'gpt-4o · streaming' : hit ? 'gpt-4o · cached response' : 'gpt-4o · response'}
+          </div>
+          <p>{text}{streaming && <span className="caret" aria-hidden="true"></span>}</p>
+        </div>
+      </div>
+
+      {/* ── The Conduit (signature) ── */}
+      <div className={"stage-block"+(showTrace?' show':'')}>
+        <div className="card trace">
+          <div className="trace-title">Request journey</div>
+
+          <div className="conduit">
+            <div className="track">
+              <div className="fill" style={{width:fillW+'%'}}></div>
+            </div>
+            <div className="pulse" style={{left:pulseLeft+'%'}}></div>
+            <div className="nodes">
+              {stages.map((s,i)=>(
+                <div key={s.key} className={"node"+(nodeLit(i)?' lit':'')+(nodeSkip(i)?' skip':'')} data-h={s.h}>
+                  <div className="bead"></div>
+                  <div className="lab">{s.lab}</div>
+                  <div className="detail">{s.detail.split('\n').map((l,j)=><div key={j}>{l}</div>)}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className={"why"+(showWhy?' show':'')}>
+            {hit ? (<>
+              <span className="k">Served from cache</span>
+              <p>An answer to a near-identical question already exists — cosine <span className="m">0.98</span> against your first request. No provider call, no tokens billed.</p>
+            </>) : (<>
+              <span className="k">Why gpt-4o</span>
+              <p>The learning router sampled its live reward estimates and picked <span className="m">gpt-4o</span> — highest expected reward so far for <span className="m">chat.general</span>. <span style={{color:'var(--ink-soft)'}}>Thompson sampling · updates on every response.</span></p>
+            </>)}
+          </div>
+
+          <div className="stats" role="group" aria-label="Request metrics">
+            <div className="stat"><div className="k">Cost</div><div className="v">${done?cost:'0.0000'}</div></div>
+            <div className="stat"><div className="k">Tokens</div><div className="v">{done?tokens:0}<small>{hit?'· cached':'· 12 in / 29 out'}</small></div></div>
+            <div className="stat"><div className="k">Time to first token</div><div className="v">{done?ttft:0}<small>ms</small></div></div>
+            <div className="stat"><div className="k">Total</div><div className="v">{done?total:0}<small>ms</small></div></div>
+          </div>
+
+          <div className="traceid">
+            <span>trace · <span className="id">{traceId}</span></span>
+            <a href="#" onClick={e=>e.preventDefault()}>Open full trace →</a>
+          </div>
+        </div>
+      </div>
+
+      {/* ── Celebration ── */}
+      <div className={"celebrate"+(celebrate?' show':'')} ref={el=>{ if(el&&celebrate&&!REDUCED) spawnSparks(el); }}>
+        {hit ? (<>
+          <div className="title">And that one was free.</div>
+          <div className="sub">Same question, zero provider spend, answered in 3ms. That's the semantic cache — at scale, this is where your bill shrinks.</div>
+        </>) : (<>
+          <div className="title">That's your first request through the gateway.</div>
+          <div className="sub">One trace down. From here the router keeps score on every call — it only gets sharper about which model to pick. And the answer you just got? It's cached — send it again and watch.</div>
+        </>)}
+      </div>
+
+      {done && (
+        <div className="replay">
+          <button onClick={run}>Send another →</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// restrained aurora-toned spark bloom (once)
+function spawnSparks(host){
+  if(host.dataset.sparked) return; host.dataset.sparked='1';
+  const colors=['#4FDDB8','#74C7FF','#A177FF','#FF9EC4','#5B6CFF'];
+  for(let i=0;i<14;i++){
+    const s=document.createElement('span'); s.className='spark';
+    s.style.background=colors[i%colors.length];
+    host.appendChild(s);
+    const ang=(Math.PI*2*i)/14 + Math.random()*0.5;
+    const dist=40+Math.random()*70;
+    const dx=Math.cos(ang)*dist, dy=Math.sin(ang)*dist*0.6;
+    s.animate([
+      {transform:'translate(0,0) scale(1)',opacity:1},
+      {transform:`translate(${dx}px,${dy}px) scale(0)`,opacity:0}
+    ],{duration:900+Math.random()*400,easing:'cubic-bezier(.2,.7,.3,1)',delay:i*14,fill:'forwards'});
+  }
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>

@@ -14,8 +14,8 @@ export default function ControlRouting() {
   if (q.isLoading || !q.data) return <div className="h-40" aria-busy="true" />;
   const entries = q.data.routing;
 
-  const strategy = entries.find((e) => e.key === "illg.routing.default-strategy");
-  const groups = entries.filter((e) => e.key.startsWith("illg.routing.groups."));
+  const strategy = entries.find((e) => e.key === "pointsman.routing.default-strategy");
+  const groups = entries.filter((e) => e.key.startsWith("pointsman.routing.groups."));
   const rest = entries.filter((e) => e !== strategy && !groups.includes(e));
 
   return (
@@ -57,7 +57,7 @@ export default function ControlRouting() {
 
 function GroupRow({ entry }: { entry: ConfigEntry }) {
   const g = entry.value as GroupValue;
-  const name = entry.key.replace("illg.routing.groups.", "");
+  const name = entry.key.replace("pointsman.routing.groups.", "");
   return (
     <tr>
       <Td>

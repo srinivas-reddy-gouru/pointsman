@@ -1,0 +1,464 @@
+package dev.pointsman.gateway.identity;
+
+import dev.pointsman.gateway.identity.KeyKind;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.pointsman.gateway.identity.IdentityAdminService.IssuedKey;
+import dev.pointsman.gateway.identity.IdentityAdminService.KeySpec;
+import dev.pointsman.gateway.identity.IdentityAdminService.LimitSpec;
+import dev.pointsman.gateway.tenancy.AdminException;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
+import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+import org.springframework.test.context.transaction.TestTransaction;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * {@link IdentityAdminService} on a <b>real Postgres</b> (the identity chain uses JSONB/array columns): the
+ * org→app→user→key CRUD, D3 chain integrity at write time, and — the point of the whole prerequisite — a
+ * freshly issued key resolving through {@link IdentityResolver} to the expected bundle.
+ */
+@DataJpaTest
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+@Testcontainers(disabledWithoutDocker = true)
+@org.springframework.context.annotation.Import(dev.pointsman.gateway.testsupport.CounterStorePresentConfig.class)
+class IdentityAdminServiceTest {
+
+    @Container
+    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16");
+
+    @DynamicPropertySource
+    static void datasource(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+        registry.add("spring.datasource.username", POSTGRES::getUsername);
+        registry.add("spring.datasource.password", POSTGRES::getPassword);
+        registry.add("spring.datasource.driver-class-name", () -> "org.postgresql.Driver");
+        registry.add("spring.jpa.hibernate.ddl-auto", () -> "create-drop");
+        registry.add("spring.jpa.database-platform", () -> "org.hibernate.dialect.PostgreSQLDialect");
+        registry.add("spring.jpa.properties.hibernate.type.preferred_instant_jdbc_type",
+                () -> "TIMESTAMP_WITH_TIMEZONE");
+        registry.add("spring.flyway.enabled", () -> "false");
+    }
+
+    @Autowired OrganizationRepository orgs;
+    @Autowired AppRepository apps;
+    @Autowired UserRepository users;
+    @Autowired ApiKeyRepository apiKeys;
+    @Autowired dev.pointsman.gateway.tenancy.UsageEventRepository usageEvents;
+    @Autowired dev.pointsman.gateway.tenancy.AdminAuditEventRepository auditEvents;
+    @Autowired dev.pointsman.gateway.core.store.LimitRuleRepository limitRules;
+    @Autowired dev.pointsman.gateway.tenancy.AdminAccountRepository adminAccounts;
+    @Autowired javax.sql.DataSource dataSource;
+
+    private final ApiKeyFactory keyFactory = new ApiKeyFactory("test-pepper", new KeyFormat("test"));
+    private IdentityAdminService admin;
+    private RecordingInvalidator recording;
+
+    /** Captures which hashes the service invalidates, without Redis (methods overridden, never touch it). */
+    private static final class RecordingInvalidator extends IdentityInvalidator {
+        final List<String> hashes = new ArrayList<>();
+
+        RecordingInvalidator() {
+            super(null);
+        }
+
+        @Override
+        public void invalidate(String keyHash) {
+            hashes.add(keyHash);
+        }
+
+        @Override
+        public void invalidateAll(List<String> keyHashes) {
+            hashes.addAll(keyHashes);
+        }
+    }
+
+    @BeforeEach
+    void setUp() {
+        recording = new RecordingInvalidator();
+        admin = new IdentityAdminService(orgs, apps, users, apiKeys, keyFactory, usageEvents,
+                new dev.pointsman.gateway.tenancy.AdminAuditor(auditEvents), Optional.of(recording),
+                freshResolver(),
+                org.mockito.Mockito.mock(dev.pointsman.gateway.registry.ModelRegistry.class),
+                new EffectiveAllowSetCalculator(true),
+                new LimitClamp(orgs, apps, users, new dev.pointsman.gateway.ratelimit.RateLimitProperties(),
+                        limitRules),
+                new dev.pointsman.gateway.retention.RetentionService(
+                        org.mockito.Mockito.mock(org.springframework.jdbc.core.JdbcTemplate.class),
+                        new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
+                        new dev.pointsman.gateway.ratelimit.RateLimitProperties(),
+                        365, 730, 30, 10_000, false, 365, 90, 90, 3650, 30),
+                new dev.pointsman.gateway.core.store.CoreProjector(
+                        new org.springframework.jdbc.core.JdbcTemplate(dataSource)),
+                new dev.pointsman.gateway.core.store.LimitRuleSnapshot(limitRules),
+                limitRules, adminAccounts,
+                dev.pointsman.gateway.identity.LimitWriteGuard.enforcerPresent());
+    }
+
+    private IdentityResolver freshResolver() {
+        // A fresh resolver has a cold L1, so it reads the current DB row rather than a cached bundle.
+        return new IdentityResolver(apiKeys, orgs, apps, users, adminAccounts, keyFactory,
+                Optional.empty(), new ObjectMapper(), 50_000L, 10L, 3L, 60L, 5L, 0.2);
+    }
+
+    @Test
+    void issuesAKeyDownTheChainAndResolvesItToABundle() {
+        Organization org = admin.createOrganization("acme", new LimitSpec(1000, 100_000, null, 10, null));
+        App app = admin.createApp(org.getId(), "web", LimitSpec.NONE);
+        User user = admin.createUser(org.getId(), app.getId(), "u@acme.com",
+                new LimitSpec(50, null, null, null, null));
+
+        IssuedKey issued = admin.issueKey(new KeySpec(null, user.getId(), null, null, new LimitSpec(10, null, null, null, null), List.of("gpt-4o-mini"), null, KeyKind.SERVICE, null));
+
+        // D3: the key row carries the validated chain, copied from the user (org + app filled in).
+        ApiKey saved = apiKeys.findById(issued.key().getId()).orElseThrow();
+        assertThat(saved.getUserId()).isEqualTo(user.getId());
+        assertThat(saved.getAppId()).isEqualTo(app.getId());
+        assertThat(saved.getOrgId()).isEqualTo(org.getId());
+
+        // The resolver reads the same row → a bundle carrying every level's limits + the allow-list.
+        IdentityBundle bundle = freshResolver().resolve(issued.rawKey()).orElseThrow();
+        assertThat(bundle.active()).isTrue();
+        assertThat(bundle.orgId()).isEqualTo(org.getId());
+        assertThat(bundle.userId()).isEqualTo(user.getId());
+        // limits live as RULES now - same numbers, read from the only source
+        assertThat(limitRules.findById(dev.pointsman.gateway.core.store.Derivation.limitRuleId("key", "rpm", issued.key().getId())).orElseThrow().toDomain().budget().intValue()).isEqualTo(10);      // key override
+        assertThat(limitRules.findById(dev.pointsman.gateway.core.store.Derivation.limitRuleId("user", "rpm", user.getId())).orElseThrow().toDomain().budget().intValue()).isEqualTo(50);     // user limit
+        assertThat(limitRules.findById(dev.pointsman.gateway.core.store.Derivation.limitRuleId("org", "rpm", org.getId())).orElseThrow().toDomain().budget().intValue()).isEqualTo(1000);    // org limit
+        // Membership moved to the calculator (Spine ①); the bundle carries the POLICY: a populated
+        // list is the key level's EXPLICIT set (D-S2-2 semantics at issue time).
+        assertThat(bundle.keyAllow())
+                .isEqualTo(new AllowPolicy.Explicit(java.util.Set.of("gpt-4o-mini")));
+    }
+
+    @Test
+    void rejectsAKeyWhoseOrgContradictsItsUsersOrg() {
+        Organization org1 = admin.createOrganization("org1", LimitSpec.NONE);
+        Organization org2 = admin.createOrganization("org2", LimitSpec.NONE);
+        User user = admin.createUser(org1.getId(), null, "u@org1", LimitSpec.NONE);
+
+        assertThatThrownBy(() -> admin.issueKey(new KeySpec(null, user.getId(), null, org2.getId(), null, null, null, KeyKind.SERVICE, null)))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("Inconsistent identity chain");
+    }
+
+    @Test
+    void standaloneKeyHasAllNullParentsAndResolves() {
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, null, new LimitSpec(5, null, null, null, null), null, null, KeyKind.SERVICE, null));
+
+        ApiKey saved = apiKeys.findById(issued.key().getId()).orElseThrow();
+        assertThat(saved.getOrgId()).isNull();
+        assertThat(saved.getAppId()).isNull();
+        assertThat(saved.getUserId()).isNull();
+
+        IdentityBundle bundle = freshResolver().resolve(issued.rawKey()).orElseThrow();
+        assertThat(bundle.active()).isTrue();
+        assertThat(limitRules.findById(dev.pointsman.gateway.core.store.Derivation.limitRuleId("key", "rpm", issued.key().getId())).orElseThrow().toDomain().budget().intValue()).isEqualTo(5);
+        assertThat(bundle.keyAllow()).isEqualTo(AllowPolicy.inherit());   // no allow-list → INHERIT (all)
+    }
+
+    @Test
+    void revokedKeyIsNotUsable() {
+        Organization org = admin.createOrganization("acme", LimitSpec.NONE);
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, null, KeyKind.SERVICE, null));
+        assertThat(freshResolver().resolve(issued.rawKey()).orElseThrow().active()).isTrue();
+
+        admin.revokeKey(issued.key().getId());
+
+        assertThat(apiKeys.findById(issued.key().getId()).orElseThrow().getStatus()).isEqualTo(KeyStatus.REVOKED);
+        Optional<IdentityBundle> afterRevoke = freshResolver().resolve(issued.rawKey());
+        assertThat(afterRevoke.isEmpty() || !afterRevoke.get().active())
+                .as("revoked key must not be usable")
+                .isTrue();
+    }
+
+    // ── suspend / reactivate + invalidation fan-out ──────────────────────────────
+
+    @Test
+    void suspendAndReactivateOrganizationFlipTheResolvedBundle() {
+        Organization org = admin.createOrganization("flip-org", LimitSpec.NONE);
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, null, KeyKind.SERVICE, null));
+
+        admin.suspendOrganization(org.getId());
+        assertThat(freshResolver().resolve(issued.rawKey()).orElseThrow().active())
+                .as("suspended org → key inactive").isFalse();
+
+        admin.reactivateOrganization(org.getId());
+        assertThat(freshResolver().resolve(issued.rawKey()).orElseThrow().active())
+                .as("reactivated org → key active again").isTrue();
+    }
+
+    @Test
+    void suspendAndReactivateKeyFlipTheResolvedBundle() {
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, null, null, null, null, KeyKind.SERVICE, null));
+
+        admin.suspendKey(issued.key().getId());
+        assertThat(freshResolver().resolve(issued.rawKey()).orElseThrow().active()).isFalse();
+
+        admin.reactivateKey(issued.key().getId());
+        assertThat(freshResolver().resolve(issued.rawKey()).orElseThrow().active()).isTrue();
+    }
+
+    @Test
+    void aRevokedKeyCanNeverBeReactivated() {
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, null, null, null, null, KeyKind.SERVICE, null));
+        admin.revokeKey(issued.key().getId());
+
+        assertThatThrownBy(() -> admin.reactivateKey(issued.key().getId()))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("cannot reactivate a REVOKED key");
+    }
+
+    @Test
+    void parentMutationFansOutExactlyItsChildKeyHashesAfterCommit() {
+        // Chain org → app → user; one key issued via the USER (org_id arrives by D3 copy), one directly
+        // under the ORG, and one unrelated standalone key that must NOT be touched.
+        Organization org = admin.createOrganization("fanout-org", LimitSpec.NONE);
+        App app = admin.createApp(org.getId(), "fanout-app", LimitSpec.NONE);
+        User user = admin.createUser(null, app.getId(), "fan@x.com", LimitSpec.NONE);
+        IssuedKey viaUser = admin.issueKey(new KeySpec(null, user.getId(), null, null, null, null, null, KeyKind.SERVICE, null));
+        IssuedKey viaOrg = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, null, KeyKind.SERVICE, null));
+        IssuedKey unrelated = admin.issueKey(new KeySpec(null, null, null, null, null, null, null, KeyKind.SERVICE, null));
+
+        admin.suspendOrganization(org.getId());
+
+        // Deferred until commit: firing inside the tx would let a racing resolver re-cache the OLD row.
+        assertThat(recording.hashes).as("no invalidation before commit").isEmpty();
+        TestTransaction.flagForCommit();
+        TestTransaction.end();
+
+        // Exactly the org's two keys — the user-scoped one is enumerable only because D3 denormalized
+        // org_id onto its row — and not the unrelated key.
+        assertThat(recording.hashes).containsExactlyInAnyOrder(
+                viaUser.key().getKeyHash(), viaOrg.key().getKeyHash());
+        assertThat(recording.hashes).doesNotContain(unrelated.key().getKeyHash());
+    }
+
+    // ── rotation ─────────────────────────────────────────────────────────────────
+
+    @Test
+    void rotationCopiesTheChainLimitsModelsAndLabelAndGracesTheOldKey() {
+        Organization org = admin.createOrganization("rot-org", LimitSpec.NONE);
+        App app = admin.createApp(org.getId(), "rot-app", LimitSpec.NONE);
+        User user = admin.createUser(null, app.getId(), "rot@x.com", LimitSpec.NONE);
+        IssuedKey old = admin.issueKey(new KeySpec("rot-key", user.getId(), null, null, new LimitSpec(11, 2_000, new java.math.BigDecimal("3.50"), 2, null), List.of("gpt-4o-mini"), null, KeyKind.SERVICE, null));
+
+        IssuedKey fresh = admin.rotateKey(old.key().getId(), java.time.Duration.ofHours(1));
+
+        // The new key is a faithful copy: chain, limit overrides, models, label — but a NEW secret.
+        assertThat(fresh.rawKey()).isNotEqualTo(old.rawKey());
+        IdentityBundle bundle = freshResolver().resolve(fresh.rawKey()).orElseThrow();
+        assertThat(bundle.active()).isTrue();
+        assertThat(bundle.orgId()).isEqualTo(org.getId());
+        assertThat(bundle.appId()).isEqualTo(app.getId());
+        assertThat(bundle.userId()).isEqualTo(user.getId());
+        // V36: the OLD key is marked as the rotation's old half, pointing at its successor -
+        // and its bundle carries the window end, which the filter turns into the client warning.
+        IdentityBundle oldBundle = freshResolver().resolve(old.rawKey()).orElseThrow();
+        assertThat(oldBundle.rotationExpiresAt()).isNotNull();
+        assertThat(apiKeys.findById(old.key().getId()).orElseThrow().getRotatedTo())
+                .isEqualTo(fresh.key().getId());
+        // the rotation copied the old key's RULES to the fresh key - the same contract
+        assertThat(limitRules.findById(dev.pointsman.gateway.core.store.Derivation.limitRuleId("key", "rpm", fresh.key().getId())).orElseThrow().toDomain().budget().intValue()).isEqualTo(11);
+        assertThat(limitRules.findById(dev.pointsman.gateway.core.store.Derivation.limitRuleId("key", "tpm", fresh.key().getId())).orElseThrow().toDomain().budget().intValue()).isEqualTo(2000);
+        assertThat(limitRules.findById(dev.pointsman.gateway.core.store.Derivation.limitRuleId("key", "budget", fresh.key().getId())).orElseThrow().toDomain().budget()).isEqualByComparingTo("3.50");
+        assertThat(bundle.keyLimits().concurrency()).isEqualTo(2);
+        assertThat(bundle.keyAllow())
+                .isEqualTo(new AllowPolicy.Explicit(java.util.Set.of("gpt-4o-mini")));
+        assertThat(fresh.key().getLabel()).isEqualTo("rot-key");
+
+        // The old key still authenticates during the grace window (expiry set, not yet reached).
+        assertThat(freshResolver().resolve(old.rawKey()).orElseThrow().active()).isTrue();
+        java.time.Instant expiresAt = apiKeys.findById(old.key().getId()).orElseThrow().getExpiresAt();
+        assertThat(expiresAt).isAfter(java.time.Instant.now().plus(java.time.Duration.ofMinutes(55)));
+        assertThat(expiresAt).isBefore(java.time.Instant.now().plus(java.time.Duration.ofMinutes(65)));
+    }
+
+    @Test
+    void zeroGraceExpiresTheOldKeyImmediately() {
+        IssuedKey old = admin.issueKey(new KeySpec("zero-grace", null, null, null, null, null, null, KeyKind.SERVICE, null));
+        assertThat(freshResolver().resolve(old.rawKey()).orElseThrow().active()).isTrue();
+
+        admin.rotateKey(old.key().getId(), java.time.Duration.ZERO);
+
+        // grace = 0 → expires_at = now → inactive on the very next resolve (no sleeping needed).
+        assertThat(freshResolver().resolve(old.rawKey()).orElseThrow().active()).isFalse();
+    }
+
+    @Test
+    void onlyActiveKeysRotate() {
+        IssuedKey revoked = admin.issueKey(new KeySpec("r1", null, null, null, null, null, null, KeyKind.SERVICE, null));
+        admin.revokeKey(revoked.key().getId());
+        assertThatThrownBy(() -> admin.rotateKey(revoked.key().getId(), java.time.Duration.ofHours(1)))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("cannot rotate a REVOKED key");
+
+        IssuedKey suspended = admin.issueKey(new KeySpec("r2", null, null, null, null, null, null, KeyKind.SERVICE, null));
+        admin.suspendKey(suspended.key().getId());
+        assertThatThrownBy(() -> admin.rotateKey(suspended.key().getId(), java.time.Duration.ofHours(1)))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("cannot rotate a SUSPENDED key");
+    }
+
+    @Test
+    void rotationWritesTwoLinkedAuditRows() {
+        IssuedKey old = admin.issueKey(new KeySpec("audit-rot", null, null, null, null, null, null, KeyKind.SERVICE, null));
+        IssuedKey fresh = admin.rotateKey(old.key().getId(), java.time.Duration.ofHours(2));
+
+        TestTransaction.flagForCommit();
+        TestTransaction.end();
+
+        String oldId = old.key().getId().toString();
+        String newId = fresh.key().getId().toString();
+        var rows = auditEvents.findAll();
+        var issueRow = rows.stream().filter(e -> e.getAction().equals("key.issue")
+                && newId.equals(e.getTargetId())).findFirst().orElseThrow();
+        assertThat(issueRow.getDetail()).containsEntry("rotated_from", oldId);   // linked →
+        var rotateRow = rows.stream().filter(e -> e.getAction().equals("key.rotate")
+                && oldId.equals(e.getTargetId())).findFirst().orElseThrow();
+        assertThat(rotateRow.getDetail()).containsEntry("rotated_to", newId);    // ← linked
+        assertThat(rotateRow.getDetail()).containsKey("grace_expires_at");
+    }
+
+    // ── audit trail ──────────────────────────────────────────────────────────────
+
+    @Test
+    void everyMutationTypeWritesTheExpectedAuditRow() {
+        Organization org = admin.createOrganization("audit-org", LimitSpec.NONE);
+        App app = admin.createApp(org.getId(), "audit-app", LimitSpec.NONE);
+        User user = admin.createUser(null, app.getId(), "audit@x.com", LimitSpec.NONE);
+        IssuedKey key = admin.issueKey(new KeySpec("audit-key", user.getId(), null, null, null, null, null, KeyKind.SERVICE, null));
+        admin.suspendOrganization(org.getId());
+        admin.reactivateOrganization(org.getId());
+        admin.updateKeyLimits(key.key().getId(), new LimitSpec(9, null, null, null, null));
+        admin.revokeKey(key.key().getId());
+
+        TestTransaction.flagForCommit();
+        TestTransaction.end();
+
+        // Other committed tests share this container — scope every assertion to THIS test's ids.
+        String keyId = key.key().getId().toString();
+        String orgId = org.getId().toString();
+        var rows = auditEvents.findAll();
+        assertThat(rows.stream().filter(e -> keyId.equals(e.getTargetId()))
+                .map(dev.pointsman.gateway.tenancy.AdminAuditEvent::getAction))
+                .contains("key.issue", "key.update_limits", "key.revoke");
+        assertThat(rows.stream().filter(e -> orgId.equals(e.getTargetId()))
+                .map(dev.pointsman.gateway.tenancy.AdminAuditEvent::getAction))
+                .contains("org.create", "org.suspend", "org.reactivate");
+        assertThat(rows.stream().map(dev.pointsman.gateway.tenancy.AdminAuditEvent::getAction))
+                .contains("app.create", "user.create");
+
+        var issueRow = rows.stream()
+                .filter(e -> e.getAction().equals("key.issue") && keyId.equals(e.getTargetId()))
+                .findFirst().orElseThrow();
+        assertThat(issueRow.getTargetType()).isEqualTo("API_KEY");
+        assertThat(issueRow.getActor()).isEqualTo("system");   // no SecurityContext in this test
+        assertThat(issueRow.getDetail()).containsEntry("label", "audit-key");
+        // One real transition = one row (a same-state call early-returns before the audit).
+        long suspendRows = rows.stream()
+                .filter(e -> e.getAction().equals("org.suspend") && orgId.equals(e.getTargetId())).count();
+        assertThat(suspendRows).isEqualTo(1);
+    }
+
+    @Test
+    void aRolledBackMutationLeavesNoAuditRow() {
+        // The audit write joins the mutation's transaction (deliberately the OPPOSITE of the
+        // invalidator's after-commit timing): commit ⇒ both, rollback ⇒ neither.
+        Organization org = admin.createOrganization("rollback-org", LimitSpec.NONE);
+        admin.suspendOrganization(org.getId());
+        String orgId = org.getId().toString();
+
+        // In-transaction the rows are visible…
+        assertThat(auditEvents.findAll())
+                .filteredOn(e -> orgId.equals(e.getTargetId()))
+                .extracting(dev.pointsman.gateway.tenancy.AdminAuditEvent::getAction)
+                .contains("org.create", "org.suspend");
+
+        // …then the transaction ROLLS BACK (TestTransaction.end() without flagForCommit).
+        TestTransaction.end();
+        TestTransaction.start();
+
+        assertThat(auditEvents.findAll())
+                .filteredOn(e -> orgId.equals(e.getTargetId()))
+                .as("a rolled-back mutation must leave no audit evidence")
+                .isEmpty();
+    }
+
+    @Test
+    void keyMutationInvalidatesOnlyItsOwnHashAfterCommit() {
+        Organization org = admin.createOrganization("one-key-org", LimitSpec.NONE);
+        IssuedKey target = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, null, KeyKind.SERVICE, null));
+        IssuedKey sibling = admin.issueKey(new KeySpec(null, null, null, org.getId(), null, null, null, KeyKind.SERVICE, null));
+
+        admin.updateKeyLimits(target.key().getId(), new LimitSpec(99, null, null, null, null));
+
+        TestTransaction.flagForCommit();
+        TestTransaction.end();
+
+        // A key-level change is not a fan-out: its own hash only, never the sibling under the same org.
+        assertThat(recording.hashes).containsExactly(target.key().getKeyHash());
+        assertThat(limitRules.findById(dev.pointsman.gateway.core.store.Derivation.limitRuleId("key", "rpm", target.key().getId())).orElseThrow().toDomain().budget().intValue()).isEqualTo(99);
+    }
+
+    // ── Spine ① allow-policy writes (REQ-S2-04 / REQ-S2-09 / REQ-S2-10) ────────
+
+    @Test
+    void anExplicitEmptyAllowListIsRefusedAtEveryLevel() {
+        // REQ-S2-04: no code path may read ∅ as ∞ — the ambiguous write is impossible to author.
+        Organization org = admin.createOrganization("empty-allow-org", LimitSpec.NONE);
+        for (List<String> empty : java.util.Arrays.<List<String>>asList(List.of(), null)) {
+            assertThatThrownBy(() -> admin.updateAllowPolicy(IdentityAdminService.Level.ORG,
+                    org.getId(), AllowPolicyKind.EXPLICIT, empty))
+                    .isInstanceOf(AdminException.class)
+                    .hasMessageContaining("allowlist_empty_invalid");
+        }
+        // INHERIT is the way to say "no restriction here" — and it clears the stored set.
+        admin.updateAllowPolicy(IdentityAdminService.Level.ORG, org.getId(),
+                AllowPolicyKind.INHERIT, null);
+        Organization reread = orgs.findById(org.getId()).orElseThrow();
+        assertThat(reread.getAllowPolicy()).isEqualTo(AllowPolicyKind.INHERIT);
+        assertThat(reread.getAllowedModels()).isNull();
+    }
+
+    @Test
+    void aGrantShadowedByTheLevelAboveWarnsButWrites() {
+        // REQ-S2-09: hygiene, not rejection — the write lands, the warning names the shadowing
+        // level, and the fan-out invalidation covers the user's keys (REQ-S2-10).
+        Organization org = admin.createOrganization("shadow-org", LimitSpec.NONE);
+        admin.updateAllowPolicy(IdentityAdminService.Level.ORG, org.getId(),
+                AllowPolicyKind.EXPLICIT, List.of("m-allowed"));
+        User user = admin.createUser(org.getId(), null, "shadowed@t.io", LimitSpec.NONE);
+        IssuedKey key = admin.issueKey(new KeySpec(null, user.getId(), null, null, null, null, null, KeyKind.SERVICE, null));
+        recording.hashes.clear();
+
+        var write = admin.updateAllowPolicy(IdentityAdminService.Level.USER, user.getId(),
+                AllowPolicyKind.EXPLICIT, List.of("m-allowed", "m-shadowed"));
+
+        assertThat(write.warnings()).anySatisfy(w -> assertThat(w)
+                .contains("shadowed_grant_warning")
+                .contains("m-shadowed")
+                .contains("org"));
+        assertThat(users.findById(user.getId()).orElseThrow().getAllowedModels())
+                .containsExactly("m-allowed", "m-shadowed");   // stored verbatim (rows never edited)
+
+        TestTransaction.flagForCommit();
+        TestTransaction.end();
+        assertThat(recording.hashes).contains(key.key().getKeyHash());
+    }
+}

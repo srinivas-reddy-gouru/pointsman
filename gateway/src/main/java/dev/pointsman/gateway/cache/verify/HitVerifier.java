@@ -1,0 +1,35 @@
+package dev.pointsman.gateway.cache.verify;
+
+import dev.pointsman.gateway.cache.content.ContentPart;
+import dev.pointsman.gateway.cache.index.VectorIndex;
+
+/**
+ * Secondary acceptance check applied to an L2 candidate <em>after</em> it clears the cosine
+ * threshold — the "verification / reranking" stage of two-stage retrieval. Cosine recall is
+ * permissive; a verifier raises precision by rejecting candidates that are close in embedding space
+ * but not actually equivalent to the query (the classic semantic-cache false-positive).
+ *
+ * <p>Pluggable like the other cache seams and selected by {@code pointsman.cache.verification}:
+ * {@code none} (accept everything — pure threshold, today's behaviour) or {@code lexical}
+ * ({@link LexicalOverlapHitVerifier}). Future verifiers (cross-encoder, LLM-as-judge) slot in here
+ * without touching {@code SemanticCache}.
+ */
+public interface HitVerifier {
+
+    /**
+     * @param queryPart the part being looked up (carries the query text for text modalities)
+     * @param hit       a candidate already at/above the cosine threshold; {@code hit.metadata()}
+     *                  carries whatever {@link #requiresQueryText()} caused to be stored
+     * @return {@code true} to accept the candidate as a real hit, {@code false} to reject it
+     */
+    boolean accept(ContentPart queryPart, VectorIndex.VectorHit hit);
+
+    /**
+     * Whether this verifier needs the original query text persisted alongside each vector (under the
+     * {@code "q"} metadata key) to do its check. Default {@code false} so nothing extra is stored —
+     * which also keeps prompts out of the cache index unless verification is explicitly enabled.
+     */
+    default boolean requiresQueryText() {
+        return false;
+    }
+}

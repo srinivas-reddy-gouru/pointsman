@@ -1,6 +1,6 @@
 spring:
   application:
-    name: intelligent-llm-gateway
+    name: pointsman
   threads:
     virtual:
       enabled: true   # Java 21 virtual threads — makes blocking provider HTTP calls cheap
@@ -19,7 +19,7 @@ spring:
       - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
 
   datasource:
-    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5433}/${POSTGRES_DB:intelligent_gateway}
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5433}/${POSTGRES_DB:pointsman}
     username: ${POSTGRES_USER:postgres}
     password: ${POSTGRES_PASSWORD:postgres}
     driver-class-name: org.postgresql.Driver
@@ -56,7 +56,7 @@ spring:
       observations:
         # Pinned FALSE deliberately — do not flip these. Spring AI's own content handlers log the
         # FULL prompt/completion with no length cap. The governed knob is
-        # illg.observability.otel.capture-content, which logs the same content trace-correlated
+        # pointsman.observability.otel.capture-content, which logs the same content trace-correlated
         # but BYTE-CAPPED (see OtelTracingConfig). One flag, one capped path, for all signals.
         log-prompt: false
         log-completion: false
@@ -128,7 +128,7 @@ management:
           CIRCUIT_HALF_OPEN: 200
     env:
       post:
-        enabled: true   # allow POST /actuator/env to set illg.cache.modalities.*.threshold live
+        enabled: true   # allow POST /actuator/env to set pointsman.cache.modalities.*.threshold live
   prometheus:
     metrics:
       export:
@@ -151,12 +151,12 @@ management:
   # BatchSpanProcessor (span creation stays in-memory on the hot path; durability happens on the
   # batch thread — never SimpleSpanProcessor in main code), W3C traceparent propagation (an inbound
   # traceparent nests our tree inside the caller's trace; absent ⇒ we are the root), and the OTLP
-  # exporter. management.tracing.enabled mirrors illg.observability.otel.enabled: OFF removes
+  # exporter. management.tracing.enabled mirrors pointsman.observability.otel.enabled: OFF removes
   # every exporter and all propagation (no OTLP connection, ever). Boot 3.5 deliberately keeps the
-  # Tracer machinery alive when disabled, so the gateway's own seams take the illg flag DIRECTLY
+  # Tracer machinery alive when disabled, so the gateway's own seams take the pointsman flag DIRECTLY
   # (GatewayTracing): off means null-checks at every seam, not sampled-out spans.
   tracing:
-    enabled: ${illg.observability.otel.enabled}
+    enabled: ${pointsman.observability.otel.enabled}
     sampling:
       # Parent-based head sampling. 1.0 for dev/demo (every trace visible). Production either
       # lowers this (e.g. 0.1) or keeps 1.0 and tail-samples at the OTel collector — the collector
@@ -168,7 +168,7 @@ management:
     # ── OTLP LOGS (the third signal; OtlpLogExportConfig attaches the logback bridge) ──
     # Same collector, same absence story as tracing: collector-absent degrades to a bounded
     # per-batch WARN, never blocks (BatchLogRecordProcessor drops on overflow). The export is
-    # gated by illg.observability.otel.enabled — OFF (the test profile) means the appender is
+    # gated by pointsman.observability.otel.enabled — OFF (the test profile) means the appender is
     # never attached and this endpoint is never dialed. Console logging is untouched.
     logging:
       endpoint: ${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:http://localhost:4318/v1/logs}
@@ -178,7 +178,7 @@ management:
       # we emit instead of chasing latest: the gen_ai.* attribute set as implemented by Spring AI
       # 1.1.0, whose shape matches opentelemetry-semconv 1.32.0 (the classpath pin). When gen_ai
       # stabilizes, migration is governed by OTEL_SEMCONV_STABILITY_OPT_IN (docs/observability-model.md).
-      illg.semconv.gen_ai: "spring-ai-1.1.0 (shape: opentelemetry-semconv 1.32.0, Development)"
+      pointsman.semconv.gen_ai: "spring-ai-1.1.0 (shape: opentelemetry-semconv 1.32.0, Development)"
 
 logging:
   pattern:
@@ -187,11 +187,11 @@ logging:
     # human-friendly correlation id alongside.
     console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level [%X{requestId}] [%X{tenantId}] [%X{traceId}/%X{spanId}] %logger{36} - %msg%n"
   level:
-    io.illg.gateway: DEBUG
+    dev.pointsman.gateway: DEBUG
     org.springframework.ai: INFO
 
 # Policy service configuration
-illg:
+pointsman:
   policy:
     base-url: ${POLICY_SERVICE_URL:http://localhost:8081}
     timeout-ms: 50
@@ -253,11 +253,11 @@ illg:
     # under a new one. That is by design (a database dump alone must not verify guesses offline)
     # and there is deliberately no rotation machinery in v0.1: treat this value like the database
     # password - set once, back up, never casually change.
-    pepper: ${ILLG_AUTH_PEPPER:}
-    # The environment segment minted into every key (illg_<env>_...). A key presented to a
+    pepper: ${POINTSMAN_AUTH_PEPPER:}
+    # The environment segment minted into every key (pointsman_<env>_...). A key presented to a
     # gateway of a DIFFERENT environment is refused outright with a message naming both sides.
     # Default 'test' so a production deployment must declare itself 'live' deliberately.
-    key-environment: ${ILLG_KEY_ENVIRONMENT:test}
+    key-environment: ${POINTSMAN_KEY_ENVIRONMENT:test}
     # How often a busy key's last_used_at is written: once per window, per instance - NOT per
     # request (a hot row for a fact nobody needs to the second). The stored value lags true
     # last use by up to one window; it answers "which keys has nobody touched in months",
@@ -273,7 +273,7 @@ illg:
     # All fields optional (absent = no limit). Ignored when require-virtual-key=true.
     # default-key:
     #   budget-usd: 200
-    #   # budget-reset was removed in V21 — the engine budget window is global (illg.ratelimit.budget-window-millis)
+    #   # budget-reset was removed in V21 — the engine budget window is global (pointsman.ratelimit.budget-window-millis)
     #   rate-limit-rpm: 600
     #   rate-limit-tpm: 200000
     #   allowed-models: []          # empty = all models
@@ -282,8 +282,8 @@ illg:
     # never overwrites. Credentials come from the environment (invariant #5); never commit them.
     # Leave both blank (the default) in dev/test: no admin is seeded and a warning is logged.
     bootstrap:
-      username: ${ILLG_ADMIN_USERNAME:}
-      password: ${ILLG_ADMIN_PASSWORD:}
+      username: ${POINTSMAN_ADMIN_USERNAME:}
+      password: ${POINTSMAN_ADMIN_PASSWORD:}
 
   # ── Resolution + lifecycle policy (Pipeline Spine ① — docs/request-pipeline-design.md §5) ──
   # Every knob has a stated failure mode it exists for. Per-key overrides of all three live on
@@ -423,7 +423,7 @@ illg:
     allow-nondeterministic-semantic: false   # legacy flag; superseded by temperature-mode (true ⇒ full)
 
     # How the cache treats temperature > 0 (non-deterministic sampling). Hot-reloadable via
-    # POST /actuator/env (illg.cache.temperature-mode) and overridable per request with the
+    # POST /actuator/env (pointsman.cache.temperature-mode) and overridable per request with the
     # X-Cache-Temperature-Mode header. See docs/semantic-cache.md §3.4 / docs/semantic-cache-audit.md.
     #   exact-only    → default. Exact (L1) repeats still hit at any temperature; the semantic (L2)
     #                   paraphrase layer is skipped for temperature > 0 (conservative).

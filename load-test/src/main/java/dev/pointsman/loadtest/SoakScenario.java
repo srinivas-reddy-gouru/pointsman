@@ -1,0 +1,501 @@
+package dev.pointsman.loadtest;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lettuce.core.RedisClient;
+import io.lettuce.core.api.sync.RedisCommands;
+import org.HdrHistogram.Histogram;
+
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Scenario 1 — steady-state soak. Open-loop fixed-arrival-rate load through the FULL path
+ * (auth → guardrails → cache(miss+store) → admit → provider → reconcile → usage-write), two gateway
+ * instances round-robin, HdrHistogram latencies, prometheus polling for heap/GC/Hikari.
+ *
+ * <p>Verdicts, per the review's tightenings:
+ * <ul>
+ *   <li><b>Heap keys off the post-GC floor</b>: jcmd GC.run at warmup end and at soak end; the
+ *       settled floors are compared (a rising trough = leak; rising sawtooth alone = churn). The
+ *       raw slope is recorded too, but the floor is the verdict.</li>
+ *   <li><b>Counter exactness drains first</b>: the usage write is async and reconcile is
+ *       post-response, so the harness stops load, then polls usage_events until the count is stable
+ *       for {@code DRAIN_STABLE_SECONDS}, then asserts exact equality — with a loud timeout,
+ *       because non-convergence would be a real dropped-write bug.</li>
+ * </ul>
+ *
+ * HTTP-only: no test hooks in gateway code. Config via env (defaults in parens).
+ */
+public final class SoakScenario {
+
+    // ── knobs ──
+    static final String GATEWAY_A = env("GATEWAY_A", "http://localhost:8080");
+    static final String GATEWAY_B = env("GATEWAY_B", "http://localhost:8081");
+    static final int    RPS         = Integer.parseInt(env("RPS", "100"));
+    static final int    WARMUP_MIN  = Integer.parseInt(env("WARMUP_MIN", "2"));
+    static final int    SOAK_MIN    = Integer.parseInt(env("SOAK_MIN", "13"));
+    static final int    REPEAT_PCT  = Integer.parseInt(env("REPEAT_PCT", "0"));   // 0 → exactness stays exact
+    static final String PG_URL      = env("PG_URL", "jdbc:postgresql://localhost:5434/pointsman"
+            + "?connectTimeout=10&socketTimeout=30&loginTimeout=10");   // a strangled PG must not hang main
+    static final String REDIS_URI   = env("REDIS_URI", "redis://localhost:6380");
+    static final String ADMIN_USER  = env("ADMIN_USER", "loadadmin");
+    static final String ADMIN_PASS  = env("ADMIN_PASS", "loadpass123");
+    static final Path   PIDS_FILE   = Path.of(env("PIDS_FILE", ".gateway-pids"));
+    static final Path   BASELINE_MD = Path.of(env("BASELINE_MD", "../docs/perf-baseline.md"));
+    static final int    DRAIN_STABLE_SECONDS  = 10;
+    static final int    DRAIN_TIMEOUT_SECONDS = 120;
+
+    // Provider stub arithmetic (wiremock/mappings/chat-completions.json): 25 in / 50 out per call.
+    static final BigDecimal COST_PER_CALL = new BigDecimal("0.0002").multiply(BigDecimal.valueOf(25))
+            .add(new BigDecimal("0.0006").multiply(BigDecimal.valueOf(50)))
+            .divide(BigDecimal.valueOf(1000), 6, RoundingMode.HALF_UP);   // = 0.000035 USD
+
+    static final ObjectMapper JSON = new ObjectMapper();
+    static final HttpClient HTTP = HttpClient.newBuilder()
+            .executor(Executors.newVirtualThreadPerTaskExecutor())
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
+
+    // ── run state ──
+    static volatile String apiKey;
+    static final Histogram latencies = new Histogram(TimeUnit.MINUTES.toMicros(2), 3);
+    static final Map<Integer, AtomicLong> statusCounts = new ConcurrentHashMap<>();
+    static final Map<String, AtomicLong> cacheHeaderCounts = new ConcurrentHashMap<>();
+    static final AtomicLong inFlight = new AtomicLong();
+    static final List<String> promSeries = new ArrayList<>();   // csv rows, synchronized adds
+
+    public static void main(String[] args) throws Exception {
+        log("soak config: RPS=%d warmup=%dmin soak=%dmin repeat=%d%%".formatted(RPS, WARMUP_MIN, SOAK_MIN, REPEAT_PCT));
+        waitForHealth(GATEWAY_A); waitForHealth(GATEWAY_B);
+        setUpIdentityAndRegistry();
+
+        ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
+        poller.scheduleAtFixedRate(SoakScenario::pollPrometheus, 0, 15, TimeUnit.SECONDS);
+        ExecutorService vthreads = Executors.newVirtualThreadPerTaskExecutor();
+        AtomicLong sent = new AtomicLong();
+        long periodNanos = 1_000_000_000L / RPS;
+
+        // ── warmup phase (its own ticker; everything it produces is later subtracted as a baseline) ──
+        log("warmup %d min…".formatted(WARMUP_MIN));
+        ScheduledExecutorService warmupTicker = Executors.newSingleThreadScheduledExecutor();
+        warmupTicker.scheduleAtFixedRate(() -> vthreads.submit(() -> fire(sent.incrementAndGet(), false)),
+                0, periodNanos, TimeUnit.NANOSECONDS);
+        Thread.sleep(Duration.ofMinutes(WARMUP_MIN));
+        warmupTicker.shutdownNow();
+        quiesceInFlight();
+        drainUntilStable();                                     // settle async writers before baselining
+        long warmupFloorA = settledPostGcHeap(GATEWAY_A);       // tightening #1: the trough, forced,
+        long warmupFloorB = settledPostGcHeap(GATEWAY_B);       // sampled with zero load in flight
+        LedgerSnapshot baseline = ledgerSnapshot();
+        log("post-GC floor after warmup: A=%s B=%s; ledger baseline rows=%d".formatted(
+                mb(warmupFloorA), mb(warmupFloorB), baseline.rows()));
+
+        // ── measured soak (fresh ticker; exactness asserts DELTAS against the baseline) ──
+        synchronized (latencies) { latencies.reset(); }
+        statusCounts.clear(); cacheHeaderCounts.clear();
+        Instant soakStart = Instant.now();
+        log("soak %d min…".formatted(SOAK_MIN));
+        ScheduledExecutorService soakTicker = Executors.newSingleThreadScheduledExecutor();
+        // Every request FIRED by the soak ticker is recorded — including ones that complete after the
+        // window closes (we quiesce before reading counts). Client tally and ledger delta then count
+        // the same population; a wall-clock recording flag leaks the in-flight tail.
+        soakTicker.scheduleAtFixedRate(() -> vthreads.submit(() -> fire(sent.incrementAndGet(), true)),
+                0, periodNanos, TimeUnit.NANOSECONDS);
+        Thread.sleep(Duration.ofMinutes(SOAK_MIN));
+        soakTicker.shutdownNow();
+        quiesceInFlight();
+        poller.shutdownNow();
+
+        // ── tightening #2: drain the async writers, THEN assert (deltas vs the warmup baseline) ──
+        long total2xx = statusCounts.entrySet().stream()
+                .filter(e -> e.getKey() >= 200 && e.getKey() < 300)
+                .mapToLong(e -> e.getValue().get()).sum();
+        DrainResult drain = drainUsageEvents();
+
+        long endFloorA = settledPostGcHeap(GATEWAY_A);
+        long endFloorB = settledPostGcHeap(GATEWAY_B);
+
+        Report r = new Report(soakStart, total2xx, drain, baseline, warmupFloorA, warmupFloorB, endFloorA, endFloorB);
+        r.print();
+        r.appendBaselineMd();
+        Files.write(Path.of("out/prom-series.csv"), promSeries, StandardCharsets.UTF_8);
+        vthreads.shutdownNow();
+        System.exit(r.pass ? 0 : 1);
+    }
+
+    // ── load ──
+    static void fire(long n, boolean record) {
+        boolean repeat = REPEAT_PCT > 0 && (n % 100) < REPEAT_PCT;
+        // Disjoint-by-construction corpus: under the HASHING embedder, templated prompts that differ
+        // only by a counter are lexically near-identical -> L2 semantic hits on almost every request
+        // (the smoke run proved it: p50 10ms, refunded zero-cost rows). Random-word prompts keep
+        // pairwise cosine far below the 0.92 threshold, so the measured path is the full one.
+        String content = repeat ? repeatPrompt(n % 50) : randomPrompt(n);
+        String body;
+        try {
+            body = JSON.writeValueAsString(Map.of(
+                    "model", "gpt-load",
+                    "messages", List.of(Map.of("role", "user", "content", content))));
+        } catch (IOException impossible) { throw new RuntimeException(impossible); }
+        String target = (n % 2 == 0 ? GATEWAY_A : GATEWAY_B) + "/v1/chat/completions";
+        HttpRequest req = HttpRequest.newBuilder(URI.create(target))
+                .timeout(Duration.ofSeconds(30))
+                .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + apiKey)
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build();
+        inFlight.incrementAndGet();
+        long start = System.nanoTime();
+        try {
+            HttpResponse<String> res = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
+            long micros = (System.nanoTime() - start) / 1_000;
+            if (record) {
+                synchronized (latencies) { latencies.recordValue(Math.min(micros, latencies.getHighestTrackableValue())); }
+                statusCounts.computeIfAbsent(res.statusCode(), k -> new AtomicLong()).incrementAndGet();
+                String xCache = res.headers().firstValue("X-Cache").orElse("(absent)");
+                cacheHeaderCounts.computeIfAbsent(xCache, k -> new AtomicLong()).incrementAndGet();
+            }
+        } catch (Exception e) {
+            if (record) statusCounts.computeIfAbsent(-1, k -> new AtomicLong()).incrementAndGet();
+        } finally {
+            inFlight.decrementAndGet();
+        }
+    }
+
+    static void quiesceInFlight() throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 60_000;
+        while (inFlight.get() > 0 && System.currentTimeMillis() < deadline) Thread.sleep(200);
+    }
+
+    /** Idempotent setup entry the sibling scenarios reuse. */
+    static void ensureSetup() throws Exception { setUpIdentityAndRegistry(); }
+
+    // ── setup (HTTP-only, exactly what an operator would do) ──
+    static void setUpIdentityAndRegistry() throws Exception {
+        String auth = "Basic " + Base64.getEncoder().encodeToString(
+                (ADMIN_USER + ":" + ADMIN_PASS).getBytes(StandardCharsets.UTF_8));
+        JsonNode org = postJson(GATEWAY_A + "/admin/organizations", auth,
+                Map.of("name", "load-org-" + System.currentTimeMillis(), "max_budget", 10_000), 201);
+        String orgId = org.get("id").asText();
+        JsonNode key = postJson(GATEWAY_A + "/admin/organizations/" + orgId + "/keys", auth,
+                Map.of("label", "soak", "budget_usd", 5_000,
+                       "rate_limit_rpm", 1_000_000, "rate_limit_tpm", 1_000_000_000), 201);
+        apiKey = key.get("key").asText();
+        // The registry becomes DB-truth (version ≥ 1) — the soak runs the snapshot path, not the
+        // seed. 409 = already registered by an earlier run against the same DB: fine, still DB-truth.
+        postJsonTolerating409(GATEWAY_A + "/admin/registry/models", auth, Map.ofEntries(
+                Map.entry("provider_name", "openai"),
+                Map.entry("model_id", "gpt-load"),
+                Map.entry("input_per1k", new BigDecimal("0.0002")),
+                Map.entry("output_per1k", new BigDecimal("0.0006")),
+                Map.entry("context_window", 128_000),
+                Map.entry("capabilities", Map.of()),
+                Map.entry("enabled", true)), 201);
+        log("setup done: org=%s key=%s… registry model gpt-load registered".formatted(orgId, apiKey.substring(0, 12)));
+        Thread.sleep(1_500);   // let the registry.changed publish reach both instances
+    }
+
+    // ── heap floors (tightening #1) ──
+    /** Force GC twice via jcmd on every gateway PID, settle, then read the summed heap gauge. */
+    static long settledPostGcHeap(String base) throws Exception {
+        for (String pid : Files.readAllLines(PIDS_FILE)) {
+            if (pid.isBlank()) continue;
+            for (int i = 0; i < 2; i++) {
+                Process jcmd = new ProcessBuilder("jcmd", pid.trim(), "GC.run").inheritIO().start();
+                if (!jcmd.waitFor(30, TimeUnit.SECONDS)) {   // an unresponsive JVM must not hang main
+                    jcmd.destroyForcibly();
+                    log("jcmd GC.run timed out for pid " + pid + " — target JVM unresponsive");
+                }
+            }
+        }
+        Thread.sleep(5_000);
+        return heapUsed(base);
+    }
+
+    static long heapUsed(String base) throws Exception {
+        String prom = get(base + "/actuator/prometheus");
+        long sum = 0;
+        for (String line : prom.split("\n")) {
+            if (line.startsWith("jvm_memory_used_bytes") && line.contains("area=\"heap\"")) {
+                sum += (long) Double.parseDouble(line.substring(line.lastIndexOf(' ') + 1));
+            }
+        }
+        return sum;
+    }
+
+    static void pollPrometheus() {
+        try {
+            for (String base : List.of(GATEWAY_A, GATEWAY_B)) {
+                String prom = get(base + "/actuator/prometheus");
+                long heap = 0; double gcCount = 0, gcMax = 0, hikariPending = 0, registryVersion = -9;
+                for (String line : prom.split("\n")) {
+                    String v = line.substring(line.lastIndexOf(' ') + 1);
+                    if (line.startsWith("jvm_memory_used_bytes") && line.contains("area=\"heap\"")) heap += (long) Double.parseDouble(v);
+                    else if (line.startsWith("jvm_gc_pause_seconds_count")) gcCount += Double.parseDouble(v);
+                    else if (line.startsWith("jvm_gc_pause_seconds_max")) gcMax = Math.max(gcMax, Double.parseDouble(v));
+                    else if (line.startsWith("hikaricp_connections_pending")) hikariPending = Math.max(hikariPending, Double.parseDouble(v));
+                    else if (line.startsWith("gateway_registry_version")) registryVersion = Double.parseDouble(v);
+                }
+                synchronized (promSeries) {
+                    promSeries.add("%d,%s,%d,%.0f,%.3f,%.0f,%.0f".formatted(
+                            System.currentTimeMillis(), base, heap, gcCount, gcMax, hikariPending, registryVersion));
+                }
+            }
+        } catch (Exception e) {
+            log("prometheus poll failed: " + e);
+        }
+    }
+
+    // ── drain-then-assert (tightening #2) ──
+    record LedgerSnapshot(long rows, BigDecimal costSum, long budgetKeyMicros) { }
+    record DrainResult(boolean converged, long seconds, LedgerSnapshot end) { }
+
+    static LedgerSnapshot ledgerSnapshot() throws Exception {
+        try (Connection pg = DriverManager.getConnection(PG_URL, "postgres", "postgres");
+             ResultSet rs = pg.createStatement().executeQuery(
+                     "select count(*), coalesce(sum(cost_usd), 0) from usage_events")) {
+            rs.next();
+            return new LedgerSnapshot(rs.getLong(1), rs.getBigDecimal(2), budgetKeyScopeMicros());
+        }
+    }
+
+    static DrainResult drainUsageEvents() throws Exception {
+        long start = System.currentTimeMillis();
+        boolean converged = drainUntilStable();
+        return new DrainResult(converged, (System.currentTimeMillis() - start) / 1000, ledgerSnapshot());
+    }
+
+    /** Polls usage_events until the row count is stable for DRAIN_STABLE_SECONDS. Loud on timeout. */
+    static boolean drainUntilStable() throws Exception {
+        try (Connection pg = DriverManager.getConnection(PG_URL, "postgres", "postgres")) {
+            long lastCount = -1, stableSince = System.currentTimeMillis(), start = stableSince;
+            while (true) {
+                long now = System.currentTimeMillis();
+                long count;
+                try (ResultSet rs = pg.createStatement().executeQuery("select count(*) from usage_events")) {
+                    rs.next(); count = rs.getLong(1);
+                }
+                if (count == lastCount) {
+                    if (now - stableSince >= DRAIN_STABLE_SECONDS * 1000L) return true;
+                } else {
+                    lastCount = count; stableSince = now;
+                }
+                if (now - start > DRAIN_TIMEOUT_SECONDS * 1000L) {
+                    log("DRAIN TIMEOUT — usage_events still moving after %ds (possible dropped-write bug)"
+                            .formatted(DRAIN_TIMEOUT_SECONDS));
+                    return false;
+                }
+                Thread.sleep(2_000);
+            }
+        }
+    }
+
+    /**
+     * The key-scope budget counters, summed across tumbling windows, in micro-USD
+     * (key shape: {@code rl:fw:budget:key=<id>:-:-:m<window>}). Deltas against the warmup baseline
+     * make the assertion window-roll-proof within a run.
+     */
+    static long budgetKeyScopeMicros() {
+        try (RedisClient client = RedisClient.create(REDIS_URI)) {
+            RedisCommands<String, String> redis = client.connect().sync();
+            long sum = 0;
+            for (String key : redis.keys("rl:fw:budget:key=*")) {
+                String v = redis.get(key);
+                if (v != null) sum += Long.parseLong(v);
+            }
+            return sum;
+        } catch (Exception e) {
+            log("budget counter read failed: " + e);
+            return Long.MIN_VALUE;
+        }
+    }
+
+    // ── report ──
+    static final class Report {
+        final Instant soakStart; final long total2xx; final DrainResult drain; final LedgerSnapshot baseline;
+        final long wfA, wfB, efA, efB; final boolean pass;
+        final BigDecimal expectedCost;
+        final long rowsDelta; final BigDecimal costDelta; final long budgetDeltaMicros;
+
+        Report(Instant soakStart, long total2xx, DrainResult drain, LedgerSnapshot baseline,
+               long wfA, long wfB, long efA, long efB) {
+            this.soakStart = soakStart; this.total2xx = total2xx; this.drain = drain; this.baseline = baseline;
+            this.wfA = wfA; this.wfB = wfB; this.efA = efA; this.efB = efB;
+            this.expectedCost = COST_PER_CALL.multiply(BigDecimal.valueOf(total2xx)).setScale(6, RoundingMode.HALF_UP);
+            this.rowsDelta = drain.end().rows() - baseline.rows();
+            this.costDelta = drain.end().costSum().subtract(baseline.costSum());
+            this.budgetDeltaMicros = drain.end().budgetKeyMicros() - baseline.budgetKeyMicros();
+            boolean exact = drain.converged
+                    && rowsDelta == total2xx
+                    && costDelta.compareTo(expectedCost) == 0
+                    && budgetDeltaMicros == expectedCost.movePointRight(6).longValueExact();
+            this.pass = exact;
+        }
+
+        void print() {
+            Histogram h; synchronized (latencies) { h = latencies.copy(); }
+            log("──────────── SOAK RESULT ────────────");
+            log("requests recorded: %d  (2xx=%d, statuses=%s, X-Cache=%s)".formatted(
+                    h.getTotalCount(), total2xx, statusCounts, cacheHeaderCounts));
+            log("latency  p50=%.1fms  p99=%.1fms  p99.9=%.1fms  max=%.1fms".formatted(
+                    h.getValueAtPercentile(50) / 1000.0, h.getValueAtPercentile(99) / 1000.0,
+                    h.getValueAtPercentile(99.9) / 1000.0, h.getMaxValue() / 1000.0));
+            log("post-GC floor A: %s → %s (Δ %s)   B: %s → %s (Δ %s)".formatted(
+                    mb(wfA), mb(efA), mb(efA - wfA), mb(wfB), mb(efB), mb(efB - wfB)));
+            log("drain: converged=%s in %ds".formatted(drain.converged, drain.seconds));
+            log("exactness (Δ vs warmup baseline): rows %d/%d · cost %s/%s · budget %dµ$/%dµ$".formatted(
+                    rowsDelta, total2xx, costDelta.toPlainString(), expectedCost.toPlainString(),
+                    budgetDeltaMicros, expectedCost.movePointRight(6).longValueExact()));
+            log("VERDICT: " + (pass ? "PASS" : "FAIL"));
+        }
+
+        void appendBaselineMd() throws IOException {
+            Histogram h; synchronized (latencies) { h = latencies.copy(); }
+            String sha = "";
+            try {
+                Process p = new ProcessBuilder("git", "rev-parse", "--short", "HEAD").start();
+                sha = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            } catch (Exception ignored) { }
+            String md = """
+
+            ## Scenario 1 — steady-state soak · %s
+
+            | | |
+            |---|---|
+            | gateway commit | `%s` |
+            | host | %s · %d cores · JVMs `-Xmx512m` ×2 (local, Colima docker for PG/Redis/WireMock) |
+            | load | open-loop %d RPS · warmup %d min (discarded) · soak %d min · repeat %d%% |
+            | provider stub | lognormal median 250 ms σ 0.4 · 25 in / 50 out tokens |
+            | recorded requests | %d (2xx %d · statuses %s · X-Cache %s) |
+            | latency | p50 %.1f ms · p99 %.1f ms · p99.9 %.1f ms · max %.1f ms |
+            | post-GC heap floor A | %s → %s (Δ %s) |
+            | post-GC heap floor B | %s → %s (Δ %s) |
+            | drain | converged=%s in %d s |
+            | counter exactness (Δ) | usage_events %d/%d · cost %s vs %s · budget %d/%d µ$ |
+            | verdict | **%s** |
+
+            Raw prometheus series: `load-test/out/prom-series.csv`. GC logs: `load-test/out/gc-808*.log`.
+            """.formatted(
+                    Instant.now(), sha,
+                    System.getProperty("os.name") + " " + System.getProperty("os.version"),
+                    Runtime.getRuntime().availableProcessors(),
+                    RPS, WARMUP_MIN, SOAK_MIN, REPEAT_PCT,
+                    h.getTotalCount(), total2xx, statusCounts, cacheHeaderCounts,
+                    h.getValueAtPercentile(50) / 1000.0, h.getValueAtPercentile(99) / 1000.0,
+                    h.getValueAtPercentile(99.9) / 1000.0, h.getMaxValue() / 1000.0,
+                    mb(wfA), mb(efA), mb(efA - wfA), mb(wfB), mb(efB), mb(efB - wfB),
+                    drain.converged, drain.seconds,
+                    rowsDelta, total2xx, costDelta.toPlainString(), expectedCost.toPlainString(),
+                    budgetDeltaMicros, expectedCost.movePointRight(6).longValueExact(),
+                    pass ? "PASS" : "FAIL");
+            if (!Files.exists(BASELINE_MD)) {
+                Files.writeString(BASELINE_MD, "# Performance baseline (local, relative)\n"
+                        + "\nRepeatable local soak numbers — RELATIVE baselines Phase 2 is diffed against, "
+                        + "never absolute throughput claims. Harness: `load-test/` (see its README).\n");
+            }
+            Files.writeString(BASELINE_MD, md, StandardOpenOption.APPEND);
+            log("baseline appended to " + BASELINE_MD);
+        }
+    }
+
+    /** 10 pseudo-random tokens from a 50k synthetic vocab — semantically disjoint under hashing. */
+    static String randomPrompt(long n) {
+        java.util.Random rng = new java.util.Random(n * 2654435761L);
+        StringBuilder sb = new StringBuilder("soak ");
+        for (int i = 0; i < 10; i++) {
+            sb.append('w').append(rng.nextInt(50_000)).append(' ');
+        }
+        return sb.toString().trim();
+    }
+
+    /** A fixed 50-prompt repeated set (only used when REPEAT_PCT > 0 — changes cost arithmetic). */
+    static String repeatPrompt(long slot) {
+        return randomPrompt(-1000 - slot);
+    }
+
+    // ── plumbing ──
+    static void waitForHealth(String base) throws Exception {
+        for (int i = 0; i < 60; i++) {
+            try {
+                if (get(base + "/actuator/health").contains("UP")) { log(base + " UP"); return; }
+            } catch (Exception ignored) { }
+            Thread.sleep(2_000);
+        }
+        throw new IllegalStateException(base + " never became healthy");
+    }
+
+    /** Timeout + one retry: a pooled keep-alive the server just closed must not park us forever. */
+    static String get(String url) throws Exception {
+        Exception last = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try {
+                return HTTP.send(HttpRequest.newBuilder(URI.create(url))
+                                .timeout(Duration.ofSeconds(10)).GET().build(),
+                        HttpResponse.BodyHandlers.ofString()).body();
+            } catch (Exception e) {
+                last = e;
+                Thread.sleep(1_000);
+            }
+        }
+        throw last;
+    }
+
+    static void postJsonTolerating409(String url, String auth, Map<String, ?> body, int expected) throws Exception {
+        try {
+            postJson(url, auth, body, expected);
+        } catch (IllegalStateException e) {
+            if (!e.getMessage().contains("409")) throw e;
+            log("already present (409), continuing: " + url);
+        }
+    }
+
+    static JsonNode postJson(String url, String auth, Map<String, ?> body, int expected) throws Exception {
+        HttpResponse<String> res = HTTP.send(HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(15))
+                .header("Content-Type", "application/json")
+                .header("Authorization", auth)
+                .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body))).build(),
+                HttpResponse.BodyHandlers.ofString());
+        if (res.statusCode() != expected) {
+            throw new IllegalStateException("POST " + url + " → " + res.statusCode() + ": " + res.body());
+        }
+        return JSON.readTree(res.body());
+    }
+
+    static String env(String key, String def) {
+        String v = System.getenv(key);
+        return v == null || v.isBlank() ? def : v;
+    }
+
+    static String mb(long bytes) { return "%.1fMB".formatted(bytes / 1048576.0); }
+
+    static void log(String msg) { System.out.println("[soak " + Instant.now() + "] " + msg); }
+
+    private SoakScenario() { }
+}

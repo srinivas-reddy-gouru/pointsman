@@ -44,7 +44,7 @@ export default function Overview() {
         <div className="mt-6 h-40" aria-busy="true" />
       ) : !overview.data || !overview.data.available ? (
         <NotConfigured title="Metrics backend not configured"
-          body={`The gateway couldn't reach Prometheus${overview.data?.reason ? ` — ${overview.data.reason}` : ""}. Start the full docker compose (it includes Prometheus scraping the gateway), or point illg.observability.prometheus.url at your own Prometheus.`} />
+          body={`The gateway couldn't reach Prometheus${overview.data?.reason ? ` — ${overview.data.reason}` : ""}. Start the full docker compose (it includes Prometheus scraping the gateway), or point pointsman.observability.prometheus.url at your own Prometheus.`} />
       ) : (
         <Instrument data={overview.data} />
       )}

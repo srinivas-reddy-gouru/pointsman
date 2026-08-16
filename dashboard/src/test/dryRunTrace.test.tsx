@@ -38,8 +38,8 @@ const ADMIN: Me = { accountId: "a", username: "admin", role: "ADMIN", orgId: nul
 const EFFECTIVE = {
   routing: [], budgets: [], cache: [],
   guardrails: [
-    { key: "illg.guardrails.enabled", value: true, source: "default", mutability: "boot", description: "d" },
-    { key: "illg.guardrails.rules.pii", value: { enabled: true, mode: "enforce", stage: "input", stages: ["input"], order: 250 },
+    { key: "pointsman.guardrails.enabled", value: true, source: "default", mutability: "boot", description: "d" },
+    { key: "pointsman.guardrails.rules.pii", value: { enabled: true, mode: "enforce", stage: "input", stages: ["input"], order: 250 },
       source: "default", mutability: "live", description: "pii teaching" },
   ],
 };

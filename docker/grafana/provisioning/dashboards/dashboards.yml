@@ -2,9 +2,9 @@
 apiVersion: 1
 
 providers:
-  - name: illg-dashboards
+  - name: pointsman-dashboards
     orgId: 1
-    folder: Intelligent Gateway
+    folder: Pointsman
     type: file
     disableDeletion: false
     updateIntervalSeconds: 30

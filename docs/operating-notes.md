@@ -1,5 +1,17 @@
 # Operating notes
 
+## Upgrading across the rename (one-time, breaking)
+
+**`docker compose down -v` before the first boot on this version.** The Postgres database, user
+and password were all literally named `illg` and are now `pointsman`. An existing
+`postgres_data` volume still contains a database named `illg`, so the gateway connects to one
+that does not exist and refuses to start. The volume must go.
+
+Everything else in that break is deliberate and has no shim: `ILLG_*` environment variables are
+now `POINTSMAN_*`, the `illg.*` property namespace is `pointsman.*`, and issued keys carry a
+`pointsman_<env>_` prefix, so **every key ever issued is void** — reissue them. There were no
+deployments when this landed, which is why it is a clean break rather than a migration.
+
 Two behaviours an operator meets on first boot or first outage, salvaged from the pre-launch
 README when it was replaced. Neither is discoverable from configuration reference alone.
 

@@ -9,9 +9,9 @@ COPY policy-service/policy_service policy_service/
 
 RUN uv pip install --system --no-cache .
 
-RUN adduser --system --no-create-home illg \
-    && mkdir /data && chown illg /data
-USER illg
+RUN adduser --system --no-create-home pointsman \
+    && mkdir /data && chown pointsman /data
+USER pointsman
 
 # The bandit's sqlite state lives on a volume: /app is read-only to the service user, and
 # learner state that vanished on every restart would silently reset exploration.

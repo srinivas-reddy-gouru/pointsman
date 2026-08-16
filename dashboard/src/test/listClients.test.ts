@@ -28,7 +28,7 @@ describe("list clients unwrap the paginated envelope", () => {
   });
 
   it("M-LIST-UNWRAP: keys.list returns the items array", async () => {
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(pageResponse([{ id: "k1", key_prefix: "sk-illg-x" }]))));
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(pageResponse([{ id: "k1", key_prefix: "sk-pointsman-x" }]))));
     const r = await keys.list("o1");
     expect(Array.isArray(r)).toBe(true);
     expect(r[0].id).toBe("k1");

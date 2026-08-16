@@ -1,0 +1,304 @@
+package dev.pointsman.gateway.cache;
+
+import dev.pointsman.gateway.api.dto.ChatCompletionResponse;
+import dev.pointsman.gateway.cache.content.ContentPart;
+import dev.pointsman.gateway.cache.embed.ContentEmbedder;
+import dev.pointsman.gateway.cache.index.VectorIndex;
+import dev.pointsman.gateway.cache.store.ResponseStore;
+import dev.pointsman.gateway.cache.verify.HitVerifier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * L2 semantic cache: per-modality vector namespaces over a {@link VectorIndex}, plus a
+ * response store keyed by a shared response id.
+ *
+ * <h2>Matching</h2>
+ * <ul>
+ *   <li><strong>Single part (v0.1 text):</strong> embed the part, KNN query its
+ *       {@code {tenant}:sem:{modality}} namespace, take the top hit ≥ threshold.</li>
+ *   <li><strong>Multi part (gate mode, v0.2 mixed-modality):</strong> every part must produce a
+ *       hit, and the hits must agree on a common response id; the match similarity is the
+ *       <em>minimum</em> across parts (the weakest link). Never serve a response whose image (or
+ *       any) part wasn't matched — {@code docs/semantic-cache.md} E17.</li>
+ * </ul>
+ *
+ * <h2>Storage</h2>
+ * <p>On write a single {@code responseId} is generated; each part's vector is upserted under that
+ * id in its modality namespace, and the response is stored once under {@code responseId}. An L2
+ * hit whose response has since expired degrades to a miss.
+ *
+ * <p>All methods may throw; the orchestrating {@link CacheService} treats any throw as a miss /
+ * no-op (fail open).
+ */
+@Component
+public class SemanticCache {
+
+    private static final Logger log = LoggerFactory.getLogger(SemanticCache.class);
+    private static final int QUERY_TOP_K = 10;
+
+    private final Map<Modality, ContentEmbedder> embedders = new EnumMap<>(Modality.class);
+    private final VectorIndex index;
+    private final ResponseStore responseStore;
+    private final HitVerifier verifier;
+    private final CacheThresholds thresholds;
+    private final boolean refreshOnHit;
+    private final CacheProperties props;
+
+    /**
+     * Absolute cap (hours) on how long refresh-on-hit may keep an entry alive past its first write —
+     * bounds the staleness of a perpetually-hot entry; {@code 0} disables it. Field-injected (not a
+     * constructor arg) so it is active in production but defaults to off when this class is constructed
+     * directly in unit tests, preserving their refresh-on-hit assertions.
+     */
+    @Value("${pointsman.cache.max-age-hours:168}")
+    private long maxAgeHours;
+
+    public SemanticCache(List<ContentEmbedder> embedderBeans,
+                         VectorIndex index,
+                         ResponseStore responseStore,
+                         HitVerifier verifier,
+                         CacheThresholds thresholds,
+                         @Value("${pointsman.cache.refresh-on-hit:true}") boolean refreshOnHit,
+                         CacheProperties props) {
+        for (ContentEmbedder e : embedderBeans) {
+            this.embedders.putIfAbsent(e.modality(), e);
+        }
+        this.index = index;
+        this.responseStore = responseStore;
+        this.verifier = verifier;
+        this.thresholds = thresholds;
+        this.refreshOnHit = refreshOnHit;
+        this.props = props;
+        log.info("SemanticCache initialised with embedders={} index={} responseStore={} verifier={} refreshOnHit={}",
+                embedders.keySet(), index.getClass().getSimpleName(),
+                responseStore.getClass().getSimpleName(), verifier.getClass().getSimpleName(), refreshOnHit);
+    }
+
+    /**
+     * Stable fingerprint of the active embedder(s) — {@code namespace:id:dimension} per modality,
+     * sorted for determinism. {@link CacheService} folds this into the L2 scope so swapping or
+     * upgrading an embedder auto-partitions the cache (embedding-model drift guard; audit A-10).
+     */
+    public String embedderFingerprint() {
+        return embedders.values().stream()
+                .map(e -> e.namespace() + ":" + e.id() + ":" + e.dimension())
+                .sorted()
+                .collect(java.util.stream.Collectors.joining(","));
+    }
+
+    // ── Read ────────────────────────────────────────────────────────────────────
+
+    /** Look up using the global L2 TTL for refresh-on-hit. */
+    public Optional<CacheResult> lookup(List<ContentPart> parts, String tenantId, String scope) {
+        return lookup(parts, tenantId, scope, defaultTtl());
+    }
+
+    /**
+     * @param ttl the (possibly per-model) lifetime used to slide the entry on a refresh-on-hit.
+     * @return an L2 hit, or {@link Optional#empty()} on miss. Caller (CacheService) has already
+     *         applied the determinism gate and min-length guard.
+     */
+    public Optional<CacheResult> lookup(List<ContentPart> parts, String tenantId, String scope, Duration ttl) {
+        // Per-part candidate maps: id → similarity (only parts with an enabled embedder count).
+        List<Map<String, Double>> perPart = new ArrayList<>(parts.size());
+        Map<String, Long> bornById = new HashMap<>(); // id → first-write time, for the max-age cap
+        Modality singleModality = parts.size() == 1 ? parts.get(0).modality() : null;
+
+        for (ContentPart part : parts) {
+            Modality m = part.modality();
+            ContentEmbedder embedder = embedders.get(m);
+            if (embedder == null || !embedder.ready() || !props.modalityEnabled(m)) {
+                // No embedder, embedder still warming (ContentEmbedder#ready), or modality disabled →
+                // whole request MISSES. A warming semantic embedder must never be answered by lexical
+                // hits (would silently break require-semantic) and must never block the request.
+                return Optional.empty();
+            }
+            float[] vector = embedder.embed(part);
+            String ns = namespace(tenantId, m, scope);
+            var hits = index.query(ns, vector, QUERY_TOP_K, thresholds.thresholdFor(m));
+            Map<String, Double> byId = new HashMap<>();
+            for (var h : hits) {
+                if (!verifier.accept(part, h)) {
+                    continue; // cleared cosine but failed the secondary verification → drop it
+                }
+                byId.merge(h.id(), h.similarity(), Math::max);
+                rememberBorn(bornById, h);
+            }
+            if (byId.isEmpty()) {
+                return Optional.empty(); // nothing survived threshold + verification for this part
+            }
+            perPart.add(byId);
+        }
+
+        // Intersect candidate ids across all parts (gate). Single-part → trivially the part's ids.
+        Set<String> common = new HashSet<>(perPart.get(0).keySet());
+        for (int i = 1; i < perPart.size(); i++) {
+            common.retainAll(perPart.get(i).keySet());
+        }
+        if (common.isEmpty()) {
+            return Optional.empty();
+        }
+
+        // Pick the id maximising the weakest-link similarity across parts.
+        String bestId = null;
+        double bestScore = -1.0;
+        for (String id : common) {
+            double minSim = 1.0;
+            for (Map<String, Double> byId : perPart) {
+                minSim = Math.min(minSim, byId.get(id));
+            }
+            if (minSim > bestScore) {
+                bestScore = minSim;
+                bestId = id;
+            }
+        }
+
+        ChatCompletionResponse response = responseStore.get(bestId).orElse(null);
+        if (response == null) {
+            return Optional.empty(); // vector outlived its response → miss
+        }
+        if (refreshOnHit) {
+            // sliding TTL: a served entry stays warm — but never past its max-age (see capRefresh)
+            refresh(parts, tenantId, scope, bestId, ttl, bornById.getOrDefault(bestId, 0L));
+        }
+        return Optional.of(CacheResult.l2(singleModality, bestScore, response));
+    }
+
+    // ── Write ─────────────────────────────────────────────────────────────────────
+
+    /** Store using the global L2 TTL. */
+    public void store(List<ContentPart> parts, String tenantId, String scope,
+                      ChatCompletionResponse response) {
+        store(parts, tenantId, scope, defaultTtl(), response);
+    }
+
+    /**
+     * Store the response under one shared id, with one vector per part in its modality namespace.
+     *
+     * @param ttl the (possibly per-model) entry lifetime — see {@link CacheProperties#l2TtlFor}.
+     */
+    public void store(List<ContentPart> parts, String tenantId, String scope,
+                      Duration ttl, ChatCompletionResponse response) {
+        String responseId = UUID.randomUUID().toString();
+        boolean storedAny = false;
+
+        for (ContentPart part : parts) {
+            Modality m = part.modality();
+            ContentEmbedder embedder = embedders.get(m);
+            if (embedder == null || !embedder.ready() || !props.modalityEnabled(m)) {
+                continue; // nothing we can index for this modality yet (absent, warming, or disabled)
+            }
+            float[] vector = embedder.embed(part);
+            Map<String, String> metadata = new HashMap<>();
+            metadata.put("modality", m.token());
+            metadata.put("version", props.version());
+            metadata.put("born", Long.toString(System.currentTimeMillis())); // first-write time → max-age cap
+            // Persist the query text only when a verifier needs it — keeps prompts out of the
+            // index unless verification is explicitly enabled.
+            if (verifier.requiresQueryText() && part instanceof ContentPart.TextPart(String text)) {
+                metadata.put("q", text);
+            }
+            index.upsert(namespace(tenantId, m, scope), responseId, vector, metadata, ttl);
+            storedAny = true;
+        }
+
+        if (storedAny) {
+            responseStore.put(responseId, response, ttl);
+        }
+    }
+
+    /**
+     * Slide the TTL of the matched vector(s) and the response body so a frequently-served entry
+     * stays warm (refresh on hit). Swallows failures: a refresh hiccup must never turn a valid hit
+     * into a miss.
+     */
+    private void refresh(List<ContentPart> parts, String tenantId, String scope, String id,
+                         Duration ttl, long bornMillis) {
+        try {
+            long maxAgeMillis = maxAgeHours > 0 ? maxAgeHours * 3_600_000L : 0L;
+            Duration effective = capRefresh(ttl, bornMillis, maxAgeMillis, System.currentTimeMillis());
+            for (ContentPart part : parts) {
+                index.refreshTtl(namespace(tenantId, part.modality(), scope), id, effective);
+            }
+            responseStore.refreshTtl(id, effective);
+        } catch (RuntimeException e) {
+            log.debug("refresh-on-hit failed (ignored; hit still served): {}", e.toString());
+        }
+    }
+
+    /**
+     * Cap a refresh-on-hit slide so an entry never lives past {@code born + maxAge}. Returns the base
+     * {@code ttl} when the cap is off or the birth time is unknown; the time remaining until max-age
+     * when that's shorter than {@code ttl}; or {@link Duration#ZERO} once max-age is reached (this hit
+     * is served, then the entry expires) — bounding the staleness of a perpetually-hot entry.
+     */
+    static Duration capRefresh(Duration ttl, long bornMillis, long maxAgeMillis, long nowMillis) {
+        if (maxAgeMillis <= 0 || bornMillis <= 0) {
+            return ttl; // cap disabled, or entry predates the born marker
+        }
+        long remaining = bornMillis + maxAgeMillis - nowMillis;
+        if (remaining <= 0) {
+            return Duration.ZERO; // past max-age → don't extend; let it expire now
+        }
+        return Duration.ofMillis(Math.min(ttl.toMillis(), remaining));
+    }
+
+    private static void rememberBorn(Map<String, Long> bornById, VectorIndex.VectorHit hit) {
+        String born = hit.metadata().get("born");
+        if (born != null) {
+            try {
+                bornById.putIfAbsent(hit.id(), Long.parseLong(born));
+            } catch (NumberFormatException ignored) {
+                // malformed/absent → treated as unknown (no cap for this entry)
+            }
+        }
+    }
+
+    private Duration defaultTtl() {
+        return Duration.ofHours(props.l2().ttlHours());
+    }
+
+    // ── Invalidation ────────────────────────────────────────────────────────────────
+
+    /** Flush all L2 entries (vectors + response bodies) across every tenant and scope. */
+    public void invalidateAll() {
+        index.deleteByPrefix("");   // empty prefix matches every namespace
+        responseStore.clear();
+    }
+
+    /**
+     * Flush a tenant's L2 semantic entries (every modality + scope) via the namespace prefix.
+     * Orphaned response bodies — keyed by id, not tenant — age out by TTL.
+     */
+    public void invalidateTenant(String tenantId) {
+        index.deleteByPrefix(tenantId + ":sem:");
+    }
+
+    /**
+     * {@code "{tenantId}:sem:{modality}:{scope}"} — tenant- and modality-scoped (invariant #2),
+     * plus a per-request <em>contract scope</em> (a hash of model + system prompt + generation
+     * params, computed in {@code CacheService}). The scope partitions the semantic space so a
+     * paraphrased question only ever matches an entry produced under the <strong>identical</strong>
+     * answer contract: changing the system prompt, model, or {@code max_tokens} lands in a different
+     * namespace and is structurally a miss (the L2 false-positive guard; see
+     * {@code docs/semantic-cache.md}). A tenant flush via {@code deleteByPrefix("{tenantId}:sem:")}
+     * still spans every scope.
+     */
+    static String namespace(String tenantId, Modality modality, String scope) {
+        return tenantId + ":sem:" + modality.token() + ":" + scope;
+    }
+}

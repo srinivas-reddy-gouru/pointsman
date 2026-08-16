@@ -79,7 +79,7 @@ export function SendFirstRequest({
             <div className="mb-4 space-y-1.5">
               <Label htmlFor="sfr-key">Your API key</Label>
               <Input id="sfr-key" className="font-data" value={pastedKey} type="password"
-                onChange={(e) => setPastedKey(e.target.value)} placeholder="illg_..." />
+                onChange={(e) => setPastedKey(e.target.value)} placeholder="pointsman_..." />
               <p className="text-xs text-ink-faint">We never stored it — paste the key you saved when you created it.</p>
             </div>
           )}

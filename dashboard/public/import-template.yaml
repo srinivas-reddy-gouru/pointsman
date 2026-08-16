@@ -1,4 +1,4 @@
-# ─── Intelligent LLM Gateway · registry import template ─────────────────────
+# ─── Pointsman · registry import template ─────────────────────
 # The canonical config shape (docs/config-import-design.md §3.1): the admin
 # API's own wire fields, in one file. Upload it on Connect › Import — you get
 # a reviewable PLAN (create / update / unchanged / error) before anything

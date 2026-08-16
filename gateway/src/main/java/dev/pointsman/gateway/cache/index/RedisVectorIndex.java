@@ -1,0 +1,280 @@
+package dev.pointsman.gateway.cache.index;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.pointsman.gateway.cache.CacheKeys;
+import dev.pointsman.gateway.cache.CacheRedisConnection;
+import io.lettuce.core.api.sync.RedisCommands;
+import io.lettuce.core.search.SearchReply;
+import io.lettuce.core.search.arguments.CreateArgs;
+import io.lettuce.core.search.arguments.FieldArgs;
+import io.lettuce.core.search.arguments.QueryDialects;
+import io.lettuce.core.search.arguments.SearchArgs;
+import io.lettuce.core.search.arguments.SortByArgs;
+import io.lettuce.core.search.arguments.TagFieldArgs;
+import io.lettuce.core.search.arguments.VectorFieldArgs;
+import io.lettuce.core.KeyScanCursor;
+import io.lettuce.core.RedisCommandExecutionException;
+import io.lettuce.core.RedisConnectionException;
+import io.lettuce.core.RedisException;
+import io.lettuce.core.ScanArgs;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Redis-backed {@link VectorIndex}: one RediSearch HNSW index over hashes, with KNN cosine search.
+ * The production L2 backend — shared across gateway instances, unlike {@link InMemoryVectorIndex}.
+ *
+ * <h2>Client</h2>
+ * <p><b>Lettuce</b> (lettuce-core 6.8+ ships the RediSearch commands natively) on ONE shared, thread-safe, multiplexed
+ * connection — no pool, no per-request checkout. The previous Jedis client's default pool
+ * (8 connections, INFINITE checkout wait) wedged request virtual threads en masse the moment Redis
+ * slowed: every request parks on checkout, none ever times out, and the pile-up ends in heap
+ * exhaustion. Lettuce pipelines all commands on the connection and the connection carries a hard
+ * command timeout, so a slow Redis costs at most the budget — never a parked-forever thread
+ * (the cache accelerates or steps aside; it never brakes).
+ *
+ * <h2>Layout</h2>
+ * <p>Every entry is a Redis hash at key {@code pointsmancache:{namespace}:{id}} with fields:
+ * <ul>
+ *   <li>{@code vec} — the embedding as a little-endian FLOAT32 blob (DIM {@value #DIM}),</li>
+ *   <li>{@code ns}  — a TAG = {@code hex(sha256(namespace))} so tenant/modality isolation
+ *       (invariant #2) is a structural filter, free of escaping hazards,</li>
+ *   <li>{@code meta} — JSON of the caller's metadata map (stored, not indexed).</li>
+ * </ul>
+ * A single index {@value #INDEX} (prefix {@value #PREFIX}) covers all namespaces; the {@code ns}
+ * TAG filter scopes each query. Per-entry TTL is a native key {@code PEXPIRE}, so expiry is the
+ * server's job and {@link #query} never sees a stale entry.
+ *
+ * <h2>Querying</h2>
+ * <p>KNN returns the {@code topK} nearest by cosine <em>distance</em>; similarity is
+ * {@code 1 - distance}. RediSearch does not threshold, so we drop hits below {@code threshold}
+ * ourselves. Results already arrive nearest-first (sortBy distance ascending).
+ *
+ * <p>Instantiated by {@link dev.pointsman.gateway.cache.CacheBackendConfig} only when
+ * {@code pointsman.cache.vector-backend=redis}; the default build uses {@link InMemoryVectorIndex}.
+ */
+public class RedisVectorIndex implements VectorIndex {
+
+    private static final Logger log = LoggerFactory.getLogger(RedisVectorIndex.class);
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    /** all-MiniLM-L6-v2 / hashing embedder width — both share 384-d, so the index is fixed. */
+    static final int DIM = 384;
+    static final String INDEX = "pointsman-cache-idx";
+    static final String PREFIX = "pointsmancache:";
+
+    private static final String F_VEC = "vec";
+    private static final String F_NS = "ns";
+    private static final String F_META = "meta";
+    private static final String SCORE = "vec_score";
+
+    private final CacheRedisConnection redis;
+
+    public RedisVectorIndex(CacheRedisConnection redis) {
+        this.redis = redis;
+        ensureIndex();
+    }
+
+    private RedisCommands<String, byte[]> cmd() {
+        return redis.sync();
+    }
+
+    // ── Write ─────────────────────────────────────────────────────────────────────
+
+    @Override
+    public void upsert(String namespace, String id, float[] vector,
+                       Map<String, String> metadata, Duration ttl) {
+        String key = key(namespace, id);
+        Map<String, byte[]> hash = new LinkedHashMap<>();
+        hash.put(F_VEC, toFloat32Bytes(vector));
+        hash.put(F_NS, utf8(nsTag(namespace)));
+        hash.put(F_META, utf8(writeMeta(metadata)));
+
+        cmd().hset(key, hash);
+        long millis = ttl.toMillis();
+        // PEXPIRE with <= 0 deletes the key immediately, which is the correct "already expired" result.
+        if (millis > 0) {
+            cmd().pexpire(key, millis);
+        } else {
+            cmd().del(key);
+        }
+    }
+
+    // ── Read ────────────────────────────────────────────────────────────────────
+
+    @Override
+    public List<VectorHit> query(String namespace, float[] vector, int topK, double threshold) {
+        if (vector.length != DIM) {
+            return List.of(); // incomparable with the fixed-width index — never matches
+        }
+        String q = "(@" + F_NS + ":{" + nsTag(namespace) + "})=>[KNN " + topK + " @" + F_VEC
+                + " $vec AS " + SCORE + "]";
+        SearchArgs<String, byte[]> args = SearchArgs.<String, byte[]>builder()
+                .param("vec", toFloat32Bytes(vector))
+                .sortBy(SortByArgs.<String>builder().attribute(SCORE).build())   // distance asc (default)
+                .limit(0, topK)
+                .returnField(SCORE)
+                .returnField(F_META)
+                .dialect(QueryDialects.DIALECT2)
+                .build();
+
+        SearchReply<String, byte[]> reply;
+        try {
+            reply = cmd().ftSearch(INDEX, utf8(q), args);
+        } catch (RedisCommandExecutionException e) {
+            log.debug("RediSearch query failed (treating as miss): {}", e.getMessage());
+            return List.of();
+        }
+
+        List<VectorHit> hits = new ArrayList<>();
+        for (SearchReply.SearchResult<String, byte[]> doc : reply.getResults()) {
+            String distStr = str(doc.getFields().get(SCORE));
+            if (distStr == null) {
+                continue;
+            }
+            double similarity = 1.0 - Double.parseDouble(distStr);
+            if (similarity < threshold) {
+                continue; // RediSearch returns topK regardless of threshold; enforce it here
+            }
+            String id = stripKey(namespace, doc.getId());
+            hits.add(new VectorHit(id, similarity, readMeta(str(doc.getFields().get(F_META)))));
+        }
+        // Already nearest-first from sortBy; keep that order after threshold filtering.
+        return hits;
+    }
+
+    // ── Refresh (sliding TTL) ─────────────────────────────────────────────────────
+
+    @Override
+    public void refreshTtl(String namespace, String id, Duration ttl) {
+        long millis = ttl.toMillis();
+        if (millis > 0) {
+            cmd().pexpire(key(namespace, id), millis); // no-op if the key is gone
+        }
+    }
+
+    // ── Delete ────────────────────────────────────────────────────────────────────
+
+    @Override
+    public void deleteByPrefix(String namespacePrefix) {
+        String pattern = PREFIX + namespacePrefix + "*";
+        KeyScanCursor<String> cursor = cmd().scan(ScanArgs.Builder.matches(pattern).limit(500));
+        while (true) {
+            List<String> keys = cursor.getKeys();
+            if (!keys.isEmpty()) {
+                cmd().del(keys.toArray(new String[0]));
+            }
+            if (cursor.isFinished()) {
+                break;
+            }
+            cursor = cmd().scan(cursor, ScanArgs.Builder.matches(pattern).limit(500));
+        }
+    }
+
+    // ── internals ───────────────────────────────────────────────────────────────
+
+    /** Create the index if absent; idempotent across instances (the loser just sees "already exists"). */
+    private void ensureIndex() {
+        try {
+            List<FieldArgs<String>> schema = List.of(
+                    TagFieldArgs.<String>builder().name(F_NS).build(),
+                    VectorFieldArgs.<String>builder()
+                            .name(F_VEC)
+                            .hnsw()
+                            .type(VectorFieldArgs.VectorType.FLOAT32)
+                            .dimensions(DIM)
+                            .distanceMetric(VectorFieldArgs.DistanceMetric.COSINE)
+                            .build());
+            cmd().ftCreate(INDEX,
+                    CreateArgs.<String, byte[]>builder()
+                            .on(CreateArgs.TargetType.HASH)
+                            .withPrefix(PREFIX)
+                            .build(),
+                    schema);
+            log.info("Created RediSearch index {} (prefix={}, dim={})", INDEX, PREFIX, DIM);
+        } catch (RedisCommandExecutionException e) {
+            String msg = e.getMessage() == null ? "" : e.getMessage().toLowerCase();
+            if (msg.contains("already exists")) {
+                log.debug("RediSearch index {} already exists — reusing", INDEX);
+            } else if (msg.contains("unknown command")) {
+                // Redis is reachable but lacks the RediSearch module (FT.CREATE is unknown). Same
+                // invariant as an outage: degrade to fail-open instead of crashing boot. Every L2 op
+                // then misses/no-ops until a RediSearch-capable Redis is used. Run redis/redis-stack
+                // (RediSearch + vector) to enable the semantic layer.
+                log.warn("Redis is missing the RediSearch module (FT.CREATE unknown) — L2 semantic "
+                        + "cache degraded to fail-open. Use redis/redis-stack to enable it: {}", e.toString());
+            } else {
+                throw e;
+            }
+        } catch (RedisConnectionException | io.lettuce.core.RedisCommandTimeoutException e) {
+            // Invariant: the cache must never break gateway availability. If Redis is unreachable at
+            // startup, do NOT fail bean creation — start degraded. Every L2 op then fails open
+            // (CacheService swallows the connection error → miss/no-op) until Redis returns.
+            log.warn("Redis unreachable at startup — L2 semantic cache degraded to fail-open "
+                    + "(index will be created on a later boot once Redis is reachable): {}", e.toString());
+        } catch (RedisException e) {
+            log.warn("RediSearch index bootstrap failed — L2 degraded to fail-open: {}", e.toString());
+        }
+    }
+
+    private static String key(String namespace, String id) {
+        return PREFIX + namespace + ":" + id;
+    }
+
+    /** Recover the caller's id from the full Redis key {@code pointsmancache:{namespace}:{id}}. */
+    private static String stripKey(String namespace, String fullKey) {
+        String head = PREFIX + namespace + ":";
+        return fullKey.startsWith(head) ? fullKey.substring(head.length()) : fullKey;
+    }
+
+    /** Hashed, escaping-safe tag for the namespace (hex over a-f0-9 only). */
+    private static String nsTag(String namespace) {
+        return CacheKeys.hex(CacheKeys.sha256(namespace));
+    }
+
+    /** float[] → little-endian FLOAT32 byte blob (RediSearch FLOAT32 wire format). */
+    private static byte[] toFloat32Bytes(float[] v) {
+        ByteBuffer buf = ByteBuffer.allocate(v.length * Float.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+        for (float x : v) {
+            buf.putFloat(x);
+        }
+        return buf.array();
+    }
+
+    private static String writeMeta(Map<String, String> metadata) {
+        try {
+            return JSON.writeValueAsString(metadata);
+        } catch (Exception e) {
+            throw new IllegalStateException("metadata serialisation failed", e);
+        }
+    }
+
+    private static Map<String, String> readMeta(String json) {
+        if (json == null || json.isBlank()) {
+            return Map.of();
+        }
+        try {
+            return JSON.readValue(json, new TypeReference<Map<String, String>>() { });
+        } catch (Exception e) {
+            return Map.of();
+        }
+    }
+
+    private static String str(byte[] bytes) {
+        return bytes == null ? null : new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    private static byte[] utf8(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+}

@@ -1,0 +1,382 @@
+package dev.pointsman.gateway.registry.admin;
+
+import dev.pointsman.gateway.registry.RegistryChangePublisher;
+import dev.pointsman.gateway.tenancy.AdminAuditor;
+import dev.pointsman.gateway.tenancy.AdminException;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
+import java.util.stream.Collectors;
+
+/**
+ * The registry's control plane. Every mutation follows one pipeline:
+ * <b>validate → write Postgres + bump {@code registry_version} (same tx) → audit → after-commit
+ * publish</b> — so a rolled-back write bumps nothing, audits nothing, publishes nothing, and a
+ * committed one always reaches every instance's data plane.
+ *
+ * <h2>Validation is this plane's job</h2>
+ * It replaces the boot-time fail-fast that yaml config had: a malformed {@code model_id}, an
+ * unknown {@code provider_name} (must match a registered <em>code</em> provider this phase), a
+ * dangling {@code fallback_model}, a non-compiling {@code routing_pattern}, a duplicate alias, and
+ * — the LiteLLM staleness failure made structurally impossible — an {@code enabled=true} row with
+ * <b>null</b> pricing while budget enforcement is on. Null means "nobody set it" and is rejected;
+ * an explicit {@code 0} means "deliberately free" (local Ollama models) and is allowed: the
+ * operator must SAY free, never default into it.
+ */
+@Service
+public class RegistryAdminService {
+
+    /** Permissive enough for real ids (dots, colons, slashes); no whitespace, no leading symbol. */
+    private static final Pattern MODEL_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:/\\-]{0,199}$");
+
+    private final RegistryModelRepository models;
+    private final RegistryProviderRepository providers;
+    private final RegistryVersionRepository versions;
+    private final AdminAuditor auditor;
+    private final Optional<RegistryChangePublisher> publisher;   // absent when Redis is disabled
+    private final Optional<dev.pointsman.gateway.registry.ModelRegistry> registry;   // local reload seam
+    private final boolean budgetEnforcementOn;
+
+    public RegistryAdminService(RegistryModelRepository models,
+                                RegistryProviderRepository providers,
+                                RegistryVersionRepository versions,
+                                AdminAuditor auditor,
+                                Optional<RegistryChangePublisher> publisher,
+                                Optional<dev.pointsman.gateway.registry.ModelRegistry> registry,
+                                @Value("${pointsman.auth.require-virtual-key:true}") boolean budgetEnforcementOn) {
+        this.models = models;
+        this.providers = providers;
+        this.versions = versions;
+        this.auditor = auditor;
+        this.publisher = publisher;
+        this.registry = registry;
+        this.budgetEnforcementOn = budgetEnforcementOn;
+    }
+
+    @Transactional(readOnly = true)
+    public List<RegistryModelResponse> list() {
+        Map<UUID, String> names = providerNames();
+        List<RegistryModel> all = models.findAll();
+        return all.stream()
+                .map(m -> RegistryModelResponse.of(m, names.get(m.getProviderId()), narrowingFor(m, all)))
+                .toList();
+    }
+
+    /**
+     * N-2a: the successor-narrowing warnings for one row — non-empty only when the row is RETIRED
+     * with a resolvable successor that fails to cover its claims. Derived (never stored) via the
+     * single {@link SuccessorNarrowing} derivation, so the read view, the write response, and the
+     * import plan all speak the identical warning for the same edge, regardless of which door
+     * created it.
+     */
+    static List<String> narrowingFor(RegistryModel row, List<RegistryModel> all) {
+        if (row.getLifecycle() != dev.pointsman.gateway.registry.Lifecycle.RETIRED
+                || row.getSuccessorModel() == null) {
+            return List.of();
+        }
+        RegistryModel successor = all.stream()
+                .filter(m -> row.getSuccessorModel().equals(m.getModelId()))
+                .findFirst().orElse(null);
+        if (successor == null) {
+            return List.of();   // dangling edge — REQ-REG-03/04's territory, not a capability fact
+        }
+        return dev.pointsman.gateway.registry.SuccessorNarrowing.derive(
+                dev.pointsman.gateway.registry.CapabilityVector.parse(
+                        row.getCapabilities(), row.getContextWindow(), row.getMaxOutput()),
+                dev.pointsman.gateway.registry.CapabilityVector.parse(
+                        successor.getCapabilities(), successor.getContextWindow(), successor.getMaxOutput()));
+    }
+
+    @Transactional
+    public RegistryModelResponse create(RegistryModelRequest req) {
+        RegistryProvider provider = validate(req, null);
+        if (models.findByProviderIdAndModelId(provider.getId(), req.modelId()).isPresent()) {
+            throw AdminException.conflict("model '" + req.modelId() + "' already exists for provider '"
+                    + req.providerName() + "'");
+        }
+        RegistryModel row = apply(new RegistryModel(provider.getId(), req.modelId()), req);
+        models.save(row);
+        return mutated(row, provider, "registry.model.create");
+    }
+
+    @Transactional
+    public RegistryModelResponse update(UUID id, RegistryModelRequest req) {
+        RegistryModel row = models.findById(id)
+                .orElseThrow(() -> AdminException.notFound("no registry model " + id));
+        RegistryProvider provider = validate(req, row.getId());
+        // REQ-REG-03: the lifecycle state machine is MONOTONIC (ACTIVE→LEGACY→DEPRECATED→RETIRED).
+        // A request omitting lifecycle reads ACTIVE, so an update to a non-ACTIVE row must send
+        // its lifecycle explicitly — the accidental un-retire is refused, loudly.
+        if (!row.getLifecycle().canTransitionTo(req.effectiveLifecycle())) {
+            throw AdminException.badRequest("lifecycle may not move backwards: '"
+                    + row.getLifecycle() + "' → '" + req.effectiveLifecycle()
+                    + "' (send the row's current or a later state; a retired model never un-retires)");
+        }
+        row.setProviderId(provider.getId());
+        row.setModelId(req.modelId());
+        apply(row, req);
+        row.touch();
+        models.save(row);
+        return mutated(row, provider, "registry.model.update");
+    }
+
+    @Transactional
+    public void delete(UUID id) {
+        RegistryModel row = models.findById(id)
+                .orElseThrow(() -> AdminException.notFound("no registry model " + id));
+        RegistryProvider provider = providers.findById(row.getProviderId()).orElse(null);
+        models.delete(row);
+        mutated(row, provider, "registry.model.delete");
+    }
+
+    /** The shared tail of every mutation: bump (same tx) → audit (same tx) → after-commit local
+     *  reload + publish. The LOCAL reload is unconditional: with Redis disabled there is no
+     *  pub/sub loop-back, so without it an admin write would be invisible to this instance's
+     *  data plane until restart (found by scripts/pipeline-smoke.sh — the registry twin of the
+     *  identity-cache gap G-3). With Redis enabled the listener's later reload is a no-op swap. */
+    private RegistryModelResponse mutated(RegistryModel row, RegistryProvider provider, String action) {
+        versions.bump();
+        long version = versions.currentVersion().orElse(0L);
+        String providerName = provider != null ? provider.getName() : null;
+        auditor.record(action, "registry_model", row.getId(), detail(row, providerName, version));
+        reloadLocalAfterCommit();
+        publisher.ifPresent(p -> p.publishChanged(version));
+        // N-2a: the write-response courtesy (D-S2-4 mirror) — same derivation as the read view.
+        return RegistryModelResponse.of(row, providerName, narrowingFor(row, models.findAll()));
+    }
+
+    private void reloadLocalAfterCommit() {
+        if (registry.isEmpty()) {
+            return;   // bare unit fixtures
+        }
+        Runnable reload = () -> registry.get().reload();
+        if (org.springframework.transaction.support.TransactionSynchronizationManager
+                .isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager
+                    .registerSynchronization(
+                            new org.springframework.transaction.support.TransactionSynchronization() {
+                                @Override
+                                public void afterCommit() {
+                                    reload.run();
+                                }
+                            });
+        } else {
+            reload.run();
+        }
+    }
+
+    private Map<UUID, String> providerNames() {
+        Map<UUID, String> names = new LinkedHashMap<>();
+        for (RegistryProvider p : providers.findAll()) {
+            names.put(p.getId(), p.getName());
+        }
+        return names;
+    }
+
+    // ── Validation — the write-time fail-fast ─────────────────────────────────
+
+    /**
+     * The validation CONTEXT: where provider names resolve and which "other" models exist.
+     * The normal write path builds it from the DB; the import pipeline builds the post-apply
+     * UNION (DB overlaid with the file's entries) so a plan validates "the state the DB would
+     * be in after this file applies" — the only truthful reading for all-or-nothing.
+     */
+    record ModelValidationContext(java.util.function.Function<String, Optional<RegistryProvider>> providerByName,
+                                  List<RegistryModel> otherModels) { }
+
+    /** @return the resolved provider row — every model must bind to an existing {@code providers} row. */
+    private RegistryProvider validate(RegistryModelRequest req, UUID selfId) {
+        List<RegistryModel> others = models.findAll().stream()
+                .filter(m -> selfId == null || !Objects.equals(m.getId(), selfId))   // create: no self
+                .toList();
+        return validate(req, new ModelValidationContext(
+                name -> name == null ? Optional.empty() : providers.findByName(name), others),
+                budgetEnforcementOn);
+    }
+
+    /** The context-parameterized core — identical rules for the write path and the import plan. */
+    static RegistryProvider validate(RegistryModelRequest req, ModelValidationContext ctx,
+                                     boolean budgetEnforcementOn) {
+        if (req.modelId() == null || !MODEL_ID.matcher(req.modelId()).matches()) {
+            throw AdminException.badRequest("malformed model_id '" + req.modelId()
+                    + "' — letters/digits then [A-Za-z0-9._:/-], max 200 chars");
+        }
+        RegistryProvider provider = ctx.providerByName().apply(req.providerName()).orElse(null);
+        if (provider == null) {
+            throw AdminException.badRequest("unknown provider_name '" + req.providerName()
+                    + "' — must name an existing providers row (register the provider first)");
+        }
+        if (req.routingPatterns() != null) {
+            for (String pattern : req.routingPatterns()) {
+                try {
+                    Pattern.compile(pattern);
+                } catch (PatternSyntaxException bad) {
+                    throw AdminException.badRequest("routing_pattern '" + pattern
+                            + "' does not compile: " + bad.getDescription());
+                }
+            }
+        }
+        if (req.enabled() && budgetEnforcementOn
+                && (req.inputPer1k() == null || req.outputPer1k() == null)) {
+            throw AdminException.badRequest("enabled=true with null pricing while budget enforcement "
+                    + "is on — a null-priced model silently bypasses budgets. Set explicit rates "
+                    + "(0 for a deliberately free model).");
+        }
+        List<RegistryModel> others = ctx.otherModels();
+        if (req.fallbackModel() != null) {
+            if (req.fallbackModel().equals(req.modelId())) {
+                throw AdminException.badRequest("fallback_model must not reference the model itself");
+            }
+            boolean resolves = others.stream().anyMatch(
+                    m -> m.isEnabled() && m.getModelId().equals(req.fallbackModel()));
+            if (!resolves) {
+                throw AdminException.badRequest("fallback_model '" + req.fallbackModel()
+                        + "' resolves to nothing — it must name an existing ENABLED registry model");
+            }
+        }
+        validateCapabilities(req.capabilities());
+        validateLifecycle(req, others);
+        if (req.aliases() != null) {
+            Set<String> mine = req.aliases().stream().collect(Collectors.toSet());
+            if (mine.size() != req.aliases().size()) {
+                throw AdminException.badRequest("duplicate alias within the request");
+            }
+            if (mine.contains(req.modelId())) {
+                throw AdminException.badRequest("an alias must not equal the model's own model_id");
+            }
+            for (RegistryModel other : others) {
+                if (other.getModelId() != null && mine.contains(other.getModelId())) {
+                    throw AdminException.badRequest("alias '" + other.getModelId()
+                            + "' shadows an existing model_id");
+                }
+                if (other.getAliases() != null) {
+                    for (String theirs : other.getAliases()) {
+                        if (mine.contains(theirs)) {
+                            throw AdminException.badRequest("alias '" + theirs + "' is already mapped to '"
+                                    + other.getModelId() + "'");
+                        }
+                    }
+                }
+            }
+        }
+        return provider;
+    }
+
+    static RegistryModel apply(RegistryModel row, RegistryModelRequest req) {
+        row.setAliases(req.aliases());
+        row.setInputPer1k(req.inputPer1k());
+        row.setOutputPer1k(req.outputPer1k());
+        row.setContextWindow(req.contextWindow());
+        row.setMaxOutput(req.maxOutput());
+        row.setCapabilities(req.capabilities());
+        row.setFallbackModel(req.fallbackModel());
+        row.setRoutingPatterns(req.routingPatterns());
+        row.setEnabled(req.enabled());
+        row.setDeprecatedAt(req.deprecatedAt());
+        row.setTags(req.tags());
+        row.setLifecycle(req.effectiveLifecycle());
+        row.setRetirementDate(req.retirementDate());
+        row.setSuccessorModel(req.successorModel());
+        row.setFamily(req.family());
+        return row;
+    }
+
+    // ── V11 validation: the closed capability schema + the lifecycle contract ──
+
+    /**
+     * REQ-REG-02 — writes accept ONLY the versioned key set; unknown keys AND unknown values are
+     * 400s naming the offender (a typo'd modality silently inert at runtime would be the LiteLLM
+     * #9297 shape reborn). Read-side legacy keys ({@code vision}/{@code tools}/{@code modality})
+     * are parse-time mappings for pre-V11 rows — new writes must author the closed schema.
+     */
+    private static void validateCapabilities(Map<String, Object> capabilities) {
+        if (capabilities == null || capabilities.isEmpty()) {
+            return;   // absent = nothing claimed (conservative, D-REG-3)
+        }
+        for (Map.Entry<String, Object> entry : capabilities.entrySet()) {
+            String key = entry.getKey();
+            // Slice ② vocabulary addition (FLAGGED like SERVICE_TIERS): "tier" is a SCALAR
+            // string — the fallback ladder's rung-3/4/5 attribute, previously legacy-read-only
+            // and unauthorable through this API (found preparing the S16 smoke scenario).
+            if ("tier".equals(key)) {
+                if (!(entry.getValue() instanceof String)) {
+                    throw AdminException.badRequest("capability 'tier' must be a string");
+                }
+                continue;
+            }
+            if (!dev.pointsman.gateway.registry.CapabilityVector.SCHEMA_V1_KEYS.contains(key)) {
+                throw AdminException.badRequest("unknown capability key '" + key
+                        + "' — schema v1 accepts only " + dev.pointsman.gateway.registry.CapabilityVector.SCHEMA_V1_KEYS
+                        + " (+ the scalar 'tier')");
+            }
+            if (!(entry.getValue() instanceof List<?> values)) {
+                throw AdminException.badRequest("capability '" + key + "' must be an array");
+            }
+            for (Object value : values) {
+                String s = String.valueOf(value).trim().toUpperCase(java.util.Locale.ROOT);
+                try {
+                    if (key.equals("features")) {
+                        dev.pointsman.gateway.registry.CapabilityVector.Feature.valueOf(s);
+                    } else {
+                        dev.pointsman.gateway.registry.CapabilityVector.Modality.valueOf(s);
+                    }
+                } catch (IllegalArgumentException unknown) {
+                    throw AdminException.badRequest("unknown capability value '" + value
+                            + "' for key '" + key + "'");
+                }
+            }
+        }
+    }
+
+    /** REQ-REG-03/04: RETIRED needs a successor or the explicit ack; DEPRECATED needs a
+     *  retirement date; the successor edge must reference an existing NON-RETIRED model
+     *  (kills dangling and chained successors at the source), never itself. */
+    private static void validateLifecycle(RegistryModelRequest req, List<RegistryModel> others) {
+        dev.pointsman.gateway.registry.Lifecycle lifecycle = req.effectiveLifecycle();
+        if (lifecycle == dev.pointsman.gateway.registry.Lifecycle.DEPRECATED && req.retirementDate() == null) {
+            throw AdminException.badRequest("lifecycle=DEPRECATED requires retirement_date "
+                    + "(it drives the countdown alerts)");
+        }
+        if (lifecycle == dev.pointsman.gateway.registry.Lifecycle.RETIRED
+                && req.successorModel() == null && !req.noSuccessorAck()) {
+            throw AdminException.badRequest("lifecycle=RETIRED requires successor_model or the "
+                    + "explicit no_successor_ack=true (a retired name with no successor drops "
+                    + "silently from every allow-list — say so deliberately)");
+        }
+        if (req.successorModel() != null) {
+            if (req.successorModel().equals(req.modelId())) {
+                throw AdminException.badRequest("successor_model must not reference the model itself");
+            }
+            RegistryModel successor = others.stream()
+                    .filter(m -> req.successorModel().equals(m.getModelId()))
+                    .findFirst().orElse(null);
+            if (successor == null) {
+                throw AdminException.badRequest("successor_model '" + req.successorModel()
+                        + "' resolves to nothing — it must name an existing registry model");
+            }
+            if (successor.getLifecycle() == dev.pointsman.gateway.registry.Lifecycle.RETIRED) {
+                throw AdminException.badRequest("successor_model '" + req.successorModel()
+                        + "' is RETIRED — successors never chain (one hop, REQ-REG-01/04)");
+            }
+        }
+    }
+
+    private static Map<String, Object> detail(RegistryModel row, String providerName, long version) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("provider", providerName);
+        d.put("model_id", row.getModelId());
+        d.put("enabled", row.isEnabled());
+        d.put("registry_version", version);
+        return d;
+    }
+}

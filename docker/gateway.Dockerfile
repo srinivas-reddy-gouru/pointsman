@@ -27,17 +27,17 @@ WORKDIR /app
 # pin it and to survive restarts without re-downloading).
 RUN apt-get update && apt-get install -y --no-install-recommends wget \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd -r -m -d /home/illg illg \
-    && mkdir -p /home/illg/.djl.ai && chown -R illg /home/illg
-USER illg
+    && useradd -r -m -d /home/pointsman pointsman \
+    && mkdir -p /home/pointsman/.djl.ai && chown -R pointsman /home/pointsman
+USER pointsman
 
 COPY --from=build /workspace/target/*.jar app.jar
 
 EXPOSE 8080
 
-# WHAT THIS IMAGE DOES NOT CARRY, deliberately: the pepper (ILLG_AUTH_PEPPER - the gateway
+# WHAT THIS IMAGE DOES NOT CARRY, deliberately: the pepper (POINTSMAN_AUTH_PEPPER - the gateway
 # refuses to start without it, and that refusal must survive containerisation), the key
-# environment (ILLG_KEY_ENVIRONMENT - declared, never defaulted, or production would mint
+# environment (POINTSMAN_KEY_ENVIRONMENT - declared, never defaulted, or production would mint
 # test-marked keys), provider API keys, database and Redis coordinates, and the bootstrap
 # admin credentials. All arrive from the environment; see docker/.env.example.
 ENTRYPOINT ["java", "-XX:+UseZGC", "-XX:+ZGenerational", "-jar", "app.jar"]

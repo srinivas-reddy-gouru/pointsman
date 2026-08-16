@@ -36,12 +36,12 @@ const base = {
   allowed_models: [], budget_usd: null, rate_limit_rpm: null, rate_limit_tpm: null,
   expires_at: null, created_at: "2026-07-10T00:00:00Z",
 };
-const PERSONAL = { ...base, id: "kp", key_prefix: "illg_test_pp01aa01", label: "meeras",
+const PERSONAL = { ...base, id: "kp", key_prefix: "pointsman_test_pp01aa01", label: "meeras",
   kind: "PERSONAL", owner_account_id: "acc-1", owner_username: "meera",
   last_used_at: "2025-08-01T00:00:00Z" };   // long-unused: a forgotten integration's story
-const SERVICE = { ...base, id: "ks", key_prefix: "illg_test_ss01aa01", label: "integration",
+const SERVICE = { ...base, id: "ks", key_prefix: "pointsman_test_ss01aa01", label: "integration",
   kind: "SERVICE" };
-const UNCLASSIFIED = { ...base, id: "ku", key_prefix: "illg_test_uu01aa01", label: "old-one",
+const UNCLASSIFIED = { ...base, id: "ku", key_prefix: "pointsman_test_uu01aa01", label: "old-one",
   kind: "UNCLASSIFIED" };
 
 function stubWorld(rows: unknown[], opts: { accountsStatus?: number } = {}) {

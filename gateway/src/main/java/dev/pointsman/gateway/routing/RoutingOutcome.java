@@ -1,0 +1,134 @@
+package dev.pointsman.gateway.routing;
+
+import dev.pointsman.gateway.routing.bandit.BanditStrategy;
+import dev.pointsman.gateway.routing.strategy.RoutingDecision;
+
+/**
+ * The EXPLICIT routing↔reward correlation carrier — what two static ThreadLocals in
+ * {@code BanditStrategy} used to smuggle to the controller ({@code DECISION_ID},
+ * {@code CALL_START_MS}), now a value that rides the call chain. One is derived from every
+ * {@link RoutingDecision} at selection time and travels to the controller inside a per-request
+ * {@link Capture}; reward reporting reads {@link #decisionId()}/{@link #callStartMs()} off it.
+ * No per-thread state, no set/clear discipline, nothing to leak across requests on thread reuse
+ * or across async hops (single-flight suppliers, {@code @Async} reward dispatch, reactive
+ * subscriptions).
+ *
+ * <h2>Reward eligibility</h2>
+ * {@link #decisionId()} is non-null <b>only</b> when the decision was made by the bandit (id is
+ * gateway-minted since WP3 1b's in-process sampling). Static
+ * strategies (and the bandit's internal fallback) produce decisions whose locally-generated ids
+ * must never reach {@code /policy/reward}, so they map to a null {@code decisionId} here and the
+ * controller skips reporting, byte-identical to the old null-ThreadLocal behavior.
+ *
+ * @param decisionId the (gateway-minted, since WP3 1b) decision id for reward correlation
+ *                   (build-plan invariant #6), or null when no reward should be reported
+ * @param callStartMs wall-clock time the routing decision was made — the latency measurement start
+ * @param armId       the arm the request ACTUALLY USED — the sampler's choice, re-recorded by the
+ *                    router if a fallback candidate ended up serving (wrong-arm attribution is a
+ *                    tested invariant: rewards land on the arm that served, always)
+ * @param strategy    which strategy made the decision (bandit vs fallback vs static) — wired now,
+ *                    consumed by slice 1c's fallback attribution
+ * @param samplingKey the learner key ({@code "{tenant}:{taskType}"}) the bandit sampled under —
+ *                    rides to the reward so it can self-describe; null for static strategies
+ * @param provenance  how the bandit decided ({@code posterior} vs {@code uniform_prior}, WP3 1c) —
+ *                    carried onto the reward wire so the learner knows each reward's origin and
+ *                    can weight or exclude blind-period data later without a schema change
+ * @param candidateArms the candidate arm ids at decision time — R3's cost component normalizes
+ *                    the served arm's cost against THESE alternatives' hypothetical costs
+ */
+public record RoutingOutcome(String decisionId, long callStartMs, String armId, String strategy,
+                             String samplingKey, String provenance,
+                             java.util.List<String> candidateArms) {
+
+    /**
+     * Derives the outcome from a strategy's decision. The bandit is the only strategy whose
+     * {@code decisionId} is policy-issued and reward-correlatable; every other strategy's id is a
+     * local UUID (uniform request-path plumbing, see {@link RoutingDecision}) and maps to null.
+     */
+    public static RoutingOutcome from(RoutingDecision decision, long callStartMs) {
+        return from(decision, callStartMs, null);
+    }
+
+    /** Preferred shape: carries the decision-time candidate set for R3's relative-cost component. */
+    public static RoutingOutcome from(RoutingDecision decision, long callStartMs,
+                                      java.util.List<String> candidateArms) {
+        // Learning strategies mint reward-correlatable ids: Thompson (1b) and LinTS (R5).
+        boolean rewardCorrelatable = BanditStrategy.NAME.equals(decision.strategy())
+                || dev.pointsman.gateway.routing.bandit.LinTSStrategy.NAME.equals(decision.strategy());
+        return new RoutingOutcome(
+                rewardCorrelatable ? decision.decisionId() : null,
+                callStartMs,
+                decision.candidate() != null ? decision.candidate().id() : null,
+                decision.strategy(),
+                decision.samplingKey(),
+                decision.provenance(),
+                candidateArms);
+    }
+
+    /** The same decision with the arm that ACTUALLY served — used when fallback re-routed. */
+    public RoutingOutcome withArm(String servedArmId) {
+        return new RoutingOutcome(decisionId, callStartMs, servedArmId, strategy, samplingKey,
+                provenance, candidateArms);
+    }
+
+    /**
+     * RT-3 (REQ-S7-04): the serving arm PLUS its reward cost-baseline re-based to the candidate set
+     * that was genuinely on the table at the SERVING rung — a fallback serve is judged against the
+     * models still viable at its selection, not the stale original set (which included cheaper arms
+     * that had already failed). A pure re-attribution of the SELECTION context; it never touches reward.
+     */
+    public RoutingOutcome withArm(String servedArmId, java.util.List<String> servingCandidateArms) {
+        return new RoutingOutcome(decisionId, callStartMs, servedArmId, strategy, samplingKey,
+                provenance, servingCandidateArms);
+    }
+
+    /**
+     * A per-request cell the controller creates and threads down to {@link ModelRouter}; the router
+     * records the outcome at decision time, the controller reads it after the call returns. Request
+     * lifetime, explicitly owned — never static, never thread-bound. Last write wins, mirroring the
+     * old ThreadLocal's overwrite semantics when routing crosses tiers (escalate/downgrade re-decides).
+     */
+    public static final class Capture {
+
+        private volatile RoutingOutcome value;
+        /** REQ-S9-07: the arms that FAILED on this request's ladder walk, as per-attempt outcome
+         *  snapshots ({@code withArm(failedArm)}). The controller reports each with the error
+         *  penalty; only the serving arm (in {@link #get()}) receives the outcome reward. The
+         *  router records; the controller reports — ONE reporting point, no double-penalty. */
+        private final java.util.List<RoutingOutcome> failedAttempts =
+                java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        /** The ladder walk's state (attempt path, rungs) for S10 disclosure; null = no ladder. */
+        private volatile FallbackLadder.LadderState ladder;
+
+        /** Records the outcome of the (latest) routing decision for this request. */
+        public void record(RoutingOutcome outcome) {
+            this.value = outcome;
+        }
+
+        /** The outcome of this request's routing decision, or null if no decision was made. */
+        public RoutingOutcome get() {
+            return value;
+        }
+
+        /** A failed attempt's arm-bound outcome snapshot (REQ-S9-07). No-op when null. */
+        public void recordFailedAttempt(RoutingOutcome failed) {
+            if (failed != null) {
+                failedAttempts.add(failed);
+            }
+        }
+
+        public java.util.List<RoutingOutcome> failedAttempts() {
+            synchronized (failedAttempts) {
+                return java.util.List.copyOf(failedAttempts);
+            }
+        }
+
+        public void ladder(FallbackLadder.LadderState state) {
+            this.ladder = state;
+        }
+
+        public FallbackLadder.LadderState ladder() {
+            return ladder;
+        }
+    }
+}

@@ -1,22 +1,22 @@
 {
   "_comment": "The learning demo's arm profiles - ONE source of truth, read by scripts/demo-learning.sh and by BanditConvergenceTest (which fails loudly if this file moves). Equal pricing is deliberate: the cost term is neutral, so separation is attributable to latency and feedback alone. The tuned gateway knobs are declared here so both consumers disclose them.",
   "tuned_knobs": {
-    "ILLG_BANDIT_REWARD_LATENCY_TARGET_MS": {
+    "POINTSMAN_BANDIT_REWARD_LATENCY_TARGET_MS": {
       "demo": 200,
       "default": 2000,
       "why": "at the 2000ms default both arms clamp to a perfect latency score and fast/good never separates from slow/good"
     },
-    "ILLG_BANDIT_PARAMS_POLL_MS": {
+    "POINTSMAN_BANDIT_PARAMS_POLL_MS": {
       "demo": 2000,
       "default": 10000,
       "why": "at 10s the posterior table moves in nine visible steps over a 90s demo; at 2s it moves smoothly. The polling architecture is a feature to understand, not hide"
     },
-    "ILLG_BANDIT_FEEDBACK_RPM_LIMIT": {
+    "POINTSMAN_BANDIT_FEEDBACK_RPM_LIMIT": {
       "demo": 1000,
       "default": 5,
       "why": "the demo rates every answer; the default is the anti-poisoning floor"
     },
-    "ILLG_BANDIT_EXPLORATION_FLOOR": {
+    "POINTSMAN_BANDIT_EXPLORATION_FLOOR": {
       "demo": 0.15,
       "default": 0.05,
       "why": "the demo wants every arm visibly alive in ninety seconds, which is worth 15% of traffic going to known-worse arms here and is NOT worth it in production - a paying operator would notice. The product default is 0.05 (raised from 0.01, which starved the arms Page-Hinkley needs to watch)"

@@ -15,8 +15,8 @@ export default function ControlCache() {
 
   const pick = (suffix: string) => entries.filter((e) => e.key.includes(suffix));
   const l1 = pick(".l1.");
-  const threshold = entries.find((e) => e.key === "illg.cache.modalities.text.threshold");
-  const l2 = entries.filter((e) => e.key.includes(".l2.") || e.key === "illg.cache.model-ttl-hours");
+  const threshold = entries.find((e) => e.key === "pointsman.cache.modalities.text.threshold");
+  const l2 = entries.filter((e) => e.key.includes(".l2.") || e.key === "pointsman.cache.model-ttl-hours");
   const general = entries.filter((e) => !l1.includes(e) && !l2.includes(e) && e !== threshold);
 
   return (

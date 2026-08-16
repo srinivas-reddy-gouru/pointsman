@@ -24,7 +24,7 @@ import { MemoryRouter } from "react-router-dom";
 import Keys from "@/pages/connect/Keys";
 import { SendFirstRequest } from "@/pages/connect/SendFirstRequest";
 
-const RAW_KEY = "illg_test_ab12cd34_THE-RAW-KEY-shown-once-only";
+const RAW_KEY = "pointsman_test_ab12cd34_THE-RAW-KEY-shown-once-only";
 
 vi.mock("@/auth/AuthContext", () => ({
   useAuth: () => ({
@@ -42,7 +42,7 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
 }
 
 const KEY_ROW = {
-  id: "k1", key_prefix: "illg_test_ab12cd34", label: "prod-bot", kind: "SERVICE",
+  id: "k1", key_prefix: "pointsman_test_ab12cd34", label: "prod-bot", kind: "SERVICE",
   allowed_models: ["gpt-4o-mini"], budget_usd: 25, rate_limit_rpm: 60,
   rate_limit_tpm: 100000, expires_at: null, created_at: "2026-07-10T00:00:00Z",
 };
@@ -61,9 +61,9 @@ function stubKeysWorld(rows: unknown[] = [KEY_ROW]) {
     if (url.includes("/admin/organizations/org1/keys") && method === "GET")
       return Promise.resolve(json(200, { items: rows }));   // Slice 1a: paginated envelope (+?size=100)
     if (url.endsWith("/admin/organizations/org1/keys") && method === "POST")
-      return Promise.resolve(json(201, { ...KEY_ROW, id: "k2", key: RAW_KEY, key_prefix: "illg_test_cd34ef56", label: null, allowed_models: [] }));
+      return Promise.resolve(json(201, { ...KEY_ROW, id: "k2", key: RAW_KEY, key_prefix: "pointsman_test_cd34ef56", label: null, allowed_models: [] }));
     if (url.endsWith("/rotate") && method === "POST")
-      return Promise.resolve(json(201, { ...KEY_ROW, key: RAW_KEY, key_prefix: "illg_test_ab12cd34" }));
+      return Promise.resolve(json(201, { ...KEY_ROW, key: RAW_KEY, key_prefix: "pointsman_test_ab12cd34" }));
     return Promise.resolve(json(200, {}));
   });
 }
@@ -95,7 +95,7 @@ describe("the list renders only key_prefix (the raw key does not exist here)", (
   it("shows prefix, label, model chips, budget, limits", async () => {
     stubKeysWorld();
     renderKeys();
-    expect(await screen.findByText("illg_test_ab12cd34…")).toBeInTheDocument();
+    expect(await screen.findByText("pointsman_test_ab12cd34…")).toBeInTheDocument();
     expect(screen.getByText("prod-bot")).toBeInTheDocument();
     expect(screen.getByText("gpt-4o-mini")).toBeInTheDocument();
     expect(screen.getByText("$25")).toBeInTheDocument();

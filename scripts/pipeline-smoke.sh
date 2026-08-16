@@ -160,35 +160,35 @@ say "provider stub on :$STUB_PORT (pid $STUB_PID)"
 
 # ── 2. Boot the gateway (test profile: H2, Redis off) against the stub ───────────────────────
 export JAVA_HOME="${JAVA_HOME:-$(brew --prefix openjdk@21)/libexec/openjdk.jdk/Contents/Home}"
-export ILLG_ADMIN_USERNAME="$ADMIN_USER"
-export ILLG_ADMIN_PASSWORD="$ADMIN_PASS"
+export POINTSMAN_ADMIN_USERNAME="$ADMIN_USER"
+export POINTSMAN_ADMIN_PASSWORD="$ADMIN_PASS"
 export SPRING_APPLICATION_JSON=$(cat <<JSON
 {"server.port": $GW_PORT,
  "spring.ai.openai.base-url": "http://127.0.0.1:$STUB_PORT",
  "spring.ai.anthropic.base-url": "http://127.0.0.1:$STUB_PORT",
  "spring.ai.ollama.base-url": "http://127.0.0.1:$STUB_PORT",
- "illg.routing.groups.m-dual.strategy": "priority",
- "illg.routing.groups.m-dual.candidates[0].provider": "openai",
- "illg.routing.groups.m-dual.candidates[0].model": "m-dual",
- "illg.routing.groups.m-dual.candidates[0].weight": 2,
- "illg.routing.groups.m-dual.candidates[1].provider": "anthropic",
- "illg.routing.groups.m-dual.candidates[1].model": "m-dual",
- "illg.routing.groups.m-dual.candidates[1].weight": 1,
- "illg.routing.groups.frontier.strategy": "priority",
- "illg.routing.groups.frontier.candidates[0].provider": "openai",
- "illg.routing.groups.frontier.candidates[0].model": "m-t-front",
- "illg.routing.groups.frontier.candidates[0].weight": 1,
- "illg.routing.groups.frontier.downgrade-to": "balanced",
- "illg.routing.groups.balanced.strategy": "priority",
- "illg.routing.groups.balanced.candidates[0].provider": "openai",
- "illg.routing.groups.balanced.candidates[0].model": "m-t-bal",
- "illg.routing.groups.balanced.candidates[0].weight": 1,
- "illg.routing.groups.balanced.downgrade-to": "economy",
- "illg.routing.groups.economy.strategy": "priority",
- "illg.routing.groups.economy.candidates[0].provider": "openai",
- "illg.routing.groups.economy.candidates[0].model": "m-t-eco",
- "illg.routing.groups.economy.candidates[0].weight": 1,
- "illg.fallback.stream-first-chunk-timeout-ms": 1500,
+ "pointsman.routing.groups.m-dual.strategy": "priority",
+ "pointsman.routing.groups.m-dual.candidates[0].provider": "openai",
+ "pointsman.routing.groups.m-dual.candidates[0].model": "m-dual",
+ "pointsman.routing.groups.m-dual.candidates[0].weight": 2,
+ "pointsman.routing.groups.m-dual.candidates[1].provider": "anthropic",
+ "pointsman.routing.groups.m-dual.candidates[1].model": "m-dual",
+ "pointsman.routing.groups.m-dual.candidates[1].weight": 1,
+ "pointsman.routing.groups.frontier.strategy": "priority",
+ "pointsman.routing.groups.frontier.candidates[0].provider": "openai",
+ "pointsman.routing.groups.frontier.candidates[0].model": "m-t-front",
+ "pointsman.routing.groups.frontier.candidates[0].weight": 1,
+ "pointsman.routing.groups.frontier.downgrade-to": "balanced",
+ "pointsman.routing.groups.balanced.strategy": "priority",
+ "pointsman.routing.groups.balanced.candidates[0].provider": "openai",
+ "pointsman.routing.groups.balanced.candidates[0].model": "m-t-bal",
+ "pointsman.routing.groups.balanced.candidates[0].weight": 1,
+ "pointsman.routing.groups.balanced.downgrade-to": "economy",
+ "pointsman.routing.groups.economy.strategy": "priority",
+ "pointsman.routing.groups.economy.candidates[0].provider": "openai",
+ "pointsman.routing.groups.economy.candidates[0].model": "m-t-eco",
+ "pointsman.routing.groups.economy.candidates[0].weight": 1,
+ "pointsman.fallback.stream-first-chunk-timeout-ms": 1500,
  "resilience4j.circuitbreaker.instances.openai.minimum-number-of-calls": 10000,
  "resilience4j.circuitbreaker.instances.openai.sliding-window-size": 10000,
  "resilience4j.circuitbreaker.instances.anthropic.minimum-number-of-calls": 10000,
@@ -200,7 +200,7 @@ JSON
 # main-class pinned: the hardening testkit's ConcurrencyOrphanHolder also has a main(),
 # and test-run picks it up from the test classpath - the gateway must be named explicitly.
 ( cd "$ROOT/gateway" && ./mvnw -q spring-boot:test-run -Dspring-boot.run.profiles=test \
-    -Dspring-boot.run.main-class=io.illg.gateway.GatewayApplication \
+    -Dspring-boot.run.main-class=dev.pointsman.gateway.GatewayApplication \
     > /tmp/pipeline-smoke-gateway.log 2>&1 ) &
 GW_PID=$!
 say "gateway booting on :$GW_PORT (pid $GW_PID, log /tmp/pipeline-smoke-gateway.log)"

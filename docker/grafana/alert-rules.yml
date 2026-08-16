@@ -28,7 +28,7 @@ groups:
       # ledger (counter store unreachable) opens a check-then-act overshoot window. The counter
       # already fires per degraded admit; this makes it an alert, not just a queryable series.
       - alert: BudgetFailClosedActive
-        expr: increase(illg_budget_failclosed_active_total[5m]) > 0
+        expr: increase(pointsman_budget_failclosed_active_total[5m]) > 0
         labels:
           severity: warning
         annotations:

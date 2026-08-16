@@ -6,14 +6,14 @@
 # Flow per vendor: create DISABLED → bind a model → 1-token probe → enable (PUT). The probe is
 # advisory — if you know better than it, enable anyway (force-enable is just… enable).
 #
-# Requires: the gateway up, admin credentials in ILLG_ADMIN_USERNAME / ILLG_ADMIN_PASSWORD
+# Requires: the gateway up, admin credentials in POINTSMAN_ADMIN_USERNAME / POINTSMAN_ADMIN_PASSWORD
 # (HTTP Basic - the control plane's script auth; there are no bearer admin tokens), and the
 # vendor API keys exported: DEEPSEEK_API_KEY, XAI_API_KEY, GROQ_API_KEY, GEMINI_API_KEY.
 
 set -euo pipefail
 GATEWAY_URL=${GATEWAY_URL:-http://localhost:8080}
-ADMIN_USER=${ILLG_ADMIN_USERNAME:?"export ILLG_ADMIN_USERNAME"}
-ADMIN_PASS=${ILLG_ADMIN_PASSWORD:?"export ILLG_ADMIN_PASSWORD"}
+ADMIN_USER=${POINTSMAN_ADMIN_USERNAME:?"export POINTSMAN_ADMIN_USERNAME"}
+ADMIN_PASS=${POINTSMAN_ADMIN_PASSWORD:?"export POINTSMAN_ADMIN_PASSWORD"}
 ADMIN="-u $ADMIN_USER:$ADMIN_PASS"
 API="$GATEWAY_URL/admin/registry"
 

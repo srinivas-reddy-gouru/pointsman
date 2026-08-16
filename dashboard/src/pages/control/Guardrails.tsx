@@ -100,10 +100,10 @@ function CalmGuardrails() {
     return entries
       .filter((e) => e.key.includes(".rules."))
       .map((e) => ({
-        name: e.key.replace("illg.guardrails.rules.", ""),
+        name: e.key.replace("pointsman.guardrails.rules.", ""),
         v: e.value as RuleValue,
         description: e.description,
-        health: healthByName.get(e.key.replace("illg.guardrails.rules.", "")),
+        health: healthByName.get(e.key.replace("pointsman.guardrails.rules.", "")),
       }) satisfies Rule)
       // M-CHAIN-ORDER's successor: (first stage, order) within every section — data, never layout
       .sort((a, b) => {
@@ -119,7 +119,7 @@ function CalmGuardrails() {
   // without saying so would be this page asserting enforcement over an inert engine (the
   // lying-surface class the arc exists to kill). Silent when normal, loud when off.
   const chainEnabled = effectiveQ.data.guardrails
-    .find((e) => e.key === "illg.guardrails.enabled")?.value !== false;
+    .find((e) => e.key === "pointsman.guardrails.enabled")?.value !== false;
 
   const q = search.trim().toLowerCase();
   const matches = (r: Rule) => q === "" || r.name.toLowerCase().includes(q);
@@ -146,7 +146,7 @@ function CalmGuardrails() {
           <b className="font-medium">The guardrail chain is off.</b> Nothing below is running; the
           states and counts describe what would run when it's turned back on.
           <span className="rounded-full border border-[#e8c98f] bg-white px-2 py-0.5 text-[10px] text-[#8a5300]">
-            illg.guardrails.enabled · set in gateway config
+            pointsman.guardrails.enabled · set in gateway config
           </span>
         </div>
       )}

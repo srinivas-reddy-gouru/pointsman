@@ -1,19 +1,19 @@
-name: intelligent-llm-gateway
+name: pointsman
 
 services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: illg
-      POSTGRES_USER: illg
-      POSTGRES_PASSWORD: illg
+      POSTGRES_DB: pointsman
+      POSTGRES_USER: pointsman
+      POSTGRES_PASSWORD: pointsman
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
-      - "${ILLG_PG_HOST_PORT:-5432}:5432"
+      - "${POINTSMAN_PG_HOST_PORT:-5432}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U illg -d illg"]
+      test: ["CMD-SHELL", "pg_isready -U pointsman -d pointsman"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -26,8 +26,8 @@ services:
     volumes:
       - redis_data:/data
     ports:
-      - "${ILLG_REDIS_HOST_PORT:-6379}:6379"           # Redis
-      - "${ILLG_REDISINSIGHT_HOST_PORT:-8001}:8001"    # RedisInsight
+      - "${POINTSMAN_REDIS_HOST_PORT:-6379}:6379"           # Redis
+      - "${POINTSMAN_REDISINSIGHT_HOST_PORT:-8001}:8001"    # RedisInsight
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -40,13 +40,13 @@ services:
       dockerfile: docker/policy-service.Dockerfile
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgresql://illg:illg@postgres:5432/illg
+      DATABASE_URL: postgresql://pointsman:pointsman@postgres:5432/pointsman
       WEB_CONCURRENCY: 1   # invariant #7: bandit state is process-local; >1 silently drops rewards
       BANDIT_DB_PATH: /data/bandit_state.db
     volumes:
       - policy_data:/data
     ports:
-      - "${ILLG_POLICY_HOST_PORT:-8081}:8081"
+      - "${POINTSMAN_POLICY_HOST_PORT:-8081}:8081"
     depends_on:
       postgres:
         condition: service_healthy
@@ -69,20 +69,20 @@ services:
       #   Missing -> compose refuses HERE with this message, before any container starts.
       # - the key environment: DECLARED, not defaulted. A quiet default of 'test' would mint
       #   test-marked keys in production; a quiet 'live' would do the reverse in staging.
-      ILLG_AUTH_PEPPER: ${ILLG_AUTH_PEPPER:?set the key-hash pepper (stable across restarts - a changed pepper voids every key)}
-      ILLG_KEY_ENVIRONMENT: ${ILLG_KEY_ENVIRONMENT:?declare the key environment deliberately - 'live' or 'test'}
+      POINTSMAN_AUTH_PEPPER: ${POINTSMAN_AUTH_PEPPER:?set the key-hash pepper (stable across restarts - a changed pepper voids every key)}
+      POINTSMAN_KEY_ENVIRONMENT: ${POINTSMAN_KEY_ENVIRONMENT:?declare the key environment deliberately - 'live' or 'test'}
       # Bootstrap admin: optional; seeds ONLY into an empty admin table (first boot).
-      ILLG_ADMIN_USERNAME: ${ILLG_ADMIN_USERNAME:-}
-      ILLG_ADMIN_PASSWORD: ${ILLG_ADMIN_PASSWORD:-}
+      POINTSMAN_ADMIN_USERNAME: ${POINTSMAN_ADMIN_USERNAME:-}
+      POINTSMAN_ADMIN_PASSWORD: ${POINTSMAN_ADMIN_PASSWORD:-}
       # Provider keys: absent -> the gateway REFUSES TO START naming the missing key (Spring AI
       # builds clients at boot). Placeholders suffice for control-plane-only runs; see .env.example.
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"   # the yml's default is the DEV port 5433 - in-network it is 5432
-      POSTGRES_DB: illg
-      POSTGRES_USER: illg
-      POSTGRES_PASSWORD: illg
+      POSTGRES_DB: pointsman
+      POSTGRES_USER: pointsman
+      POSTGRES_PASSWORD: pointsman
       # TWO connections by design (cache + counters, splittable to two hosts for memory
       # isolation) - the old compose's REDIS_HOST matched nothing and the gateway dialed
       # localhost; found by running the image.
@@ -92,31 +92,31 @@ services:
       # the exporter dials an absent localhost:4318 and fills the logs with export errors -
       # a fresh install's first docker logs should not read as broken. Set true alongside
       # --profile tracing.
-      ILLG_OBSERVABILITY_OTEL_ENABLED: ${ILLG_OTEL_ENABLED:-false}
+      POINTSMAN_OBSERVABILITY_OTEL_ENABLED: ${POINTSMAN_OTEL_ENABLED:-false}
       # The bandit is ON in this stack - outcome-learning routing is the product's thesis and
       # the learner is right here in the compose. (The bare-jar default stays off: a gateway
       # without a learner beside it should not pretend to learn.) The three knobs below carry
       # their product defaults; the learning demo overrides them for its fixture and SAYS SO
       # in its output.
-      ILLG_BANDIT_ENABLED: ${ILLG_BANDIT_ENABLED:-true}
+      POINTSMAN_BANDIT_ENABLED: ${POINTSMAN_BANDIT_ENABLED:-true}
       # Pass-through for ad-hoc boot config (the learning demo injects its routing group here;
       # empty is a no-op). Anything set this way is boot-scoped and leaves on the next re-up.
       SPRING_APPLICATION_JSON: ${SPRING_APPLICATION_JSON:-}
-      ILLG_BANDIT_PARAMS_POLL_MS: ${ILLG_BANDIT_PARAMS_POLL_MS:-10000}
-      ILLG_BANDIT_REWARD_LATENCY_TARGET_MS: ${ILLG_BANDIT_REWARD_LATENCY_TARGET_MS:-2000}
-      ILLG_BANDIT_FEEDBACK_RPM_LIMIT: ${ILLG_BANDIT_FEEDBACK_RPM_LIMIT:-5}
-      ILLG_BANDIT_EXPLORATION_FLOOR: ${ILLG_BANDIT_EXPLORATION_FLOOR:-0.05}
+      POINTSMAN_BANDIT_PARAMS_POLL_MS: ${POINTSMAN_BANDIT_PARAMS_POLL_MS:-10000}
+      POINTSMAN_BANDIT_REWARD_LATENCY_TARGET_MS: ${POINTSMAN_BANDIT_REWARD_LATENCY_TARGET_MS:-2000}
+      POINTSMAN_BANDIT_FEEDBACK_RPM_LIMIT: ${POINTSMAN_BANDIT_FEEDBACK_RPM_LIMIT:-5}
+      POINTSMAN_BANDIT_EXPLORATION_FLOOR: ${POINTSMAN_BANDIT_EXPLORATION_FLOOR:-0.05}
       POLICY_SERVICE_URL: http://policy-service:8081
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
     ports:
       # A RANGE, so `docker compose up --scale gateway=2` publishes the second instance on the
       # next port with no file edit - counters, cache invalidation, and session state are
       # Redis-shared by design, and this is where multi-instance correctness becomes testable.
-      - "${ILLG_GATEWAY_HOST_PORTS:-8080-8081}:8080"
+      - "${POINTSMAN_GATEWAY_HOST_PORTS:-8080-8081}:8080"
     volumes:
       # The embedding model + tokenizer, fetched at first boot - pinned here so restarts and
       # rebuilds do not re-download (and an air-gapped host can pre-seed it).
-      - model_cache:/home/illg/.djl.ai
+      - model_cache:/home/pointsman/.djl.ai
     depends_on:
       postgres:
         condition: service_healthy
@@ -208,7 +208,7 @@ services:
     volumes:
       - ../scripts/demo/wiremock:/home/wiremock
     ports:
-      - "${ILLG_DEMO_ARMS_HOST_PORT:-8089}:8080"
+      - "${POINTSMAN_DEMO_ARMS_HOST_PORT:-8089}:8080"
 
 volumes:
   model_cache:

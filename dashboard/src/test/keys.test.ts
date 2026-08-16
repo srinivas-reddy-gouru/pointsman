@@ -51,7 +51,7 @@ describe("keys client", () => {
   });
 
   it("create → POST with a snake_case body, returns the 201 IssuedKey (raw key present once)", async () => {
-    respond(201, { id: "k1", key: "illg_test_RAW", key_prefix: "illg_test_ab12cd34" });
+    respond(201, { id: "k1", key: "pointsman_test_RAW", key_prefix: "pointsman_test_ab12cd34" });
     const issued = await keys.create("org1", {
       kind: "service",
       label: "prod",
@@ -71,15 +71,15 @@ describe("keys client", () => {
     for (const camel of ["allowedModels", "budgetUsd", "rateLimitRpm", "rateLimitTpm", "expiresAt"]) {
       expect(names).not.toContain(camel);
     }
-    expect(issued.key).toBe("illg_test_RAW");
+    expect(issued.key).toBe("pointsman_test_RAW");
   });
 
   it("rotate → POST /admin/keys/{id}/rotate, returns the fresh IssuedKey", async () => {
-    respond(201, { id: "k1", key: "illg_test_NEW", key_prefix: "illg_test_cd34ef56" });
+    respond(201, { id: "k1", key: "pointsman_test_NEW", key_prefix: "pointsman_test_cd34ef56" });
     const fresh = await keys.rotate("k1");
     expect(lastCall().url).toBe("/admin/keys/k1/rotate");
     expect(lastCall().init.method).toBe("POST");
-    expect(fresh.key).toBe("illg_test_NEW");
+    expect(fresh.key).toBe("pointsman_test_NEW");
   });
 
   it("revoke → DELETE /admin/keys/{id}, 204 resolves empty", async () => {
@@ -90,7 +90,7 @@ describe("keys client", () => {
   });
 
   it("updatePolicy → PUT /admin/keys/{id}/policy, snake_case", async () => {
-    respond(200, { id: "k1", key_prefix: "sk-illg-ab12" });
+    respond(200, { id: "k1", key_prefix: "sk-pointsman-ab12" });
     await keys.updatePolicy("k1", { default_model: "gpt-4o-mini", on_denied: "block" });
     const { url, init, body } = lastCall();
     expect(url).toBe("/admin/keys/k1/policy");

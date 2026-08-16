@@ -1,0 +1,262 @@
+package dev.pointsman.gateway.config;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.pointsman.gateway.identity.ApiKeyAuthFilter;
+import dev.pointsman.gateway.identity.IdentityBundle;
+import dev.pointsman.gateway.identity.IdentityResolver;
+import dev.pointsman.gateway.tenancy.AuthProperties;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
+import org.springframework.security.config.Customizer;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.csrf.CsrfToken;
+import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
+import org.springframework.security.web.csrf.CsrfTokenRequestHandler;
+import org.springframework.security.web.csrf.XorCsrfTokenRequestAttributeHandler;
+import org.springframework.util.StringUtils;
+import org.springframework.web.filter.OncePerRequestFilter;
+
+import java.util.Set;
+import java.util.function.Supplier;
+
+@Configuration
+@EnableWebSecurity
+@EnableMethodSecurity
+public class SecurityConfig {
+
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(SecurityConfig.class);
+
+    /**
+     * True when keyless traffic would run with NO caps at all: {@code require-virtual-key=false} and the
+     * {@code default-key} config carries no budget, no rate limits, and no model allow-list. That
+     * combination is unlimited unauthenticated access to the providers and must never happen silently.
+     */
+    static boolean anonymousModeIsUnlimited(boolean requireVirtualKey, AuthProperties.DefaultKey config) {
+        if (requireVirtualKey) {
+            return false;
+        }
+        return config == null
+                || (config.budgetUsd() == null && config.rateLimitRpm() == null
+                        && config.rateLimitTpm() == null
+                        && (config.allowedModels() == null || config.allowedModels().isEmpty()));
+    }
+
+    /**
+     * Chain 1 (control plane, humans): {@code /admin/**} only. Two credentials are accepted —
+     * a session cookie minted by {@code POST /admin/auth/login} (the UI), or HTTP Basic (scripts,
+     * CI, curl — the pre-P1a surface, unchanged). A data-plane virtual key is NEITHER: a
+     * {@code Bearer pointsman_…} header matches no authentication mechanism on this chain and gets
+     * 401 — the two auth worlds never cross.
+     *
+     * <h2>The CSRF asymmetry (asserted by {@code AdminSessionAuthTest})</h2>
+     * CSRF protection exists exactly because browsers auto-attach cookies cross-site. So the token
+     * check applies precisely to requests that RIDE ON A SESSION ({@link #ridesOnSession}): a
+     * mutating request carrying a session id must present the {@code X-XSRF-TOKEN} header matching
+     * the {@code XSRF-TOKEN} cookie ({@link CookieCsrfTokenRepository}, readable by the SPA).
+     * HTTP Basic requests carry no browser-attached credential — nothing to forge — and skip the
+     * token check; the data plane ({@code /v1/**}, key-auth, chain 2) keeps CSRF off entirely.
+     */
+    @Bean
+    @Order(1)
+    public SecurityFilterChain adminChain(HttpSecurity http, ObjectMapper objectMapper) throws Exception {
+        http
+            .securityMatcher("/admin/**")
+            .csrf(csrf -> csrf
+                .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
+                .csrfTokenRequestHandler(new SpaCsrfTokenRequestHandler())
+                .requireCsrfProtectionMatcher(SecurityConfig::ridesOnSession))
+            // IF_REQUIRED: only the login endpoint creates a session; Basic requests stay sessionless.
+            // The cookie itself is HttpOnly + SameSite=Strict (server.servlet.session.cookie.*).
+            .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
+            .httpBasic(Customizer.withDefaults())
+            // 403s (CSRF + authorization) are WRITTEN DIRECTLY as the standard JSON envelope —
+            // never via sendError: the servlet ERROR dispatch would re-enter the filter chain at
+            // /error, which belongs to chain 2 (session-blind), and the anonymous 401 there would
+            // overwrite the 403 (found by AdminSessionAuthTest's CSRF assertion).
+            .exceptionHandling(ex -> ex.accessDeniedHandler((request, response, denied) -> {
+                response.setStatus(org.springframework.http.HttpStatus.FORBIDDEN.value());
+                response.setContentType(org.springframework.http.MediaType.APPLICATION_JSON_VALUE);
+                objectMapper.writeValue(response.getWriter(), dev.pointsman.gateway.api.ErrorEnvelope.of(
+                        "Access denied.", "forbidden_error", null, null));
+            }))
+            .authorizeHttpRequests(auth -> auth
+                // login authenticates INSIDE the endpoint (AuthenticationManager) — reachable anonymously
+                .requestMatchers("/admin/auth/login").permitAll()
+                // everything else: any control-plane account role; the per-endpoint authorization
+                // seam (ControlPlaneAuthz/WorkspaceScope/UserScope, CORE-4) enforces the actual
+                // role + tenant/workspace scope rules.
+                .anyRequest().hasAnyRole("ADMIN", "TENANT_ADMIN", "VIEWER"));
+        return http.build();
+    }
+
+    /**
+     * The CSRF trigger: a mutating method whose request arrived WITH a client-sent session id —
+     * i.e. credentials a browser attaches automatically. (Replaces the default matcher, so the
+     * safe-method exclusion is re-stated here.)
+     */
+    private static final Set<String> CSRF_SAFE_METHODS = Set.of("GET", "HEAD", "TRACE", "OPTIONS");
+
+    static boolean ridesOnSession(HttpServletRequest request) {
+        // LOGIN IS NEVER CSRF-GATED. getRequestedSessionId() is whatever cookie the client SENT —
+        // a stale JSESSIONID (gateway restart, expired session) satisfies it even though no valid
+        // session exists, which used to 403 the login itself and lock the user out until they
+        // manually cleared cookies. Login establishes identity (credentials verified inside the
+        // endpoint, session-fixation handled by changeSessionId, SameSite=Strict blocks cross-site
+        // cookie rides) — there is nothing for a CSRF token to protect. The exclusion is exactly
+        // this one path: logout, /me, and every other /admin/** mutation still ride-the-session
+        // and stay token-checked. getServletPath (not getRequestURI) so a ";jsessionid=…" path
+        // parameter can't dodge the comparison.
+        if ("/admin/auth/login".equals(request.getServletPath())) {
+            return false;
+        }
+        return !CSRF_SAFE_METHODS.contains(request.getMethod())
+                && request.getRequestedSessionId() != null;
+    }
+
+    /**
+     * The Spring-Security-documented SPA handler: XOR-encoded tokens for request-attribute
+     * rendering, plain equality for the {@code X-XSRF-TOKEN} header the SPA echoes from the
+     * readable cookie.
+     */
+    static final class SpaCsrfTokenRequestHandler implements CsrfTokenRequestHandler {
+        private final CsrfTokenRequestHandler plain = new CsrfTokenRequestAttributeHandler();
+        private final CsrfTokenRequestHandler xor = new XorCsrfTokenRequestAttributeHandler();
+
+        @Override
+        public void handle(HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response,
+                           Supplier<CsrfToken> csrfToken) {
+            xor.handle(request, response, csrfToken);
+            // Force the deferred token to materialise so CookieCsrfTokenRepository writes the
+            // XSRF-TOKEN cookie — the SPA needs it in hand before its first mutating call.
+            csrfToken.get();
+        }
+
+        @Override
+        public String resolveCsrfTokenValue(HttpServletRequest request, CsrfToken csrfToken) {
+            String headerValue = request.getHeader(csrfToken.getHeaderName());
+            // Header present (the SPA path) → raw-value comparison; otherwise fall back to the
+            // XOR-decoding parameter path.
+            return StringUtils.hasText(headerValue)
+                    ? plain.resolveCsrfTokenValue(request, csrfToken)
+                    : xor.resolveCsrfTokenValue(request, csrfToken);
+        }
+    }
+
+    /**
+     * Chain 2 (data plane + everything else): byte-identical {@code /v1/**} behavior to pre-P1a —
+     * STATELESS, CSRF off, {@link ApiKeyAuthFilter} as the only authentication. {@code /admin/**}
+     * never reaches this chain (chain 1's securityMatcher claims it first).
+     */
+    @Bean
+    public SecurityFilterChain filterChain(HttpSecurity http,
+                                           IdentityResolver identityResolver,
+                                           dev.pointsman.gateway.identity.KeyFormat keyFormat,
+                                           dev.pointsman.gateway.identity.LastUsedRecorder lastUsedRecorder,
+                                           ObjectMapper objectMapper,
+                                           AuthProperties authProperties,
+                                           // ObjectProvider: @WebMvcTest slices import THIS config without
+                                           // component-scanning observability/ — absent means auth-span off.
+                                           org.springframework.beans.factory.ObjectProvider<
+                                                   dev.pointsman.gateway.observability.GatewayTracing> tracing,
+                                           @Value("${pointsman.auth.require-virtual-key:true}") boolean requireVirtualKey)
+            throws Exception {
+
+        // Data-plane auth (/v1/**): ApiKeyAuthFilter, unconditionally. Constructed here, not as a
+        // @Component, so it lives only inside the Spring Security chain (the SecurityContext it sets
+        // survives to the controller) and is not also auto-registered as a top-level servlet filter.
+        // A missing key is 401 when require-virtual-key=true, or the shared anonymous identity when
+        // false (dev / the H2 fast suite); a present-but-invalid key is ALWAYS 401.
+        if (anonymousModeIsUnlimited(requireVirtualKey, authProperties.defaultKey())) {
+            log.warn("require-virtual-key=false with NO default-key limits configured: every keyless "
+                    + "/v1/** request runs UNLIMITED against the providers (no budget, no rate limit, "
+                    + "all models). Intended only for local trials — set pointsman.auth.default-key.* caps "
+                    + "or require-virtual-key=true before exposing this gateway.");
+        }
+        OncePerRequestFilter dataPlaneAuthFilter = new ApiKeyAuthFilter(
+                identityResolver, objectMapper, requireVirtualKey,
+                anonIdentity(authProperties.defaultKey()),
+                tracing.getIfAvailable(dev.pointsman.gateway.observability.GatewayTracing::disabled),
+                keyFormat, lastUsedRecorder);
+
+        http
+            .csrf(AbstractHttpConfigurer::disable)
+            .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            // HTTP Basic for the control plane (/admin/**). The DaoAuthenticationProvider is
+            // auto-wired from the AdminUserDetailsService + PasswordEncoder beans (bcrypt).
+            .httpBasic(Customizer.withDefaults())
+            .addFilterBefore(dataPlaneAuthFilter, UsernamePasswordAuthenticationFilter.class)
+            .authorizeHttpRequests(auth -> auth
+                // Actuator health/info/prometheus — open (Prometheus scrapes these)
+                // health + its probe sub-paths (/liveness, /readiness): an orchestrator or LB probes
+                // unauthenticated, and a 401 probe reads as a dead instance - the overstatement
+                // this surface exists to remove.
+                .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info", "/actuator/prometheus").permitAll()
+                // Spring Cloud refresh + WRITABLE env (retunes the cache cosine threshold at runtime) —
+                // env mutation + config exposure, so ADMIN-only over HTTP Basic. The retune flow is the
+                // same, just authenticated: POST /actuator/env with admin credentials.
+                .requestMatchers("/actuator/refresh", "/actuator/env", "/actuator/env/**").hasRole("ADMIN")
+                // Internal diagnostics + cache admin (invalidation) — ADMIN-only, same trust domain.
+                .requestMatchers("/internal/**").hasRole("ADMIN")
+                // (/admin/** lives on chain 1 — its securityMatcher claims those requests first.)
+                // Chat completions: the ApiKeyAuthFilter above resolves the key (and enforces
+                // presence when pointsman.auth.require-virtual-key=true); authorization itself stays open.
+                .requestMatchers("/v1/**").permitAll()
+                // Everything else requires authentication.
+                .anyRequest().authenticated()
+            );
+
+        return http.build();
+    }
+
+    /**
+     * Builds the shared anonymous standalone identity for keyless {@code /v1/**} traffic when
+     * {@code require-virtual-key=false} (the new-filter equivalent of {@code VirtualKeyPrincipal.anon}):
+     * no parents (global scope only), active, with limits from the {@code default-key} config.
+     */
+    private static IdentityBundle anonIdentity(AuthProperties.DefaultKey config) {
+        // SLIMMED since the columns retired: the default key's rpm/tpm/budget enforce as
+        // SYNTHESIZED RULES (DefaultKeyCeiling); the bundle carries only concurrency, and the
+        // anonymous consumer has none.
+        IdentityBundle.Limits keyLimits = IdentityBundle.Limits.NONE;
+        // REQ-S3-12: the anonymous scope chain is all-INHERIT — "no key" never means "no filter":
+        // A* = the serviceable catalog, E(r) = its capability-filtered subset. The one exception
+        // is a config-authored default-key allow-list, which is the anon "key" level's own
+        // EXPLICIT policy (the same shape any key would have).
+        java.util.List<String> configured = config == null ? null : config.allowedModels();
+        dev.pointsman.gateway.identity.AllowPolicy keyAllow =
+                (configured == null || configured.isEmpty())
+                        ? dev.pointsman.gateway.identity.AllowPolicy.inherit()
+                        : new dev.pointsman.gateway.identity.AllowPolicy.Explicit(java.util.Set.copyOf(configured));
+        return new IdentityBundle(null, true, null, null, null, keyLimits,
+                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                dev.pointsman.gateway.identity.AllowPolicy.inherit(),
+                dev.pointsman.gateway.identity.AllowPolicy.inherit(),
+                dev.pointsman.gateway.identity.AllowPolicy.inherit(),
+                keyAllow, null, null, null, null);
+    }
+
+    /**
+     * Password hashing for control-plane {@link dev.pointsman.gateway.tenancy.AdminAccount} accounts.
+     *
+     * <p>Bcrypt is used (not the fast SHA-256 applied to virtual keys) precisely because admin
+     * passwords are human-chosen and therefore low-entropy: bcrypt's deliberate, salted slowness
+     * makes an offline crack of a stolen hash expensive. Virtual keys, being 128-bit random, gain
+     * nothing from that slowness and use SHA-256 on the request hot path instead.
+     */
+    @Bean
+    public PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder();
+    }
+}

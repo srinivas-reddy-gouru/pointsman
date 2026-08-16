@@ -1,0 +1,112 @@
+package dev.pointsman.gateway.routing;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+
+import java.time.Instant;
+
+/**
+ * One row of the R2 propensity log — the (context, action, propensity, reward) tuple OPE needs
+ * (docs/bandit-routing-research.md §R2). Written asynchronously by {@link DecisionLogger} at
+ * decision time; the reward columns are filled when the reward flows through the 1d correlation
+ * path, joined by {@code decisionId}.
+ */
+@Entity
+@Table(name = "decision_log")
+public class DecisionLogEntry {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(name = "decision_id", nullable = false)
+    private String decisionId;
+
+    @Column(nullable = false)
+    private Instant ts;
+
+    private String tenant;
+
+    @Column(name = "task_type")
+    private String taskType;
+
+    @Column(nullable = false)
+    private String strategy;
+
+    private String provenance;
+
+    @Column(nullable = false)
+    private String action;
+
+    /** JSON array of the candidate arm ids at decision time — what COULD have been chosen. */
+    @Column(nullable = false)
+    private String candidates;
+
+    /** JSON of what the strategy actually had (post-1b Thompson: the sampling key). */
+    private String context;
+
+    /** Null for Thompson posterior-provenance rows — reconstruct offline from {@link #posteriors}. */
+    private Double propensity;
+
+    /** JSON of the decision-time Beta(α,β) per candidate (bandit rows only). */
+    private String posteriors;
+
+    @Column(name = "params_version")
+    private Long paramsVersion;
+
+    private Double reward;
+
+    @Column(name = "latency_ms")
+    private Long latencyMs;
+
+    @Column(name = "cost_usd")
+    private Double costUsd;
+
+    @Column(name = "feedback_score")
+    private Double feedbackScore;
+
+    @Column(name = "reward_at")
+    private Instant rewardAt;
+
+    /** JSON per-component breakdown (R3): WHY the reward was what it was. */
+    @Column(name = "reward_components")
+    private String rewardComponents;
+
+    protected DecisionLogEntry() { }
+
+    public DecisionLogEntry(String decisionId, Instant ts, String tenant, String taskType,
+                            String strategy, String provenance, String action, String candidates,
+                            String context, Double propensity, String posteriors, Long paramsVersion) {
+        this.decisionId = decisionId;
+        this.ts = ts;
+        this.tenant = tenant;
+        this.taskType = taskType;
+        this.strategy = strategy;
+        this.provenance = provenance;
+        this.action = action;
+        this.candidates = candidates;
+        this.context = context;
+        this.propensity = propensity;
+        this.posteriors = posteriors;
+        this.paramsVersion = paramsVersion;
+    }
+
+    public String decisionId() { return decisionId; }
+    public String strategy() { return strategy; }
+    public String provenance() { return provenance; }
+    public String action() { return action; }
+    public String candidates() { return candidates; }
+    public String context() { return context; }
+    public Double propensity() { return propensity; }
+    public String posteriors() { return posteriors; }
+    public Long paramsVersion() { return paramsVersion; }
+    public Double reward() { return reward; }
+    public Long latencyMs() { return latencyMs; }
+    public Double costUsd() { return costUsd; }
+    public Double feedbackScore() { return feedbackScore; }
+    public String rewardComponents() { return rewardComponents; }
+}

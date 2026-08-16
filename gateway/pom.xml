@@ -11,12 +11,12 @@
         <relativePath/>
     </parent>
 
-    <groupId>io.illg</groupId>
+    <groupId>dev.pointsman</groupId>
     <artifactId>gateway</artifactId>
     <version>0.1.0-SNAPSHOT</version>
-    <name>intelligent-llm-gateway</name>
+    <name>pointsman</name>
     <description>Open-source LLM gateway with bandit-based adaptive routing</description>
-    <url>https://github.com/YOUR_USERNAME/intelligent-ai-gateway</url>
+    <url>https://github.com/your-org/pointsman</url>
 
     <licenses>
         <license>
@@ -48,6 +48,15 @@
              MORE than this: "zero failures" with an inflated skip count is the no-Docker
              signature, and it read as green twice before it was caught by eye. -->
         <estate.max-skipped>5</estate.max-skipped>
+        <!-- The expected test TOTAL. A whole tier failing to run is invisible in the failure
+             count and indistinguishable from a pass by skips alone. Update it deliberately, in
+             the commit that adds the tests. -->
+        <estate.expected-tests>1845</estate.expected-tests>
+        <!-- Default so the guard below can stand down under -DskipTests. The image build runs
+             `mvnw package -DskipTests`, which still TRAVERSES the test phase - so the guard ran
+             in a builder container that has no bash and broke the image build. A guard that
+             refuses a build nobody asked it to check is worse than no guard. -->
+        <skipTests>false</skipTests>
         <java.version>21</java.version>
         <spring-ai.version>1.1.0</spring-ai.version>
         <!-- The logback→OTel LOGS bridge (the third signal). NOT managed by the Boot BOM —
@@ -137,7 +146,7 @@
         <!-- Spring AI — local ONNX transformer embeddings (all-MiniLM-L6-v2, 384-d).
              Core module only (no auto-configuration): the MiniLM model is heavy (~90 MB,
              downloaded on first use), so we instantiate TransformersEmbeddingModel ourselves
-             in CacheBackendConfig ONLY when illg.cache.embedder=minilm. Default builds and the
+             in CacheBackendConfig ONLY when pointsman.cache.embedder=minilm. Default builds and the
              test suite stay on the dependency-free HashingTextEmbedder. -->
         <dependency>
             <groupId>org.springframework.ai</groupId>
@@ -177,7 +186,7 @@
              gen_ai.* observations; this bridge is what turns them (and our gateway seam spans) into
              an exported trace. Boot's tracing autoconfig owns batching (BatchSpanProcessor),
              sampling, W3C propagation, and actuator integration — no hand-built TracerProvider.
-             The whole layer is gated by illg.observability.otel.enabled → management.tracing.enabled:
+             The whole layer is gated by pointsman.observability.otel.enabled → management.tracing.enabled:
              OFF means no Tracer and no exporter bean at all (a true zero, not a sampled-out zero).
              Versions managed by the Boot BOM (micrometer-tracing-bom + opentelemetry-bom). -->
         <dependency>
@@ -314,6 +323,31 @@
                     <reuseForks>true</reuseForks>
                 </configuration>
             </plugin>
+            <!-- The skip-guard's denominator must be THIS RUN's reports. Surefire never removes
+                 stale ones, so a renamed, moved or deleted test class leaves its old report
+                 behind and the guard sums both - which is exactly how it refused a green build
+                 after the package rename (332 stale io.illg reports beside 330 new ones, 5 real
+                 skips counted as 10). Clearing the directory before the test phase makes the
+                 count true rather than approximately true. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-clean-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>clear-stale-surefire-reports</id>
+                        <phase>process-test-classes</phase>
+                        <goals><goal>clean</goal></goals>
+                        <configuration>
+                            <excludeDefaultDirectories>true</excludeDefaultDirectories>
+                            <filesets>
+                                <fileset>
+                                    <directory>${project.basedir}/target/surefire-reports</directory>
+                                </fileset>
+                            </filesets>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <!-- THE GREEN-THAT-ISN'T GUARD. Declared after surefire so it runs after it in the
                  same phase. A run that skips more than the baseline is not a pass, whatever the
                  failure count says - see scripts/estate-skip-guard.sh for the two occurrences
@@ -328,12 +362,14 @@
                         <phase>test</phase>
                         <goals><goal>exec</goal></goals>
                         <configuration>
+                            <skip>${skipTests}</skip>
                             <executable>bash</executable>
                             <arguments>
                                 <argument>${project.basedir}/../scripts/estate-skip-guard.sh</argument>
                                 <argument>${project.basedir}/target/surefire-reports</argument>
                                 <argument>${estate.max-skipped}</argument>
                                 <argument>${test}</argument>
+                                <argument>${estate.expected-tests}</argument>
                             </arguments>
                         </configuration>
                     </execution>

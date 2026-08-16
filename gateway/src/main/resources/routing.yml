@@ -18,7 +18,7 @@
 #   the policy service is unreachable.
 # ─────────────────────────────────────────────────────────────────────────────
 
-illg:
+pointsman:
   # ── Model aliases ──────────────────────────────────────────────────────────
   #
   # Resolved BEFORE routing — lets callers use deprecated or common short-form

@@ -1,7 +1,7 @@
 {
-  "uid": "illg-cache",
-  "title": "Intelligent Gateway — Semantic Cache",
-  "tags": ["illg", "cache"],
+  "uid": "pointsman-cache",
+  "title": "Pointsman — Semantic Cache",
+  "tags": ["pointsman", "cache"],
   "schemaVersion": 39,
   "version": 1,
   "editable": true,

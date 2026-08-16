@@ -17,10 +17,10 @@ COMMON_ENV=(
   SPRING_AI_ANTHROPIC_BASE_URL=http://localhost:8089
   OLLAMA_BASE_URL=http://localhost:8089
   OPENAI_API_KEY=sk-load-dummy
-  ILLG_ADMIN_USERNAME=loadadmin
-  ILLG_ADMIN_PASSWORD=loadpass123
-  ILLG_CACHE_EMBEDDER=hashing          # determinism: no model download, no network
-  ILLG_INTAKE_MAX_IN_FLIGHT=${INTAKE_MAX:-256}   # scenario 7 drives a small ceiling to force sheds
+  POINTSMAN_ADMIN_USERNAME=loadadmin
+  POINTSMAN_ADMIN_PASSWORD=loadpass123
+  POINTSMAN_CACHE_EMBEDDER=hashing          # determinism: no model download, no network
+  POINTSMAN_INTAKE_MAX_IN_FLIGHT=${INTAKE_MAX:-256}   # scenario 7 drives a small ceiling to force sheds
 )
 
 mkdir -p out

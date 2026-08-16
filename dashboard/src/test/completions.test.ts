@@ -40,12 +40,12 @@ describe("sendCompletion", () => {
     fetchMock.mockResolvedValueOnce(v1Response(
       { model: "gpt-4o", choices: [{ message: { content: "Hi!" } }], usage: null },
       FULL_HEADERS));
-    await sendCompletion("sk-illg-RAW", "gpt-4o", "hello");
+    await sendCompletion("sk-pointsman-RAW", "gpt-4o", "hello");
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("/v1/chat/completions");
     expect(init.method).toBe("POST");
-    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer sk-illg-RAW");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer sk-pointsman-RAW");
     const body = JSON.parse(init.body as string);
     expect(body.model).toBe("gpt-4o");
     expect(body.messages).toEqual([{ role: "user", content: "hello" }]);
@@ -55,7 +55,7 @@ describe("sendCompletion", () => {
     fetchMock.mockResolvedValueOnce(v1Response(
       { error: { message: "Model not allowed for this key.", type: "forbidden_error" } },
       { "X-Requested-Model": "gpt-4o", "X-Request-ID": "req-9" }, 403));
-    const r = await sendCompletion("sk-illg-RAW", "gpt-4o", "hello");
+    const r = await sendCompletion("sk-pointsman-RAW", "gpt-4o", "hello");
     expect(r.ok).toBe(false);
     expect(r.status).toBe(403);
     expect(r.content).toBe("Model not allowed for this key.");

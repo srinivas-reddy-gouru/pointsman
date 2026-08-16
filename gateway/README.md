@@ -1,4 +1,4 @@
-# Intelligent LLM Gateway - `gateway/`
+# Pointsman - `gateway/`
 
 Spring Boot 3.5 / Java 21 service that exposes an **OpenAI-compatible REST API** and routes requests across multiple LLM providers (OpenAI, Anthropic, Ollama) with automatic fallback, circuit breaking, and structured audit logging.
 
@@ -59,9 +59,9 @@ export ANTHROPIC_API_KEY=sk-ant-...
 # Optional - only needed if not using Docker Compose defaults
 export POSTGRES_HOST=localhost
 export POSTGRES_PORT=5432
-export POSTGRES_DB=illg
-export POSTGRES_USER=illg
-export POSTGRES_PASSWORD=illg
+export POSTGRES_DB=pointsman
+export POSTGRES_USER=pointsman
+export POSTGRES_PASSWORD=pointsman
 export REDIS_HOST=localhost
 export REDIS_PORT=6379
 ```
@@ -106,7 +106,7 @@ All secrets and infrastructure coordinates are supplied via environment variable
 |----------|-------------|---------|
 | `OPENAI_API_KEY` | OpenAI API key | `sk-proj-...` |
 | `ANTHROPIC_API_KEY` | Anthropic API key | `sk-ant-api03-...` |
-| `POSTGRES_PASSWORD` | Postgres password | `illg` |
+| `POSTGRES_PASSWORD` | Postgres password | `pointsman` |
 
 ### Optional (have safe defaults for local dev)
 
@@ -116,8 +116,8 @@ All secrets and infrastructure coordinates are supplied via environment variable
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama server URL |
 | `POSTGRES_HOST` | `localhost` | Postgres hostname |
 | `POSTGRES_PORT` | `5432` | Postgres port |
-| `POSTGRES_DB` | `illg` | Database name |
-| `POSTGRES_USER` | `illg` | Database user |
+| `POSTGRES_DB` | `pointsman` | Database name |
+| `POSTGRES_USER` | `pointsman` | Database user |
 | `REDIS_HOST` | `localhost` | Redis Stack hostname |
 | `REDIS_PORT` | `6379` | Redis Stack port |
 | `POLICY_SERVICE_URL` | `http://localhost:8081` | Python bandit policy service URL |
@@ -144,7 +144,7 @@ Full configuration lives in `src/main/resources/application.yml`. Key sections:
 ### Provider fallback models
 
 ```yaml
-illg:
+pointsman:
   providers:
     openai-fallback-model: gpt-4o-mini           # used when falling back TO OpenAI
     anthropic-fallback-model: claude-haiku-4-5          # used when falling back TO Anthropic
@@ -156,7 +156,7 @@ These are the model names substituted when a fallback provider handles a request
 ### Policy service
 
 ```yaml
-illg:
+pointsman:
   policy:
     base-url: http://localhost:8081   # Python bandit policy service
     timeout-ms: 50                    # hard timeout - gateway never blocks on policy
@@ -243,7 +243,7 @@ OpenAI-compatible chat completions endpoint.
 | `X-Cache-Control` | `no-cache`, `no-store` | Per-request [cache](#semantic-cache) opt-out. `no-cache` forces a fresh provider call but still stores the result; `no-store` bypasses the cache entirely. |
 | `X-Cache-Temperature-Mode` | `exact-only`, `full`, `probabilistic` | Per-request override of how `temperature > 0` is cached, beating the global default. See [Temperature handling](#temperature-handling). |
 | `X-Cache-Context-Mode` | `exact-prefix`, `last-turn`, `recent-window`, `summarize`, `selective` | Per-request override of multi-turn context handling. See [Context handling](#context-handling-multi-turn). |
-| `X-Guardrails` | comma-separated rule names, or `none` | Per-request list of [guardrails](#guardrails) to **skip** for this call (`none` skips all). **Ignored unless `illg.guardrails.allow-request-override=true`** - it bypasses safety controls. |
+| `X-Guardrails` | comma-separated rule names, or `none` | Per-request list of [guardrails](#guardrails) to **skip** for this call (`none` skips all). **Ignored unless `pointsman.guardrails.allow-request-override=true`** - it bypasses safety controls. |
 
 **Non-streaming response** (`"stream": false`)
 
@@ -467,8 +467,8 @@ rule that blocks any prompt containing the word "foo":
 ```java
 @Component
 public class NoFooRule extends AbstractGuardrail {
-    public NoFooRule(@Value("${illg.guardrails.rules.no-foo.enabled:true}") boolean enabled,
-                     @Value("${illg.guardrails.rules.no-foo.mode:enforce}") String mode) {
+    public NoFooRule(@Value("${pointsman.guardrails.rules.no-foo.enabled:true}") boolean enabled,
+                     @Value("${pointsman.guardrails.rules.no-foo.mode:enforce}") String mode) {
         super(enabled, GuardrailMode.parse(mode));   // enabled/mode come from config, like every rule
     }
     @Override public String name()       { return "no-foo"; }          // used in config, errors, metrics
@@ -524,12 +524,12 @@ HTTP 400
 
 ### Configuring guardrails
 
-Each rule reads its own block under `illg.guardrails.rules.<name>`. Every rule understands `enabled`
+Each rule reads its own block under `pointsman.guardrails.rules.<name>`. Every rule understands `enabled`
 (on/off) and `mode` (`enforce`/`monitor`); rules with extra settings (a limit, an allowlist, a regex
 list) add their own keys. The defaults below are what ships:
 
 ```yaml
-illg:
+pointsman:
   guardrails:
     enabled: true            # master switch - false turns the whole layer off
     allow-request-override: false   # honour the X-Guardrails skip header? off = secure default
@@ -567,7 +567,7 @@ curl ... -H 'X-Guardrails: none'
 ```
 
 Because this header *disables a safety control*, it is **ignored by default** and only honoured when an
-operator opts in with `illg.guardrails.allow-request-override: true`. The reasoning: until
+operator opts in with `pointsman.guardrails.allow-request-override: true`. The reasoning: until
 authentication lands (Week 4) every caller is anonymous, so a publicly-reachable gateway must not let
 just anyone turn off its guardrails. Turn the flag on only when the gateway sits behind auth or a
 trusted network where the caller setting the header is itself trusted. When the flag is off, an
@@ -617,11 +617,11 @@ request → L1 exact (Caffeine)  →  L2 semantic (vector KNN)  →  provider   
 
 | Selector | Options | Code default | Notes |
 |----------|---------|--------------|-------|
-| `illg.cache.vector-backend` | `memory` \| `redis` | `memory` | `redis` = RediSearch HNSW vector index, **shared across gateway instances** |
-| `illg.cache.embedder` | `hashing` \| `minilm` | `hashing` | `minilm` = all-MiniLM-L6-v2 ONNX (~90 MB, captures paraphrases); `hashing` = dependency-free lexical |
-| `illg.cache.verification` | `none` \| `lexical` | `none` | `lexical` rejects hits below a Jaccard word-overlap floor (false-positive guard) |
+| `pointsman.cache.vector-backend` | `memory` \| `redis` | `memory` | `redis` = RediSearch HNSW vector index, **shared across gateway instances** |
+| `pointsman.cache.embedder` | `hashing` \| `minilm` | `hashing` | `minilm` = all-MiniLM-L6-v2 ONNX (~90 MB, captures paraphrases); `hashing` = dependency-free lexical |
+| `pointsman.cache.verification` | `none` \| `lexical` | `none` | `lexical` rejects hits below a Jaccard word-overlap floor (false-positive guard) |
 
-The response **body** store follows `vector-backend` automatically (`memory` → Caffeine, `redis` → Redis key `illgcache:resp:{id}`), so a hit written by one instance is fully serveable by another.
+The response **body** store follows `vector-backend` automatically (`memory` → Caffeine, `redis` → Redis key `pointsmancache:resp:{id}`), so a hit written by one instance is fully serveable by another.
 
 > **The default build is dependency-free.** `memory` + `hashing` need no Redis and no model download - the whole test suite runs Docker-free. Flip both selectors to `redis` + `minilm` for the production setup (needs Redis Stack - see [Prerequisites](#prerequisites)). After switching backends, `version` bump or `FLUSHALL` clears entries written under the old layout.
 
@@ -647,7 +647,7 @@ The response **body** store follows `vector-backend` automatically (`memory` →
 
 ### Temperature handling
 
-At `temperature > 0` the model samples a different answer each call, so reusing a cached one trades that variety for cost/latency. The behaviour is a selectable mode (`illg.cache.temperature-mode`, hot-reloadable via `POST /actuator/env`, overridable per request with `X-Cache-Temperature-Mode`):
+At `temperature > 0` the model samples a different answer each call, so reusing a cached one trades that variety for cost/latency. The behaviour is a selectable mode (`pointsman.cache.temperature-mode`, hot-reloadable via `POST /actuator/env`, overridable per request with `X-Cache-Temperature-Mode`):
 
 | Mode | Exact (L1) repeats | Paraphrase (L2) at `temp>0` | Variety preserved |
 |------|--------------------|-----------------------------|-------------------|
@@ -664,7 +664,7 @@ curl localhost:8080/v1/chat/completions -H 'X-Cache-Temperature-Mode: probabilis
 
 ### Context handling (multi-turn)
 
-For chat requests that carry a conversation history (`[system, user, assistant, user, …]`), embedding the *whole* history makes long conversations collide at cosine ≥ threshold (a follow-up turn barely moves the vector → false hit). The strategy is selectable via `illg.cache.context-mode` (hot-reloadable through `POST /actuator/env`; overridable per request with `X-Cache-Context-Mode`):
+For chat requests that carry a conversation history (`[system, user, assistant, user, …]`), embedding the *whole* history makes long conversations collide at cosine ≥ threshold (a follow-up turn barely moves the vector → false hit). The strategy is selectable via `pointsman.cache.context-mode` (hot-reloadable through `POST /actuator/env`; overridable per request with `X-Cache-Context-Mode`):
 
 | Mode | What's embedded | Prior-context scope | Memory added | Latency added | Fuzzy multi-turn |
 |------|-----------------|---------------------|--------------|---------------|------------------|
@@ -690,7 +690,7 @@ For chat requests that carry a conversation history (`[system, user, assistant, 
 | `DELETE /internal/cache` | flush everything - L1 exact + all L2 vectors/bodies, every tenant |
 | `DELETE /internal/cache?tenant={id}` | flush one tenant's L2 entries (L1 is flushed wholesale since it isn't tenant-filterable) |
 
-Logical invalidation without freeing memory: bump `illg.cache.version` (changes every key/namespace so old entries become unreachable and TTL out). The endpoint is under `/internal/**` - **restrict it to a private network / add auth before production.**
+Logical invalidation without freeing memory: bump `pointsman.cache.version` (changes every key/namespace so old entries become unreachable and TTL out). The endpoint is under `/internal/**` - **restrict it to a private network / add auth before production.**
 
 ### Streaming responses
 
@@ -698,7 +698,7 @@ Logical invalidation without freeing memory: bump `illg.cache.version` (changes 
 - **Miss** - the provider stream is forwarded to the client unchanged *and* accumulated; the assembled answer is stored on clean completion (never a partial/aborted stream).
 - **Hit** - the stored answer is re-emitted as proper `chat.completion.chunk` SSE events terminated with `[DONE]` (it is **not** dumped as raw `chat.completion` JSON - the common bug). A non-streamed cached answer can serve a streaming request and vice-versa.
 
-Replay chunking is configurable via `illg.cache.streaming.replay`: `single` (whole answer in one delta - instant, the right default) or `paced` (word-by-word with `pace-delay-ms` between chunks - a cosmetic typewriter effect that deliberately slows an already-ready answer).
+Replay chunking is configurable via `pointsman.cache.streaming.replay`: `single` (whole answer in one delta - instant, the right default) or `paced` (word-by-word with `pace-delay-ms` between chunks - a cosmetic typewriter effect that deliberately slows an already-ready answer).
 
 ### Runtime threshold tuning (no restart)
 
@@ -708,7 +708,7 @@ The L2 cosine threshold reads the **live Environment** (via Spring Cloud Context
 # raise the text-modality threshold to 0.95 - takes effect on the next lookup, no restart
 curl -X POST localhost:8080/actuator/env \
   -H 'Content-Type: application/json' \
-  -d '{"name":"illg.cache.modalities.text.threshold","value":"0.95"}'
+  -d '{"name":"pointsman.cache.modalities.text.threshold","value":"0.95"}'
 # (POST /actuator/refresh reloads from the configured sources)
 ```
 
@@ -717,7 +717,7 @@ curl -X POST localhost:8080/actuator/env \
 ### Configuration
 
 ```yaml
-illg:
+pointsman:
   cache:
     enabled: true
     vector-backend: memory          # memory | redis
@@ -757,11 +757,11 @@ On `/actuator/prometheus`: `gateway_cache_requests_total`, `gateway_cache_hits_t
 
 ### Hit-rate benchmark (M1 gate)
 
-`CacheReplayBenchmarkTest` replays a fixed, documented [`ReplayCorpus`](src/test/java/io/illg/gateway/cache/benchmark/ReplayCorpus.java) (50 requests: 30 unique + 10 exact repeats + 10 surface rephrasings) and asserts **hit rate ≥ 30%** with **100% precision** (every hit returned that topic's answer - the rate can't be inflated by false positives). It runs in CI on the dependency-free `hashing` embedder (no model download); pass `-Dillg.test.minilm=true` to certify the same on the production MiniLM embedder. Current: **40% hit rate (L1 10 / L2 10 / 50), precision 100%** on both.
+`CacheReplayBenchmarkTest` replays a fixed, documented [`ReplayCorpus`](src/test/java/dev/pointsman/gateway/cache/benchmark/ReplayCorpus.java) (50 requests: 30 unique + 10 exact repeats + 10 surface rephrasings) and asserts **hit rate ≥ 30%** with **100% precision** (every hit returned that topic's answer - the rate can't be inflated by false positives). It runs in CI on the dependency-free `hashing` embedder (no model download); pass `-Dpointsman.test.minilm=true` to certify the same on the production MiniLM embedder. Current: **40% hit rate (L1 10 / L2 10 / 50), precision 100%** on both.
 
 > The built-in corpus is a **CI regression gate**, not a prediction of your real number - hit rate is a property of *your* traffic. Measure your own by pointing the benchmark at an exported sample (one prompt per line, or JSONL `{"text":...,"topic":...}`):
 > ```bash
-> ./mvnw test -Dtest=CacheReplayBenchmarkTest -Dillg.benchmark.corpus=/path/traffic.txt   # add -Dillg.test.minilm=true for the production embedder
+> ./mvnw test -Dtest=CacheReplayBenchmarkTest -Dpointsman.benchmark.corpus=/path/traffic.txt   # add -Dpointsman.test.minilm=true for the production embedder
 > ```
 > Raw logs are unlabeled, so external runs report **hit rate only** (no 30% gate, no precision). The *live* production number is the Grafana panel below.
 
@@ -831,10 +831,10 @@ cd gateway
 | Cache - facade & content | `CacheServiceTest`, `ContentExtractorTest`, `SemanticCacheVerificationTest`, `SemanticCacheRefreshTest` | L1/L2 read-write path, contract scoping, determinism/min-length gates, hit verification, refresh-on-hit |
 | Cache - backends | `InMemoryVectorIndexTest`, `RedisVectorIndexTest`, `RedisResponseStoreTest`, `*EmbedderTest`, `LexicalOverlapHitVerifierTest` | Vector KNN + TTL, shared response store, embedders, lexical verifier |
 
-> **Backend tests are connect-or-skip / gated** so the default run needs no Docker: `RedisVectorIndexTest` / `RedisResponseStoreTest` skip unless a Redis Stack is reachable (`ILLG_TEST_REDIS`, default `localhost:6380`); `MiniLmTextEmbedderTest` runs only with `-Dillg.test.minilm=true` (downloads the model).
+> **Backend tests are connect-or-skip / gated** so the default run needs no Docker: `RedisVectorIndexTest` / `RedisResponseStoreTest` skip unless a Redis Stack is reachable (`POINTSMAN_TEST_REDIS`, default `localhost:6380`); `MiniLmTextEmbedderTest` runs only with `-Dpointsman.test.minilm=true` (downloads the model).
 
 **Active test profile** (`src/test/resources/application-test.yml`) - every `@SpringBootTest` context starts with **zero external services**, matching CI:
-- H2 in-memory database (`jdbc:h2:mem:illg`, PostgreSQL mode) in place of Postgres
+- H2 in-memory database (`jdbc:h2:mem:pointsman`, PostgreSQL mode) in place of Postgres
 - Cache pinned to the dependency-free backends (`vector-backend: memory`, `embedder: hashing`) - no Redis, no model download
 - Spring AI keys set to `test-key`; provider base-urls overridden per-test via `@DynamicPropertySource` to WireMock
 

@@ -1,7 +1,7 @@
 {
-  "uid": "illg-invariants",
-  "title": "Intelligent Gateway — Routing Invariants",
-  "tags": ["illg", "routing", "invariants"],
+  "uid": "pointsman-invariants",
+  "title": "Pointsman — Routing Invariants",
+  "tags": ["pointsman", "routing", "invariants"],
   "schemaVersion": 39,
   "version": 1,
   "editable": true,

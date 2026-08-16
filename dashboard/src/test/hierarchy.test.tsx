@@ -137,7 +137,7 @@ describe("PaginatedTable", () => {
 describe("Key models — bounded in the row, full in the detail (the 1000-model fix)", () => {
   const manyModels = Array.from({ length: 1000 }, (_, i) => `model-${i}`);
   const keyRow = {
-    id: "k1", key_prefix: "sk-illg-abcd1234", label: "prod", status: "ACTIVE",
+    id: "k1", key_prefix: "sk-pointsman-abcd1234", label: "prod", status: "ACTIVE",
     allowed_models: manyModels, budget_usd: 500, rate_limit_rpm: 100, rate_limit_tpm: 20000,
     expires_at: null, created_at: "2026-06-01T00:00:00Z",
   } as unknown as Key;

@@ -42,7 +42,7 @@ const ADMIN: Me = { accountId: "a", username: "admin", role: "ADMIN", orgId: nul
 
 const ruleEntry = (name: string, stage: string, order: number, enabled: boolean, mode: string,
                    params: Record<string, unknown> = {}, description = `server teaching for ${name}`) => ({
-  key: `illg.guardrails.rules.${name}`,
+  key: `pointsman.guardrails.rules.${name}`,
   value: { enabled, mode, stage, stages: [stage], order, ...params },
   source: "default", mutability: "live", description,
 });
@@ -72,7 +72,7 @@ function health(rules: GuardrailRuleHealth[], over: Partial<GuardrailHealthRespo
 const EFFECTIVE = {
   routing: [], budgets: [], cache: [],
   guardrails: [
-    { key: "illg.guardrails.enabled", value: true, source: "default", mutability: "boot", description: "d" },
+    { key: "pointsman.guardrails.enabled", value: true, source: "default", mutability: "boot", description: "d" },
     ruleEntry("blocked-pattern", "input", 200, true, "enforce", { patterns: [] }),
     ruleEntry("prompt-injection-heuristic", "input", 220, true, "monitor"),
     // a rule the old frozen GUARDS map never knew — it must teach itself from the server
@@ -191,8 +191,8 @@ describe("M-CHAIN-OFF-LOUD: the master kill switch cannot be silent", () => {
     effectiveMock.mockResolvedValue({
       ...EFFECTIVE,
       guardrails: [
-        { key: "illg.guardrails.enabled", value: false, source: "default", mutability: "boot", description: "d" },
-        ...EFFECTIVE.guardrails.filter((e) => e.key !== "illg.guardrails.enabled"),
+        { key: "pointsman.guardrails.enabled", value: false, source: "default", mutability: "boot", description: "d" },
+        ...EFFECTIVE.guardrails.filter((e) => e.key !== "pointsman.guardrails.enabled"),
       ],
     });
     renderPage();
