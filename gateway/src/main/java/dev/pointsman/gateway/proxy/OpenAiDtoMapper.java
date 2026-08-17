@@ -5,21 +5,29 @@ import dev.pointsman.gateway.api.dto.ChatChoiceDelta;
 import dev.pointsman.gateway.api.dto.ChatChunk;
 import dev.pointsman.gateway.api.dto.ChatCompletionRequest;
 import dev.pointsman.gateway.api.dto.ChatCompletionResponse;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.pointsman.gateway.api.dto.ChatMessage;
+import dev.pointsman.gateway.api.dto.FunctionDefinition;
+import dev.pointsman.gateway.api.dto.ToolDefinition;
 import dev.pointsman.gateway.registry.QuirkSet;
 import dev.pointsman.gateway.api.dto.Usage;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.openai.OpenAiChatOptions;
+import org.springframework.ai.openai.api.OpenAiApi;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -29,6 +37,11 @@ import java.util.UUID;
  * the code-backed bean — identical wire behavior, one place to fix it.
  */
 final class OpenAiDtoMapper {
+
+    /** Converts the tool schema JsonNode to the Map shape Spring AI's Function wants. Structure
+     *  only - no schema interpretation, because the gateway does not read the caller's schema. */
+    private static final ObjectMapper SCHEMA_MAPPER = new ObjectMapper();
+    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() { };
 
     private OpenAiDtoMapper() { }
 
@@ -53,7 +66,22 @@ final class OpenAiDtoMapper {
                 .toList();
 
         OpenAiChatOptions.Builder optBuilder = OpenAiChatOptions.builder()
-                .model(req.model());
+                .model(req.model())
+                // ─── THE RULING: THE GATEWAY FORWARDS TOOLS, IT NEVER EXECUTES THEM ───
+                // Set explicitly, and NEVER left to the default, because the default is the
+                // dangerous one: ToolCallingChatOptions.DEFAULT_TOOL_EXECUTION_ENABLED is TRUE in
+                // 1.1.0, and DefaultToolExecutionEligibilityPredicate reads
+                // `isInternalToolExecutionEnabled(options) && chatResponse.hasToolCalls()`. Unset
+                // means enabled: the first provider response carrying tool_calls would send the
+                // gateway into toolCallingManager.executeToolCalls() instead of returning them.
+                //
+                // A gateway that runs its callers' tool definitions is a security incident, not a
+                // feature - it would be acting on arbitrary caller-supplied function specs from
+                // inside the gateway process, holding the gateway's network position and every
+                // provider credential it has. The caller's tools belong to the caller; we are a
+                // pipe. ToolExecutionForwardingTest pins this, so a default that flips in a minor
+                // upgrade reddens a test instead of silently making this a tool executor.
+                .internalToolExecutionEnabled(false);
         Double temperature = QuirkTransforms.clampTemperature(req.temperature(), quirks.temperatureClamp());
         if (temperature != null) {
             optBuilder.temperature(temperature);
@@ -64,6 +92,25 @@ final class OpenAiDtoMapper {
             } else {
                 optBuilder.maxTokens(req.maxTokens());
             }
+        }
+
+        // Tool pass-through. These ride the options and reach the wire through
+        // OpenAiChatModel's ModelOptionsUtils.merge(requestOptions, request, ...). Note what is
+        // deliberately NOT set: toolCallbacks and toolNames stay empty, so the model's
+        // resolveToolDefinitions() finds nothing and never rewrites the tools array we put here.
+        // Registering a callback is what would make a tool executable; we register none.
+        if (req.tools() != null) {
+            optBuilder.tools(req.tools().stream().map(OpenAiDtoMapper::toFunctionTool).toList());
+        }
+        if (req.toolChoice() != null) {
+            // The builder takes Object, so the raw JsonNode from the DTO goes straight on with no
+            // conversion and no union type to model - commit 2's reasoning, tested here and
+            // holding: "auto" stays a string, an object naming a function stays that object, and
+            // a variant OpenAI adds later needs no code change to survive.
+            optBuilder.toolChoice(req.toolChoice());
+        }
+        if (req.parallelToolCalls() != null) {
+            optBuilder.parallelToolCalls(req.parallelToolCalls());
         }
 
         OpenAiChatOptions options = optBuilder.build();
@@ -83,9 +130,68 @@ final class OpenAiDtoMapper {
     static Message toAiMessage(ChatMessage msg) {
         return switch (msg.role()) {
             case "system"    -> new SystemMessage(msg.content());
-            case "assistant" -> new AssistantMessage(msg.content());
+            case "assistant" -> toAssistantMessage(msg);
+            case "tool"      -> toToolResponseMessage(msg);
             default          -> new UserMessage(msg.content());   // "user" or unknown
         };
+    }
+
+    /**
+     * An assistant turn, carrying its {@code tool_calls} when the client sent them back. This is
+     * the SECOND turn of a tool conversation: the client replays the assistant message the gateway
+     * emitted on the first, and dropping the calls here would hand the model a tool result with no
+     * record of having requested it.
+     */
+    private static Message toAssistantMessage(ChatMessage msg) {
+        if (msg.toolCalls() == null || msg.toolCalls().isEmpty()) {
+            return new AssistantMessage(msg.content());
+        }
+        List<AssistantMessage.ToolCall> calls = msg.toolCalls().stream()
+                .map(tc -> new AssistantMessage.ToolCall(
+                        tc.id(),
+                        tc.type() == null ? "function" : tc.type(),
+                        tc.function() == null ? null : tc.function().name(),
+                        tc.function() == null ? null : tc.function().arguments()))
+                .toList();
+        return AssistantMessage.builder().content(msg.content()).toolCalls(calls).build();
+    }
+
+    /**
+     * A {@code tool}-role result. {@code tool_call_id} is the correlation the CLIENT owns and the
+     * provider matches against the call it emitted, so it is carried verbatim rather than
+     * regenerated. {@code name} is optional on the wire and passed through as-is.
+     */
+    private static Message toToolResponseMessage(ChatMessage msg) {
+        return ToolResponseMessage.builder()
+                .responses(List.of(new ToolResponseMessage.ToolResponse(
+                        msg.toolCallId(), msg.name(), msg.content())))
+                .build();
+    }
+
+    /** DTO tool definition to Spring AI's wire type. Note the constructor's argument order:
+     *  {@code (description, name, parameters, strict)} — description FIRST, which is easy to get
+     *  backwards and produces a tool named after its own description if you do. */
+    private static OpenAiApi.FunctionTool toFunctionTool(ToolDefinition tool) {
+        FunctionDefinition fn = tool.function();
+        Map<String, Object> parameters = fn == null || fn.parameters() == null
+                ? null
+                : SCHEMA_MAPPER.convertValue(fn.parameters(), MAP_TYPE);
+        // Spring AI's Type enum has exactly one constant, FUNCTION, so a tool type this build has
+        // never heard of CANNOT be forwarded through the typed API. Refusing by name beats the two
+        // alternatives: silently rewriting it to "function" would make a pass-through lie about
+        // what the caller asked for, and valueOf() would throw a message naming no value at all.
+        String type = tool.type() == null ? "function" : tool.type();
+        if (!"function".equalsIgnoreCase(type)) {
+            throw new IllegalArgumentException("unsupported tool type '" + type
+                    + "' - this gateway can forward only type 'function'");
+        }
+        return new OpenAiApi.FunctionTool(
+                OpenAiApi.FunctionTool.Type.FUNCTION,
+                new OpenAiApi.FunctionTool.Function(
+                        fn == null ? null : fn.description(),
+                        fn == null ? null : fn.name(),
+                        parameters,
+                        null));
     }
 
     static ChatCompletionResponse mapResponse(ChatResponse aiResponse, String model) {
