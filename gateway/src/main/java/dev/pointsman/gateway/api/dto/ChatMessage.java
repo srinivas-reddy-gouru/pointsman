@@ -34,6 +34,16 @@ import java.util.List;
  * {@code @JsonProperty} therefore does NOT make it readable — it makes it writable only. The
  * round-trip pins in {@code ToolWireShapeTest} exist because that asymmetry is invisible in review.
  *
+ * <p><strong>This is the only DTO in the package carrying the hazard, and only because it is the
+ * only one with a hand-written creator.</strong> {@code ChatChoice}, {@code ChatChoiceDelta},
+ * {@code ChatChunk}, {@code ChatCompletionRequest}, {@code ChatCompletionResponse},
+ * {@code ContentPart}, {@code FeedbackRequest}, {@code GuardrailResults}, {@code ModelInfo},
+ * {@code ModelListResponse} and {@code Usage} declare no {@code @JsonCreator}, so Jackson uses the
+ * canonical constructor and every component is readable BY CONSTRUCTION - a new component there
+ * cannot be write-only. The rule, stated so it outlives this file: <em>adding an explicit creator
+ * to a record inherits this obligation, and every wire field must then appear in its parameter
+ * list.</em> If a second DTO ever grows one, this paragraph is what it needs to have read.
+ *
  * <p>The field names follow the OpenAI wire convention so any OpenAI-compatible client works unmodified.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
