@@ -3,8 +3,11 @@ package dev.pointsman.gateway.guardrail;
 import dev.pointsman.gateway.api.dto.ChatChoice;
 import dev.pointsman.gateway.api.dto.ChatCompletionRequest;
 import dev.pointsman.gateway.api.dto.ChatCompletionResponse;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import dev.pointsman.gateway.api.dto.ChatMessage;
+import dev.pointsman.gateway.api.dto.FunctionDefinition;
 import dev.pointsman.gateway.api.dto.GuardrailResults;
+import dev.pointsman.gateway.api.dto.ToolDefinition;
 import dev.pointsman.gateway.api.dto.Usage;
 import dev.pointsman.gateway.guardrail.rules.PiiProperties;
 import dev.pointsman.gateway.guardrail.rules.PiiRule;
@@ -58,13 +61,21 @@ class MutatorFieldPreservationTest {
     // ── the fully-populated fixtures (every component non-null and distinct) ──
 
     private static ChatCompletionRequest populatedRequest() {
+        // The tool components are populated because the non-null precondition below is what makes
+        // this pin non-vacuous - and it EARNED that on the commit that added them: the tools slice
+        // left them null here and this harness failed, which is the fixture guard doing precisely
+        // the job it was written for rather than a nuisance to be silenced.
         return new ChatCompletionRequest(
                 "gpt-4o-mini",
                 List.of(new ChatMessage("user", "mail me at jane@example.com please")),
                 256,
                 0.7,
                 Boolean.TRUE,
-                "flex");
+                "flex",
+                List.of(new ToolDefinition("function", new FunctionDefinition(
+                        "lookup_customer", "find a customer", JsonNodeFactory.instance.objectNode()))),
+                JsonNodeFactory.instance.textNode("auto"),
+                Boolean.TRUE);
     }
 
     private static ChatCompletionResponse populatedResponse() {

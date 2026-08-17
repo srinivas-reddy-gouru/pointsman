@@ -15,7 +15,7 @@ import java.util.List;
  * <p>Used in both directions:
  * <ul>
  *   <li><strong>Request</strong> — the conversation history the client sends
- *       (roles: {@code system}, {@code user}, {@code assistant})</li>
+ *       (roles: {@code system}, {@code user}, {@code assistant}, {@code tool})</li>
  *   <li><strong>Response</strong> — the assistant's reply produced by whichever
  *       upstream provider (OpenAI, Anthropic, Ollama) handled the request</li>
  * </ul>
@@ -27,13 +27,27 @@ import java.util.List;
  * provider adapters) keeps working unchanged; image parts are preserved in {@link #contentParts()} so
  * the router can route an image request to a vision-capable model ({@link #hasImage()}).
  *
+ * <h2>Why every wire field must appear in {@link #fromJson}</h2>
+ * <p>This record deserializes through an explicit {@link JsonCreator} in properties mode, and for a
+ * record that creator is the WHOLE read path: there are no setters and no fields to inject, so a
+ * property absent from its parameter list is silently discarded on read. Adding a component with a
+ * {@code @JsonProperty} therefore does NOT make it readable — it makes it writable only. The
+ * round-trip pins in {@code ToolWireShapeTest} exist because that asymmetry is invisible in review.
+ *
  * <p>The field names follow the OpenAI wire convention so any OpenAI-compatible client works unmodified.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record ChatMessage(String role, String content, @JsonIgnore List<ContentPart> contentParts,
-                          @JsonProperty("reasoning_content") String reasoningContent) {
+                          @JsonProperty("reasoning_content") String reasoningContent,
+                          @JsonProperty("tool_calls") List<ToolCall> toolCalls,
+                          @JsonProperty("tool_call_id") String toolCallId,
+                          String name) {
 
     public ChatMessage {
+        // contentParts normalises to empty because it is @JsonIgnore — it never reaches the wire,
+        // so collapsing absent into empty costs no fidelity and spares every consumer a null check.
+        // toolCalls deliberately does NOT normalise: it IS serialized, and an empty list would put
+        // "tool_calls": [] on a plain user message, which is a different request than one without.
         contentParts = contentParts == null ? List.of() : List.copyOf(contentParts);
     }
 
@@ -47,18 +61,37 @@ public record ChatMessage(String role, String content, @JsonIgnore List<ContentP
         this(role, content, contentParts, null);
     }
 
+    /** Pre-tools shape — every existing caller, including the provider adapters that attach
+     *  reasoning. A message the gateway constructs itself carries no tool call. */
+    public ChatMessage(String role, String content, List<ContentPart> contentParts,
+                       String reasoningContent) {
+        this(role, content, contentParts, reasoningContent, null, null, null);
+    }
+
     /**
      * Deserializes the OpenAI {@code content} (a string or an array of parts). Text is flattened into
      * {@link #content()}; image parts are kept in {@link #contentParts()} for capability-aware routing.
+     *
+     * <p>Every other wire field is threaded through explicitly. {@code tool_calls} and
+     * {@code tool_call_id} must survive the read because the SECOND turn of a tool conversation
+     * arrives carrying an assistant message the gateway itself emitted on the first — drop them and
+     * the model is handed a tool result it has no record of requesting.
      */
     @JsonCreator
     static ChatMessage fromJson(@JsonProperty("role") String role,
-                                @JsonProperty("content") JsonNode content) {
+                                @JsonProperty("content") JsonNode content,
+                                @JsonProperty("reasoning_content") String reasoningContent,
+                                @JsonProperty("tool_calls") List<ToolCall> toolCalls,
+                                @JsonProperty("tool_call_id") String toolCallId,
+                                @JsonProperty("name") String name) {
         if (content == null || content.isNull()) {
-            return new ChatMessage(role, null, List.of());
+            // An assistant message that ONLY calls tools has null content — the normal shape, not
+            // an error, and the reason this branch must carry the tool fields rather than bail.
+            return new ChatMessage(role, null, List.of(), reasoningContent, toolCalls, toolCallId, name);
         }
         if (!content.isArray()) {
-            return new ChatMessage(role, content.asText(), List.of());
+            return new ChatMessage(role, content.asText(), List.of(), reasoningContent,
+                    toolCalls, toolCallId, name);
         }
         List<ContentPart> parts = new ArrayList<>();
         StringBuilder text = new StringBuilder();
@@ -83,7 +116,8 @@ public record ChatMessage(String role, String content, @JsonIgnore List<ContentP
                 parts.add(ContentPart.other(type));
             }
         }
-        return new ChatMessage(role, text.toString(), parts);
+        return new ChatMessage(role, text.toString(), parts, reasoningContent,
+                toolCalls, toolCallId, name);
     }
 
     /** Whether any content part is an image — the signal the constraint filter uses to require vision. */

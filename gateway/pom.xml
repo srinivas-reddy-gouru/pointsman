@@ -61,7 +61,7 @@
              The earlier 1845 was measured on a machine that happened to have a leftover dev
              stack on 6380, which is precisely the kind of environment-dependent number this
              guard exists to stop people from trusting. -->
-        <estate.expected-tests>1836</estate.expected-tests>
+        <estate.expected-tests>1846</estate.expected-tests>
         <!-- Default so the guard below can stand down under -DskipTests. The image build runs
              `mvnw package -DskipTests`, which still TRAVERSES the test phase - so the guard ran
              in a builder container that has no bash and broke the image build. A guard that
