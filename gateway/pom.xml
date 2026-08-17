@@ -50,8 +50,18 @@
         <estate.max-skipped>5</estate.max-skipped>
         <!-- The expected test TOTAL. A whole tier failing to run is invisible in the failure
              count and indistinguishable from a pass by skips alone. Update it deliberately, in
-             the commit that adds the tests. -->
-        <estate.expected-tests>1845</estate.expected-tests>
+             the commit that adds the tests.
+
+             THE NUMBER IS THE NO-EXTERNAL-DEPENDENCY CASE, which is what CI and a fresh machine
+             see. RedisVectorIndexTest (7) and RedisResponseStoreTest (6) connect to a dev Redis
+             at POINTSMAN_TEST_REDIS (default localhost:6380) and ABORT via Assumptions when none
+             is reachable - and an aborted container VANISHES from the total rather than counting
+             as skipped. So with that Redis up the total is 13 higher and the guard must be told:
+                 ./mvnw test -Destate.expected-tests=1849
+             The earlier 1845 was measured on a machine that happened to have a leftover dev
+             stack on 6380, which is precisely the kind of environment-dependent number this
+             guard exists to stop people from trusting. -->
+        <estate.expected-tests>1836</estate.expected-tests>
         <!-- Default so the guard below can stand down under -DskipTests. The image build runs
              `mvnw package -DskipTests`, which still TRAVERSES the test phase - so the guard ran
              in a builder container that has no bash and broke the image build. A guard that

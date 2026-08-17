@@ -149,6 +149,26 @@ public record CapabilityVector(
             }
             // Legacy catalog list (the yaml seed rides ModelMetadata through capabilities):
             // modality: [text, image|vision, audio] â input modalities.
+            // params: [tools, json] -> features. THE SIBLING of the modality list below, and
+            // the reason T-1 exists: RegistrySeed.capabilitiesOf writes this key for every
+            // yaml-catalogued model, and until this block existed NOTHING READ IT - so a
+            // yaml-seeded deployment could not declare TOOLS by any means available to it, and
+            // an extractor reading tools off the wire would empty E(r) for every tools request
+            // against one. Read-path tolerance matches the sibling exactly: an unknown value is
+            // inert here, because strictness belongs to the write path and a throw would collapse
+            // the WHOLE vector to NONE - one typo would cost a model its vision claim too.
+            if (json.get("params") instanceof List<?> params) {
+                for (Object item : params) {
+                    if (item instanceof String s) {
+                        switch (s.trim().toLowerCase(Locale.ROOT)) {
+                            case "tools", "function_calling" -> feats.add(Feature.TOOLS);
+                            case "json", "json_mode" -> feats.add(Feature.JSON_MODE);
+                            case "structured_outputs" -> feats.add(Feature.STRUCTURED_OUTPUTS);
+                            default -> { }   // unknown values inert on read, as for modality
+                        }
+                    }
+                }
+            }
             if (json.get("modality") instanceof List<?> modality) {
                 for (Object item : modality) {
                     if (item instanceof String s) {

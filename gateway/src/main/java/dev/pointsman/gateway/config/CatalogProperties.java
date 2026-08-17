@@ -47,7 +47,15 @@ public record CatalogProperties(Map<String, ModelMetadata> models) {
      * @param costPer1k blended USD per 1k tokens, for the {@code cost} strategy and budget bands
      * @param modality  accepted input modalities ({@code text}/{@code image}/{@code audio}); empty = unspecified
      * @param context   maximum context window in tokens
-     * @param params    supported request params ({@code tools}, {@code json}); empty = unspecified
+     * @param params    supported request params, READ AS CAPABILITY CLAIMS: {@code tools} and
+     *                  {@code function_calling} map to {@code Feature.TOOLS}, {@code json} and
+     *                  {@code json_mode} to {@code JSON_MODE}, {@code structured_outputs} to
+     *                  {@code STRUCTURED_OUTPUTS}. Empty = unspecified, and unspecified means
+     *                  NOT CLAIMED: a model that omits {@code tools} here is excluded from
+     *                  E(r) for any request carrying tools. Unknown values are inert on read.
+     *                  (Until the commit that added this line, the list was written by the
+     *                  seed and never read - the javadoc promised a declaration the code did
+     *                  not keep. It was left wrong on purpose until the behaviour was right.)
      * @param tags      free-form selector tags ({@code fast}, {@code coding}, …)
      */
     public record ModelMetadata(String provider, String family, String tier,

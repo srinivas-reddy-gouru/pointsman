@@ -113,6 +113,12 @@ public class RegistrySeed {
      * Catalog metadata that has no dedicated V6 column (family/tier/modality/params + the yaml's
      * blended cost) rides the {@code capabilities} map — the same place a DB row would carry it.
      */
+    /** Package-private alias so {@code SeedCapabilityDeclarationTest} can pin THE SEED'S OWN
+     *  writer against the parser, rather than a hand-built copy of it that could drift. */
+    static Map<String, Object> capabilitiesOfForTest(CatalogProperties.ModelMetadata meta) {
+        return capabilitiesOf(meta);
+    }
+
     private static Map<String, Object> capabilitiesOf(CatalogProperties.ModelMetadata meta) {
         if (meta == null) {
             return Map.of();
