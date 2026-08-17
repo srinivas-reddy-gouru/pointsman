@@ -22,9 +22,34 @@
 set -uo pipefail
 
 REPORTS="${1:-target/surefire-reports}"
-MAX="${2:-5}"
+MAX="${2:-}"
 TEST_FILTER="${3:-}"
 EXPECTED_TOTAL="${4:-}"
+
+# The baselines live in a file, NOT in pom.xml, so that bumping them is not a tier-3 change
+# (estate-baseline.env explains why at length). An argument still wins when it is a real value:
+# Maven substitutes a command-line -Destate.max-skipped=N into the plugin argument even with no
+# property declared in the pom, and leaves the literal ${...} placeholder when there is none.
+# So "unset" here means empty OR the unsubstituted placeholder, and both fall back to the file.
+BASELINE="$(dirname "$0")/estate-baseline.env"
+unset_or_placeholder() {
+  case "${1:-}" in
+    ''|'${'*'}') return 0 ;;
+    *)           return 1 ;;
+  esac
+}
+
+if [ -f "$BASELINE" ]; then
+  # shellcheck disable=SC1090
+  . "$BASELINE"
+fi
+
+if unset_or_placeholder "$MAX"; then
+  MAX="${ESTATE_MAX_SKIPPED:-5}"
+fi
+if unset_or_placeholder "$EXPECTED_TOTAL"; then
+  EXPECTED_TOTAL="${ESTATE_EXPECTED_TESTS:-}"
+fi
 
 # A targeted run (-Dtest=Foo) leaves the PREVIOUS run's reports in place, so the directory is
 # not this run's result and the count would be meaningless. Guard the estate, not the inner

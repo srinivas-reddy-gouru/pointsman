@@ -44,24 +44,17 @@
              exists so a machine with a real Docker allocation can re-measure with
              -Dsurefire.forkCount=N without touching the pom. -->
         <surefire.forkCount>1</surefire.forkCount>
-        <!-- The estate's deliberate skips. The skip-guard below refuses a build that skips
-             MORE than this: "zero failures" with an inflated skip count is the no-Docker
-             signature, and it read as green twice before it was caught by eye. -->
-        <estate.max-skipped>5</estate.max-skipped>
-        <!-- The expected test TOTAL. A whole tier failing to run is invisible in the failure
-             count and indistinguishable from a pass by skips alone. Update it deliberately, in
-             the commit that adds the tests.
+        <!-- THE ESTATE BASELINES DELIBERATELY DO NOT LIVE HERE. They are in
+             scripts/estate-baseline.env, because pom.xml is a hazard location in
+             docs/process/estate-gate.md section 3 - so keeping the numbers here made every
+             commit that added one test a tier-3 change, forcing a full estate the tiering
+             document exists to avoid. Two commits paid that before it was noticed.
 
-             THE NUMBER IS THE NO-EXTERNAL-DEPENDENCY CASE, which is what CI and a fresh machine
-             see. RedisVectorIndexTest (7) and RedisResponseStoreTest (6) connect to a dev Redis
-             at POINTSMAN_TEST_REDIS (default localhost:6380) and ABORT via Assumptions when none
-             is reachable - and an aborted container VANISHES from the total rather than counting
-             as skipped. So with that Redis up the total is 13 higher and the guard must be told:
-                 ./mvnw test -Destate.expected-tests=1849
-             The earlier 1845 was measured on a machine that happened to have a leftover dev
-             stack on 6380, which is precisely the kind of environment-dependent number this
-             guard exists to stop people from trusting. -->
-        <estate.expected-tests>1846</estate.expected-tests>
+             The guard's arguments below still reference ${estate.max-skipped} and
+             ${estate.expected-tests}. With no property declared, Maven leaves the literal
+             placeholder and the script falls back to the file; a command-line
+             -Destate.expected-tests=N is still substituted and still wins. Overriding did not
+             get harder, and bumping a baseline stopped being a hazard edit. -->
         <!-- Default so the guard below can stand down under -DskipTests. The image build runs
              `mvnw package -DskipTests`, which still TRAVERSES the test phase - so the guard ran
              in a builder container that has no bash and broke the image build. A guard that
