@@ -51,3 +51,19 @@ load-test/out/
 load-test/.gateway-pids
 load-test/target/
 Research Report.pdf
+
+# Archives — NEVER commit these. A zip is opaque to `git grep` and `git log -S`, so a secret
+# inside one is invisible to every text-based scan. Two live provider API keys reached a public
+# repo this way, inside gateway.zip -> gateway/.idea/workspace.xml, because `zip -r` does not
+# respect .gitignore: the very file this list protects was swept in by a directory zip.
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+
+# IDE state. NOTE: .idea/ was ALREADY ignored above, and that is the point — git honoured it
+# perfectly and the leak happened anyway, because the archive was built by zipping a directory.
+# A .gitignore protects the index, not the filesystem. Adding the siblings for completeness.
+.vscode/
+*.iml
