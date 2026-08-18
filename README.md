@@ -217,7 +217,16 @@ Stated plainly, because you will find out anyway and it is better if you find ou
 
 **Token accounting does not know about provider prompt caching.** Costs are computed as tokens times a flat per-model rate. Providers now bill cached prompt reads at a fraction of the input rate, so for cache-heavy workloads the cost figures overstate. This affects the ledger, the budget counters, and the bandit's cost term. Known, not yet scheduled.
 
-**Overhead is about 7ms median.** Other gateways in this category advertise microseconds. They are measuring a different thing: this path pins a registry snapshot, computes a four-level allow-list intersection, filters by capability, runs an atomic multi-counter reservation, walks a guardrail chain, and checks two cache tiers. Most of the 7ms is a Redis round trip you are already paying for rate limiting. The benchmark harness is in `load-test/`, including the arms where we lose.
+**Overhead is about 7ms median, and it splits in a way worth knowing.** Measured on a constrained dev laptop against a zero-delay stub, so treat these as ceilings:
+
+| path | p50 overhead vs no gateway |
+|---|---|
+| control plane only (cache hit, no provider hop) | **+2.43 ms** |
+| full path (cache miss, provider hop included) | **+7.10 ms** |
+
+The first number is everything the gateway does before it knows what to do: auth, a four-level allow-list intersection, model resolution, capability filtering, an atomic multi-counter reservation, the guardrail chain, and two cache tiers. The remaining ~4.7ms is the dispatch path — routing to a provider, output guardrails, the usage ledger.
+
+Other gateways in this category advertise microseconds. They are measuring a different thing, and it is a fair thing to measure: if you want a byte-forwarding proxy, this does more work than you need. The harness is in `load-test/`, including the arms where we lose, and the full runs are in [`docs/benchmarks.md`](docs/benchmarks.md).
 
 **Three native provider adapters** (OpenAI, Anthropic, Ollama) plus a generic OpenAI-compatible adapter driven from a database row, so adding a provider is usually a row and not a class. But the count is small, and if you need one of a hundred niche providers today, LiteLLM has it and this does not.
 
