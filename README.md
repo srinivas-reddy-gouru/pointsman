@@ -215,7 +215,9 @@ Stated plainly, because you will find out anyway and it is better if you find ou
 
 **The counter store is single-instance by design.** The atomic multi-counter reservation uses a multi-key Lua script, and under Redis Cluster all keys in one script must land in one hash slot. The counters a request touches belong to different rules, so different slots. The fix is an org-scoped hash tag on every counter key, and it is not written yet.
 
-**Token accounting does not know about provider prompt caching.** Costs are computed as tokens times a flat per-model rate. Providers now bill cached prompt reads at a fraction of the input rate, so for cache-heavy workloads the cost figures overstate. This affects the ledger, the budget counters, and the bandit's cost term. Known, not yet scheduled.
+**Token accounting is becoming prompt-cache aware, and it is half done.** Usage now reports the breakdown — `uncached_prompt_tokens`, `cache_read_tokens`, `cache_write_tokens`, which sum to `prompt_tokens`. **Pricing does not use them yet**: cost is still tokens times a flat per-model rate, so cache-heavy OpenAI traffic still overstates. This affects the ledger, the budget counters, and the bandit's cost term.
+
+> **Behaviour change for Anthropic callers.** `prompt_tokens` now includes cache reads and creations, matching OpenAI's semantics. It previously reported `input_tokens` alone, which **excluded both** — so cache-heavy Anthropic traffic was billed as though those tokens had never been sent. The old number is still available as `uncached_prompt_tokens`. If you reconcile against Anthropic invoices or alert on token counts, this number goes **up** for cached traffic, and it now matches what you were actually charged for.
 
 **Overhead is about 7ms median, and it splits in a way worth knowing.** Measured on a constrained dev laptop against a zero-delay stub, so treat these as ceilings:
 
