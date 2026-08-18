@@ -19,8 +19,11 @@ import org.springframework.web.bind.annotation.RestController;
  * The API/UI door onto {@link RegistryImportService} — ADMIN-only like the rest of the registry
  * control plane. {@code dry_run=true} returns the PLAN and changes nothing; {@code dry_run=false}
  * applies atomically or (any error entry) applies NOTHING and returns the plan with 400.
- * {@code GET /export} is the same canonical document from live rows — credential REFS only,
- * by grammar.
+ * {@code GET /export} is the same canonical document from live rows — credential REFS only, by
+ * grammar, and {@code extra_headers} VALUES redacted to key + change digest ({@code
+ * HeaderRedaction}): an export is a file operators commit to git, so it never carries a header
+ * value out; a header-carrying export therefore cannot round-trip (ruled — the sentinel is
+ * refused on re-import with a steer to re-enter the value).
  */
 @RestController
 @RequestMapping("/admin/registry")

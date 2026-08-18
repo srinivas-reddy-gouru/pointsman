@@ -49,11 +49,17 @@ public record RegistrySnapshot(
     }
 
     /**
-     * Everything the data plane needs to know about one provider — a plain value, no JPA, and
-     * NEVER the credential itself: {@code credentialRef} is the POINTER (e.g. {@code env:NAME} — not
-     * a secret), and {@code credentialPresent} records whether that ref
-     * resolved when the snapshot was built, so routing/health can reason about it without a secret
-     * ever entering the snapshot.
+     * Everything the data plane needs to know about one provider — a plain value, no JPA. The
+     * credential POINTER is never the credential: {@code credentialRef} names an env var
+     * (e.g. {@code env:NAME} — not a secret), and {@code credentialPresent} records whether that
+     * ref resolved when the snapshot was built, so routing/health can reason about it without the
+     * secret entering the snapshot.
+     *
+     * <p>{@code extraHeaders} is operator-supplied and rides to the wire as stored. The write
+     * path refuses credential-shaped names (see {@code CREDENTIAL_SHAPED_HEADERS} in
+     * RegistryProviderAdminService), but a name check is not a secret boundary — a secret pasted
+     * under an unlisted name reaches this snapshot. The structural fix (env: indirection on
+     * header values) is filed for after the tools arc.
      */
     public record ProviderEntry(
             String name,

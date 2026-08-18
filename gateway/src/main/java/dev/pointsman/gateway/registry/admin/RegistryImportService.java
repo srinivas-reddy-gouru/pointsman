@@ -42,7 +42,9 @@ import java.util.UUID;
  * conflict returns as an error — the all-or-nothing guarantee holds either way.
  *
  * <p>Secrets: {@code credential_ref} is a reference by grammar ({@code env:NAME}) in both
- * directions — values never enter or leave through this pipeline.
+ * directions — values never enter or leave through this pipeline. {@code extra_headers} VALUES
+ * likewise never leave it: the plan's diff and the export carry key names + change digest
+ * ({@link HeaderRedaction}), and the redaction sentinel is refused on the way back in.
  */
 @Service
 public class RegistryImportService {
@@ -335,8 +337,14 @@ public class RegistryImportService {
     @Transactional(readOnly = true)
     public ImportDocument export() {
         List<RegistryProviderRequest> providerOut = providers.findAll().stream()
+                // extra_headers values are REDACTED (ruled: redaction wins over round-trip — an
+                // export is a file operators commit to git, and one that faithfully reproduces a
+                // leaked secret is faithfully reproducing a bug). The sentinel sits where the
+                // value would, so the document shows exactly what it omitted; validate() refuses
+                // it on re-import (M-EXPORT-CARRIES-VALUES' target).
                 .map(p -> new RegistryProviderRequest(p.getName(), p.getAdapterType(), p.getBaseUrl(),
-                        p.getCredentialRef(), p.getQuirks(), p.getExtraHeaders(), p.getTimeoutMs(),
+                        p.getCredentialRef(), p.getQuirks(),
+                        HeaderRedaction.redact(p.getExtraHeaders()), p.getTimeoutMs(),
                         p.isEnabled()))
                 .toList();
         Map<UUID, String> names = new LinkedHashMap<>();
@@ -363,7 +371,11 @@ public class RegistryImportService {
         put(diff, "base_url", row.getBaseUrl(), req.baseUrl());
         put(diff, "credential_ref", row.getCredentialRef(), req.credentialRef());
         put(diff, "quirks", normalizeMap(row.getQuirks()), normalizeMap(req.quirks()));
-        put(diff, "extra_headers", normalizeMap(row.getExtraHeaders()), normalizeMap(req.extraHeaders()));
+        // Redacted at the chokepoint: the plan (and anything downstream of this diff) carries key
+        // names + change digest, never a header value (M-PLAN-CARRIES-VALUES' target). Digest
+        // equality doubles as the change test — stable across JSONB numeric type shifts.
+        put(diff, "extra_headers", HeaderRedaction.redact(row.getExtraHeaders()),
+                HeaderRedaction.redact(req.extraHeaders()));
         put(diff, "timeout_ms", row.getTimeoutMs(), req.timeoutMs());
         put(diff, "enabled", row.isEnabled(), req.enabled());
         return diff;
@@ -437,6 +449,12 @@ public class RegistryImportService {
         }
         if (message.contains("lifecycle=RETIRED requires successor_model")) {
             return "add successor_model, or set no_successor_ack: true deliberately";
+        }
+        if (message.contains("credential-shaped")) {
+            return "put the secret in an env var and point credential_ref at it (env:NAME)";
+        }
+        if (message.contains("redaction sentinel")) {
+            return "re-enter the real header value: exports omit header values by design";
         }
         if (message.contains("unknown quirk")) {
             return "quirk keys are camelCase — check the closed set in the provider docs";

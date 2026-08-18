@@ -49,6 +49,25 @@ public class RegistryProviderAdminService {
             Set.of("openai_compatible", "openai", "anthropic", "ollama");
     /** Headers the gateway owns; a row must not fight the client construction for them. */
     private static final Set<String> RESERVED_HEADERS = Set.of("authorization", "content-type");
+    /**
+     * Credential-SHAPED header names — a DIFFERENT ruling than {@link #RESERVED_HEADERS}, kept as
+     * a separate set so each name's reason stays legible: reserved = collision avoidance (the
+     * gateway owns the header), this = secret hygiene (a value under one of these names IS a
+     * secret, and secrets never rest in the registry — {@code credential_ref} carries an env
+     * POINTER instead, the same reason the credential grammar is {@code env:NAME}). Name-based,
+     * so NOT a secret boundary: a secret under an unlisted name passes this check and is caught
+     * only by the redaction layer ({@link HeaderRedaction}) on the surfaces that leave the write
+     * path. The structural fix (env: indirection on header values) is filed for after the tools
+     * arc.
+     */
+    private static final Set<String> CREDENTIAL_SHAPED_HEADERS = Set.of(
+            "x-api-key",              // Anthropic's credential header
+            "api-key",                // Azure OpenAI
+            "x-goog-api-key",         // Google
+            "x-auth-token",
+            "x-access-token",
+            "proxy-authorization",    // RFC 7235 credential
+            "cookie");                // session credentials
 
     private final RegistryProviderRepository providers;
     private final RegistryModelRepository models;
@@ -231,10 +250,22 @@ public class RegistryProviderAdminService {
             throw AdminException.badRequest(badQuirk.getMessage());
         }
         if (req.extraHeaders() != null) {
-            for (String header : req.extraHeaders().keySet()) {
-                if (RESERVED_HEADERS.contains(header.toLowerCase(Locale.ROOT))) {
-                    throw AdminException.badRequest("extra_headers must not set '" + header
+            for (Map.Entry<String, Object> header : req.extraHeaders().entrySet()) {
+                String lower = header.getKey().toLowerCase(Locale.ROOT);
+                if (RESERVED_HEADERS.contains(lower)) {
+                    throw AdminException.badRequest("extra_headers must not set '" + header.getKey()
                             + "' — the gateway owns it (credential_ref carries the key)");
+                }
+                if (CREDENTIAL_SHAPED_HEADERS.contains(lower)) {
+                    throw AdminException.badRequest("extra_headers must not set '" + header.getKey()
+                            + "': credential-shaped, so its value is a secret and secrets never "
+                            + "rest in the registry; credential_ref (env:NAME) carries the key "
+                            + "instead");
+                }
+                if (HeaderRedaction.isRedacted(header.getValue())) {
+                    throw AdminException.badRequest("extra_headers value for '" + header.getKey()
+                            + "' is a redaction sentinel: exports omit header values by design; "
+                            + "re-enter the real value or drop the key");
                 }
             }
         }

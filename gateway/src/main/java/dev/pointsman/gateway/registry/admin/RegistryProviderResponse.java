@@ -9,6 +9,9 @@ import java.util.UUID;
 /**
  * A providers row as the admin API returns it. {@code credential_resolves} tells the operator
  * whether the referenced env var is set on THIS instance — the value itself never appears.
+ * {@code extra_headers} is returned as stored: operator-supplied, credential-shaped names refused
+ * at write, but not otherwise a secret boundary — the redacted surfaces are the import plan's
+ * diff and the export ({@code HeaderRedaction}), not this per-row admin read.
  */
 public record RegistryProviderResponse(
         UUID id,

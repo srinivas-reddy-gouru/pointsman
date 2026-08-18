@@ -282,6 +282,74 @@ class RegistryImportApiTest {
         assertThat(exported).doesNotContainIgnoringCase("\"secret");
     }
 
+    // ── extra_headers: secret hygiene at the import door + the two redacted surfaces ──
+
+    /** EXAMPLE_JSON with deepseek carrying one (legitimate, non-credential) extra header. */
+    private static String withHeader(String headerJson) {
+        return EXAMPLE_JSON.replace("\"timeout_ms\": 60000,",
+                "\"extra_headers\": { " + headerJson + " },\n                  \"timeout_ms\": 60000,");
+    }
+
+    @Test
+    @DisplayName("credential-shaped extra_headers refuse at the import door too (M-CRED-SHAPED-PASSES)")
+    void credentialShapedHeadersRefuseAtTheImportDoor() {
+        Map<String, Object> body = post("/admin/registry/import?dry_run=true",
+                withHeader("\"x-api-key\": \"sk-nope\""), MediaType.APPLICATION_JSON, HttpStatus.OK);
+        Map<String, Object> plan = plan(body);
+        // 2, not 1: the refused provider never joins the union, so its in-file model cascades
+        // to "unknown provider_name" — all-or-nothing either way.
+        assertThat(((Number) plan.get("errors")).intValue()).isEqualTo(2);
+        Map<String, Object> error = entries(plan).stream()
+                .filter(e -> "provider".equals(e.get("kind")) && "deepseek".equals(e.get("key")))
+                .findFirst().orElseThrow();
+        assertThat((String) error.get("message")).contains("credential-shaped");
+        assertThat((String) error.get("suggestion")).contains("credential_ref");
+    }
+
+    @Test
+    @DisplayName("the plan's extra_headers diff is key names + digest, never values (M-PLAN-CARRIES-VALUES)")
+    void planDiffRedactsExtraHeaderValues() {
+        post("/admin/registry/import", withHeader("\"x-custom-tag\": \"before-value-11\""),
+                MediaType.APPLICATION_JSON, HttpStatus.OK);
+
+        ResponseEntity<String> res = rest.withBasicAuth("admin", "pw").exchange(
+                url("/admin/registry/import?dry_run=true"), org.springframework.http.HttpMethod.POST,
+                jsonEntity(withHeader("\"x-custom-tag\": \"after-value-22\""), MediaType.APPLICATION_JSON),
+                String.class);
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.OK);
+        String wire = res.getBody();
+        assertThat(wire).contains("x-custom-tag");            // WHICH key changed survives
+        assertThat(wire).contains("sha256/");                 // …and THAT it changed (the digest)
+        assertThat(wire).as("neither side's value crosses the wire")
+                .doesNotContain("before-value-11").doesNotContain("after-value-22");
+    }
+
+    @Test
+    @DisplayName("RULED: export redacts header values — redaction wins over round-trip, and the "
+            + "sentinel refuses re-import with a steer (M-EXPORT-CARRIES-VALUES / M-SENTINEL-REIMPORTED)")
+    void exportRedactsHeaderValuesAndTheSentinelRefusesReimport() {
+        post("/admin/registry/import", withHeader("\"x-custom-tag\": \"before-value-11\""),
+                MediaType.APPLICATION_JSON, HttpStatus.OK);
+
+        String exported = rest.withBasicAuth("admin", "pw")
+                .getForEntity(url("/admin/registry/export"), String.class).getBody();
+        assertThat(exported).contains("x-custom-tag");                    // the key survives
+        assertThat(exported).contains("[redacted sha256/");               // the omission is IN the document
+        assertThat(exported).as("an export never carries a header value out of the system")
+                .doesNotContain("before-value-11");
+
+        // The ruled cost, made loud instead of silent: a header-carrying export cannot round-trip.
+        // Re-importing the sentinel refuses with a steer instead of writing it as a real value.
+        Map<String, Object> body = post("/admin/registry/import?dry_run=true", exported,
+                MediaType.APPLICATION_JSON, HttpStatus.OK);
+        Map<String, Object> plan = plan(body);
+        assertThat(((Number) plan.get("errors")).intValue()).isEqualTo(1);
+        Map<String, Object> error = entries(plan).stream()
+                .filter(e -> "deepseek".equals(e.get("key"))).findFirst().orElseThrow();
+        assertThat((String) error.get("message")).contains("redact");
+        assertThat((String) error.get("suggestion")).contains("re-enter");
+    }
+
     // ── the boot-seed door (the importer bean, driven directly = a restart per call) ──
 
     @Test

@@ -109,6 +109,85 @@ class RegistryProviderAdminServiceTest {
         verify(versions, never()).bump();              // nothing invalid ever bumps
     }
 
+    // ── Credential-shaped headers: secret hygiene, a DIFFERENT ruling than RESERVED ──
+    // RESERVED_HEADERS is collision avoidance (the gateway owns the header); this set is
+    // secret hygiene (a value under the name IS a secret, and secrets never rest in the
+    // registry — credential_ref carries an env POINTER instead). Two lists, two reasons,
+    // two messages. Named mutation M-CRED-SHAPED-PASSES: drop the clause → these redden.
+
+    @Test
+    void credentialShapedHeadersAreRefusedWithTheirOwnReason() {
+        // x-api-key is Anthropic's own credential header — case-insensitive, like RESERVED.
+        assertThatThrownBy(() -> service.create(new RegistryProviderRequest("v", "openai_compatible",
+                "https://x", "env:K", Map.of(), Map.of("X-Api-Key", "sk-ant-nope"), 1000, false)))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("credential-shaped")
+                .hasMessageContaining("credential_ref");
+
+        // api-key (Azure OpenAI) — and the message is the hygiene one, NOT the collision one.
+        assertThatThrownBy(() -> service.create(new RegistryProviderRequest("v", "openai_compatible",
+                "https://x", "env:K", Map.of(), Map.of("api-key", "azure-nope"), 1000, false)))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("credential-shaped")
+                .satisfies(e -> assertThat(e.getMessage()).doesNotContain("the gateway owns it"));
+
+        verify(versions, never()).bump();              // nothing invalid ever bumps
+    }
+
+    @Test
+    void theRefusalJudgesTheSubmittedMapNeverTheStoredRow() {
+        // Full-replacement semantics: a write that does not resubmit the offending header is
+        // not blocked by the row's stored contents (here: null clears — an unrelated edit on a
+        // legacy row sails through and drops the header with it).
+        UUID id = UUID.randomUUID();
+        RegistryProvider row = new RegistryProvider("acme-ai", "openai_compatible");
+        row.setExtraHeaders(Map.of("x-api-key", "legacy-row-value"));   // seeded PAST the door
+        when(providers.findById(id)).thenReturn(Optional.of(row));
+
+        RegistryProviderResponse updated = service.update(id, new RegistryProviderRequest(
+                "acme-ai", "openai_compatible", "https://x", "env:K", Map.of(), null, 2000, true));
+        assertThat(updated.extraHeaders()).isEmpty();
+
+        // …but a submitted map that still carries it is refused, whatever the row held before.
+        assertThatThrownBy(() -> service.update(id, new RegistryProviderRequest(
+                "acme-ai", "openai_compatible", "https://x", "env:K", Map.of(),
+                Map.of("x-api-key", "legacy-row-value"), 2000, true)))
+                .isInstanceOf(AdminException.class).hasMessageContaining("credential-shaped");
+    }
+
+    @Test
+    void redactionSentinelsAreRefusedOnTheWayBackIn() {
+        // Exports redact header values to a sentinel; importing/writing the sentinel as a real
+        // value would silently corrupt the row. Named mutation M-SENTINEL-REIMPORTED: drop the
+        // guard → this reddens.
+        assertThatThrownBy(() -> service.create(new RegistryProviderRequest("v", "openai_compatible",
+                "https://x", "env:K", Map.of(),
+                Map.of("x-custom", "[redacted sha256/abcdef123456]"), 1000, false)))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("redact")
+                .hasMessageContaining("re-enter");
+    }
+
+    // ── The audit surface: admin_audit_events is retained INDEFINITELY — header values
+    //    must never reach it. This was already true (detail = provider/adapter_type/enabled/
+    //    version); the pin makes it enforced rather than accidental. ──────────────────────
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void auditDetailNeverCarriesExtraHeaderValues() {
+        RegistryProviderResponse created = service.create(new RegistryProviderRequest(
+                "acme-ai", "openai_compatible", "https://x", "env:K", Map.of(),
+                Map.of("x-custom-tag", "wire-value-77"), 1000, false));
+        assertThat(created.extraHeaders()).containsEntry("x-custom-tag", "wire-value-77");
+
+        ArgumentCaptor<Map<String, Object>> detail = ArgumentCaptor.forClass(Map.class);
+        verify(auditor).record(eq("registry.provider.create"), eq("registry_provider"), any(),
+                detail.capture());
+        assertThat(detail.getValue().toString())
+                .as("the indefinitely-retained audit table never sees a header value")
+                .doesNotContain("wire-value-77");
+    }
+
     // ── Structural immutability ───────────────────────────────────────────────
 
     @Test
