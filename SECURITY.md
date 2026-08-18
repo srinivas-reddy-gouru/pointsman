@@ -11,9 +11,9 @@ a bug in the thing several applications trust. Reports are welcome and will be t
 Use GitHub's **private vulnerability reporting** on this repository (Security tab -> Report a
 vulnerability). It creates a private thread with the maintainer and needs no email exchange.
 
-> **MAINTAINER: fill this in before the first public push.** If you want a mail fallback, put the
-> address here. Leaving it blank is fine — private reporting works on its own — but an unfilled
-> placeholder in a published file is worse than no line at all.
+**There is no email fallback, deliberately.** Private reporting is the whole channel. An address
+that forwards to one person's inbox is a worse route than a thread the repository itself owns, and
+a contact line nobody watches is worse than an honest absence.
 
 This is a solo-maintained pre-1.0 project. Expect an acknowledgement within a few days rather
 than within hours, and expect the fix to arrive as a normal commit with a test that reddens
