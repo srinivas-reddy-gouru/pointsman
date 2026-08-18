@@ -193,9 +193,23 @@ class ToolCallRoundTripTest {
         // gateway never sees the fragments. This is asserted rather than tolerated because the
         // arc's next commit was scoped as "the stream accumulator" - and there is nothing left to
         // accumulate. Building one would be rebuilding what the library already did.
+        // ─── THIS IS A DEPENDENCY PIN, NOT A DESCRIPTION OF CURRENT BEHAVIOUR ───
+        // IF THIS ASSERTION REDDENS, DO NOT UPDATE THE NUMBER. Spring AI has stopped merging
+        // tool-call chunks, and that makes the mapper's SYNTHESIZED INDEX WRONG: it is derived
+        // from position within a chunk, which is only correct while the library collapses
+        // fragments for us. With real fragments arriving, a continuation for index 1 lands alone
+        // in its chunk and is emitted at position 0, silently misattributing arguments between
+        // parallel tool calls. Fix the index synthesis (read the raw wire - ReasoningWireCapture
+        // is the precedent) BEFORE shipping anything that depends on this.
+        //
+        // Same standard as M-DEFAULT-RELIED-ON in commit 3: a library behaviour that is
+        // load-bearing must redden a test that explains what its change means, rather than being
+        // a silent premise.
         assertThat(emitted)
-                .as("Spring AI assembles tool calls before the mapper sees them - if this ever "
-                        + "becomes >1, the library changed and commit 5's premise returns")
+                .as("DEPENDENCY PIN: Spring AI's OpenAiStreamFunctionCallingHelper merges "
+                        + "tool-call chunks. If this is no longer 1, the index synthesis in "
+                        + "OpenAiDtoMapper.toolCallsOf is now WRONG for parallel tool calls - "
+                        + "fix that, do not update this number")
                 .hasSize(1);
         assertThat(emitted.get(0).id()).isEqualTo("call_1");
         assertThat(emitted.get(0).function().name()).isEqualTo("get_weather");

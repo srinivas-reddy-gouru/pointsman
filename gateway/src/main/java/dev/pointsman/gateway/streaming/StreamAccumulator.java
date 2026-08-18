@@ -6,7 +6,13 @@ import dev.pointsman.gateway.api.dto.ChatChunk;
 import dev.pointsman.gateway.api.dto.ChatCompletionResponse;
 import dev.pointsman.gateway.api.dto.ChatMessage;
 
+import dev.pointsman.gateway.api.dto.FunctionCall;
+import dev.pointsman.gateway.api.dto.ToolCall;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Accumulates streaming {@link ChatChunk} deltas (the write path of streaming-response caching) into a
@@ -23,6 +29,16 @@ public class StreamAccumulator {
     private String role = "assistant";
     private String finishReason;
     private dev.pointsman.gateway.api.dto.Usage usage;
+    /** Tool calls under assembly, keyed by their delta index so fragments land on the right call. */
+    private final Map<Integer, PartialToolCall> toolCalls = new LinkedHashMap<>();
+
+    /** One tool call being assembled across deltas; arguments append, everything else latches. */
+    private static final class PartialToolCall {
+        private String id;
+        private String type;
+        private String name;
+        private final StringBuilder arguments = new StringBuilder();
+    }
 
     /** Fold one streamed chunk into the running answer. */
     public void add(ChatChunk chunk) {
@@ -45,6 +61,7 @@ public class StreamAccumulator {
                 if (d.delta().content() != null) {
                     content.append(d.delta().content());
                 }
+                foldToolCalls(d.delta().toolCalls());
             }
             if (d.finishReason() != null) {
                 finishReason = d.finishReason();
@@ -52,9 +69,57 @@ public class StreamAccumulator {
         }
     }
 
+    /**
+     * Fold one delta's tool calls into the running set. Keyed by INDEX rather than list position,
+     * so an interleaved continuation lands on its own call: appending by position would splice two
+     * parallel calls' arguments into each other. Spring AI merges upstream today, so in practice
+     * one complete call arrives - this stays correct if that ever stops being true.
+     */
+    private void foldToolCalls(List<ToolCall> deltas) {
+        if (deltas == null) {
+            return;
+        }
+        for (int i = 0; i < deltas.size(); i++) {
+            ToolCall delta = deltas.get(i);
+            PartialToolCall call = toolCalls.computeIfAbsent(
+                    delta.index() != null ? delta.index() : i, k -> new PartialToolCall());
+            if (delta.id() != null) {
+                call.id = delta.id();
+            }
+            if (delta.type() != null) {
+                call.type = delta.type();
+            }
+            if (delta.function() != null) {
+                if (delta.function().name() != null) {
+                    call.name = delta.function().name();
+                }
+                if (delta.function().arguments() != null) {
+                    call.arguments.append(delta.function().arguments());
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether the provider actually finished. A stream can reach Reactor's {@code onComplete}
+     * without ever carrying a {@code finish_reason} - the upstream body simply ended - and that is
+     * a TRUNCATED answer wearing a clean signal. Caching it would serve the truncation to every
+     * later identical request, which is why this is a separate question from
+     * {@link #hasContent()}: one asks "is there anything here", the other "did it end".
+     */
+    public boolean isComplete() {
+        return finishReason != null;
+    }
+
     /** Whether anything worth caching was accumulated (mirrors "only cache non-empty completions"). */
     public boolean hasContent() {
-        return content.length() > 0;
+        // TOOL CALLS COUNT. A tool-call answer has null content by design - the call IS the answer -
+        // so gating on text alone made such a stream invisible: nothing was assembled, and
+        // actualTokens(null) then ledgered ZERO for a response the provider charged for, with the
+        // provider's own usage sitting captured and unreachable one field away. That is the defect
+        // ExactlyOnceAccountingTest exists for, returning through a door content-only reasoning
+        // left open.
+        return content.length() > 0 || !toolCalls.isEmpty();
     }
 
     /**
@@ -74,10 +139,27 @@ public class StreamAccumulator {
      * {@code ExactlyOnceAccountingTest}); {@code null} when the provider reported none (the
      * Anthropic/Ollama adapters don't map stream usage yet — flagged, not faked).
      */
+    /** The assembled calls in the SYNC shape: index dropped, because a complete tool_calls array
+     *  does not carry one. Null rather than empty so NON_NULL keeps the key off ordinary answers. */
+    private List<ToolCall> assembledToolCalls() {
+        if (toolCalls.isEmpty()) {
+            return null;
+        }
+        List<ToolCall> out = new ArrayList<>(toolCalls.size());
+        for (PartialToolCall call : toolCalls.values()) {
+            out.add(new ToolCall(call.id, call.type == null ? "function" : call.type,
+                    new FunctionCall(call.name, call.arguments.toString())));
+        }
+        return out;
+    }
+
     public ChatCompletionResponse toResponse() {
         return new ChatCompletionResponse(
                 id, "chat.completion", created, model,
-                List.of(new ChatChoice(0, new ChatMessage(role, content.toString()), finishReason)),
+                List.of(new ChatChoice(0,
+                        new ChatMessage(role, content.toString(), List.of(), null,
+                                assembledToolCalls(), null, null),
+                        finishReason)),
                 usage);
     }
 }

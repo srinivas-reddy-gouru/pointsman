@@ -218,3 +218,49 @@ the UI. It is reachable only in a deployment that wrote one of them before `d064
 **If it needs closing later** (only if such rows are found in a real deployment): a one-time
 migration dropping UNRULED keys from `guardrail_tenant_settings.params` is the honest fix,
 because it deletes data that was never read. Do not soften the refusal to accommodate the rows.
+
+---
+
+## KI-5 🟠 OPEN (accepted, by ruling) — a streamed tool call has no progressive delivery
+
+**Symptom.** Against OpenAI directly, a client streaming a tool call sees `function.name`
+immediately and the arguments accumulate progressively, so a UI can render
+"calling `get_weather` with…" while it arrives. Through this gateway the client receives **one
+assembled tool call** and sees nothing at all until it is complete.
+
+**Cause, proven.** Spring AI buffers tool-call chunks before the gateway ever sees them.
+`OpenAiStreamFunctionCallingHelper.merge()` concatenates `arguments` across chunks, because the
+library needs a complete call before it could execute one, and `OpenAiChatModel` shares that path
+for streaming via `chunkToChatCompletion`. A stub sending OpenAI's genuine four-event
+fragmentation produces exactly **one** chunk out of the gateway. The gateway is not discarding
+fragments; it never receives them.
+
+**Measured** (`ToolCallStreamLatencyTest`, provider sending 4 chunks 60 ms apart, after warm-up):
+
+| stream | TTFT | provider finished at |
+|---|---|---|
+| text | 80 ms | 209 ms |
+| tool call | **215 ms** | 211 ms |
+
+The number that matters is not the 135 ms delta — it is that **tool-call TTFT tracks the
+provider's completion time**. The cost is therefore not a constant: it is the *entire generation
+time of the tool call*, so a call with a large arguments payload can cost seconds of
+time-to-first-token rather than milliseconds.
+
+**Why it is not being fixed.** Re-fragmenting the assembled call would emit synthetic chunks in a
+single burst, at the timing of the assembled call — a wire shape implying a progressive delivery
+that did not happen. Manufacturing boundaries that were never on the wire, at moments
+corresponding to nothing, is a worse defect than one honest chunk. **Ruled: emit the assembled
+call.**
+
+**What would fix it** is bypassing Spring AI's merge and reading the raw stream
+(`ReasoningWireCapture` is the precedent for going around the model layer), which is a
+substantially larger change than the surrounding work and is not scheduled.
+
+**Eliminated.** Not the mapper (it emits whatever it is handed), not the accumulator, and not the
+synthesized delta index — the index is correct precisely *because* the library collapses the
+fragments, and `ToolCallRoundTripTest` pins that assumption with instructions not to update the
+count if it reddens.
+
+**Obligation.** When tool calling ships (the extractor flip), the README's tool section must name
+this limitation rather than leaving it here alone.

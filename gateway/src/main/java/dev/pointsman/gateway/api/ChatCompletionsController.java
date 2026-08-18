@@ -1242,8 +1242,17 @@ public class ChatCompletionsController {
                                 emitter.complete();
                                 // Stream finished cleanly → write-through the assembled answer (fail-open).
                                 if (assembledOnComplete.get() != null) {
-                                    cacheService.store(request, assembledOnComplete.get(), tenantId,
-                                            cc, tempMode, ctxMode);
+                                    // T-6: "cleanly" is not the same question as "completely". A
+                                    // provider body can simply END, which reaches Reactor as
+                                    // onComplete with no finish_reason ever seen - a TRUNCATED
+                                    // answer wearing a clean signal. Caching that serves the
+                                    // truncation to every later identical request, permanently.
+                                    // The ledger below is deliberately NOT gated: partial output
+                                    // was still generated and still costs, so it is still charged.
+                                    if (accumulator.isComplete()) {
+                                        cacheService.store(request, assembledOnComplete.get(), tenantId,
+                                                cc, tempMode, ctxMode);
+                                    }
                                     // Bandit reward: use full stream duration as the latency signal.
                                     long banditLatency = System.currentTimeMillis() - streamBanditStart;
                                     reportReward(streamOutcome, banditLatency, assembledOnComplete.get(), false, bundle);
