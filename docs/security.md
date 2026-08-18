@@ -92,6 +92,25 @@ remote code configuration; gating it is the entire difference between a feature 
 tenant-scoped value, and the ruling is enforced by sentinels at **five** surfaces rather than by
 one check that a sixth code path could miss.
 
+**Only the key that made a decision may rate it.** The learner's whole thesis is that it sees
+correctness, and correctness arrives through `POST /v1/feedback` — so who may submit a rating is a
+routing-integrity question, not a UX one. `RewardReporter.reportFeedback` rejects unless the
+submitting key id equals the key id recorded on the decision. Not any valid key, and not even a
+sibling key in the same organisation. An **anonymous decision can never be rated by anyone** (no
+owner to match), and an **anonymous submitter can never claim one** (the real key id is used, never
+the shared anonymous rate-limit bucket), so an anon caller cannot acquire ownership by colliding
+into that bucket. Rejections are counted on `gateway.bandit.feedback.unauthorized`. The 5 rpm
+feedback limit sits *behind* this check — it is a rate limit, not the authorization boundary.
+
+**Learned posteriors are scoped per tenant and task.** One tenant's feedback cannot move another
+tenant's routing. The key is `tenant:task_type` at all three points that touch it, verified end to
+end rather than assumed: the gateway samples on `context.tenantId() + ":" + taskType`
+(`BanditStrategy`), the learner keys one sampler per pair (`registry._arm_key`), and the reward
+carries the same pair. **The caller never supplies the tenant** — on the feedback path it is split
+out of the gateway's own server-side decision memo, so a caller controls only the decision id and
+the rating. On the contextual path it is stronger still: the reward reuses the arm key stored when
+the decision was made and ignores the wire values entirely.
+
 **The audit trail is retained indefinitely, deliberately.** `RetentionService` purges five growing
 tables and documents the one it does not: `admin_audit_events`. An audit trail that silently
 self-deletes is worse than one whose growth is bounded by how much administration actually
@@ -133,6 +152,24 @@ recoverable with a wordlist, and the export lands in git, where an attacker has 
 answers "did it change"; it is not a confidentiality guarantee for low-entropy values. (The leak
 is marginal — the key name survives redaction anyway and already tells a reader what kind of
 value sat under it — which is why the implementation stays as it is.)
+
+**The policy service is unauthenticated, and network placement is its entire boundary.** The
+two controls above are **GATEWAY controls, not learner controls** — and that distinction is the
+whole point, because a reader would otherwise assume the protection travels with the data. It does
+not. The learner has no authentication of any kind: no API key, no bearer token, no dependency
+guard. Anyone who can reach it can `POST /policy/reward` with an arbitrary
+`(tenant, task_type, arm, reward)` and move any tenant's posterior directly, bypassing the
+ownership check entirely — that check lives one process away, in the gateway.
+
+**So the learner must not be reachable from anywhere a caller can get to.** It is no longer
+published to the host by default (`docker/docker-compose.yml`); the gateway reaches it over the
+compose network at `http://policy-service:8081`, and the host publish is commented out for local
+debugging only. If you deploy it yourself, put it somewhere only the gateway can reach.
+
+The successor is named rather than left to omission: the real fix is a shared secret between
+gateway and learner, or the learner deriving the tenant from something it can verify instead of
+trusting its caller. "Network placement is the whole boundary" is a defensible v0.x posture; it is
+not a permanent one, and it should not become permanent by nobody writing down what replaces it.
 
 **An operator with ADMIN can read and change the control plane.** That is what the role is. There
 is no protection here against a compromised administrator credential, and the audit trail is the

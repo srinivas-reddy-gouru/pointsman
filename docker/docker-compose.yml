@@ -45,8 +45,21 @@ services:
       BANDIT_DB_PATH: /data/bandit_state.db
     volumes:
       - policy_data:/data
-    ports:
-      - "${POINTSMAN_POLICY_HOST_PORT:-8081}:8081"
+    # NOT PUBLISHED TO THE HOST BY DEFAULT. The learner has NO AUTHENTICATION: anyone who can
+    # reach it can POST /policy/reward with an arbitrary (tenant, task_type, arm, reward) and move
+    # any tenant's posterior directly.
+    #
+    # That bypasses the feedback ownership check entirely, because THE OWNERSHIP CHECK IS A
+    # GATEWAY CONTROL, NOT A LEARNER CONTROL. The gateway refuses a rating from any key other than
+    # the one that made the decision (RewardReporter.reportFeedback), and it builds the reward's
+    # tenant from its own server-side decision memo, never from caller input. None of that exists
+    # one process away: the learner trusts whatever calls it.
+    #
+    # The gateway reaches it over the compose network as http://policy-service:8081, which needs
+    # no host publish. Uncomment ONLY for local debugging, and only on a machine where 8081 is not
+    # reachable by anything you do not trust. See docs/security.md.
+    # ports:
+    #   - "${POINTSMAN_POLICY_HOST_PORT:-8081}:8081"
     depends_on:
       postgres:
         condition: service_healthy
@@ -109,10 +122,18 @@ services:
       POLICY_SERVICE_URL: http://policy-service:8081
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
     ports:
-      # A RANGE, so `docker compose up --scale gateway=2` publishes the second instance on the
-      # next port with no file edit - counters, cache invalidation, and session state are
-      # Redis-shared by design, and this is where multi-instance correctness becomes testable.
-      - "${POINTSMAN_GATEWAY_HOST_PORTS:-8080-8081}:8080"
+      # ONE PORT BY DEFAULT, a range on request. The default was 8080-8081, which let Docker
+      # bind the gateway to 8081 whenever 8080 was taken - and 8081 is the port docs/security.md
+      # tells a reader the LEARNER must not be reachable on. Someone verifying that precondition
+      # would probe 8081, get a 200 from the gateway, and reasonably conclude the boundary was
+      # broken. A documented control that a reasonable check appears to falsify is worse than an
+      # undocumented one, so the default no longer overlaps.
+      #
+      # Scaling keeps the capability it was written for - the variable takes a range:
+      #   POINTSMAN_GATEWAY_HOST_PORTS=8080-8089 docker compose up --scale gateway=2
+      # Counters, cache invalidation and session state are Redis-shared by design, and that is
+      # where multi-instance correctness becomes testable.
+      - "${POINTSMAN_GATEWAY_HOST_PORTS:-8080}:8080"
     volumes:
       # The embedding model + tokenizer, fetched at first boot - pinned here so restarts and
       # rebuilds do not re-download (and an air-gapped host can pre-seed it).
