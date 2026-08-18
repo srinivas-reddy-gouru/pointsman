@@ -8,7 +8,9 @@ import dev.pointsman.gateway.api.dto.ChatCompletionResponse;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.pointsman.gateway.api.dto.ChatMessage;
+import dev.pointsman.gateway.api.dto.FunctionCall;
 import dev.pointsman.gateway.api.dto.FunctionDefinition;
+import dev.pointsman.gateway.api.dto.ToolCall;
 import dev.pointsman.gateway.api.dto.ToolDefinition;
 import dev.pointsman.gateway.registry.QuirkSet;
 import dev.pointsman.gateway.api.dto.Usage;
@@ -25,6 +27,7 @@ import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.openai.api.OpenAiApi;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -213,8 +216,12 @@ final class OpenAiDtoMapper {
 
         String finishReason = extractFinishReason(generation);
 
+        // finish_reason passes through untouched: "tool_calls" is a value the client branches on
+        // to decide whether to run something, so rewriting it would break the loop at its hinge.
         var choice = new ChatChoice(0,
-                new ChatMessage("assistant", content, List.of(), reasoning), finishReason);
+                new ChatMessage("assistant", content, List.of(), reasoning,
+                        toolCallsOf(generation, false), null, null),
+                finishReason);
 
         Usage usage = null;
         if (aiResponse.getMetadata() != null && aiResponse.getMetadata().getUsage() != null) {
@@ -246,7 +253,8 @@ final class OpenAiDtoMapper {
         String finishReason = extractFinishReason(result);
         String reasoning = includeReasoning ? QuirkTransforms.reasoningOf(result) : null;
 
-        var delta  = new ChatMessage("assistant", content, List.of(), reasoning);
+        var delta  = new ChatMessage("assistant", content, List.of(), reasoning,
+                toolCallsOf(result, true), null, null);
         var choice = new ChatChoiceDelta(0, delta, finishReason);
 
         // Providers that report stream usage do it on ONE (final) chunk; attach it there so the
@@ -263,6 +271,52 @@ final class OpenAiDtoMapper {
                     u.getTotalTokens().intValue());
         }
         return new ChatChunk(id, "chat.completion.chunk", created, model, List.of(choice), usage);
+    }
+
+    /**
+     * Spring AI's tool calls to ours. Returns {@code null} rather than an empty list when there are
+     * none, because {@link ChatMessage} is {@code NON_NULL}: an empty list would put
+     * {@code "tool_calls": []} on every ordinary assistant message and change what clients see.
+     *
+     * <h2>The index is SYNTHESIZED, and that is a known limitation</h2>
+     * <p>OpenAI puts {@code index} on every streaming tool-call delta and it is the key a client
+     * joins fragments by. It exists on the wire ({@code OpenAiApi.ToolCall.index}) but Spring AI
+     * 1.1.0 DISCARDS it: {@code OpenAiChatModel.buildGeneration} builds
+     * {@code new AssistantMessage.ToolCall(id, "function", name, arguments)}, a type with no index
+     * component, and streaming shares that path via {@code chunkToChatCompletion}. So the value
+     * below is derived from position within the chunk.
+     *
+     * <p>That derivation is correct for a single tool call, which is the overwhelmingly common
+     * case, and correct for a complete multi-call sync response. It is NOT reliable for
+     * INTERLEAVED PARALLEL calls while streaming: a continuation fragment for index 1 arrives
+     * alone in its chunk and is emitted at position 0. Commit 5 owns the join and should read the
+     * raw wire rather than trust this - {@link ReasoningWireCapture} is the existing precedent for
+     * exactly this problem, reading a field off the raw JSON because Spring AI's model layer does
+     * not surface it.
+     */
+    private static List<ToolCall> toolCallsOf(Generation generation, boolean streaming) {
+        List<AssistantMessage.ToolCall> calls = Optional.ofNullable(generation)
+                .map(Generation::getOutput)
+                .map(AssistantMessage::getToolCalls)
+                .orElse(List.of());
+        if (calls.isEmpty()) {
+            return null;
+        }
+        List<ToolCall> out = new ArrayList<>(calls.size());
+        for (int i = 0; i < calls.size(); i++) {
+            AssistantMessage.ToolCall call = calls.get(i);
+            out.add(new ToolCall(
+                    blankToNull(call.id()),          // absent on continuation deltas, as OpenAI has it
+                    call.type() == null ? "function" : call.type(),
+                    // arguments is NOT blank-normalised: "" is meaningful on a first delta.
+                    new FunctionCall(blankToNull(call.name()), call.arguments()),
+                    streaming ? i : null));          // sync carries no index - OpenAI's shape
+        }
+        return out;
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s;
     }
 
     static String extractFinishReason(Generation generation) {
