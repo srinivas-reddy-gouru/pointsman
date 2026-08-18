@@ -266,4 +266,68 @@ class TransparencyContractTest {
                                 Map.of("type", "image_url", "image_url", Map.of("url", "https://x/i.png")))))),
                         headers), String.class);
     }
+
+    // ── The tools flip, through the REAL pipeline ─────────────────────────────
+
+    /** A tools-bearing chat request: the shape that now requires {@code Feature.TOOLS}. */
+    private ResponseEntity<String> chatWithTools(String bearer, String model) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(bearer);
+        return rest.postForEntity("http://localhost:" + port + "/v1/chat/completions",
+                new HttpEntity<>(Map.of("model", model,
+                        "messages", List.of(Map.of("role", "user", "content", "weather in Berlin?")),
+                        "tools", List.of(Map.of("type", "function", "function", Map.of(
+                                "name", "get_weather",
+                                "description", "look up the weather",
+                                "parameters", Map.of("type", "object"))))),
+                        headers), String.class);
+    }
+
+    @Test
+    void aToolsRequestIsRefusedByAModelThatDoesNotDeclareTheCapability() throws Exception {
+        RegistryFixture.registry().model("m-text").done()
+                .install(providerRepo, modelRepo, modelRegistry);
+        String key = ScopeChainFixture.chain().key("m-text").issue(admin);
+
+        // THE COROLLARY, THROUGH THE REAL PIPELINE. Every other pin on the flip tests a part -
+        // extraction, or the gate predicate. This is the composition: an HTTP request, the
+        // controller's extracted requires(r), the pinned snapshot, the allow-set, and the
+        // capability filter, all in the path. Without it the arc's deliverable was asserted
+        // everywhere except end to end.
+        JsonNode error = errorOf(chatWithTools(key, "m-text"), 400);
+        assertThat(error.path("code").asText()).isEqualTo("no_capable_model_allowed");
+        assertThat(error.path("details").path("missing_capability").toString().toLowerCase(java.util.Locale.ROOT))
+                .as("the refusal must NAME what is missing, or an operator cannot tell a "
+                        + "misconfigured row from a genuinely incapable model")
+                .contains("tools");
+    }
+
+    @Test
+    void aToolsRequestRoutesToAModelThatDeclaresTheCapability() {
+        providerMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse()
+                .withStatus(200).withHeader("Content-Type", "application/json").withBody(ECHO)));
+        RegistryFixture.registry().model("m-tools").tools(true).done()
+                .install(providerRepo, modelRepo, modelRegistry);
+        String key = ScopeChainFixture.chain().key("m-tools").issue(admin);
+
+        assertThat(chatWithTools(key, "m-tools").getStatusCode().value())
+                .as("declaring the capability is the whole remedy - and it has to actually work, "
+                        + "or the refusal above is a wall rather than a door")
+                .isEqualTo(200);
+    }
+
+    @Test
+    void anOrdinaryRequestIsUnaffectedByTheFlip() {
+        providerMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse()
+                .withStatus(200).withHeader("Content-Type", "application/json").withBody(ECHO)));
+        RegistryFixture.registry().model("m-text").done()
+                .install(providerRepo, modelRepo, modelRegistry);
+        String key = ScopeChainFixture.chain().key("m-text").issue(admin);
+
+        assertThat(chat(key, "m-text", Map.of()).getStatusCode().value())
+                .as("a model that declares nothing still serves ordinary traffic - the flip must "
+                        + "narrow only requests that actually carry tools")
+                .isEqualTo(200);
+    }
 }
