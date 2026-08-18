@@ -294,15 +294,44 @@ final class OpenAiDtoMapper {
 
         Usage usage = null;
         if (aiResponse.getMetadata() != null && aiResponse.getMetadata().getUsage() != null) {
-            var u = aiResponse.getMetadata().getUsage();
-            int prompt     = u.getPromptTokens()     != null ? u.getPromptTokens()     : 0;
-            int completion = u.getCompletionTokens() != null ? u.getCompletionTokens() : 0;
-            usage = new Usage(prompt, completion, prompt + completion);
+            usage = usageOf(aiResponse.getMetadata().getUsage());
         }
 
         return new ChatCompletionResponse(
                 generateId(), "chat.completion", Instant.now().getEpochSecond(),
                 model, List.of(choice), usage);
+    }
+
+
+    /**
+     * Token usage WITH the prompt-cache breakdown, which required reading
+     * {@code getNativeUsage()} — Spring AI's {@code Usage} abstraction carries only
+     * prompt/completion/total, and the gateway had never opened that escape hatch, so every
+     * cached token was invisible to pricing.
+     *
+     * <p>OpenAI reports {@code cached_tokens} nested INSIDE {@code prompt_tokens}, so the total was
+     * always correct here and only the PRICE was wrong: those tokens were billed at the full input
+     * rate though the provider charged a fraction. The uncached remainder is therefore a
+     * subtraction, and there is no write bucket — OpenAI bills cache population as ordinary input.
+     */
+    static Usage usageOf(org.springframework.ai.chat.metadata.Usage u) {
+        int prompt     = u.getPromptTokens()     != null ? u.getPromptTokens()     : 0;
+        int completion = u.getCompletionTokens() != null ? u.getCompletionTokens() : 0;
+        int total      = u.getTotalTokens()      != null ? u.getTotalTokens()      : prompt + completion;
+
+        Integer cacheRead = null;
+        if (u.getNativeUsage() instanceof OpenAiApi.Usage nativeUsage
+                && nativeUsage.promptTokensDetails() != null) {
+            cacheRead = nativeUsage.promptTokensDetails().cachedTokens();
+        }
+        if (cacheRead == null || cacheRead <= 0) {
+            return new Usage(prompt, completion, total);   // byte-identical to the pre-cache shape
+        }
+        // The invariant the DTO documents: uncached + read + write == prompt. Clamped at zero
+        // because a provider reporting more cached than prompt tokens is nonsense we forward
+        // rather than crash on.
+        int uncached = Math.max(0, prompt - cacheRead);
+        return new Usage(prompt, completion, total, uncached, cacheRead, null);
     }
 
     static ChatChunk mapChunk(ChatResponse aiChunk, String model, String id, long created) {
@@ -333,11 +362,7 @@ final class OpenAiDtoMapper {
         if (aiChunk.getMetadata() != null && aiChunk.getMetadata().getUsage() != null
                 && aiChunk.getMetadata().getUsage().getTotalTokens() != null
                 && aiChunk.getMetadata().getUsage().getTotalTokens() > 0) {
-            var u = aiChunk.getMetadata().getUsage();
-            usage = new Usage(
-                    u.getPromptTokens() != null ? u.getPromptTokens() : 0,
-                    u.getCompletionTokens() != null ? u.getCompletionTokens() : 0,
-                    u.getTotalTokens().intValue());
+            usage = usageOf(aiChunk.getMetadata().getUsage());
         }
         return new ChatChunk(id, "chat.completion.chunk", created, model, List.of(choice), usage);
     }

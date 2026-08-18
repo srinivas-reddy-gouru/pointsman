@@ -1,25 +1,65 @@
 package dev.pointsman.gateway.api.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
- * Token usage information included in non-streaming responses.
+ * Token usage for one completion.
  *
- * <p>Field names follow the OpenAI wire convention ({@code prompt_tokens},
- * {@code completion_tokens}, {@code total_tokens}) so that any OpenAI-compatible
- * client can read them without modification.
+ * <h2>Prompt-cache breakdown</h2>
+ * <p>Providers bill a cached prompt read at a fraction of the input rate and a cache WRITE at a
+ * premium, so "prompt tokens" is not one price. The three nullable components make the split
+ * inspectable instead of folded away, and they satisfy the invariant
  *
- * <p>Provider availability:
+ * <pre>prompt_tokens = uncached_prompt_tokens + cache_read_tokens + cache_write_tokens</pre>
+ *
+ * <p>on every provider that reports any of them. A caller who wants a single number keeps using
+ * {@code prompt_tokens}; a caller reconciling against a provider invoice needs the parts.
+ *
+ * <h2>The two providers did NOT mean the same thing, and now they do</h2>
+ * <p>Read from the adapters rather than the API docs, because the adapter is what the gateway
+ * consumes:
  * <ul>
- *   <li><strong>OpenAI</strong> — always present in sync responses</li>
- *   <li><strong>Anthropic</strong> — always present</li>
- *   <li><strong>Ollama</strong> — may be absent; the response {@code usage} field
- *       will be {@code null} if the model does not report token counts</li>
+ *   <li><b>OpenAI</b> reports {@code prompt_tokens_details.cached_tokens} INSIDE
+ *       {@code prompt_tokens}. Spring AI passes {@code prompt_tokens} through unchanged, so the
+ *       total was always right and only the price was wrong.</li>
+ *   <li><b>Anthropic</b> reports {@code cache_creation_input_tokens} and
+ *       {@code cache_read_input_tokens} as separate top-level fields, and
+ *       {@code AnthropicChatModel.getDefaultUsage} sets {@code promptTokens = inputTokens} ALONE.
+ *       Both cache buckets were therefore missing from the total entirely — not mispriced,
+ *       ABSENT — so cache-heavy Anthropic traffic was billed as though those tokens never
+ *       existed.</li>
  * </ul>
+ *
+ * <p><b>BEHAVIOUR CHANGE (v0.x), deliberate:</b> Anthropic {@code prompt_tokens} now INCLUDES cache
+ * reads and creations, matching OpenAI's semantics. It previously excluded both, which understated
+ * billed tokens. The ruling: a field that means different things per provider is a worse defect
+ * than a field that changes value once, in a gateway whose premise is one API across providers.
+ * The previous Anthropic number is still available as {@link #uncachedPromptTokens()}.
  */
+@JsonInclude(JsonInclude.Include.NON_NULL)
 public record Usage(
     @JsonProperty("prompt_tokens")     int promptTokens,
     @JsonProperty("completion_tokens") int completionTokens,
-    @JsonProperty("total_tokens")      int totalTokens
+    @JsonProperty("total_tokens")      int totalTokens,
+
+    /** Prompt tokens billed at the ordinary input rate — neither read from nor written to cache. */
+    @JsonProperty("uncached_prompt_tokens") Integer uncachedPromptTokens,
+
+    /** Prompt tokens served from the provider's cache, billed at a fraction of the input rate. */
+    @JsonProperty("cache_read_tokens") Integer cacheReadTokens,
+
+    /** Prompt tokens written INTO the provider's cache, billed at a premium over input. Null on
+     *  providers with no separate write concept (OpenAI bills cache population as ordinary input). */
+    @JsonProperty("cache_write_tokens") Integer cacheWriteTokens
 ) {
+    /** The pre-cache-awareness shape: no breakdown reported. Every internal builder still uses it. */
+    public Usage(int promptTokens, int completionTokens, int totalTokens) {
+        this(promptTokens, completionTokens, totalTokens, null, null, null);
+    }
+
+    /** Whether this request wrote a cache entry — the signal the bandit's cost term stands down on. */
+    public boolean wroteCache() {
+        return cacheWriteTokens != null && cacheWriteTokens > 0;
+    }
 }

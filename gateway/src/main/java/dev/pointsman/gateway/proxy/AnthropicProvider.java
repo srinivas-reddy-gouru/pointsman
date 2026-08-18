@@ -7,6 +7,7 @@ import dev.pointsman.gateway.api.dto.ChatCompletionRequest;
 import dev.pointsman.gateway.api.dto.ChatCompletionResponse;
 import dev.pointsman.gateway.api.dto.ChatMessage;
 import dev.pointsman.gateway.api.dto.Usage;
+import org.springframework.ai.anthropic.api.AnthropicApi;
 import dev.pointsman.gateway.exception.GatewayException;
 import dev.pointsman.gateway.exception.ProviderExceptionMapper;
 import dev.pointsman.gateway.routing.LlmProvider;
@@ -130,15 +131,56 @@ public class AnthropicProvider implements LlmProvider {
 
         Usage usage = null;
         if (aiResponse.getMetadata() != null && aiResponse.getMetadata().getUsage() != null) {
-            var u = aiResponse.getMetadata().getUsage();
-            int prompt     = u.getPromptTokens()     != null ? u.getPromptTokens()     : 0;
-            int completion = u.getCompletionTokens() != null ? u.getCompletionTokens() : 0;
-            usage = new Usage(prompt, completion, prompt + completion);
+            usage = usageOf(aiResponse.getMetadata().getUsage());
         }
 
         return new ChatCompletionResponse(
                 generateId(), "chat.completion", Instant.now().getEpochSecond(),
                 model, List.of(choice), usage);
+    }
+
+
+    /**
+     * Token usage WITH the prompt-cache breakdown, and the one place a reported number changes.
+     *
+     * <p><b>What was wrong.</b> {@code AnthropicChatModel.getDefaultUsage} builds
+     * {@code new DefaultUsage(inputTokens, outputTokens, inputTokens + outputTokens, usage)} —
+     * {@code promptTokens} is {@code input_tokens} ALONE. Anthropic reports
+     * {@code cache_read_input_tokens} and {@code cache_creation_input_tokens} as SEPARATE
+     * top-level fields, so both buckets were missing from the total entirely. Not mispriced:
+     * absent. Cache-heavy Anthropic traffic — the traffic prompt caching exists for — was
+     * ledgered, budgeted and billed as though those tokens had never been sent.
+     *
+     * <p>That is the opposite direction from OpenAI, where cached tokens are inside
+     * {@code prompt_tokens} and were merely overpriced. Same feature, two providers, errors of
+     * opposite sign.
+     *
+     * <p><b>BEHAVIOUR CHANGE, ruled deliberately.</b> {@code prompt_tokens} now reports
+     * {@code input + cache_read + cache_creation}, matching OpenAI's inclusive semantics. Exclusive
+     * would have kept the wire stable while leaving {@code total_tokens} understating what
+     * Anthropic billed — a caller reconciling against their invoice would get a number that does
+     * not match and no indication why. A field meaning different things per provider is a worse
+     * defect than a field that changes value once, in a gateway whose premise is one API across
+     * providers. The old number remains available as {@code uncached_prompt_tokens}.
+     */
+    static Usage usageOf(org.springframework.ai.chat.metadata.Usage u) {
+        int uncached   = u.getPromptTokens()     != null ? u.getPromptTokens()     : 0;
+        int completion = u.getCompletionTokens() != null ? u.getCompletionTokens() : 0;
+
+        Integer read = null;
+        Integer write = null;
+        if (u.getNativeUsage() instanceof AnthropicApi.Usage nativeUsage) {
+            read  = nativeUsage.cacheReadInputTokens();
+            write = nativeUsage.cacheCreationInputTokens();
+        }
+        int readCount  = read  == null ? 0 : Math.max(0, read);
+        int writeCount = write == null ? 0 : Math.max(0, write);
+        if (readCount == 0 && writeCount == 0) {
+            // No caching on this call: the reported numbers are exactly what they always were.
+            return new Usage(uncached, completion, uncached + completion);
+        }
+        int prompt = uncached + readCount + writeCount;
+        return new Usage(prompt, completion, prompt + completion, uncached, readCount, writeCount);
     }
 
     private ChatChunk mapChunk(ChatResponse aiChunk, String model, String id, long created) {
