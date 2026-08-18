@@ -216,7 +216,13 @@ class IdentityResolverTest {
      */
     @Test
     void onlyARotationWindowRidesTheBundle_userSetExpiryCarriesNothing() {
-        java.time.Instant windowEnd = java.time.Instant.now().plusSeconds(3600);
+        // Truncated to MICROS because the round trip demands it: Postgres timestamptz keeps
+        // microseconds, and this value is asserted EQUAL after save-and-reload. Instant.now() on
+        // macOS never carries nanos (the platform clock ticks in micros), so the untruncated form
+        // passed here forever - and failed on every Linux CI run, where the JDK reads a
+        // nanosecond clock. A test that only fails on the runner is this bug's signature.
+        java.time.Instant windowEnd = java.time.Instant.now()
+                .truncatedTo(java.time.temporal.ChronoUnit.MICROS).plusSeconds(3600);
 
         ApiKey rotated = new ApiKey("h-rot", "p", KeyKind.SERVICE, null);
         rotated.setExpiresAt(windowEnd);
