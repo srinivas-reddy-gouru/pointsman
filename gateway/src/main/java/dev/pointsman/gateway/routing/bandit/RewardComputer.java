@@ -38,7 +38,17 @@ public class RewardComputer {
     public record RewardSignals(boolean failed, long latencyMs, String finishReason,
                                 Integer promptTokens, Integer completionTokens,
                                 double costUsd, List<Double> candidateCosts,
-                                Double explicitScore, Double judgeScore) {
+                                Double explicitScore, Double judgeScore,
+                                boolean wroteCache) {
+
+        /** Pre-cache-awareness shape - every caller that has no cache-write signal to give. */
+        public RewardSignals(boolean failed, long latencyMs, String finishReason,
+                             Integer promptTokens, Integer completionTokens,
+                             double costUsd, List<Double> candidateCosts,
+                             Double explicitScore, Double judgeScore) {
+            this(failed, latencyMs, finishReason, promptTokens, completionTokens, costUsd,
+                    candidateCosts, explicitScore, judgeScore, false);
+        }
 
         public static RewardSignals failure() {
             return new RewardSignals(true, 0, null, null, null, 0.0, null, null, null);
@@ -81,7 +91,30 @@ public class RewardComputer {
         }
 
         // ── cost: relative to the decision-time candidate set (absent without alternatives) ──
-        if (s.candidateCosts() != null && s.candidateCosts().size() >= 2) {
+        //
+        // RULING 2: A REQUEST THAT WROTE A CACHE ENTRY CONTRIBUTES NO COST SIGNAL.
+        // A cache write is billed at a PREMIUM over base input - it is an investment the caller
+        // pays once so the next turns are cheap. Reward is scoped to ONE decision, so the learner
+        // would see the investment and never the return, and would learn to avoid cache-writing
+        // models: precisely backwards, since that is the cheapest long-run behaviour available.
+        //
+        // The three options were penalise it (teaches the wrong thing), price the write at base
+        // input (a made-up number that makes the ledger and the reward disagree while hiding the
+        // problem), or omit the component. Omission is the honest one, and this class already
+        // composes over PRESENT components only - a missing signal is absent from numerator AND
+        // denominator, never imputed as zero. That machinery exists for exactly this.
+        //
+        // The cost: a cache-writing request teaches the learner nothing about cost. That is
+        // CORRECT - it genuinely carries no single-request cost information, because its cost is
+        // an amortisation the reward horizon cannot see. Every other component still scores it.
+        //
+        // DELIBERATE DIVERGENCE, and it will look like a bug: the LEDGER records the real, higher
+        // cost of this request; the REWARD omits it. Both are right. See the matching note at the
+        // ledger write in ChatCompletionsController.
+        //
+        // Cache READS are unaffected and score normally - genuinely cheaper on this request with
+        // no amortisation involved, which is the cost signal the learner has never had.
+        if (!s.wroteCache() && s.candidateCosts() != null && s.candidateCosts().size() >= 2) {
             double min = s.candidateCosts().stream().mapToDouble(Double::doubleValue).min().orElse(0);
             double max = s.candidateCosts().stream().mapToDouble(Double::doubleValue).max().orElse(0);
             if (max - min > 1e-12) {
