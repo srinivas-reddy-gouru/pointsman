@@ -412,8 +412,63 @@ public class CacheService {
      * determinism gate, {@code docs/semantic-cache.md} §3.4) and the prompt clears the min-length guard.
      */
     private boolean l2Eligible(ChatCompletionRequest request, List<ContentPart> parts, TemperatureMode mode) {
+        if (hasTools(request)) {
+            // T-2: A TOOL REQUEST NEVER TOUCHES THE SEMANTIC TIER, on read or on write.
+            // L2 matches on embedded MESSAGE CONTENT, and two prompts can be near-identical while
+            // offering completely different tools - so a similarity score says nothing about
+            // whether the two callers offered the model the same options. "Semantically similar"
+            // is simply not defined over tool sets, and inventing a definition for it inside a
+            // cache lookup is the wrong place to make that ruling.
+            //
+            // L1 still serves these, and serves them well: an agent loop repeats the SAME tool set
+            // on every turn, so the exact key hits constantly. Stated limitation, in the cache docs.
+            metrics.counter("gateway.cache.l2_skipped", "reason", "tools").increment();
+            return false;
+        }
         return temperaturePolicy.semanticEligibleForTemperature(mode, request.temperature())
                 && meetsMinLength(parts);
+    }
+
+    private static boolean hasTools(ChatCompletionRequest request) {
+        return request.tools() != null && !request.tools().isEmpty();
+    }
+
+    /**
+     * T-2: the tool offer is part of the request's identity.
+     *
+     * <p>Two requests with identical messages and different tools are DIFFERENT REQUESTS - the
+     * model's answer depends on what it was offered, so sharing an entry hands back an answer
+     * computed against a tool set this caller never offered. That is a correctness bug, not an
+     * accuracy one, which is why it leads this commit.
+     *
+     * <p>Canonicalised by sorting on function name, because the tool set is a SET: two callers
+     * offering the same tools in a different order should share the entry rather than each paying
+     * for their own. Within a single schema, JSON key order is deliberately NOT canonicalised -
+     * the failure mode there is an extra cache MISS, and over-keying is safe in a way
+     * under-keying is not.
+     */
+    private static String toolScope(ChatCompletionRequest request) {
+        if (!hasTools(request) && request.toolChoice() == null && request.parallelToolCalls() == null) {
+            return "";   // absent entirely: byte-identical keys to every entry written before T-2
+        }
+        StringBuilder sb = new StringBuilder("|tools=");
+        if (request.tools() != null) {
+            request.tools().stream()
+                    .sorted(java.util.Comparator.comparing(
+                            t -> t.function() == null || t.function().name() == null
+                                    ? "" : t.function().name()))
+                    .forEach(t -> {
+                        var fn = t.function();
+                        sb.append(t.type()).append(':')
+                          .append(fn == null ? "" : fn.name()).append(':')
+                          .append(fn == null ? "" : fn.description()).append(':')
+                          .append(fn == null || fn.parameters() == null ? "" : fn.parameters().toString())
+                          .append(';');
+                    });
+        }
+        sb.append("|choice=").append(request.toolChoice() == null ? "" : request.toolChoice().toString());
+        sb.append("|par=").append(request.parallelToolCalls());
+        return sb.toString();
     }
 
     /** Skip L2 when every text part is shorter than {@code min-prompt-chars} (kills "ok"/"hi" collisions). */
@@ -454,7 +509,8 @@ public class CacheService {
         // complete cached answer can be reused across caps via the finish-reason-aware servability
         // check (see servableForMaxTokens). null temp is normalised to 0.0 as contractScope() does.
         String keyFields = modelKey(request)
-                + "|temp=" + (request.temperature() == null ? 0.0 : request.temperature());
+                + "|temp=" + (request.temperature() == null ? 0.0 : request.temperature())
+                + toolScope(request);
         return CacheKeys.composite(tenantId, props.version(), keyFields, prints);
     }
 

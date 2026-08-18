@@ -1,6 +1,7 @@
 package dev.pointsman.gateway.guardrail.rules;
 
 import dev.pointsman.gateway.guardrail.ParamDescriptor;
+import dev.pointsman.gateway.guardrail.GuardrailText;
 import dev.pointsman.gateway.api.dto.ChatMessage;
 import dev.pointsman.gateway.guardrail.AbstractGuardrail;
 import dev.pointsman.gateway.guardrail.GuardrailContext;
@@ -48,7 +49,7 @@ public class BlockedPatternRule extends AbstractGuardrail {
             return GuardrailDecision.ALLOW;
         }
         for (ChatMessage m : ctx.request().messages()) {
-            int hit = RegexScan.firstMatch(patterns, m.content(), RegexScan.DEFAULT_BUDGET);
+            int hit = RegexScan.firstMatch(patterns, GuardrailText.scannable(m), RegexScan.DEFAULT_BUDGET);
             if (hit >= 0) {
                 return new GuardrailDecision.Block("guardrail_violation",
                         "prompt matched a blocked pattern (#" + hit + ")");

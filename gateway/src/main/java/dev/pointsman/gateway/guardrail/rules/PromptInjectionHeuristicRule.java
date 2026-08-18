@@ -1,6 +1,7 @@
 package dev.pointsman.gateway.guardrail.rules;
 
 import dev.pointsman.gateway.api.dto.ChatMessage;
+import dev.pointsman.gateway.guardrail.GuardrailText;
 import dev.pointsman.gateway.guardrail.AbstractGuardrail;
 import dev.pointsman.gateway.guardrail.GuardrailContext;
 import dev.pointsman.gateway.guardrail.GuardrailDecision;
@@ -51,7 +52,7 @@ public class PromptInjectionHeuristicRule extends AbstractGuardrail {
     @Override
     public GuardrailDecision inspect(GuardrailContext ctx) {
         for (ChatMessage m : ctx.request().messages()) {
-            String content = m.content();
+            String content = GuardrailText.scannable(m);   // T-4: an injection can ride in tool arguments
             if (content == null || content.isEmpty()) {
                 continue;
             }

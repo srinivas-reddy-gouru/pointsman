@@ -4,6 +4,8 @@ import dev.pointsman.gateway.api.dto.ChatChoice;
 import dev.pointsman.gateway.api.dto.ChatCompletionRequest;
 import dev.pointsman.gateway.api.dto.ChatCompletionResponse;
 import dev.pointsman.gateway.api.dto.ChatMessage;
+import dev.pointsman.gateway.api.dto.FunctionDefinition;
+import dev.pointsman.gateway.api.dto.ToolDefinition;
 import dev.pointsman.gateway.api.dto.Usage;
 import dev.pointsman.gateway.cache.content.ContentExtractor;
 import dev.pointsman.gateway.cache.embed.ContentEmbedder;
@@ -623,5 +625,84 @@ class CacheServiceTest {
         assertThat(svc.lookup(asX, "_anon", DEFAULT).hit()).as("same model → hit").isTrue();
         assertThat(svc.lookup(asY, "_anon", DEFAULT).hit())
                 .as("S6-01: X's answer is NOT served for a Y-resolving request (distinct namespaces)").isFalse();
+    }
+
+    // ── T-2: the tool offer is part of the request's identity ──────────────────
+
+    private static ToolDefinition tool(String name) {
+        com.fasterxml.jackson.databind.node.ObjectNode schema =
+                com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+        schema.put("type", "object");
+        return new ToolDefinition("function",
+                new FunctionDefinition(name, "does " + name, schema));
+    }
+
+    private static ChatCompletionRequest reqWithTools(String content, ToolDefinition... tools) {
+        return new ChatCompletionRequest("gpt-4o-mini",
+                List.of(new ChatMessage("user", content)),
+                256, null, false, null, List.of(tools), null, null);
+    }
+
+    @Test
+    void twoRequestsWithTheSameMessagesButDifferentToolsDoNotShareAnEntry() {
+        CacheService svc = newService();
+        svc.store(reqWithTools("what is the weather", tool("get_weather")), resp("sunny"), "_anon", DEFAULT);
+
+        // The model's answer depends on what it was OFFERED. Serving this entry would hand back an
+        // answer computed against a tool set this caller never offered - a correctness bug, not an
+        // accuracy one, which is why T-2 leads the commit.
+        assertThat(svc.lookup(reqWithTools("what is the weather", tool("send_email")), "_anon", DEFAULT).hit())
+                .as("different tools offered => different request")
+                .isFalse();
+    }
+
+    @Test
+    void aRequestWithToolsDoesNotShareWithTheSameRequestWithoutThem() {
+        CacheService svc = newService();
+        svc.store(reqWithTools("what is the weather", tool("get_weather")), resp("sunny"), "_anon", DEFAULT);
+
+        assertThat(svc.lookup(req("what is the weather"), "_anon", DEFAULT).hit())
+                .as("offering no tools is a different offer from offering one")
+                .isFalse();
+    }
+
+    @Test
+    void theSameToolsInADifferentOrderShareTheEntry() {
+        CacheService svc = newService();
+        svc.store(reqWithTools("hello there", tool("alpha"), tool("beta")), resp("hi"), "_anon", DEFAULT);
+
+        // The tool set is a SET. Two callers offering the same tools in different order should
+        // share, rather than each paying for their own copy of the same answer.
+        assertThat(svc.lookup(reqWithTools("hello there", tool("beta"), tool("alpha")), "_anon", DEFAULT).hit())
+                .as("canonicalised by sorting on function name")
+                .isTrue();
+    }
+
+    @Test
+    void aToolBearingRequestNeverConsultsTheSemanticTier() {
+        CacheService svc = newService();
+        // Store a NON-tool entry that L2 could plausibly match semantically...
+        svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT);
+
+        // ...then ask the same thing WITH tools. L2 embeds message content only, so it could match
+        // on similarity while knowing nothing about the tool sets - and "semantically similar" is
+        // simply not defined over tool sets. L1 misses (different key), and L2 must not be asked.
+        CacheResult r = svc.lookup(reqWithTools(LONG_PROMPT, tool("get_weather")), "_anon", DEFAULT);
+        assertThat(r.hit())
+                .as("a tool request must not be served from the semantic tier")
+                .isFalse();
+        assertThat(registry.find("gateway.cache.l2_skipped").counter())
+                .as("and the skip is counted, so the limitation is observable rather than folklore")
+                .isNotNull();
+    }
+
+    @Test
+    void aRequestWithoutToolsKeepsTheKeyItAlwaysHad() {
+        CacheService svc = newService();
+        svc.store(req("plain question"), resp("plain answer"), "_anon", DEFAULT);
+
+        // T-2 must not invalidate every entry written before it: with no tool fields present the
+        // scope contributes NOTHING to the key, so existing entries still hit.
+        assertThat(svc.lookup(req("plain question"), "_anon", DEFAULT).hit()).isTrue();
     }
 }

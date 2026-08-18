@@ -1,6 +1,7 @@
 package dev.pointsman.gateway.guardrail.rules;
 
 import dev.pointsman.gateway.api.dto.ChatMessage;
+import dev.pointsman.gateway.guardrail.GuardrailText;
 import dev.pointsman.gateway.guardrail.AbstractGuardrail;
 import dev.pointsman.gateway.guardrail.GuardrailContext;
 import dev.pointsman.gateway.guardrail.GuardrailDecision;
@@ -34,7 +35,7 @@ public class SecretsRule extends AbstractGuardrail {
     @Override
     public GuardrailDecision inspect(GuardrailContext ctx) {
         for (ChatMessage m : ctx.request().messages()) {
-            Optional<String> hit = SecretPatterns.detect(m.content());
+            Optional<String> hit = SecretPatterns.detect(GuardrailText.scannable(m));   // T-4: args too
             if (hit.isPresent()) {
                 return new GuardrailDecision.Block("guardrail_violation",
                         "detected a possible credential in the prompt (" + hit.get() + ")");

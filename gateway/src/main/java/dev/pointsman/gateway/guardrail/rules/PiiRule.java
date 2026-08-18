@@ -1,6 +1,7 @@
 package dev.pointsman.gateway.guardrail.rules;
 
 import dev.pointsman.gateway.api.dto.ChatCompletionRequest;
+import dev.pointsman.gateway.guardrail.GuardrailText;
 import dev.pointsman.gateway.api.dto.ChatMessage;
 import dev.pointsman.gateway.guardrail.AbstractGuardrail;
 import dev.pointsman.gateway.guardrail.GuardrailContext;
@@ -99,7 +100,7 @@ public class PiiRule extends AbstractGuardrail {
                 : settings().typesParam(name(), "types", types);
         if (!redactAction) {
             for (ChatMessage m : request.messages()) {
-                var hit = engine.detect(m.content(), live);
+                var hit = engine.detect(GuardrailText.scannable(m), live);   // T-4: args too
                 if (hit.isPresent()) {
                     return new GuardrailDecision.Block("guardrail_violation",
                             "detected PII in the prompt (" + hit.get().name().toLowerCase(Locale.ROOT) + ")");
@@ -114,6 +115,17 @@ public class PiiRule extends AbstractGuardrail {
         boolean changed = false;
         int entities = 0;
         for (ChatMessage m : request.messages()) {
+            // T-4: REDACTION INSIDE TOOL ARGUMENTS IS NOT OFFERED. Rewriting a JSON argument
+            // string can produce invalid JSON, and what a half-redacted tool call means is a
+            // ruling nobody has made. So when the value is in there, BLOCK and say so - detection
+            // without a safe mutation beats a mutation that corrupts the call.
+            if (GuardrailText.hasUnrewritableToolArguments(m)
+                    && engine.detect(GuardrailText.toolArgumentsOf(m), live).isPresent()) {
+                return new GuardrailDecision.Block("guardrail_violation",
+                        "detected PII inside a tool call's arguments; this rule redacts message "
+                        + "content but cannot safely rewrite a JSON argument string, so the "
+                        + "request is refused rather than corrupted");
+            }
             PiiPatterns.RedactionResult r = engine.redact(m.content(), live);
             redacted.add(r.changed() ? new ChatMessage(m.role(), r.text()) : m);
             changed |= r.changed();

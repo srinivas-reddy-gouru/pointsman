@@ -819,3 +819,32 @@ completion only. On a **hit** the stored answer is re-emitted by `StreamingCache
 with `pace-delay-ms`, cosmetic typewriter effect). A non-streamed answer serves a streamed request and
 vice-versa.
 
+
+---
+
+## Tool requests use L1 only (T-2)
+
+**A request carrying a non-empty `tools` array never touches the semantic tier**, on read or on
+write. It is served from L1 or not at all.
+
+**Why.** L2 matches on an embedding of message *content*. Two prompts can be near-identical while
+offering the model completely different tools — so a similarity score above threshold says nothing
+about whether the two callers offered the same options. **"Semantically similar" is not defined
+over tool sets**, and inventing a definition for it inside a cache lookup is the wrong place to
+make that ruling.
+
+**Why it still works.** An agent loop repeats the *same* tool set on every turn, which is exactly
+what an exact-match tier is good at. L1 carries this traffic well.
+
+**The key.** `tools`, `tool_choice` and `parallel_tool_calls` all contribute to the exact key,
+because two requests with identical messages and different tools are different requests: the
+model's answer depends on what it was offered, so sharing an entry would return an answer computed
+against a tool set the caller never offered. That is a correctness consequence, not an accuracy
+one.
+
+Tool definitions are canonicalised by sorting on function name before hashing — the tool set is a
+set, and two callers offering the same tools in a different order should share the entry. JSON key
+order *within* one schema is deliberately not canonicalised: the cost there is an extra miss, and
+over-keying is safe in a way under-keying is not.
+
+Observable as `gateway.cache.l2_skipped{reason="tools"}`.

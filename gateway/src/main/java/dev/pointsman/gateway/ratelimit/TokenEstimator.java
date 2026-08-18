@@ -27,7 +27,51 @@ public class TokenEstimator {
 
     /** The counted-prompt half of {@link #estimate} — needed separately for per-model input pricing. */
     public long promptEstimate(ChatCompletionRequest request) {
-        return RequestProfile.of(request).estimatedTokens();   // counted from message content
+        return RequestProfile.of(request).estimatedTokens() + toolDefinitionTokens(request);
+    }
+
+    /**
+     * T-3: TOOL DEFINITIONS ARE PROMPT TOKENS, and they were counted as zero.
+     *
+     * <p>{@code RequestProfile} counts message content, and a tool definition is not message
+     * content — but the provider bills it as input all the same, and a realistic five-function
+     * array is 500 to 2,000 tokens riding along on EVERY turn of an agent loop. Counted as zero,
+     * TPM admission and the budget pre-check both under-reserved by that much on exactly the
+     * traffic shape most likely to run hot.
+     *
+     * <p>The same proxy failure as the streamed-tool-call billing bug: an input derived from a
+     * field that stopped covering what it used to. This is its request-side sibling.
+     *
+     * <p>It does not need to be ACCURATE. It needs to not be zero — the post-call reconcile
+     * corrects the reservation against the provider's real usage at the exit, as it already does
+     * for everything else. Same 4-chars/token heuristic the rest of the estimate uses, so it is
+     * wrong in the same direction and by the same order as its neighbour rather than in a new way.
+     *
+     * <p>Deliberately NOT added to {@link RequestProfile}: that record's token count also feeds
+     * routing-mode inference, so counting tools there would quietly push every tool-bearing
+     * request toward QUALITY routing. Changing what the router picks is not what this ruling asked
+     * for.
+     */
+    private static long toolDefinitionTokens(ChatCompletionRequest request) {
+        if (request.tools() == null || request.tools().isEmpty()) {
+            return 0L;
+        }
+        long chars = 0L;
+        for (var tool : request.tools()) {
+            if (tool.type() != null) {
+                chars += tool.type().length();
+            }
+            var fn = tool.function();
+            if (fn != null) {
+                chars += fn.name() == null ? 0 : fn.name().length();
+                chars += fn.description() == null ? 0 : fn.description().length();
+                chars += fn.parameters() == null ? 0 : fn.parameters().toString().length();
+            }
+        }
+        if (request.toolChoice() != null) {
+            chars += request.toolChoice().toString().length();
+        }
+        return Math.max(1L, chars / 4L);   // never zero once a tool was offered
     }
 
     /** The output half of {@link #estimate}: the caller's {@code max_tokens} cap, or the configured default. */
