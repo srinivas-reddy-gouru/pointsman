@@ -23,9 +23,10 @@ import java.util.Set;
  * unrequired" instead of failing requests, and the counter tells the operator the schema moved.
  *
  * <p>{@code tools}/{@code structuredOutput}: fully typed here and enforced end-to-end by
- * {@code CapabilityVector.satisfies}, but the v0.1 wire DTO carries neither field (tool
- * pass-through is v0.2 — ROADMAP), so both extract as {@code false} until the DTO grows them.
- * Flagged in the slice traceability table, not silently skipped.
+ * {@code CapabilityVector.satisfies}. {@code structuredOutput} still has no wire input.
+ * {@code tools} DOES now — {@code ChatCompletionRequest.tools} exists — but this extractor still
+ * reports {@code false} deliberately, and flipping it is a scheduled commit with debts attached.
+ * See the note at that line below before changing it.
  */
 @Component
 public class RequirementsExtractor {
@@ -53,7 +54,28 @@ public class RequirementsExtractor {
         long contextFloor = estimator.promptEstimate(request);
         return new Requirements(
                 Set.copyOf(input),
-                false,   // tools[]: no wire input in v0.1 (v0.2 tool pass-through) — see javadoc
+                // ─── THE FLIP, AND WHAT IT OWES ──────────────────────────────────────────
+                // request.tools() is populated as of the wire-shape commit, so this false is now
+                // a CHOICE rather than a limitation. Flipping it to
+                // `request.tools() != null && !request.tools().isEmpty()` is the last commit of
+                // the tool pass-through arc, and it carries TWO obligations that are easy to lose
+                // because each was discovered in a different place:
+                //
+                //   1. IT WILL LOOK LIKE A REGRESSION. The moment this reports true,
+                //      CapabilityFilter starts REQUIRING Feature.TOOLS, so every model whose
+                //      record does not declare it drops out of E(r) and tool-bearing requests get
+                //      no_capable_model_allowed. That is the system working as designed - a
+                //      capability not claimed is a capability not had - but discovered later it
+                //      reads as a bug. docs/tools-t1-registry-audit.md has the full corollary,
+                //      including why yaml-seeded deployments could not declare TOOLS at all until
+                //      CapabilityVector.parse learned to read the catalog's `params` list.
+                //
+                //   2. THE README MUST NAME KI-5. A streamed tool call has no progressive
+                //      delivery through this gateway - Spring AI merges the fragments upstream, so
+                //      time-to-first-token tracks the provider's COMPLETION time rather than its
+                //      first byte. Measured, with cause and evidence, in docs/known-issues.md.
+                //      Shipping tool calling without saying so ships a surprise.
+                false,   // tools[]: see the note above - this is the arc's final flip
                 false,   // response_format: no wire input in v0.1 — see javadoc
                 request.isStreaming(),
                 contextFloor,
