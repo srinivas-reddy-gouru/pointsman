@@ -22,11 +22,11 @@ import java.util.Set;
  * throws) and is counted on the drift metric — a new OpenAI part type degrades to "unrecognized,
  * unrequired" instead of failing requests, and the counter tells the operator the schema moved.
  *
- * <p>{@code tools}/{@code structuredOutput}: fully typed here and enforced end-to-end by
- * {@code CapabilityVector.satisfies}. {@code structuredOutput} still has no wire input.
- * {@code tools} DOES now — {@code ChatCompletionRequest.tools} exists — but this extractor still
- * reports {@code false} deliberately, and flipping it is a scheduled commit with debts attached.
- * See the note at that line below before changing it.
+ * <p>{@code tools}: LIVE. A request carrying a non-empty {@code tools} array requires
+ * {@code Feature.TOOLS}, and {@code CapabilityFilter} drops models that do not declare it — see
+ * the note at that line for why the resulting refusal is correct behaviour rather than a bug.
+ * {@code structuredOutput}: still {@code false}, because the wire DTO carries no
+ * {@code response_format} field; same shape, separate feature, its own registry audit still owed.
  */
 @Component
 public class RequirementsExtractor {
@@ -54,29 +54,27 @@ public class RequirementsExtractor {
         long contextFloor = estimator.promptEstimate(request);
         return new Requirements(
                 Set.copyOf(input),
-                // ─── THE FLIP, AND WHAT IT OWES ──────────────────────────────────────────
-                // request.tools() is populated as of the wire-shape commit, so this false is now
-                // a CHOICE rather than a limitation. Flipping it to
-                // `request.tools() != null && !request.tools().isEmpty()` is the last commit of
-                // the tool pass-through arc, and it carries TWO obligations that are easy to lose
-                // because each was discovered in a different place:
+                // ─── THE FLIP HAPPENED HERE ──────────────────────────────────────────────
+                // If you arrived because a tools request returned no_capable_model_allowed:
+                // THAT IS THE SYSTEM WORKING, not a regression. A tools-bearing request now
+                // requires Feature.TOOLS, so CapabilityFilter drops every model whose row does
+                // not declare it. The capability machinery was built, pinned and load-bearing for
+                // nothing until this line changed; this is its first real input. A model that
+                // cannot serve a tools request refuses it instead of silently answering without
+                // the tools - which is the whole point, because the silent answer is the
+                // dangerous outcome and the refusal is the safe one.
                 //
-                //   1. IT WILL LOOK LIKE A REGRESSION. The moment this reports true,
-                //      CapabilityFilter starts REQUIRING Feature.TOOLS, so every model whose
-                //      record does not declare it drops out of E(r) and tool-bearing requests get
-                //      no_capable_model_allowed. That is the system working as designed - a
-                //      capability not claimed is a capability not had - but discovered later it
-                //      reads as a bug. docs/tools-t1-registry-audit.md has the full corollary,
-                //      including why yaml-seeded deployments could not declare TOOLS at all until
-                //      CapabilityVector.parse learned to read the catalog's `params` list.
-                //
-                //   2. THE README MUST NAME KI-5. A streamed tool call has no progressive
-                //      delivery through this gateway - Spring AI merges the fragments upstream, so
-                //      time-to-first-token tracks the provider's COMPLETION time rather than its
-                //      first byte. Measured, with cause and evidence, in docs/known-issues.md.
-                //      Shipping tool calling without saying so ships a surprise.
-                false,   // tools[]: see the note above - this is the arc's final flip
-                false,   // response_format: no wire input in v0.1 — see javadoc
+                // The fix is to declare the capability on the model's row, not to revert this.
+                // docs/tools-t1-registry-audit.md carries the full corollary, including why a
+                // yaml-seeded deployment could not declare TOOLS by any means available to it
+                // until CapabilityVector.parse learned to read the catalog's `params` list.
+                request.tools() != null && !request.tools().isEmpty(),
+                // response_format: SAME SHAPE, NOT YET DONE. Structured output is a separate
+                // feature with its own capability and its own registry audit still owed - the
+                // wire DTO carries no response_format field, so this stays false. Left explicit
+                // rather than in the original wording, which read as "neither is possible yet"
+                // and would now be misleading sitting next to a flipped sibling.
+                false,
                 request.isStreaming(),
                 contextFloor,
                 request.maxTokens());

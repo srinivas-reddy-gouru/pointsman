@@ -60,13 +60,14 @@ pointsman:
   #       cost-per-1k: 0.0004
   #       modality: [text, image]
   #       context: 128000
-  #       params: [tools, json]   # READ-INERT: see docs/tools-t1-registry-audit.md.
-  #                               # CapabilityVector.parse does not read `params`, so this
-  #                               # declares nothing today - it is not a route to Feature.TOOLS,
-  #                               # and the yaml seed has no other one. A DB row written through
-  #                               # the admin API with capabilities {"features":["tools"]} does
-  #                               # work. Closing the yaml gap is a prerequisite for the commit
-  #                               # that makes the extractor read tools off the wire.
+  #       params: [tools, json]   # LIVE: this DECLARES Feature.TOOLS and Feature.JSON_MODE.
+  #                               # CapabilityVector.parse reads `params` as of the commit that
+  #                               # closed the seed gap, so a yaml-catalogued model can claim tool
+  #                               # support. It MATTERS now: a request carrying a tools array
+  #                               # requires Feature.TOOLS, and a model that does not declare it
+  #                               # is excluded with no_capable_model_allowed. A DB row written
+  #                               # through the admin API with capabilities {"features":["tools"]}
+  #                               # is the other way to declare it. See docs/tools-t1-registry-audit.md.
   #       tags: [fast]
   #     llama3.3:
   #       provider: ollama

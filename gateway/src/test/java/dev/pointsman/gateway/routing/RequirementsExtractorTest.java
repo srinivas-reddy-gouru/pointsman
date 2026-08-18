@@ -95,4 +95,55 @@ class RequirementsExtractorTest {
         var counter = meters.find("gateway.requirements.unknown_part_types").counter();
         return counter == null ? 0.0 : counter.count();
     }
+
+    // ── Commit 7: the flip ────────────────────────────────────────────────────
+
+    @Test
+    void aToolsBearingRequestRequiresTheToolsCapability() {
+        Requirements r = extract("""
+                {"model":"m","messages":[{"role":"user","content":"weather?"}],
+                 "tools":[{"type":"function","function":{"name":"get_weather",
+                   "description":"look it up","parameters":{"type":"object"}}}]}""");
+
+        // THE ARC'S POINT. Everything before this commit made a tools request survivable; this is
+        // where routing starts caring. A model that cannot serve tools must now be excluded rather
+        // than silently answering without them - the silent answer is the dangerous outcome.
+        assertThat(r.tools())
+                .as("a non-empty tools array is a capability requirement")
+                .isTrue();
+    }
+
+    @Test
+    void aRequestWithNoToolsRequiresNothingNew() {
+        Requirements r = extract("""
+                {"model":"m","messages":[{"role":"user","content":"hello"}]}""");
+        assertThat(r.tools())
+                .as("ordinary traffic must be unaffected by the flip, or every existing caller "
+                        + "starts being filtered against a capability it never asked for")
+                .isFalse();
+    }
+
+    @Test
+    void anEmptyToolsArrayIsNotARequirement() {
+        Requirements r = extract("""
+                {"model":"m","messages":[{"role":"user","content":"hello"}],"tools":[]}""");
+        assertThat(r.tools())
+                .as("offering no tools is not the same as needing tool support - an empty array "
+                        + "must not narrow the model universe")
+                .isFalse();
+    }
+
+    @Test
+    void structuredOutputStaysFalseBecauseItIsASeparateFeature() {
+        Requirements r = extract("""
+                {"model":"m","messages":[{"role":"user","content":"hi"}],
+                 "response_format":{"type":"json_object"},
+                 "tools":[{"type":"function","function":{"name":"f","parameters":{}}}]}""");
+
+        assertThat(r.tools()).isTrue();
+        assertThat(r.structuredOutput())
+                .as("same shape, not yet done: the wire DTO carries no response_format field and "
+                        + "structured output has its own capability and its own registry audit")
+                .isFalse();
+    }
 }

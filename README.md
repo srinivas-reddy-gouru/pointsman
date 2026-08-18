@@ -193,13 +193,19 @@ Decisions are logged with their propensity, which means you can run off-policy e
 
 **Fallback that is one mechanism.** Seven rungs, re-derived per hop against live circuit-breaker and cooldown state: same deployment, same model elsewhere, your explicit fallback chain, same family, same tier, one tier up, one tier down. Every rung passes the same eligibility gate, so an operator's fallback pointer changes candidate order and never permissions.
 
+**Tool calling, forwarded and never executed.** Tool definitions, `tool_choice`, and `parallel_tool_calls` cross to the provider; the model's `tool_calls` come back; your `tool`-role results go upstream on the next turn. The gateway never runs a tool itself. That is set explicitly rather than left to a default, because the library default is internal execution, and a gateway that runs its callers' function specifications would be doing so with the gateway's network position and every provider credential it holds.
+
+Tool requests are routed by capability: a model whose record does not declare tool support is excluded rather than being handed a request it would answer without the tools. **Nothing declares it by default** - a fresh registry has empty capabilities, so a tools request is refused with `no_capable_model_allowed` until you say which models support it. Declare it either in the yaml catalog (`params: [tools]`) or on the model row through the admin API (`capabilities: {"features": ["tools"]}`). The refusal names the missing capability, so it tells you what to add. The tool set is part of the cache key, tool definitions are counted as the prompt tokens they are, and guardrails scan inside `function.arguments`, which is where a secret rides in an agent loop.
+
+**One limitation worth knowing before you build on it:** a *streamed* tool call has no progressive delivery. Spring AI assembles the fragments before the gateway sees them, so time-to-first-token tracks the provider's *completion* time rather than its first byte. A short call costs little; a call with a large arguments payload can cost seconds before your client sees anything, and no UI can render "calling get_weather with..." as it arrives. Non-streaming tool calls are unaffected. Cause, measurement, and why it is not being worked around: `docs/known-issues.md` KI-5.
+
 Plus: OpenTelemetry tracing with content off by default, a durable usage ledger, retention policy per table, and load shedding at the front door.
 
 ## What it does not do yet
 
 Stated plainly, because you will find out anyway and it is better if you find out here.
 
-**No MCP gateway.** Tool traffic is not governed. Tool-calling pass-through is on the v0.2 roadmap; an MCP gateway beyond that is not yet planned.
+**No MCP gateway.** Tool-calling pass-through ships (see above), but tool *traffic* is not governed: the gateway forwards definitions and results, and does not police which tools a key may offer or what a tool returns. An MCP gateway is not yet planned.
 
 **Chat completions only.** No embeddings, no Responses API, no audio, no rerank, no batch.
 

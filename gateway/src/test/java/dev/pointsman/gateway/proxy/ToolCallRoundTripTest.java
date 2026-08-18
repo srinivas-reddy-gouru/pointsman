@@ -155,7 +155,19 @@ class ToolCallRoundTripTest {
                         new ChatMessage("tool", "18C and clear", List.of(), null, null, callId, "get_weather")),
                 64, null, Boolean.FALSE, null, List.of(weatherTool()), null, null);
 
-        providerWith("r-loop2").complete(turnTwo);
+        ChatCompletionResponse turnTwoAnswer = providerWith("r-loop2").complete(turnTwo);
+
+        // THE ARC'S DELIVERABLE, WHOLE: client offered tools, provider asked for one, client ran
+        // it and returned the result, provider answered in words. Every commit in this arc exists
+        // to make these four steps possible, and until now nothing asserted them end to end.
+        assertThat(turnTwoAnswer.choices().get(0).message().content())
+                .as("the loop must CLOSE - a tool result has to produce a final answer, not "
+                        + "another call")
+                .isEqualTo("It is 18C and clear in Berlin.");
+        assertThat(turnTwoAnswer.choices().get(0).finishReason()).isEqualTo("stop");
+        assertThat(turnTwoAnswer.choices().get(0).message().toolCalls())
+                .as("and the final answer carries no tool call of its own")
+                .isNull();
 
         var messages = JSON.readTree(capturedBodies.get("/r-loop2/v1/chat/completions")).get("messages");
         assertThat(messages).hasSize(3);
@@ -290,12 +302,17 @@ class ToolCallRoundTripTest {
             return;
         }
 
-        String message = wantsTools
+        // Turn TWO carries a tool result, so the model answers in words rather than calling
+        // again - that second hop is what makes this a loop rather than one exchange.
+        boolean carriesToolResult = requestBody.contains("tool_call_id");
+        String message = carriesToolResult
+                ? "{\"role\":\"assistant\",\"content\":\"It is 18C and clear in Berlin.\"}"
+                : wantsTools
                 ? "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_1\","
                   + "\"type\":\"function\",\"function\":{\"name\":\"get_weather\","
                   + "\"arguments\":\"{\\\"city\\\":\\\"Berlin\\\"}\"}}]}"
                 : "{\"role\":\"assistant\",\"content\":\"hi\"}";
-        String finish = wantsTools ? "tool_calls" : "stop";
+        String finish = (wantsTools && !carriesToolResult) ? "tool_calls" : "stop";
         byte[] body = ("{\"id\":\"chatcmpl-stub\",\"object\":\"chat.completion\",\"created\":1,"
                 + "\"model\":\"stub-model\",\"choices\":[{\"index\":0,\"message\":" + message
                 + ",\"finish_reason\":\"" + finish + "\"}],"
