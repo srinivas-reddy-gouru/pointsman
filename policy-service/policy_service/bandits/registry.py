@@ -30,7 +30,11 @@ class BanditRegistry:
         db_path: str | None = None,
         pending_ttl_secs: float | None = None,
     ) -> None:
-        path = db_path or os.environ.get("BANDIT_DB_PATH", "bandit_state.db")
+        # Annotated and chained rather than a two-arg get(): mypy resolves the overload to
+        # `str | None` here and BanditStore requires `str`. The chain is also the more
+        # correct form - BANDIT_DB_PATH set to an EMPTY string previously survived `or` as
+        # a falsy value only for db_path, leaving BanditStore("") and a broken path.
+        path: str = db_path or os.environ.get("BANDIT_DB_PATH") or "bandit_state.db"
         self._store = BanditStore(path)
         self._alpha = float(os.environ.get("LINUCB_ALPHA", "0.5"))
         self._d = D
