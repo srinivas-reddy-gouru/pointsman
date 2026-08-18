@@ -28,8 +28,8 @@ pasted into a test config is refused by name instead of quietly working. Neither
 has a default: a deployment declares what it is.
 
 ```bash
-git clone https://github.com/srinivas-reddy-gouru/intelligent-ai-gateway.git
-cd intelligent-ai-gateway
+git clone https://github.com/srinivas-reddy-gouru/pointsman.git
+cd pointsman
 
 export POINTSMAN_AUTH_PEPPER=$(openssl rand -hex 32)   # set once, back up, never change casually
 export POINTSMAN_KEY_ENVIRONMENT=test                  # 'live' when this is production
