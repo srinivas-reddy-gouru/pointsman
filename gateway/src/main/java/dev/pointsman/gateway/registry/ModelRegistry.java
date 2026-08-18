@@ -210,7 +210,7 @@ public class ModelRegistry {
                     row.getContextWindow(), row.getMaxOutput(), row.getCapabilities(),
                     row.getFallbackModel(), row.getDeprecatedAt(), row.getTags(),
                     row.getLifecycle(), row.getRetirementDate(), row.getSuccessorModel(),
-                    row.getFamily(), vector);
+                    row.getFamily(), vector, row.getCacheReadPer1k(), row.getCacheWritePer1k());
             if (byId.put(row.getModelId(), entry) != null) {
                 throw new IllegalStateException("duplicate model_id across providers: '"
                         + row.getModelId() + "' — the registry requires globally unique model ids");

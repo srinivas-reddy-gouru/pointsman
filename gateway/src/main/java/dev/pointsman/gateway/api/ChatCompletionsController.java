@@ -129,6 +129,7 @@ public class ChatCompletionsController {
     private final dev.pointsman.gateway.observability.GatewayTracing tracing;
     // ── Pipeline Spine ① (S2/S3) ──
     private final dev.pointsman.gateway.identity.EffectiveAllowSetCalculator allowSetCalculator;
+    private final dev.pointsman.gateway.observability.CachePricingObserver cachePricingObserver;
     private final dev.pointsman.gateway.routing.RequirementsExtractor requirementsExtractor;
     private final io.micrometer.core.instrument.MeterRegistry meters;
     private final ResolutionPolicy.UnknownModel globalUnknownModel;
@@ -157,6 +158,7 @@ public class ChatCompletionsController {
                                      ModelRegistry modelRegistry,
                                      dev.pointsman.gateway.observability.GatewayTracing tracing,
                                      dev.pointsman.gateway.identity.EffectiveAllowSetCalculator allowSetCalculator,
+                                     dev.pointsman.gateway.observability.CachePricingObserver cachePricingObserver,
                                      dev.pointsman.gateway.routing.RequirementsExtractor requirementsExtractor,
                                      io.micrometer.core.instrument.MeterRegistry meters,
                                      dev.pointsman.gateway.ratelimit.AffordabilityFilter affordabilityFilter,
@@ -185,6 +187,7 @@ public class ChatCompletionsController {
         this.modelRegistry         = modelRegistry;
         this.tracing               = tracing;
         this.allowSetCalculator    = allowSetCalculator;
+        this.cachePricingObserver  = cachePricingObserver;
         this.requirementsExtractor = requirementsExtractor;
         this.meters                = meters;
         this.affordabilityFilter   = affordabilityFilter;
@@ -976,7 +979,29 @@ public class ChatCompletionsController {
         if (response == null || response.usage() == null) {
             return BigDecimal.ZERO;
         }
-        return costOf(response.model(), response.usage().promptTokens(), response.usage().completionTokens());
+        var usage = response.usage();
+        String model = response.model();
+
+        // Cache-aware pricing when the provider reported a breakdown. The components satisfy
+        // uncached + read + write == prompt_tokens by construction (asserted in
+        // PromptCacheUsageTest), so pricing them in three bands cannot double-count.
+        //
+        // THE DELIBERATE DIVERGENCE, and it will look like a bug to whoever finds it: for a request
+        // that WROTE a cache entry, this ledgers the real, higher cost, while RewardComputer omits
+        // the cost component entirely. Both are right. The ledger records what was spent; the
+        // reward declines to teach the learner from a number whose payoff lands on later turns it
+        // cannot see. See the matching note in RewardComputer.
+        if (model != null && usage.uncachedPromptTokens() != null
+                && modelRegistry.snapshot().isPriced(model)) {
+            var entry = modelRegistry.snapshot().entry(model);
+            cachePricingObserver.observe(model, usage, entry);
+            return modelRegistry.snapshot().cost(model,
+                    usage.uncachedPromptTokens(),
+                    usage.cacheReadTokens()  == null ? 0 : usage.cacheReadTokens(),
+                    usage.cacheWriteTokens() == null ? 0 : usage.cacheWriteTokens(),
+                    usage.completionTokens());
+        }
+        return costOf(model, usage.promptTokens(), usage.completionTokens());
     }
 
     /** Cost in USD: the model's {@link PricingProperties} input/output rates when configured; otherwise the

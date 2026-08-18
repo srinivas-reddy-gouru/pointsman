@@ -57,6 +57,14 @@ public class RegistryModel {
     @Column(name = "input_per_1k", precision = 12, scale = 6)
     private BigDecimal inputPer1k;
 
+    /** Per-1k rate for cache-served prompt tokens. NULL = undeclared, priced at {@code inputPer1k}. */
+    @Column(name = "cache_read_per_1k")
+    private BigDecimal cacheReadPer1k;
+
+    /** Per-1k rate for cache-written prompt tokens. NULL = undeclared, priced at {@code inputPer1k}. */
+    @Column(name = "cache_write_per_1k")
+    private BigDecimal cacheWritePer1k;
+
     @Column(name = "output_per_1k", precision = 12, scale = 6)
     private BigDecimal outputPer1k;
 
@@ -129,6 +137,8 @@ public class RegistryModel {
     public String getModelId()                 { return modelId; }
     public List<String> getAliases()           { return aliases; }
     public BigDecimal getInputPer1k()          { return inputPer1k; }
+    public BigDecimal getCacheReadPer1k()      { return cacheReadPer1k; }
+    public BigDecimal getCacheWritePer1k()     { return cacheWritePer1k; }
     public BigDecimal getOutputPer1k()         { return outputPer1k; }
     public Integer getContextWindow()          { return contextWindow; }
     public Integer getMaxOutput()              { return maxOutput; }
@@ -150,6 +160,8 @@ public class RegistryModel {
     public void setModelId(String modelId)             { this.modelId = modelId; }
     public void setAliases(List<String> aliases)       { this.aliases = aliases; }
     public void setInputPer1k(BigDecimal inputPer1k)   { this.inputPer1k = inputPer1k; }
+    public void setCacheReadPer1k(BigDecimal v)        { this.cacheReadPer1k = v; }
+    public void setCacheWritePer1k(BigDecimal v)       { this.cacheWritePer1k = v; }
     public void setOutputPer1k(BigDecimal outputPer1k) { this.outputPer1k = outputPer1k; }
     public void setContextWindow(Integer contextWindow){ this.contextWindow = contextWindow; }
     public void setMaxOutput(Integer maxOutput)        { this.maxOutput = maxOutput; }

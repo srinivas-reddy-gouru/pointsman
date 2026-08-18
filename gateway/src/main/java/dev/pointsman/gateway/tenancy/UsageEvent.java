@@ -69,6 +69,15 @@ public class UsageEvent {
     @Column(name = "cost_usd", updatable = false, precision = 18, scale = 6)
     private BigDecimal costUsd;
 
+    /**
+     * Which pricing regime computed {@link #costUsd}. NULL on every row written before cache-aware
+     * pricing existed, and NEVER BACKFILLED — recomputing a past cost from today's rates would be
+     * inventing a number that was never charged. A future reader needs to know which regime a row
+     * came from precisely BECAUSE the two disagree on cached traffic.
+     */
+    @Column(name = "pricing_model_version", updatable = false)
+    private Short pricingModelVersion;
+
     /** Whether this request was served from the semantic cache (no provider spend). */
     @Column(name = "cache_hit", nullable = false, updatable = false)
     private boolean cacheHit;
@@ -96,6 +105,9 @@ public class UsageEvent {
     private Instant createdAt;
 
     /** JPA-only no-arg constructor. */
+    /** The regime this build computes under: uncached / cache-read / cache-write priced separately. */
+    public static final short PRICING_MODEL_VERSION = 1;
+
     protected UsageEvent() {
     }
 
@@ -134,6 +146,7 @@ public class UsageEvent {
         this.completionTokens = completionTokens;
         this.totalTokens = totalTokens;
         this.costUsd = costUsd;
+        this.pricingModelVersion = PRICING_MODEL_VERSION;
         this.cacheHit = cacheHit;
         this.traceId = traceId;
         this.status = status;
@@ -184,6 +197,10 @@ public class UsageEvent {
 
     public BigDecimal getCostUsd() {
         return costUsd;
+    }
+
+    public Short getPricingModelVersion() {
+        return pricingModelVersion;
     }
 
     public boolean isCacheHit() {
