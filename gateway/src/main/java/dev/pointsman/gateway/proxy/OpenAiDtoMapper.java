@@ -8,6 +8,7 @@ import dev.pointsman.gateway.api.dto.ChatCompletionResponse;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.pointsman.gateway.api.dto.ChatMessage;
+import dev.pointsman.gateway.api.dto.ContentPart;
 import dev.pointsman.gateway.api.dto.FunctionCall;
 import dev.pointsman.gateway.api.dto.FunctionDefinition;
 import dev.pointsman.gateway.api.dto.ToolCall;
@@ -19,6 +20,9 @@ import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.content.Media;
+import org.springframework.util.MimeType;
+import org.springframework.util.MimeTypeUtils;
 import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -135,7 +139,7 @@ final class OpenAiDtoMapper {
             case "system"    -> new SystemMessage(msg.content());
             case "assistant" -> toAssistantMessage(msg);
             case "tool"      -> toToolResponseMessage(msg);
-            default          -> new UserMessage(msg.content());   // "user" or unknown
+            default          -> toUserMessage(msg);              // "user" or unknown
         };
     }
 
@@ -195,6 +199,71 @@ final class OpenAiDtoMapper {
                         fn == null ? null : fn.name(),
                         parameters,
                         null));
+    }
+
+
+    /**
+     * A user turn, carrying its images. Until this existed the mapper built
+     * {@code new UserMessage(content)} and dropped {@link ChatMessage#contentParts()} entirely —
+     * so the gateway ACCEPTED an image request, ROUTED it to a vision-capable model (the router
+     * has always read {@code hasImage()}), and then sent the provider text only. The model
+     * answered a question about a picture it was never shown.
+     *
+     * <p>That is the same accepts-but-does-not-honour shape the tool arc spent seven commits
+     * removing, and it is the last one on the data plane.
+     *
+     * <h2>Two things about the transport, both verified against Spring AI 1.1.0 rather than assumed</h2>
+     * <ul>
+     *   <li>The URL crosses VERBATIM. {@code OpenAiChatModel.fromMediaData} returns a String
+     *       payload unchanged, so an {@code https://} link stays a link and a {@code data:} URI
+     *       stays inline — the gateway never fetches, re-encodes, or inlines the caller's image.</li>
+     *   <li>The mime type is a BRANCH SELECTOR, not wire content.
+     *       {@code OpenAiChatModel.mapToMediaContent} switches on it to choose audio / pdf /
+     *       image_url, and only the URL string is serialised. So any {@code image/*} lands in the
+     *       image_url branch; the value is never sent.</li>
+     * </ul>
+     *
+     * <p><b>Known gap, stated rather than hidden:</b> OpenAI's {@code image_url.detail}
+     * (low/high/auto) is dropped. Spring AI's mapper builds {@code MediaContent.ImageUrl} with the
+     * URL alone, so there is no seam to carry it through the Media path — closing it means going
+     * around the model layer, as {@code ReasoningWireCapture} does. Accepted and not honoured, and
+     * this comment is the honesty about it until it is fixed.
+     */
+    private static Message toUserMessage(ChatMessage msg) {
+        List<Media> media = msg.contentParts().stream()
+                .filter(ContentPart::isImage)
+                .map(part -> part.imageUrl() == null ? null : part.imageUrl().url())
+                .filter(url -> url != null && !url.isBlank())
+                .map(OpenAiDtoMapper::imageMedia)
+                .toList();
+        if (media.isEmpty()) {
+            return new UserMessage(msg.content());
+        }
+        return UserMessage.builder()
+                .text(msg.content() == null ? "" : msg.content())
+                .media(media)
+                .build();
+    }
+
+    /** Wraps one image URL. The declared mime comes from a {@code data:} URI when it carries one,
+     *  because that is free accuracy; otherwise {@code image/png} stands in as the branch selector
+     *  described above. Neither value reaches the provider. */
+    private static Media imageMedia(String url) {
+        MimeType mimeType = MimeTypeUtils.IMAGE_PNG;
+        if (url.startsWith("data:")) {
+            int semi = url.indexOf(';');
+            int comma = url.indexOf(',');
+            int end = semi > 0 ? semi : comma;
+            if (end > "data:".length()) {
+                try {
+                    mimeType = MimeTypeUtils.parseMimeType(url.substring("data:".length(), end));
+                } catch (RuntimeException ignored) {
+                    // A malformed data: URI is the caller's business, not a reason to fail the
+                    // request here - the URL still crosses verbatim under the default selector.
+                }
+            }
+        }
+        return Media.builder().mimeType(mimeType).data(url).build();
     }
 
     static ChatCompletionResponse mapResponse(ChatResponse aiResponse, String model) {
