@@ -47,7 +47,7 @@ read. (One caveat to this, below.)
 
 **Keys carry the environment they belong to.** The format is
 `pointsman_{env}_{credential-id}_{secret}{checksum}` (`identity/KeyFormat.java`). A gateway
-configured for `prod` refuses a `test` key *naming both sides*, before any database lookup. The
+configured for `live` refuses a `test` key *naming both sides*, before any database lookup. The
 prefix is the credential's own id, never part of the secret, so a leaked key prefix in a log is
 not a partial secret.
 

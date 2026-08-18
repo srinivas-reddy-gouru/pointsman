@@ -4,11 +4,11 @@ An open-source LLM gateway that learns which model actually works for your traff
 
 Point your OpenAI-compatible client at it and every request goes through one path: identity, model allow-list, capability check, budget reservation, guardrails, cache, provider call. What makes it different is what happens after the response comes back. The gateway scores what actually happened (latency, cost relative to the alternatives that were on the table, whether the answer got truncated, any feedback you send it) and updates a posterior over its own routing arms. The next request is routed by what it learned.
 
-Java 21, Spring Boot 3.5, Apache 2.0. Runs on your infrastructure. No traffic leaves your network.
+Java 21, Spring Boot 3.5, Apache 2.0. Runs on your infrastructure. The only egress is to the providers you configure — nothing is reported anywhere else, and there is no phone-home. (Two exceptions worth naming: the embedding model is downloaded once on first boot unless you bake it into the image, and OTLP export goes wherever you point it.)
 
 ## Why another gateway
 
-There are a lot of these now, and most of them solve the same problem well: one API, many providers, failover when a provider falls over. LiteLLM has the widest provider list. Bifrost is the fastest. Envoy AI Gateway is the one to run if you are already on Kubernetes. If that is what you need, use one of those. They are good.
+There are a lot of these now, and most of them solve the same problem well: one API, many providers, failover when a provider falls over. LiteLLM has the widest provider list. Bifrost optimises hard for proxy overhead and publishes numbers to that effect. Envoy AI Gateway is the one to run if you are already on Kubernetes. If that is what you need, use one of those. They are good.
 
 This one exists because of a different problem.
 
@@ -16,7 +16,7 @@ Every gateway in the category advertises "adaptive routing," and every one of th
 
 Routing that learns from outcomes does exist. It exists as a separate paid API that sits in front of your gateway and tells it which model to pick. That architecture has three costs. Your prompts leave your network to be scored. You pay per token routed. And the router is blind to everything your gateway knows: which guardrail fired, how much budget is left, which fallback rung actually served the request.
 
-Pointsman puts the learner inside the gateway. One process, so the thing making the routing decision can see the guardrail verdict, the budget state, and the arm that actually served. That is the whole thesis.
+Pointsman puts the routing **decision** inside the gateway. The learner runs alongside it and publishes what it has learned; the gateway samples those posteriors in-process, so **nothing on the request path makes a network call to decide**. That is what lets the decision see the guardrail verdict, the budget state, and the arm that actually served — context a router sitting in front of your gateway structurally cannot have, whatever its latency. That is the whole thesis. (How the two processes divide the work is in [How the learning works](#how-the-learning-works).)
 
 ## Quickstart
 
@@ -28,8 +28,8 @@ pasted into a test config is refused by name instead of quietly working. Neither
 has a default: a deployment declares what it is.
 
 ```bash
-git clone https://github.com/<org>/pointsman
-cd pointsman
+git clone https://github.com/srinivas-reddy-gouru/intelligent-ai-gateway.git
+cd intelligent-ai-gateway
 
 export POINTSMAN_AUTH_PEPPER=$(openssl rand -hex 32)   # set once, back up, never change casually
 export POINTSMAN_KEY_ENVIRONMENT=test                  # 'live' when this is production
@@ -76,8 +76,26 @@ X-Requested-Model:  gpt-4o-mini
 X-Resolved-Model:   gpt-4o-mini
 X-Served-Provider:  openai
 X-Cache:            MISS
+X-Decision-Id:      d3f1c9a2-...
 X-RateLimit-Remaining-Requests: 4999
 ```
+
+`X-Decision-Id` is the one to keep. The learner only improves if it hears whether an answer
+was any good, and that arrives one way — you tell it:
+
+```bash
+curl -s localhost:8080/v1/feedback \
+  -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"decision_id": "d3f1c9a2-...", "rating": 1}'   # 1 good, -1 bad
+```
+
+Fire-and-forget: it returns `202` whether or not the rating was applied. Two properties hold
+through the gateway, and they are the questions this snippet raises immediately. **Only the key
+that made a decision may rate it** — not any valid key, and not a sibling key in the same
+organisation. And **posteriors are scoped per tenant and task type**, so one tenant's feedback
+cannot move another tenant's routing. There is a deployment precondition behind both:
+[`docs/security.md`](docs/security.md).
 
 If routing rewrote the model, fell back, or a rule substituted a cheaper one, the headers
 say so: `X-Attempted-Models` lists every arm the fallback ladder tried, and a limit rule
@@ -100,7 +118,7 @@ These are stub providers with deliberately designed profiles. This demonstrates 
   tuned: POINTSMAN_BANDIT_REWARD_LATENCY_TARGET_MS=200  (default 2000) - at the 2000ms default both arms clamp to a perfect latency score and fast/good never separates from slow/good
   tuned: POINTSMAN_BANDIT_PARAMS_POLL_MS=2000  (default 10000) - at 10s the posterior table moves in nine visible steps over a 90s demo; at 2s it moves smoothly. The polling architecture is a feature to understand, not hide
   tuned: POINTSMAN_BANDIT_FEEDBACK_RPM_LIMIT=1000  (default 5) - the demo rates every answer; the default is the anti-poisoning floor
-  tuned: POINTSMAN_BANDIT_EXPLORATION_FLOOR=0.15  (default 0.05) - the demo wants every arm visibly alive in ninety seconds, which is worth 15% of traffic going to known-worse arms here and is NOT worth it in production - a paying operator would notice. The product default is 0.05 (raised from 0.01, which starved the arms Page-Hinkley needs to watch)
+  tuned: POINTSMAN_BANDIT_EXPLORATION_FLOOR=0.15  (default 0.05) - the demo wants every arm visibly alive in ninety seconds, which is worth 15% of traffic going to known-worse arms here and is NOT worth it in production - a paying operator would notice. The product default is 0.05, raised from 0.01. That raise helped but did not fix the shape: the floor is a GLOBAL rate divided among candidates, so each non-leading arm sees roughly eps/(N-1) - about 2.5% at three arms, and about 0.55% at ten. It degrades exactly as the candidate set grows, which is the direction providers-as-database-rows pushes everyone. A per-arm minimum share is the right shape; 0.05 is interim
 
 requests   arm-a (fast/good)   arm-b (slow/good)   arm-c (fast/poor)   provenance (this bucket)
 1-5        0.80                0.33                0.50                posterior 40%, uniform_prior 60%
@@ -118,8 +136,17 @@ verdict: SEPARATED - demo-arm-a over demo-arm-c by 13.76 sigma (the belief surfa
 
 The tuning is the honest part: at the default 2000ms latency target both a 120ms arm and
 a 500ms arm score a perfect latency component, and fast/good never separates from
-slow/good. The demo says what it tuned; against your own providers the same mechanism
-learns your traffic at the defaults.
+slow/good.
+
+Read cold that sounds like the reward function is blind to every latency difference under two
+seconds. The defence is that **2000ms is calibrated for provider generation latency, which lives
+in the seconds** — the unrealistic part of the demo is its 200ms stubs, not the target. A demo has
+ninety seconds to show separation, so it uses arms far faster than anything you will actually
+call. Against real providers the default separates them fine.
+
+The shape is still improvable and worth saying so: a **percentile-relative** target (score against
+the arm distribution you are actually seeing) is better than an absolute millisecond figure, and
+the absolute one is what ships today.
 
 Two things in that output are worth reading closely, because both are real behaviour
 rather than presentation.
@@ -187,7 +214,7 @@ Decisions are logged with their propensity, which means you can run off-policy e
 
 **A limits engine, not a pile of counters.** One rule shape covering rate, tokens, and spend, over rolling or calendar windows, with five actions: warn, block, throttle, degrade to a cheaper model, or halt a session. Everything a request touches reserves in a single atomic operation, all or nothing, so a request never half-spends a budget it was about to be refused for. Refusals come back with the deciding counter's own numbers, and a throttle's wait is derived from the counter's refill rate rather than configured, because a configured delay is a second number that can drift from the first.
 
-**Guardrails with a mode that means something.** Around 26 rules across input and output: secrets, PII, prompt-injection heuristics, blocked patterns, JSON schema, plus OpenAI, Mistral, and Azure moderation and a generic webhook. A rule in `monitor` mode that errors fails open. A rule in `enforce` mode that errors fails closed with a distinct retryable code, because "the safety check could not run" is not the same as "content blocked." Per-scope overrides can only tighten, never loosen, and that is a property of the composition rather than a validation you have to trust.
+**Guardrails with a mode that means something.** 26 rules across input and output: secrets, PII, prompt-injection heuristics, blocked patterns, JSON schema, plus OpenAI, Mistral, and Azure moderation and a generic webhook. A rule in `monitor` mode that errors fails open. A rule in `enforce` mode that errors fails closed with a distinct retryable code, because "the safety check could not run" is not the same as "content blocked." Per-scope overrides can only tighten, never loosen, and that is a property of the composition rather than a validation you have to trust.
 
 **A two-tier cache** that is exact-match then semantic, with swappable index, embedder, and store. It fails open on every path: a sick Redis degrades to a miss, never an error. Cache keys are derived after redaction, so two teams with different redaction rules cannot collide by construction.
 
@@ -201,13 +228,15 @@ Tool requests are routed by capability: a model whose record does not declare to
 
 **One limitation worth knowing before you build on it:** a *streamed* tool call has no progressive delivery. Spring AI assembles the fragments before the gateway sees them, so time-to-first-token tracks the provider's *completion* time rather than its first byte. A short call costs little; a call with a large arguments payload can cost seconds before your client sees anything, and no UI can render "calling get_weather with..." as it arrives. Non-streaming tool calls are unaffected. Cause, measurement, and why it is not being worked around: `docs/known-issues.md` KI-5.
 
+**There is a dashboard.** A React control plane at `http://localhost:3001`, up with the rest of the stack on `docker compose up` — providers, models, keys, limits, guardrails and the observe pages — including a per-arm posterior view, which is where the learning stops being an abstraction and becomes two curves separating.
+
 Plus: OpenTelemetry tracing with content off by default, a durable usage ledger, retention policy per table, and load shedding at the front door.
 
 ## What it does not do yet
 
 Stated plainly, because you will find out anyway and it is better if you find out here.
 
-**No MCP gateway.** Tool-calling pass-through ships (see above), but tool *traffic* is not governed: the gateway forwards definitions and results, and does not police which tools a key may offer or what a tool returns. An MCP gateway is not yet planned.
+**No MCP gateway.** Tool-calling pass-through ships (see above), but tool *traffic* is not governed: the gateway forwards definitions and results, and does not police which tools a key may offer or what a tool returns. An MCP gateway is not built.
 
 **Chat completions only.** No embeddings, no Responses API, no audio, no rerank, no batch.
 
@@ -215,7 +244,11 @@ Stated plainly, because you will find out anyway and it is better if you find ou
 
 **The counter store is single-instance by design.** The atomic multi-counter reservation uses a multi-key Lua script, and under Redis Cluster all keys in one script must land in one hash slot. The counters a request touches belong to different rules, so different slots. The fix is an org-scoped hash tag on every counter key, and it is not written yet.
 
-**Token accounting is becoming prompt-cache aware, and it is half done.** Usage now reports the breakdown — `uncached_prompt_tokens`, `cache_read_tokens`, `cache_write_tokens`, which sum to `prompt_tokens`. **Pricing does not use them yet**: cost is still tokens times a flat per-model rate, so cache-heavy OpenAI traffic still overstates. This affects the ledger, the budget counters, and the bandit's cost term.
+**Token accounting is prompt-cache aware.** Usage reports the breakdown — `uncached_prompt_tokens`, `cache_read_tokens`, `cache_write_tokens`, which sum to `prompt_tokens` — and cost prices those three bands separately rather than at one flat rate, through the single pricing chokepoint the ledger, the budget counters and the bandit's cost term all read.
+
+**You have to declare the cache rates to get the benefit.** With none configured, cached tokens price at the ordinary input rate: that reproduces the old arithmetic exactly and errs by overstating, so a budget refuses early rather than late. It also means a model serving 90% from cache prices identically to one serving none, so the router cannot tell them apart — declaring `cache_read_per_1k` and `cache_write_per_1k` buys accurate billing *and* a cost signal the router otherwise lacks. The gateway says so the first time a model serves cached tokens without them, and counts it on `pointsman.pricing.cache_rates_undeclared`.
+
+One deliberate divergence, because it looks like a bug: a request that **writes** a cache entry is ledgered at its real, higher cost, but contributes **no cost signal** to the learner. A cache write is an investment that pays off on later turns, and a reward scoped to one decision can only see the cost — so penalising it would teach the router to avoid the cheapest long-run behaviour available. Cache *reads* score normally.
 
 > **Behaviour change for Anthropic callers.** `prompt_tokens` now includes cache reads and creations, matching OpenAI's semantics. It previously reported `input_tokens` alone, which **excluded both** — so cache-heavy Anthropic traffic was billed as though those tokens had never been sent. The old number is still available as `uncached_prompt_tokens`. If you reconcile against Anthropic invoices or alert on token counts, this number goes **up** for cached traffic, and it now matches what you were actually charged for.
 
@@ -226,9 +259,9 @@ Stated plainly, because you will find out anyway and it is better if you find ou
 | control plane only (cache hit, no provider hop) | **+2.43 ms** |
 | full path (cache miss, provider hop included) | **+7.10 ms** |
 
-The first number is everything the gateway does before it knows what to do: auth, a four-level allow-list intersection, model resolution, capability filtering, an atomic multi-counter reservation, the guardrail chain, and two cache tiers. The remaining ~4.7ms is the dispatch path — routing to a provider, output guardrails, the usage ledger.
+The first number is everything the gateway does before it knows what to do: auth, a four-level allow-list intersection, model resolution, capability filtering, an atomic multi-counter reservation, the guardrail chain, and two cache tiers. The remaining ~4.7ms is the dispatch path — routing to a provider, output guardrails, the usage ledger — **and one local HTTP hop to the stub that the direct leg never makes**. An unmeasured part of that number is therefore a TCP round trip rather than gateway work; a real deployment pays that hop to its provider anyway. Splitting it further needs per-stage timers that do not exist yet, so it is stated as a bound rather than a breakdown.
 
-Other gateways in this category advertise microseconds. They are measuring a different thing, and it is a fair thing to measure: if you want a byte-forwarding proxy, this does more work than you need. The harness is in `load-test/`, including the arms where we lose, and the full runs are in [`docs/benchmarks.md`](docs/benchmarks.md).
+Other gateways in this category advertise microseconds. They are measuring a different thing, and it is a fair thing to measure: if you want a byte-forwarding proxy, this does more work than you need. The harness is in `load-test/` with the reproduce-it command, and the full runs — including the cache-miss arm, which is the expensive one — are in [`docs/benchmarks.md`](docs/benchmarks.md). It carries no competitor comparison tables on purpose: these are our numbers on our hardware, and a comparison is yours to run on yours.
 
 **Three native provider adapters** (OpenAI, Anthropic, Ollama) plus a generic OpenAI-compatible adapter driven from a database row, so adding a provider is usually a row and not a class. But the count is small, and if you need one of a hundred niche providers today, LiteLLM has it and this does not.
 
@@ -236,10 +269,12 @@ Other gateways in this category advertise microseconds. They are measuring a dif
 
 ## Status
 
-Solo-maintained, pre-1.0. The test suite is around 322 classes and roughly 52,000 lines against 46,000 lines of main code, which is the honest measure of how much of this is pinned rather than assumed. Issues and PRs welcome. Breaking changes are possible before 1.0 and will be noted.
+Solo-maintained, pre-1.0. What is actually pinned is easier to judge from two examples than from a line count: the Thompson sampler has a **cross-language chi-squared parity gate** — the Java and Python implementations must draw from statistically indistinguishable distributions or the build fails — and Gate 2 **refuses a request rather than silently re-routing it** if a candidate reaches dispatch in violation of the allow-set. (For texture: ~322 test classes, ~52,000 lines against ~46,000 of main code.) Issues and PRs welcome. Breaking changes are possible before 1.0 and will be noted.
 
 ## Documentation
 
+* [Security posture](docs/security.md) — what happens when the gateway itself is the compromised dependency, and what this does *not* protect against
+* [Known issues](docs/known-issues.md)
 * [Operating notes](docs/operating-notes.md) — the first-boot model download, offline artifact baking, and why the counter Redis wants AOF
 * [The request pipeline](docs/request-pipeline-design.md)
 * [The routing bandit in depth](docs/bandit-routing-research.md)
