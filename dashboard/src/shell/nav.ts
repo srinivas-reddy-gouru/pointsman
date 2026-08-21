@@ -117,6 +117,10 @@ export const NAV_SECTIONS: NavSection[] = [
       // are reached by drilling, not a separate top-level page. /admin-area resolves the root.
       { label: "Organizations", path: "/admin-area",
         labelFor: (me) => me.role === "ADMIN" ? "Organizations" : me.role === "TENANT_ADMIN" ? "Apps" : "Keys" },
+      // Arc A - the tree's own vocabulary; the org/app/user/key drill stays as the
+      // compatibility surface. ADMIN-visible like the roster (the server gate is real).
+      { label: "Scope tree", path: "/admin-area/scopes",
+        visible: (me) => me.role === "ADMIN" },
       // "Accounts" and "Audit log" return when their pages land (audit is captured on every mutation —
       // admin_audit_events — and awaits a reader). Dead nav items are lying controls (M-NAV-NO-DEAD-ITEMS).
     ],

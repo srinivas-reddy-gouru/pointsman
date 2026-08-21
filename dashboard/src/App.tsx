@@ -27,6 +27,7 @@ import OrganizationsRoster from "@/pages/admin/hierarchy/OrganizationsRoster";
 import AppsList from "@/pages/admin/hierarchy/AppsList";
 import UsersList from "@/pages/admin/hierarchy/UsersList";
 import KeysLeaf from "@/pages/admin/hierarchy/KeysLeaf";
+import ScopeTree from "@/pages/admin/hierarchy/ScopeTree";
 
 /** Real pages by path. Exported for the M-NAV-NO-DEAD-ITEMS pin: every nav path must resolve here —
  *  a nav item without a page is a lying control, and the pin makes that structural (the Placeholder
@@ -52,6 +53,7 @@ export const PAGES: Record<string, React.ComponentType> = {
   // Slice 1a — /admin-area resolves the role-scoped root; the drill levels are explicit nested
   // routes (below), outside the NAV loop, so breadcrumbs + deep-linking work.
   "/admin-area": AdminHierarchyHome,
+  "/admin-area/scopes": ScopeTree,
 };
 
 /**
