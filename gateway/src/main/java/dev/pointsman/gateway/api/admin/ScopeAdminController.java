@@ -70,12 +70,15 @@ public class ScopeAdminController {
 
     private final CoreStore store;
     private final AdminAuditor auditor;
+    private final dev.pointsman.gateway.identity.IdentityAdminService identityAdmin;
     private final int maxDepthBelowTenant;
 
     public ScopeAdminController(CoreStore store, AdminAuditor auditor,
+                                dev.pointsman.gateway.identity.IdentityAdminService identityAdmin,
                                 @Value("${pointsman.scopes.max-depth-below-tenant:2}") int maxDepthBelowTenant) {
         this.store = store;
         this.auditor = auditor;
+        this.identityAdmin = identityAdmin;
         this.maxDepthBelowTenant = maxDepthBelowTenant;
     }
 
@@ -262,6 +265,100 @@ public class ScopeAdminController {
         store.revokeGrant(grantId, Instant.now());
         auditor.record("grant.revoke", "SCOPE", row.scopeId(),
                 java.util.Map.of("grant_id", grantId.toString(), "role", row.role().name()));
+    }
+
+    // -- limit rules at a tree scope (Arc A: the scope-addressed rule door) ----------------
+
+    /**
+     * The same rule machinery the org and app doors use - dedup by counter shape, restrict-only
+     * clamp against every ancestor, audit, reload - addressed by a TREE scope. Without this door
+     * there is nothing to attach a budget to at an authored scope, and "the tree becomes
+     * authorable" would stop one step short of meaning anything.
+     */
+    @PostMapping("/{id}/rules")
+    @ResponseStatus(HttpStatus.CREATED)
+    public LimitRuleWire.LimitRuleResponse createRule(@PathVariable UUID id,
+                                        @RequestBody LimitRuleWire.CreateLimitRuleRequest request) {
+        requireAtScope(id, Role.ADMIN);
+        var created = identityAdmin.createLimitRule("scope", id, request.toDraft());
+        return LimitRuleWire.LimitRuleResponse.from(
+                new dev.pointsman.gateway.identity.IdentityAdminService.ScopedRule(created, null, null));
+    }
+
+    @GetMapping("/{id}/rules")
+    public List<LimitRuleWire.LimitRuleResponse> listRules(@PathVariable UUID id) {
+        requireAtScope(id, Role.VIEWER);
+        return identityAdmin.listLimitRules("scope", id).stream()
+                .map(LimitRuleWire.LimitRuleResponse::from).toList();
+    }
+
+    @DeleteMapping("/{id}/rules/{ruleId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteRule(@PathVariable UUID id, @PathVariable UUID ruleId) {
+        requireAtScope(id, Role.ADMIN);
+        identityAdmin.deleteLimitRule("scope", id, ruleId);
+    }
+
+    // -- the resolver preview ---------------------------------------------------------------
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record PreviewRule(UUID id, String amount, String value, String window,
+                              String action, @JsonProperty("subject") String subject) { }
+
+    public record PreviewLevel(@JsonProperty("scope_id") UUID scopeId, String kind, String name,
+                               int depth, List<PreviewRule> rules) { }
+
+    public record PreviewBinding(String amount, @JsonProperty("scope_id") UUID scopeId,
+                                 @JsonProperty("rule_id") UUID ruleId, String value,
+                                 @JsonProperty("scope_name") String scopeName) { }
+
+    public record PreviewResponse(List<PreviewLevel> levels, List<PreviewBinding> binding) { }
+
+    /**
+     * The effective-limits view over the REAL path: every level from the target up to the root,
+     * each level's rules, and per amount WHICH LEVEL BINDS - the minimum among scope-wide rules,
+     * because enforcement checks every level independently and min wins. This is the read Arc D
+     * will serve on the request path; here it is the proof that a value set at any depth is
+     * resolved, and that the binding one is named rather than inferred.
+     */
+    @GetMapping("/{id}/limits/preview")
+    public PreviewResponse preview(@PathVariable UUID id) {
+        requireAtScope(id, Role.VIEWER);
+        ScopePath path = store.loadPath(id)
+                .orElseThrow(() -> AdminException.notFound("unknown scope " + id));
+
+        List<PreviewLevel> levels = new ArrayList<>();
+        java.util.Map<String, PreviewBinding> binding = new java.util.LinkedHashMap<>();
+        for (ScopeRef ref : path.fromTargetToRoot()) {
+            CoreStore.ScopeDetails details = store.scopeDetails(ref.id()).orElse(null);
+            List<PreviewRule> rows = new ArrayList<>();
+            for (var scoped : identityAdmin.listLimitRules("scope", ref.id())) {
+                var rule = scoped.rule();
+                if (!rule.scopeId().equals(ref.id())) {
+                    continue;   // listLimitRules includes inherited rows; each level shows its OWN
+                }
+                String value = rule.budget().stripTrailingZeros().toPlainString();
+                boolean scopeWide = rule.actionAppliesTo() == dev.pointsman.gateway.core.limit.LimitAttribute.SCOPE;
+                String window = rule.window() == null ? null
+                        : rule.window().kind().name() + " " + rule.window().count() + " "
+                          + rule.window().unit().name();
+                rows.add(new PreviewRule(rule.id(), rule.amount().name(), value, window,
+                        rule.action().name(), rule.actionAppliesTo().name()));
+                if (scopeWide) {
+                    PreviewBinding current = binding.get(rule.amount().name());
+                    if (current == null
+                            || new java.math.BigDecimal(value).compareTo(new java.math.BigDecimal(current.value())) < 0) {
+                        binding.put(rule.amount().name(), new PreviewBinding(rule.amount().name(),
+                                ref.id(), rule.id(), value, details == null ? null : details.name()));
+                    }
+                }
+            }
+            levels.add(new PreviewLevel(ref.id(),
+                    details == null ? ref.kind().name() : details.kind().name(),
+                    details == null ? null : details.name(),
+                    details == null ? -1 : details.depth(), rows));
+        }
+        return new PreviewResponse(levels, List.copyOf(binding.values()));
     }
 
     // -- the native authorization, shared -------------------------------------------------

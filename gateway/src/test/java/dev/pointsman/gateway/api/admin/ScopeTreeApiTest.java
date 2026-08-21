@@ -252,4 +252,71 @@ class ScopeTreeApiTest {
         assertThat(grants.getStatusCode().value()).isEqualTo(200);
         assertThat(grants.getBody()).hasSize(2);   // the operator's OWNER and raj's VIEWER
     }
+
+    @Test
+    @DisplayName("budgets attach at any depth, clamp against REAL ancestors, and the preview names what binds")
+    void rulesAttachAtDepthAndThePreviewNamesTheBindingLevel() {
+        String root = rootId();
+        String company = createScope(operator(), root, "Apple", "apple", 201, "TENANT", false);
+        String team = createScope(operator(), company, "Health", "health", 201, "GROUP", false);
+        String project = createScope(operator(), team, "Summarizer", "summarizer", 201, "GROUP", false);
+
+        // Budgets tightening as they descend, written through the scope-addressed door.
+        assertThat(rule(company, "1000")).isEqualTo(201);
+        assertThat(rule(team, "600")).isEqualTo(201);
+        assertThat(rule(project, "200")).isEqualTo(201);
+
+        // SCOPE TOTALS STACK, by ruling: an unqualified rule counts by its own scope, so a
+        // subproject's 900 under a project's 200 is two independent totals, both checked - the
+        // 200 still refuses first at enforcement, and no honesty clamp compares them. The first
+        // version of this test expected a refusal here; the engine's ruled semantics say store.
+        String subproject = createScope(operator(), project, "Ingest", "ingest", 201, "GROUP", false);
+        ResponseEntity<Map> stacked = operator().postForEntity(url("/admin/scopes/" + subproject + "/rules"),
+                ruleBody("900"), Map.class);
+        assertThat(stacked.getStatusCode().value()).as("body: %s", stacked.getBody()).isEqualTo(201);
+
+        // COMPOSABLE rules are where the tree clamp is load-bearing: a per-principal budget has
+        // the same identity wherever the request came from, so a looser child WOULD be recorded
+        // and never applied - refused, naming the binding ancestor's level and rule.
+        assertThat(operator().postForEntity(url("/admin/scopes/" + team + "/rules"),
+                perPrincipalBody("50"), Map.class).getStatusCode().value()).isEqualTo(201);
+        ResponseEntity<Map> loosened = operator().postForEntity(url("/admin/scopes/" + subproject + "/rules"),
+                perPrincipalBody("90"), Map.class);
+        assertThat(loosened.getStatusCode().value())
+                .as("body: %s", loosened.getBody()).isEqualTo(400);
+        assertThat(loosened.getBody().toString())
+                .as("the refusal names the ancestor whose rule binds")
+                .contains("exceeds the");
+
+        // The preview walks the path and names the level that binds: the PROJECT's 200, because
+        // enforcement is min-wins across independent levels.
+        ResponseEntity<Map> preview = operator().getForEntity(
+                url("/admin/scopes/" + project + "/limits/preview"), Map.class);
+        assertThat(preview.getStatusCode().value()).isEqualTo(200);
+        String body = preview.getBody().toString();
+        assertThat(body).contains("Summarizer").contains("Health").contains("Apple");
+        List<Map<String, Object>> binding = (List<Map<String, Object>>) preview.getBody().get("binding");
+        assertThat(binding).as("one amount was configured, one binding expected").hasSize(1);
+        assertThat(binding.get(0).get("scope_id")).isEqualTo(project);
+        assertThat(binding.get(0).get("value")).isEqualTo("200");
+        assertThat(binding.get(0).get("scope_name")).isEqualTo("Summarizer");
+    }
+
+    private int rule(String scopeId, String budget) {
+        return operator().postForEntity(url("/admin/scopes/" + scopeId + "/rules"),
+                ruleBody(budget), Map.class).getStatusCode().value();
+    }
+
+    private Map<String, Object> perPrincipalBody(String budget) {
+        return Map.of("amount", "cost", "budget", new java.math.BigDecimal(budget), "action", "block",
+                "count_by", List.of("principal"),
+                "window", Map.of("kind", "calendar", "count", 1, "unit", "month",
+                        "anchor_zone", "UTC", "anchor_reset_time", "00:00", "anchor_day", 1));
+    }
+
+    private Map<String, Object> ruleBody(String budget) {
+        return Map.of("amount", "cost", "budget", new java.math.BigDecimal(budget), "action", "block",
+                "window", Map.of("kind", "calendar", "count", 1, "unit", "month",
+                        "anchor_zone", "UTC", "anchor_reset_time", "00:00", "anchor_day", 1));
+    }
 }

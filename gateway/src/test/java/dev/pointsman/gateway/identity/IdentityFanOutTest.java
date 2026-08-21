@@ -106,7 +106,8 @@ class IdentityFanOutTest {
                 org.mockito.Mockito.mock(dev.pointsman.gateway.core.store.LimitRuleSnapshot.class),
                 org.mockito.Mockito.mock(dev.pointsman.gateway.core.store.LimitRuleRepository.class),
                 org.mockito.Mockito.mock(dev.pointsman.gateway.tenancy.AdminAccountRepository.class),
-                dev.pointsman.gateway.identity.LimitWriteGuard.enforcerPresent());
+                dev.pointsman.gateway.identity.LimitWriteGuard.enforcerPresent(),
+                null /* CoreStore - the tree-scope door is not under test here */);
     }
 
     @AfterEach

@@ -80,9 +80,11 @@ public class IdentityAdminService {
                                 dev.pointsman.gateway.core.store.LimitRuleSnapshot ruleSnapshot,
                                 dev.pointsman.gateway.core.store.LimitRuleRepository limitRules,
                                 dev.pointsman.gateway.tenancy.AdminAccountRepository adminAccounts,
-                                LimitWriteGuard limitWriteGuard) {
+                                LimitWriteGuard limitWriteGuard,
+                                dev.pointsman.gateway.core.store.CoreStore coreStore) {
         this.organizations = organizations;
         this.limitWriteGuard = limitWriteGuard;
+        this.coreStore = coreStore;
         this.apps = apps;
         this.users = users;
         this.apiKeys = apiKeys;
@@ -1158,8 +1160,25 @@ public class IdentityAdminService {
     private record DoorScope(UUID scopeId, java.util.List<java.util.Map.Entry<String, UUID>> ancestors,
                              String auditTarget) { }
 
+    private final dev.pointsman.gateway.core.store.CoreStore coreStore;
+
     private DoorScope doorScope(String level, UUID rowId) {
         return switch (level) {
+            // Arc A: the tree-scope door. The id IS the scope; ancestors come from the loaded
+            // path, so the clamp walks the REAL tree rather than the org/app derivation - which
+            // is what lets a budget at a subproject be clamped by its project, team, and tenant.
+            case "scope" -> {
+                var path = coreStore.loadPath(rowId)
+                        .orElseThrow(() -> AdminException.notFound("unknown scope " + rowId));
+                var refs = path.fromTargetToRoot();
+                var ancestors = new java.util.ArrayList<java.util.Map.Entry<String, UUID>>();
+                for (int i = 1; i < refs.size(); i++) {
+                    ancestors.add(java.util.Map.entry(
+                            refs.get(i).kind().name().toLowerCase(java.util.Locale.ROOT),
+                            refs.get(i).id()));
+                }
+                yield new DoorScope(rowId, java.util.List.copyOf(ancestors), "SCOPE");
+            }
             case "org" -> {
                 requireOrg(rowId);
                 yield new DoorScope(dev.pointsman.gateway.core.store.Derivation.orgScopeId(rowId),

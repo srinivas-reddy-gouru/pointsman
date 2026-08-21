@@ -107,7 +107,8 @@ class IdentityAdminServiceTest {
                         new org.springframework.jdbc.core.JdbcTemplate(dataSource)),
                 new dev.pointsman.gateway.core.store.LimitRuleSnapshot(limitRules),
                 limitRules, adminAccounts,
-                dev.pointsman.gateway.identity.LimitWriteGuard.enforcerPresent());
+                dev.pointsman.gateway.identity.LimitWriteGuard.enforcerPresent(),
+                null /* CoreStore - the tree-scope door is not under test here */);
     }
 
     private IdentityResolver freshResolver() {
