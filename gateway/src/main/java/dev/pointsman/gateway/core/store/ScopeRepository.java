@@ -13,5 +13,7 @@ interface ScopeRepository extends JpaRepository<ScopeEntity, UUID> {
 
     Optional<ScopeEntity> findByParentIdAndSlug(UUID parentId, String slug);
 
+    Optional<ScopeEntity> findByParentIdIsNull();
+
     boolean existsByKind(String kind);
 }

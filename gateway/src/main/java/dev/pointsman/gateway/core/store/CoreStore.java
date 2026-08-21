@@ -100,6 +100,29 @@ public class CoreStore {
         return scopes.findByParentId(parentId).stream().map(CoreStore::toScopeRef).toList();
     }
 
+    /** The authoring surface's read shape (Arc A): everything the tree UI shows about one scope. */
+    public record ScopeDetails(UUID id, UUID parentId, ScopeRef.Kind kind, String name,
+                               String slug, int depth, String status) { }
+
+    public Optional<ScopeDetails> scopeDetails(UUID id) {
+        return scopes.findById(id).map(CoreStore::toDetails);
+    }
+
+    public List<ScopeDetails> childrenDetails(UUID parentId) {
+        return scopes.findByParentId(parentId).stream().map(CoreStore::toDetails).toList();
+    }
+
+    /** The single platform root, if projected - the tree UI's entry point. */
+    public Optional<ScopeDetails> root() {
+        return scopes.findByParentIdIsNull().map(CoreStore::toDetails);
+    }
+
+    private static ScopeDetails toDetails(ScopeEntity e) {
+        return new ScopeDetails(e.getId(), e.getParentId(), ScopeRef.Kind.valueOf(e.getKind()),
+                e.getName(), e.getSlug(), e.getDepth(), e.getStatus());
+    }
+
+
     /**
      * The path load - the hottest structural read in the system, run (eventually) on every
      * authorization decision. Exactly TWO queries by construction: one read of the target
@@ -234,6 +257,28 @@ public class CoreStore {
     @Transactional(readOnly = true)
     public List<Grant> aliveGrantsFor(UUID principalId, Instant at) {
         return grants.findAlive(principalId, at).stream().map(CoreStore::toGrant).toList();
+    }
+
+    /** The authoring surface's grant row (Arc A): the domain Grant plus its row identity. */
+    public record GrantRow(UUID id, UUID principalId, UUID scopeId, Role role,
+                           Instant expiresAt, UUID grantedBy, Instant createdAt) { }
+
+    /** Unrevoked grants AT one scope - the grants panel's read. Expiry is shown, not filtered:
+     *  an expired-but-unrevoked grant is a fact the UI should surface, not hide. */
+    @Transactional(readOnly = true)
+    public List<GrantRow> grantsAtScope(UUID scopeId) {
+        return grants.findByScopeIdAndRevokedAtIsNull(scopeId).stream().map(CoreStore::toRow).toList();
+    }
+
+    /** One grant row by id, revoked or not - revocation authorization needs its scope and role. */
+    @Transactional(readOnly = true)
+    public Optional<GrantRow> findGrant(UUID grantId) {
+        return grants.findById(grantId).map(CoreStore::toRow);
+    }
+
+    private static GrantRow toRow(GrantEntity e) {
+        return new GrantRow(e.getId(), e.getPrincipalId(), e.getScopeId(), Role.valueOf(e.getRole()),
+                e.getExpiresAt(), e.getGrantedBy(), e.getCreatedAt());
     }
 
     // -- the explicit mapping ------------------------------------------------------------

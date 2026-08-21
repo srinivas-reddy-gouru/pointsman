@@ -1,0 +1,255 @@
+package dev.pointsman.gateway.api.admin;
+
+import dev.pointsman.gateway.identity.ApiKeyRepository;
+import dev.pointsman.gateway.tenancy.AdminAccount;
+import dev.pointsman.gateway.tenancy.AdminAccountRepository;
+import dev.pointsman.gateway.tenancy.Role;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Arc A: the tree becomes authorable, and the delegation rule is enforced where it is the only
+ * enforcement there is.
+ *
+ * <p>These endpoints are the first surface where the scope tree is the ONLY decider - no
+ * ControlPlaneAuthz seam, no old-world fallback. The bootstrap idiom below works because the
+ * dual-write listener projects every saved account: a global ADMIN account becomes a principal
+ * holding OWNER at the platform root (creating the root if needed), which is exactly the
+ * operator the design's cast list describes.
+ *
+ * <p>Depth policy under test is max-depth-below-tenant=4 so one chain exercises all three
+ * behaviours: depth 3 creates silently, depth 4 creates WITH the advisory warning (above 3),
+ * depth 5 refuses naming the property.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@ActiveProfiles("test")
+@org.springframework.context.annotation.Import(dev.pointsman.gateway.testsupport.CounterStorePresentConfig.class)
+class ScopeTreeApiTest {
+
+    @DynamicPropertySource
+    static void depthPolicy(DynamicPropertyRegistry registry) {
+        registry.add("pointsman.scopes.max-depth-below-tenant", () -> "4");
+    }
+
+    @LocalServerPort int port;
+    @Autowired TestRestTemplate rest;
+    @Autowired AdminAccountRepository accounts;
+    @Autowired ApiKeyRepository keys;
+    @Autowired PasswordEncoder passwordEncoder;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
+    @Autowired dev.pointsman.gateway.core.store.CoreStore core;
+
+    @BeforeEach
+    void seed() {
+        keys.deleteAll();
+        accounts.deleteAll();
+        // The CORE tables outlive the old-world cleanup, and the scope table self-references, so
+        // children go first - a leaf-first loop, not a single DELETE that trips its own FK.
+        jdbc.update("delete from grants");
+        jdbc.update("delete from principals");
+        int removed;
+        do {
+            removed = jdbc.update("delete from scopes where id not in "
+                    + "(select parent_id from scopes where parent_id is not null)");
+        } while (removed > 0);
+        // Saving fires the dual-write listener: principal + OWNER at the root, root created if absent.
+        accounts.save(new AdminAccount("operator", passwordEncoder.encode("op-pw"), Role.ADMIN));
+        // A colleague with NO grants at all: VIEWER with no org is V25-unprojectable as a grant,
+        // so raj gets a principal and nothing else - grants come from the API under test.
+        accounts.save(new AdminAccount("raj", passwordEncoder.encode("raj-pw"), Role.VIEWER));
+        accounts.save(new AdminAccount("meera", passwordEncoder.encode("meera-pw"), Role.VIEWER));
+    }
+
+    private TestRestTemplate operator() { return rest.withBasicAuth("operator", "op-pw"); }
+    private TestRestTemplate raj()      { return rest.withBasicAuth("raj", "raj-pw"); }
+
+    private String url(String path) { return "http://localhost:" + port + path; }
+
+    @SuppressWarnings("unchecked")
+    private String createScope(TestRestTemplate as, String parentId, String name, String slug,
+                               int expectStatus, String expectKind, boolean expectWarning) {
+        ResponseEntity<Map> res = as.postForEntity(url("/admin/scopes"),
+                Map.of("parent_id", parentId, "name", name, "slug", slug), Map.class);
+        assertThat(res.getStatusCode().value()).as("body: %s", res.getBody()).isEqualTo(expectStatus);
+        if (expectStatus != 201) {
+            return null;
+        }
+        Map<String, Object> body = res.getBody();
+        if (expectKind != null) {
+            assertThat(body.get("kind")).isEqualTo(expectKind);
+        }
+        List<String> warnings = (List<String>) body.get("warnings");
+        if (expectWarning) {
+            assertThat(warnings).as("depth above three must warn, with the reason").isNotEmpty();
+            assertThat(warnings.get(0)).contains("levels below its tenant");
+        } else {
+            assertThat(warnings).as("no advisory expected at this depth").isNull();
+        }
+        return (String) body.get("id");
+    }
+
+    private String rootId() {
+        ResponseEntity<Map> root = operator().getForEntity(url("/admin/scopes/root"), Map.class);
+        assertThat(root.getStatusCode().value()).isEqualTo(200);
+        return (String) root.getBody().get("id");
+    }
+
+    @Test
+    @DisplayName("four levels deep, kind from position, warn above three, refuse past the config")
+    void theTreeGoesDeepAndDepthIsPolicyNotSchema() {
+        String root = rootId();
+
+        // Kind follows position: under the root a scope IS a tenant, whatever the caller thinks.
+        String company = createScope(operator(), root, "Apple", "apple", 201, "TENANT", false);
+        String team = createScope(operator(), company, "Health", "health", 201, "GROUP", false);
+        String project = createScope(operator(), team, "Summarizer", "summarizer", 201, "GROUP", false);
+        String subproject = createScope(operator(), project, "Ingest", "ingest", 201, "GROUP", false);
+
+        // Depth 4 below the tenant: allowed by the configured 4, but above the advisory 3 - warns.
+        String deep = createScope(operator(), subproject, "Parser", "parser", 201, "GROUP", true);
+
+        // Depth 5: past the configured maximum - refused, naming the property so the operator
+        // knows it is a number to raise rather than a wall to accept.
+        ResponseEntity<Map> refused = operator().postForEntity(url("/admin/scopes"),
+                Map.of("parent_id", deep, "name", "Too Deep", "slug", "too-deep"), Map.class);
+        assertThat(refused.getStatusCode().value()).isEqualTo(400);
+        assertThat(refused.getBody().toString()).contains("pointsman.scopes.max-depth-below-tenant");
+
+        // The tree read returns the whole shape, five levels of it.
+        ResponseEntity<Map> tree = operator().getForEntity(url("/admin/scopes/" + company + "/tree"), Map.class);
+        assertThat(tree.getStatusCode().value()).isEqualTo(200);
+        assertThat(tree.getBody().toString()).contains("Summarizer").contains("Parser");
+    }
+
+    @Test
+    @DisplayName("sibling slugs cannot collide; different parents may reuse a slug")
+    void slugsAreUniqueAmongSiblingsOnly() {
+        String root = rootId();
+        String company = createScope(operator(), root, "Apple", "apple", 201, "TENANT", false);
+        createScope(operator(), company, "Maps", "maps", 201, "GROUP", false);
+
+        ResponseEntity<Map> collision = operator().postForEntity(url("/admin/scopes"),
+                Map.of("parent_id", company, "name", "Maps Two", "slug", "maps"), Map.class);
+        assertThat(collision.getStatusCode().value()).isEqualTo(400);
+        assertThat(collision.getBody().toString()).contains("slug");
+
+        String other = createScope(operator(), root, "Beta Corp", "beta", 201, "TENANT", false);
+        createScope(operator(), other, "Their Maps", "maps", 201, "GROUP", false);
+    }
+
+    @Test
+    @DisplayName("THE DELEGATION RULE: an ADMIN cannot grant OWNER, and cannot out-grant their strength")
+    void theDelegationRuleHolds() {
+        String root = rootId();
+        String company = createScope(operator(), root, "Apple", "apple", 201, "TENANT", false);
+        String rajId = accounts.findByUsername("raj").orElseThrow().getId().toString();
+        String meeraId = accounts.findByUsername("meera").orElseThrow().getId().toString();
+
+        // The operator (OWNER at root) may grant ADMIN at the root - platform staff live there.
+        ResponseEntity<Map> granted = operator().postForEntity(url("/admin/scopes/" + root + "/grants"),
+                Map.of("principal_id", rajId, "role", "ADMIN"), Map.class);
+        assertThat(granted.getStatusCode().value()).as("body: %s", granted.getBody()).isEqualTo(201);
+
+        // Raj (ADMIN at root) may grant DOWNWARD, at or below his own strength.
+        ResponseEntity<Map> viewer = raj().postForEntity(url("/admin/scopes/" + root + "/grants"),
+                Map.of("principal_id", meeraId, "role", "VIEWER"), Map.class);
+        assertThat(viewer.getStatusCode().value()).as("body: %s", viewer.getBody()).isEqualTo(201);
+
+        // Raj may NOT grant OWNER anywhere: above his strongest role. Without this refusal an
+        // ADMIN promotes themselves and the hierarchy is decorative - the arc's own words.
+        ResponseEntity<Map> escalation = raj().postForEntity(url("/admin/scopes/" + root + "/grants"),
+                Map.of("principal_id", rajId, "role", "OWNER"), Map.class);
+        assertThat(escalation.getStatusCode())
+                .as("an ADMIN granting OWNER must be refused; body: %s", escalation.getBody())
+                .isEqualTo(HttpStatus.FORBIDDEN);
+
+        // And design 1.3 at the write: a platform principal granted INSIDE a tenant would be a
+        // grant the wall nullifies on every decision - refused at the door, naming both sides.
+        ResponseEntity<Map> spanning = operator().postForEntity(url("/admin/scopes/" + company + "/grants"),
+                Map.of("principal_id", rajId, "role", "ADMIN"), Map.class);
+        assertThat(spanning.getStatusCode().value()).isEqualTo(400);
+        assertThat(spanning.getBody().toString()).contains("may not span tenants");
+
+        // A principal IN the tenant is granted there normally - tenants match, the wall agrees.
+        var sarah = core.createPrincipal(dev.pointsman.gateway.core.principal.PrincipalRef.Kind.HUMAN,
+                java.util.UUID.fromString(company), "Sarah", null, java.time.Instant.now());
+        ResponseEntity<Map> inTenant = operator().postForEntity(url("/admin/scopes/" + company + "/grants"),
+                Map.of("principal_id", sarah.id().toString(), "role", "ADMIN"), Map.class);
+        assertThat(inTenant.getStatusCode().value()).as("body: %s", inTenant.getBody()).isEqualTo(201);
+    }
+
+    @Test
+    @DisplayName("revocation carries the same standing as granting")
+    void revocationIsDelegationToo() {
+        String root = rootId();
+        String rajId = accounts.findByUsername("raj").orElseThrow().getId().toString();
+        String meeraId = accounts.findByUsername("meera").orElseThrow().getId().toString();
+
+        operator().postForEntity(url("/admin/scopes/" + root + "/grants"),
+                Map.of("principal_id", rajId, "role", "ADMIN"), Map.class);
+        ResponseEntity<Map> viewer = raj().postForEntity(url("/admin/scopes/" + root + "/grants"),
+                Map.of("principal_id", meeraId, "role", "VIEWER"), Map.class);
+        String grantId = (String) viewer.getBody().get("id");
+
+        // Within his standing, both directions: raj granted it, raj may revoke it.
+        assertThat(raj().exchange(url("/admin/scopes/grants/" + grantId),
+                org.springframework.http.HttpMethod.DELETE, null, Map.class).getStatusCode().value())
+                .isEqualTo(204);
+
+        // The operator's OWNER at the root is beyond raj's reach - revoking it would BE an
+        // escalation, by subtraction instead of addition.
+        String operatorId = accounts.findByUsername("operator").orElseThrow().getId().toString();
+        ResponseEntity<List> rootGrants = operator().getForEntity(url("/admin/scopes/" + root + "/grants"), List.class);
+        String ownerGrantId = null;
+        for (Object g : rootGrants.getBody()) {
+            Map<String, Object> row = (Map<String, Object>) g;
+            if (operatorId.equals(row.get("principal_id")) && "OWNER".equals(row.get("role"))) {
+                ownerGrantId = (String) row.get("id");
+            }
+        }
+        assertThat(ownerGrantId).isNotNull();
+        assertThat(raj().exchange(url("/admin/scopes/grants/" + ownerGrantId),
+                org.springframework.http.HttpMethod.DELETE, null, Map.class).getStatusCode())
+                .isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
+    @Test
+    @DisplayName("grants are listed at their scope, and reading requires standing on the path")
+    void grantsAreListedAndReadsAreGated() {
+        String root = rootId();
+        String company = createScope(operator(), root, "Apple", "apple", 201, "TENANT", false);
+        String rajId = accounts.findByUsername("raj").orElseThrow().getId().toString();
+
+        // Raj holds nothing anywhere: even READING the tree is refused, because a native surface
+        // with no fallback refuses by default rather than defaulting open.
+        assertThat(raj().getForEntity(url("/admin/scopes/" + company + "/tree"), Map.class)
+                .getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+
+        // VIEWER at the ROOT is platform-staff reading: the wall admits a root grant everywhere.
+        ResponseEntity<Map> granted = operator().postForEntity(url("/admin/scopes/" + root + "/grants"),
+                Map.of("principal_id", rajId, "role", "VIEWER"), Map.class);
+        assertThat(granted.getStatusCode().value()).as("grant body: %s", granted.getBody()).isEqualTo(201);
+
+        assertThat(raj().getForEntity(url("/admin/scopes/" + company + "/tree"), Map.class)
+                .getStatusCode().value()).isEqualTo(200);
+        ResponseEntity<List> grants = raj().getForEntity(url("/admin/scopes/" + root + "/grants"), List.class);
+        assertThat(grants.getStatusCode().value()).isEqualTo(200);
+        assertThat(grants.getBody()).hasSize(2);   // the operator's OWNER and raj's VIEWER
+    }
+}

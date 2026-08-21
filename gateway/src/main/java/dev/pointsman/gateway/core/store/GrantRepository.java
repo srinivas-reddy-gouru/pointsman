@@ -18,4 +18,6 @@ interface GrantRepository extends JpaRepository<GrantEntity, UUID> {
     List<GrantEntity> findAlive(@Param("principalId") UUID principalId, @Param("at") Instant at);
 
     Optional<GrantEntity> findByPrincipalIdAndScopeIdAndRevokedAtIsNull(UUID principalId, UUID scopeId);
+
+    List<GrantEntity> findByScopeIdAndRevokedAtIsNull(UUID scopeId);
 }
