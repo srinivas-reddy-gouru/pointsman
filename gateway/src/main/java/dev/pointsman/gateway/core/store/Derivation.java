@@ -76,6 +76,22 @@ public final class Derivation {
         return md5Uuid("limit:" + level + ":" + kind + ":" + rowId);
     }
 
+    /**
+     * One projected allow-list per SCOPE (V39's seed, Arc D step 1) - keyed by the SCOPE id,
+     * not the source org/app id, so an org row and its scope's row are the same row whichever
+     * writer produced it. Computed identically in the migration SQL; the cross-engine pin
+     * (AllowPolicyProjectionTest) is what holds the two spellings together - fourth
+     * twin-source derivation, same discipline as the previous three.
+     */
+    public static UUID allowPolicyScopeRowId(UUID scopeId) {
+        return md5Uuid("policy:allowed_models:scope:" + scopeId);
+    }
+
+    /** One projected allow-list per CREDENTIAL (V39's seed): keyed by the api_keys id. */
+    public static UUID allowPolicyCredentialRowId(UUID keyId) {
+        return md5Uuid("policy:allowed_models:credential:" + keyId);
+    }
+
     /** One role grant per account - a role change replaces the row at this same id. */
     public static UUID accountRoleGrantId(UUID accountId) {
         return md5Uuid("grant:acct-role:" + accountId);

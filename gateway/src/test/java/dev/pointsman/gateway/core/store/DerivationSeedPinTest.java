@@ -90,7 +90,7 @@ class DerivationSeedPinTest {
                 .as("occurrences of the frozen root seed across the migrations. If this count "
                         + "changed, a migration was edited or added - check it derives the same "
                         + "uuid before updating this number")
-                .isEqualTo(9);
+                .isEqualTo(10);   // +1: V39's key-scope COALESCE fallback, same CAST(md5(...)) form as V26's
     }
 
     @Test

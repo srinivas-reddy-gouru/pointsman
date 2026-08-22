@@ -120,7 +120,8 @@ class FlywayValidateBootTest {
                 "35",   // V35 the key format breaks clean (pre-V35 keys are VOID, rows deleted)
                 "36",   // V36 a forgotten deployment says so (rotated_to + pepper_fingerprint)
                 "37",   // V37 prompt-cache pricing (models cache rate pair + usage_events pricing_model_version)
-                "38"    // V38 policy_value (Arc B: tree-scoped policy storage, INTERSECT only, nothing reads it)
+                "38",   // V38 policy_value (Arc B: tree-scoped policy storage, INTERSECT only, nothing reads it)
+                "39"    // V39 allow-lists project into policy_value (Arc D step 1; user level deliberately absent)
         );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.
