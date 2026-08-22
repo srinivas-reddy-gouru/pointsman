@@ -41,6 +41,16 @@ import static org.assertj.core.api.Assertions.assertThat;
  * recognising a guard that bypasses decide would green the build while producing no shadow
  * evidence, exactly the hole this rule exists to find.
  *
+ * <p>FOURTH CLAUSE (Arc A): a handler that authorizes NATIVELY through CORE's own decider
+ * also counts - a call, direct or through same-class private helpers, that reaches
+ * {@code core.authz.Authz.allow} or {@code Authz.mayGrant}. The shadow-evidence reasoning
+ * above does not apply to these surfaces: the scope-tree endpoints are the first with no
+ * old-world twin, so there is nothing for ShadowAuthz to compare against and never will be.
+ * The recognition is deliberately narrow - only the two DECIDING methods qualify (a call
+ * that merely reads {@code effectiveRole} for display authorizes nothing), and the helper
+ * closure never leaves the handler's own class, so a guard cannot be smuggled in from a
+ * utility nobody audits.
+ *
  * <p>THE EXCLUSION LIST IS DELIBERATELY HEAVY: one entry per handler, each with its reason -
  * never a wildcard, never a package pattern. A wildcard would silently cover whatever gets
  * added to that package later; a named list forces the next person to write a reason down,
@@ -105,6 +115,9 @@ class AuthzSeamRuleTest {
         return method.getOwner().getSimpleName() + "." + method.getName();
     }
 
+    private static final String CORE_AUTHZ = "dev.pointsman.gateway.core.authz.Authz";
+    private static final Set<String> CORE_DECIDERS = Set.of("allow", "mayGrant");
+
     private static boolean callsTheSeam(JavaMethod method) {
         return method.getCallsFromSelf().stream().anyMatch(call ->
                 (SEAM.equals(call.getTargetOwner().getName())
@@ -112,7 +125,36 @@ class AuthzSeamRuleTest {
                         || (WORKSPACE_SEAM.equals(call.getTargetOwner().getName())
                         && call.getTarget().getName().startsWith("require"))
                         || (USER_SEAM.equals(call.getTargetOwner().getName())
-                        && call.getTarget().getName().startsWith("require")));
+                        && call.getTarget().getName().startsWith("require")))
+                || callsCoreAuthzNatively(method);
+    }
+
+    /** Fourth clause: the handler reaches Authz.allow or Authz.mayGrant - directly, or via
+     *  private helpers OF ITS OWN CLASS (closure below), never through another class. */
+    private static boolean callsCoreAuthzNatively(JavaMethod method) {
+        var owner = method.getOwner();
+        var seen = new java.util.HashSet<String>();
+        var work = new java.util.ArrayDeque<JavaMethod>();
+        work.add(method);
+        while (!work.isEmpty()) {
+            JavaMethod current = work.poll();
+            if (!seen.add(current.getFullName())) {
+                continue;
+            }
+            for (var call : current.getCallsFromSelf()) {
+                String targetOwner = call.getTargetOwner().getName();
+                String targetName = call.getTarget().getName();
+                if (CORE_AUTHZ.equals(targetOwner) && CORE_DECIDERS.contains(targetName)) {
+                    return true;
+                }
+                if (owner.getName().equals(targetOwner)) {
+                    owner.getMethods().stream()
+                            .filter(m -> m.getName().equals(targetName))
+                            .forEach(work::add);
+                }
+            }
+        }
+        return false;
     }
 
     private static final ArchCondition<JavaMethod> CALL_THE_SEAM_OR_BE_EXCLUDED =
