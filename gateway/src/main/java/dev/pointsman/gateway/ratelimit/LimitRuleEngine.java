@@ -787,6 +787,15 @@ public class LimitRuleEngine {
                 && scope.equals(dev.pointsman.gateway.core.store.Derivation.appScopeId(bundle.appId()).toString())) {
             return "app";
         }
+        // Arc D: a scope-counted counter whose scope carries none of the four legacy labels is
+        // an AUTHORED tree scope (or the platform root itself) - it is on the resolved path,
+        // because the resolver emits counters for path scopes only, so it ENFORCES under the
+        // generic label. Returning null here made track() drop the counter silently: a budget
+        // set at an authored scope was recorded and never applied - the lying-controls shape,
+        // one layer down, and the census's named deep-path blocker.
+        if (scope != null) {
+            return "scope";
+        }
         return null;
     }
 

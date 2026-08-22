@@ -210,6 +210,39 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
                 LimitAction.BLOCK, LimitAttribute.SCOPE, null);
     }
 
+    @Test
+    @DisplayName("ARC D: a rule at an AUTHORED tree scope on the path enforces - a scope the engine cannot label is still a scope")
+    void authoredDeepScopeRuleEnforces() {
+        // The deep-path blocker found by the Arc D census: levelOf() returned null for a scope
+        // that is not the org's, the app's, the platform's or the default key's - and a null
+        // level made track() drop the counter SILENTLY, unenforced. An authored scope (Arc A)
+        // is exactly such a scope, and a budget set there was recorded and never applied - the
+        // lying-controls shape, one layer down. RED before the fix: the third request sailed
+        // through the budget of two.
+        UUID deepScope = UUID.randomUUID();   // authored: derivable from NO bundle identifier
+        ScopePath deepPath = new ScopePath(List.of(
+                new dev.pointsman.gateway.core.scope.ScopeRef(deepScope,
+                        dev.pointsman.gateway.core.scope.ScopeRef.Kind.GROUP),
+                new dev.pointsman.gateway.core.scope.ScopeRef(orgScope,
+                        dev.pointsman.gateway.core.scope.ScopeRef.Kind.TENANT),
+                new dev.pointsman.gateway.core.scope.ScopeRef(Derivation.rootScopeId(),
+                        dev.pointsman.gateway.core.scope.ScopeRef.Kind.PLATFORM)));
+        when(snapshot.rulesAt(deepScope)).thenReturn(List.of(new LimitRule(
+                UUID.randomUUID(), deepScope, Map.of(), List.of(), LimitAmount.REQUESTS,
+                new BigDecimal("2"),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.BLOCK, LimitAttribute.SCOPE, null)));
+        LimitRuleEngine engine = engine(java.time.Clock.systemUTC());
+        IdentityBundle bundle = bundle(100, 10_000);
+
+        assertThat(engine.attempt(bundle, deepPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, deepPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundle, deepPath, 0, null).wouldRefuse())
+                .as("the deep budget must refuse the third request - it was silently dropped "
+                        + "before the levelOf fix")
+                .isEqualTo("rpm:scope");
+    }
+
     private LimitRule orgRule(String kind, LimitAmount amount, String budget) {
         return new LimitRule(Derivation.limitRuleId("org", kind, orgId), orgScope,
                 Map.of(), List.of(), amount, new BigDecimal(budget),
