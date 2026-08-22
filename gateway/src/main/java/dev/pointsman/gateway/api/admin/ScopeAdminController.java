@@ -80,18 +80,21 @@ public class ScopeAdminController {
     private final dev.pointsman.gateway.identity.ApiKeyRepository apiKeys;
     private final dev.pointsman.gateway.core.store.PolicyValueSnapshot policySnapshot;
     private final int maxDepthBelowTenant;
+    private final boolean treeDecides;
 
     public ScopeAdminController(CoreStore store, AdminAuditor auditor,
                                 dev.pointsman.gateway.identity.IdentityAdminService identityAdmin,
                                 dev.pointsman.gateway.identity.ApiKeyRepository apiKeys,
                                 dev.pointsman.gateway.core.store.PolicyValueSnapshot policySnapshot,
-                                @Value("${pointsman.scopes.max-depth-below-tenant:2}") int maxDepthBelowTenant) {
+                                @Value("${pointsman.scopes.max-depth-below-tenant:2}") int maxDepthBelowTenant,
+                                @Value("${pointsman.datapath.tree.enabled:false}") boolean treeDecides) {
         this.store = store;
         this.auditor = auditor;
         this.identityAdmin = identityAdmin;
         this.apiKeys = apiKeys;
         this.policySnapshot = policySnapshot;
         this.maxDepthBelowTenant = maxDepthBelowTenant;
+        this.treeDecides = treeDecides;
     }
 
     // -- wire shapes ---------------------------------------------------------------------
@@ -532,11 +535,11 @@ public class ScopeAdminController {
      * BINDING. Optional subject parameters fold a PRINCIPAL or CREDENTIAL row on the path
      * into the composition after the scope rows.
      *
-     * <p>{@code enforced_on_request_path} is FALSE and hardcoded: this preview is a pure
-     * function over stored rows, and the request path still decides from the four fixed
-     * levels - a preview that can be right while the live path does something else must say
-     * so on the wire, not just in a document. Arc D flips it when the data plane walks the
-     * path.
+     * <p>{@code enforced_on_request_path} reports the flip flag
+     * ({@code pointsman.datapath.tree.enabled}): while false, this preview is a pure function
+     * over stored rows that the request path does not read - a preview that can be right
+     * while the live path does something else must say so on the wire. When the flag is on,
+     * the request path composes exactly this, and the field says so.
      */
     @GetMapping("/{id}/policy/preview")
     public PolicyPreviewResponse previewPolicy(@PathVariable UUID id,
@@ -583,9 +586,12 @@ public class ScopeAdminController {
                     level.removed().stream().sorted().toList(),
                     level.binding()));
         }
+        // enforced_on_request_path stops being hardcoded the moment the interim ends: it now
+        // reports the flip flag itself (pointsman.datapath.tree.enabled), so the preview's
+        // honesty line and the request path cannot disagree about who decides.
         return new PolicyPreviewResponse(key.wireName(), effective.unrestricted(),
                 effective.unrestricted() ? null : effective.value().stream().sorted().toList(),
-                effective.conflictEmpty(), levels, false);
+                effective.conflictEmpty(), levels, treeDecides);
     }
 
     /** SCOPE-kind rows for the key along the path, root first; {@code excludeScope} lets the

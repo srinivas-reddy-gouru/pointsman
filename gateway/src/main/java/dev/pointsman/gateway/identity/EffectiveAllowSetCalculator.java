@@ -45,6 +45,11 @@ public class EffectiveAllowSetCalculator {
 
     private final boolean successorInheritsDefault;
 
+    /** The configured global default, for callers that resolve the per-key override themselves. */
+    public boolean successorInheritsDefault() {
+        return successorInheritsDefault;
+    }
+
     public EffectiveAllowSetCalculator(
             @Value("${pointsman.lifecycle.successor-inherits-allowlist:true}") boolean successorInheritsDefault) {
         this.successorInheritsDefault = successorInheritsDefault;
@@ -97,6 +102,23 @@ public class EffectiveAllowSetCalculator {
                 restricting.add(level.getKey());
             }
         }
+        return postProcess(aEff, restricting, snapshot, successorInherits);
+    }
+
+    /**
+     * The registry post-processing over an already-composed raw set (Arc D): the flip's
+     * tree-side decider composes the stored rows and hands the result here, so successor
+     * expansion and the lifecycle filter apply IDENTICALLY whichever side composed. One
+     * implementation, exposed twice - the same discipline as {@link #rawIntersection}.
+     * {@code raw == null} means unrestricted.
+     */
+    public EffectiveAllowSet computeFromRaw(Set<String> raw, Set<String> restrictingLabels,
+                                            RegistrySnapshot snapshot, boolean successorInherits) {
+        return postProcess(raw, new LinkedHashSet<>(restrictingLabels), snapshot, successorInherits);
+    }
+
+    private static EffectiveAllowSet postProcess(Set<String> aEff, Set<String> restricting,
+                                                 RegistrySnapshot snapshot, boolean successorInherits) {
         boolean unrestricted = aEff == null;
         boolean intersectionEmpty = !unrestricted && aEff.isEmpty();
         if (unrestricted) {

@@ -55,7 +55,11 @@ public record IdentityBundle(
         String routePreference,
         /** Non-null iff the key is the OLD half of a rotation: when its overlap window ends.
          *  Rides the bundle so the filter can warn the still-deployed client (V36). */
-        java.time.Instant rotationExpiresAt) {
+        java.time.Instant rotationExpiresAt,
+        /** The credential's scope (V26; Arc D): the stored anchor the flip loads the REAL path
+         *  from. Null on pre-flip L2-serialized bundles and anonymous identities - a null here
+         *  always degrades to the app/org derivation, never to an error. */
+        UUID scopeId) {
 
     public IdentityBundle {
         // Defensive: a level is never null — absent means Inherit (keeps L2-deserialized and
@@ -74,7 +78,8 @@ public record IdentityBundle(
                           String resolutionOnDenied, Boolean successorInheritsAllowlist) {
         this(keyId, active, orgId, appId, userId, keyLimits, userLimits, appLimits, orgLimits,
                 orgAllow, appAllow, userAllow, keyAllow, defaultModel,
-                resolutionUnknownModel, resolutionOnDenied, successorInheritsAllowlist, null, null, null);
+                resolutionUnknownModel, resolutionOnDenied, successorInheritsAllowlist,
+                null, null, null, null);
     }
 
     /** Pre-V36 shape (existing producers/tests): not the old half of any rotation. */
@@ -87,7 +92,21 @@ public record IdentityBundle(
         this(keyId, active, orgId, appId, userId, keyLimits, userLimits, appLimits, orgLimits,
                 orgAllow, appAllow, userAllow, keyAllow, defaultModel,
                 resolutionUnknownModel, resolutionOnDenied, successorInheritsAllowlist,
-                fallbackMode, routePreference, null);
+                fallbackMode, routePreference, null, null);
+    }
+
+    /** Pre-Arc-D shape (existing producers/tests): no credential scope on the bundle. */
+    public IdentityBundle(UUID keyId, boolean active, UUID orgId, UUID appId, UUID userId,
+                          Limits keyLimits, Limits userLimits, Limits appLimits, Limits orgLimits,
+                          AllowPolicy orgAllow, AllowPolicy appAllow, AllowPolicy userAllow,
+                          AllowPolicy keyAllow, String defaultModel, String resolutionUnknownModel,
+                          String resolutionOnDenied, Boolean successorInheritsAllowlist,
+                          String fallbackMode, String routePreference,
+                          java.time.Instant rotationExpiresAt) {
+        this(keyId, active, orgId, appId, userId, keyLimits, userLimits, appLimits, orgLimits,
+                orgAllow, appAllow, userAllow, keyAllow, defaultModel,
+                resolutionUnknownModel, resolutionOnDenied, successorInheritsAllowlist,
+                fallbackMode, routePreference, rotationExpiresAt, null);
     }
 
     /** Per-level limits; any field {@code null} = no limit at that level. (The per-level budget window

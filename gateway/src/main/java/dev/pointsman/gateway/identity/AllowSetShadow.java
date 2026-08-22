@@ -95,24 +95,41 @@ public class AllowSetShadow {
         }
     }
 
-    record Verdict(String outcome, String level, String columnSpelling, String rowSpelling) {
+    public record Verdict(String outcome, String level, String columnSpelling, String rowSpelling) {
         static Verdict agree() {
             return new Verdict("agree", null, null, null);
         }
     }
 
-    Verdict compare(IdentityBundle bundle, ScopePath path) {
+    /** The tree-side composition plus its per-level verdicts - PUBLIC because the flip's
+     *  decider composes exactly this (Arc D step 4): the shadow and the decider must be the
+     *  same composition or the shadow proved nothing about what flipped. Pure; ignores the
+     *  enabled flag. */
+    public record Composition(PolicyComposer.Effective effective, List<Verdict> verdicts) {
+        /** A projection gap somewhere on the path: the flip's fallback trigger. */
+        public boolean hasGap() {
+            return verdicts.stream().anyMatch(v -> "no_data".equals(v.outcome()));
+        }
+
+        Verdict worst() {
+            Verdict worst = Verdict.agree();
+            for (Verdict v : verdicts) {
+                worst = worse(worst, v);
+            }
+            return worst;
+        }
+    }
+
+    public Composition compose(IdentityBundle bundle, ScopePath path) {
         List<ScopeRef> rootFirst = new ArrayList<>(path.fromTargetToRoot());
         Collections.reverse(rootFirst);
 
-        // per-level verdicts first: they ARE the attribution, and the overall outcome is just
-        // the worst of them (error > disagree > no_data > agree)
-        Verdict worst = Verdict.agree();
+        List<Verdict> verdicts = new ArrayList<>();
         List<PolicyValue> chain = new ArrayList<>();
         for (ScopeRef ref : rootFirst) {
             PolicyValue scopeRow = rowAt(ref.id(), PolicySubject.SCOPE, null);
             AllowPolicy column = columnForScope(bundle, ref);
-            worst = worse(worst, levelVerdict(levelName(ref), column, scopeRow));
+            verdicts.add(levelVerdict(levelName(ref), column, scopeRow));
             if (scopeRow != null) {
                 chain.add(scopeRow);
             }
@@ -130,7 +147,7 @@ public class AllowSetShadow {
             }
         } else {
             PolicyValue credentialRow = credentialRowOn(rootFirst, bundle.keyId());
-            worst = worse(worst, levelVerdict("key", bundle.keyAllow(), credentialRow));
+            verdicts.add(levelVerdict("key", bundle.keyAllow(), credentialRow));
             if (credentialRow != null) {
                 chain.add(credentialRow);
             }
@@ -142,14 +159,19 @@ public class AllowSetShadow {
             chain.add(new PolicyValue(UUID.randomUUID(), rootFirst.get(rootFirst.size() - 1).id(),
                     PolicySubject.PRINCIPAL, bundle.userId(), PolicyKey.ALLOWED_MODELS, models));
         }
+        return new Composition(PolicyComposer.intersect(chain), List.copyOf(verdicts));
+    }
 
+    Verdict compare(IdentityBundle bundle, ScopePath path) {
+        Composition composition = compose(bundle, path);
+        Verdict worst = composition.worst();
         if (!"agree".equals(worst.outcome())) {
             return worst;
         }
         // per-level agreement should imply composed agreement; comparing the composed sets
         // anyway is the pin against this class's own blind spots
         Set<String> left = EffectiveAllowSetCalculator.rawIntersection(bundle);
-        PolicyComposer.Effective right = PolicyComposer.intersect(chain);
+        PolicyComposer.Effective right = composition.effective();
         boolean same = left == null ? right.unrestricted()
                 : !right.unrestricted() && left.equals(right.value());
         return same ? Verdict.agree()

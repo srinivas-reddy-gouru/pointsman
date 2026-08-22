@@ -224,7 +224,10 @@ public class IdentityResolver {
                 key.getSuccessorInheritsAllowlist(),
                 key.getFallbackMode(), key.getRoutePreference(),
                 // V36: only a ROTATION window warns - a user-set expiry has no forgotten deployment
-                key.getRotatedTo() != null ? key.getExpiresAt() : null);
+                key.getRotatedTo() != null ? key.getExpiresAt() : null,
+                // Arc D: the credential's stored scope (V26) rides the bundle so the flip can
+                // load the REAL path; the entity is in hand, so this is free
+                key.getScopeId());
     }
 
     /** A referenced parent (non-null id) must exist and be ACTIVE; an absent (null id) parent is fine. */

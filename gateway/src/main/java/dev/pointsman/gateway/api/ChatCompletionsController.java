@@ -130,6 +130,8 @@ public class ChatCompletionsController {
     // ── Pipeline Spine ① (S2/S3) ──
     private final dev.pointsman.gateway.identity.EffectiveAllowSetCalculator allowSetCalculator;
     private final dev.pointsman.gateway.identity.AllowSetShadow allowSetShadow;
+    private final org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.core.store.CoreStore> coreStore;
+    private final boolean treeDecides;
     private final dev.pointsman.gateway.observability.CachePricingObserver cachePricingObserver;
     private final dev.pointsman.gateway.routing.RequirementsExtractor requirementsExtractor;
     private final io.micrometer.core.instrument.MeterRegistry meters;
@@ -160,6 +162,8 @@ public class ChatCompletionsController {
                                      dev.pointsman.gateway.observability.GatewayTracing tracing,
                                      dev.pointsman.gateway.identity.EffectiveAllowSetCalculator allowSetCalculator,
                                      dev.pointsman.gateway.identity.AllowSetShadow allowSetShadow,
+                                     org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.core.store.CoreStore> coreStore,
+                                     @Value("${pointsman.datapath.tree.enabled:false}") boolean treeDecides,
                                      dev.pointsman.gateway.observability.CachePricingObserver cachePricingObserver,
                                      dev.pointsman.gateway.routing.RequirementsExtractor requirementsExtractor,
                                      io.micrometer.core.instrument.MeterRegistry meters,
@@ -190,6 +194,8 @@ public class ChatCompletionsController {
         this.tracing               = tracing;
         this.allowSetCalculator    = allowSetCalculator;
         this.allowSetShadow        = allowSetShadow;
+        this.coreStore             = coreStore;
+        this.treeDecides           = treeDecides;
         this.cachePricingObserver  = cachePricingObserver;
         this.requirementsExtractor = requirementsExtractor;
         this.meters                = meters;
@@ -250,7 +256,13 @@ public class ChatCompletionsController {
         dev.pointsman.gateway.core.shadow.ScopePathShadow.Derived derived =
                 dev.pointsman.gateway.core.shadow.ScopePathShadow.observe(meters,
                         bundle == null ? null : bundle.appId(), bundle == null ? null : bundle.orgId());
-        final dev.pointsman.gateway.core.scope.ScopePath scopePath = derived == null ? null : derived.path();
+        // Arc D step 4, the flip's PATH half: with the flag on, the request's path is LOADED
+        // from the credential's stored scope (V26) - the only way an AUTHORED deep scope can
+        // appear on live traffic - and the derivation stays as the counted fallback: an
+        // unprojected scope or a pre-flip L2 bundle degrades to today's derivation, never to
+        // an error, and the counter says how often (the flip doctrine: counted, not silent).
+        final dev.pointsman.gateway.core.scope.ScopePath scopePath =
+                resolveRequestPath(bundle, derived);
         IdentityBundle chain = bundle != null
                 ? bundle : IdentityBundle.allInherit(null, true, IdentityBundle.Limits.NONE);
         // Arc D step 3: the tree-side composition beside the four-level intersection - counts
@@ -294,7 +306,7 @@ public class ChatCompletionsController {
         ResolvedStages stages = tracing.in("resolve", span -> {
             dev.pointsman.gateway.observability.GatewayTracing.tag(span, "gen_ai.request.model", intake.model());
             RegistrySnapshot snapshot = modelRegistry.snapshot();
-            EffectiveAllowSet allowSet = allowSetCalculator.compute(chain, snapshot);
+            EffectiveAllowSet allowSet = effectiveAllowSet(chain, scopePath, snapshot);
             dev.pointsman.gateway.observability.GatewayTracing.event(span, "allowset.computed",
                     "pointsman.allowset.size", Integer.toString(allowSet.size()));
             if (allowSet.isEmpty()) {
@@ -1061,6 +1073,91 @@ public class ChatCompletionsController {
             case ResolutionOutcome.RouteSet rs -> rs.eligible().size();
             default -> 0;
         };
+    }
+
+    /**
+     * Arc D step 4, the flip's PATH half. Flag off: the derivation, exactly as before. Flag
+     * on: load the stored path from the credential's scope (V26) - two queries, and the only
+     * way an authored deep scope reaches live traffic - with the derivation as the COUNTED
+     * fallback: null scope (pre-flip L2 bundle, anonymous), unprojected scope row, or a load
+     * error each degrade to the derivation under their own reason tag. Counted, never silent -
+     * the flip doctrine, and step 5's delete is gated on this counter reading zero.
+     */
+    private dev.pointsman.gateway.core.scope.ScopePath resolveRequestPath(
+            IdentityBundle bundle,
+            dev.pointsman.gateway.core.shadow.ScopePathShadow.Derived derived) {
+        dev.pointsman.gateway.core.scope.ScopePath derivedPath = derived == null ? null : derived.path();
+        if (!treeDecides || bundle == null) {
+            return derivedPath;
+        }
+        if (bundle.scopeId() == null) {
+            countPathFallback("no_stored_scope");
+            return derivedPath;
+        }
+        try {
+            dev.pointsman.gateway.core.store.CoreStore store = coreStore.getIfAvailable();
+            if (store == null) {
+                countPathFallback("no_store");
+                return derivedPath;
+            }
+            var loaded = store.loadCredentialPath(bundle.scopeId(), bundle.appId(), bundle.orgId());
+            if (loaded.isEmpty()) {
+                countPathFallback("unprojected_scope");
+                return derivedPath;
+            }
+            io.micrometer.core.instrument.Counter.builder("pointsman.datapath.tree.decided")
+                    .tag("source", "stored").register(meters).increment();
+            return loaded.get().path();
+        } catch (RuntimeException e) {
+            countPathFallback("error");
+            return derivedPath;
+        }
+    }
+
+    private void countPathFallback(String reason) {
+        io.micrometer.core.instrument.Counter.builder("pointsman.datapath.tree.fallback")
+                .tag("reason", reason).register(meters).increment();
+    }
+
+    /**
+     * Arc D step 4, the flip's ALLOW half. Flag off: the four-level calculator, exactly as
+     * before. Flag on: the TREE composes - the same composition the shadow compared
+     * (AllowSetShadow.compose; the shadow and the decider must be one composition or the
+     * shadow proved nothing) - and the calculator's own post-processing applies to the result
+     * (computeFromRaw: one successor expansion, one lifecycle filter, whichever side
+     * composed). A projection gap on the path falls back to the calculator, counted per the
+     * gapped level - absent data degrades to the old answer, never to a wrong one.
+     */
+    private EffectiveAllowSet effectiveAllowSet(IdentityBundle chain,
+            dev.pointsman.gateway.core.scope.ScopePath scopePath, RegistrySnapshot snapshot) {
+        if (!treeDecides || scopePath == null) {
+            return allowSetCalculator.compute(chain, snapshot);
+        }
+        try {
+            var composition = allowSetShadow.compose(chain, scopePath);
+            if (composition.hasGap()) {
+                io.micrometer.core.instrument.Counter.builder("pointsman.datapath.tree.fallback")
+                        .tag("reason", "policy_gap").register(meters).increment();
+                return allowSetCalculator.compute(chain, snapshot);
+            }
+            io.micrometer.core.instrument.Counter.builder("pointsman.datapath.tree.decided")
+                    .tag("source", "tree_policy").register(meters).increment();
+            boolean inherits = chain.successorInheritsAllowlist() != null
+                    ? chain.successorInheritsAllowlist() : successorInheritsDefault();
+            var effective = composition.effective();
+            return allowSetCalculator.computeFromRaw(
+                    effective.unrestricted() ? null : effective.value(),
+                    effective.unrestricted() ? java.util.Set.of() : java.util.Set.of("tree"),
+                    snapshot, inherits);
+        } catch (RuntimeException e) {
+            io.micrometer.core.instrument.Counter.builder("pointsman.datapath.tree.fallback")
+                    .tag("reason", "error").register(meters).increment();
+            return allowSetCalculator.compute(chain, snapshot);
+        }
+    }
+
+    private boolean successorInheritsDefault() {
+        return allowSetCalculator.successorInheritsDefault();
     }
 
     private static String cacheScope(IdentityBundle bundle) {
