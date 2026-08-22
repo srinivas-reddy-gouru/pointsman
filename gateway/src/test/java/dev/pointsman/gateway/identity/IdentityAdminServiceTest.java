@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -527,5 +528,90 @@ class IdentityAdminServiceTest {
         assertThat(write.warnings())
                 .as("a RETIRED grant with no stand-in is inert at runtime and must say so")
                 .anySatisfy(w -> assertThat(w).contains("retired").contains("m-gone"));
+    }
+
+    // ── Arc D step 2: allow-list writes dual-write their policy_value row ───────
+
+    @Autowired dev.pointsman.gateway.core.store.PolicyValueRepository policyValues;
+
+    /** The dual-write listener is inert in this slice (no CoreProjector bean), so the scope
+     *  rows the production listener writes at org creation are seeded here - policy_value's
+     *  FK needs them, and the projector's scope-exists guard correctly skips without them. */
+    private void seedOrgScope(UUID orgId) {
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(dataSource);
+        UUID root = dev.pointsman.gateway.core.store.Derivation.rootScopeId();
+        UUID orgScope = dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId);
+        // entity-built schema (create-drop, no Flyway): no column defaults, so status and
+        // created_at are supplied explicitly
+        jdbc.update("insert into scopes (id, parent_id, kind, name, slug, path, depth, status, "
+                + "created_at) values (?, null, 'PLATFORM', 'Platform', 'platform', ?, 0, "
+                + "'ACTIVE', now()) on conflict (id) do nothing", root, root.toString());
+        jdbc.update("insert into scopes (id, parent_id, kind, name, slug, path, depth, status, "
+                + "created_at) values (?, ?, 'TENANT', 'Org', ?, ?, 1, 'ACTIVE', now()) "
+                + "on conflict (id) do nothing",
+                orgScope, root, "org-" + orgId.toString().substring(0, 8),
+                root + "/" + orgScope);
+    }
+
+    @Test
+    void anAllowPolicyWriteLandsInBothRepresentations() {
+        // M-ALLOW-DUALWRITE-DROPPED's pin. The row id is V39's deterministic id, so the
+        // migration and this hook write THE SAME ROW - coverage is a property, not timing.
+        Organization org = admin.createOrganization("dual-write-org", LimitSpec.NONE);
+        seedOrgScope(org.getId());
+        UUID scopeRowId = dev.pointsman.gateway.core.store.Derivation.allowPolicyScopeRowId(
+                dev.pointsman.gateway.core.store.Derivation.orgScopeId(org.getId()));
+
+        // Assertions read the DATABASE via JDBC, not the repository: the projector writes
+        // with raw JDBC, and JPA's first-level cache would happily show a stale entity for
+        // the rewrite below - the known JPA-buffer gotcha, dodged rather than fought.
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(dataSource);
+        admin.updateAllowPolicy(IdentityAdminService.Level.ORG, org.getId(),
+                AllowPolicyKind.EXPLICIT, List.of("m-b", "m-a"));
+        assertThat(jdbc.queryForObject(
+                "select subject_kind from policy_value where id = ?", String.class, scopeRowId))
+                .isEqualTo("SCOPE");
+        assertThat(jdbc.queryForObject(
+                "select \"value\" from policy_value where id = ?", String.class, scopeRowId))
+                .isEqualTo("[\"m-a\",\"m-b\"]");
+
+        // A rewrite replaces in place; INHERIT is absence, not an empty row.
+        admin.updateAllowPolicy(IdentityAdminService.Level.ORG, org.getId(),
+                AllowPolicyKind.EXPLICIT, List.of("m-a"));
+        assertThat(jdbc.queryForObject(
+                "select \"value\" from policy_value where id = ?", String.class, scopeRowId))
+                .isEqualTo("[\"m-a\"]");
+        admin.updateAllowPolicy(IdentityAdminService.Level.ORG, org.getId(),
+                AllowPolicyKind.INHERIT, null);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from policy_value where id = ?", Integer.class, scopeRowId))
+                .as("INHERIT is no opinion - the projected row is deleted, never emptied")
+                .isZero();
+    }
+
+    @Test
+    void anIssuedKeysAllowListProjectsAsItsCredentialRow() {
+        Organization org = admin.createOrganization("key-allow-org", LimitSpec.NONE);
+        seedOrgScope(org.getId());
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, org.getId(), null,
+                List.of("m-b", "m-a"), null, KeyKind.SERVICE, null));
+        var row = policyValues.findById(
+                dev.pointsman.gateway.core.store.Derivation.allowPolicyCredentialRowId(
+                        issued.key().getId())).orElseThrow().toDomain();
+        assertThat(row.subjectKind())
+                .isEqualTo(dev.pointsman.gateway.core.policy.PolicySubject.CREDENTIAL);
+        assertThat(row.subjectId()).isEqualTo(issued.key().getId());
+        assertThat(row.scopeId()).isEqualTo(
+                dev.pointsman.gateway.core.store.Derivation.orgScopeId(org.getId()));
+        assertThat(row.value()).containsExactlyInAnyOrder("m-a", "m-b");
+
+        // The user level does NOT dual-write - the honest interim, pinned at the hook too.
+        User user = admin.createUser(org.getId(), null, "interim@t.io", LimitSpec.NONE);
+        admin.updateAllowPolicy(IdentityAdminService.Level.USER, user.getId(),
+                AllowPolicyKind.EXPLICIT, List.of("m-a"));
+        assertThat(policyValues.findAll().stream()
+                .map(dev.pointsman.gateway.core.store.PolicyValueEntity::toDomain)
+                .filter(p -> p.subjectKind() == dev.pointsman.gateway.core.policy.PolicySubject.PRINCIPAL))
+                .as("no PRINCIPAL rows until users are principals").isEmpty();
     }
 }

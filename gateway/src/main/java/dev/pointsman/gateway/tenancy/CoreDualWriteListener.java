@@ -114,12 +114,17 @@ public class CoreDualWriteListener {
         }
         if (entity instanceof Organization org) {
             projector.removeLimitRules("org", org.getId());
+            projector.removeScopeAllow(
+                    dev.pointsman.gateway.core.store.Derivation.orgScopeId(org.getId()));
         } else if (entity instanceof App app) {
             projector.removeLimitRules("app", app.getId());
+            projector.removeScopeAllow(
+                    dev.pointsman.gateway.core.store.Derivation.appScopeId(app.getId()));
         } else if (entity instanceof User user) {
             projector.removeLimitRules("user", user.getId());
         } else if (entity instanceof ApiKey key) {
             projector.removeLimitRules("key", key.getId());
+            projector.removeKeyAllow(key.getId());
         }
     }
 

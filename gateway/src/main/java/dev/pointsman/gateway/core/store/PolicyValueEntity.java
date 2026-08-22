@@ -101,7 +101,11 @@ public class PolicyValueEntity {
         return createdBy;
     }
 
-    private static String writeValue(Set<String> value) {
+    /** Package-visible ON PURPOSE: CoreProjector's dual-write (Arc D step 2) must produce the
+     *  byte-identical spelling this entity stores, and one function is how two writers stay one
+     *  spelling - the M-V39-SPELLING-AGREES discipline, enforced by sharing rather than by
+     *  restating. */
+    static String writeValue(Set<String> value) {
         try {
             return JSON.writeValueAsString(new TreeSet<>(value));
         } catch (JsonProcessingException e) {

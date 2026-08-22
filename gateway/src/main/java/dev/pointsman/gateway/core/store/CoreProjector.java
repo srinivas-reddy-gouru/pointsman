@@ -207,6 +207,61 @@ public class CoreProjector {
                 rpm, tpm, budget, null);
     }
 
+    // ── allow-lists as policy_value rows (Arc D step 2: dual-write) ────────────────────────
+
+    /**
+     * One level's allow-list writes as its policy_value row alongside the column. INHERIT (or
+     * an empty set) projects as ABSENCE - the row is deleted, because absence is "no opinion",
+     * the composition identity; EXPLICIT upserts exactly V39's row: same deterministic id
+     * ({@link Derivation#allowPolicyScopeRowId}), same sorted-compact spelling (shared with
+     * {@link PolicyValueEntity#writeValue} - one function, not two spellings). The USER level
+     * has NO projector here ON PURPOSE: the honest interim (V39's header) keeps users out of
+     * the principals id space until the users projection lands.
+     *
+     * <p>Column names are quoted because KEY and VALUE are H2 reserved words and this JDBC
+     * runs against both engines (H2 fast suite builds the table from the entity's quoted
+     * columns; Postgres's unquoted DDL folds to the same lowercase names).
+     */
+    public void projectScopeAllow(UUID scopeId, java.util.List<String> allowedModels) {
+        UUID id = Derivation.allowPolicyScopeRowId(scopeId);
+        jdbc.update("delete from policy_value where id = ?", id);
+        if (allowedModels == null || allowedModels.isEmpty() || !scopeExists(scopeId)) {
+            return;
+        }
+        jdbc.update("insert into policy_value (id, scope_id, subject_kind, subject_id, "
+                        + "\"key\", \"value\", created_at) "
+                        + "values (?, ?, 'SCOPE', null, 'allowed_models', ?, now())",
+                id, scopeId, PolicyValueEntity.writeValue(new java.util.TreeSet<>(allowedModels)));
+    }
+
+    /** A key's allow-list becomes a CREDENTIAL row at the key's own scope (V26; recomputed
+     *  where the column is null - the projectKeyLimits fallback). */
+    public void projectKeyAllow(UUID keyId, UUID scopeId, UUID appId, UUID orgId,
+                                java.util.List<String> allowedModels) {
+        UUID id = Derivation.allowPolicyCredentialRowId(keyId);
+        jdbc.update("delete from policy_value where id = ?", id);
+        UUID scope = scopeId != null ? scopeId : Derivation.credentialScopeId(appId, orgId);
+        if (allowedModels == null || allowedModels.isEmpty() || !scopeExists(scope)) {
+            return;
+        }
+        jdbc.update("insert into policy_value (id, scope_id, subject_kind, subject_id, "
+                        + "\"key\", \"value\", created_at) "
+                        + "values (?, ?, 'CREDENTIAL', ?, 'allowed_models', ?, now())",
+                id, scope, keyId,
+                PolicyValueEntity.writeValue(new java.util.TreeSet<>(allowedModels)));
+    }
+
+    /** A removed entity takes its projected allow-list with it. */
+    public void removeScopeAllow(UUID scopeId) {
+        jdbc.update("delete from policy_value where id = ?",
+                Derivation.allowPolicyScopeRowId(scopeId));
+    }
+
+    public void removeKeyAllow(UUID keyId) {
+        jdbc.update("delete from policy_value where id = ?",
+                Derivation.allowPolicyCredentialRowId(keyId));
+    }
+
     /** A removed entity takes its limit rules with it - no orphan governs deleted identity. */
     public void removeLimitRules(String level, UUID rowId) {
         for (String kind : new String[]{"rpm", "tpm", "budget"}) {

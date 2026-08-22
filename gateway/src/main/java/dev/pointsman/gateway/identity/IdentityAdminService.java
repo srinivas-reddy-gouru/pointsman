@@ -150,6 +150,9 @@ public class IdentityAdminService {
                 .map(e -> e.toDomain().budget()).orElse(null);
         ruleWriter.projectKeyLimits(fresh.getId(), fresh.getScopeId(), fresh.getAppId(),
                 fresh.getOrgId(), rpm, tpm, budget);
+        // the rotated key inherits the old key's allow-list; its policy row follows it
+        ruleWriter.projectKeyAllow(fresh.getId(), fresh.getScopeId(), fresh.getAppId(),
+                fresh.getOrgId(), fresh.getAllowedModels());
     }
 
     private java.math.BigDecimal ruleDecimalOf(String level, String kind, UUID rowId) {
@@ -618,6 +621,8 @@ public class IdentityAdminService {
         apiKeys.save(key);
         ruleWriter.projectKeyLimits(key.getId(), key.getScopeId(), key.getAppId(), key.getOrgId(),
                 o.rpm(), o.tpm(), o.budget());
+        ruleWriter.projectKeyAllow(key.getId(), key.getScopeId(), key.getAppId(), key.getOrgId(),
+                key.getAllowedModels());
         reloadRulesAfterCommit();
         auditor.record("key.issue", "API_KEY", key.getId(), detail("label", spec.label(),
                 "key_prefix", gen.keyPrefix(), "org_id", str(orgId), "app_id", str(appId),
@@ -837,6 +842,8 @@ public class IdentityAdminService {
                 org.setAllowPolicy(kind);
                 org.setAllowedModels(stored);
                 organizations.save(org);
+                ruleWriter.projectScopeAllow(
+                        dev.pointsman.gateway.core.store.Derivation.orgScopeId(id), stored);
                 invalidateAfterCommit(apiKeys.findKeyHashesByOrgId(id));
                 List<String> warnings = policyWarnings("org", stored,
                         AllowPolicy.of(kind, stored), AllowPolicy.inherit(),
@@ -850,6 +857,8 @@ public class IdentityAdminService {
                 app.setAllowPolicy(kind);
                 app.setAllowedModels(stored);
                 apps.save(app);
+                ruleWriter.projectScopeAllow(
+                        dev.pointsman.gateway.core.store.Derivation.appScopeId(id), stored);
                 invalidateAfterCommit(apiKeys.findKeyHashesByAppId(id));
                 List<String> warnings = policyWarnings("app", stored,
                         orgAllowOf(app.getOrgId()), AllowPolicy.of(kind, stored),
@@ -862,6 +871,10 @@ public class IdentityAdminService {
                 user.setAllowPolicy(kind);
                 user.setAllowedModels(stored);
                 users.save(user);
+                // NO policy_value projection for the user level ON PURPOSE - the Arc D
+                // honest interim: a per-user row is a PRINCIPAL subject, PRINCIPAL means
+                // principals.id, and users are not principals yet. The shadow reads this
+                // level from the row; the stored rows arrive with the users projection.
                 invalidateAfterCommit(apiKeys.findKeyHashesByUserId(id));
                 List<String> warnings = policyWarnings("user", stored,
                         orgAllowOf(user.getOrgId()), appAllowOf(user.getAppId()),
@@ -874,6 +887,8 @@ public class IdentityAdminService {
                 key.setAllowPolicy(kind);
                 key.setAllowedModels(stored);
                 apiKeys.save(key);
+                ruleWriter.projectKeyAllow(key.getId(), key.getScopeId(), key.getAppId(),
+                        key.getOrgId(), stored);
                 invalidateAfterCommit(List.of(key.getKeyHash()));
                 List<String> warnings = policyWarnings("key", stored,
                         orgAllowOf(key.getOrgId()), appAllowOf(key.getAppId()),
