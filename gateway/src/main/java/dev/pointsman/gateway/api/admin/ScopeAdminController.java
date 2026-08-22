@@ -236,12 +236,23 @@ public class ScopeAdminController {
         }
 
         Actor actor = requireActor();
+        // AdminException rather than AccessDeniedException: the global handler flattens the
+        // latter to a bare "Access denied" (right for the filter chain, which must not explain
+        // itself). A delegation refusal is a teaching surface - the words must reach the wire.
         if (!Authz.mayGrant(actor.principal(), actor.grants(), targetPath, role, Instant.now())) {
-            throw new AccessDeniedException("Access denied: you may grant only a role at or below "
+            throw new AdminException(HttpStatus.FORBIDDEN, "permission_error",
+                    "Access denied: you may grant only a role at or below "
                     + "your own strongest role at this scope, and only at a scope on your own path");
         }
-        UUID grantId = store.createGrant(request.principalId(), id, role, "DIRECT",
-                request.expiresAt(), actor.principal().id(), Instant.now());
+        UUID grantId;
+        try {
+            grantId = store.createGrant(request.principalId(), id, role, "DIRECT",
+                    request.expiresAt(), actor.principal().id(), Instant.now());
+        } catch (IllegalStateException duplicate) {
+            // the store's duplicate refusal is a client conflict, not an upstream failure
+            throw new AdminException(HttpStatus.CONFLICT, "invalid_request_error",
+                    duplicate.getMessage());
+        }
         auditor.record("grant.create", "SCOPE", id,
                 java.util.Map.of("principal_id", request.principalId().toString(), "role", role.name()));
         CoreStore.GrantRow row = store.findGrant(grantId).orElseThrow();
@@ -259,8 +270,8 @@ public class ScopeAdminController {
                 .orElseThrow(() -> AdminException.notFound("the grant's scope no longer exists"));
         Actor actor = requireActor();
         if (!Authz.mayGrant(actor.principal(), actor.grants(), path, row.role(), Instant.now())) {
-            throw new AccessDeniedException("Access denied: revoking a role requires the same "
-                    + "standing as granting it");
+            throw new AdminException(HttpStatus.FORBIDDEN, "permission_error",
+                    "Access denied: revoking a role requires the same standing as granting it");
         }
         store.revokeGrant(grantId, Instant.now());
         auditor.record("grant.revoke", "SCOPE", row.scopeId(),
@@ -376,8 +387,9 @@ public class ScopeAdminController {
             throw new AccessDeniedException("Access denied");
         }
         PrincipalRef principal = store.findPrincipal(p.getAccountId())
-                .orElseThrow(() -> new AccessDeniedException("Access denied: this account has no "
-                        + "projected principal, so the scope tree cannot answer for it"));
+                .orElseThrow(() -> new AdminException(HttpStatus.FORBIDDEN, "permission_error",
+                        "Access denied: this account has no projected principal, so the scope "
+                        + "tree cannot answer for it"));
         return new Actor(principal, store.aliveGrantsFor(principal.id(), Instant.now()));
     }
 

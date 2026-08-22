@@ -178,6 +178,20 @@ class ScopeTreeApiTest {
         assertThat(escalation.getStatusCode())
                 .as("an ADMIN granting OWNER must be refused; body: %s", escalation.getBody())
                 .isEqualTo(HttpStatus.FORBIDDEN);
+        // The refusal's WORDS must reach the wire: the global handler flattens
+        // AccessDeniedException to a bare "Access denied", so the controller throws
+        // AdminException instead. The live demo prints this message verbatim.
+        assertThat(escalation.getBody().toString())
+                .as("the delegation refusal must explain itself, not flatten to 'Access denied'")
+                .contains("at or below");
+
+        // A duplicate grant is a client conflict (409), not an upstream failure (502): the
+        // store's IllegalStateException is translated at the door with its message intact.
+        ResponseEntity<Map> duplicate = operator().postForEntity(url("/admin/scopes/" + root + "/grants"),
+                Map.of("principal_id", rajId, "role", "ADMIN"), Map.class);
+        assertThat(duplicate.getStatusCode().value())
+                .as("body: %s", duplicate.getBody()).isEqualTo(409);
+        assertThat(duplicate.getBody().toString()).contains("alive grant already exists");
 
         // And design 1.3 at the write: a platform principal granted INSIDE a tenant would be a
         // grant the wall nullifies on every decision - refused at the door, naming both sides.
