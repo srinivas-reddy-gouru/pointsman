@@ -5,6 +5,10 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import dev.pointsman.gateway.core.authz.Authz;
 import dev.pointsman.gateway.core.grant.Grant;
 import dev.pointsman.gateway.core.grant.Role;
+import dev.pointsman.gateway.core.policy.PolicyComposer;
+import dev.pointsman.gateway.core.policy.PolicyKey;
+import dev.pointsman.gateway.core.policy.PolicySubject;
+import dev.pointsman.gateway.core.policy.PolicyValue;
 import dev.pointsman.gateway.core.principal.PrincipalRef;
 import dev.pointsman.gateway.core.scope.ScopePath;
 import dev.pointsman.gateway.core.scope.ScopeRef;
@@ -27,12 +31,14 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -71,14 +77,17 @@ public class ScopeAdminController {
     private final CoreStore store;
     private final AdminAuditor auditor;
     private final dev.pointsman.gateway.identity.IdentityAdminService identityAdmin;
+    private final dev.pointsman.gateway.identity.ApiKeyRepository apiKeys;
     private final int maxDepthBelowTenant;
 
     public ScopeAdminController(CoreStore store, AdminAuditor auditor,
                                 dev.pointsman.gateway.identity.IdentityAdminService identityAdmin,
+                                dev.pointsman.gateway.identity.ApiKeyRepository apiKeys,
                                 @Value("${pointsman.scopes.max-depth-below-tenant:2}") int maxDepthBelowTenant) {
         this.store = store;
         this.auditor = auditor;
         this.identityAdmin = identityAdmin;
+        this.apiKeys = apiKeys;
         this.maxDepthBelowTenant = maxDepthBelowTenant;
     }
 
@@ -370,6 +379,252 @@ public class ScopeAdminController {
                     details == null ? -1 : details.depth(), rows));
         }
         return new PreviewResponse(levels, List.copyOf(binding.values()));
+    }
+
+    // -- policy values (Arc B) ------------------------------------------------------------
+
+    public record CreatePolicyRequest(@JsonProperty("subject_kind") String subjectKind,
+                                      @JsonProperty("subject_id") UUID subjectId,
+                                      String key,
+                                      List<String> value) { }
+
+    public record PolicyResponse(UUID id,
+                                 @JsonProperty("scope_id") UUID scopeId,
+                                 @JsonProperty("subject_kind") String subjectKind,
+                                 @JsonProperty("subject_id") UUID subjectId,
+                                 String key,
+                                 List<String> value,
+                                 @JsonProperty("created_at") java.time.Instant createdAt) {
+        static PolicyResponse from(CoreStore.PolicyRow row) {
+            return new PolicyResponse(row.policy().id(), row.policy().scopeId(),
+                    row.policy().subjectKind().wireName(), row.policy().subjectId(),
+                    row.policy().key().wireName(),
+                    row.policy().value().stream().sorted().toList(), row.createdAt());
+        }
+    }
+
+    /**
+     * The policy write door (Arc B). Everything the door refuses, it refuses BY NAME:
+     *
+     * <ul>
+     *   <li>an unknown key or subject kind - closed vocabularies, the refusal lists them;</li>
+     *   <li>a PRINCIPAL subject id with no {@code principals} row, or a CREDENTIAL subject id
+     *       with no {@code api_keys} row - the write-door half of the one-id-space pin: the
+     *       column cannot carry a foreign key (one column, two referents), so the door checks
+     *       what a constraint cannot, and the pin catches writers that bypass the door;</li>
+     *   <li>entries the path's composed SCOPE policy already excludes - the restrict-only
+     *       clamp, limits precedent: under INTERSECT such entries would be stored and never
+     *       effective, a control that looks set and does nothing, so the door refuses them
+     *       naming the excluding composition rather than storing the lie;</li>
+     *   <li>a duplicate (scope, subject, key) - an edit is delete-then-create (409).</li>
+     * </ul>
+     */
+    @PostMapping("/{id}/policy")
+    @ResponseStatus(HttpStatus.CREATED)
+    public PolicyResponse createPolicy(@PathVariable UUID id,
+                                       @Valid @RequestBody CreatePolicyRequest request) {
+        Actor actor = requireActorAtScope(id, Role.ADMIN);
+        ScopePath path = store.loadPath(id)
+                .orElseThrow(() -> AdminException.notFound("unknown scope " + id));
+
+        PolicyKey key = parseWire(() -> PolicyKey.fromWire(request.key()));
+        PolicySubject subjectKind = parseWire(() -> PolicySubject.fromWire(request.subjectKind()));
+        Set<String> value = request.value() == null ? Set.of() : Set.copyOf(request.value());
+
+        PolicyValue proposed;
+        try {
+            proposed = new PolicyValue(UUID.randomUUID(), id, subjectKind,
+                    request.subjectId(), key, value);
+        } catch (IllegalArgumentException invalid) {
+            throw new AdminException(HttpStatus.BAD_REQUEST, "invalid_request_error",
+                    invalid.getMessage());
+        }
+
+        // the write-door half of the one-id-space pin
+        if (subjectKind == PolicySubject.PRINCIPAL
+                && store.findPrincipal(proposed.subjectId()).isEmpty()) {
+            throw new AdminException(HttpStatus.BAD_REQUEST, "invalid_request_error",
+                    "subject_id " + proposed.subjectId() + " is not a principals row - a "
+                    + "PRINCIPAL policy names the same id space grants use, and an id outside "
+                    + "it would be stored and never match anyone");
+        }
+        if (subjectKind == PolicySubject.CREDENTIAL
+                && apiKeys.findById(proposed.subjectId()).isEmpty()) {
+            throw new AdminException(HttpStatus.BAD_REQUEST, "invalid_request_error",
+                    "subject_id " + proposed.subjectId() + " is not an api_keys row - a "
+                    + "CREDENTIAL policy names a stored credential, and an id outside that "
+                    + "space would be stored and never match any key");
+        }
+
+        // The restrict-only clamp. A SCOPE row is measured against its STRICT ancestors'
+        // composition; a subject row also composes with the target's own SCOPE row, so it is
+        // measured against the full path's. Entries outside that composition would be inert.
+        List<PolicyValue> scopeRowsRootFirst = scopePolicyRootFirst(path, key,
+                subjectKind == PolicySubject.SCOPE ? id : null);
+        PolicyComposer.Effective above = PolicyComposer.intersect(scopeRowsRootFirst);
+        if (!above.unrestricted()) {
+            Set<String> inert = new java.util.TreeSet<>(proposed.value());
+            inert.removeAll(above.value());
+            if (!inert.isEmpty()) {
+                throw new AdminException(HttpStatus.BAD_REQUEST, "invalid_request_error",
+                        "entries " + inert + " are excluded by the composed " + key.wireName()
+                        + " policy above this scope (restricting scopes: " + above.restricting()
+                        + ") - under INTERSECT they would be stored and never effective, so "
+                        + "the door refuses them rather than recording a value that does "
+                        + "nothing");
+            }
+        }
+
+        UUID created;
+        try {
+            created = store.createPolicyValue(proposed, actor.principal().id(), Instant.now());
+        } catch (IllegalStateException duplicate) {
+            throw new AdminException(HttpStatus.CONFLICT, "invalid_request_error",
+                    duplicate.getMessage());
+        }
+        auditor.record("policy.create", "SCOPE", id, java.util.Map.of(
+                "key", key.wireName(), "subject_kind", subjectKind.wireName()));
+        return PolicyResponse.from(store.findPolicyValue(created).orElseThrow());
+    }
+
+    @GetMapping("/{id}/policy")
+    public List<PolicyResponse> listPolicy(@PathVariable UUID id) {
+        requireAtScope(id, Role.VIEWER);
+        return store.policiesAt(id).stream().map(PolicyResponse::from).toList();
+    }
+
+    @DeleteMapping("/{id}/policy/{policyId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deletePolicy(@PathVariable UUID id, @PathVariable UUID policyId) {
+        requireAtScope(id, Role.ADMIN);
+        CoreStore.PolicyRow row = store.findPolicyValue(policyId)
+                .filter(r -> r.policy().scopeId().equals(id))
+                .orElseThrow(() -> AdminException.notFound(
+                        "no such policy value at this scope: " + policyId));
+        store.deletePolicyValue(policyId);
+        auditor.record("policy.delete", "SCOPE", id, java.util.Map.of(
+                "policy_id", policyId.toString(), "key", row.policy().key().wireName()));
+    }
+
+    // -- the policy preview ----------------------------------------------------------------
+
+    public record PolicyPreviewLevel(@JsonProperty("scope_id") UUID scopeId, String name,
+                                     String kind,
+                                     @JsonProperty("subject_kind") String subjectKind,
+                                     List<String> value, List<String> removed, boolean binding) { }
+
+    public record PolicyPreviewResponse(String key,
+                                        boolean unrestricted,
+                                        List<String> value,
+                                        @JsonProperty("conflict_empty") boolean conflictEmpty,
+                                        List<PolicyPreviewLevel> levels,
+                                        @JsonProperty("enforced_on_request_path") boolean enforced) { }
+
+    /**
+     * The composed policy at a scope, with provenance - the read Arc D's shadow will compare
+     * against. Under INTERSECT there is no single winner, so provenance is per level: what
+     * each speaking level removed from the running set; a level that removed something is
+     * BINDING. Optional subject parameters fold a PRINCIPAL or CREDENTIAL row on the path
+     * into the composition after the scope rows.
+     *
+     * <p>{@code enforced_on_request_path} is FALSE and hardcoded: this preview is a pure
+     * function over stored rows, and the request path still decides from the four fixed
+     * levels - a preview that can be right while the live path does something else must say
+     * so on the wire, not just in a document. Arc D flips it when the data plane walks the
+     * path.
+     */
+    @GetMapping("/{id}/policy/preview")
+    public PolicyPreviewResponse previewPolicy(@PathVariable UUID id,
+                                               @RequestParam(name = "key", defaultValue = "allowed_models") String keyWire,
+                                               @RequestParam(name = "subject_kind", required = false) String subjectKindWire,
+                                               @RequestParam(name = "subject_id", required = false) UUID subjectId) {
+        requireAtScope(id, Role.VIEWER);
+        ScopePath path = store.loadPath(id)
+                .orElseThrow(() -> AdminException.notFound("unknown scope " + id));
+        PolicyKey key = parseWire(() -> PolicyKey.fromWire(keyWire));
+        PolicySubject subjectKind = subjectKindWire == null ? null
+                : parseWire(() -> PolicySubject.fromWire(subjectKindWire));
+        if (subjectKind == PolicySubject.SCOPE) {
+            throw new AdminException(HttpStatus.BAD_REQUEST, "invalid_request_error",
+                    "subject_kind SCOPE is the default composition - omit the parameter");
+        }
+        if ((subjectKind == null) != (subjectId == null)) {
+            throw new AdminException(HttpStatus.BAD_REQUEST, "invalid_request_error",
+                    "subject_kind and subject_id come together or not at all");
+        }
+
+        List<UUID> pathRootFirst = rootFirst(path);
+        List<CoreStore.PolicyRow> all = store.policiesOn(pathRootFirst);
+        List<PolicyValue> chain = new ArrayList<>(scopePolicyRootFirst(path, key, null));
+        if (subjectKind != null) {
+            for (UUID scopeId : pathRootFirst) {
+                all.stream().map(CoreStore.PolicyRow::policy)
+                        .filter(p -> p.scopeId().equals(scopeId) && p.key() == key
+                                && p.subjectKind() == subjectKind
+                                && subjectId.equals(p.subjectId()))
+                        .forEach(chain::add);
+            }
+        }
+
+        PolicyComposer.Effective effective = PolicyComposer.intersect(chain);
+        List<PolicyPreviewLevel> levels = new ArrayList<>();
+        for (PolicyComposer.Level level : effective.levels()) {
+            CoreStore.ScopeDetails details = store.scopeDetails(level.scopeId()).orElse(null);
+            levels.add(new PolicyPreviewLevel(level.scopeId(),
+                    details == null ? null : details.name(),
+                    details == null ? null : details.kind().name(),
+                    level.row().subjectKind().wireName(),
+                    level.row().value().stream().sorted().toList(),
+                    level.removed().stream().sorted().toList(),
+                    level.binding()));
+        }
+        return new PolicyPreviewResponse(key.wireName(), effective.unrestricted(),
+                effective.unrestricted() ? null : effective.value().stream().sorted().toList(),
+                effective.conflictEmpty(), levels, false);
+    }
+
+    /** SCOPE-kind rows for the key along the path, root first; {@code excludeScope} lets the
+     *  clamp measure a SCOPE write against its STRICT ancestors. */
+    private List<PolicyValue> scopePolicyRootFirst(ScopePath path, PolicyKey key, UUID excludeScope) {
+        List<UUID> order = rootFirst(path);
+        List<CoreStore.PolicyRow> rows = store.policiesOn(order);
+        List<PolicyValue> result = new ArrayList<>();
+        for (UUID scopeId : order) {
+            if (scopeId.equals(excludeScope)) {
+                continue;
+            }
+            rows.stream().map(CoreStore.PolicyRow::policy)
+                    .filter(p -> p.scopeId().equals(scopeId) && p.key() == key
+                            && p.subjectKind() == PolicySubject.SCOPE)
+                    .forEach(result::add);
+        }
+        return result;
+    }
+
+    private static List<UUID> rootFirst(ScopePath path) {
+        List<ScopeRef> refs = new ArrayList<>(path.fromTargetToRoot());
+        java.util.Collections.reverse(refs);
+        return refs.stream().map(ScopeRef::id).toList();
+    }
+
+    private <T> T parseWire(java.util.function.Supplier<T> parse) {
+        try {
+            return parse.get();
+        } catch (IllegalArgumentException invalid) {
+            throw new AdminException(HttpStatus.BAD_REQUEST, "invalid_request_error",
+                    invalid.getMessage());
+        }
+    }
+
+    /** requireAtScope, returning the actor - the policy door audits who acted. */
+    private Actor requireActorAtScope(UUID scopeId, Role minimum) {
+        ScopePath path = store.loadPath(scopeId)
+                .orElseThrow(() -> AdminException.notFound("unknown scope " + scopeId));
+        Actor actor = requireActor();
+        if (!Authz.allow(actor.principal(), actor.grants(), path, minimum, Instant.now())) {
+            throw new AccessDeniedException("Access denied");
+        }
+        return actor;
     }
 
     // -- the native authorization, shared -------------------------------------------------
