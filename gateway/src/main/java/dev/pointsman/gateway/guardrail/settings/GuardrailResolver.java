@@ -22,7 +22,8 @@ import java.util.Set;
  * the {@link GuardrailTenantSettings} override for the request's org and clamps. Read-order per
  * facet (from the rule code): enabled = OR (ON is stricter); mode = enforce-wins; numeric caps =
  * MIN (lower is stricter, monotonic — {@code max-response-tokens} 0 = block-all = strictest, NOT
- * uncapped); allow-list = INTERSECTION (narrower is stricter, empty = universe).
+ * uncapped). The set operator (INTERSECTION) was removed by the Arc D composition census: its
+ * only declarer retired with V29 and its law conflicted with the identity allow-list's.
  *
  * <p>The operator's per-rule {@code tenant_policy} gates it: {@code locked} → the tenant row is
  * ignored (effective = global); {@code tighten_only} (default) → the clamp applies;
@@ -151,41 +152,9 @@ public class GuardrailResolver {
         return result;
     }
 
-    // ── allow-list: INTERSECTION (narrower = stricter, empty = universe) ──
-
-    public Set<String> effectiveStringSetParam(String rule, String key, Set<String> globalVal, String tenantId) {
-        return setAlong(rule, key, globalVal, overridesFor(rule, tenantId));
-    }
-
-    public Set<String> effectiveStringSetParamAt(String rule, String key, Set<String> globalVal,
-                                                 dev.pointsman.gateway.core.scope.ScopePath path) {
-        return setAlong(rule, key, globalVal, overridesAlong(rule, path));
-    }
-
-    private Set<String> setAlong(String rule, String key, Set<String> globalVal, List<Along> along) {
-        Set<String> result = globalVal;
-        for (Along a : along) {
-            if (!(a.override().params().get(key) instanceof List<?> list)) {
-                continue;                     // a level that sets nothing contributes the identity
-            }
-            Set<String> levelSet = new LinkedHashSet<>();
-            for (Object x : list) {
-                if (x != null && !x.toString().isBlank()) {
-                    levelSet.add(x.toString().trim().toLowerCase(Locale.ROOT));
-                }
-            }
-            if (mayRelax(a.level(), rule)) {
-                result = levelSet;
-            } else if (result.isEmpty()) {
-                result = levelSet;            // above = allow-all -> this level restricts
-            } else if (!levelSet.isEmpty()) {
-                Set<String> both = new LinkedHashSet<>(result);
-                both.retainAll(levelSet);     // never a model an outer level disallowed
-                result = both;
-            }
-        }
-        return result;
-    }
+    // The allow-list INTERSECTION walk lived here until the Arc D composition census removed
+    // it with its Clamp constant: no rule declared it since V29, and its law (empty = universe,
+    // relax may widen) conflicted with the identity allow-list's. One set law, one place.
 
     /** The tenant override for this rule, or {@code null} when there is none OR the operator has
      *  LOCKED the rule (locked → the tenant row is inert; effective = global). */

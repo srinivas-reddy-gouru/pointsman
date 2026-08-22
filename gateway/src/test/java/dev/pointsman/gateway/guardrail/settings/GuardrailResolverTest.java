@@ -138,56 +138,16 @@ class GuardrailResolverTest {
                 .as("a tenant can't raise a cap above the global floor").isEqualTo(200);
     }
 
-    // The set-clamp pins use a NEUTRAL rule key: the machinery is name-agnostic, and its first
-    // declarer (allowed-models) retired into the identity allow-set (V29). The INTERSECTION
-    // clamp, its resolver walk, and these pins outlive that consumer.
-
-    @Test
-    @DisplayName("M-NO-LOOSEN set-clamp: a tenant can NARROW (intersect), never WIDEN")
-    void allowListNeverWidens() {
-        // global {a,b,c}, tenant {a,b} → intersection {a,b}
-        var narrow = resolver("set-clamp-probe", "tighten_only",
-                t("set-clamp-probe", true, "enforce", Map.of("models", List.of("a", "b"))))
-                .effectiveStringSetParam("set-clamp-probe", "models", Set.of("a", "b", "c"), T);
-        assertThat(narrow).containsExactlyInAnyOrder("a", "b");
-        // global {a,b}, tenant {a,b,z} → z was never globally allowed → intersection drops it
-        var widen = resolver("set-clamp-probe", "tighten_only",
-                t("set-clamp-probe", true, "enforce", Map.of("models", List.of("a", "b", "z"))))
-                .effectiveStringSetParam("set-clamp-probe", "models", Set.of("a", "b"), T);
-        assertThat(widen).as("a tenant can't add a value the operator disallowed")
-                .containsExactlyInAnyOrder("a", "b");
-    }
-
-    /**
-     * PORTED from {@code RulesReadThePathTest.allowedModelsReadsThePath} when the allowed-models
-     * rule retired (V29): the rule was the set walk's only data-plane consumer, but the walk is
-     * machinery a future set-clamped rule will use, so its pins stay - equality between the two
-     * entry points for a matching credential, and THE PATH DECIDES for a row the string cannot
-     * reach.
-     */
-    @Test
-    @DisplayName("set-clamp walk: path and string agree for an org credential, and the path decides")
-    void setClampResolvesThroughTheWalk() {
-        var r = resolver("set-clamp-probe", "tighten_only",
-                t("set-clamp-probe", true, "enforce", Map.of("models", List.of("a", "b"))));
-        var orgPath = dev.pointsman.gateway.core.shadow.ScopePathShadow.derive(null, ORG).path();
-
-        assertThat(r.effectiveStringSetParamAt("set-clamp-probe", "models", Set.of("a", "b", "c"), orgPath))
-                .as("the walk finds the row the string lookup finds - same rows, same intersection")
-                .isEqualTo(r.effectiveStringSetParam("set-clamp-probe", "models", Set.of("a", "b", "c"), T))
-                .containsExactlyInAnyOrder("a", "b");
-
-        assertThat(r.effectiveStringSetParamAt("set-clamp-probe", "models", Set.of("a", "b", "c"),
-                        dev.pointsman.gateway.core.shadow.ScopePathShadow.derive(null, null).path()))
-                .as("a root-only path finds no row - the global set stands")
-                .containsExactlyInAnyOrder("a", "b", "c");
-
-        assertThat(r.effectiveStringSetParam("set-clamp-probe", "models", Set.of("a", "b", "c"),
-                        "cred-with-no-org"))
-                .as("the CONTRAST that makes the walk pin non-trivial: a string that matches "
-                        + "nothing finds no row, while the path above reached it - the path decides")
-                .containsExactlyInAnyOrder("a", "b", "c");
-    }
+    // The INTERSECTION set-clamp and its resolver walk were REMOVED by the Arc D composition
+    // census (settlement 2, ruled): the machinery lost its only declarer when allowed-models
+    // retired into the identity allow-set (V29), and its law conflicted with the identity
+    // law's - empty-means-universe against a calculator that refuses empty-EXPLICIT, and a
+    // mayRelax widening hatch intersection cannot honestly compose with. Keeping an unused
+    // operator with a conflicting law is how a future rule resurrects a second composition
+    // silently. The pins that lived here (M-NO-LOOSEN set-clamp; the ported path-walk
+    // equality) died with the machinery they pinned. mayRelax itself STAYS, for enabled,
+    // mode, and numeric caps - the operator granted the tenant that right and the guardrail
+    // arc's ruling holds; only the set operator is gone.
 
     // ── the operator gate ───────────────────────────────────────────────────────
 

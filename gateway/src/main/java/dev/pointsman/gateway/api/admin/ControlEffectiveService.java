@@ -519,14 +519,6 @@ public class ControlEffectiveService {
                                 n.intValue(), path, d.unsetValue()));
                     }
                 }
-                case INTERSECTION -> {
-                    if (globalValue instanceof List<?> l) {
-                        @SuppressWarnings("unchecked")
-                        List<String> gm = (List<String>) l;
-                        eff.put(d.name(), java.util.List.copyOf(guardrailResolver.effectiveStringSetParamAt(
-                                name, d.name(), new java.util.LinkedHashSet<>(gm), path)));
-                    }
-                }
                 default -> { }   // MAX/NONE/UNRULED: the global value stands, as in the tenant view
             }
         }
@@ -553,14 +545,6 @@ public class ControlEffectiveService {
                     if (globalValue instanceof Number n) {
                         eff.put(d.name(), guardrailResolver.effectiveIntParam(name, d.name(),
                                 n.intValue(), orgId, d.unsetValue()));
-                    }
-                }
-                case INTERSECTION -> {
-                    if (globalValue instanceof List<?> l) {
-                        @SuppressWarnings("unchecked")
-                        List<String> gm = (List<String>) l;
-                        eff.put(d.name(), java.util.List.copyOf(guardrailResolver.effectiveStringSetParam(
-                                name, d.name(), new java.util.LinkedHashSet<>(gm), orgId)));
                     }
                 }
                 // MAX/NONE have no tenant clamp; UNRULED is deliberately not composed (no ruled

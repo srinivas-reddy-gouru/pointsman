@@ -70,7 +70,12 @@ public record ParamDescriptor(
 
     public enum Clazz { LIVE, BOOT }
 
-    public enum Clamp { MIN, MAX, NONE, UNRULED, INTERSECTION }
+    // INTERSECTION was removed by the Arc D composition census (its only declarer retired
+    // with V29, and its law - empty means universe, relax may widen - conflicted with the
+    // identity allow-list's; an unused operator with a conflicting law is how a second
+    // composition gets resurrected silently). A future set-shaped param picks its operator
+    // deliberately, against the census, rather than inheriting this one.
+    public enum Clamp { MIN, MAX, NONE, UNRULED }
 
     // - compact factories: the rule files read better when a declaration is one line -
 
