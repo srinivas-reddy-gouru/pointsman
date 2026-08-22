@@ -1,0 +1,33 @@
+{
+  "request": {
+    "method": "POST",
+    "urlPathPattern": "/overhead(/v1)?/chat/completions"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "id": "chatcmpl-overhead-stub",
+      "object": "chat.completion",
+      "created": 1700000000,
+      "model": "overhead-stub",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "ok"
+          },
+          "finish_reason": "stop"
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 12,
+        "completion_tokens": 1,
+        "total_tokens": 13
+      }
+    }
+  }
+}
