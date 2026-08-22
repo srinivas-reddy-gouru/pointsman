@@ -44,11 +44,14 @@ public class CoreStore {
     private final ScopeRepository scopes;
     private final PrincipalRepository principals;
     private final GrantRepository grants;
+    private final PolicyValueRepository policyValues;
 
-    public CoreStore(ScopeRepository scopes, PrincipalRepository principals, GrantRepository grants) {
+    public CoreStore(ScopeRepository scopes, PrincipalRepository principals,
+                     GrantRepository grants, PolicyValueRepository policyValues) {
         this.scopes = scopes;
         this.principals = principals;
         this.grants = grants;
+        this.policyValues = policyValues;
     }
 
     // -- scopes ------------------------------------------------------------------------
@@ -279,6 +282,62 @@ public class CoreStore {
     private static GrantRow toRow(GrantEntity e) {
         return new GrantRow(e.getId(), e.getPrincipalId(), e.getScopeId(), Role.valueOf(e.getRole()),
                 e.getExpiresAt(), e.getGrantedBy(), e.getCreatedAt());
+    }
+
+    // -- policy values (Arc B) -----------------------------------------------------------
+
+    /** A stored policy value plus its row facts - what the authoring surface lists. */
+    public record PolicyRow(dev.pointsman.gateway.core.policy.PolicyValue policy,
+                            Instant createdAt, UUID createdBy) { }
+
+    /**
+     * One value per (scope, subject, key) - app wall here, partial-index backstop on
+     * PostgreSQL (V38; H2 builds from the entity and never sees the partial indexes, the V24
+     * pattern). An edit is delete-then-create, matching grants' revoke-then-grant honesty.
+     */
+    @Transactional
+    public UUID createPolicyValue(dev.pointsman.gateway.core.policy.PolicyValue policy,
+                                  UUID createdBy, Instant at) {
+        boolean taken = policyValues.findByScopeId(policy.scopeId()).stream()
+                .map(PolicyValueEntity::toDomain)
+                .anyMatch(existing -> existing.key() == policy.key()
+                        && existing.subjectKind() == policy.subjectKind()
+                        && java.util.Objects.equals(existing.subjectId(), policy.subjectId()));
+        if (taken) {
+            throw new IllegalStateException("a value for this key already exists for this "
+                    + "subject at this scope - edits are delete-then-create, which keeps the "
+                    + "audit trail honest");
+        }
+        PolicyValueEntity row = PolicyValueEntity.fromDomain(policy, createdBy, at);
+        policyValues.save(row);
+        return row.getId();
+    }
+
+    @Transactional(readOnly = true)
+    public List<PolicyRow> policiesAt(UUID scopeId) {
+        return policyValues.findByScopeId(scopeId).stream().map(CoreStore::toPolicyRow).toList();
+    }
+
+    /** Every row on the given scopes - the preview's one read for a whole path. */
+    @Transactional(readOnly = true)
+    public List<PolicyRow> policiesOn(List<UUID> scopeIds) {
+        return policyValues.findByScopeIdIn(scopeIds).stream().map(CoreStore::toPolicyRow).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<PolicyRow> findPolicyValue(UUID id) {
+        return policyValues.findById(id).map(CoreStore::toPolicyRow);
+    }
+
+    @Transactional
+    public void deletePolicyValue(UUID id) {
+        PolicyValueEntity row = policyValues.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("policy value does not exist: " + id));
+        policyValues.delete(row);
+    }
+
+    private static PolicyRow toPolicyRow(PolicyValueEntity e) {
+        return new PolicyRow(e.toDomain(), e.getCreatedAt(), e.getCreatedBy());
     }
 
     // -- the explicit mapping ------------------------------------------------------------

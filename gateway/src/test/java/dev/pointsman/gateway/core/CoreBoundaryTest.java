@@ -74,7 +74,8 @@ class CoreBoundaryTest {
                         "dev.pointsman.gateway.core.grant..",
                         "dev.pointsman.gateway.core.principal..",
                         "dev.pointsman.gateway.core.authz..",
-                        "dev.pointsman.gateway.core.limit..")
+                        "dev.pointsman.gateway.core.limit..",
+                        "dev.pointsman.gateway.core.policy..")
                 .should().dependOnClassesThat().resideInAnyPackage(
                         "org.springframework.web..",
                         "org.springframework.http..",
