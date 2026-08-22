@@ -129,8 +129,12 @@ case "$status" in
 esac
 # the operator grants ADMIN at the root (re-run tolerant: a duplicate grant is a 409)
 out=$(post "/admin/scopes/$ROOT/grants" "{\"principal_id\":\"$COLLEAGUE_ID\",\"role\":\"ADMIN\"}")
-status=${out##*$'\n'}
-say "  operator granted ADMIN at the root to $COLLEAGUE_USER (HTTP $status)"
+status=${out##*$'\n'}; body=${out%$'\n'*}
+case "$status" in
+  201) say "  operator granted ADMIN at the root to $COLLEAGUE_USER" ;;
+  409) say "  operator's ADMIN grant to $COLLEAGUE_USER: already granted (re-run), keeping it" ;;
+  *)   fail_with_body "granting ADMIN to the demo colleague" "$body" ;;
+esac
 # the colleague attempts an OWNER grant - the refusal is the hierarchy holding
 out=$(curl -s -w '\n%{http_code}' -u "$COLLEAGUE_USER:$COLLEAGUE_PASS" -X POST \
   "$GATEWAY_URL/admin/scopes/$ROOT/grants" -H 'Content-Type: application/json' \
