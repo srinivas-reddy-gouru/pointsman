@@ -838,7 +838,9 @@ public class IdentityAdminService {
                 org.setAllowedModels(stored);
                 organizations.save(org);
                 invalidateAfterCommit(apiKeys.findKeyHashesByOrgId(id));
-                List<String> warnings = policyWarnings("org", stored, List.of());
+                List<String> warnings = policyWarnings("org", stored,
+                        AllowPolicy.of(kind, stored), AllowPolicy.inherit(),
+                        AllowPolicy.inherit(), AllowPolicy.inherit());
                 auditor.record("org.update_allow_policy", "ORGANIZATION", id,
                         policyDetail(kind, stored, warnings));
                 yield new PolicyWrite<>(org, warnings);
@@ -849,7 +851,9 @@ public class IdentityAdminService {
                 app.setAllowedModels(stored);
                 apps.save(app);
                 invalidateAfterCommit(apiKeys.findKeyHashesByAppId(id));
-                List<String> warnings = policyWarnings("app", stored, chainAbove(app.getOrgId(), null, null));
+                List<String> warnings = policyWarnings("app", stored,
+                        orgAllowOf(app.getOrgId()), AllowPolicy.of(kind, stored),
+                        AllowPolicy.inherit(), AllowPolicy.inherit());
                 auditor.record("app.update_allow_policy", "APP", id, policyDetail(kind, stored, warnings));
                 yield new PolicyWrite<>(app, warnings);
             }
@@ -860,7 +864,8 @@ public class IdentityAdminService {
                 users.save(user);
                 invalidateAfterCommit(apiKeys.findKeyHashesByUserId(id));
                 List<String> warnings = policyWarnings("user", stored,
-                        chainAbove(user.getOrgId(), user.getAppId(), null));
+                        orgAllowOf(user.getOrgId()), appAllowOf(user.getAppId()),
+                        AllowPolicy.of(kind, stored), AllowPolicy.inherit());
                 auditor.record("user.update_allow_policy", "USER", id, policyDetail(kind, stored, warnings));
                 yield new PolicyWrite<>(user, warnings);
             }
@@ -871,7 +876,8 @@ public class IdentityAdminService {
                 apiKeys.save(key);
                 invalidateAfterCommit(List.of(key.getKeyHash()));
                 List<String> warnings = policyWarnings("key", stored,
-                        chainAbove(key.getOrgId(), key.getAppId(), key.getUserId()));
+                        orgAllowOf(key.getOrgId()), appAllowOf(key.getAppId()),
+                        userAllowOf(key.getUserId()), AllowPolicy.of(kind, stored));
                 auditor.record("key.update_allow_policy", "API_KEY", id, policyDetail(kind, stored, warnings));
                 yield new PolicyWrite<>(key, warnings);
             }
@@ -927,59 +933,94 @@ public class IdentityAdminService {
     }
 
     /**
-     * Write-time hygiene (never a rejection â D-S2-4): dangling names the registry doesn't know
-     * (REQ-S2-11, inert at runtime) and grants shadowed by an EXPLICIT level above (REQ-S2-09,
-     * naming the shadowing level). The runtime guarantee stays the calculator's intersection â
-     * these warnings are the report, not the enforcement.
+     * Write-time hygiene (never a rejection - D-S2-4), FOLDED INTO THE ONE CALCULATOR (Arc D
+     * census, finding 1): the decision "will the runtime honour this grant" is answered by
+     * EffectiveAllowSetCalculator over the chain as this write leaves it - the same successor
+     * stand-in and lifecycle filter the request path applies. The hand-rolled walk this
+     * replaces diverged in exactly one behaviour: a RETIRED grant with no stand-in got no
+     * warning at all. Per-level NAMING of a shadowing level is presentation over the same
+     * AllowPolicy values the calculator consumed (membership-equivalent for the shadow
+     * question) - attribution, never a second decision. With no registry snapshot there is
+     * nothing to compose against, so the attribution IS the report; warnings are hygiene,
+     * not enforcement.
      */
     private List<String> policyWarnings(String writtenLevel, List<String> written,
-                                        List<Map.Entry<String, List<String>>> explicitLevelsAbove) {
+                                        AllowPolicy orgAllow, AllowPolicy appAllow,
+                                        AllowPolicy userAllow, AllowPolicy keyAllow) {
         if (written == null || written.isEmpty()) {
             return List.of();
         }
-        List<String> warnings = new java.util.ArrayList<>();
         dev.pointsman.gateway.registry.RegistrySnapshot snapshot = modelRegistry.snapshot();
+        EffectiveAllowSet allowSet = snapshot == null ? null
+                : allowSetCalculator.compute(new IdentityBundle(null, true, null, null, null,
+                        IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                        IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                        orgAllow, appAllow, userAllow, keyAllow, null, null, null, null),
+                        snapshot);
+        List<Map.Entry<String, AllowPolicy>> levels = List.of(
+                Map.entry("org", orgAllow), Map.entry("app", appAllow),
+                Map.entry("user", userAllow), Map.entry("key", keyAllow));
+
+        List<String> warnings = new java.util.ArrayList<>();
         for (String model : written) {
-            if (snapshot != null && snapshot.models().get(model) == null) {
-                warnings.add("dangling_model_warning: '" + model + "' is unknown to the registry â "
-                        + "the grant is inert at runtime until the model is registered");
+            boolean dangling = snapshot != null && snapshot.models().get(model) == null;
+            if (dangling) {
+                warnings.add("dangling_model_warning: '" + model + "' is unknown to the "
+                        + "registry - the grant is inert at runtime until the model is registered");
             }
-            for (Map.Entry<String, List<String>> above : explicitLevelsAbove) {
-                if (!above.getValue().contains(model)) {
-                    warnings.add("shadowed_grant_warning: '" + model + "' granted at " + writtenLevel
-                            + " is excluded by the " + above.getKey()
-                            + " level's allow-list â the runtime intersection will drop it");
+            if (allowSet != null && !dangling) {
+                boolean effective = allowSet.members().containsKey(model)
+                        || allowSet.members().values().stream().anyMatch(m ->
+                                m.provenances().stream().anyMatch(p ->
+                                        p instanceof EffectiveAllowSet.Provenance.InheritedFrom inh
+                                                && inh.retiredName().equals(model)));
+                if (effective) {
+                    continue;
+                }
+                String successor = allowSet.droppedRetired().get(model);
+                if (successor != null) {
+                    warnings.add("retired_model_warning: '" + model + "' is RETIRED"
+                            + (successor.isEmpty() ? " with no successor"
+                               : " and its successor '" + successor + "' does not stand in")
+                            + " - the grant is inert at runtime");
+                    continue;
+                }
+            }
+            for (Map.Entry<String, AllowPolicy> level : levels) {
+                if (level.getKey().equals(writtenLevel)) {
+                    continue;
+                }
+                if (level.getValue() instanceof AllowPolicy.Explicit(java.util.Set<String> set)
+                        && !set.contains(model)) {
+                    warnings.add("shadowed_grant_warning: '" + model + "' granted at "
+                            + writtenLevel + " is excluded by the " + level.getKey()
+                            + " level's allow-list - the runtime intersection will drop it");
                 }
             }
         }
         return List.copyOf(warnings);
     }
 
-    /** The EXPLICIT allow-lists of the chain ABOVE a written level, most-senior first. */
-    private List<Map.Entry<String, List<String>>> chainAbove(UUID orgId, UUID appId, UUID userId) {
-        List<Map.Entry<String, List<String>>> levels = new java.util.ArrayList<>();
-        if (orgId != null) {
-            organizations.findById(orgId).ifPresent(org -> {
-                if (org.getAllowPolicy() == AllowPolicyKind.EXPLICIT && org.getAllowedModels() != null) {
-                    levels.add(Map.entry("org", org.getAllowedModels()));
-                }
-            });
-        }
-        if (appId != null) {
-            apps.findById(appId).ifPresent(app -> {
-                if (app.getAllowPolicy() == AllowPolicyKind.EXPLICIT && app.getAllowedModels() != null) {
-                    levels.add(Map.entry("app", app.getAllowedModels()));
-                }
-            });
-        }
-        if (userId != null) {
-            users.findById(userId).ifPresent(user -> {
-                if (user.getAllowPolicy() == AllowPolicyKind.EXPLICIT && user.getAllowedModels() != null) {
-                    levels.add(Map.entry("user", user.getAllowedModels()));
-                }
-            });
-        }
-        return levels;
+    /** One level's stored allow policy, for the warning chain; absent id or row = Inherit. */
+    private AllowPolicy orgAllowOf(UUID orgId) {
+        return orgId == null ? AllowPolicy.inherit()
+                : organizations.findById(orgId)
+                        .map(o -> AllowPolicy.of(o.getAllowPolicy(), o.getAllowedModels()))
+                        .orElse(AllowPolicy.inherit());
+    }
+
+    private AllowPolicy appAllowOf(UUID appId) {
+        return appId == null ? AllowPolicy.inherit()
+                : apps.findById(appId)
+                        .map(a -> AllowPolicy.of(a.getAllowPolicy(), a.getAllowedModels()))
+                        .orElse(AllowPolicy.inherit());
+    }
+
+    private AllowPolicy userAllowOf(UUID userId) {
+        return userId == null ? AllowPolicy.inherit()
+                : users.findById(userId)
+                        .map(u -> AllowPolicy.of(u.getAllowPolicy(), u.getAllowedModels()))
+                        .orElse(AllowPolicy.inherit());
     }
 
     private static Map<String, Object> policyDetail(AllowPolicyKind kind, List<String> models,

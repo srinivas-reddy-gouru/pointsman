@@ -88,13 +88,16 @@ class IdentityAdminServiceTest {
         }
     }
 
+    private dev.pointsman.gateway.registry.ModelRegistry registry;
+
     @BeforeEach
     void setUp() {
         recording = new RecordingInvalidator();
+        registry = org.mockito.Mockito.mock(dev.pointsman.gateway.registry.ModelRegistry.class);
         admin = new IdentityAdminService(orgs, apps, users, apiKeys, keyFactory, usageEvents,
                 new dev.pointsman.gateway.tenancy.AdminAuditor(auditEvents), Optional.of(recording),
                 freshResolver(),
-                org.mockito.Mockito.mock(dev.pointsman.gateway.registry.ModelRegistry.class),
+                registry,
                 new EffectiveAllowSetCalculator(true),
                 new LimitClamp(orgs, apps, users, new dev.pointsman.gateway.ratelimit.RateLimitProperties(),
                         limitRules),
@@ -461,5 +464,68 @@ class IdentityAdminServiceTest {
         TestTransaction.flagForCommit();
         TestTransaction.end();
         assertThat(recording.hashes).contains(key.key().getKeyHash());
+    }
+
+    // ── Arc D census, finding 1: the warnings speak the calculator's law ────────
+    // Red-first evidence, with the census corrected BY the red run: the retired-grant
+    // test FAILED against the hand-rolled chain walk (chainAbove + per-level contains)
+    // - the one behavioural divergence, the lifecycle filter. The successor test
+    // PASSED against the old walk, falsifying the census's successor-divergence claim:
+    // expansion runs AFTER intersection, so any above-level exclusion kills a model
+    // before expansion could save it - the verdicts cannot differ on that step. It
+    // stays as the pin that the fold PRESERVES that agreement (and now for the right
+    // reason: the calculator's own stand-in logic, not a coincidental contains()).
+
+    private static dev.pointsman.gateway.registry.RegistrySnapshot registrySnapshot(
+            java.util.Map<String, dev.pointsman.gateway.registry.RegistrySnapshot.ModelEntry> models) {
+        return new dev.pointsman.gateway.registry.RegistrySnapshot(
+                1, models, java.util.Map.of(), List.of(), java.util.Map.of(), java.util.Map.of());
+    }
+
+    private static dev.pointsman.gateway.registry.RegistrySnapshot.ModelEntry modelEntry(
+            String id, dev.pointsman.gateway.registry.Lifecycle lifecycle, String successor) {
+        return new dev.pointsman.gateway.registry.RegistrySnapshot.ModelEntry("openai", id,
+                null, null, null, null, java.util.Map.of(), null, null, List.of(),
+                lifecycle, null, successor, null, null);
+    }
+
+    @Test
+    void aGrantWhoseSuccessorStandsInIsNotWarnedAsShadowed() {
+        // m-old is RETIRED with live successor m-new, and the org level allows BOTH names.
+        // The runtime serves the grant through successorExpand, so it is effective and no
+        // warning may fire - including no retired-inert warning, which the naive reading of
+        // the new lifecycle check would emit if it ran before the stand-in test.
+        org.mockito.Mockito.when(registry.snapshot()).thenReturn(registrySnapshot(java.util.Map.of(
+                "m-old", modelEntry("m-old", dev.pointsman.gateway.registry.Lifecycle.RETIRED, "m-new"),
+                "m-new", modelEntry("m-new", dev.pointsman.gateway.registry.Lifecycle.ACTIVE, null))));
+        Organization org = admin.createOrganization("successor-org", LimitSpec.NONE);
+        admin.updateAllowPolicy(IdentityAdminService.Level.ORG, org.getId(),
+                AllowPolicyKind.EXPLICIT, List.of("m-old", "m-new"));
+        User user = admin.createUser(org.getId(), null, "successor@t.io", LimitSpec.NONE);
+
+        var write = admin.updateAllowPolicy(IdentityAdminService.Level.USER, user.getId(),
+                AllowPolicyKind.EXPLICIT, List.of("m-old", "m-new"));
+
+        assertThat(write.warnings())
+                .as("a grant the runtime honours through its successor must not be warned about")
+                .isEmpty();
+    }
+
+    @Test
+    void aRetiredGrantWithNoStandInIsWarnedAsInert() {
+        // m-gone is RETIRED with no successor. It passes the dangling check (it IS in the
+        // snapshot) and no level shadows it, yet the runtime lifecycle filter drops it - the
+        // hand-rolled walk said nothing, which is a granted control that silently does nothing.
+        org.mockito.Mockito.when(registry.snapshot()).thenReturn(registrySnapshot(java.util.Map.of(
+                "m-gone", modelEntry("m-gone", dev.pointsman.gateway.registry.Lifecycle.RETIRED, null),
+                "m-live", modelEntry("m-live", dev.pointsman.gateway.registry.Lifecycle.ACTIVE, null))));
+        Organization org = admin.createOrganization("retired-org", LimitSpec.NONE);
+
+        var write = admin.updateAllowPolicy(IdentityAdminService.Level.ORG, org.getId(),
+                AllowPolicyKind.EXPLICIT, List.of("m-gone", "m-live"));
+
+        assertThat(write.warnings())
+                .as("a RETIRED grant with no stand-in is inert at runtime and must say so")
+                .anySatisfy(w -> assertThat(w).contains("retired").contains("m-gone"));
     }
 }
