@@ -14,7 +14,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "@/lib/api";
 import {
-  scopes, type GrantRole, type ScopeNode, type LimitsPreview,
+  scopes, type GrantRole, type ScopeNode, type LimitsPreview, type PolicyPreview,
 } from "@/lib/scopes";
 
 const ROLES: GrantRole[] = ["OWNER", "ADMIN", "DEVELOPER", "VIEWER"];
@@ -80,6 +80,16 @@ export default function ScopeTree() {
     queryFn: () => scopes.preview(selected!.id),
     enabled: !!selected,
   });
+  const policyQ = useQuery({
+    queryKey: ["scope-policy", selected?.id],
+    queryFn: () => scopes.policy(selected!.id),
+    enabled: !!selected,
+  });
+  const policyPreviewQ = useQuery({
+    queryKey: ["scope-policy-preview", selected?.id],
+    queryFn: () => scopes.policyPreview(selected!.id),
+    enabled: !!selected,
+  });
 
   const createM = useMutation({
     mutationFn: () => scopes.create(selected!.id, name.trim(), slug.trim()),
@@ -100,8 +110,26 @@ export default function ScopeTree() {
     mutationFn: (grantId: string) => scopes.revoke(grantId),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["scope-grants", selected?.id] }),
   });
+  const [models, setModels] = useState("");
+  const policyM = useMutation({
+    mutationFn: () => scopes.policyCreate(selected!.id,
+      models.split(",").map((m) => m.trim()).filter(Boolean)),
+    onSuccess: () => {
+      setModels("");
+      qc.invalidateQueries({ queryKey: ["scope-policy", selected?.id] });
+      qc.invalidateQueries({ queryKey: ["scope-policy-preview", selected?.id] });
+    },
+  });
+  const policyDeleteM = useMutation({
+    mutationFn: (policyId: string) => scopes.policyDelete(selected!.id, policyId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["scope-policy", selected?.id] });
+      qc.invalidateQueries({ queryKey: ["scope-policy-preview", selected?.id] });
+    },
+  });
 
   const preview: LimitsPreview | undefined = previewQ.data;
+  const policyPreview: PolicyPreview | undefined = policyPreviewQ.data;
 
   return (
     <div className="mx-auto max-w-[1180px]">
@@ -236,6 +264,83 @@ export default function ScopeTree() {
                     </div>
                   ))}
                 </div>
+              </div>
+
+              <div className="mt-4 rounded-lg border border-line bg-surface p-3">
+                <p className="text-[13px] font-medium text-ink">Allowed models on this path</p>
+                <p className="mt-0.5 text-[12px] text-ink-faint">
+                  Composed by intersection: a level can only narrow what arrives from above.
+                </p>
+
+                {policyPreview && !policyPreview.unrestricted && (
+                  <p className="mt-2 text-[12.5px] text-ink">
+                    <span className="text-ink-faint">effective: </span>
+                    {policyPreview.conflict_empty
+                      ? <span className="text-danger">nothing survives - the levels conflict</span>
+                      : <span className="font-mono text-[11.5px]">{policyPreview.value?.join(", ")}</span>}
+                  </p>
+                )}
+                {policyPreview?.unrestricted && (
+                  <p className="mt-2 text-[12.5px] text-ink-faint">
+                    No allowed-models policy anywhere on this path.
+                  </p>
+                )}
+
+                <div className="mt-2 space-y-1">
+                  {policyPreview?.levels.map((lvl) => (
+                    <div key={`${lvl.scope_id}-${lvl.subject_kind}`}
+                         className="rounded bg-surface-sunken px-2 py-1.5">
+                      <p className="text-[12px] font-medium text-ink">
+                        {lvl.name ?? lvl.scope_id}
+                        <span className="text-ink-faint"> ({(lvl.kind ?? "scope").toLowerCase()}
+                          {lvl.subject_kind !== "SCOPE" && `, ${lvl.subject_kind.toLowerCase()}`})</span>
+                        {lvl.binding && <span className="ml-1 text-[11px] text-accent-strong">restricts</span>}
+                      </p>
+                      <p className="font-mono text-[11px] text-ink-soft">{lvl.value.join(", ")}</p>
+                      {lvl.removed.length > 0 && (
+                        <p className="text-[11.5px] text-ink-faint">
+                          removed here: {lvl.removed.join(", ")}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="mt-3 space-y-1">
+                  {(policyQ.data ?? []).map((row) => (
+                    <div key={row.id} className="flex items-center justify-between rounded bg-surface-sunken px-2 py-1">
+                      <span className="text-[12px] text-ink">
+                        <span className="text-ink-faint">{row.subject_kind.toLowerCase()} </span>
+                        <span className="font-mono text-[11px]">{row.value.join(", ")}</span>
+                      </span>
+                      <button type="button" onClick={() => policyDeleteM.mutate(row.id)}
+                              className="text-[12px] text-danger hover:underline">delete</button>
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-2 flex gap-2">
+                  <input value={models} onChange={(e) => setModels(e.target.value)}
+                         placeholder="models, comma separated"
+                         className="w-full rounded border border-line bg-paper px-2 py-1 font-mono text-[12px]" />
+                  <button type="button" onClick={() => policyM.mutate()}
+                          disabled={!models.trim() || policyM.isPending}
+                          className="rounded bg-ink px-3 py-1 text-[13px] font-medium text-paper disabled:opacity-40">
+                    Set
+                  </button>
+                </div>
+                {(policyM.isError || policyDeleteM.isError) && (
+                  <p className="mt-2 text-[12.5px] text-danger">
+                    {errText(policyM.isError ? policyM.error : policyDeleteM.error)}
+                  </p>
+                )}
+
+                {policyPreview && !policyPreview.enforced_on_request_path && (
+                  <p className="mt-3 rounded border border-warn/40 bg-surface-sunken px-2 py-1.5 text-[12px] text-ink-soft">
+                    Not yet enforced on live traffic: requests are still decided by the
+                    four-level allow-list. This composition is what the data plane moves onto
+                    next, and the server says so on the wire.
+                  </p>
+                )}
               </div>
             </>
           )}

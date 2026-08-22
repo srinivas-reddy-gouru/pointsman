@@ -74,6 +74,37 @@ export interface LimitsPreview {
   binding: PreviewBinding[];
 }
 
+export interface PolicyRow {
+  id: string;
+  scope_id: string;
+  subject_kind: "SCOPE" | "PRINCIPAL" | "CREDENTIAL";
+  subject_id: string | null;
+  key: string;
+  value: string[];
+  created_at: string;
+}
+
+export interface PolicyPreviewLevel {
+  scope_id: string;
+  name: string | null;
+  kind: string | null;
+  subject_kind: string;
+  value: string[];
+  removed: string[];
+  binding: boolean;
+}
+
+export interface PolicyPreview {
+  key: string;
+  unrestricted: boolean;
+  value: string[] | null;
+  conflict_empty: boolean;
+  levels: PolicyPreviewLevel[];
+  /** FALSE until Arc D: the request path does not read the tree's policy yet. The server
+   *  says so on the wire, and the page repeats it - never presents this as live enforcement. */
+  enforced_on_request_path: boolean;
+}
+
 export const scopes = {
   root: () => api<ScopeCreated>("/admin/scopes/root"),
   tree: (id: string) => api<ScopeNode>(`/admin/scopes/${id}/tree`),
@@ -91,4 +122,14 @@ export const scopes = {
   revoke: (grantId: string) =>
     api<void>(`/admin/scopes/grants/${grantId}`, { method: "DELETE" }),
   preview: (scopeId: string) => api<LimitsPreview>(`/admin/scopes/${scopeId}/limits/preview`),
+  policy: (scopeId: string) => api<PolicyRow[]>(`/admin/scopes/${scopeId}/policy`),
+  policyCreate: (scopeId: string, value: string[]) =>
+    api<PolicyRow>(`/admin/scopes/${scopeId}/policy`, {
+      method: "POST",
+      body: { subject_kind: "SCOPE", key: "allowed_models", value },
+    }),
+  policyDelete: (scopeId: string, policyId: string) =>
+    api<void>(`/admin/scopes/${scopeId}/policy/${policyId}`, { method: "DELETE" }),
+  policyPreview: (scopeId: string) =>
+    api<PolicyPreview>(`/admin/scopes/${scopeId}/policy/preview`),
 };

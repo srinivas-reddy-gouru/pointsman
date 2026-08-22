@@ -22,6 +22,10 @@ const { mocks } = vi.hoisted(() => ({
     grant: vi.fn(),
     revoke: vi.fn(),
     create: vi.fn(),
+    policy: vi.fn(),
+    policyCreate: vi.fn(),
+    policyDelete: vi.fn(),
+    policyPreview: vi.fn(),
   },
 }));
 vi.mock("@/lib/scopes", async (orig) => ({
@@ -68,6 +72,20 @@ beforeEach(() => {
     ],
     binding: [{ amount: "COST", scope_id: "summarizer", rule_id: "r1", value: "200", scope_name: "Summarizer" }],
   });
+  mocks.policy.mockResolvedValue([]);
+  mocks.policyPreview.mockResolvedValue({
+    key: "allowed_models",
+    unrestricted: false,
+    value: ["gpt-4o"],
+    conflict_empty: false,
+    levels: [
+      { scope_id: "apple", name: "Apple", kind: "TENANT", subject_kind: "SCOPE",
+        value: ["gpt-4o", "llama3"], removed: [], binding: false },
+      { scope_id: "health", name: "Health", kind: "GROUP", subject_kind: "SCOPE",
+        value: ["gpt-4o"], removed: ["llama3"], binding: true },
+    ],
+    enforced_on_request_path: false,
+  });
 });
 
 describe("the scope tree page", () => {
@@ -86,6 +104,43 @@ describe("the scope tree page", () => {
     await waitFor(() => expect(screen.getByText("binds at")).toBeInTheDocument());
     expect(mocks.preview).toHaveBeenCalledWith("summarizer");
     expect(screen.getByText("200")).toBeInTheDocument();
+  });
+
+  it("renders the composed policy from the server and never recomputes it", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("Summarizer")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("Summarizer"));
+    // The effective set is the SERVER's answer (value: [gpt-4o]) even though the levels'
+    // sets would let a client-side recomputation reach the same place - the pin is that the
+    // client renders what it was told, provenance included.
+    await waitFor(() => expect(screen.getAllByText("gpt-4o").length).toBeGreaterThan(0));
+    expect(mocks.policyPreview).toHaveBeenCalledWith("summarizer");
+    expect(screen.getByText(/removed here: llama3/)).toBeInTheDocument();
+    expect(screen.getByText("restricts")).toBeInTheDocument();
+  });
+
+  it("says plainly that the request path does not read the tree policy yet", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("Summarizer")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("Summarizer"));
+    await waitFor(() => expect(
+      screen.getByText(/Not yet enforced on live traffic/)).toBeInTheDocument());
+    expect(screen.getByText(/four-level allow-list/)).toBeInTheDocument();
+  });
+
+  it("surfaces a policy refusal verbatim", async () => {
+    const refusal = "entries [o3-pro] are excluded by the composed allowed_models policy "
+      + "above this scope";
+    mocks.policyCreate.mockRejectedValue(new ApiError(400, refusal, "invalid_request_error", null));
+    renderPage();
+    await waitFor(() => expect(screen.getByText("Health")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("Health"));
+    await waitFor(() => expect(
+      screen.getByPlaceholderText("models, comma separated")).toBeInTheDocument());
+    fireEvent.change(screen.getByPlaceholderText("models, comma separated"),
+      { target: { value: "o3-pro" } });
+    fireEvent.click(screen.getByText("Set"));
+    await waitFor(() => expect(screen.getByText(refusal)).toBeInTheDocument());
   });
 
   it("surfaces a delegation refusal verbatim", async () => {
