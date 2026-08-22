@@ -104,6 +104,7 @@ class IdentityFanOutTest {
                         365, 730, 30, 10_000, false, 365, 90, 90, 3650, 30),
                 org.mockito.Mockito.mock(dev.pointsman.gateway.core.store.CoreProjector.class),
                 org.mockito.Mockito.mock(dev.pointsman.gateway.core.store.LimitRuleSnapshot.class),
+                null /* PolicyValueSnapshot - reload is null-tolerant in manual slices */,
                 org.mockito.Mockito.mock(dev.pointsman.gateway.core.store.LimitRuleRepository.class),
                 org.mockito.Mockito.mock(dev.pointsman.gateway.tenancy.AdminAccountRepository.class),
                 dev.pointsman.gateway.identity.LimitWriteGuard.enforcerPresent(),

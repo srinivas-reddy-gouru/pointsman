@@ -129,6 +129,7 @@ public class ChatCompletionsController {
     private final dev.pointsman.gateway.observability.GatewayTracing tracing;
     // ── Pipeline Spine ① (S2/S3) ──
     private final dev.pointsman.gateway.identity.EffectiveAllowSetCalculator allowSetCalculator;
+    private final dev.pointsman.gateway.identity.AllowSetShadow allowSetShadow;
     private final dev.pointsman.gateway.observability.CachePricingObserver cachePricingObserver;
     private final dev.pointsman.gateway.routing.RequirementsExtractor requirementsExtractor;
     private final io.micrometer.core.instrument.MeterRegistry meters;
@@ -158,6 +159,7 @@ public class ChatCompletionsController {
                                      ModelRegistry modelRegistry,
                                      dev.pointsman.gateway.observability.GatewayTracing tracing,
                                      dev.pointsman.gateway.identity.EffectiveAllowSetCalculator allowSetCalculator,
+                                     dev.pointsman.gateway.identity.AllowSetShadow allowSetShadow,
                                      dev.pointsman.gateway.observability.CachePricingObserver cachePricingObserver,
                                      dev.pointsman.gateway.routing.RequirementsExtractor requirementsExtractor,
                                      io.micrometer.core.instrument.MeterRegistry meters,
@@ -187,6 +189,7 @@ public class ChatCompletionsController {
         this.modelRegistry         = modelRegistry;
         this.tracing               = tracing;
         this.allowSetCalculator    = allowSetCalculator;
+        this.allowSetShadow        = allowSetShadow;
         this.cachePricingObserver  = cachePricingObserver;
         this.requirementsExtractor = requirementsExtractor;
         this.meters                = meters;
@@ -250,6 +253,11 @@ public class ChatCompletionsController {
         final dev.pointsman.gateway.core.scope.ScopePath scopePath = derived == null ? null : derived.path();
         IdentityBundle chain = bundle != null
                 ? bundle : IdentityBundle.allInherit(null, true, IdentityBundle.Limits.NONE);
+        // Arc D step 3: the tree-side composition beside the four-level intersection - counts
+        // and names disagreements, never affects the answer. Flag-gated OFF until the overhead
+        // gate's no-shadow baseline is banked (the shadow's cost is CPU-only via the snapshot,
+        // but the gate is the arc's own rule and the flip records the measured delta).
+        allowSetShadow.observe(meters, bundle, scopePath);
 
         // X-Requested-Model rides EVERY response, success or error — set before any stage can
         // throw (the transparency contract's raw-input echo, §6).

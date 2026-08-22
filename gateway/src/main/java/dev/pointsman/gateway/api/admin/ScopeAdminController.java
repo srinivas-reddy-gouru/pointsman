@@ -78,16 +78,19 @@ public class ScopeAdminController {
     private final AdminAuditor auditor;
     private final dev.pointsman.gateway.identity.IdentityAdminService identityAdmin;
     private final dev.pointsman.gateway.identity.ApiKeyRepository apiKeys;
+    private final dev.pointsman.gateway.core.store.PolicyValueSnapshot policySnapshot;
     private final int maxDepthBelowTenant;
 
     public ScopeAdminController(CoreStore store, AdminAuditor auditor,
                                 dev.pointsman.gateway.identity.IdentityAdminService identityAdmin,
                                 dev.pointsman.gateway.identity.ApiKeyRepository apiKeys,
+                                dev.pointsman.gateway.core.store.PolicyValueSnapshot policySnapshot,
                                 @Value("${pointsman.scopes.max-depth-below-tenant:2}") int maxDepthBelowTenant) {
         this.store = store;
         this.auditor = auditor;
         this.identityAdmin = identityAdmin;
         this.apiKeys = apiKeys;
+        this.policySnapshot = policySnapshot;
         this.maxDepthBelowTenant = maxDepthBelowTenant;
     }
 
@@ -484,6 +487,7 @@ public class ScopeAdminController {
         }
         auditor.record("policy.create", "SCOPE", id, java.util.Map.of(
                 "key", key.wireName(), "subject_kind", subjectKind.wireName()));
+        policySnapshot.reload();   // the shadow reads the snapshot; a committed write swaps it
         return PolicyResponse.from(store.findPolicyValue(created).orElseThrow());
     }
 
@@ -504,6 +508,7 @@ public class ScopeAdminController {
         store.deletePolicyValue(policyId);
         auditor.record("policy.delete", "SCOPE", id, java.util.Map.of(
                 "policy_id", policyId.toString(), "key", row.policy().key().wireName()));
+        policySnapshot.reload();
     }
 
     // -- the policy preview ----------------------------------------------------------------

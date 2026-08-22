@@ -110,6 +110,7 @@ class IdentityAdminServiceTest {
                 new dev.pointsman.gateway.core.store.CoreProjector(
                         new org.springframework.jdbc.core.JdbcTemplate(dataSource)),
                 new dev.pointsman.gateway.core.store.LimitRuleSnapshot(limitRules),
+                null /* PolicyValueSnapshot - reload is null-tolerant in manual slices */,
                 limitRules, adminAccounts,
                 dev.pointsman.gateway.identity.LimitWriteGuard.enforcerPresent(),
                 null /* CoreStore - the tree-scope door is not under test here */);

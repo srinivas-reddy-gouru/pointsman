@@ -58,11 +58,34 @@ public class EffectiveAllowSetCalculator {
         return compute(bundle, snapshot, inherits);
     }
 
+    /**
+     * The raw four-level intersection ALONE - no successor expansion, no lifecycle filter, no
+     * snapshot. {@code null} means unrestricted (every level INHERIT). Exposed for the Arc D
+     * shadow, which compares this against the tree-side composition: the comparable object is
+     * the intersection BEFORE the registry post-processing, because the tree side composes
+     * stored sets and the post-processing applies identically downstream of both. One
+     * implementation, two exposure points - {@link #compute} calls this, never a twin.
+     */
+    public static Set<String> rawIntersection(IdentityBundle bundle) {
+        Set<String> aEff = null;   // null = unrestricted so far (all levels INHERIT)
+        for (AllowPolicy level : List.of(bundle.orgAllow(), bundle.appAllow(),
+                bundle.userAllow(), bundle.keyAllow())) {
+            if (level instanceof AllowPolicy.Explicit(Set<String> models)) {
+                if (aEff == null) {
+                    aEff = new HashSet<>(models);
+                } else {
+                    aEff.retainAll(models);
+                }
+            }
+        }
+        return aEff;
+    }
+
     /** The pure core — exposed for property tests (REQ-S2-07) and the admin preview. */
     public EffectiveAllowSet compute(IdentityBundle bundle, RegistrySnapshot snapshot,
                                      boolean successorInherits) {
         // ── composition: intersection over EXPLICIT levels; INHERIT drops out ──
-        Set<String> aEff = null;   // null = unrestricted so far (all levels INHERIT)
+        Set<String> aEff = rawIntersection(bundle);
         Set<String> restricting = new LinkedHashSet<>();
         List<Map.Entry<String, AllowPolicy>> chain = List.of(
                 Map.entry("org", bundle.orgAllow()),
@@ -72,11 +95,6 @@ public class EffectiveAllowSetCalculator {
         for (Map.Entry<String, AllowPolicy> level : chain) {
             if (level.getValue() instanceof AllowPolicy.Explicit(Set<String> models)) {
                 restricting.add(level.getKey());
-                if (aEff == null) {
-                    aEff = new HashSet<>(models);
-                } else {
-                    aEff.retainAll(models);
-                }
             }
         }
         boolean unrestricted = aEff == null;

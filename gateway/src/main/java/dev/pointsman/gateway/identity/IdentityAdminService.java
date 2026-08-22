@@ -63,6 +63,7 @@ public class IdentityAdminService {
     private final LimitWriteGuard limitWriteGuard;   // refuses limit writes the disabled store could never enforce
     private final dev.pointsman.gateway.core.store.CoreProjector ruleWriter;    // the columns are gone: limits WRITE AS RULES, nothing else
     private final dev.pointsman.gateway.core.store.LimitRuleSnapshot ruleSnapshot;
+    private final dev.pointsman.gateway.core.store.PolicyValueSnapshot policySnapshot;
     private final dev.pointsman.gateway.core.store.LimitRuleRepository limitRules;
     private final RetentionService retention;                             // Retention-b: the ceiling's ONE owner
     private final dev.pointsman.gateway.tenancy.AdminAccountRepository adminAccounts;   // V34: classify-to-personal names a REAL account
@@ -78,6 +79,7 @@ public class IdentityAdminService {
                                 RetentionService retention,
                                 dev.pointsman.gateway.core.store.CoreProjector ruleWriter,
                                 dev.pointsman.gateway.core.store.LimitRuleSnapshot ruleSnapshot,
+                                dev.pointsman.gateway.core.store.PolicyValueSnapshot policySnapshot,
                                 dev.pointsman.gateway.core.store.LimitRuleRepository limitRules,
                                 dev.pointsman.gateway.tenancy.AdminAccountRepository adminAccounts,
                                 LimitWriteGuard limitWriteGuard,
@@ -99,6 +101,7 @@ public class IdentityAdminService {
         this.retention = retention;
         this.ruleWriter = ruleWriter;
         this.ruleSnapshot = ruleSnapshot;
+        this.policySnapshot = policySnapshot;
         this.limitRules = limitRules;
         this.adminAccounts = adminAccounts;
     }
@@ -107,6 +110,26 @@ public class IdentityAdminService {
     // A limit set through the admin surface produces a RULE and nothing else: the same writer
     // the dual-write used, now called directly with the requested values, and the engine's
     // snapshot swaps after the transaction commits (rollback swaps nothing).
+
+    /** The allow-policy twin of reloadRulesAfterCommit: the shadow reads the policy snapshot,
+     *  and a committed allow-list write must swap it - rollback swaps nothing. Null-tolerant
+     *  for manually-constructed test slices that predate the snapshot. */
+    private void reloadPolicyAfterCommit() {
+        if (policySnapshot == null) {
+            return;
+        }
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            policySnapshot.reload();
+                        }
+                    });
+        } else {
+            policySnapshot.reload();
+        }
+    }
 
     private void reloadRulesAfterCommit() {
         if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
@@ -153,6 +176,7 @@ public class IdentityAdminService {
         // the rotated key inherits the old key's allow-list; its policy row follows it
         ruleWriter.projectKeyAllow(fresh.getId(), fresh.getScopeId(), fresh.getAppId(),
                 fresh.getOrgId(), fresh.getAllowedModels());
+        reloadPolicyAfterCommit();
     }
 
     private java.math.BigDecimal ruleDecimalOf(String level, String kind, UUID rowId) {
@@ -623,6 +647,7 @@ public class IdentityAdminService {
                 o.rpm(), o.tpm(), o.budget());
         ruleWriter.projectKeyAllow(key.getId(), key.getScopeId(), key.getAppId(), key.getOrgId(),
                 key.getAllowedModels());
+        reloadPolicyAfterCommit();
         reloadRulesAfterCommit();
         auditor.record("key.issue", "API_KEY", key.getId(), detail("label", spec.label(),
                 "key_prefix", gen.keyPrefix(), "org_id", str(orgId), "app_id", str(appId),
@@ -844,6 +869,7 @@ public class IdentityAdminService {
                 organizations.save(org);
                 ruleWriter.projectScopeAllow(
                         dev.pointsman.gateway.core.store.Derivation.orgScopeId(id), stored);
+                reloadPolicyAfterCommit();
                 invalidateAfterCommit(apiKeys.findKeyHashesByOrgId(id));
                 List<String> warnings = policyWarnings("org", stored,
                         AllowPolicy.of(kind, stored), AllowPolicy.inherit(),
@@ -859,6 +885,7 @@ public class IdentityAdminService {
                 apps.save(app);
                 ruleWriter.projectScopeAllow(
                         dev.pointsman.gateway.core.store.Derivation.appScopeId(id), stored);
+                reloadPolicyAfterCommit();
                 invalidateAfterCommit(apiKeys.findKeyHashesByAppId(id));
                 List<String> warnings = policyWarnings("app", stored,
                         orgAllowOf(app.getOrgId()), AllowPolicy.of(kind, stored),
@@ -889,6 +916,7 @@ public class IdentityAdminService {
                 apiKeys.save(key);
                 ruleWriter.projectKeyAllow(key.getId(), key.getScopeId(), key.getAppId(),
                         key.getOrgId(), stored);
+                reloadPolicyAfterCommit();
                 invalidateAfterCommit(List.of(key.getKeyHash()));
                 List<String> warnings = policyWarnings("key", stored,
                         orgAllowOf(key.getOrgId()), appAllowOf(key.getAppId()),
