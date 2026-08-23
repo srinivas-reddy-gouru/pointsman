@@ -25,7 +25,8 @@ const EXAMPLE_PROMPT = "In one sentence, what does an LLM gateway do?";
  * @param rawKey  the just-created key (wizard climax) — held in state, never persisted. When
  *               omitted (the standalone "Test this key" entry), the user pastes their stored
  *               key: we genuinely don't have it (the once-only property in action).
- * @param allowedModels  the key's allow-list, or null = all models — scopes the model picker.
+ * @param allowedModels  the key's own grants, or null = no key-level limit - scopes the picker;
+ *                       the runtime still intersects org/app/user on top (the hint below the picker says so).
  */
 export function SendFirstRequest({
   rawKey,
@@ -93,6 +94,13 @@ export function SendFirstRequest({
                   {models.map((m) => <SelectItem key={m} value={m} className="font-data">{m}</SelectItem>)}
                 </SelectContent>
               </Select>
+              {allowedModels && allowedModels.length > 0 && (
+                <p className="mt-1 text-[11.5px] text-ink-faint">
+                  This list is the key's own grants. The gateway intersects it with the org,
+                  app and user levels at request time, so a model listed here can still be
+                  refused - the refusal will say which level excluded it.
+                </p>
+              )}
             </div>
           </div>
 

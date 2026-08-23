@@ -73,7 +73,7 @@ export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, onEditL
                   Allowed models
                 </div>
                 {allModels
-                  ? <Badge variant="primary">all models</Badge>
+                  ? <Badge variant="primary">no key-level limit</Badge>
                   : <span className="font-data text-xs text-ink-soft" data-testid="models-count">
                       {models!.length.toLocaleString()} model{models!.length === 1 ? "" : "s"}</span>}
               </div>

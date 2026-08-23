@@ -177,7 +177,7 @@ export function RollupFreshness({ asOf, staleWindow }: { asOf?: string | null; s
 
 /**
  * A BOUNDED summary of a key's allowed models — never the list itself. A key may allow thousands of
- * models; rendering them inline would blow up the row and its height. The row shows "all models" or
+ * models; rendering them inline would blow up the row and its height. The row shows "no key-level limit" or
  * a count ("1,024 models"); the full list lives in the key detail panel (click the row). This is the
  * scale rule applied to a cell: unbounded collections summarize in the list, expand on drill.
  */
@@ -185,7 +185,7 @@ export function ModelsSummary({ models }: { models: string[] | null }) {
   if (!models || models.length === 0) {
     return (
       <span className="inline-flex rounded-full bg-primary-wash px-2 py-0.5 text-[11px] font-medium text-primary-deep">
-        all models
+        no key-level limit
       </span>
     );
   }

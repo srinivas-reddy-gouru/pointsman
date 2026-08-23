@@ -149,7 +149,7 @@ export default function Keys() {
               <Td>
                 {(k.allowed_models && k.allowed_models.length > 0)
                   ? <div className="flex flex-wrap gap-1">{k.allowed_models.map((m) => <Badge key={m} variant="neutral"><span className="font-data">{m}</span></Badge>)}</div>
-                  : <Badge variant="primary">all models</Badge>}
+                  : <Badge variant="primary">no key-level limit</Badge>}
               </Td>
               <Td className="text-right font-data text-ink-soft">{k.budget_usd != null ? `$${k.budget_usd}` : "—"}</Td>
               <Td className="text-right font-data text-ink-soft">{(k.rate_limit_rpm ?? "—")} / {(k.rate_limit_tpm ?? "—")}</Td>

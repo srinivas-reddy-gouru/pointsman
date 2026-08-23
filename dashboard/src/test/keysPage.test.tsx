@@ -102,10 +102,10 @@ describe("the list renders only key_prefix (the raw key does not exist here)", (
     expect(screen.queryByText(RAW_KEY)).not.toBeInTheDocument();
   });
 
-  it("empty allow-list renders the 'all models' chip", async () => {
+  it("empty allow-list renders the 'no key-level limit' chip - the row states what it knows, never a runtime claim", async () => {
     stubKeysWorld([{ ...KEY_ROW, allowed_models: [] }]);
     renderKeys();
-    expect(await screen.findByText("all models")).toBeInTheDocument();
+    expect(await screen.findByText("no key-level limit")).toBeInTheDocument();
   });
 });
 
