@@ -1040,13 +1040,6 @@ public class ChatCompletionsController {
         return response != null && response.usage() != null ? response.usage().totalTokens() : 0L;
     }
 
-    /** Tenant scope for the new path: org, else key, else anon — preserves the cache-namespace invariant (#2). */
-    /**
-     * The CACHE-namespace scope for this request (NOT the rate-limit/usage/budget scope, which key off the
-     * bundle). An identified caller partitions by org, else key. An anonymous caller (null bundle, or a
-     * bundle with neither org nor key) gets a <b>per-request salt</b> (C-1) so two anonymous users never
-     * share a cache entry under {@code require-virtual-key=false}.
-     */
     /** Compact requires(r) summary for the resolve span (closed vocabulary — never content). */
     private static String requiresSummary(Requirements r) {
         java.util.List<String> parts = new java.util.ArrayList<>();
@@ -1146,6 +1139,22 @@ public class ChatCompletionsController {
         return allowSetCalculator.successorInheritsDefault();
     }
 
+    /**
+     * The CACHE-namespace scope for this request (NOT the rate-limit/usage/budget scope, which
+     * key off the bundle): org, else key, else a per-request anonymous salt (C-1), so two
+     * anonymous users never share a cache entry under {@code require-virtual-key=false}. The
+     * cache-namespace invariant (#2) is enforced THROUGH this string - it is the first hashed
+     * field of every L1 key and the whole L2 namespace prefix.
+     *
+     * <p>KNOWN PROPERTY, NOT A BUG (data-plane-scope.md 7.1, the comment that doc obliged this
+     * function to carry): the value holds three different kinds of thing - an org id, a key id,
+     * or a salt. Its historical guardrail consumer looked up per-organisation overrides with it,
+     * so a key-only or anonymous caller resolved to GLOBAL guardrails; that degradation is safe
+     * in direction (global is the operator's own position) and guardrail resolution now walks
+     * the scope path, leaving this string as the null-path fallback there. Replacing it with a
+     * resolved path CHANGES CACHE KEY DERIVATION (7.2): the isolation pins must be re-run
+     * deliberately against any new derivation, never inherited.
+     */
     private static String cacheScope(IdentityBundle bundle) {
         if (bundle != null) {
             if (bundle.orgId() != null) {
