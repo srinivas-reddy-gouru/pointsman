@@ -35,7 +35,7 @@ class IdentityResolverErrorTest {
     private final JsonMapper json = JsonMapper.builder().addModule(new ParameterNamesModule()).build();
 
     private final IdentityResolver resolver = new IdentityResolver(
-            apiKeys, orgs, apps, users, adminAccounts, keyFactory, Optional.empty(), json,
+            apiKeys, orgs, apps, users, adminAccounts, keyFactory, Optional.empty(), json, null /* CoreStore - no scopes in this slice */,
             50_000, 10, 3, 60, 5, 0.2);
 
     @Test

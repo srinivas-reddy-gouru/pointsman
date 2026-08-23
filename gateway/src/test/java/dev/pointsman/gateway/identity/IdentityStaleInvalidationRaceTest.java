@@ -71,7 +71,7 @@ class IdentityStaleInvalidationRaceTest {
         // Long L1 TTL + no jitter so the EVICT — not TTL expiry — is what must clear L1 (isolates the mechanism).
         resolver = new IdentityResolver(apiKeys, orgs, apps, users,
                 org.mockito.Mockito.mock(dev.pointsman.gateway.tenancy.AdminAccountRepository.class),
-                keyFactory, Optional.of(authRedis), json,
+                keyFactory, Optional.of(authRedis), json, null /* CoreStore - no scopes in this slice */,
                 50_000, 3_600, 3_600, 60, 5, 0.0);
     }
 

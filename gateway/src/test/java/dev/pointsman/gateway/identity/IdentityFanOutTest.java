@@ -131,7 +131,7 @@ class IdentityFanOutTest {
         // "Instance B": own L1 with a 5-MINUTE TTL (a flip within seconds can only be the push, not
         // expiry) + its own invalidation listener — exactly what a second gateway process runs.
         IdentityResolver resolverB = new IdentityResolver(apiKeys, orgs, apps, users, adminAccountsRepo, keyFactory,
-                Optional.of(authRedis), json, 50_000, 300, 300, 600, 5, 0.0);
+                Optional.of(authRedis), json, null /* CoreStore - no scopes in this slice */, 50_000, 300, 300, 600, 5, 0.0);
         RedisMessageListenerContainer listenerB = new RedisMessageListenerContainer();
         listenerB.setConnectionFactory(redisFactory);
         listenerB.afterPropertiesSet();
@@ -185,7 +185,7 @@ class IdentityFanOutTest {
                 KeyKind.SERVICE, null));
 
         IdentityResolver resolverB = new IdentityResolver(apiKeys, orgs, apps, users, adminAccountsRepo, keyFactory,
-                Optional.of(authRedis), json, 50_000, 300, 300, 600, 5, 0.0);
+                Optional.of(authRedis), json, null /* CoreStore - no scopes in this slice */, 50_000, 300, 300, 600, 5, 0.0);
         RedisMessageListenerContainer listenerB = new RedisMessageListenerContainer();
         listenerB.setConnectionFactory(redisFactory);
         listenerB.afterPropertiesSet();

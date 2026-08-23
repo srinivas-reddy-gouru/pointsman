@@ -85,7 +85,7 @@ class IdentityResolverTest {
     }
 
     private IdentityResolver newResolver(AuthRedis redis) {
-        return new IdentityResolver(apiKeys, orgs, apps, users, adminAccounts, keyFactory, Optional.of(redis), json,
+        return new IdentityResolver(apiKeys, orgs, apps, users, adminAccounts, keyFactory, Optional.of(redis), json, null /* CoreStore - no scopes in this slice */,
                 50_000, 10, 3, 60, 5, 0.2);
     }
 
@@ -279,7 +279,7 @@ class IdentityResolverTest {
                 dev.pointsman.gateway.tenancy.AdminAccountRepository.class,
                 org.mockito.AdditionalAnswers.delegatesTo(adminAccounts));
         IdentityResolver counted = new IdentityResolver(apiKeys, orgs, apps, users, counting,
-                keyFactory, Optional.of(authRedis), json, 50_000, 10, 3, 60, 5, 0.2);
+                keyFactory, Optional.of(authRedis), json, null /* CoreStore - no scopes in this slice */, 50_000, 10, 3, 60, 5, 0.2);
 
         counted.buildBundle(reload(personal));
         org.mockito.Mockito.verify(counting, org.mockito.Mockito.times(1)).findById(owner.getId());

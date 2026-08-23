@@ -59,7 +59,16 @@ public record IdentityBundle(
         /** The credential's scope (V26; Arc D): the stored anchor the flip loads the REAL path
          *  from. Null on pre-flip L2-serialized bundles and anonymous identities - a null here
          *  always degrades to the app/org derivation, never to an error. */
-        UUID scopeId) {
+        UUID scopeId,
+        /** The credential's RESOLVED path (Arc D2): loaded once at bundle build, so the flip
+         *  costs zero queries per request. Null on older L2 entries, anonymous identities,
+         *  and unprojected scopes - each degrades to the derivation, counted. SAFETY RESTS ON
+         *  ANCESTRY BEING IMMUTABLE: nothing in the codebase can re-parent a scope today
+         *  (no setter, no SQL), so a cached path cannot go stale within its TTL. THE SLICE
+         *  THAT IMPLEMENTS RE-PARENTING INHERITS A HARD PRECONDITION: invalidate or version
+         *  every cached bundle whose path contains a moved scope - this javadoc is the filed
+         *  obligation. */
+        dev.pointsman.gateway.core.scope.ScopePath resolvedPath) {
 
     public IdentityBundle {
         // Defensive: a level is never null — absent means Inherit (keeps L2-deserialized and
@@ -106,7 +115,21 @@ public record IdentityBundle(
         this(keyId, active, orgId, appId, userId, keyLimits, userLimits, appLimits, orgLimits,
                 orgAllow, appAllow, userAllow, keyAllow, defaultModel,
                 resolutionUnknownModel, resolutionOnDenied, successorInheritsAllowlist,
-                fallbackMode, routePreference, rotationExpiresAt, null);
+                fallbackMode, routePreference, rotationExpiresAt, null, null);
+    }
+
+    /** Pre-Arc-D2 shape: a credential scope but no resolved path riding the bundle. */
+    public IdentityBundle(UUID keyId, boolean active, UUID orgId, UUID appId, UUID userId,
+                          Limits keyLimits, Limits userLimits, Limits appLimits, Limits orgLimits,
+                          AllowPolicy orgAllow, AllowPolicy appAllow, AllowPolicy userAllow,
+                          AllowPolicy keyAllow, String defaultModel, String resolutionUnknownModel,
+                          String resolutionOnDenied, Boolean successorInheritsAllowlist,
+                          String fallbackMode, String routePreference,
+                          java.time.Instant rotationExpiresAt, UUID scopeId) {
+        this(keyId, active, orgId, appId, userId, keyLimits, userLimits, appLimits, orgLimits,
+                orgAllow, appAllow, userAllow, keyAllow, defaultModel,
+                resolutionUnknownModel, resolutionOnDenied, successorInheritsAllowlist,
+                fallbackMode, routePreference, rotationExpiresAt, scopeId, null);
     }
 
     /** Per-level limits; any field {@code null} = no limit at that level. (The per-level budget window

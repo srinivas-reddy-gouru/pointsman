@@ -58,6 +58,7 @@ public class IdentityResolver {
     private final dev.pointsman.gateway.tenancy.AdminAccountRepository adminAccounts;   // the FOURTH parent (V34 enforcement)
     private final ApiKeyFactory keyFactory;
     private final AuthRedis redis;   // null when pointsman.redis.enabled=false → L1 + Postgres only
+    private final dev.pointsman.gateway.core.store.CoreStore coreStore;   // null in slices that never see scopes
     private final ObjectMapper json;
 
     private final long l1PosTtlMs;
@@ -72,6 +73,7 @@ public class IdentityResolver {
             ApiKeyRepository apiKeys, OrganizationRepository orgs, AppRepository apps, UserRepository users,
             dev.pointsman.gateway.tenancy.AdminAccountRepository adminAccounts,
             ApiKeyFactory keyFactory, Optional<AuthRedis> redis, ObjectMapper json,
+            dev.pointsman.gateway.core.store.CoreStore coreStore,
             @Value("${pointsman.identity.l1-max-size:50000}") long l1MaxSize,
             @Value("${pointsman.identity.l1-ttl-seconds:10}") long l1TtlSeconds,
             @Value("${pointsman.identity.l1-negative-ttl-seconds:3}") long l1NegTtlSeconds,
@@ -85,6 +87,7 @@ public class IdentityResolver {
         this.adminAccounts = adminAccounts;
         this.keyFactory = keyFactory;
         this.redis = redis.orElse(null);
+        this.coreStore = coreStore;
         this.json = json;
         this.l1PosTtlMs = l1TtlSeconds * 1000;
         this.l1NegTtlMs = l1NegTtlSeconds * 1000;
@@ -227,7 +230,27 @@ public class IdentityResolver {
                 key.getRotatedTo() != null ? key.getExpiresAt() : null,
                 // Arc D: the credential's stored scope (V26) rides the bundle so the flip can
                 // load the REAL path; the entity is in hand, so this is free
-                key.getScopeId());
+                key.getScopeId(),
+                // Arc D2: the path itself, resolved ONCE here so the flip costs zero queries
+                // per request; failure/no-scope/unprojected all ride as null and degrade to
+                // the derivation, counted at the consumer
+                resolvePath(key));
+    }
+
+    /** The credential's resolved path (Arc D2): once per bundle build, null on any failure. */
+    private dev.pointsman.gateway.core.scope.ScopePath resolvePath(ApiKey key) {
+        if (coreStore == null || key.getScopeId() == null) {
+            return null;
+        }
+        try {
+            return coreStore.loadCredentialPath(key.getScopeId(), key.getAppId(), key.getOrgId())
+                    .map(dev.pointsman.gateway.core.store.CoreStore.Sourced::path)
+                    .orElse(null);
+        } catch (RuntimeException e) {
+            log.warn("credential path resolution failed for key {} (bundle rides without it): {}",
+                    key.getId(), e.toString());
+            return null;
+        }
     }
 
     /** A referenced parent (non-null id) must exist and be ACTIVE; an absent (null id) parent is fine. */

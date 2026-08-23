@@ -130,7 +130,6 @@ public class ChatCompletionsController {
     // ── Pipeline Spine ① (S2/S3) ──
     private final dev.pointsman.gateway.identity.EffectiveAllowSetCalculator allowSetCalculator;
     private final dev.pointsman.gateway.identity.AllowSetShadow allowSetShadow;
-    private final org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.core.store.CoreStore> coreStore;
     private final boolean treeDecides;
     private final dev.pointsman.gateway.observability.CachePricingObserver cachePricingObserver;
     private final dev.pointsman.gateway.routing.RequirementsExtractor requirementsExtractor;
@@ -162,7 +161,6 @@ public class ChatCompletionsController {
                                      dev.pointsman.gateway.observability.GatewayTracing tracing,
                                      dev.pointsman.gateway.identity.EffectiveAllowSetCalculator allowSetCalculator,
                                      dev.pointsman.gateway.identity.AllowSetShadow allowSetShadow,
-                                     org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.core.store.CoreStore> coreStore,
                                      @Value("${pointsman.datapath.tree.enabled:false}") boolean treeDecides,
                                      dev.pointsman.gateway.observability.CachePricingObserver cachePricingObserver,
                                      dev.pointsman.gateway.routing.RequirementsExtractor requirementsExtractor,
@@ -194,7 +192,6 @@ public class ChatCompletionsController {
         this.tracing               = tracing;
         this.allowSetCalculator    = allowSetCalculator;
         this.allowSetShadow        = allowSetShadow;
-        this.coreStore             = coreStore;
         this.treeDecides           = treeDecides;
         this.cachePricingObserver  = cachePricingObserver;
         this.requirementsExtractor = requirementsExtractor;
@@ -1090,28 +1087,17 @@ public class ChatCompletionsController {
         if (!treeDecides || bundle == null) {
             return derivedPath;
         }
-        if (bundle.scopeId() == null) {
-            countPathFallback("no_stored_scope");
+        // Arc D2: the path RIDES THE BUNDLE, resolved once at bundle build - zero queries
+        // here. A null (anonymous, pre-D2 L2 entry, unprojected scope, resolver error - the
+        // resolver's warn log carries which) degrades to the derivation, counted under the
+        // one reason left standing.
+        if (bundle.resolvedPath() == null) {
+            countPathFallback("no_resolved_path");
             return derivedPath;
         }
-        try {
-            dev.pointsman.gateway.core.store.CoreStore store = coreStore.getIfAvailable();
-            if (store == null) {
-                countPathFallback("no_store");
-                return derivedPath;
-            }
-            var loaded = store.loadCredentialPath(bundle.scopeId(), bundle.appId(), bundle.orgId());
-            if (loaded.isEmpty()) {
-                countPathFallback("unprojected_scope");
-                return derivedPath;
-            }
-            io.micrometer.core.instrument.Counter.builder("pointsman.datapath.tree.decided")
-                    .tag("source", "stored").register(meters).increment();
-            return loaded.get().path();
-        } catch (RuntimeException e) {
-            countPathFallback("error");
-            return derivedPath;
-        }
+        io.micrometer.core.instrument.Counter.builder("pointsman.datapath.tree.decided")
+                .tag("source", "stored").register(meters).increment();
+        return bundle.resolvedPath();
     }
 
     private void countPathFallback(String reason) {

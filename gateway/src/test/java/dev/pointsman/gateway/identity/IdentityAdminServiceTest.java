@@ -37,7 +37,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Testcontainers(disabledWithoutDocker = true)
-@org.springframework.context.annotation.Import(dev.pointsman.gateway.testsupport.CounterStorePresentConfig.class)
+@org.springframework.context.annotation.Import({dev.pointsman.gateway.testsupport.CounterStorePresentConfig.class,
+        dev.pointsman.gateway.core.store.CoreStore.class})
 class IdentityAdminServiceTest {
 
     @Container
@@ -119,7 +120,7 @@ class IdentityAdminServiceTest {
     private IdentityResolver freshResolver() {
         // A fresh resolver has a cold L1, so it reads the current DB row rather than a cached bundle.
         return new IdentityResolver(apiKeys, orgs, apps, users, adminAccounts, keyFactory,
-                Optional.empty(), new ObjectMapper(), 50_000L, 10L, 3L, 60L, 5L, 0.2);
+                Optional.empty(), new ObjectMapper(), null /* CoreStore - no scopes in this slice */, 50_000L, 10L, 3L, 60L, 5L, 0.2);
     }
 
     @Test
@@ -614,5 +615,52 @@ class IdentityAdminServiceTest {
                 .map(dev.pointsman.gateway.core.store.PolicyValueEntity::toDomain)
                 .filter(p -> p.subjectKind() == dev.pointsman.gateway.core.policy.PolicySubject.PRINCIPAL))
                 .as("no PRINCIPAL rows until users are principals").isEmpty();
+    }
+
+    // ── Arc D2: the resolved path rides the bundle ──────────────────────────────
+
+    @Autowired dev.pointsman.gateway.core.store.CoreStore coreStore;
+
+    /** freshResolver passes a null CoreStore (most tests predate scopes); this one carries the
+     *  real store, because the pin IS that the path is resolved at bundle build. */
+    private IdentityResolver resolverWithStore() {
+        return new IdentityResolver(apiKeys, orgs, apps, users, adminAccounts, keyFactory,
+                Optional.empty(), new ObjectMapper(), coreStore,
+                50_000L, 10L, 3L, 60L, 5L, 0.2);
+    }
+
+    @Test
+    void theResolvedPathRidesTheBundle() {
+        // M-PATH-NOT-ON-BUNDLE's pin: the path is resolved ONCE, at bundle build - a resolver
+        // that skips it makes the flip silently pay the fallback on every request, which is
+        // the exact cost this slice exists to remove.
+        Organization org = admin.createOrganization("path-rides-org", LimitSpec.NONE);
+        seedOrgScope(org.getId());
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, org.getId(), null,
+                null, null, KeyKind.SERVICE, null));
+
+        IdentityBundle bundle = resolverWithStore().resolve(issued.rawKey()).orElseThrow();
+
+        UUID orgScope = dev.pointsman.gateway.core.store.Derivation.orgScopeId(org.getId());
+        assertThat(bundle.scopeId()).isEqualTo(orgScope);
+        assertThat(bundle.resolvedPath())
+                .as("the path rides the bundle - zero queries at request time")
+                .isNotNull();
+        assertThat(bundle.resolvedPath().fromTargetToRoot().get(0).id()).isEqualTo(orgScope);
+        assertThat(bundle.resolvedPath().fromTargetToRoot().get(
+                bundle.resolvedPath().fromTargetToRoot().size() - 1).kind())
+                .isEqualTo(dev.pointsman.gateway.core.scope.ScopeRef.Kind.PLATFORM);
+    }
+
+    @Test
+    void anUnprojectedScopeRidesAsNullNeverAnError() {
+        // The degradation contract: no scope row (nothing seeded here) means a null path and a
+        // working bundle - the request path falls back to the derivation, counted there.
+        Organization org = admin.createOrganization("unprojected-org", LimitSpec.NONE);
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, org.getId(), null,
+                null, null, KeyKind.SERVICE, null));
+        IdentityBundle bundle = resolverWithStore().resolve(issued.rawKey()).orElseThrow();
+        assertThat(bundle.active()).isTrue();
+        assertThat(bundle.resolvedPath()).isNull();
     }
 }
