@@ -12,8 +12,12 @@ import java.util.List;
 /**
  * The 1-TOKEN health probe for row-backed providers: builds (or reuses) the row's ChatModel through
  * the same cache the data plane uses — same credential resolution, same quirks, same wire transforms
- * — and asks for a single token. If THIS call works, real traffic will; if it fails, the row is
- * misconfigured (bad base_url, bad key, unknown quirk) and the failure reason says which.
+ * — and asks for a single token, in the COMMONEST REAL SHAPE: no temperature. Test A's Finding 1
+ * taught the shape lesson: the probe used to send an explicit temperature 0.0, which the clamp
+ * could fix, while real temperature-less traffic passed the clamp as null and got Spring AI's
+ * default on the wire — so the probe passed where every real request failed. A probe proves the
+ * request shape it sends and nothing more; this one now sends the shape most callers do. If it
+ * fails, the row is misconfigured (bad base_url, bad key, unknown quirk) and the reason says which.
  *
  * <p>Lives on the proxy side so the ADMIN plane (which orchestrates probing and persists
  * {@code probe_status}) never touches adapter machinery directly. The probe is ADVISORY: enabling a
@@ -39,8 +43,9 @@ public class ProviderProbe {
     public String probe(RegistrySnapshot.ProviderEntry provider, String modelId) {
         try {
             DynamicChatModelCache.Entry entry = chatModels.ensureEntry(provider);
+            // no temperature ON PURPOSE - the commonest real shape (see the class javadoc)
             ChatCompletionRequest oneToken = new ChatCompletionRequest(modelId,
-                    List.of(new ChatMessage("user", "ping")), 1, 0.0, false);
+                    List.of(new ChatMessage("user", "ping")), 1, null, false);
             entry.chatModel().call(OpenAiDtoMapper.buildPrompt(oneToken, entry.quirks(), false));
             return null;
         } catch (Exception failure) {

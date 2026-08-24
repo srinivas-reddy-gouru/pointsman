@@ -34,6 +34,24 @@ class QuirkTransformsTest {
         assertThat(QuirkTransforms.clampTemperature(1.7, null)).isEqualTo(1.7);    // no clamp quirk
     }
 
+    @Test
+    void aSingleValuedClampAppliesToAnAbsentTemperatureToo() {
+        // Test A, Finding 1, THE RULING STATED: a clamp with min == max is a statement about
+        // the MODEL (it accepts exactly one value), not about the caller's input - so it
+        // applies even when the caller sent nothing. Without this, an absent temperature
+        // passed the clamp as null and Spring AI's model-builder default (0.7, read from the
+        // 1.1.0 bytecode) went to the wire AFTER the clamp - Kimi's [1.0, 1.0] then 400'd
+        // every temperature-less request while the probe (which sends an explicit value the
+        // clamp could fix) kept passing.
+        var exactlyOne = new QuirkSet.TemperatureClamp(1.0, 1.0);
+        assertThat(QuirkTransforms.clampTemperature(null, exactlyOne)).isEqualTo(1.0);
+        assertThat(QuirkTransforms.clampTemperature(0.2, exactlyOne)).isEqualTo(1.0);
+        // a RANGE clamp still passes an absent temperature through: min < max is a statement
+        // about the caller's input, and absence stays the provider's business
+        assertThat(QuirkTransforms.clampTemperature(null,
+                new QuirkSet.TemperatureClamp(0.0, 0.5))).isNull();
+    }
+
     // ── systemRole: prepend_user ──────────────────────────────────────────────
 
     @Test

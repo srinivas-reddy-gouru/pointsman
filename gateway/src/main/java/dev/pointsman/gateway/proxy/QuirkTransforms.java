@@ -39,10 +39,24 @@ final class QuirkTransforms {
 
     // ── temperatureClamp ──────────────────────────────────────────────────────
 
-    /** Clamps into [min, max]; null temperature stays null (provider default applies). */
+    /**
+     * Clamps into [min, max]. A null temperature normally stays null (the provider's own
+     * default applies) - EXCEPT under a single-valued clamp (min == max), which applies to an
+     * absent temperature too. THE RULING (Test A, Finding 1): a single-valued range is a
+     * statement about the MODEL - it accepts exactly one value - not about the caller's
+     * input. Without this, "null stays null" was a broken promise anyway: Spring AI's
+     * model-builder default options carry temperature 0.7 (1.1.0 bytecode, never overridden
+     * by the cache), so the wire saw 0.7 AFTER the clamp had passed null - Kimi's [1.0, 1.0]
+     * refused every temperature-less request while the probe, sending an explicit value the
+     * clamp could fix, kept passing. The broader 0.7 injection stands as a filed finding; a
+     * range clamp still passes absence through.
+     */
     static Double clampTemperature(Double temperature, QuirkSet.TemperatureClamp clamp) {
-        if (temperature == null || clamp == null) {
+        if (clamp == null) {
             return temperature;
+        }
+        if (temperature == null) {
+            return clamp.min() == clamp.max() ? clamp.min() : null;
         }
         return Math.min(clamp.max(), Math.max(clamp.min(), temperature));
     }
