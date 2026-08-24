@@ -91,6 +91,15 @@ services:
       # builds clients at boot). Placeholders suffice for control-plane-only runs; see .env.example.
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # Row-vendor keys: registry provider rows reference these by name (credential_ref
+      # env:NAME - scripts/onboard-providers.sh and friends). Absent is fine until a request
+      # routes to that row; without the pass-through a fresh checkout cannot reach the vendor
+      # at all, which is a silent 401 shaped like a provider outage.
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      XAI_API_KEY: ${XAI_API_KEY:-}
+      MOONSHOT_API_KEY: ${MOONSHOT_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"   # the yml's default is the DEV port 5433 - in-network it is 5432
       POSTGRES_DB: pointsman
