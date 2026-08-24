@@ -54,29 +54,36 @@ probe_then_enable "$DEEPSEEK" deepseek '{
 # ── Grok (x.ai) — clean OpenAI-compat, no quirks needed ──────────────────────────
 GROK=$(create_provider grok '{
   "name": "grok", "adapter_type": "openai_compatible",
-  "base_url": "https://api.x.ai/v1",
+  "base_url": "https://api.x.ai",
   "credential_ref": "env:XAI_API_KEY",
   "quirks": {}, "timeout_ms": 60000, "enabled": false}')
 create_model '{"provider_name":"grok","model_id":"grok-3","input_per1k":0.003,"output_per1k":0.015,"routing_patterns":["^grok-"],"enabled":true}'
 probe_then_enable "$GROK" grok '{
   "name": "grok", "adapter_type": "openai_compatible",
-  "base_url": "https://api.x.ai/v1", "credential_ref": "env:XAI_API_KEY",
+  "base_url": "https://api.x.ai", "credential_ref": "env:XAI_API_KEY",
   "quirks": {}, "timeout_ms": 60000, "enabled": true}'
 
 # ── Groq — wants stream_options for usage on streams ─────────────────────────────
 GROQ=$(create_provider groq '{
   "name": "groq", "adapter_type": "openai_compatible",
-  "base_url": "https://api.groq.com/openai/v1",
+  "base_url": "https://api.groq.com/openai",
   "credential_ref": "env:GROQ_API_KEY",
   "quirks": {"streamUsage": "stream_options"},
   "timeout_ms": 30000, "enabled": false}')
 create_model '{"provider_name":"groq","model_id":"llama-3.3-70b-versatile","input_per1k":0.00059,"output_per1k":0.00079,"routing_patterns":["^llama-3\\.3"],"enabled":true}'
 probe_then_enable "$GROQ" groq '{
   "name": "groq", "adapter_type": "openai_compatible",
-  "base_url": "https://api.groq.com/openai/v1", "credential_ref": "env:GROQ_API_KEY",
+  "base_url": "https://api.groq.com/openai", "credential_ref": "env:GROQ_API_KEY",
   "quirks": {"streamUsage": "stream_options"}, "timeout_ms": 30000, "enabled": true}'
 
 # ── Gemini (OpenAI-compat endpoint) — google error grammar + max_completion_tokens ─
+# base_url note, verified 2026-08-23: the adapter (Spring AI OpenAiApi) appends
+# /v1/chat/completions, so this base yields .../v1beta/openai/v1/chat/completions.
+# Google's compat router TOLERATES the extra /v1 segment (probed: it reaches the auth
+# layer; a bogus path segment 404s), and no base can yield the canonical
+# .../v1beta/openai/chat/completions under a client that appends /v1/... - so this row
+# is correct AS IS. Do not "fix" it by symmetry with grok/groq, whose vendors 404 on
+# the doubled path and whose bases therefore must NOT carry /v1.
 GEMINI=$(create_provider gemini-compat '{
   "name": "gemini-compat", "adapter_type": "openai_compatible",
   "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
