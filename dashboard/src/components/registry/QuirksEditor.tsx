@@ -18,7 +18,7 @@ export const QUIRK_PRESETS: Record<string, Quirks> = {
   "DeepSeek": { reasoningField: "reasoning_content" },
   "Groq": { streamUsage: "stream_options" },
   "Gemini (OpenAI-compat)": { errorGrammar: "google", maxTokensField: "max_completion_tokens" },
-  "xAI Grok": { reasoningTokens: "excluded_from_completion" },
+  "xAI Grok": { reasoningTokens: "excluded_from_completion", streamUsage: "stream_options" },
 };
 
 function set(quirks: Quirks, key: keyof Quirks, value: Quirks[keyof Quirks] | undefined): Quirks {

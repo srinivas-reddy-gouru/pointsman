@@ -194,8 +194,11 @@ describe("Ruling B — curated quirks editor", () => {
       expect(JSON.parse(screen.getByTestId("q").textContent!)).toEqual({}));
   });
 
-  it("the xAI Grok preset carries the excluded reasoning-token dialect", async () => {
+  it("the xAI Grok preset carries the excluded reasoning dialect and requests stream usage", async () => {
     const { QUIRK_PRESETS } = await import("@/components/registry/QuirksEditor");
-    expect(QUIRK_PRESETS["xAI Grok"]).toEqual({ reasoningTokens: "excluded_from_completion" });
+    expect(QUIRK_PRESETS["xAI Grok"]).toEqual({
+      reasoningTokens: "excluded_from_completion",
+      streamUsage: "stream_options",
+    });
   });
 });
