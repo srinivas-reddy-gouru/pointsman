@@ -145,6 +145,45 @@ class ExactlyOnceAccountingTest {
         assertThat(usageEvents.count()).isEqualTo(1);
     }
 
+    /** A reasoning model that spends its whole max_tokens budget thinking: every delta is
+     *  content-free, the final chunk carries finish_reason length and REAL usage (the measured
+     *  Kimi shape: 15/40/55 on a 40-token cap). The provider billed 40 completion tokens. */
+    private static final String REASONING_ONLY_STREAM =
+            "data: {\"id\":\"r1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n"
+          + "data: {\"id\":\"r1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}],"
+          + "\"usage\":{\"prompt_tokens\":15,\"completion_tokens\":40,\"total_tokens\":55}}\n\n"
+          + "data: [DONE]\n\n";
+
+    @Test
+    void aReasoningOnlyStreamStillLedgersItsBilledTokensButIsNeverCached() {
+        openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse()
+                .withStatus(200).withHeader("Content-Type", "text/event-stream")
+                .withBody(REASONING_ONLY_STREAM)));
+
+        ResponseEntity<String> resp = chat("reasoning only ledger", true);
+        assertThat(resp.getStatusCode().value()).isEqualTo(200);
+
+        // THE SPLIT (the T-6 precedent, extended): assembly-for-the-LEDGER requires only that the
+        // provider reported usage - the tokens were billed whether or not any content survived to
+        // the visible channel. Gating the row on content made every all-reasoning response free.
+        UsageEvent row = awaitRows(1).get(0);
+        assertThat(row.getPromptTokens()).isEqualTo(15);
+        assertThat(row.getCompletionTokens())
+                .as("the 40 tokens the model spent thinking are billed tokens")
+                .isEqualTo(40);
+
+        // Assembly-for-the-CACHE still requires content: an empty-content answer served to every
+        // later identical request would be the T-6 truncation hazard in a worse costume.
+        ResponseEntity<String> again = chat("reasoning only ledger", true);
+        assertThat(again.getHeaders().getFirst("X-Cache"))
+                .as("an empty-content assembly must never enter the cache")
+                .isEqualTo("MISS");
+
+        awaitRows(2);          // the second request ledgers too - and only once each
+        sleepBriefly();
+        assertThat(usageEvents.count()).isEqualTo(2);
+    }
+
     @Test
     void cacheHitWritesExactlyOneZeroCostRowPerRequest() {
         stubSync();

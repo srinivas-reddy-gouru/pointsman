@@ -1279,7 +1279,8 @@ public class ChatCompletionsController {
                     // computes the PARTIAL usage itself (no span enrichment: the span closed with the abort).
                     ChatCompletionResponse assembled = assembledOnComplete.get() != null
                             ? assembledOnComplete.get()
-                            : (accumulator != null && accumulator.hasContent() ? accumulator.toResponse() : null);
+                            : (accumulator != null && (accumulator.hasContent() || accumulator.hasUsage())
+                                    ? accumulator.toResponse() : null);
                     BigDecimal cost = costOnComplete.get() != null ? costOnComplete.get() : costOf(assembled);
                     long tokens = actualTokens(assembled);
                     ruleCount.reconcile(tokens, cost);   // real usage on complete; partial on abort/error
@@ -1368,7 +1369,11 @@ public class ChatCompletionsController {
                                 // Assemble + cost ONCE, and enrich the server span BEFORE the emitter
                                 // completes — completion ends the async request and closes the span;
                                 // anything tagged after would be dropped. doFinally reuses both values.
-                                if (accumulator != null && accumulator.hasContent()) {
+                                // Assembly-for-the-ledger: usage alone is enough (a reasoning-only
+                                // stream billed real tokens with nothing visible - see
+                                // StreamAccumulator.hasUsage). The CACHE gate below stays stricter.
+                                if (accumulator != null
+                                        && (accumulator.hasContent() || accumulator.hasUsage())) {
                                     ChatCompletionResponse assembled = accumulator.toResponse();
                                     assembledOnComplete.set(assembled);
                                     costOnComplete.set(costOf(assembled));
@@ -1385,6 +1390,11 @@ public class ChatCompletionsController {
                                     // truncation to every later identical request, permanently.
                                     // The ledger below is deliberately NOT gated: partial output
                                     // was still generated and still costs, so it is still charged.
+                                    // Assembly no longer implies content (usage-only assemblies
+                                    // ledger), but no content guard is needed here: cacheability
+                                    // (including "never cache an empty completion") has ONE
+                                    // chokepoint, CacheService.isCacheable - proven by the pin
+                                    // that streams a usage-only response twice and gets MISS.
                                     if (accumulator.isComplete()) {
                                         cacheService.store(request, assembledOnComplete.get(), tenantId,
                                                 cc, tempMode, ctxMode);

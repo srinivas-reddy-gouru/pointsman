@@ -111,6 +111,19 @@ public class StreamAccumulator {
         return finishReason != null;
     }
 
+    /**
+     * Whether the provider reported usage on this stream - the LEDGER's assembly gate. The split
+     * (the T-6 precedent, extended): assembly-for-the-cache requires content, because serving an
+     * empty answer to later identical requests is the truncation hazard; assembly-for-the-ledger
+     * requires only that the provider reported what it billed. A reasoning model that spends its
+     * whole max_tokens budget thinking produces a content-free stream WITH real usage - gating
+     * the row on content made every such response free (and reward-less: the request vanished
+     * from the bandit's view). Measured live on a 40-token cap: 15/40/55 billed, nothing visible.
+     */
+    public boolean hasUsage() {
+        return usage != null;
+    }
+
     /** Whether anything worth caching was accumulated (mirrors "only cache non-empty completions"). */
     public boolean hasContent() {
         // TOOL CALLS COUNT. A tool-call answer has null content by design - the call IS the answer -
