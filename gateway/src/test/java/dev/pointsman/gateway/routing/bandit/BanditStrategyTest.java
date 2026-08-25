@@ -121,6 +121,14 @@ class BanditStrategyTest {
         RoutingDecision decision = strategy.select(hinted, List.of(A, B));
 
         assertThat(decision.samplingKey()).isEqualTo("tenant-1:reasoning");
+        // The reward wire carries the DECISION's key BY VALUE (RoutingOutcome.from copies
+        // decision.samplingKey(); RewardReporter reads outcome.samplingKey(); nothing on the
+        // reward path re-classifies). This assertion pins the copy for a HINTED key, because the
+        // failure it guards is exactly the silent one: a reward path that re-derived the task
+        // type from the messages would sample from :reasoning and pay :chat - the sampled
+        // posterior never learns, the paid one is polluted by decisions it never made.
+        assertThat(RoutingOutcome.from(decision, 1L).samplingKey())
+                .isEqualTo("tenant-1:reasoning");
     }
 
     // ── The 1a fallback seam, intact ──────────────────────────────────────────
