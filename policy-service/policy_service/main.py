@@ -37,17 +37,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     global thompson_registry
     thompson_registry = ThompsonRegistry(bandit_registry._store)
 
-    # Warn immediately if running multi-worker: BanditRegistry._pending is
-    # process-local, so rewards routed to a different worker than the one that
-    # called /decide will be silently dropped.  Run --workers 1 until _pending
-    # is migrated to Redis (v0.2 roadmap item).
+    # Warn immediately if running multi-worker. The live reason (post-WP3 1b):
+    # ThompsonRegistry._samplers (the posteriors) and the monotonic version
+    # counter are per-process - store-backed by sqlite but not shared between
+    # workers - so multiple workers would hold divergent posteriors and serve
+    # inconsistent /policy/parameters versions. (The old reason, _pending
+    # dropping rewards routed to the wrong worker, belongs to the dormant
+    # legacy /policy/decide path; the live self-describing reward path has no
+    # pending lookup. The requirement survived the path that created it.)
     workers = int(os.environ.get("WEB_CONCURRENCY", "1"))
     if workers > 1:
         logger.warning(
-            "BANDIT REGISTRY: policy service started with WEB_CONCURRENCY=%d. "
-            "BanditRegistry state is process-local — rewards hitting a different "
-            "worker than the one that made the decision will be silently dropped. "
-            "Set WEB_CONCURRENCY=1 until _pending is moved to Redis.",
+            "THOMPSON REGISTRY: policy service started with WEB_CONCURRENCY=%d. "
+            "The posteriors and their version counter are per-process, so "
+            "workers would hold divergent posteriors and serve inconsistent "
+            "/policy/parameters versions. Set WEB_CONCURRENCY=1.",
             workers,
         )
 
