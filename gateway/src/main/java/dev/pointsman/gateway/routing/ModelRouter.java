@@ -79,6 +79,11 @@ public class ModelRouter {
      */
     public static final String INCLUDE_REASONING = "pointsman-include-reasoning";
 
+    /** MDC key for the validated {@code X-Task-Type} hint (same transport as INCLUDE_REASONING:
+     *  set by the controller on the request thread, read here at strategy-select time - which
+     *  runs on the request thread for both serve paths - cleared by RequestCorrelationFilter). */
+    public static final String TASK_TYPE = "pointsman-task-type";
+
     private final List<LlmProvider>       providers;
     private final CircuitBreakerRegistry  cbRegistry;
     private final RetryRegistry           retryRegistry;
@@ -882,7 +887,8 @@ public class ModelRouter {
             }
         }
         return strategyRegistry.get(group.strategyName())
-                .select(RoutingContext.of(request.model(), currentTenant(), request.messages()), candidates);
+                .select(RoutingContext.of(request.model(), currentTenant(), request.messages(),
+                        MDC.get(TASK_TYPE)), candidates);
     }
 
     /**

@@ -25,6 +25,11 @@ public class InvalidRouteDirectiveException extends GatewayException {
                 "fastest|cheapest|balanced", ErrorCodes.INVALID_ROUTE_PREFERENCE);
     }
 
+    public static InvalidRouteDirectiveException taskType(String value) {
+        return new InvalidRouteDirectiveException("X-Task-Type", value,
+                "code|summarize|extract|chat|reasoning", ErrorCodes.INVALID_TASK_TYPE);
+    }
+
     @Override
     public boolean isRetryable() {
         return false;

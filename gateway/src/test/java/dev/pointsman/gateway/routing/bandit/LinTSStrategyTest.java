@@ -63,6 +63,17 @@ class LinTSStrategyTest {
     }
 
     @Test
+    void aCallerHintOutranksTheClassifierIdenticallyToThompson() {
+        // The two samplers must key the same request the same way, or a hinted workload's
+        // posteriors fragment across strategies.
+        RoutingContext hinted = RoutingContext.of("chat-lints", "tenant-1",
+                List.of(new ChatMessage("user", "Write a function to sort a list")), "reasoning");
+
+        assertThat(strategy.select(hinted, List.of(A, B)).samplingKey())
+                .isEqualTo("tenant-1:reasoning");
+    }
+
+    @Test
     void publishedStateFlipsProvenanceToPosteriorAndStillExplores() {
         // Published LinTS state: A moderately better than B on every dimension, modest evidence.
         double[][] identity = LinTSSampling.Arm.prior(5).chol();

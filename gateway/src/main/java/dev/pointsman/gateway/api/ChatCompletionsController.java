@@ -221,6 +221,10 @@ public class ChatCompletionsController {
             @RequestHeader(value = "X-Guardrails", required = false) String guardrailsHeader,
             @RequestHeader(value = "X-Routing-Mode", required = false) String routingModeHeader,
             @RequestHeader(value = "X-Include-Reasoning", required = false) String includeReasoningHeader,
+            // The bandit sampling-key hint: overrides the regex TaskTypeClassifier so callers who
+            // KNOW their workload (a bake-off, an eval harness, a task-labeled agent) can key
+            // posteriors per task. CLOSED vocabulary, typos 400 (the X-Route-Mode contract).
+            @RequestHeader(value = "X-Task-Type", required = false) String taskTypeHeader,
             // Slice ② (D-S9-1): the ladder directives. NOTE X-Route-Mode ≠ the pre-existing
             // X-Routing-Mode above (smart-routing tier override) — one character apart by ruling;
             // parsed independently, never conflated (V-14 hazard, pinned by test).
@@ -373,6 +377,13 @@ public class ChatCompletionsController {
             // Reasoning pass-through opt-in (providers with the reasoningField quirk) — rides MDC
             // like PREFERRED_PROVIDER; RequestCorrelationFilter clears it with the rest.
             MDC.put(ModelRouter.INCLUDE_REASONING, "true");
+        }
+
+        // X-Task-Type: validated at the door (unknown values 400 with the menu), then rides MDC
+        // to strategy-select like INCLUDE_REASONING. Absent = the classifier decides, as today.
+        String taskTypeHint = dev.pointsman.gateway.routing.bandit.TaskTypeClassifier.parseHint(taskTypeHeader);
+        if (taskTypeHint != null) {
+            MDC.put(ModelRouter.TASK_TYPE, taskTypeHint);
         }
 
         // Per-request overrides (null → configured defaults): how temperature > 0 is cached, and how

@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TaskTypeClassifierTest {
 
@@ -105,5 +106,46 @@ class TaskTypeClassifierTest {
                 new ChatMessage("user", "Tell me a joke")
         );
         assertThat(TaskTypeClassifier.classify(msgs)).isEqualTo("chat");
+    }
+
+    // -- the X-Task-Type hint door: closed vocabulary, loud typos ---------------
+
+    @Test
+    void hintParsesLegalValuesCaseInsensitivelyAndNormalized() {
+        assertThat(TaskTypeClassifier.parseHint("reasoning")).isEqualTo("reasoning");
+        assertThat(TaskTypeClassifier.parseHint("  Code ")).isEqualTo("code");
+        assertThat(TaskTypeClassifier.parseHint("CHAT")).isEqualTo("chat");
+    }
+
+    @Test
+    void absentHintMeansTheClassifierDecides() {
+        assertThat(TaskTypeClassifier.parseHint(null)).isNull();
+        assertThat(TaskTypeClassifier.parseHint("   ")).isNull();
+    }
+
+    @Test
+    void unknownHintRefusesLoudlyWithTheMenu() {
+        // The value becomes the bandit sampling-key suffix and the learner materializes a
+        // posterior per key, so the vocabulary is CLOSED: a typo pooled silently into ":chat"
+        // would poison a posterior, and an open vocabulary would hand callers control of the
+        // learner's key cardinality. 400 with the menu, the X-Route-Mode contract.
+        assertThatThrownBy(() -> TaskTypeClassifier.parseHint("math"))
+                .isInstanceOf(dev.pointsman.gateway.exception.InvalidRouteDirectiveException.class)
+                .hasMessageContaining("X-Task-Type")
+                .hasMessageContaining("math")
+                .hasMessageContaining("reasoning");
+    }
+
+    @Test
+    void theHintVocabularyIsTheClassifierFourPlusReasoning() {
+        // "reasoning" is hint-only: no regex can see "this needs thinking", and the measured
+        // per-task split (GSM8K parity at a fraction of the cost, MMLU 10 points apart) is a
+        // reasoning split the four content categories cannot name. The classifier itself must
+        // never emit it - hint-only means hint-only.
+        assertThat(TaskTypeClassifier.HINT_VOCABULARY)
+                .containsExactlyInAnyOrder("code", "summarize", "extract", "chat", "reasoning");
+        assertThat(TaskTypeClassifier.classify(List.of(
+                new ChatMessage("user", "Prove that the square root of 2 is irrational"))))
+                .isNotEqualTo("reasoning");
     }
 }

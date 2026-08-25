@@ -134,7 +134,12 @@ public class BanditStrategy implements RoutingStrategy {
     @Override
     public RoutingDecision select(RoutingContext context, List<RouteCandidate> candidates) {
         try {
-            String taskType = TaskTypeClassifier.classify(context.messages());
+            // The caller's validated X-Task-Type hint outranks the regex classifier: the caller
+            // knows what workload this is, the regexes only guess - and the guess collapsed a
+            // whole bake-off into one ":chat" posterior. Null hint = today's behavior exactly.
+            String taskType = context.taskType() != null
+                    ? context.taskType()
+                    : TaskTypeClassifier.classify(context.messages());
             String samplingKey = context.tenantId() + ":" + taskType;
             BanditParameters params = parameters.current();
 

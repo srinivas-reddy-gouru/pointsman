@@ -1,8 +1,11 @@
 package dev.pointsman.gateway.routing.bandit;
 
 import dev.pointsman.gateway.api.dto.ChatMessage;
+import dev.pointsman.gateway.exception.InvalidRouteDirectiveException;
 
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -37,6 +40,40 @@ public final class TaskTypeClassifier {
                     + "|give me all|enumerate|pick out)\\b");
 
     private TaskTypeClassifier() {}
+
+    /**
+     * The CLOSED task-type vocabulary the {@code X-Task-Type} hint accepts: the classifier's four
+     * plus {@code reasoning}, which the classifier never emits (no regex can see "this needs
+     * thinking") and exists precisely because the measured per-task split the bandit should learn
+     * - one model matching a frontier model on GSM8K at a fraction of the cost while trailing it
+     * badly on MMLU - is a reasoning split the four content categories cannot name.
+     *
+     * <p>CLOSED because the value becomes the bandit sampling-key suffix, and the learner
+     * materializes state per key: {@code ThompsonRegistry} creates a sampler for any unseen key
+     * on first reward (setdefault), persists it to the store, and republishes EVERY key in the
+     * {@code /policy/parameters} document the gateway polls and holds in memory. An open
+     * vocabulary would hand callers control of that cardinality - unbounded learner memory,
+     * store rows, and parameter-payload growth on a 10s poll. Growing this set is a code change,
+     * the same contract as the quirk set.
+     */
+    static final Set<String> HINT_VOCABULARY = Set.of("code", "summarize", "extract", "chat", "reasoning");
+
+    /**
+     * Parses the {@code X-Task-Type} header: null/blank means no hint (the classifier decides),
+     * a legal value (case-insensitive) is normalized, and an unknown value 400s loudly - the
+     * X-Route-Mode contract (REQ-S9-09): a silently ignored typo that quietly pools "reasonning"
+     * traffic into the chat posterior is worse than a 400 the developer sees immediately.
+     */
+    public static String parseHint(String header) {
+        if (header == null || header.isBlank()) {
+            return null;
+        }
+        String value = header.strip().toLowerCase(Locale.ROOT);
+        if (!HINT_VOCABULARY.contains(value)) {
+            throw InvalidRouteDirectiveException.taskType(header.strip());
+        }
+        return value;
+    }
 
     /**
      * Returns one of {@code "code"}, {@code "summarize"}, {@code "extract"}, {@code "chat"}.

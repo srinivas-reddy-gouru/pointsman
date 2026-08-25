@@ -95,7 +95,11 @@ public class LinTSStrategy implements RoutingStrategy {
     @Override
     public RoutingDecision select(RoutingContext context, List<RouteCandidate> candidates) {
         try {
-            String taskType = TaskTypeClassifier.classify(context.messages());
+            // Hint-over-classifier, identical to BanditStrategy: the two samplers must key the
+            // same request the same way or the posteriors fragment across strategies.
+            String taskType = context.taskType() != null
+                    ? context.taskType()
+                    : TaskTypeClassifier.classify(context.messages());
             String samplingKey = context.tenantId() + ":" + taskType;
             BanditParameters params = parameters.current();
             Map<String, LinTSSampling.Arm> published =

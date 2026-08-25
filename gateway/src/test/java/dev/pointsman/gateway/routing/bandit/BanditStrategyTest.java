@@ -110,6 +110,19 @@ class BanditStrategyTest {
         assertThat(decision.samplingKey()).isEqualTo("tenant-1:code");
     }
 
+    @Test
+    void aCallerHintOutranksTheClassifier() {
+        // The message classifies as "code"; the caller says "reasoning". The caller knows the
+        // workload, the regex only guesses - the hint must win or a bake-off's task labels
+        // collapse into whatever the regexes see (the 3000-request one-posterior finding).
+        RoutingContext hinted = RoutingContext.of("chat-smart", "tenant-1",
+                List.of(new ChatMessage("user", "Write a function to sort a list")), "reasoning");
+
+        RoutingDecision decision = strategy.select(hinted, List.of(A, B));
+
+        assertThat(decision.samplingKey()).isEqualTo("tenant-1:reasoning");
+    }
+
     // ── The 1a fallback seam, intact ──────────────────────────────────────────
 
     @Test

@@ -55,6 +55,7 @@ public final class ErrorCodes {
     // ── Slice ② (S9/S10): fallback ladder + route directives ──
     public static final String INVALID_ROUTE_MODE           = "invalid_route_mode";
     public static final String INVALID_ROUTE_PREFERENCE     = "invalid_route_preference";
+    public static final String INVALID_TASK_TYPE            = "invalid_task_type";
     public static final String ALL_ALLOWED_MODELS_UNAVAILABLE = "all_allowed_models_unavailable";
     public static final String MODEL_UNAVAILABLE            = "model_unavailable";
     public static final String UPSTREAM_REJECTED            = "upstream_rejected";
