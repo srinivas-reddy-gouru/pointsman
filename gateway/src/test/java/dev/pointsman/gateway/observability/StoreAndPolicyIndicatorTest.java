@@ -70,7 +70,7 @@ class StoreAndPolicyIndicatorTest {
     }
 
     @Test
-    @DisplayName("policy service unreachable: DEGRADED naming the weighted-random consequence, never UP, never DOWN")
+    @DisplayName("policy service unreachable: DEGRADED naming the fail-static consequence, never UP, never DOWN")
     void unreachablePolicyReadsDegraded() {
         capture(PolicyServiceHealthIndicator.class);
         // A port nothing listens on: the probe is real, the refusal immediate.
@@ -79,11 +79,21 @@ class StoreAndPolicyIndicatorTest {
 
         Health first = indicator.health();
         assertThat(first.getStatus().getCode()).isEqualTo("DEGRADED");
-        assertThat(String.valueOf(first.getDetails().get("consequence"))).contains("weighted random");
+        // The consequence detail is what monitoring reads and what gets pasted into an incident
+        // channel - it must state the post-1b truth (fail-static on the last published snapshot,
+        // learning stalled) and must NOT claim the pre-1b weighted-random fallback.
+        assertThat(String.valueOf(first.getDetails().get("consequence")))
+                .contains("last published posterior snapshot")
+                .contains("STALLED")
+                .doesNotContain("weighted random");
 
         indicator.health();
         long transitions = appender.list.stream()
-                .filter(e -> e.getFormattedMessage().contains("weighted random")).count();
+                .filter(e -> e.getFormattedMessage().contains("STALLED")).count();
         assertThat(transitions).as("the differentiator going quiet is one log line, not spam").isEqualTo(1);
+        assertThat(appender.list.stream()
+                .anyMatch(e -> e.getFormattedMessage().contains("weighted random")))
+                .as("the WARN read at 3am must not claim a fallback that does not happen")
+                .isFalse();
     }
 }

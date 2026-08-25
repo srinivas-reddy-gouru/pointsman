@@ -18,10 +18,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The policy service's health - the degradation this slice was told to surface by name. When the
- * service is unreachable, routing falls back to weighted random by DESIGN (invariant #1: a policy
- * crash must never break gateway traffic), which means the bandit learning that distinguishes
- * this gateway is off. Serving continues, so this must NOT make the instance unready - traffic
- * sent here is no worse than traffic sent anywhere, since every instance loses the same brain.
+ * service is unreachable, routing FAILS STATIC by design (invariant #1: the learner's crash must
+ * never break gateway traffic): the gateway keeps sampling in-process from the last published
+ * posterior snapshot, or from uniform Beta(1,1) priors if none was ever received. Learning is
+ * stalled - routing itself does not change - so the adaptive learning that distinguishes this
+ * gateway is off until the service returns. Serving continues, so this must NOT make the
+ * instance unready - traffic sent here is no worse than traffic sent anywhere, since every
+ * instance loses the same brain.
  *
  * <p>So the status is {@code DEGRADED}, a real status this surface maps to HTTP 200: visible on
  * the aggregate (a component that is down never reads as up), excluded from the readiness group
@@ -59,7 +62,8 @@ public class PolicyServiceHealthIndicator implements HealthIndicator {
                     HttpResponse.BodyHandlers.discarding());
             if (response.statusCode() >= 200 && response.statusCode() < 300) {
                 if (!lastUp.getAndSet(true)) {
-                    log.info("policy service REACHABLE again at {} - bandit routing resumes", healthUri);
+                    log.info("policy service REACHABLE again at {} - learning resumes: fresh "
+                            + "posteriors will be polled and published", healthUri);
                 }
                 return Health.up().withDetail("url", healthUri.toString()).build();
             }
@@ -74,15 +78,18 @@ public class PolicyServiceHealthIndicator implements HealthIndicator {
 
     private Health degraded(String cause) {
         if (lastUp.getAndSet(false)) {
-            log.warn("policy service UNREACHABLE at {} ({}) - routing falls back to weighted random: "
-                    + "the bandit's learning is OFF until it returns. Serving continues; the instance "
-                    + "stays ready.", healthUri, cause);
+            log.warn("policy service UNREACHABLE at {} ({}) - learning is STALLED: routing "
+                    + "continues unchanged from the last published posterior snapshot (uniform "
+                    + "priors if none was ever fetched). Serving continues; the instance stays "
+                    + "ready.", healthUri, cause);
         }
         return Health.status(DEGRADED)
                 .withDetail("url", healthUri.toString())
                 .withDetail("cause", cause)
-                .withDetail("consequence", "routing degrades to weighted random - the adaptive "
-                        + "routing this gateway ships is not happening")
+                .withDetail("consequence", "learning is STALLED - routing continues unchanged, "
+                        + "sampling in-process from the last published posterior snapshot "
+                        + "(uniform priors if none was ever fetched); posteriors stop adapting "
+                        + "until the learner returns")
                 .build();
     }
 }
