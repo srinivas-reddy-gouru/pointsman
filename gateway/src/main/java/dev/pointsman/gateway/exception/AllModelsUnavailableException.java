@@ -36,6 +36,20 @@ public class AllModelsUnavailableException extends GatewayException {
                 ErrorCodes.ALL_ALLOWED_MODELS_UNAVAILABLE, attemptedModels, retryAfterSeconds, cause);
     }
 
+    /** Consistency-mode PRE-ATTEMPT refusal: every deployment of the pinned model was removed by
+     *  a correctness filter (capability, budget) before any attempt. Distinct from
+     *  {@link #consistency}: nothing was tried, so the message must not claim an attempt - and
+     *  substitution or attempt would both be wrong, which is why this refuses where advisory
+     *  health state does not (health-dropped pinned candidates are attempted instead; the attempt
+     *  is the probe). */
+    public static AllModelsUnavailableException consistencyPreAttempt(String model, int retryAfterSeconds) {
+        return new AllModelsUnavailableException(
+                "Model '" + model + "' has no eligible deployment for this request (removed before "
+                        + "any attempt: incapable of the request or over budget) and X-Route-Mode: "
+                        + "consistency forbids serving a different model instead.",
+                ErrorCodes.MODEL_UNAVAILABLE, List.of(model), retryAfterSeconds, null);
+    }
+
     /** Consistency-mode exhaustion (REQ-S9-03): same model only, all deployments failed. */
     public static AllModelsUnavailableException consistency(String model,
                                                             List<String> attemptedDeployments,

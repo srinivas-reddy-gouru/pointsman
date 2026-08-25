@@ -216,6 +216,31 @@ class ModelRouterGroupTest {
     }
 
     @Test
+    void consistencyModeRefusesTypedWhenACorrectnessFilterRemovesThePinnedModel() {
+        // The pre-attempt half of REQ-S9-03. The image request drops text-only gpt-4o-mini via the
+        // constraint filter; availability serves claude instead (the test above - the full-set-
+        // stands fallback). Under consistency that substitution is exactly what the header
+        // forbids, and attempting an incapable model would break the filter - so the refusal is
+        // TYPED and PRE-ATTEMPT: nothing is tried, nothing is substituted.
+        ModelRouter router = groupRouter("priority");
+        PipelineContext pinned = new PipelineContext(null, null, null,
+                new ResolutionOutcome.Target("gpt-4o-mini", ResolutionOutcome.Reason.EXACT,
+                        new ResolutionOutcome.Disclosure("gpt-4o-mini", "gpt-4o-mini",
+                                List.of(ResolutionOutcome.Reason.EXACT))));
+        var consistency = new dev.pointsman.gateway.api.RouteDirectives(
+                dev.pointsman.gateway.api.RouteDirectives.Mode.CONSISTENCY,
+                dev.pointsman.gateway.api.RouteDirectives.Preference.BALANCED, null);
+
+        assertThatThrownBy(() -> router.complete(imageRequest("chat-smart"), Map.of(),
+                new RoutingOutcome.Capture(), pinned, consistency))
+                .isInstanceOf(dev.pointsman.gateway.exception.AllModelsUnavailableException.class)
+                .hasMessageContaining("gpt-4o-mini")
+                .hasMessageContaining("consistency");
+        verify(openAiProvider, never()).complete(any());
+        verify(anthropicProvider, never()).complete(any());   // substitution forbidden - never tried
+    }
+
+    @Test
     void capabilityGapEscalatesUpToAMoreCapableTier() {
         when(openAiProvider.name()).thenReturn("openai");
         when(anthropicProvider.name()).thenReturn("anthropic");

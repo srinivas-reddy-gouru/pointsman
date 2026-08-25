@@ -12,7 +12,13 @@ import java.util.Locale;
  * <ul>
  *   <li>{@link Mode} — {@code X-Route-Mode: availability | consistency} (REQ-S9-03).
  *       Availability is the DEFAULT (D-S9-0): a failed model falls back cross-model within
- *       E(r); consistency truncates the ladder after rung 1 (exact model or honest 503).</li>
+ *       E(r). Consistency binds BOTH halves of the request: pre-attempt, advisory health state
+ *       (cooldown, breaker) never substitutes a different model - the pinned model's candidates
+ *       survive the health filter and the attempt is the probe - and a correctness filter
+ *       (capability, budget) removing every pinned deployment refuses typed rather than
+ *       substituting; post-failure, the ladder truncates after rung 1 (exact model or honest
+ *       503). For a GROUP request the promise starts at the strategy's choice - there is no
+ *       pinned model before it.</li>
  *   <li>{@link Preference} — {@code X-Route-Preference: fastest | cheapest | balanced}
  *       (REQ-S9-09). An ORDERING within E(r) — soft, never excludes, never widens.</li>
  *   <li>{@code serviceTier} — the OpenAI {@code service_tier} body param (REQ-S9-08):

@@ -705,12 +705,19 @@ public class ModelRouter {
                          dev.pointsman.gateway.api.RouteDirectives directives, BudgetGate budgetGate) {
         return tracing.in("route", span -> {
             List<RouteCandidate> filtered =
-                    filterChain.apply(group.candidates(), new RouteContext(request, request.model(), pipeline));
+                    filterChain.apply(group.candidates(),
+                            new RouteContext(request, request.model(), pipeline, directives));
             // Intent fidelity (inv. 10): a Target outcome fixes the MODEL — the strategy (bandit
             // included) SELECTS only among that model's deployments; model-level freedom exists
             // only for RouteSet outcomes. Post-failure cross-model advance is the FallbackLadder
             // (S9) — never the strategy's own choice. Narrowing yields nothing (target's
-            // deployments all health-filtered away) → the full set stands.
+            // deployments all filtered away) -> AVAILABILITY mode lets the full set stand;
+            // CONSISTENCY mode refuses typed instead. Health state cannot be the cause under
+            // consistency (HealthFilter exempts the pinned model - the attempt is the probe), so
+            // an empty narrowing there means a CORRECTNESS filter (capability, budget) removed
+            // every deployment: substituting would break the header's promise, attempting would
+            // break the filter. This closes the pre-attempt half of the measured gap: 537 of 600
+            // requests to a pinned model silently served by the tail, none preventable before.
             List<RouteCandidate> selectable = filtered;
             if (pipeline != null
                     && pipeline.outcome() instanceof ResolutionOutcome.Target(String modelId, var r, var d)) {
@@ -719,6 +726,9 @@ public class ModelRouter {
                         .toList();
                 if (!ofTarget.isEmpty()) {
                     selectable = ofTarget;
+                } else if (directives != null && directives.consistency()) {
+                    throw dev.pointsman.gateway.exception.AllModelsUnavailableException
+                            .consistencyPreAttempt(modelId, fallbackLadder.retryAfterSeconds());
                 }
             }
             // REQ-S4-01: reduce a RouteSet to the affordable subset, cheapest-first (best-effort; the

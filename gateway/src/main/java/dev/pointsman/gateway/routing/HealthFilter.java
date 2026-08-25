@@ -53,9 +53,19 @@ public class HealthFilter implements RouteFilter {
 
     @Override
     public List<RouteCandidate> apply(List<RouteCandidate> candidates, RouteContext context) {
+        // The pre-attempt half of REQ-S9-03: under X-Route-Mode: consistency the PINNED model's
+        // candidates are exempt from health dropping. Cooldown and breaker state are ADVISORY -
+        // a 5s heuristic and a latch the wedged-breaker finding proved can be stale for hours -
+        // and the caller's header says "this model or an error", so advisory state must never
+        // substitute a different model. The attempt itself is the probe: an open breaker still
+        // rejects locally (CallNotPermitted, no provider contact) and the ladder's consistency
+        // exhaustion turns the REAL outcome into the typed refusal. Measured before this exemption:
+        // 537 of 600 requests to a pinned model were silently served by the fallback tail.
+        String pinned = consistencyPinnedModel(context);
         List<RouteCandidate> healthy = candidates.stream()
-                .filter(c -> !isBreakerOpen(c.providerName())              // breaker stays per-PROVIDER (5xx)
-                          && !cooldownCache.isOnCooldown(c.id()))          // cooldown per-DEPLOYMENT (429, REQ-S7-03)
+                .filter(c -> (pinned != null && pinned.equals(c.model()))
+                          || (!isBreakerOpen(c.providerName())             // breaker stays per-PROVIDER (5xx)
+                          && !cooldownCache.isOnCooldown(c.id())))         // cooldown per-DEPLOYMENT (429, REQ-S7-03)
                 .toList();
 
         if (healthy.isEmpty()) {
@@ -69,6 +79,19 @@ public class HealthFilter implements RouteFilter {
                     context.groupName(), healthy.size(), candidates.size());
         }
         return healthy;
+    }
+
+    /** The model a consistency-mode request pinned (Gate-1 Target), or null when this request
+     *  carries no such promise - group requests have no pinned model pre-choice, and legacy/unit
+     *  callers carry no directives (both behave exactly as before). */
+    private static String consistencyPinnedModel(RouteContext context) {
+        if (context == null || context.directives() == null || !context.directives().consistency()
+                || context.pipeline() == null) {
+            return null;
+        }
+        return context.pipeline().outcome() instanceof
+                dev.pointsman.gateway.routing.ResolutionOutcome.Target(String modelId, var r, var d)
+                ? modelId : null;
     }
 
     /** True when the provider's breaker is OPEN / FORCED_OPEN; HALF_OPEN passes so recovery can be tried. */
