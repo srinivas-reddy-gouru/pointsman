@@ -28,7 +28,8 @@ public record QuirkSet(
         ReasoningField reasoningField,
         SystemRole systemRole,
         TemperatureClamp temperatureClamp,   // null → no clamp
-        ErrorGrammar errorGrammar) {
+        ErrorGrammar errorGrammar,
+        ReasoningTokens reasoningTokens) {
 
     /** Where the request's output-token limit goes on the wire. */
     public enum MaxTokensField { MAX_TOKENS, MAX_COMPLETION_TOKENS }
@@ -38,6 +39,21 @@ public record QuirkSet(
 
     /** Whether the provider returns {@code reasoning_content} alongside the answer (the R1-style reasoning dialect). */
     public enum ReasoningField { NONE, REASONING_CONTENT }
+
+    /**
+     * Which side of {@code completion_tokens} the provider's reasoning tokens live on. Two usage
+     * dialects exist, verified live across three vendors (Test A, 2026-08-23; the named census
+     * lives in {@code ReasoningTokenAccountingTest} - this file may not name vendors): two of the
+     * three INCLUDE reasoning inside {@code completion_tokens} (the OpenAI protocol's own choice,
+     * so the default is a no-op for protocol-faithful providers); one EXCLUDES it, folding it
+     * only into {@code total_tokens} (measured: prompt 194, completion 1, total 334 - a 41
+     * percent cost undercount for anything reading prompt + completion). One rule cannot serve
+     * both, hence the flag. On EXCLUDED_FROM_COMPLETION the mapper folds reasoning back into
+     * {@code completion_tokens}, normalizing to the included dialect - the same ruling as the
+     * prompt-cache normalization on the {@code Usage} DTO: a field that means different things
+     * per provider is a worse defect than a field that changes value once.
+     */
+    public enum ReasoningTokens { INCLUDED_IN_COMPLETION, EXCLUDED_FROM_COMPLETION }
 
     /** How system messages are conveyed to the provider. */
     public enum SystemRole { SYSTEM, DEVELOPER, PREPEND_USER }
@@ -57,7 +73,8 @@ public record QuirkSet(
 
     /** The no-quirks behavior — byte-identical to the code-backed OpenAI adapter. */
     public static final QuirkSet DEFAULTS = new QuirkSet(MaxTokensField.MAX_TOKENS, StreamUsage.NONE,
-            ReasoningField.NONE, SystemRole.SYSTEM, null, ErrorGrammar.OPENAI);
+            ReasoningField.NONE, SystemRole.SYSTEM, null, ErrorGrammar.OPENAI,
+            ReasoningTokens.INCLUDED_IN_COMPLETION);
 
     /**
      * Parses a providers-row {@code quirks} JSONB map. Unknown keys and unknown values REFUSE —
@@ -73,6 +90,7 @@ public record QuirkSet(
         SystemRole systemRole = DEFAULTS.systemRole();
         TemperatureClamp clamp = null;
         ErrorGrammar errorGrammar = DEFAULTS.errorGrammar();
+        ReasoningTokens reasoningTokens = DEFAULTS.reasoningTokens();
 
         for (Map.Entry<String, Object> quirk : quirks.entrySet()) {
             switch (quirk.getKey()) {
@@ -82,13 +100,16 @@ public record QuirkSet(
                 case "systemRole" -> systemRole = enumValue(quirk, SystemRole.values());
                 case "temperatureClamp" -> clamp = clampValue(quirk.getValue());
                 case "errorGrammar" -> errorGrammar = enumValue(quirk, ErrorGrammar.values());
+                case "reasoningTokens" -> reasoningTokens = enumValue(quirk, ReasoningTokens.values());
                 default -> throw new IllegalStateException("unknown quirk '" + quirk.getKey()
-                        + "' — the quirk set is CLOSED (design §9). Allowed: maxTokensField, "
-                        + "streamUsage, reasoningField, systemRole, temperatureClamp, errorGrammar. "
+                        + "' - the quirk set is CLOSED (design section 9). Allowed: maxTokensField, "
+                        + "streamUsage, reasoningField, systemRole, temperatureClamp, errorGrammar, "
+                        + "reasoningTokens. "
                         + "If a vendor needs a new one, that is a code change, not a config value.");
             }
         }
-        return new QuirkSet(maxTokensField, streamUsage, reasoningField, systemRole, clamp, errorGrammar);
+        return new QuirkSet(maxTokensField, streamUsage, reasoningField, systemRole, clamp,
+                errorGrammar, reasoningTokens);
     }
 
     /** Wire value (e.g. {@code "max_completion_tokens"}) → enum constant, or refuse with the menu. */

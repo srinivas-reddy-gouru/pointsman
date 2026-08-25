@@ -26,6 +26,10 @@ class QuirkSetTest {
         assertThat(QuirkSet.DEFAULTS.systemRole()).isEqualTo(QuirkSet.SystemRole.SYSTEM);
         assertThat(QuirkSet.DEFAULTS.temperatureClamp()).isNull();
         assertThat(QuirkSet.DEFAULTS.errorGrammar()).isEqualTo(QuirkSet.ErrorGrammar.OPENAI);
+        assertThat(QuirkSet.DEFAULTS.reasoningTokens())
+                .as("included_in_completion is OpenAI's own dialect - the default must be a "
+                        + "no-op for OpenAI-shaped providers")
+                .isEqualTo(QuirkSet.ReasoningTokens.INCLUDED_IN_COMPLETION);
     }
 
     @Test
@@ -36,7 +40,8 @@ class QuirkSetTest {
                 "reasoningField", "reasoning_content",
                 "systemRole", "prepend_user",
                 "temperatureClamp", List.of(0.0, 1.5),
-                "errorGrammar", "google"));
+                "errorGrammar", "google",
+                "reasoningTokens", "excluded_from_completion"));
 
         assertThat(parsed.maxTokensField()).isEqualTo(QuirkSet.MaxTokensField.MAX_COMPLETION_TOKENS);
         assertThat(parsed.streamUsage()).isEqualTo(QuirkSet.StreamUsage.STREAM_OPTIONS);
@@ -44,6 +49,8 @@ class QuirkSetTest {
         assertThat(parsed.systemRole()).isEqualTo(QuirkSet.SystemRole.PREPEND_USER);
         assertThat(parsed.temperatureClamp()).isEqualTo(new QuirkSet.TemperatureClamp(0.0, 1.5));
         assertThat(parsed.errorGrammar()).isEqualTo(QuirkSet.ErrorGrammar.GOOGLE);
+        assertThat(parsed.reasoningTokens())
+                .isEqualTo(QuirkSet.ReasoningTokens.EXCLUDED_FROM_COMPLETION);
         assertThat(QuirkSet.parse(Map.of("systemRole", "developer")).systemRole())
                 .isEqualTo(QuirkSet.SystemRole.DEVELOPER);
     }
@@ -53,7 +60,8 @@ class QuirkSetTest {
         assertThatThrownBy(() -> QuirkSet.parse(Map.of("maxTokenField", "max_tokens")))   // typo'd key
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("unknown quirk 'maxTokenField'")
-                .hasMessageContaining("CLOSED");
+                .hasMessageContaining("CLOSED")
+                .hasMessageContaining("reasoningTokens");   // the menu grows with the set
     }
 
     @Test

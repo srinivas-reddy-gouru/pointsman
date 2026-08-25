@@ -270,12 +270,19 @@ final class OpenAiDtoMapper {
         return mapResponse(aiResponse, model, null);
     }
 
+    static ChatCompletionResponse mapResponse(ChatResponse aiResponse, String model, String reasoning) {
+        return mapResponse(aiResponse, model, reasoning,
+                QuirkSet.ReasoningTokens.INCLUDED_IN_COMPLETION);
+    }
+
     /**
      * {@code reasoning} is the already-resolved pass-through value (the adapter combines the
      * reasoningField quirk, the client's opt-in, and the wire capture) — null means DROP, the
-     * strict-compliance default.
+     * strict-compliance default. {@code reasoningTokens} is the usage dialect (the row's quirk):
+     * see {@link #usageOf(org.springframework.ai.chat.metadata.Usage, QuirkSet.ReasoningTokens)}.
      */
-    static ChatCompletionResponse mapResponse(ChatResponse aiResponse, String model, String reasoning) {
+    static ChatCompletionResponse mapResponse(ChatResponse aiResponse, String model, String reasoning,
+                                              QuirkSet.ReasoningTokens reasoningTokens) {
         Generation generation = aiResponse.getResult();
 
         String content = Optional.ofNullable(generation)
@@ -294,7 +301,7 @@ final class OpenAiDtoMapper {
 
         Usage usage = null;
         if (aiResponse.getMetadata() != null && aiResponse.getMetadata().getUsage() != null) {
-            usage = usageOf(aiResponse.getMetadata().getUsage());
+            usage = usageOf(aiResponse.getMetadata().getUsage(), reasoningTokens);
         }
 
         return new ChatCompletionResponse(
@@ -315,8 +322,45 @@ final class OpenAiDtoMapper {
      * subtraction, and there is no write bucket — OpenAI bills cache population as ordinary input.
      */
     static Usage usageOf(org.springframework.ai.chat.metadata.Usage u) {
+        return usageOf(u, QuirkSet.ReasoningTokens.INCLUDED_IN_COMPLETION);
+    }
+
+    /**
+     * Reasoning-token dialects (the {@code reasoningTokens} quirk; the per-vendor census lives in
+     * {@code ReasoningTokenAccountingTest} - this file may not name vendors). Some providers
+     * EXCLUDE reasoning from {@code completion_tokens}, folding it only into {@code total_tokens};
+     * the protocol's own dialect INCLUDES it. On EXCLUDED_FROM_COMPLETION the fold below
+     * normalizes to the included dialect: {@code completion_tokens += reasoning}, where reasoning
+     * is {@code completion_tokens_details.reasoning_tokens} when the provider reports it, else
+     * the {@code total - prompt - completion} remainder (clamped at zero - a provider whose books
+     * already balance has nothing to fold). After the fold, {@code prompt + completion == total}
+     * holds in both dialects, and every consumer of completion tokens - ledger, budgets, the
+     * bandit's cost signal, and a client doing its own arithmetic - counts the reasoning tokens
+     * the provider bills for.
+     *
+     * <p>PRICING BAND: folding into completion prices reasoning at the OUTPUT rate, which is the
+     * excluding vendor's own band for them - checked against that vendor's pricing docs rather
+     * than assumed from the protocol's choice. A future vendor pricing reasoning at some third
+     * band cannot use this flag and needs its own.
+     */
+    static Usage usageOf(org.springframework.ai.chat.metadata.Usage u,
+                         QuirkSet.ReasoningTokens reasoningTokens) {
         int prompt     = u.getPromptTokens()     != null ? u.getPromptTokens()     : 0;
         int completion = u.getCompletionTokens() != null ? u.getCompletionTokens() : 0;
+
+        if (reasoningTokens == QuirkSet.ReasoningTokens.EXCLUDED_FROM_COMPLETION) {
+            Integer detail = null;
+            if (u.getNativeUsage() instanceof OpenAiApi.Usage nativeUsage
+                    && nativeUsage.completionTokenDetails() != null) {
+                detail = nativeUsage.completionTokenDetails().reasoningTokens();
+            }
+            int reported = u.getTotalTokens() != null ? u.getTotalTokens() : prompt + completion;
+            int reasoning = detail != null && detail > 0
+                    ? detail
+                    : Math.max(0, reported - prompt - completion);
+            completion += reasoning;
+        }
+
         int total      = u.getTotalTokens()      != null ? u.getTotalTokens()      : prompt + completion;
 
         Integer cacheRead = null;
@@ -338,9 +382,17 @@ final class OpenAiDtoMapper {
         return mapChunk(aiChunk, model, id, created, false);
     }
 
-    /** Streaming twin of the reasoning policy — R1-style reasoning DELTAS attach only on opt-in. */
     static ChatChunk mapChunk(ChatResponse aiChunk, String model, String id, long created,
                               boolean includeReasoning) {
+        return mapChunk(aiChunk, model, id, created, includeReasoning,
+                QuirkSet.ReasoningTokens.INCLUDED_IN_COMPLETION);
+    }
+
+    /** Streaming twin of the reasoning policy - R1-style reasoning DELTAS attach only on opt-in.
+     *  The final chunk's usage runs the same reasoning-token fold as the sync path (the
+     *  {@code reasoningTokens} quirk): streamed responses ledger through this usage object. */
+    static ChatChunk mapChunk(ChatResponse aiChunk, String model, String id, long created,
+                              boolean includeReasoning, QuirkSet.ReasoningTokens reasoningTokens) {
         Generation result = aiChunk.getResult();
 
         String content = Optional.ofNullable(result)
@@ -362,7 +414,7 @@ final class OpenAiDtoMapper {
         if (aiChunk.getMetadata() != null && aiChunk.getMetadata().getUsage() != null
                 && aiChunk.getMetadata().getUsage().getTotalTokens() != null
                 && aiChunk.getMetadata().getUsage().getTotalTokens() > 0) {
-            usage = usageOf(aiChunk.getMetadata().getUsage());
+            usage = usageOf(aiChunk.getMetadata().getUsage(), reasoningTokens);
         }
         return new ChatChunk(id, "chat.completion.chunk", created, model, List.of(choice), usage);
     }
