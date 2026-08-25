@@ -509,6 +509,24 @@ pointsman:
 # ── Resilience4j — per-provider circuit breaker + retry ───────────────────────
 resilience4j:
   circuitbreaker:
+    # THE DEFAULT CONFIG EXISTS FOR THE ROW-BACKED PROVIDERS. Only the three code-backed vendors
+    # are named below; every provider onboarded as a registry row gets a DYNAMICALLY created
+    # breaker, which inherits THIS config - and used to inherit the library default instead
+    # (minimum-number-of-calls 100, 60s wait, and critically NO automatic open-to-half-open
+    # transition). Without the automatic transition an OPEN breaker on a provider with a healthy
+    # sibling never receives the call that would half-open it, because HealthFilter excludes OPEN
+    # candidates: permanent exclusion until restart. Observed live: kimi OPEN for 9+ hours with
+    # zero failures in the preceding 90 minutes, every request served by the fallback tail - and
+    # for a bandit run the arm is INVISIBLE (no sample, no reward, posterior frozen), which reads
+    # as under-exploration on the belief surface. The timer re-admits the probe instead.
+    configs:
+      default:
+        failure-rate-threshold: 50
+        minimum-number-of-calls: 5
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        sliding-window-size: 10
+        automatic-transition-from-open-to-half-open-enabled: true
     instances:
       openai:
         register-health-indicator: true
@@ -520,6 +538,7 @@ resilience4j:
         wait-duration-in-open-state: 10s
         permitted-number-of-calls-in-half-open-state: 3
         sliding-window-size: 10
+        automatic-transition-from-open-to-half-open-enabled: true
       anthropic:
         register-health-indicator: true
         # An OPEN circuit is a routing fact the fallback chain handles, not a dead instance:
@@ -530,6 +549,7 @@ resilience4j:
         wait-duration-in-open-state: 10s
         permitted-number-of-calls-in-half-open-state: 3
         sliding-window-size: 10
+        automatic-transition-from-open-to-half-open-enabled: true
       ollama:
         register-health-indicator: true
         # An OPEN circuit is a routing fact the fallback chain handles, not a dead instance:
@@ -540,6 +560,7 @@ resilience4j:
         wait-duration-in-open-state: 10s
         permitted-number-of-calls-in-half-open-state: 3
         sliding-window-size: 10
+        automatic-transition-from-open-to-half-open-enabled: true
   retry:
     instances:
       openai:
