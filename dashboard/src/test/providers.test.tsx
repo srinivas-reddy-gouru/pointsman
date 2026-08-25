@@ -167,4 +167,35 @@ describe("Ruling B — curated quirks editor", () => {
     await waitFor(() =>
       expect(JSON.parse(screen.getByTestId("q").textContent!)).toEqual({ streamUsage: "stream_options" }));
   });
+
+  it("the reasoning-tokens dialect quirk toggles on and off, default off (included dialect)", async () => {
+    function Harness() {
+      const [q, setQ] = useState<Quirks>({});
+      return (
+        <div>
+          <QuirksEditor value={q} onChange={setQ} />
+          <output data-testid="q">{JSON.stringify(q)}</output>
+        </div>
+      );
+    }
+    renderWith(<Harness />);
+    const user = userEvent.setup();
+
+    const toggle = screen.getByLabelText("Reasoning tokens outside completion_tokens");
+    await user.click(toggle);
+    await waitFor(() =>
+      expect(JSON.parse(screen.getByTestId("q").textContent!)).toEqual({
+        reasoningTokens: "excluded_from_completion",
+      }));
+    // off again = absent, not "included_in_completion": the default dialect is the
+    // no-op and must not be written to the row
+    await user.click(toggle);
+    await waitFor(() =>
+      expect(JSON.parse(screen.getByTestId("q").textContent!)).toEqual({}));
+  });
+
+  it("the xAI Grok preset carries the excluded reasoning-token dialect", async () => {
+    const { QUIRK_PRESETS } = await import("@/components/registry/QuirksEditor");
+    expect(QUIRK_PRESETS["xAI Grok"]).toEqual({ reasoningTokens: "excluded_from_completion" });
+  });
 });

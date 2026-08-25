@@ -29,6 +29,7 @@ export interface Quirks {
   systemRole?: "system" | "developer" | "prepend_user";
   temperatureClamp?: [number, number];
   errorGrammar?: "openai" | "google";
+  reasoningTokens?: "included_in_completion" | "excluded_from_completion";
 }
 
 export interface Provider {

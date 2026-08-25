@@ -8,7 +8,7 @@ import type { Quirks } from "@/lib/registry";
 /**
  * Ruling B: the quirks field as curated, explained toggles — never raw JSON
  * first. The set is CLOSED server-side (QuirkSet.java refuses unknown
- * keys/values), so the UI enumerates exactly those six; the "why" copy under
+ * keys/values), so the UI enumerates exactly those seven; the "why" copy under
  * each control says what the flag does from the operator's side. A raw-JSON
  * escape hatch sits behind the Advanced disclosure for the long tail.
  */
@@ -18,7 +18,7 @@ export const QUIRK_PRESETS: Record<string, Quirks> = {
   "DeepSeek": { reasoningField: "reasoning_content" },
   "Groq": { streamUsage: "stream_options" },
   "Gemini (OpenAI-compat)": { errorGrammar: "google", maxTokensField: "max_completion_tokens" },
-  "xAI Grok": {},
+  "xAI Grok": { reasoningTokens: "excluded_from_completion" },
 };
 
 function set(quirks: Quirks, key: keyof Quirks, value: Quirks[keyof Quirks] | undefined): Quirks {
@@ -113,6 +113,20 @@ export function QuirksEditor({
           id="quirk-reasoning"
           checked={value.reasoningField === "reasoning_content"}
           onCheckedChange={(on) => onChange(set(value, "reasoningField", on ? "reasoning_content" : undefined))}
+        />
+      </div>
+
+      {/* reasoningTokens */}
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <Label htmlFor="quirk-reasoning-tokens">Reasoning tokens outside completion_tokens</Label>
+          <Why>Some vendors report reasoning tokens only inside <span className="font-data">total_tokens</span>, not <span className="font-data">completion_tokens</span> - without this flag those tokens are invisible to cost, budgets, and routing (measured live: a 41 percent undercount). Leave off for vendors that include them, which is the standard dialect.</Why>
+        </div>
+        <Switch
+          id="quirk-reasoning-tokens"
+          checked={value.reasoningTokens === "excluded_from_completion"}
+          onCheckedChange={(on) =>
+            onChange(set(value, "reasoningTokens", on ? "excluded_from_completion" : undefined))}
         />
       </div>
 

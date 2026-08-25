@@ -51,17 +51,19 @@ probe_then_enable "$DEEPSEEK" deepseek '{
   "base_url": "https://api.deepseek.com", "credential_ref": "env:DEEPSEEK_API_KEY",
   "quirks": {"reasoningField": "reasoning_content"}, "timeout_ms": 60000, "enabled": true}'
 
-# ── Grok (x.ai) — clean OpenAI-compat, no quirks needed ──────────────────────────
+# -- Grok (x.ai) - OpenAI-compat on the wire, but its usage dialect EXCLUDES reasoning
+# tokens from completion_tokens (folded only into total_tokens; measured live: 194/1/334,
+# a 41 percent cost undercount without the fold). The reasoningTokens quirk normalizes.
 GROK=$(create_provider grok '{
   "name": "grok", "adapter_type": "openai_compatible",
   "base_url": "https://api.x.ai",
   "credential_ref": "env:XAI_API_KEY",
-  "quirks": {}, "timeout_ms": 60000, "enabled": false}')
+  "quirks": {"reasoningTokens": "excluded_from_completion"}, "timeout_ms": 60000, "enabled": false}')
 create_model '{"provider_name":"grok","model_id":"grok-3","input_per1k":0.003,"output_per1k":0.015,"routing_patterns":["^grok-"],"enabled":true}'
 probe_then_enable "$GROK" grok '{
   "name": "grok", "adapter_type": "openai_compatible",
   "base_url": "https://api.x.ai", "credential_ref": "env:XAI_API_KEY",
-  "quirks": {}, "timeout_ms": 60000, "enabled": true}'
+  "quirks": {"reasoningTokens": "excluded_from_completion"}, "timeout_ms": 60000, "enabled": true}'
 
 # ── Groq — wants stream_options for usage on streams ─────────────────────────────
 GROQ=$(create_provider groq '{
