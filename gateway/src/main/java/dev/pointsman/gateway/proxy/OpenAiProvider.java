@@ -5,6 +5,7 @@ import dev.pointsman.gateway.api.dto.ChatCompletionRequest;
 import dev.pointsman.gateway.api.dto.ChatCompletionResponse;
 import dev.pointsman.gateway.exception.GatewayException;
 import dev.pointsman.gateway.exception.ProviderExceptionMapper;
+import dev.pointsman.gateway.registry.QuirkSet;
 import dev.pointsman.gateway.routing.LlmProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -67,12 +68,30 @@ public class OpenAiProvider implements LlmProvider {
 
     // ── Streaming ──────────────────────────────────────────────────────────────
 
+    /**
+     * Streaming prompts always request {@code stream_options: {"include_usage": true}}, stated
+     * here as a constant rather than read from anywhere. THE DECISION, because it has consequences
+     * beyond this flag: a code-backed provider cannot be quirked (quirks parameterize the generic
+     * row-backed adapter; this bean has no row and hardcodes DEFAULTS), and the general fixes -
+     * threading row-read quirks into code beans, or migrating the code-backed vendors to rows -
+     * are both real arcs, filed in docs/findings.md, not smuggled in behind one flag. This
+     * adapter does not need either of them: a code adapter IS vendor knowledge written as code,
+     * this vendor defines stream_options in its own API, and the gateway is the biller - usage on
+     * streams is unconditionally wanted, never a per-deployment preference. Without it, every
+     * streamed response through this bean ledgered 0 tokens and zero spend (the corpus finding:
+     * 294 of 600 streamed responses carried no usage).
+     */
+    private static final QuirkSet STREAMING_QUIRKS = new QuirkSet(
+            QuirkSet.MaxTokensField.MAX_TOKENS, QuirkSet.StreamUsage.STREAM_OPTIONS,
+            QuirkSet.ReasoningField.NONE, QuirkSet.SystemRole.SYSTEM, null,
+            QuirkSet.ErrorGrammar.OPENAI, QuirkSet.ReasoningTokens.INCLUDED_IN_COMPLETION);
+
     @Override
     public Flux<ChatChunk> stream(ChatCompletionRequest req) {
         log.debug("stream call model={} messages={}", req.model(), req.messages().size());
         String chunkId = generateId();
         long created = Instant.now().getEpochSecond();
-        return chatModel.stream(buildPrompt(req))
+        return chatModel.stream(OpenAiDtoMapper.buildPrompt(req, STREAMING_QUIRKS, true))
                 .map(aiChunk -> mapChunk(aiChunk, req.model(), chunkId, created))
                 .onErrorMap(ex -> !(ex instanceof GatewayException),
                         ex -> exceptionMapper.map(name(), req.model(), ex))

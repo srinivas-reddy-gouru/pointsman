@@ -125,6 +125,16 @@ class ExactlyOnceAccountingTest {
         assertThat(resp.getStatusCode().value()).isEqualTo(200);
         assertThat(resp.getBody()).contains("[DONE]");
 
+        // The corpus finding: this pin used to hold only because the STUB volunteered usage the
+        // gateway never requested (the DeepSeek accident). Real OpenAI reports stream usage only
+        // when asked, so the request itself must carry stream_options.include_usage - otherwise
+        // every real streamed response ledgers 0 tokens / $0 while this test stays green.
+        openAiMock.verify(com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor(
+                        urlPathEqualTo("/v1/chat/completions"))
+                .withRequestBody(com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath(
+                        "$.stream_options.include_usage",
+                        com.github.tomakehurst.wiremock.client.WireMock.equalTo("true"))));
+
         UsageEvent row = awaitRows(1).get(0);
         assertThat(row.getPromptTokens()).isEqualTo(6);
         assertThat(row.getCompletionTokens()).isEqualTo(4);
