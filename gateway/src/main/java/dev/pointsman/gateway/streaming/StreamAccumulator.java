@@ -134,10 +134,11 @@ public class StreamAccumulator {
 
     /**
      * The assembled non-streaming response for the cache AND the ledger. {@code usage} is the
-     * provider's stream-reported counts when a usage-bearing chunk arrived (the OpenAI-shape
-     * adapters map it — before that, every streamed response ledgered 0 tokens/$0, caught by
-     * {@code ExactlyOnceAccountingTest}); {@code null} when the provider reported none (the
-     * Anthropic/Ollama adapters don't map stream usage yet — flagged, not faked).
+     * provider's stream-reported counts when a usage-bearing chunk arrived (all four adapters map
+     * the final chunk's usage now - the OpenAI shapes since the tools arc, Anthropic/Ollama since
+     * the stream-usage fix, pinned by {@code ProviderStreamUsageTest}); {@code null} only when the
+     * provider genuinely reported none (usage not requested, or an abort before the final chunk),
+     * in which case the estimate fallback above still charges the budget - never free.
      */
     /** The assembled calls in the SYNC shape: index dropped, because a complete tool_calls array
      *  does not carry one. Null rather than empty so NON_NULL keeps the key off ordinary answers. */

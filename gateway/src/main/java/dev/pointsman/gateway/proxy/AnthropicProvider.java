@@ -183,11 +183,27 @@ public class AnthropicProvider implements LlmProvider {
         return new Usage(prompt, completion, prompt + completion, uncached, readCount, writeCount);
     }
 
-    private ChatChunk mapChunk(ChatResponse aiChunk, String model, String id, long created) {
+    /**
+     * Static package-private like {@link #usageOf} and for the same reason: the mapping is pure
+     * and the pin tests drive it directly. Usage attaches ONLY on the finish-reason-bearing chunk
+     * (Anthropic's {@code message_delta} carries the final counts and the stop reason on the same
+     * event): interim chunks stay usage-free so the client wire shape matches OpenAI's, where
+     * usage rides exactly one final chunk. Mapped through {@link #usageOf}, so the prompt-cache
+     * buckets and the inclusive prompt_tokens normalization apply to streams exactly as to sync.
+     */
+    static ChatChunk mapChunk(ChatResponse aiChunk, String model, String id, long created) {
         Generation result = aiChunk.getResult();
+        String finishReason = extractFinishReason(result);
         var delta  = new ChatMessage("assistant", extractText(result));
-        var choice = new ChatChoiceDelta(0, delta, extractFinishReason(result));
-        return new ChatChunk(id, "chat.completion.chunk", created, model, List.of(choice));
+        var choice = new ChatChoiceDelta(0, delta, finishReason);
+        Usage usage = null;
+        if (finishReason != null
+                && aiChunk.getMetadata() != null && aiChunk.getMetadata().getUsage() != null
+                && aiChunk.getMetadata().getUsage().getTotalTokens() != null
+                && aiChunk.getMetadata().getUsage().getTotalTokens() > 0) {
+            usage = usageOf(aiChunk.getMetadata().getUsage());
+        }
+        return new ChatChunk(id, "chat.completion.chunk", created, model, List.of(choice), usage);
     }
 
     private static String extractText(Generation g) {

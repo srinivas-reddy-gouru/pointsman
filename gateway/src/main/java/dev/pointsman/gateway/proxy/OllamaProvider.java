@@ -139,10 +139,7 @@ public class OllamaProvider implements LlmProvider {
         // Ollama typically doesn't return token counts, but handle it if present
         Usage usage = null;
         if (aiResponse.getMetadata() != null && aiResponse.getMetadata().getUsage() != null) {
-            var u = aiResponse.getMetadata().getUsage();
-            int prompt     = u.getPromptTokens()     != null ? u.getPromptTokens()     : 0;
-            int completion = u.getCompletionTokens() != null ? u.getCompletionTokens() : 0;
-            usage = new Usage(prompt, completion, prompt + completion);
+            usage = usageOf(aiResponse.getMetadata().getUsage());
         }
 
         return new ChatCompletionResponse(
@@ -150,11 +147,31 @@ public class OllamaProvider implements LlmProvider {
                 model, List.of(choice), usage);
     }
 
-    private ChatChunk mapChunk(ChatResponse aiChunk, String model, String id, long created) {
+    /** Ollama's eval counts as OpenAI-shaped usage; static package-private for the pin tests. */
+    static Usage usageOf(org.springframework.ai.chat.metadata.Usage u) {
+        int prompt     = u.getPromptTokens()     != null ? u.getPromptTokens()     : 0;
+        int completion = u.getCompletionTokens() != null ? u.getCompletionTokens() : 0;
+        return new Usage(prompt, completion, prompt + completion);
+    }
+
+    /**
+     * Usage attaches ONLY on the finish-reason-bearing chunk (Ollama's {@code done} response
+     * carries the eval counts and the done reason together): interim chunks stay usage-free so
+     * the client wire shape matches OpenAI's, where usage rides exactly one final chunk.
+     */
+    static ChatChunk mapChunk(ChatResponse aiChunk, String model, String id, long created) {
         Generation result = aiChunk.getResult();
+        String finishReason = extractFinishReason(result);
         var delta  = new ChatMessage("assistant", extractText(result));
-        var choice = new ChatChoiceDelta(0, delta, extractFinishReason(result));
-        return new ChatChunk(id, "chat.completion.chunk", created, model, List.of(choice));
+        var choice = new ChatChoiceDelta(0, delta, finishReason);
+        Usage usage = null;
+        if (finishReason != null
+                && aiChunk.getMetadata() != null && aiChunk.getMetadata().getUsage() != null
+                && aiChunk.getMetadata().getUsage().getTotalTokens() != null
+                && aiChunk.getMetadata().getUsage().getTotalTokens() > 0) {
+            usage = usageOf(aiChunk.getMetadata().getUsage());
+        }
+        return new ChatChunk(id, "chat.completion.chunk", created, model, List.of(choice), usage);
     }
 
     private static String extractText(Generation g) {
