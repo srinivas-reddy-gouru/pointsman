@@ -36,7 +36,7 @@ function decision(over: Partial<Decision>): Decision {
   return {
     decision_id: "d-1", ts: "2026-07-18T14:32:07Z", tenant: "org-a", task_type: "code",
     strategy: "bandit", provenance: "posterior", action: "claude-sonnet-4-6",
-    candidates: null, candidate_count: 3, propensity: null,
+    served_arm: null, candidates: null, candidate_count: 3, propensity: null,
     posteriors: [{ arm: "claude-sonnet-4-6", a: 28, b: 7 }, { arm: "gpt-4o", a: 6, b: 11 }],
     params_version: 412, reward: 0.81, latency_ms: 900, cost_usd: 0.01, feedback_score: null,
     reward_at: "2026-07-18T14:33:00Z", reward_components: { latency: 0.9, cost: 0.4 },
@@ -118,6 +118,16 @@ describe("Learning feed", () => {
     renderPage();
     await screen.findByText("claude-sonnet-4-6");
     expect(screen.getByText("pending")).toBeInTheDocument();
+  });
+
+  it("a re-routed row shows the SERVED arm with the pick beside it, never the pick alone", async () => {
+    // The decision-log honesty fix's UI half: when a rule elimination or failure walked the
+    // ladder, action (the pick) did not serve - showing it alone re-creates the overstated
+    // share this column was fixed to stop.
+    listMock.mockResolvedValue(page([decision({ served_arm: "gpt-4o" })]));
+    renderPage();
+    await screen.findByText("gpt-4o");
+    expect(screen.getByText(/picked claude-sonnet-4-6/)).toBeInTheDocument();
   });
 
   it("clicking a row opens the detail with both whys", async () => {
