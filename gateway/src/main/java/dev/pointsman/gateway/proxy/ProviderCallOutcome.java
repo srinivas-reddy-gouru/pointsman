@@ -56,11 +56,15 @@ public sealed interface ProviderCallOutcome {
     }
 
     /** The failed arm receives the error penalty (REQ-S9-07) — never for the caller's error, and never
-     *  for a budget reserve race or a model-keyed rule crossing (the model isn't at fault;
-     *  policy/contention is not the arm's quality). */
+     *  for a budget reserve race, a model-keyed rule crossing, or a provider RATE LIMIT (the model
+     *  isn't at fault; policy/contention/capacity is not the arm's quality - a 429 produced NO
+     *  answer, not a bad one, and the binarization made the penalty deterministic: Bernoulli(0.0)
+     *  always draws zero, a reliable beta += 1 per 429. Eligibility while limited stays
+     *  quality-blind via the cooldown and the breaker). Transient faults and 5xx keep the
+     *  penalty: there the arm's own health IS what failed - the signal R3 exists for. */
     default boolean penalizesArm() {
         return !(this instanceof NonRetryableCallerError) && !(this instanceof BudgetReserved)
-                && !(this instanceof ModelRuleLimited);
+                && !(this instanceof ModelRuleLimited) && !(this instanceof RateLimited);
     }
 
     /** REQ-S4-07 (B-7): a candidate eliminated for BUDGET, not health — the terminal error is a 402,
