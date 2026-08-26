@@ -68,16 +68,20 @@ class ModelKeyedRuleGateTest extends AbstractRedisStrategyTest {
         when(registry.cost("kimi-k2.6", 100, 50)).thenReturn(new BigDecimal("0.010000"));
     }
 
-    @SuppressWarnings("unchecked")
     private LimitRuleEngine engine() {
+        return engine(java.time.Clock.systemUTC());
+    }
+
+    @SuppressWarnings("unchecked")
+    private LimitRuleEngine engine(java.time.Clock clock) {
         RateLimitStrategyRegistry reg = new RateLimitStrategyRegistry(
-                List.of(new TokenBucketStrategy(executor, java.time.Clock.systemUTC())), "token-bucket");
+                List.of(new TokenBucketStrategy(executor, clock)), "token-bucket");
         ObjectProvider<RateLimitStrategyRegistry> registryProvider = mock(ObjectProvider.class);
         when(registryProvider.getIfAvailable()).thenReturn(reg);
         ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> executorProvider = mock(ObjectProvider.class);
         when(executorProvider.getIfAvailable()).thenReturn(executor);
         return new LimitRuleEngine(snapshot, props, registryProvider, executorProvider,
-                meters, java.time.Clock.systemUTC(),
+                meters, clock,
                 new PlatformCeilingRules(props),
                 new DefaultKeyCeilingRules(new dev.pointsman.gateway.tenancy.AuthProperties(null, null),
                         new RateLimitProperties()));
@@ -279,5 +283,146 @@ class ModelKeyedRuleGateTest extends AbstractRedisStrategyTest {
                         new RateLimitProperties()));
 
         assertThat(gate(down, true).reserve("kimi-k2.6").modelLimit()).isNull();
+    }
+
+    // -- The refusal memory: the eligibility half of the two-moment model --------
+    // Not penalizing a ModelRuleLimited is ruled and right (capacity is not quality), but the
+    // consequence was that a decisive posterior re-picked the limited arm on EVERY request and
+    // paid the elimination every time - the bandit had no channel for "currently unusable".
+    // The memory closes it: the ENGINE writes at moment-two refusals (where rule knowledge
+    // lives), the pre-strategy narrowing only READS - advisory, fail-open, scope-local, on the
+    // rule's own clock. reserve() stays the sole enforcement point.
+
+    private static final dev.pointsman.gateway.routing.strategy.RouteCandidate KIMI =
+            dev.pointsman.gateway.routing.strategy.RouteCandidate.of("moonshot", "kimi-k2.6");
+    private static final dev.pointsman.gateway.routing.strategy.RouteCandidate GPT =
+            dev.pointsman.gateway.routing.strategy.RouteCandidate.of("openai", "gpt-4o-mini");
+
+    private RequestBudgetGate gateAt(LimitRuleEngine engine, ScopePath path,
+                                     IdentityBundle bundle, String sessionId) {
+        return new RequestBudgetGate(new AffordabilityFilter(BigDecimal.ONE), meters,
+                bundle, textOnly(), registry, 100, 50, Optional.empty(),
+                null, RuleCostVerdict.UNSPOKEN, false, null,
+                engine, path, null, sessionId);
+    }
+
+    @Test
+    @DisplayName("M-MEMORY-REMEMBERS: a refused arm is narrowed from the next request's candidates")
+    void aRefusedArmIsNarrowedFromTheNextRequestsCandidates() {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(modelRequestsRule("1", LimitAction.BLOCK)));
+        LimitRuleEngine engine = engine();
+        RequestBudgetGate first = gate(engine, true);
+        assertThat(first.reserve("kimi-k2.6").modelLimit()).isNull();
+        assertThat(first.reserve("kimi-k2.6").modelLimit())
+                .as("the refusal that writes the memory").isNotNull();
+
+        RequestBudgetGate next = gate(engine, true);   // the NEXT request, same scope
+        assertThat(next.filterRuleBlocked(List.of(KIMI, GPT), false))
+                .as("the strategy must not be offered an arm the gate just refused and will "
+                        + "certainly refuse again - the wasted pick was the whole cost")
+                .containsExactly(GPT);
+    }
+
+    @Test
+    @DisplayName("M-MEMORY-SCOPE-LOCAL: one org's refusal never narrows another org's candidates")
+    void oneOrgsRefusalNeverNarrowsAnotherOrgs() {
+        // THE reason the 429 cooldown could not be reused: a model rule is scope-local. Org B
+        // never wrote the rule; excluding the model for it would be the cooldown's globalness
+        // smuggled into a scoped control.
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(modelRequestsRule("1", LimitAction.BLOCK)));
+        LimitRuleEngine engine = engine();
+        RequestBudgetGate a = gate(engine, true);
+        a.reserve("kimi-k2.6");
+        assertThat(a.reserve("kimi-k2.6").modelLimit()).isNotNull();
+
+        UUID orgB = UUID.randomUUID();
+        when(snapshot.rulesAt(Derivation.orgScopeId(orgB))).thenReturn(List.of());
+        IdentityBundle bundleB = TestBundles.bundle(UUID.randomUUID(), true, orgB, null, null,
+                Limits.NONE, Limits.NONE, Limits.NONE, Limits.NONE, List.of());
+        RequestBudgetGate b = gateAt(engine, ScopePathShadow.derive(null, orgB).path(), bundleB, null);
+        assertThat(b.filterRuleBlocked(List.of(KIMI, GPT), false))
+                .containsExactly(KIMI, GPT);
+    }
+
+    @Test
+    @DisplayName("M-MEMORY-EXPIRES: the memory expires on the refusal's own clock and the arm returns")
+    void theMemoryExpiresAndTheArmReturns() {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(modelRequestsRule("1", LimitAction.BLOCK)));
+        dev.pointsman.gateway.testkit.TestClock clock = dev.pointsman.gateway.testkit.TestClock.atDefault();
+        LimitRuleEngine engine = engine(clock);
+        RequestBudgetGate refused = gate(engine, true);
+        refused.reserve("kimi-k2.6");
+        assertThat(refused.reserve("kimi-k2.6").modelLimit()).isNotNull();
+        assertThat(gate(engine, true).filterRuleBlocked(List.of(KIMI, GPT), false))
+                .containsExactly(GPT);
+
+        // a BLOCK refusal derives no time-to-room, so it remembers for the block TTL default
+        clock.advanceMillis(props.getRefusalMemoryBlockTtlMillis() + 1);
+        assertThat(gate(engine, true).filterRuleBlocked(List.of(KIMI, GPT), false))
+                .as("expiry is the rule's clock, not a permanent exclusion - the arm re-probes")
+                .containsExactly(KIMI, GPT);
+    }
+
+    @Test
+    @DisplayName("M-MEMORY-FAIL-OPEN: all candidates remembered-blocked leaves the full set standing")
+    void allCandidatesBlockedLeavesTheFullSetStanding() {
+        LimitRule kimiRule = modelRequestsRule("1", LimitAction.BLOCK);
+        LimitRule gptRule = new LimitRule(UUID.nameUUIDFromBytes(("gpt-rule" + orgId).getBytes()),
+                orgScope, Map.of(LimitAttribute.MODEL, "gpt-4o-mini"), List.of(LimitAttribute.SCOPE),
+                LimitAmount.REQUESTS, new BigDecimal("1"),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.BLOCK, LimitAttribute.SCOPE, null);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(kimiRule, gptRule));
+        when(registry.isPriced("gpt-4o-mini")).thenReturn(true);
+        when(registry.cost("gpt-4o-mini", 100, 50)).thenReturn(new BigDecimal("0.010000"));
+        LimitRuleEngine engine = engine();
+        RequestBudgetGate g = gate(engine, true);
+        g.reserve("kimi-k2.6");
+        assertThat(g.reserve("kimi-k2.6").modelLimit()).isNotNull();
+        g.reserve("gpt-4o-mini");
+        assertThat(g.reserve("gpt-4o-mini").modelLimit()).isNotNull();
+
+        assertThat(gate(engine, true).filterRuleBlocked(List.of(KIMI, GPT), false))
+                .as("advisory means advisory: an empty narrowing returns the FULL set and the "
+                        + "gate decides - the memory must never become a second enforcement point")
+                .containsExactly(KIMI, GPT);
+    }
+
+    @Test
+    @DisplayName("a session-scoped refusal narrows only that session's candidates")
+    void aSessionScopedRefusalNarrowsOnlyThatSession() {
+        // applies_when {model, session}: the refusing counter's identity mentions SESSION, so
+        // the memory entry carries the session - another caller's session keeps the arm.
+        LimitRule composite = new LimitRule(
+                UUID.nameUUIDFromBytes(("session-model" + orgId).getBytes()), orgScope,
+                Map.of(LimitAttribute.MODEL, "kimi-k2.6", LimitAttribute.SESSION, "sess-1"),
+                List.of(LimitAttribute.SCOPE), LimitAmount.REQUESTS, new BigDecimal("1"),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.BLOCK, LimitAttribute.SCOPE, null);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(composite));
+        LimitRuleEngine engine = engine();
+        RequestBudgetGate sess1 = gate(engine, null, "sess-1");
+        sess1.reserve("kimi-k2.6");
+        assertThat(sess1.reserve("kimi-k2.6").modelLimit()).isNotNull();
+
+        assertThat(gate(engine, null, "sess-2").filterRuleBlocked(List.of(KIMI, GPT), false))
+                .as("the rule binds per session; the memory must not be coarser than the rule")
+                .containsExactly(KIMI, GPT);
+        assertThat(gate(engine, null, "sess-1").filterRuleBlocked(List.of(KIMI, GPT), false))
+                .containsExactly(GPT);
+    }
+
+    @Test
+    @DisplayName("a Target is never narrowed - the pinned model's 429 stays honest")
+    void aTargetIsNeverNarrowed() {
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(modelRequestsRule("1", LimitAction.BLOCK)));
+        LimitRuleEngine engine = engine();
+        RequestBudgetGate g = gate(engine, true);
+        g.reserve("kimi-k2.6");
+        assertThat(g.reserve("kimi-k2.6").modelLimit()).isNotNull();
+
+        assertThat(gate(engine, true).filterRuleBlocked(List.of(KIMI, GPT), true))
+                .as("a named model is refused honestly at the gate, never silently substituted")
+                .containsExactly(KIMI, GPT);
     }
 }

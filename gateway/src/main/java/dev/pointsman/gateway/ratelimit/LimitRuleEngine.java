@@ -115,6 +115,7 @@ public class LimitRuleEngine {
     private final java.time.Clock clock;
     private final PlatformCeilingRules platformCeiling;
     private final DefaultKeyCeilingRules defaultKeyCeiling;
+    private final ModelRuleRefusalMemory refusalMemory;
     private volatile RedisScript<Long> costScript;
     private volatile RedisScript<Long> haltSetScript;
     private volatile RedisScript<Long> haltCheckScript;
@@ -134,6 +135,13 @@ public class LimitRuleEngine {
         this.clock = clock;
         this.platformCeiling = platformCeiling;
         this.defaultKeyCeiling = defaultKeyCeiling;
+        this.refusalMemory = new ModelRuleRefusalMemory(clock);
+    }
+
+    /** The model-rule refusal memory this engine WRITES at moment-two refusals; the
+     *  pre-strategy narrowing ({@code BudgetGate.filterRuleBlocked}) only READS it. */
+    public ModelRuleRefusalMemory refusalMemory() {
+        return refusalMemory;
     }
 
     /** Money → micros (millionths), rounded to the nearest micro. (BudgetDimension's arithmetic,
@@ -165,6 +173,8 @@ public class LimitRuleEngine {
         private java.util.UUID pendingDegradeRuleId;
         private boolean degradeExhausted;     // a second-hop degrade crossed: refused, disclosed
         private String sessionHaltKey;        // (credential, session) - where a halt would live
+        private Object refusedEntry;          // the Tracked/TrackedCost that refused (memory key)
+        private Object pendingHoldEntry;      // the throttle entry behind a pending hold
 
         private Count() {
         }
@@ -288,6 +298,11 @@ public class LimitRuleEngine {
         final String gateFlag;
         final String degradeTo;
         final long haltMillis;
+        /** The refusal-memory coordinates, carried from the counter identity at track() time:
+         *  the resolved count_by SCOPE value (null when the counter does not count by scope)
+         *  and whether the identity mentions SESSION (the memory key is then per-session). */
+        String scopeToken;
+        boolean sessionScoped;
         Acquisition acquisition;
 
         Tracked(CounterKey ruleKey, Limit limit, String metric, String level,
@@ -314,6 +329,9 @@ public class LimitRuleEngine {
         final String gateFlag;
         final String degradeTo;
         final long haltMillis;
+        /** Refusal-memory coordinates - the Tracked pair's mirror (see there). */
+        String scopeToken;
+        boolean sessionScoped;
         long reservedMicros;
         boolean reserved;
 
@@ -499,6 +517,7 @@ public class LimitRuleEngine {
             if (count.pendingHoldMillis > 0) {
                 count.wouldRefuse = count.pendingHoldLabel;
                 count.retryAfterMillis = count.pendingHoldMillis;
+                count.refusedEntry = count.pendingHoldEntry;
                 count.pendingHoldMillis = 0;
                 count.pendingHoldLabel = null;
             }
@@ -507,11 +526,43 @@ public class LimitRuleEngine {
                 count.pendingDegradeTo = null;
                 count.pendingDegradeRuleId = null;
             }
+            if (count.wouldRefuse != null) {
+                rememberRefusal(count, path, model, sessionId);
+            }
         } catch (Throwable t) {
             count.storeErrored = true;   // no verdict: the model gate fails open like every rate limit
             meters.counter(ERRORS, "stage", "attempt_model").increment();
         }
         return count;
+    }
+
+    /**
+     * THE REFUSAL MEMORY WRITE - moment two teaching the pre-strategy narrowing. Keyed by the
+     * refusing counter's own coordinates: its resolved count_by SCOPE value (exact sharing
+     * across the rule's subtree) or, when the counter does not count by scope, the refused
+     * request's leaf scope (advisory under-exclusion for sibling scopes - the fail-open
+     * direction); the session rides only when the counter's identity mentions SESSION. TTL is
+     * the refusal's own derived time-to-room capped by the operator staleness bound, or the
+     * block default for BLOCK refusals (which derive no wait).
+     */
+    private void rememberRefusal(Count count, ScopePath path, String model, String sessionId) {
+        String scopeToken = null;
+        boolean sessionScoped = false;
+        if (count.refusedEntry instanceof Tracked t) {
+            scopeToken = t.scopeToken;
+            sessionScoped = t.sessionScoped;
+        } else if (count.refusedEntry instanceof TrackedCost c) {
+            scopeToken = c.scopeToken;
+            sessionScoped = c.sessionScoped;
+        }
+        if (scopeToken == null) {
+            scopeToken = path.fromTargetToRoot().get(0).id().toString();
+        }
+        long ttl = count.retryAfterMillis > 0
+                ? Math.min(count.retryAfterMillis, props.getRefusalMemoryCapMillis())
+                : Math.min(props.getRefusalMemoryBlockTtlMillis(), props.getRefusalMemoryCapMillis());
+        refusalMemory.record(ModelRuleRefusalMemory.key(scopeToken, model,
+                sessionScoped ? sessionId : null), ttl);
     }
 
     /** A counter admission could NOT have resolved: its rule names MODEL in applies_when (did not
@@ -646,6 +697,7 @@ public class LimitRuleEngine {
         count.budgetRemainingMicros = result.get(3) < 0 ? Long.MAX_VALUE : result.get(3);
         if (ranOut != 0) {
             count.wouldRefuse = labels.get((int) (ranOut - 1));
+            count.refusedEntry = entries.get((int) (ranOut - 1));
             String[] parts = count.wouldRefuse.split(":", 2);
             meters.counter(WOULD_REFUSE, "metric", parts[0], "level", parts[1]).increment();
             return;   // all-or-nothing: nothing was reserved, nothing will reconcile
@@ -662,6 +714,7 @@ public class LimitRuleEngine {
             if (count.spentDegradeRule != null) {
                 count.degradeExhausted = true;
                 count.wouldRefuse = label;
+                count.refusedEntry = entry;
                 String[] parts = label.split(":", 2);
                 meters.counter(WOULD_REFUSE, "metric", parts[0], "level", parts[1]).increment();
                 return;
@@ -673,6 +726,7 @@ public class LimitRuleEngine {
                 count.pendingDegradeTo = c.degradeTo;
                 count.pendingDegradeRuleId = c.ruleId;
             }
+            count.refusedEntry = entry;   // the model gate's conversion turns this into a refusal
             meters.counter(DEGRADED, "metric", label.split(":", 2)[0],
                     "level", label.split(":", 2)[1]).increment();
             return;
@@ -684,6 +738,7 @@ public class LimitRuleEngine {
             // the concurrency slot).
             count.pendingHoldMillis = waitMillis;
             count.pendingHoldLabel = labels.get(result.get(5).intValue() - 1);
+            count.pendingHoldEntry = entries.get(result.get(5).intValue() - 1);
             return;
         }
         for (Tracked t : count.tokens) {
@@ -768,12 +823,26 @@ public class LimitRuleEngine {
         }
         long windowMillis = "rpm".equals(metric)
                 ? props.getRpmWindowMillis() : props.getTpmWindowMillis();
-        return new Tracked(
+        Tracked tracked = new Tracked(
                 new CounterKey(KEY_PREFIX + counter.ruleId(),
                         qualifierOf(counter.identity().countByResolved()), CounterKey.UNQUALIFIED),
                 new Limit(counter.budget().longValue(), windowMillis),
                 metric, level, counter.ruleId(), gateFlagOf(counter, spent), counter.degradeTo(),
                 haltMillisOf(counter));
+        tracked.scopeToken = counter.identity().countByResolved()
+                .get(dev.pointsman.gateway.core.limit.LimitAttribute.SCOPE);
+        tracked.sessionScoped = identityMentionsSession(counter);
+        return tracked;
+    }
+
+    /** Whether the counter binds per session (applies_when or count_by) - the refusal-memory
+     *  key then carries the session, so a scope-wide rule's entry never becomes per-session
+     *  (cardinality) and a session rule's entry never leaks across sessions (correctness). */
+    private static boolean identityMentionsSession(LimitCounter counter) {
+        return counter.identity().appliesWhen()
+                        .containsKey(dev.pointsman.gateway.core.limit.LimitAttribute.SESSION)
+                || counter.identity().countByResolved()
+                        .containsKey(dev.pointsman.gateway.core.limit.LimitAttribute.SESSION);
     }
 
     private static long haltMillisOf(LimitCounter counter) {
@@ -852,10 +921,14 @@ public class LimitRuleEngine {
                 dev.pointsman.gateway.core.limit.CalendarBucket.of(window, clock.instant());
         String qualifier = qualifierOf(counter.identity().countByResolved());
         String qualifierSegment = CounterKey.UNQUALIFIED.equals(qualifier) ? "" : ":" + qualifier;
-        return new TrackedCost(
+        TrackedCost tracked = new TrackedCost(
                 KEY_PREFIX + counter.ruleId() + qualifierSegment + ":" + bucket.id(),
                 bucket, level, toMicros(counter.budget()), counter.ruleId(),
                 gateFlagOf(counter, spent), counter.degradeTo(), haltMillisOf(counter));
+        tracked.scopeToken = counter.identity().countByResolved()
+                .get(dev.pointsman.gateway.core.limit.LimitAttribute.SCOPE);
+        tracked.sessionScoped = identityMentionsSession(counter);
+        return tracked;
     }
 
     private static String levelOf(LimitCounter counter, IdentityBundle bundle) {

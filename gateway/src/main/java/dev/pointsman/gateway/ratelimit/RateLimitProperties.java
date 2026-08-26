@@ -24,6 +24,16 @@ public class RateLimitProperties {
      *  long the gateway will hold a request before refusing with the derived wait as the hint. */
     private long throttleMaxHoldMillis = 5_000;
 
+    /** CAP on how long a model-rule refusal is remembered for pre-strategy narrowing. The TTL
+     *  itself is the refusal's own derived time-to-room; this bounds the staleness window if an
+     *  operator edits or deletes the rule mid-window (the memory is advisory - a capped entry
+     *  costs at most one probing pick per cap period, never a wrong refusal). */
+    private long refusalMemoryCapMillis = 60_000;
+
+    /** TTL for remembering a BLOCK refusal, which derives no time-to-room of its own (the
+     *  reserve script's 't' gate is the throttle's). Mirrors the 429 cooldown's default. */
+    private long refusalMemoryBlockTtlMillis = 5_000;
+
     private Long globalRpm;            // null = no global cap
     private Long globalTpm;
     private Long globalBudgetMicros;
@@ -67,6 +77,22 @@ public class RateLimitProperties {
 
     public void setThrottleMaxHoldMillis(long throttleMaxHoldMillis) {
         this.throttleMaxHoldMillis = throttleMaxHoldMillis;
+    }
+
+    public long getRefusalMemoryCapMillis() {
+        return refusalMemoryCapMillis;
+    }
+
+    public void setRefusalMemoryCapMillis(long refusalMemoryCapMillis) {
+        this.refusalMemoryCapMillis = refusalMemoryCapMillis;
+    }
+
+    public long getRefusalMemoryBlockTtlMillis() {
+        return refusalMemoryBlockTtlMillis;
+    }
+
+    public void setRefusalMemoryBlockTtlMillis(long refusalMemoryBlockTtlMillis) {
+        this.refusalMemoryBlockTtlMillis = refusalMemoryBlockTtlMillis;
     }
 
     public Long getGlobalRpm() {

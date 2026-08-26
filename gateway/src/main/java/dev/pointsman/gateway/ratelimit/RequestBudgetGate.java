@@ -104,6 +104,58 @@ public final class RequestBudgetGate implements BudgetGate {
         this.oracle = oracle;
     }
 
+    /**
+     * The pre-strategy refusal-memory narrowing (the eligibility half of the two-moment model).
+     * Reads ONLY {@link ModelRuleRefusalMemory} - remembered moment-two verdicts, plain map
+     * lookups, no rules engine, no Redis - which is what reconciles this with the ruling
+     * against a rules-aware route filter. Advisory and fail-open both ways: all-blocked
+     * returns the full set (the gate still decides), and a dropped arm is VISIBLY excluded
+     * (counter + span event) so a memory-quiet arm never masquerades as sampler behavior -
+     * the excluded-vs-unexplored obligation. Targets pass untouched: their model rules
+     * resolved at admission and the pinned-model promise refuses honestly, never substitutes.
+     */
+    @Override
+    public List<RouteCandidate> filterRuleBlocked(List<RouteCandidate> candidates, boolean isTarget) {
+        if (isTarget || engine == null || scopePath == null || candidates.size() < 2) {
+            return candidates;
+        }
+        ModelRuleRefusalMemory memory = engine.refusalMemory();
+        List<RouteCandidate> open = new java.util.ArrayList<>(candidates.size());
+        List<String> excluded = new java.util.ArrayList<>(0);
+        for (RouteCandidate candidate : candidates) {
+            if (blockedByMemory(memory, candidate.model())) {
+                excluded.add(candidate.model());
+            } else {
+                open.add(candidate);
+            }
+        }
+        if (excluded.isEmpty() || open.isEmpty()) {
+            return candidates;   // nothing to drop, or advisory fail-open: the full set stands
+        }
+        for (String model : excluded) {
+            meters.counter("pointsman.limits.model_rule_excluded", "model", model).increment();
+        }
+        tracing.eventCurrent("limit.model_rule_excluded",
+                "pointsman.limits.excluded_models", String.join(",", excluded));
+        return List.copyOf(open);
+    }
+
+    /** Probe: each scope node on the request's path, with and without the session - the two key
+     *  shapes the engine writes. Pure string building and map reads; never the rules engine. */
+    private boolean blockedByMemory(ModelRuleRefusalMemory memory, String model) {
+        for (dev.pointsman.gateway.core.scope.ScopeRef ref : scopePath.fromTargetToRoot()) {
+            String token = ref.id().toString();
+            if (memory.blocked(ModelRuleRefusalMemory.key(token, model, null))) {
+                return true;
+            }
+            if (sessionId != null
+                    && memory.blocked(ModelRuleRefusalMemory.key(token, model, sessionId))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Override
     public List<RouteCandidate> filterAffordable(List<RouteCandidate> candidates, boolean isTarget) {
         if (isTarget) {

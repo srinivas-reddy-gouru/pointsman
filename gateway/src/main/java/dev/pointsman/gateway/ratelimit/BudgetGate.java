@@ -27,6 +27,19 @@ public interface BudgetGate {
      */
     List<RouteCandidate> filterAffordable(List<RouteCandidate> candidates, boolean isTarget);
 
+    /**
+     * Pre-strategy ADVISORY narrowing from the model-rule refusal memory: drop arms whose
+     * model a rule refused moments ago and whose time-to-room has not passed, so the strategy
+     * stops re-picking an arm the gate will certainly eliminate. Reads REMEMBERED moment-two
+     * verdicts only ({@link ModelRuleRefusalMemory}) - never the rules engine - and fails open:
+     * it never empties the set (all-blocked returns the full list; {@link #reserve} stays the
+     * sole enforcement point) and never touches a Target (its model rules resolved at
+     * admission; substituting would break the pinned-model promise). Default: no memory.
+     */
+    default List<RouteCandidate> filterRuleBlocked(List<RouteCandidate> candidates, boolean isTarget) {
+        return candidates;
+    }
+
     /** Reserve budget for one attempt against {@code model}. The handle's reconcile/release the ladder drives. */
     Attempt reserve(String model);
 

@@ -792,6 +792,12 @@ public class ModelRouter {
             if (!affordable.isEmpty()) {
                 selectable = affordable;
             }
+            // The refusal-memory narrowing: drop arms a model-keyed rule refused within its own
+            // time-to-room, so the strategy stops re-picking an arm the gate will certainly
+            // eliminate (a ModelRuleLimited never penalizes the posterior - correctly - so
+            // eligibility is the ONLY channel that can stop the wasted pick). Advisory and
+            // fail-open inside the gate; reserve() stays the sole enforcement point.
+            selectable = budgetGate.filterRuleBlocked(selectable, isTargetOutcome(pipeline));
             // REQ-S9-09: preference is an ORDERING within E(r) — stable sort over the selectable
             // set (affects order-sensitive strategies; weighted/bandit sampling is unaffected;
             // never excludes, never widens).
