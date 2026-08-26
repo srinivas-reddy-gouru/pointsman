@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { usePersistedState, ORG_KEY } from "@/lib/usePersistedState";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { AuroraWash } from "@/components/AuroraWash";
@@ -28,7 +29,7 @@ export default function Keys() {
 
   // org resolution: TENANT_ADMIN uses its own org; a global ADMIN (orgId=null) picks one.
   const orgList = useQuery({ queryKey: ["orgs"], queryFn: orgs.list, enabled: me?.orgId == null });
-  const [pickedOrg, setPickedOrg] = useState<string | null>(null);
+  const [pickedOrg, setPickedOrg] = usePersistedState<string | null>(ORG_KEY, null);
   const orgId = me?.orgId ?? pickedOrg ?? (orgList.data && orgList.data[0]?.id) ?? null;
 
   const modelList = useQuery({ queryKey: ["models"], queryFn: modelsClient.list });

@@ -31,6 +31,7 @@ export default function Learning() {
   const [open, setOpen] = useState<Decision | null>(null);
 
   const q = useQuery({
+    refetchInterval: 10_000,   // live like BeliefState - the observe cadence
     queryKey: ["decisions", { prov, page }],
     queryFn: () => decisions.list({ provenance: prov === "all" ? undefined : prov, page }),
     placeholderData: keepPreviousData,

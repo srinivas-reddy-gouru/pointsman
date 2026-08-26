@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { usePersistedState, ORG_KEY, WINDOW_KEY } from "@/lib/usePersistedState";
 import { useQuery } from "@tanstack/react-query";
 import { ChartBoundary } from "@/components/ErrorBoundary";
 import {
@@ -51,11 +52,11 @@ type Tab = "overview" | "models" | "cache" | "errors";
 export default function Analytics() {
   const { me } = useAuth();
   const orgList = useQuery({ queryKey: ["orgs"], queryFn: orgs.list, enabled: me?.orgId == null });
-  const [pickedOrg, setPickedOrg] = useState<string | null>(null);
+  const [pickedOrg, setPickedOrg] = usePersistedState<string | null>(ORG_KEY, null);
   const orgId = me?.orgId ?? pickedOrg ?? (orgList.data && orgList.data[0]?.id) ?? null;
 
   const [tab, setTab] = useState<Tab>("overview");
-  const [window, setWindow] = useState<AnalyticsWindow>("24h");
+  const [window, setWindow] = usePersistedState<AnalyticsWindow>(WINDOW_KEY, "24h");
 
   return (
     <div>
@@ -239,14 +240,17 @@ function KpiCard({ label, value, unit, title, chip, sparkValues, sparkStroke, sp
 
 function OverviewTab({ orgId, window }: { orgId: string; window: AnalyticsWindow }) {
   const q = useQuery({
+    refetchInterval: 10_000,   // live like BeliefState - the observe cadence
     queryKey: ["an-overview", orgId, window],
     queryFn: () => analytics.overview(orgId, window),
   });
   const cacheQ = useQuery({
+    refetchInterval: 10_000,   // live like BeliefState - the observe cadence
     queryKey: ["an-cache", orgId, window],
     queryFn: () => analytics.cache(orgId, window),
   });
   const groupQ = useQuery({
+    refetchInterval: 10_000,   // live like BeliefState - the observe cadence
     queryKey: ["an-groupby", orgId, window, "model"],
     queryFn: () => analytics.groupBy(orgId, window, "model"),
   });
@@ -553,6 +557,7 @@ function GroupByTable({ orgId, window, fixedDimension }: {
 }) {
   const [dimension, setDimension] = useState<"model" | "provider" | "key">(fixedDimension ?? "model");
   const q = useQuery({
+    refetchInterval: 10_000,   // live like BeliefState - the observe cadence
     queryKey: ["an-groupby", orgId, window, dimension],
     queryFn: () => analytics.groupBy(orgId, window, dimension),
   });

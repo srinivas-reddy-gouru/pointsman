@@ -1,7 +1,7 @@
 /**
- * The swappable wordmark slot: a geometric gate/threshold mark + "Gateway"
- * in Geist. The product is unnamed — when it gets a name, this ONE component
- * changes. (Same mark as the design prototype.)
+ * The swappable wordmark slot: a geometric gate/threshold mark + "Pointsman"
+ * in Geist. The product has its name now - this is the ONE component that
+ * carries it. (Same mark as the design prototype.)
  */
 export function Wordmark({ compact = false }: { compact?: boolean }) {
   return (
@@ -17,7 +17,7 @@ export function Wordmark({ compact = false }: { compact?: boolean }) {
         <path d="M13 3.5V22.5" stroke="url(#wm-g)" strokeWidth="2" opacity=".35" />
         <circle cx="18.5" cy="13" r="2.4" fill="url(#wm-g)" />
       </svg>
-      {!compact && <span className="text-base font-semibold tracking-tight text-ink">Gateway</span>}
+      {!compact && <span className="text-base font-semibold tracking-tight text-ink">Pointsman</span>}
     </div>
   );
 }

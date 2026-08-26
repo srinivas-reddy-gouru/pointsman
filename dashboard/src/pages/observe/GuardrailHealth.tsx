@@ -30,6 +30,7 @@ const RANGES: [number, string][] = [[24, "24 hours"], [48, "48 hours"], [168, "7
 export default function GuardrailHealth() {
   const [hours, setHours] = useState(24);
   const q = useQuery({
+    refetchInterval: 10_000,   // live like BeliefState - the observe cadence
     queryKey: ["guardrail-health", { hours }],
     queryFn: () => guardrailHealth.get(hours),
     placeholderData: keepPreviousData,

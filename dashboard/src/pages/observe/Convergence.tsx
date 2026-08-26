@@ -44,6 +44,7 @@ export default function Convergence() {
   const [days, setDays] = useState(12);
 
   const q = useQuery({
+    refetchInterval: 10_000,   // live like BeliefState - the observe cadence
     queryKey: ["convergence", { days }],
     queryFn: () => convergence.get(days),
     placeholderData: keepPreviousData,

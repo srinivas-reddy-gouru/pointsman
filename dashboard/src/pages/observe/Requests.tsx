@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { usePersistedState, ORG_KEY } from "@/lib/usePersistedState";
 import { useQuery } from "@tanstack/react-query";
 import { Info } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -24,7 +25,7 @@ export default function Requests() {
 
   // org resolution mirrors Keys.tsx: TENANT_ADMIN/VIEWER use their own; ADMIN picks.
   const orgList = useQuery({ queryKey: ["orgs"], queryFn: orgs.list, enabled: me?.orgId == null });
-  const [pickedOrg, setPickedOrg] = useState<string | null>(null);
+  const [pickedOrg, setPickedOrg] = usePersistedState<string | null>(ORG_KEY, null);
   const orgId = me?.orgId ?? pickedOrg ?? (orgList.data && orgList.data[0]?.id) ?? null;
 
   const [model, setModel] = useState("");
@@ -42,6 +43,7 @@ export default function Requests() {
   }), [model, cache, outcome, page]);
 
   const list = useQuery({
+    refetchInterval: 10_000,   // live like BeliefState - the observe cadence
     queryKey: ["observe-requests", orgId, filters],
     queryFn: () => observe.requests(orgId!, filters),
     enabled: !!orgId,

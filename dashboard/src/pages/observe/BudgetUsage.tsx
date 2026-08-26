@@ -32,6 +32,7 @@ export default function BudgetUsage() {
   const [page, setPage] = useState(0);
 
   const q = useQuery({
+    refetchInterval: 10_000,   // live like BeliefState - the observe cadence
     queryKey: ["ops-spend", { type, filter, sort, search, page }],
     queryFn: () => ops.spend({ entity_type: type, filter, sort, search, page }),
     placeholderData: keepPreviousData,
