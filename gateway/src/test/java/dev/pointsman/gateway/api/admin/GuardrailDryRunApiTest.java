@@ -163,8 +163,8 @@ class GuardrailDryRunApiTest {
         assertThat(res.getStatusCode()).as("a real invocation of localhost:1 would fail loudly")
                 .isEqualTo(HttpStatus.OK);
         List<Map<String, Object>> rows = rows(res);
-        assertThat(row(rows, "openai-moderation", "input").get("verdict")).isEqualTo("external — not evaluated");
-        assertThat(row(rows, "openai-moderation", "output").get("verdict")).isEqualTo("external — not evaluated");
+        assertThat(row(rows, "openai-moderation", "input").get("verdict")).isEqualTo("external - not evaluated");
+        assertThat(row(rows, "openai-moderation", "output").get("verdict")).isEqualTo("external - not evaluated");
     }
 
     @Test
@@ -175,7 +175,7 @@ class GuardrailDryRunApiTest {
         List<Map<String, Object>> rows = rows(res);
         assertThat(rows).isNotEmpty();
         assertThat(rows).allSatisfy(r -> assertThat((String) r.get("verdict"))
-                .matches("^(would .+|not reached|external — not evaluated|no response provided)$"));
+                .matches("^(would .+|not reached|external - not evaluated|no response provided)$"));
         assertThat(row(rows, "response-blocked-pattern", "output").get("verdict"))
                 .isEqualTo("no response provided");
     }

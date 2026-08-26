@@ -121,7 +121,7 @@ public record QuirkSet(
             }
         }
         throw new IllegalStateException("quirk '" + quirk.getKey() + "' has unknown value '" + raw
-                + "' — allowed: " + List.of(allowed).stream()
+                + "' - allowed: " + List.of(allowed).stream()
                         .map(e -> e.name().toLowerCase(Locale.ROOT)).toList());
     }
 

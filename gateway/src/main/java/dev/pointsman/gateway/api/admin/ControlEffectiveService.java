@@ -102,12 +102,12 @@ public class ControlEffectiveService {
         List<Entry> out = new ArrayList<>();
         out.add(entry("pointsman.routing.default-strategy",
                 env.getProperty("pointsman.routing.default-strategy", "weighted-random"), "refreshable",
-                "strategy used when a group names none — rebinds on operator refresh"));
+                "strategy used when a group names none - rebinds on operator refresh"));
         Map<String, RoutingProperties.ModelGroup> groups = routing.groups();
         if (groups != null) {
             for (var g : groups.entrySet()) {
                 out.add(entry("pointsman.routing.groups." + g.getKey(), toDto(g.getValue()), "boot",
-                        "model group — the strategy ladder's unit of routing"));
+                        "model group - the strategy ladder's unit of routing"));
             }
         }
         out.add(entry("pointsman.routing.smart-routing-enabled", routing.smartRoutingEnabled(), "boot",
@@ -130,16 +130,16 @@ public class ControlEffectiveService {
         out.add(entry("pointsman.bandit.policy-service-url",
                 env.getProperty("pointsman.bandit.policy-service-url",
                         env.getProperty("pointsman.policy.base-url", "http://localhost:8081")), "boot",
-                "the Thompson-sampling sidecar — 50ms budget, fail-static to yaml weights"));
+                "the Thompson-sampling sidecar - 50ms budget, fail-static to yaml weights"));
         out.add(entry("pointsman.bandit.exploration.floor", exploration.floor(), "boot",
-                "ε floor — a drifted arm is never permanently abandoned"));
+                "ε floor - a drifted arm is never permanently abandoned"));
         // honest legacy: these survive ONLY as RegistrySeed's cold-boot snapshot patterns
         out.add(entry("pointsman.routing.default-provider",
-                routing.defaultProvider() == null ? "—" : routing.defaultProvider(), "boot",
-                "cold-boot seed patterns — not live routing (the registry routes)"));
+                routing.defaultProvider() == null ? "-" : routing.defaultProvider(), "boot",
+                "cold-boot seed patterns - not live routing (the registry routes)"));
         out.add(entry("pointsman.routing.rules",
                 routing.rules() == null ? List.of() : routing.rules(), "boot",
-                "cold-boot seed patterns — not live routing (the registry routes)"));
+                "cold-boot seed patterns - not live routing (the registry routes)"));
         return out;
     }
 
@@ -275,13 +275,13 @@ public class ControlEffectiveService {
         return switch (name) {
             case "blocked-pattern" -> "request body regex denylist";
             case "response-blocked-pattern" -> "response body regex denylist";
-            case "pii" -> "PII on requests — opt-in, shadow-first (engine: regex default | presidio via "
+            case "pii" -> "PII on requests - opt-in, shadow-first (engine: regex default | presidio via "
                     + "pointsman.guardrails.pii.engine; presidio down under ENFORCE fails closed)";
-            case "response-pii" -> "PII on responses — opt-in, shadow-first (same engine switch as pii)";
+            case "response-pii" -> "PII on responses - opt-in, shadow-first (same engine switch as pii)";
             case "secrets" -> "API-key/token shapes in prompts (the paste-a-secret accident)";
-            case "prompt-injection-heuristic" -> "rule-based injection tells — heuristic, monitor-first";
+            case "prompt-injection-heuristic" -> "rule-based injection tells - heuristic, monitor-first";
             case "max-messages" -> "conversation length ceiling";
-            case "max-response-tokens" -> "response token ceiling — lower is stricter; 0 blocks all responses (strictest, NOT uncapped); default 32768";
+            case "max-response-tokens" -> "response token ceiling - lower is stricter; 0 blocks all responses (strictest, NOT uncapped); default 32768";
             // GR-3 Pack 1 (all opt-in, enabled:false — Ruling G-C)
             case "contains" -> "word list over the full conversation (any/all/none; not inverts)";
             case "char-count" -> "conversation character count within [min, max]";
@@ -294,15 +294,15 @@ public class ControlEffectiveService {
             case "json-keys" -> "response JSON top-level keys (any/all/none; fence-aware; not inverts)";
             case "contains-code" -> "response must (not) contain a fenced code block (language-narrowable)";
             case "json-schema" -> "response JSON validates against the boot-compiled schema (draft 2020-12, fence-aware)";
-            case "valid-urls" -> "URLs in the response must parse and DNS-resolve (NO http probing — budgeted, capped)";
+            case "valid-urls" -> "URLs in the response must parse and DNS-resolve (NO http probing - budgeted, capped)";
             // GR-3 Pack 3, the mutators (opt-in, enabled:false — Ruling G-C; disclosure rides GR-2)
             case "regex-replace" -> "rewrite prompt text by operator regex (counted, disclosed as transformed)";
             case "add-prefix" -> "prepend operator content (system message or first-user prefix; disclosed)";
             // GR-4, the external seam (opt-in, enabled:false — Ruling G-C)
             case "webhook" -> "BYO external check: POST content to an operator URL, act on the verdict (timeout-bounded; "
-                    + "ENFORCE fails closed on outage; NOTE: enforce on OUTPUT buffers streams — matched stream:true "
-                    + "traffic is buffer-and-replayed, not streamed live — the price of an enforceable output verdict)";
-            case "log" -> "fire the payload at a log URL — MONITOR-only by contract, never affects traffic";
+                    + "ENFORCE fails closed on outage; NOTE: enforce on OUTPUT buffers streams - matched stream:true "
+                    + "traffic is buffer-and-replayed, not streamed live - the price of an enforceable output verdict)";
+            case "log" -> "fire the payload at a log URL - MONITOR-only by contract, never affects traffic";
             // GR-6 partner pack (opt-in, enabled:false — Ruling G-C; MONITOR-first rollout)
             case "openai-moderation" -> "OpenAI moderation verdicts (categories narrowable; monitor-first; enforce on OUTPUT buffers streams)";
             case "mistral-moderation" -> "Mistral moderation verdicts (any-category-true; categories narrowable; monitor-first; enforce on OUTPUT buffers streams)";
@@ -338,13 +338,13 @@ public class ControlEffectiveService {
         out.add(entry("pointsman.ratelimit.budget-window-millis", rateLimit.getBudgetWindowMillis(), "refreshable",
                 "the spend reset window"));
         out.add(entry("pointsman.ratelimit.global-rpm", rateLimit.getGlobalRpm(), "refreshable",
-                "tenant-wide RPM ceiling — null means uncapped"));
+                "tenant-wide RPM ceiling - null means uncapped"));
         out.add(entry("pointsman.ratelimit.global-tpm", rateLimit.getGlobalTpm(), "refreshable",
-                "tenant-wide TPM ceiling — null means uncapped"));
+                "tenant-wide TPM ceiling - null means uncapped"));
         out.add(entry("pointsman.ratelimit.global-budget-micros", rateLimit.getGlobalBudgetMicros(), "refreshable",
-                "tenant-wide spend ceiling in micro-dollars — null means uncapped"));
+                "tenant-wide spend ceiling in micro-dollars - null means uncapped"));
         out.add(entry("pointsman.ratelimit.global-concurrency", rateLimit.getGlobalConcurrency(), "refreshable",
-                "tenant-wide in-flight ceiling — null means uncapped"));
+                "tenant-wide in-flight ceiling - null means uncapped"));
         out.add(entry("pointsman.ratelimit.tpm.default-output-estimate",
                 env.getProperty("pointsman.ratelimit.tpm.default-output-estimate", Integer.class, 500), "boot",
                 "assumed output tokens for TPM admission when max_tokens is absent"));
@@ -363,7 +363,7 @@ public class ControlEffectiveService {
         out.add(entry("pointsman.cache.model-key", cache.modelKey(), "boot",
                 "cache identity per exact model or per family"));
         out.add(entry("pointsman.cache.version", cache.version(), "boot",
-                "the key salt — bump to invalidate everything at once"));
+                "the key salt - bump to invalidate everything at once"));
         out.add(entry("pointsman.cache.min-prompt-chars", cache.minPromptChars(), "boot",
                 "prompts shorter than this never cache (too ambiguous)"));
         out.add(entry("pointsman.cache.l1.max-size", cache.l1().maxSize(), "boot",
@@ -371,12 +371,12 @@ public class ControlEffectiveService {
         out.add(entry("pointsman.cache.l1.ttl-minutes", cache.l1().ttlMinutes(), "boot",
                 "L1 entry lifetime"));
         out.add(entry("pointsman.cache.l2.ttl-hours", cache.l2().ttlHours(), "boot",
-                "L2 (semantic) entry lifetime — per-model overrides may differ"));
+                "L2 (semantic) entry lifetime - per-model overrides may differ"));
         // THE live one: read through CacheThresholds (the Environment, per call) — the value an
         // operator retunes at runtime via the documented actuator flow. Serving the bound yaml
         // default here would be the exact lie this endpoint exists to kill (M-STALE-EFFECTIVE).
         out.add(entry("pointsman.cache.modalities.text.threshold", thresholds.thresholdFor(Modality.TEXT), "live",
-                "L2 cosine match floor — tunable at runtime via the operator's actuator flow"));
+                "L2 cosine match floor - tunable at runtime via the operator's actuator flow"));
         out.add(entry("pointsman.cache.model-ttl-hours",
                 cache.modelTtlHours() == null ? Map.of() : cache.modelTtlHours(), "boot",
                 "per-model L2 lifetime overrides (volatile models cache briefly)"));

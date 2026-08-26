@@ -118,7 +118,7 @@ public class IntakeBackpressureFilter extends OncePerRequestFilter {
         response.setHeader(HttpHeaders.RETRY_AFTER, "1");   // capacity clears at provider-latency timescale
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         objectMapper.writeValue(response.getWriter(), ErrorEnvelope.of(
-                "Gateway is at capacity — request shed before any work was done. "
+                "Gateway is at capacity - request shed before any work was done. "
                         + "Retry after the indicated delay.",
                 "overloaded_error", null, ErrorCodes.OVERLOADED));
     }

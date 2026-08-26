@@ -11,7 +11,7 @@ public class GateTwoBreachException extends GatewayException {
 
     public GateTwoBreachException(String candidateId, String violation) {
         super("Routing invariant breach: candidate '" + candidateId + "' reached dispatch but "
-                        + violation + ". This is a gateway bug — the request was refused, "
+                        + violation + ". This is a gateway bug - the request was refused, "
                         + "an alert was raised.",
                 null, candidateId, 500, "api_error", ErrorCodes.INVARIANT_BREACH, null);
     }

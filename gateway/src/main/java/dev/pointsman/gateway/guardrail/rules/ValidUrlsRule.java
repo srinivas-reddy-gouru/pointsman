@@ -146,7 +146,7 @@ public class ValidUrlsRule extends AbstractGuardrail {
         if (overflow) {
             // Ruled: silent-partial is the dishonest option — an attacker could stuff max-urls clean
             // links ahead of a bad one. Couldn't-fully-run → GR-1's fail-behavior decides.
-            throw new IllegalStateException("valid-urls: more URLs than max-urls — check could not cover them all");
+            throw new IllegalStateException("valid-urls: more URLs than max-urls - check could not cover them all");
         }
         if (urls.isEmpty()) {
             return GuardrailDecision.ALLOW;

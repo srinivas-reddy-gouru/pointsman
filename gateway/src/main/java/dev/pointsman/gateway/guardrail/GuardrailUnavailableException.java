@@ -27,7 +27,7 @@ public class GuardrailUnavailableException extends GatewayException {
 
     public GuardrailUnavailableException(String guardrailName) {
         super("Guardrail [" + guardrailName + "] could not run; the request was not processed "
-                        + "(enforce mode fails closed — this is an operational condition, not a policy block)",
+                        + "(enforce mode fails closed - this is an operational condition, not a policy block)",
                 null, null, 503, "guardrail_unavailable",
                 dev.pointsman.gateway.exception.ErrorCodes.GUARDRAIL_UNAVAILABLE, null);
         this.guardrailName = guardrailName;

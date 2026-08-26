@@ -134,7 +134,7 @@ public class DynamicChatModelCache {
             }
             if (existing == null && entries.size() >= MAX_ENTRIES) {
                 throw new IllegalStateException("dynamic ChatModel cache is at its bound ("
-                        + MAX_ENTRIES + ") — refusing to build for provider '" + name
+                        + MAX_ENTRIES + ") - refusing to build for provider '" + name
                         + "'. This many live providers is almost certainly a misconfiguration.");
             }
             Entry built = build(provider, fingerprint);
@@ -293,18 +293,18 @@ public class DynamicChatModelCache {
         String ref = provider.credentialRef();
         if (ref == null || ref.isBlank()) {
             throw new IllegalStateException("provider '" + provider.name()
-                    + "' has no credential_ref — an OpenAI-compatible provider needs one (env:NAME)");
+                    + "' has no credential_ref - an OpenAI-compatible provider needs one (env:NAME)");
         }
         if (!ref.startsWith("env:")) {
             throw new IllegalStateException("provider '" + provider.name()
-                    + "' credential_ref '" + ref + "' has an unsupported scheme — only env:NAME is "
+                    + "' credential_ref '" + ref + "' has an unsupported scheme - only env:NAME is "
                     + "implemented (encrypted DB storage is the deferred v2, design §12)");
         }
         String name = ref.substring(4);
         String value = System.getenv(name);
         if (value == null || value.isBlank()) {
             throw new IllegalStateException("provider '" + provider.name() + "' credential env var '"
-                    + name + "' is not set — set it (a secret-management action) or disable the "
+                    + name + "' is not set - set it (a secret-management action) or disable the "
                     + "provider. Refusing to build a client with no key.");
         }
         return value;

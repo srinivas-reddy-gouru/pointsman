@@ -209,12 +209,12 @@ public class RegistryAdminService {
                                      boolean budgetEnforcementOn) {
         if (req.modelId() == null || !MODEL_ID.matcher(req.modelId()).matches()) {
             throw AdminException.badRequest("malformed model_id '" + req.modelId()
-                    + "' — letters/digits then [A-Za-z0-9._:/-], max 200 chars");
+                    + "' - letters/digits then [A-Za-z0-9._:/-], max 200 chars");
         }
         RegistryProvider provider = ctx.providerByName().apply(req.providerName()).orElse(null);
         if (provider == null) {
             throw AdminException.badRequest("unknown provider_name '" + req.providerName()
-                    + "' — must name an existing providers row (register the provider first)");
+                    + "' - must name an existing providers row (register the provider first)");
         }
         if (req.routingPatterns() != null) {
             for (String pattern : req.routingPatterns()) {
@@ -229,7 +229,7 @@ public class RegistryAdminService {
         if (req.enabled() && budgetEnforcementOn
                 && (req.inputPer1k() == null || req.outputPer1k() == null)) {
             throw AdminException.badRequest("enabled=true with null pricing while budget enforcement "
-                    + "is on — a null-priced model silently bypasses budgets. Set explicit rates "
+                    + "is on - a null-priced model silently bypasses budgets. Set explicit rates "
                     + "(0 for a deliberately free model).");
         }
         List<RegistryModel> others = ctx.otherModels();
@@ -241,7 +241,7 @@ public class RegistryAdminService {
                     m -> m.isEnabled() && m.getModelId().equals(req.fallbackModel()));
             if (!resolves) {
                 throw AdminException.badRequest("fallback_model '" + req.fallbackModel()
-                        + "' resolves to nothing — it must name an existing ENABLED registry model");
+                        + "' resolves to nothing - it must name an existing ENABLED registry model");
             }
         }
         validateCapabilities(req.capabilities());
@@ -316,7 +316,7 @@ public class RegistryAdminService {
             }
             if (!dev.pointsman.gateway.registry.CapabilityVector.SCHEMA_V1_KEYS.contains(key)) {
                 throw AdminException.badRequest("unknown capability key '" + key
-                        + "' — schema v1 accepts only " + dev.pointsman.gateway.registry.CapabilityVector.SCHEMA_V1_KEYS
+                        + "' - schema v1 accepts only " + dev.pointsman.gateway.registry.CapabilityVector.SCHEMA_V1_KEYS
                         + " (+ the scalar 'tier')");
             }
             if (!(entry.getValue() instanceof List<?> values)) {
@@ -351,7 +351,7 @@ public class RegistryAdminService {
                 && req.successorModel() == null && !req.noSuccessorAck()) {
             throw AdminException.badRequest("lifecycle=RETIRED requires successor_model or the "
                     + "explicit no_successor_ack=true (a retired name with no successor drops "
-                    + "silently from every allow-list — say so deliberately)");
+                    + "silently from every allow-list - say so deliberately)");
         }
         if (req.successorModel() != null) {
             if (req.successorModel().equals(req.modelId())) {
@@ -362,11 +362,11 @@ public class RegistryAdminService {
                     .findFirst().orElse(null);
             if (successor == null) {
                 throw AdminException.badRequest("successor_model '" + req.successorModel()
-                        + "' resolves to nothing — it must name an existing registry model");
+                        + "' resolves to nothing - it must name an existing registry model");
             }
             if (successor.getLifecycle() == dev.pointsman.gateway.registry.Lifecycle.RETIRED) {
                 throw AdminException.badRequest("successor_model '" + req.successorModel()
-                        + "' is RETIRED — successors never chain (one hop, REQ-REG-01/04)");
+                        + "' is RETIRED - successors never chain (one hop, REQ-REG-01/04)");
             }
         }
     }

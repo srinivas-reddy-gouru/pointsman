@@ -117,11 +117,11 @@ public class RegistryProviderAdminService {
         // Name and adapter type are STRUCTURAL: models join by id, adapters key caches and
         // circuit breakers by name — changing either under live traffic is a rename in disguise.
         if (req.name() != null && !req.name().equals(row.getName())) {
-            throw AdminException.badRequest("provider name is immutable — create a new provider "
+            throw AdminException.badRequest("provider name is immutable - create a new provider "
                     + "and repoint its models instead");
         }
         if (req.adapterType() != null && !req.adapterType().equals(row.getAdapterType())) {
-            throw AdminException.badRequest("adapter_type is immutable — a different adapter is a "
+            throw AdminException.badRequest("adapter_type is immutable - a different adapter is a "
                     + "different provider");
         }
         validate(new RegistryProviderRequest(row.getName(), row.getAdapterType(), req.baseUrl(),
@@ -138,14 +138,14 @@ public class RegistryProviderAdminService {
                 .orElseThrow(() -> AdminException.notFound("no provider " + id));
         if (!"openai_compatible".equals(row.getAdapterType())) {
             throw AdminException.conflict("provider '" + row.getName() + "' is code-backed ("
-                    + row.getAdapterType() + ") — structural; disable it instead of deleting");
+                    + row.getAdapterType() + ") - structural; disable it instead of deleting");
         }
         try {
             providers.delete(row);
             providers.flush();               // surface the FK inside this method, not at commit
         } catch (DataIntegrityViolationException boundModels) {
             throw AdminException.conflict("provider '" + row.getName() + "' still has bound models "
-                    + "(ON DELETE RESTRICT) — delete or repoint them first");
+                    + "(ON DELETE RESTRICT) - delete or repoint them first");
         }
         mutated(row, "registry.provider.delete");
     }
@@ -160,7 +160,7 @@ public class RegistryProviderAdminService {
         RegistryProvider row = providers.findById(id)
                 .orElseThrow(() -> AdminException.notFound("no provider " + id));
         if (!"openai_compatible".equals(row.getAdapterType())) {
-            throw AdminException.badRequest("probe supports openai_compatible providers — "
+            throw AdminException.badRequest("probe supports openai_compatible providers - "
                     + "code-backed adapters have their own health signals");
         }
         String modelId = modelOverride != null && !modelOverride.isBlank() ? modelOverride
@@ -169,7 +169,7 @@ public class RegistryProviderAdminService {
                         .map(RegistryModel::getModelId)
                         .findFirst()
                         .orElseThrow(() -> AdminException.badRequest("provider '" + row.getName()
-                                + "' has no enabled bound model — bind one or pass ?model="));
+                                + "' has no enabled bound model - bind one or pass ?model="));
 
         String failure = probe.probe(entryOf(row), modelId);
         row.setProbeStatus(failure == null ? "ok" : "failed: " + failure);
@@ -227,11 +227,11 @@ public class RegistryProviderAdminService {
     static void validate(RegistryProviderRequest req) {
         if (req.name() == null || !NAME.matcher(req.name()).matches()) {
             throw AdminException.badRequest("malformed provider name '" + req.name()
-                    + "' — lowercase letters/digits then [a-z0-9_-], max 64 chars");
+                    + "' - lowercase letters/digits then [a-z0-9_-], max 64 chars");
         }
         if (req.adapterType() == null || !ADAPTER_TYPES.contains(req.adapterType())) {
             throw AdminException.badRequest("unknown adapter_type '" + req.adapterType()
-                    + "' — allowed: " + ADAPTER_TYPES.stream().sorted().toList());
+                    + "' - allowed: " + ADAPTER_TYPES.stream().sorted().toList());
         }
         if ("openai_compatible".equals(req.adapterType())) {
             if (req.baseUrl() == null || !(req.baseUrl().startsWith("http://")
@@ -241,7 +241,7 @@ public class RegistryProviderAdminService {
             }
             if (req.credentialRef() == null || !req.credentialRef().matches("^env:[A-Za-z_][A-Za-z0-9_]*$")) {
                 throw AdminException.badRequest("credential_ref must be an env reference "
-                        + "(env:NAME) — secrets are never stored; got '" + req.credentialRef() + "'");
+                        + "(env:NAME) - secrets are never stored; got '" + req.credentialRef() + "'");
             }
         }
         try {
@@ -254,7 +254,7 @@ public class RegistryProviderAdminService {
                 String lower = header.getKey().toLowerCase(Locale.ROOT);
                 if (RESERVED_HEADERS.contains(lower)) {
                     throw AdminException.badRequest("extra_headers must not set '" + header.getKey()
-                            + "' — the gateway owns it (credential_ref carries the key)");
+                            + "' - the gateway owns it (credential_ref carries the key)");
                 }
                 if (CREDENTIAL_SHAPED_HEADERS.contains(lower)) {
                     throw AdminException.badRequest("extra_headers must not set '" + header.getKey()

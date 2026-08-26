@@ -36,7 +36,7 @@ public class AdminUserDetailsService implements UserDetailsService {
         // identity is rejected here, so brute-force attempts against it cost no password hashing at all
         // (bcrypt's deliberate slowness would otherwise make unthrottled attempts a CPU-DoS vector).
         if (throttle.isLocked(username)) {
-            throw new LockedException("Too many failed login attempts — try again later");
+            throw new LockedException("Too many failed login attempts - try again later");
         }
         AdminAccount account = users.findByUsername(username)
                 .orElseThrow(() -> new UsernameNotFoundException("No account: " + username));

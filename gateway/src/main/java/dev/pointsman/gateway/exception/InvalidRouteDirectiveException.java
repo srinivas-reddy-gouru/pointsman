@@ -11,7 +11,7 @@ package dev.pointsman.gateway.exception;
 public class InvalidRouteDirectiveException extends GatewayException {
 
     public InvalidRouteDirectiveException(String header, String value, String allowed, String code) {
-        super("Unknown " + header + " '" + value + "' — one of: " + allowed + ".",
+        super("Unknown " + header + " '" + value + "' - one of: " + allowed + ".",
                 null, null, 400, "invalid_request_error", code, null);
     }
 

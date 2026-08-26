@@ -114,7 +114,7 @@ public class GuardrailDryRunService {
                 continue;
             }
             if (isExternal(g)) {
-                rows.add(new TraceRow(g.name(), "input", g.order(), state, null, "external — not evaluated"));
+                rows.add(new TraceRow(g.name(), "input", g.order(), state, null, "external - not evaluated"));
                 continue;
             }
             String saw = transformed ? "transformed" : "original";
@@ -145,7 +145,7 @@ public class GuardrailDryRunService {
                 continue;
             }
             if (isExternal(g)) {
-                rows.add(new TraceRow(g.name(), "output", g.order(), state, null, "external — not evaluated"));
+                rows.add(new TraceRow(g.name(), "output", g.order(), state, null, "external - not evaluated"));
                 continue;
             }
             String saw = transformed ? "transformed" : "original";

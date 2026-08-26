@@ -972,7 +972,7 @@ public class IdentityAdminService {
             }
         }
         throw new AdminException(HttpStatus.BAD_REQUEST, "invalid_request_error",
-                "invalid " + field + " '" + value + "' — one of " + String.join("|", allowed));
+                "invalid " + field + " '" + value + "' - one of " + String.join("|", allowed));
     }
 
     /**

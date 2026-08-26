@@ -70,7 +70,7 @@ public class GuardrailSettingsService {
                                  Map<String, java.util.List<dev.pointsman.gateway.guardrail.ParamDescriptor>> descriptorsByRule,
                                  String ruleKey, String rawMode, Map<String, Object> params) {
         if (!ruleNames.contains(ruleKey)) {
-            throw AdminException.badRequest("unknown guardrail '" + ruleKey + "' — one of " + ruleNames);
+            throw AdminException.badRequest("unknown guardrail '" + ruleKey + "' - one of " + ruleNames);
         }
         String mode = rawMode == null ? "" : rawMode.trim().toLowerCase(Locale.ROOT);
         if (!mode.equals("enforce") && !mode.equals("monitor")) {
@@ -78,7 +78,7 @@ public class GuardrailSettingsService {
         }
         Map<String, Object> p = params == null ? Map.of() : params;
         if (REGEX_PATTERN_RULES.contains(ruleKey) && p.containsKey("patterns")) {
-            throw AdminException.badRequest("'" + ruleKey + "' patterns are set in gateway config — "
+            throw AdminException.badRequest("'" + ruleKey + "' patterns are set in gateway config - "
                     + "not editable here (enabled/mode are)");
         }
         for (dev.pointsman.gateway.guardrail.ParamDescriptor d : descriptorsByRule.getOrDefault(ruleKey, java.util.List.of())) {
@@ -88,7 +88,7 @@ public class GuardrailSettingsService {
             Object v = p.get(d.name());
             if (d.clazz() == dev.pointsman.gateway.guardrail.ParamDescriptor.Clazz.BOOT) {
                 throw AdminException.badRequest("'" + d.name() + "' is read when the gateway boots, "
-                        + "not on each request — a stored change would never take effect, so it is "
+                        + "not on each request - a stored change would never take effect, so it is "
                         + "refused here; set it in gateway config and restart");
             }
             if (d.secret() && v == null) {
@@ -169,7 +169,7 @@ public class GuardrailSettingsService {
         if (p.get("types") instanceof List<?> types) {
             for (Object t : types) {
                 if (PiiPatterns.parseType(String.valueOf(t)).isEmpty()) {
-                    throw AdminException.badRequest("unknown PII type '" + t + "' — one of "
+                    throw AdminException.badRequest("unknown PII type '" + t + "' - one of "
                             + java.util.Arrays.toString(PiiPatterns.Type.values()));
                 }
             }

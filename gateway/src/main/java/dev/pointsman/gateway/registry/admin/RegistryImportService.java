@@ -135,7 +135,7 @@ public class RegistryImportService {
     /** {@code {…}} parses as JSON; anything else goes through snakeyaml → the same strict DTOs. */
     public ImportDocument parse(String raw) {
         if (raw == null || raw.isBlank()) {
-            throw AdminException.badRequest("empty import document — expected {providers: [...], models: [...]}");
+            throw AdminException.badRequest("empty import document - expected {providers: [...], models: [...]}");
         }
         try {
             if (raw.stripLeading().startsWith("{")) {
@@ -182,7 +182,7 @@ public class RegistryImportService {
                 if (existing != null && existing.getId() != null
                         && req.adapterType() != null && !req.adapterType().equals(existing.getAdapterType())) {
                     entries.add(PlanEntry.error("provider", key,
-                            "adapter_type is immutable — a different adapter is a different provider",
+                            "adapter_type is immutable - a different adapter is a different provider",
                             "keep adapter_type '" + existing.getAdapterType() + "' or use a new provider name"));
                     continue;
                 }
@@ -457,10 +457,10 @@ public class RegistryImportService {
             return "re-enter the real header value: exports omit header values by design";
         }
         if (message.contains("unknown quirk")) {
-            return "quirk keys are camelCase — check the closed set in the provider docs";
+            return "quirk keys are camelCase - check the closed set in the provider docs";
         }
         if (message.contains("credential_ref must be an env reference")) {
-            return "use env:VAR_NAME — secrets never go in files";
+            return "use env:VAR_NAME - secrets never go in files";
         }
         if (message.contains("fallback_model")) {
             return "the fallback must name an ENABLED model in this file or the registry";

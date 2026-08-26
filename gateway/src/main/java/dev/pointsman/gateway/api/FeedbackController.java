@@ -81,7 +81,7 @@ public class FeedbackController {
 
         if (rewardReporter == null) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                    "bandit routing is not enabled — set pointsman.bandit.enabled=true");
+                    "bandit routing is not enabled - set pointsman.bandit.enabled=true");
         }
 
         UUID keyId = resolveKeyId();
