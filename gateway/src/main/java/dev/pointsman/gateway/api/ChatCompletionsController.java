@@ -936,21 +936,37 @@ public class ChatCompletionsController {
      *  no trace context. No-op on the legacy path (null bundle). */
     private void recordNewPathUsage(IdentityBundle bundle, ChatCompletionResponse response,
                                     BigDecimal cost, boolean cacheHit, String traceId) {
+        recordNewPathUsage(bundle, response, cost, cacheHit, traceId, elapsedSinceReceipt());
+    }
+
+    /** The explicit-latency shape: the STREAMING path computes its latency from a receipt stamp
+     *  captured on the request thread (see {@code receiptStartMs} in the emitter builder),
+     *  because this write runs in doFinally on a Reactor thread where the request-bound
+     *  ThreadLocal below is empty - the streamTraceId pattern applied to the timestamp. */
+    private void recordNewPathUsage(IdentityBundle bundle, ChatCompletionResponse response,
+                                    BigDecimal cost, boolean cacheHit, String traceId, Long latencyMs) {
         if (bundle == null || response == null) {
             return;
         }
         usageRecorder.recordNewPath(bundle, response.model(), response.usage(), cost, cacheHit, traceId,
-                elapsedSinceReceipt());
+                latencyMs);
     }
 
-    /** Phase A: the ledger's uniform latency — receipt (correlation-filter stamp) → now. */
+    /** Phase A: the ledger's uniform latency - receipt (correlation-filter stamp) to now.
+     *  Request-thread only: the ThreadLocal is empty on Reactor threads. */
     private Long elapsedSinceReceipt() {
+        Long start = receiptStartMs();
+        return start == null ? null : System.currentTimeMillis() - start;
+    }
+
+    /** The correlation filter's receipt stamp, readable only on the request thread. */
+    private static Long receiptStartMs() {
         var attrs = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
         if (attrs instanceof org.springframework.web.context.request.ServletRequestAttributes servlet
                 && servlet.getRequest().getAttribute(
                         dev.pointsman.gateway.observability.RequestCorrelationFilter.REQUEST_START_MS)
                         instanceof Long start) {
-            return System.currentTimeMillis() - start;
+            return start;
         }
         return null;
     }
@@ -1230,6 +1246,13 @@ public class ChatCompletionsController {
                                        jakarta.servlet.http.HttpServletResponse servletResponse) {
         SseEmitter emitter       = new SseEmitter(sseTimeoutMs);
         AtomicLong startMs       = new AtomicLong(System.currentTimeMillis());
+        // The receipt stamp, CAPTURED HERE on the request thread and carried into the closures:
+        // the ledger write below runs in doFinally on a Reactor thread where the request-bound
+        // ThreadLocal is empty, so reading it there yields null - which is how every streamed
+        // row ledgered null latency while the sync half showed real numbers. The streamTraceId
+        // pattern (invariant #3's snapshot discipline) applied to the timestamp; falls back to
+        // the emitter clock so the row never regresses to null even without the filter stamp.
+        final long receiptMs = java.util.Objects.requireNonNullElse(receiptStartMs(), startMs.get());
         AtomicInteger chunkCount = new AtomicInteger(0);
         StreamAccumulator accumulator = tenantId != null ? new StreamAccumulator() : null;
 
@@ -1307,7 +1330,8 @@ public class ChatCompletionsController {
                         budgetGate.reconcileServing(tokenEstimator.promptEstimate(request), partialCompletion);
                     }
                     if (assembled != null) {
-                        recordNewPathUsage(bundle, assembled, cost, false, streamTraceId);   // durable ledger write (async)
+                        recordNewPathUsage(bundle, assembled, cost, false, streamTraceId,
+                                System.currentTimeMillis() - receiptMs);   // durable ledger write (async)
                     }
                 })
                 .subscribe(

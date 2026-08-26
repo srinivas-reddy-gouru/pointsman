@@ -140,6 +140,15 @@ class ExactlyOnceAccountingTest {
         assertThat(row.getCompletionTokens()).isEqualTo(4);
         assertThat(row.isCacheHit()).isFalse();
         assertThat(row.getTraceId()).isNotNull();             // captured on the request thread
+        // The ledger's uniform latency must survive the streaming path: the write happens in
+        // doFinally on a Reactor thread where RequestContextHolder is empty, so the receipt
+        // timestamp must be CAPTURED on the request thread and carried - the streamTraceId
+        // pattern applied to the timestamp. Half the corpus streams; a null here means the
+        // bandit-run analysis cannot compare streamed and non-streamed timings.
+        assertThat(row.getLatencyMs())
+                .as("a streamed request's row must carry real latency, not null")
+                .isNotNull()
+                .isGreaterThan(0L);
 
         sleepBriefly();
         assertThat(usageEvents.count()).isEqualTo(1);
