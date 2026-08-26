@@ -48,6 +48,10 @@ public final class RequestBudgetGate implements BudgetGate {
     private final boolean storeErrored;
     private final BudgetOracle oracle;
     private final AtomicReference<Attempt> serving = new AtomicReference<>();
+    /** The model-keyed recheck (null engine or false flag = off): see {@link #reserve}. */
+    private final LimitRuleEngine engine;
+    private final dev.pointsman.gateway.core.scope.ScopePath scopePath;
+    private final boolean modelRules;
 
     public RequestBudgetGate(AffordabilityFilter affordability, MeterRegistry meters,
                              IdentityBundle bundle, Requirements requirements, RegistrySnapshot snapshot,
@@ -55,6 +59,26 @@ public final class RequestBudgetGate implements BudgetGate {
                              Optional<BigDecimal> tightestRemaining,
                              dev.pointsman.gateway.observability.GatewayTracing tracing,
                              RuleCostVerdict ruleVerdict, boolean storeErrored, BudgetOracle oracle) {
+        this(affordability, meters, bundle, requirements, snapshot, estPromptTokens, estOutputTokens,
+                tightestRemaining, tracing, ruleVerdict, storeErrored, oracle, null, null, false);
+    }
+
+    /**
+     * The full shape, with the model-keyed recheck. {@code modelRules} is true ONLY for group
+     * (RouteSet) requests: a Target's model was present at admission, its model-keyed rules were
+     * resolved and reserved THERE, and consulting the engine again here would double-reserve.
+     */
+    public RequestBudgetGate(AffordabilityFilter affordability, MeterRegistry meters,
+                             IdentityBundle bundle, Requirements requirements, RegistrySnapshot snapshot,
+                             long estPromptTokens, long estOutputTokens,
+                             Optional<BigDecimal> tightestRemaining,
+                             dev.pointsman.gateway.observability.GatewayTracing tracing,
+                             RuleCostVerdict ruleVerdict, boolean storeErrored, BudgetOracle oracle,
+                             LimitRuleEngine engine,
+                             dev.pointsman.gateway.core.scope.ScopePath scopePath, boolean modelRules) {
+        this.engine = engine;
+        this.scopePath = scopePath;
+        this.modelRules = modelRules;
         this.affordability = affordability;
         this.meters = meters;
         this.bundle = bundle;
@@ -93,13 +117,50 @@ public final class RequestBudgetGate implements BudgetGate {
         if (!allowed) {
             return DENIED;
         }
+        // THE MODEL-KEYED RECHECK (group requests only - a Target's model rules reserved at
+        // admission): reserve atomically against exactly the counters admission could not
+        // resolve. A refusal here writes nothing and eliminates THIS ARM (the BudgetReserved
+        // shape - the ladder advances, the arm is never penalized: capacity/policy, not
+        // quality); a store error is no-verdict and fails OPEN, the rate side's own posture.
+        LimitRuleEngine.Count modelCount = null;
+        if (modelRules && engine != null) {
+            modelCount = engine.attemptForModel(bundle, scopePath, model,
+                    estPromptTokens + estOutputTokens, estCost);
+            if (!modelCount.storeErrored() && modelCount.wouldRefuse() != null) {
+                tracing.eventCurrent("limit.model_rule_refused",
+                        "pointsman.limits.constraint", modelCount.wouldRefuse(),
+                        "pointsman.budget.model", model);
+                meters.counter("pointsman.limits.model_rule_refusals",
+                        "constraint", modelCount.wouldRefuse()).increment();
+                return new ModelLimitedAttempt(
+                        new ModelLimit(modelCount.wouldRefuse(), modelCount.retryAfterMillis()));
+            }
+            if (modelCount.storeErrored()) {
+                modelCount = null;   // no verdict, nothing reserved - nothing to reconcile
+            }
+        }
         // O-1 (G-B): an instantaneous decision → a span EVENT on the current span (the attempt span on
         // the sync path, the server span on streaming), never a new span. The NONE gate emits nothing,
         // so the Redis-off path stays event-silent by construction.
         tracing.eventCurrent("budget.reserved",
                 "pointsman.budget.reserved_usd", estCost.toPlainString(),
                 "pointsman.budget.model", model);
-        return new LiveAttempt(model);
+        return new LiveAttempt(model, modelCount);
+    }
+
+    /** A model-keyed rule refused this arm: pre-dispatch, nothing reserved, nothing to settle. */
+    private static final class ModelLimitedAttempt implements Attempt {
+        private final ModelLimit limit;
+
+        private ModelLimitedAttempt(ModelLimit limit) {
+            this.limit = limit;
+        }
+
+        @Override public boolean allowed() { return false; }
+        @Override public ModelLimit modelLimit() { return limit; }
+        @Override public void reconcile(long p, long c) { }
+        @Override public void markServingDeferred() { }
+        @Override public void release() { }
     }
 
     /** B-8: the store is down, so budget enforcement drops to estimate-only against the ledger. */
@@ -151,10 +212,15 @@ public final class RequestBudgetGate implements BudgetGate {
      *  observability the column reservation used to. */
     private final class LiveAttempt implements Attempt {
         private final String model;
+        /** The model-keyed rule reservation riding this attempt (null = none applied): its
+         *  tokens/cost reconcile to the truth with the attempt, through the SAME per-counter
+         *  reconcile every reservation uses; the request burn on an attempted arm stands. */
+        private final LimitRuleEngine.Count modelCount;
         private volatile boolean settled;
 
-        private LiveAttempt(String model) {
+        private LiveAttempt(String model, LimitRuleEngine.Count modelCount) {
             this.model = model;
+            this.modelCount = modelCount;
         }
 
         @Override
@@ -172,6 +238,10 @@ public final class RequestBudgetGate implements BudgetGate {
                 // A failed/aborted attempt with no reported usage: count the unbilled failure —
                 // never silently drop a cost we might owe (REQ-S4-04).
                 meters.counter("gateway.budget.unbilled_attempt").increment();
+            }
+            if (modelCount != null) {
+                modelCount.reconcile(promptTokens + completionTokens,
+                        actualCost(model, promptTokens, completionTokens));
             }
             BigDecimal actual = actualCost(model, promptTokens, completionTokens);
             // O-1 (G-B), inside the settle-once guard so a double-call can never double-emit: a zero
@@ -196,6 +266,9 @@ public final class RequestBudgetGate implements BudgetGate {
                 return;
             }
             settled = true;
+            if (modelCount != null) {
+                modelCount.reconcile(0L, BigDecimal.ZERO);   // never dispatched: estimates to zero
+            }
             tracing.eventCurrent("budget.released", "pointsman.budget.model", model);   // O-1 (G-B)
         }
     }

@@ -37,10 +37,25 @@ public interface BudgetGate {
     /** The cheapest estimated cost among {@code models} (for the 402 body's "cheapest price"). */
     java.math.BigDecimal cheapestEstCost(List<String> models);
 
+    /**
+     * A model-keyed limit rule refused this arm (the post-selection recheck that makes model-keyed
+     * rules real on group traffic - they resolve NULL at admission because the strategy has not
+     * picked yet). {@code constraint} is the engine's own refusal label ({@code metric:level});
+     * {@code retryAfterMillis} is the derived time-to-room when the crossing rule was a THROTTLE,
+     * zero otherwise.
+     */
+    record ModelLimit(String constraint, long retryAfterMillis) { }
+
     /** One attempt's budget reservation. */
     interface Attempt {
         /** {@code false} = the reserve lost the race / is unaffordable → a {@code BudgetReserved} rung. */
         boolean allowed();
+
+        /** Non-null = a model-keyed limit rule refused this arm: a pre-dispatch elimination that
+         *  advances the ladder (the BudgetReserved shape; capacity/policy, never arm quality). */
+        default ModelLimit modelLimit() {
+            return null;
+        }
 
         /** Charge this attempt's ACTUAL cost (tokens → the gate's bound-model price). B-2/B-4. */
         void reconcile(long promptTokens, long completionTokens);

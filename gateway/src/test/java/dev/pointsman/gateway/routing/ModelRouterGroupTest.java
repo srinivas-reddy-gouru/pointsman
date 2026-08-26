@@ -215,6 +215,109 @@ class ModelRouterGroupTest {
         verify(anthropicProvider).complete(any());
     }
 
+    /** A gate that reports a model-keyed refusal for exactly one model, budget always allowed. */
+    private static dev.pointsman.gateway.ratelimit.BudgetGate modelLimitedGate(String limitedModel) {
+        return new dev.pointsman.gateway.ratelimit.BudgetGate() {
+            @Override
+            public java.util.List<dev.pointsman.gateway.routing.strategy.RouteCandidate> filterAffordable(
+                    java.util.List<dev.pointsman.gateway.routing.strategy.RouteCandidate> candidates,
+                    boolean isTarget) {
+                return candidates;
+            }
+
+            @Override
+            public Attempt reserve(String model) {
+                if (!limitedModel.equals(model)) {
+                    return ALLOWED;
+                }
+                return new Attempt() {
+                    @Override public boolean allowed() { return false; }
+                    @Override public ModelLimit modelLimit() {
+                        return new ModelLimit("rpm:scope", 7000);
+                    }
+                    @Override public void reconcile(long p, long c) { }
+                    @Override public void markServingDeferred() { }
+                    @Override public void release() { }
+                };
+            }
+
+            @Override public void reconcileServing(long p, long c) { }
+            @Override public java.util.Optional<java.math.BigDecimal> remaining() {
+                return java.util.Optional.empty();
+            }
+            @Override public java.math.BigDecimal cheapestEstCost(java.util.List<String> models) {
+                return java.math.BigDecimal.ZERO;
+            }
+        };
+    }
+
+    @Test
+    void aModelRuleLimitedArmIsEliminatedAndTheSiblingServesUnpenalized() {
+        // The fix's router half: priority would pick gpt-4o-mini, but its model-keyed rule
+        // crossed - the arm is ELIMINATED (the BudgetReserved shape), the sibling serves, and
+        // the eliminated arm is never recorded as a failed attempt (capacity is not quality).
+        ModelRouter router = groupRouter("priority");
+        var resp = dummyResponse("claude-haiku-4-5");
+        when(anthropicProvider.complete(any())).thenReturn(resp);
+        RoutingOutcome.Capture capture = new RoutingOutcome.Capture();
+
+        ChatCompletionResponse served = router.complete(request("chat-smart"), Map.of(),
+                capture, null, null, modelLimitedGate("gpt-4o-mini"));
+
+        assertThat(served).isSameAs(resp);
+        verify(openAiProvider, never()).complete(any());   // eliminated pre-dispatch, never called
+        assertThat(capture.failedAttempts())
+                .as("a model-keyed crossing must not become a bandit penalty - the reward "
+                        + "finding's capacity-vs-quality line, upheld here")
+                .isEmpty();
+    }
+
+    @Test
+    void aModelRuleLimitedSoleArmRefusesWithTheRateLimitGrammarNotA503() {
+        // Both candidates limited: the resource exists, the operator's own cap said no - the
+        // terminal is the admission-refusal grammar (429) carrying the derived hint, never a 503.
+        ModelRouter router = groupRouter("priority");
+        var gate = new dev.pointsman.gateway.ratelimit.BudgetGate() {
+            @Override
+            public java.util.List<dev.pointsman.gateway.routing.strategy.RouteCandidate> filterAffordable(
+                    java.util.List<dev.pointsman.gateway.routing.strategy.RouteCandidate> candidates,
+                    boolean isTarget) {
+                return candidates;
+            }
+            @Override public Attempt reserve(String model) {
+                return new Attempt() {
+                    @Override public boolean allowed() { return false; }
+                    @Override public ModelLimit modelLimit() {
+                        return new ModelLimit("rpm:scope", 7000);
+                    }
+                    @Override public void reconcile(long p, long c) { }
+                    @Override public void markServingDeferred() { }
+                    @Override public void release() { }
+                };
+            }
+            @Override public void reconcileServing(long p, long c) { }
+            @Override public java.util.Optional<java.math.BigDecimal> remaining() {
+                return java.util.Optional.empty();
+            }
+            @Override public java.math.BigDecimal cheapestEstCost(java.util.List<String> models) {
+                return java.math.BigDecimal.ZERO;
+            }
+        };
+
+        assertThatThrownBy(() -> router.complete(request("chat-smart"), Map.of(),
+                new RoutingOutcome.Capture(), null, null, gate))
+                .isInstanceOf(dev.pointsman.gateway.ratelimit.RateLimitDeniedException.class)
+                .satisfies(t -> {
+                    var denied = (dev.pointsman.gateway.ratelimit.RateLimitDeniedException) t;
+                    assertThat(denied.dimension()).isEqualTo("rpm");
+                    assertThat(denied.retryAfterSeconds())
+                            .as("the derived time-to-room survives to the terminal hint")
+                            .isEqualTo(7L);
+                });
+        verify(openAiProvider, never()).complete(any());
+        verify(anthropicProvider, never()).complete(any());
+    }
+
     @Test
     void consistencyModeRefusesTypedWhenACorrectnessFilterRemovesThePinnedModel() {
         // The pre-attempt half of REQ-S9-03. The image request drops text-only gpt-4o-mini via the

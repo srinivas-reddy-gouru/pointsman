@@ -56,9 +56,11 @@ public sealed interface ProviderCallOutcome {
     }
 
     /** The failed arm receives the error penalty (REQ-S9-07) — never for the caller's error, and never
-     *  for a budget reserve race (the model isn't at fault; policy/contention is not the arm's quality). */
+     *  for a budget reserve race or a model-keyed rule crossing (the model isn't at fault;
+     *  policy/contention is not the arm's quality). */
     default boolean penalizesArm() {
-        return !(this instanceof NonRetryableCallerError) && !(this instanceof BudgetReserved);
+        return !(this instanceof NonRetryableCallerError) && !(this instanceof BudgetReserved)
+                && !(this instanceof ModelRuleLimited);
     }
 
     /** REQ-S4-07 (B-7): a candidate eliminated for BUDGET, not health — the terminal error is a 402,
@@ -114,6 +116,23 @@ public sealed interface ProviderCallOutcome {
         }
     }
 
+    /**
+     * A MODEL-KEYED limit rule refused this arm at the post-selection recheck (group traffic;
+     * a Target's model rules matched at admission instead). PRE-dispatch like
+     * {@link BudgetReserved} and with the same reward posture: the ladder advances, the arm is
+     * never penalized - the operator's cap is policy about capacity and spend, not evidence
+     * about the arm's quality. {@code constraint} is the engine's refusal label
+     * ({@code metric:level}); {@code retryAfterMillis} carries a THROTTLE crossing's derived
+     * time-to-room (zero otherwise) and rides the terminal 429's Retry-After when no arm remains.
+     */
+    record ModelRuleLimited(String model, String constraint, long retryAfterMillis)
+            implements ProviderCallOutcome {
+        @Override
+        public GatewayException cause() {
+            return null;   // pre-dispatch: nothing was called, nothing threw
+        }
+    }
+
     /** The short label used in disclosure ({@code X-Model-Resolution: fallback(..., <label>)}). */
     default String label() {
         return switch (this) {
@@ -125,6 +144,7 @@ public sealed interface ProviderCallOutcome {
             case ContextLengthExceeded c -> "context_length";
             case NonRetryableCallerError n -> "caller_error";
             case BudgetReserved b -> "budget";
+            case ModelRuleLimited m -> "model_limited";
         };
     }
 

@@ -521,7 +521,7 @@ public class ChatCompletionsController {
         // ladder — this gate filters a RouteSet to the affordable subset (cheapest-first) and reserves per
         // attempt against the picked model's price. NONE when there's no identity or Redis budget is off.
         final BudgetGate budgetGate = buildBudgetGate(bundle, requirements, snapshot,
-                request, ruleCount);
+                request, ruleCount, outcome, scopePath);
 
         // Per-request guardrail skip list (X-Guardrails). resolveOverride gates it behind the operator
         // opt-out flag, so an untrusted caller can't bypass guardrails when it's not allowed.
@@ -765,7 +765,9 @@ public class ChatCompletionsController {
      */
     private BudgetGate buildBudgetGate(IdentityBundle bundle, Requirements requirements,
                                        RegistrySnapshot snapshot, ChatCompletionRequest request,
-                                       dev.pointsman.gateway.ratelimit.LimitRuleEngine.Count ruleCount) {
+                                       dev.pointsman.gateway.ratelimit.LimitRuleEngine.Count ruleCount,
+                                       ResolutionOutcome outcome,
+                                       dev.pointsman.gateway.core.scope.ScopePath scopePath) {
         if (bundle == null) {
             return BudgetGate.NONE;                      // no identity → nothing to charge against
         }
@@ -779,9 +781,14 @@ public class ChatCompletionsController {
         java.util.Optional<BigDecimal> tightest = ruleCount.budgetRemaining().isPresent()
                 ? ruleCount.budgetRemaining()
                 : (oracle != null ? oracle.tightestRemaining(bundle) : java.util.Optional.empty());
+        // The model-keyed recheck is ON for group (RouteSet) requests only: a Target's model was
+        // present at admission, so its model-keyed rules were resolved and reserved THERE -
+        // consulting the engine again per attempt would double-reserve.
+        boolean modelRules = !(outcome instanceof ResolutionOutcome.Target);
         return new RequestBudgetGate(affordabilityFilter, meters, bundle, requirements, snapshot,
                 tokenEstimator.promptEstimate(request), tokenEstimator.outputEstimate(request),
-                tightest, tracing, ruleCount.costVerdict(), ruleCount.storeErrored(), oracle);
+                tightest, tracing, ruleCount.costVerdict(), ruleCount.storeErrored(), oracle,
+                limitRuleEngine, scopePath, modelRules);
     }
 
 

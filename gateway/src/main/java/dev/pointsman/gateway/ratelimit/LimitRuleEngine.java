@@ -423,6 +423,94 @@ public class LimitRuleEngine {
     }
 
     /**
+     * THE MODEL-KEYED RECHECK (the group-traffic half of model-scoped rules). Admission resolves
+     * a group request with the model NULL - the strategy has not picked yet - so every rule whose
+     * {@code applies_when} or {@code count_by} names MODEL is unmatched or skipped there, by the
+     * absent-attribute rulings. This entry point runs AFTER selection, per arm, and reserves
+     * atomically against EXACTLY the counters admission could not resolve: rules that do not
+     * touch MODEL resolved identically at admission and were reserved there - re-reserving them
+     * here would double-count, so they are excluded by construction.
+     *
+     * <p>RESERVE, NOT READ (ruled): same single round trip as a read, no check-then-act race, the
+     * counters fill through the same write, and a refusal writes nothing (the script is
+     * all-or-nothing) - so there is nothing to unwind. A dispatched attempt reconciles its
+     * tokens/cost to the truth through {@link Count#reconcile} like every other reservation; the
+     * request burn on an attempted arm stands, consistent with admission's own posture.
+     *
+     * <p>Gate-flag semantics are the engine's own, with two crossings REPORTED AS REFUSALS of
+     * this arm rather than held or re-entered: a THROTTLE crossing carries its derived
+     * time-to-room as the retry hint but never holds - pausing a group request on one arm's
+     * pacing while sibling arms have room inverts the group's purpose (a direct Target request
+     * keeps full hold semantics at admission, where its model was present); a DEGRADE crossing
+     * likewise eliminates the arm - the ladder's walk over the remaining candidates IS the
+     * substitution, richer than the rule's single named target. WARN counts and never gates,
+     * exactly as everywhere else.
+     */
+    public Count attemptForModel(IdentityBundle bundle, ScopePath path, String model,
+                                 long estimatedTokens, BigDecimal estimatedCost) {
+        Count count = new Count();
+        count.estimatedTokens = estimatedTokens;
+        count.estimatedCost = estimatedCost;
+        try {
+            RedisScriptExecutor executor = redis.getIfAvailable();
+            if (tokenBucket() == null || executor == null || bundle == null || path == null
+                    || model == null) {
+                return count;
+            }
+            for (LimitCounter counter : resolveFor(bundle, path, model, null)) {
+                if (!touchesModel(counter)) {
+                    continue;   // resolved and reserved at admission - never twice
+                }
+                if (counter.identity().amount() == LimitAmount.COST) {
+                    TrackedCost cost = trackCost(counter, bundle, null);
+                    if (cost != null && estimatedCost != null) {
+                        count.costs.add(cost);
+                    }
+                    continue;
+                }
+                Tracked tracked = track(counter, bundle, null);
+                if (tracked == null) {
+                    continue;
+                }
+                if (counter.identity().amount() == LimitAmount.REQUESTS) {
+                    count.requests.add(tracked);
+                } else {
+                    count.tokens.add(tracked);
+                }
+            }
+            if (count.requests.isEmpty() && count.tokens.isEmpty() && count.costs.isEmpty()) {
+                return count;   // no model-touching rule governs this arm: free
+            }
+            reserveOnce(executor, count);
+            // This gate never holds and never re-enters: a throttle's wait and a degrade's
+            // crossing both become refusals OF THIS ARM (see the javadoc's two rulings), with
+            // the derived wait surviving as the retry hint.
+            if (count.pendingHoldMillis > 0) {
+                count.wouldRefuse = count.pendingHoldLabel;
+                count.retryAfterMillis = count.pendingHoldMillis;
+                count.pendingHoldMillis = 0;
+                count.pendingHoldLabel = null;
+            }
+            if (count.pendingDegradeTo != null) {
+                count.wouldRefuse = "degrade:model";
+                count.pendingDegradeTo = null;
+                count.pendingDegradeRuleId = null;
+            }
+        } catch (Throwable t) {
+            count.storeErrored = true;   // no verdict: the model gate fails open like every rate limit
+            meters.counter(ERRORS, "stage", "attempt_model").increment();
+        }
+        return count;
+    }
+
+    /** A counter admission could NOT have resolved: its rule names MODEL in applies_when (did not
+     *  match a null model) or counts by MODEL (was skipped - no honest bucket existed). */
+    private static boolean touchesModel(LimitCounter counter) {
+        return counter.identity().appliesWhen().containsKey(dev.pointsman.gateway.core.limit.LimitAttribute.MODEL)
+                || counter.identity().countByResolved().containsKey(dev.pointsman.gateway.core.limit.LimitAttribute.MODEL);
+    }
+
+    /**
      * SETTLE A PENDING THROTTLE HOLD - called by the controller AFTER it takes the concurrency
      * slot, so the held request is already bounded by the concurrency rung and back-pressure
      * composes; a queue in front of the counters is the obvious-looking alternative and would

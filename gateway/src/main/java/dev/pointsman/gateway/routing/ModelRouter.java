@@ -301,6 +301,25 @@ public class ModelRouter {
             // Per-attempt budget reserve (REQ-S4-02/B-1): the RESERVE is the gate. A lost race is a
             // BudgetReserved rung; a Target never falls cross-model on budget (402 immediately).
             BudgetGate.Attempt budgetAttempt = budgetGate.reserve(candidate.model());
+            // Model-keyed rule refused THIS ARM (the post-selection recheck): a pre-dispatch
+            // elimination that advances the ladder - the BudgetReserved shape, never a penalty
+            // (capacity/policy is not the arm's quality). Terminal when no arm remains: the
+            // operator's own cap said no - 429 with the derived hint, or the budget grammar
+            // when the crossing rule was a spend cap (the B-7 402-not-503 ruling, mirrored).
+            BudgetGate.ModelLimit modelLimit = budgetAttempt.modelLimit();
+            if (modelLimit != null) {
+                ProviderCallOutcome moc = new ProviderCallOutcome.ModelRuleLimited(
+                        candidate.model(), modelLimit.constraint(), modelLimit.retryAfterMillis());
+                attempt.tag("pointsman.outcome", moc.label());
+                attemptBookkeeping(moc, candidate, decided, outcome);
+                Optional<RouteCandidate> modelHop = fallbackLadder.next(ladder, moc);
+                if (modelHop.isEmpty()) {
+                    throw modelRuleDenied(modelLimit, ladder, budgetGate);
+                }
+                candidate = modelHop.get();
+                attempt.event("fallback.hop", "pointsman.fallback.to", candidate.id());
+                continue;
+            }
             if (!budgetAttempt.allowed()) {
                 ladder.markBudgetEliminated();
                 if (isTarget) {
@@ -563,6 +582,24 @@ public class ModelRouter {
                                           Throwable previousFailure, BudgetGate budgetGate) {
         // Per-attempt budget reserve (REQ-S4-02/B-1), at subscribe (this method is deferred).
         BudgetGate.Attempt budgetAttempt = budgetGate.reserve(candidate.model());
+        // Model-keyed rule refused this arm: same elimination as the sync path, same terminal
+        // honesty (429 / budget grammar) when no arm remains - see the sync twin's comment.
+        BudgetGate.ModelLimit modelLimit = budgetAttempt.modelLimit();
+        if (modelLimit != null) {
+            ProviderCallOutcome moc = new ProviderCallOutcome.ModelRuleLimited(
+                    candidate.model(), modelLimit.constraint(), modelLimit.retryAfterMillis());
+            attemptBookkeeping(moc, candidate, decided, outcome);
+            Optional<RouteCandidate> modelHop = fallbackLadder.next(ladder, moc);
+            if (modelHop.isEmpty()) {
+                return Flux.error(modelRuleDenied(modelLimit, ladder, budgetGate));
+            }
+            tracing.eventCurrent("fallback.hop",
+                    "pointsman.fallback.from", candidate.id(),
+                    "pointsman.fallback.to", modelHop.get().id(),
+                    "pointsman.outcome", moc.label());
+            return Flux.defer(() -> streamAttempt(request, modelHop.get(), decided, outcome,
+                    pipeline, dirs, ladder, firstChunkEmitted, previousFailure, budgetGate));
+        }
         if (!budgetAttempt.allowed()) {
             ladder.markBudgetEliminated();
             if (isTargetOutcome(pipeline)) {
@@ -658,6 +695,21 @@ public class ModelRouter {
                 "pointsman.outcome", oc.label());
         return Flux.defer(() -> streamAttempt(request, hop.get(), decided, outcome, pipeline,
                 dirs, ladder, firstChunkEmitted, failure, budgetGate));
+    }
+
+    /** A model-keyed rule exhausted every arm: the resource exists, the operator's cap said no -
+     *  a 429 in the admission-refusal grammar with the derived hint, or the budget grammar (402)
+     *  when the crossing rule was a spend cap. Never a 503. */
+    private RuntimeException modelRuleDenied(BudgetGate.ModelLimit limit,
+                                             FallbackLadder.LadderState ladder, BudgetGate budgetGate) {
+        String constraint = limit.constraint() == null ? "rpm:model" : limit.constraint();
+        if (constraint.startsWith("budget")) {
+            return budgetExhausted(ladder, budgetGate);
+        }
+        String[] parts = constraint.split(":", 2);
+        return new dev.pointsman.gateway.ratelimit.RateLimitDeniedException(
+                parts[0], parts.length > 1 ? parts[1] : "model",
+                0, Long.MAX_VALUE, limit.retryAfterMillis());
     }
 
     /** The routing decision's full result: the filtered candidate set, the strategy's decision,
