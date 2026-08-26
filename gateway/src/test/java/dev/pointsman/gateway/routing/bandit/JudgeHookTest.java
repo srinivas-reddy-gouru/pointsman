@@ -66,7 +66,7 @@ class JudgeHookTest {
     private Map<String, Double> componentsSentToTheLog() {
         ArgumentCaptor<Map<String, Double>> captor = ArgumentCaptor.forClass(Map.class);
         verify(decisionLogger).recordReward(anyString(), anyDouble(), anyLong(), anyDouble(),
-                captor.capture());
+                captor.capture(), anyString());
         return captor.getValue();
     }
 

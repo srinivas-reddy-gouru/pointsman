@@ -76,6 +76,14 @@ public class DecisionLogEntry {
     @Column(name = "reward_components")
     private String rewardComponents;
 
+    /** The arm that ACTUALLY SERVED, filled by the reward update. {@link #action} stays the
+     *  sampler's pick (the R2 (action, propensity) pair is the OPE coordinate and is never
+     *  rewritten); this differs from it exactly when the fallback ladder re-routed - a
+     *  model-rule elimination or a failed attempt - so share-of-traffic reads use served_arm
+     *  and sampler-behavior reads use action. Null until a reward lands. */
+    @Column(name = "served_arm")
+    private String servedArm;
+
     protected DecisionLogEntry() { }
 
     public DecisionLogEntry(String decisionId, Instant ts, String tenant, String taskType,
@@ -109,4 +117,5 @@ public class DecisionLogEntry {
     public Double costUsd() { return costUsd; }
     public Double feedbackScore() { return feedbackScore; }
     public String rewardComponents() { return rewardComponents; }
+    public String servedArm() { return servedArm; }
 }

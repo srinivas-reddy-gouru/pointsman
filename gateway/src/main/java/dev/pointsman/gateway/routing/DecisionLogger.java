@@ -62,7 +62,7 @@ public class DecisionLogger implements SmartLifecycle {
     private sealed interface Op {
         record Insert(DecisionLogEntry entry) implements Op { }
         record RewardUpdate(String decisionId, double reward, long latencyMs, double costUsd,
-                            String componentsJson) implements Op { }
+                            String componentsJson, String servedArm) implements Op { }
         record FeedbackUpdate(String decisionId, double score) implements Op { }
     }
 
@@ -176,10 +176,13 @@ public class DecisionLogger implements SmartLifecycle {
                 json(snapshot), paramsVersion)));
     }
 
-    /** Fills the reward columns + the R3 per-component breakdown (join by decisionId). */
+    /** Fills the reward columns + the R3 per-component breakdown (join by decisionId).
+     *  {@code servedArm} is the arm that EARNED this reward - the row's action column stays the
+     *  sampler's pick, so a ladder re-route (rule elimination, failed attempt) is visible as
+     *  served_arm != action instead of silently miscounting the picked arm's traffic share. */
     public void recordReward(String decisionId, double reward, long latencyMs, double costUsd,
-                             Map<String, Double> components) {
-        offer(new Op.RewardUpdate(decisionId, reward, latencyMs, costUsd, json(components)));
+                             Map<String, Double> components, String servedArm) {
+        offer(new Op.RewardUpdate(decisionId, reward, latencyMs, costUsd, json(components), servedArm));
     }
 
     /** Fills the feedback column for a correlated late-feedback quality reward. */
@@ -245,7 +248,7 @@ public class DecisionLogger implements SmartLifecycle {
                         }
                         case Op.RewardUpdate r -> repository.updateReward(
                                 r.decisionId(), r.reward(), r.latencyMs(), r.costUsd(),
-                                r.componentsJson(), Instant.now());
+                                r.componentsJson(), Instant.now(), r.servedArm());
                         case Op.FeedbackUpdate f -> repository.updateFeedback(
                                 f.decisionId(), f.score(), Instant.now());
                     }

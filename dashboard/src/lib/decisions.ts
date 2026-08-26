@@ -32,7 +32,9 @@ export interface Decision {
   task_type: string | null;
   strategy: string;
   provenance: Provenance | null;
-  action: string;                       // the chosen arm
+  action: string;                       // the chosen arm (the sampler's pick)
+  served_arm: string | null;            // the arm that actually served; differs from action when
+                                        // a rule elimination or failure re-routed; null = no reward yet
   candidates: unknown;                  // raw JSON (candidate list); shape varies — treated opaquely
   candidate_count: number | null;
   propensity: number | null;

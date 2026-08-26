@@ -336,7 +336,8 @@ public class RewardReporter implements SmartLifecycle {
             RewardComputer.RewardBreakdown floor = rewardComputer.compute(
                     RewardComputer.RewardSignals.failure(), p.tenant());
             if (decisionLogger != null) {
-                decisionLogger.recordReward(p.decisionId(), floor.reward(), 0L, 0.0, floor.components());
+                decisionLogger.recordReward(p.decisionId(), floor.reward(), 0L, 0.0,
+                        floor.components(), p.arm());
             }
             return new PolicyRewardRequest(p.decisionId(), floor.reward(), 0L, 0.0,
                     null, p.tenant(), p.taskType(), p.arm(), p.provenance());
@@ -367,8 +368,9 @@ public class RewardReporter implements SmartLifecycle {
                         cost.doubleValue(), candidateCosts, null, judgeScore),
                 p.tenant());
         if (decisionLogger != null) {
+            // p.arm() is the SERVED arm (the withArm re-based outcome) - the divergence column.
             decisionLogger.recordReward(p.decisionId(), breakdown.reward(), p.latencyMs(),
-                    cost.doubleValue(), breakdown.components());
+                    cost.doubleValue(), breakdown.components(), p.arm());
         }
         // R5: ship raw ln(prompt tokens) so the learner can update LinTS state (provider-truth
         // tokens; the decision-time-estimate delta is documented in §R5).

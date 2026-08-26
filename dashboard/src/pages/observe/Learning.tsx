@@ -46,8 +46,14 @@ export default function Learning() {
       render: (d) => <span className="font-data text-[12px] text-ink-faint">{time(d.ts)}</span> },
     { key: "task", label: "Task",
       render: (d) => <span className="inline-flex rounded-md bg-surface px-2 py-0.5 text-[11.5px] text-ink-soft">{d.task_type ?? "—"}</span> },
-    { key: "chosen", label: "Chosen model",
-      render: (d) => <span className="font-data text-[13px] text-ink">{d.action}</span> },
+    { key: "chosen", label: "Model",
+      // The honest cell: when a rule elimination or failure re-routed, the arm that SERVED is
+      // the row's traffic truth; the sampler's pick stays visible beside it rather than being
+      // silently rewritten (or worse, silently kept as if it had served).
+      render: (d) => d.served_arm && d.served_arm !== d.action
+        ? <span className="font-data text-[13px] text-ink">{d.served_arm}
+            <span className="text-[11px] text-ink-faint"> picked {d.action}</span></span>
+        : <span className="font-data text-[13px] text-ink">{d.action}</span> },
     { key: "cands", label: "Cands",
       render: (d) => <span className="text-[11.5px] text-ink-faint">{d.candidate_count != null ? `from ${d.candidate_count}` : "—"}</span> },
     { key: "prov", label: "Provenance", render: (d) => <ProvenanceChip provenance={d.provenance} /> },

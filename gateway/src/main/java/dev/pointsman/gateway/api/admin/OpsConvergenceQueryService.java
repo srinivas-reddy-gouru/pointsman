@@ -84,7 +84,12 @@ public class OpsConvergenceQueryService {
         }
 
         // The unit is enum-owned text (whitelist), never a client value — safe to inline.
-        String sql = "select date_trunc('" + granularity.unit + "', ts) as bucket, task_type, action, "
+        // coalesce(served_arm, action): the share/reward cell belongs to the arm that SERVED
+        // and earned the settled reward - when a rule elimination or failure walked the ladder,
+        // the sampler's pick (action) never dispatched. Unrewarded rows have no served_arm and
+        // honestly fall back to the pick (nothing else is known about them).
+        String sql = "select date_trunc('" + granularity.unit + "', ts) as bucket, task_type, "
+                + "coalesce(served_arm, action) as action, "
                 + "count(*) as decisions, "
                 + "count(*) filter (where reward_at is not null) as settled, "
                 + "count(*) filter (where reward_at is null) as pending, "

@@ -152,6 +152,32 @@ class DecisionLogIntegrationTest {
     }
 
     @Test
+    void theRewardRecordsTheServingArmWithoutRewritingTheSamplersPick() {
+        // The divergence case (M-SERVED-ARM): the sampler picked one arm, a pre-dispatch
+        // elimination (model-keyed rule) walked the ladder, a SIBLING served and earned the
+        // reward. Before served_arm, the row's action column silently overstated the picked
+        // arm's traffic share for the whole window a rule binds; the (action, propensity) OPE
+        // pair must stay the sampler's, so the serving arm gets its OWN column.
+        var decision = dev.pointsman.gateway.routing.strategy.RoutingDecision.of(
+                dev.pointsman.gateway.routing.strategy.RouteCandidate.of("openai", "gpt-4o-mini"),
+                "priority");
+        decisionLogger.logStatic(decision, java.util.List.of(
+                dev.pointsman.gateway.routing.strategy.RouteCandidate.of("openai", "gpt-4o-mini"),
+                dev.pointsman.gateway.routing.strategy.RouteCandidate.of("anthropic", "claude-haiku-4-5")));
+        decisionLogger.recordReward(decision.decisionId(), 0.8, 1200L, 0.001,
+                java.util.Map.of("latency", 0.8), "anthropic:claude-haiku-4-5");
+        decisionLogger.awaitIdle(Duration.ofSeconds(5));
+
+        DecisionLogEntry row = decisionLog.findByDecisionId(decision.decisionId()).orElseThrow();
+        assertThat(row.servedArm())
+                .as("the arm that EARNED the reward is recorded, not inferred from the pick")
+                .isEqualTo("anthropic:claude-haiku-4-5");
+        assertThat(row.action())
+                .as("the sampler's pick survives: the R2 (action, propensity) pair is never rewritten")
+                .isEqualTo("openai:gpt-4o-mini");
+    }
+
+    @Test
     void aFailedRequestRewardsTheFloorWithErrorPenaltyInTheLog() {
         // Provider dies for BOTH candidates → the request errors → R3's error_penalty flows:
         // pre-R3 an errored request produced NO reward and the bandit never learned.

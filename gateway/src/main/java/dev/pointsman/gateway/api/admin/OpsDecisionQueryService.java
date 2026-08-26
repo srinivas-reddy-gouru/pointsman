@@ -84,7 +84,7 @@ public class OpsDecisionQueryService {
         pageArgs.add(size);
         pageArgs.add(page * size);
         List<DecisionRow> rows = jdbc.query(
-                "select decision_id, ts, tenant, task_type, strategy, provenance, action, candidates, "
+                "select decision_id, ts, tenant, task_type, strategy, provenance, action, served_arm, candidates, "
                         + "propensity, posteriors, params_version, reward, latency_ms, cost_usd, "
                         + "feedback_score, reward_at, reward_components from decision_log"
                         + where + " order by ts desc limit ? offset ?",
@@ -102,6 +102,7 @@ public class OpsDecisionQueryService {
                             rs.getString("strategy"),
                             rs.getString("provenance"),
                             rs.getString("action"),
+                            rs.getString("served_arm"),
                             candidates,
                             candidates != null && candidates.isArray() ? candidates.size() : null,
                             (Double) rs.getObject("propensity"),
@@ -156,6 +157,7 @@ public class OpsDecisionQueryService {
             String strategy,
             String provenance,
             String action,
+            @JsonProperty("served_arm") String servedArm,
             JsonNode candidates,
             @JsonProperty("candidate_count") Integer candidateCount,
             Double propensity,
