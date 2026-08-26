@@ -423,13 +423,20 @@ public class LimitRuleEngine {
     }
 
     /**
-     * THE MODEL-KEYED RECHECK (the group-traffic half of model-scoped rules). Admission resolves
-     * a group request with the model NULL - the strategy has not picked yet - so every rule whose
-     * {@code applies_when} or {@code count_by} names MODEL is unmatched or skipped there, by the
-     * absent-attribute rulings. This entry point runs AFTER selection, per arm, and reserves
-     * atomically against EXACTLY the counters admission could not resolve: rules that do not
-     * touch MODEL resolved identically at admission and were reserved there - re-reserving them
-     * here would double-count, so they are excluded by construction.
+     * MOMENT TWO of the two-moment admission model. ADMISSION IS ONE POLICY, EVALUATED AT TWO
+     * MOMENTS: moment one ({@link #attempt}) at intake resolves and reserves everything knowable
+     * before a model exists - identity, scope path, session; moment two (here), after the
+     * strategy picks and again on every ladder hop, resolves the exact complement - every rule
+     * that names or buckets by MODEL. Three invariants make the split sound, each pinned:
+     * the PARTITION is exact and lives in one discriminator ({@link #touchesModel} - nothing is
+     * reserved twice, nothing is missed); the ATTRIBUTE UNIVERSE at moment two is moment one's
+     * plus MODEL (both moments build through the one {@code attributesOf} - a moment-two
+     * resolution missing an attribute moment one carried silently unbinds composite rules, which
+     * is exactly how the session+model gap happened); and both moments share ONE reservation
+     * lifecycle (reserve the estimate atomically, reconcile to the truth at every exit).
+     * Which arms visit moment two is decided by one value, the gate's {@code admissionModel}:
+     * null for groups (every arm visits), the Target's resolved id for direct requests (only
+     * ladder hops visit - a fallback arm is still a request to that model).
      *
      * <p>RESERVE, NOT READ (ruled): same single round trip as a read, no check-then-act race, the
      * counters fill through the same write, and a refusal writes nothing (the script is
@@ -447,7 +454,7 @@ public class LimitRuleEngine {
      * exactly as everywhere else.
      */
     public Count attemptForModel(IdentityBundle bundle, ScopePath path, String model,
-                                 long estimatedTokens, BigDecimal estimatedCost) {
+                                 long estimatedTokens, BigDecimal estimatedCost, String sessionId) {
         Count count = new Count();
         count.estimatedTokens = estimatedTokens;
         count.estimatedCost = estimatedCost;
@@ -457,7 +464,11 @@ public class LimitRuleEngine {
                     || model == null) {
                 return count;
             }
-            for (LimitCounter counter : resolveFor(bundle, path, model, null)) {
+            // The session rides ONLY for rule matching (a composite applies_when session+model,
+            // or count_by session on a model-keyed rule, resolves in neither moment without it:
+            // admission had the session but no model, this gate had the model but no session).
+            // The session HALT check stays admission's alone - never redone here.
+            for (LimitCounter counter : resolveFor(bundle, path, model, sessionId)) {
                 if (!touchesModel(counter)) {
                     continue;   // resolved and reserved at admission - never twice
                 }

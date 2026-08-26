@@ -521,7 +521,7 @@ public class ChatCompletionsController {
         // ladder — this gate filters a RouteSet to the affordable subset (cheapest-first) and reserves per
         // attempt against the picked model's price. NONE when there's no identity or Redis budget is off.
         final BudgetGate budgetGate = buildBudgetGate(bundle, requirements, snapshot,
-                request, ruleCount, outcome, scopePath);
+                request, ruleCount, outcome, scopePath, sessionHeader);
 
         // Per-request guardrail skip list (X-Guardrails). resolveOverride gates it behind the operator
         // opt-out flag, so an untrusted caller can't bypass guardrails when it's not allowed.
@@ -767,7 +767,8 @@ public class ChatCompletionsController {
                                        RegistrySnapshot snapshot, ChatCompletionRequest request,
                                        dev.pointsman.gateway.ratelimit.LimitRuleEngine.Count ruleCount,
                                        ResolutionOutcome outcome,
-                                       dev.pointsman.gateway.core.scope.ScopePath scopePath) {
+                                       dev.pointsman.gateway.core.scope.ScopePath scopePath,
+                                       String sessionHeader) {
         if (bundle == null) {
             return BudgetGate.NONE;                      // no identity → nothing to charge against
         }
@@ -781,14 +782,15 @@ public class ChatCompletionsController {
         java.util.Optional<BigDecimal> tightest = ruleCount.budgetRemaining().isPresent()
                 ? ruleCount.budgetRemaining()
                 : (oracle != null ? oracle.tightestRemaining(bundle) : java.util.Optional.empty());
-        // The model-keyed recheck is ON for group (RouteSet) requests only: a Target's model was
-        // present at admission, so its model-keyed rules were resolved and reserved THERE -
-        // consulting the engine again per attempt would double-reserve.
-        boolean modelRules = !(outcome instanceof ResolutionOutcome.Target);
+        // The model-keyed recheck consults the engine for any arm whose model differs from what
+        // admission already resolved: a group's EVERY arm (admission saw null), and a Target's
+        // LADDER HOPS (admission saw only the original model - a fallback arm's model-keyed
+        // rules were never matched there). The admission model itself is skipped: reserved once.
+        String admissionModel = outcome instanceof ResolutionOutcome.Target t ? t.modelId() : null;
         return new RequestBudgetGate(affordabilityFilter, meters, bundle, requirements, snapshot,
                 tokenEstimator.promptEstimate(request), tokenEstimator.outputEstimate(request),
                 tightest, tracing, ruleCount.costVerdict(), ruleCount.storeErrored(), oracle,
-                limitRuleEngine, scopePath, modelRules);
+                limitRuleEngine, scopePath, admissionModel, sessionHeader);
     }
 
 

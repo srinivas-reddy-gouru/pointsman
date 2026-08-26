@@ -48,10 +48,20 @@ public final class RequestBudgetGate implements BudgetGate {
     private final boolean storeErrored;
     private final BudgetOracle oracle;
     private final AtomicReference<Attempt> serving = new AtomicReference<>();
-    /** The model-keyed recheck (null engine or false flag = off): see {@link #reserve}. */
+    /** The model-keyed recheck (null engine = off): see {@link #reserve}. */
     private final LimitRuleEngine engine;
     private final dev.pointsman.gateway.core.scope.ScopePath scopePath;
-    private final boolean modelRules;
+    /** The model admission already resolved rules for (a Target's), or null for a group request.
+     *  The gate consults the engine for any arm whose model DIFFERS from this - a group's every
+     *  arm, and a Target's LADDER HOPS (a fallback arm's model-keyed rules were never matched at
+     *  admission, which saw only the original model) - and skips the arm admission covered, so
+     *  nothing is ever reserved twice. */
+    private final String admissionModel;
+    /** The caller-declared session, threaded so composite rules (applies_when session AND model,
+     *  or count_by session on a model-keyed rule) resolve at the gate - without it they matched
+     *  in NEITHER moment: admission had the session but no model, the gate had the model but no
+     *  session. The session HALT stays admission's job alone. */
+    private final String sessionId;
 
     public RequestBudgetGate(AffordabilityFilter affordability, MeterRegistry meters,
                              IdentityBundle bundle, Requirements requirements, RegistrySnapshot snapshot,
@@ -60,13 +70,12 @@ public final class RequestBudgetGate implements BudgetGate {
                              dev.pointsman.gateway.observability.GatewayTracing tracing,
                              RuleCostVerdict ruleVerdict, boolean storeErrored, BudgetOracle oracle) {
         this(affordability, meters, bundle, requirements, snapshot, estPromptTokens, estOutputTokens,
-                tightestRemaining, tracing, ruleVerdict, storeErrored, oracle, null, null, false);
+                tightestRemaining, tracing, ruleVerdict, storeErrored, oracle, null, null, null, null);
     }
 
     /**
-     * The full shape, with the model-keyed recheck. {@code modelRules} is true ONLY for group
-     * (RouteSet) requests: a Target's model was present at admission, its model-keyed rules were
-     * resolved and reserved THERE, and consulting the engine again here would double-reserve.
+     * The full shape, with the model-keyed recheck. {@code admissionModel} is the model admission
+     * resolved rules for (a Target's resolved id), or null for a group request - see the field.
      */
     public RequestBudgetGate(AffordabilityFilter affordability, MeterRegistry meters,
                              IdentityBundle bundle, Requirements requirements, RegistrySnapshot snapshot,
@@ -75,10 +84,12 @@ public final class RequestBudgetGate implements BudgetGate {
                              dev.pointsman.gateway.observability.GatewayTracing tracing,
                              RuleCostVerdict ruleVerdict, boolean storeErrored, BudgetOracle oracle,
                              LimitRuleEngine engine,
-                             dev.pointsman.gateway.core.scope.ScopePath scopePath, boolean modelRules) {
+                             dev.pointsman.gateway.core.scope.ScopePath scopePath,
+                             String admissionModel, String sessionId) {
         this.engine = engine;
         this.scopePath = scopePath;
-        this.modelRules = modelRules;
+        this.admissionModel = admissionModel;
+        this.sessionId = sessionId;
         this.affordability = affordability;
         this.meters = meters;
         this.bundle = bundle;
@@ -123,9 +134,9 @@ public final class RequestBudgetGate implements BudgetGate {
         // shape - the ladder advances, the arm is never penalized: capacity/policy, not
         // quality); a store error is no-verdict and fails OPEN, the rate side's own posture.
         LimitRuleEngine.Count modelCount = null;
-        if (modelRules && engine != null) {
+        if (engine != null && !model.equals(admissionModel)) {
             modelCount = engine.attemptForModel(bundle, scopePath, model,
-                    estPromptTokens + estOutputTokens, estCost);
+                    estPromptTokens + estOutputTokens, estCost, sessionId);
             if (!modelCount.storeErrored() && modelCount.wouldRefuse() != null) {
                 tracing.eventCurrent("limit.model_rule_refused",
                         "pointsman.limits.constraint", modelCount.wouldRefuse(),

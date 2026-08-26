@@ -92,11 +92,15 @@ class ModelKeyedRuleGateTest extends AbstractRedisStrategyTest {
         return new Requirements(Set.of(), false, false, false, 100, null);
     }
 
-    private RequestBudgetGate gate(LimitRuleEngine engine, boolean modelRules) {
+    private RequestBudgetGate gate(LimitRuleEngine engine, String admissionModel, String sessionId) {
         return new RequestBudgetGate(new AffordabilityFilter(BigDecimal.ONE), meters,
                 bundle(), textOnly(), registry, 100, 50, Optional.empty(),
                 null, RuleCostVerdict.UNSPOKEN, false, null,
-                engine, orgPath, modelRules);
+                engine, orgPath, admissionModel, sessionId);
+    }
+
+    private RequestBudgetGate gate(LimitRuleEngine engine, boolean group) {
+        return gate(engine, group ? null : "kimi-k2.6", null);
     }
 
     /** His exact rule shape, capacity 1 so the second request crosses it. */
@@ -157,6 +161,88 @@ class ModelKeyedRuleGateTest extends AbstractRedisStrategyTest {
     }
 
     @Test
+    @DisplayName("a composite session+model rule binds at the gate - it matched in NEITHER moment before")
+    void aCompositeSessionAndModelRuleBindsAtTheGate() {
+        // applies_when {session, model}: admission had the session but a null model; the gate had
+        // the model but (pre-fix) a null session - the rule governed nothing on group traffic.
+        // A user who writes a rule expects it validated however the request routes.
+        LimitRule composite = new LimitRule(
+                UUID.nameUUIDFromBytes(("session-model" + orgId).getBytes()), orgScope,
+                Map.of(LimitAttribute.MODEL, "kimi-k2.6", LimitAttribute.SESSION, "sess-1"),
+                List.of(LimitAttribute.SCOPE), LimitAmount.REQUESTS, new BigDecimal("1"),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.BLOCK, LimitAttribute.SCOPE, null);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(composite));
+
+        RequestBudgetGate gate = gate(engine(), null, "sess-1");
+        assertThat(gate.reserve("kimi-k2.6").modelLimit()).isNull();
+        assertThat(gate.reserve("kimi-k2.6").modelLimit())
+                .as("the session must reach the gate's resolution or the composite rule is a "
+                        + "confirmed value nobody honours - one attribute narrower than the "
+                        + "group-traffic gap this gate closed")
+                .isNotNull();
+    }
+
+    @Test
+    @DisplayName("a direct request's FALLBACK arm is governed by its own model-keyed rules")
+    void aFallbackArmOnADirectRequestIsGovernedByItsOwnModelRules() {
+        // Admission on a Target reserved the ORIGINAL model's rules; when the ladder hops to a
+        // different model, that arm's model-keyed rules were never matched anywhere - the mirror
+        // of the group gap. The gate must check any arm whose model differs from admission's.
+        LimitRule fallbackRule = new LimitRule(
+                UUID.nameUUIDFromBytes(("fallback-rule" + orgId).getBytes()), orgScope,
+                Map.of(LimitAttribute.MODEL, "claude-haiku-4-5"), List.of(LimitAttribute.SCOPE),
+                LimitAmount.REQUESTS, new BigDecimal("1"),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.BLOCK, LimitAttribute.SCOPE, null);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(fallbackRule));
+
+        RequestBudgetGate gate = gate(engine(), "gpt-4o-mini", null);   // Target: admission saw gpt-4o-mini
+        assertThat(gate.reserve("gpt-4o-mini").modelLimit())
+                .as("the admission model itself stays gate-free: reserved once, at admission")
+                .isNull();
+        assertThat(gate.reserve("claude-haiku-4-5").modelLimit()).isNull();
+        assertThat(gate.reserve("claude-haiku-4-5").modelLimit())
+                .as("the ladder hop's own rule must bind - a fallback serve is still a request "
+                        + "to that model")
+                .isNotNull();
+    }
+
+    @Test
+    @DisplayName("THE COMPLETENESS INVARIANT: moment two carries every attribute moment one carried")
+    void momentTwoCarriesEveryAttributeMomentOneCarried() {
+        // The structural guard behind the session fix: a rule keyed on EVERY attribute the
+        // request carries - principal, credential, session, AND model - must bind at the gate.
+        // If a future attribute reaches moment-one resolution but is not threaded to moment two,
+        // its composite-with-model rules silently unbind (the session gap's exact mechanism) and
+        // this pin goes red instead. Update this rule when the attribute vocabulary grows.
+        UUID userId = UUID.randomUUID();
+        LimitRule everything = new LimitRule(
+                UUID.nameUUIDFromBytes(("all-attrs" + orgId).getBytes()), orgScope,
+                Map.of(LimitAttribute.MODEL, "kimi-k2.6",
+                        LimitAttribute.SESSION, "sess-1",
+                        LimitAttribute.PRINCIPAL, userId.toString(),
+                        LimitAttribute.CREDENTIAL, keyId.toString()),
+                List.of(LimitAttribute.SCOPE), LimitAmount.REQUESTS, new BigDecimal("1"),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.BLOCK, LimitAttribute.SCOPE, null);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(everything));
+        IdentityBundle full = TestBundles.bundle(keyId, true, orgId, null, userId,
+                Limits.NONE, Limits.NONE, Limits.NONE, Limits.NONE, List.of());
+
+        RequestBudgetGate gate = new RequestBudgetGate(new AffordabilityFilter(BigDecimal.ONE),
+                meters, full, textOnly(), registry, 100, 50, Optional.empty(),
+                null, RuleCostVerdict.UNSPOKEN, false, null,
+                engine(), orgPath, null, "sess-1");
+
+        assertThat(gate.reserve("kimi-k2.6").modelLimit()).isNull();
+        assertThat(gate.reserve("kimi-k2.6").modelLimit())
+                .as("every moment-one attribute must survive to moment two, or composite rules "
+                        + "unbind silently")
+                .isNotNull();
+    }
+
+    @Test
     @DisplayName("a Target request never consults the gate: its model rules reserved at admission")
     void aTargetRequestNeverConsultsTheGate() {
         LimitRuleEngine engine = mock(LimitRuleEngine.class);
@@ -166,7 +252,7 @@ class ModelKeyedRuleGateTest extends AbstractRedisStrategyTest {
         verify(engine, never()).attemptForModel(
                 org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
                 org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyLong(),
-                org.mockito.ArgumentMatchers.any());
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
     }
 
     @Test

@@ -5,11 +5,13 @@ import dev.pointsman.gateway.routing.strategy.RouteCandidate;
 import java.util.List;
 
 /**
- * REQ-S4-02 — the per-attempt budget seam the controller supplies to the {@code ModelRouter}. Budget
- * enforcement moved OUT of the up-front {@code admit()} (which keeps RPM/concurrency/TPM) and INTO the
- * ladder: the reserve is the gate, applied per attempt against the picked model's price, so a reserve
- * that loses a race is a {@code BudgetReserved} rung (B-1) and each attempt reconciles its OWN actual
- * cost (B-2), landing on its reserving window (B-4). Kept an interface with a {@link #NONE} no-op so the
+ * REQ-S4-02 - the per-attempt gate the controller supplies to the {@code ModelRouter}: the request's
+ * SECOND ADMISSION MOMENT. Two things happen per attempt, both against the picked arm's concrete
+ * model: the budget reserve (B-1/B-2 - the reserve is the gate; a lost race is a
+ * {@code BudgetReserved} rung) and the model-keyed rule reservation ({@code attemptForModel} - the
+ * moment-two half of the two-moment admission model; a crossing is a {@code ModelRuleLimited}
+ * rung). The name predates the second responsibility; the concept is the per-attempt gate.
+ * Kept an interface with a {@link #NONE} no-op so the
  * router's many unit fixtures — and the Redis-off path — wire a gate that reserves nothing.
  *
  * <p>Stateful and request-scoped: it remembers the attempt that SERVED so a streaming serve can defer
