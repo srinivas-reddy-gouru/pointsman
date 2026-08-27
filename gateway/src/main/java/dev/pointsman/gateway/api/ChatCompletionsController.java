@@ -588,7 +588,7 @@ public class ChatCompletionsController {
                     reconcileAndRelease(slot, bundle, cached.response(), true, null, ruleCount);
                     return streamReplayer.replay(cached.response());
                 }
-                servletResponse.setHeader("X-Cache", "MISS");
+                setCacheHeaders(servletResponse, cached);
                 return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, slot, ruleCount, bundle, allHeaders,
                         routing, pipeline, directives, budgetGate, servletResponse);
             }
@@ -736,7 +736,7 @@ public class ChatCompletionsController {
             setCacheHeaders(servletResponse, cached);
             return guardrailService.applyOutput(cached.response(), req, tenantId, scopePath, gOverride, gOutcome);
         }
-        servletResponse.setHeader("X-Cache", "MISS");
+        setCacheHeaders(servletResponse, cached);
         // Under single-flight coalescing only the LEADER runs this supplier — followers share the
         // leader's response and their capture stays empty (no decision was made for them, so no
         // reward), the same semantics the ThreadLocal had, now by explicit construction. (The GR-2
@@ -796,6 +796,11 @@ public class ChatCompletionsController {
 
     private static void setCacheHeaders(jakarta.servlet.http.HttpServletResponse servletResponse, CacheResult cached) {
         servletResponse.setHeader("X-Cache", cached.source());
+        // Always-on self-description (fix 2 of the 128-token bug): a subsystem whose failure mode
+        // is a confident wrong answer owes callers enough on the wire to spot it - and a caller
+        // whose long request BYPASSED the semantic tier (skipped-window) can tell that from an
+        // ordinary consulted miss, so falling hit rates on long traffic explain themselves.
+        servletResponse.setHeader("X-Cache-Semantic", cached.semantic().token());
         if ("HIT-L2".equals(cached.source())) {
             servletResponse.setHeader("X-Cache-Similarity",
                     String.format(Locale.ROOT, "%.4f", cached.similarity()));

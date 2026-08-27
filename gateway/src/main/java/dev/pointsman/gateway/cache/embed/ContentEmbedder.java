@@ -48,4 +48,28 @@ public interface ContentEmbedder {
     default boolean ready() {
         return true;
     }
+
+    /**
+     * The largest input, in this embedder's own tokens, that a produced vector actually
+     * REPRESENTS. Everything past this is invisible to the match - the 128-token wrong-answer
+     * bug was exactly a vector silently representing a fragment - so the semantic tier SKIPS
+     * inputs beyond it entirely (never truncates-and-matches). The value must come from the
+     * embedder itself (derived from its real pipeline, or declared where it terminates in a
+     * remote service); a number configured apart from the pipeline is the same bug waiting at a
+     * different length. {@link Integer#MAX_VALUE} = unbounded (the hashing embedder reads
+     * every token it is given).
+     */
+    default int maxInputTokens() {
+        return Integer.MAX_VALUE;
+    }
+
+    /**
+     * Whether this part fits inside {@link #maxInputTokens()} - measured with the embedder's OWN
+     * tokenizer, since token counts are tokenizer-specific. The semantic tier consults this
+     * before embedding on both read and write: an over-window entry must not be written either
+     * (its vector would be a fragment a future short query could confidently match).
+     */
+    default boolean fits(ContentPart part) {
+        return true;
+    }
 }

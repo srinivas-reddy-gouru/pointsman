@@ -94,10 +94,49 @@ public class SemanticCache {
      * upgrading an embedder auto-partitions the cache (embedding-model drift guard; audit A-10).
      */
     public String embedderFingerprint() {
+        // :w{window} - the window an embedder actually reads is part of its vector space's
+        // identity: the same model behind a narrower window produces FRAGMENT vectors that are
+        // not comparable with full-window ones (the 128-token wrong-answer bug was exactly such
+        // a comparison), so a window change repartitions the scope like a model change does.
         return embedders.values().stream()
-                .map(e -> e.namespace() + ":" + e.id() + ":" + e.dimension())
+                .map(e -> e.namespace() + ":" + e.id() + ":" + e.dimension() + ":w"
+                        + (e.maxInputTokens() == Integer.MAX_VALUE ? "inf" : e.maxInputTokens()))
                 .sorted()
                 .collect(java.util.stream.Collectors.joining(","));
+    }
+
+    /**
+     * Whether the semantic tier can serve these parts at all: every part has a present, warmed,
+     * enabled embedder. Mirrors the per-part gate inside {@link #lookup}/{@link #store}, exposed
+     * so {@link CacheService} can DISCLOSE "unready" distinctly from a consulted miss.
+     */
+    public boolean consultable(List<ContentPart> parts) {
+        for (ContentPart part : parts) {
+            ContentEmbedder e = embedders.get(part.modality());
+            if (e == null || !e.ready() || !props.modalityEnabled(part.modality())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * THE WINDOW GUARD (fix 2 of the 128-token wrong-answer bug): whether every part fits its
+     * embedder's own window. Above the window the semantic tier is SKIPPED ENTIRELY - never
+     * truncated to fit, because a fragment vector matching at cosine 1.0000 is precisely how a
+     * 30k-token document was served another document's answer. One implementation, consulted by
+     * {@link CacheService} before BOTH the read and the write (an over-window entry must not be
+     * written either - it would be a fragment a future short query could confidently match).
+     * The number is the embedder's own ({@link ContentEmbedder#maxInputTokens}), never config.
+     */
+    public boolean fitsWindow(List<ContentPart> parts) {
+        for (ContentPart part : parts) {
+            ContentEmbedder e = embedders.get(part.modality());
+            if (e != null && e.ready() && props.modalityEnabled(part.modality()) && !e.fits(part)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // ── Read ────────────────────────────────────────────────────────────────────

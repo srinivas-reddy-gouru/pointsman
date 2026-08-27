@@ -132,7 +132,11 @@ class CacheIntegrationTest {
         stubOpenAi();
         Object body = chat("Summarise the plot of Hamlet in three sentences");
 
-        assertThat(exchange(body, null).getHeaders().getFirst("X-Cache")).isEqualTo("MISS");
+        var miss = exchange(body, null).getHeaders();
+        assertThat(miss.getFirst("X-Cache")).isEqualTo("MISS");
+        // Always-on self-description (fix 2): a consulted miss SAYS it consulted, so a caller
+        // can tell it from a skipped-for-length or disabled semantic tier without a probe.
+        assertThat(miss.getFirst("X-Cache-Semantic")).isEqualTo("consulted");
         assertThat(exchange(body, null).getHeaders().getFirst("X-Cache")).isEqualTo("HIT-L1");
     }
 
@@ -143,7 +147,9 @@ class CacheIntegrationTest {
 
         assertThat(exchange(body, null).getHeaders().getFirst("X-Cache")).isEqualTo("MISS");
         // no-cache → ignore the cached entry, recompute (still MISS, not HIT).
-        assertThat(exchange(body, "no-cache").getHeaders().getFirst("X-Cache")).isEqualTo("MISS");
+        var bypassed = exchange(body, "no-cache").getHeaders();
+        assertThat(bypassed.getFirst("X-Cache")).isEqualTo("MISS");
+        assertThat(bypassed.getFirst("X-Cache-Semantic")).isEqualTo("bypassed");
     }
 
     @Test

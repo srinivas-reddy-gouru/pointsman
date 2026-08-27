@@ -45,6 +45,10 @@ class CacheL2ArmorTest {
     private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
 
     private CacheService service(int storeQueue) {
+        // The fix-2 eligibility consults the real SemanticCache for readiness and window fit;
+        // this fixture's l2 is a mock, so both must say "go" for the armor paths to be reached.
+        when(l2.consultable(any())).thenReturn(true);
+        when(l2.fitsWindow(any())).thenReturn(true);
         CacheProperties props = new CacheProperties(true, "exact", "v1", 20, false,
                 new CacheProperties.L1(10_000, 15),
                 new CacheProperties.L2(24, 0.85),

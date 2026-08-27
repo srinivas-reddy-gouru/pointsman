@@ -40,8 +40,19 @@ class EmbedderFingerprintTest {
 
         // And it flows through the REAL fingerprint (namespace:id:dimension) the L2 scope folds in.
         assertThat(fingerprintOf(hashing)).isNotEqualTo(fingerprintOf(minilm));
-        assertThat(fingerprintOf(hashing)).isEqualTo("text:hashing-text-v1:384");
-        assertThat(fingerprintOf(minilm)).isEqualTo("text:minilm-all-MiniLM-L6-v2-tok512:384");
+        assertThat(fingerprintOf(hashing)).isEqualTo("text:hashing-text-v1:384:winf");
+
+        // M-SPACE-PARTITION, the window axis: two embedders identical except for the window they
+        // actually read produce INCOMPARABLE vectors for long inputs (one saw a fragment), so the
+        // window is part of the fingerprint and a window change repartitions the scope.
+        ContentEmbedder narrow = new HashingTextEmbedder() {
+            @Override public int maxInputTokens() { return 512; }
+        };
+        assertThat(fingerprintOf(narrow)).isNotEqualTo(fingerprintOf(hashing));
+        // The exact minilm fingerprint, including the window DERIVED from the baked artifact
+        // (no model, no network - the 1-arg ctor derives from the classpath tokenizer alone).
+        assertThat(minilm.maxInputTokens()).isEqualTo(512);
+        assertThat(fingerprintOf(minilm)).isEqualTo("text:minilm-all-MiniLM-L6-v2-tok512:384:w512");
     }
 
     private static String fingerprintOf(ContentEmbedder embedder) {

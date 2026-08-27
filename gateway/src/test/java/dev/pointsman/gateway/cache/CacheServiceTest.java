@@ -81,6 +81,11 @@ class CacheServiceTest {
 
     /** A service over a SHARED index + response store, using a specific embedder (for the A-10 drift test). */
     private CacheService serviceWithEmbedder(ContentEmbedder embedder, VectorIndex index, ResponseStore store) {
+        return serviceWithEmbedder(embedder, index, store, new SimpleMeterRegistry());
+    }
+
+    private CacheService serviceWithEmbedder(ContentEmbedder embedder, VectorIndex index, ResponseStore store,
+                                             SimpleMeterRegistry meters) {
         CacheProperties props = props(true, false);
         ContentExtractor extractor = new ContentExtractor();
         CacheThresholds thresholds = new CacheThresholds(new org.springframework.mock.env.MockEnvironment(), props);
@@ -90,7 +95,7 @@ class CacheServiceTest {
                 new CacheContextClient("http://localhost:0", 50), new SimpleMeterRegistry());
         return new CacheService(props, extractor, List.of(new TextFingerprinter()),
                 new ExactMatchCache(props, true), l2, new SingleFlight(60_000),
-                new TemperatureCachePolicy(env, props), ctx, new SimpleMeterRegistry(), CacheHitSampler.disabled(),
+                new TemperatureCachePolicy(env, props), ctx, meters, CacheHitSampler.disabled(),
                 io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry.ofDefaults(),
                 dev.pointsman.gateway.observability.GatewayTracing.disabled(), true, 100);
     }
@@ -704,5 +709,83 @@ class CacheServiceTest {
         // T-2 must not invalidate every entry written before it: with no tool fields present the
         // scope contributes NOTHING to the key, so existing entries still hit.
         assertThat(svc.lookup(req("plain question"), "_anon", DEFAULT).hit()).isTrue();
+    }
+
+    // -- Fix 2: never match on a fragment (the window guard) ---------------------
+    // The 128-token wrong-answer bug generalised: any input past the embedder's real window
+    // embeds to a FRAGMENT vector, and a fragment match is a confident wrong answer. Above the
+    // window the semantic tier is skipped ENTIRELY - never truncated to fit - on read AND write,
+    // the skip is visible (SemanticOutcome + counter), and the window is the EMBEDDER's own
+    // number, never a config constant that can drift from what the model actually reads.
+
+    /** A window-limited embedder (8 of its own tokens = whitespace words) that counts embeds. */
+    private static final class TinyWindowEmbedder extends HashingTextEmbedder {
+        final java.util.concurrent.atomic.AtomicInteger embeds = new java.util.concurrent.atomic.AtomicInteger();
+        @Override public int maxInputTokens() { return 8; }
+        @Override public boolean fits(dev.pointsman.gateway.cache.content.ContentPart part) {
+            return part instanceof dev.pointsman.gateway.cache.content.ContentPart.TextPart(String text)
+                    && text.trim().split("\\s+").length <= maxInputTokens();
+        }
+        @Override public float[] embed(dev.pointsman.gateway.cache.content.ContentPart part) {
+            embeds.incrementAndGet();
+            return super.embed(part);
+        }
+        @Override public String id() { return "tiny-window-v1"; }
+    }
+
+    private static final String OVER_WINDOW_PROMPT =
+            "please summarize the following quarterly report covering revenue growth across all "
+            + "regions with the detailed segment analysis and forward guidance appended below";
+
+    @Test
+    void overWindowInputSkipsTheSemanticTierEntirely() {
+        // M-SKIP-NOT-TRUNCATE + M-WINDOW-FROM-EMBEDDER: the input exceeds the EMBEDDER's declared
+        // window, so the semantic tier must not run at all - no embed on write, no embed on read,
+        // no fragment vector anywhere. Exact-match still serves identical retries.
+        TinyWindowEmbedder embedder = new TinyWindowEmbedder();
+        CacheService svc = serviceWithEmbedder(embedder, new InMemoryVectorIndex(),
+                new CaffeineResponseStore(10_000, Duration.ofHours(24)));
+
+        svc.store(req(OVER_WINDOW_PROMPT), resp("Summary."), "_anon", DEFAULT);
+        svc.awaitStores();
+        assertThat(embedder.embeds.get())
+                .as("an over-window entry is never written - its vector would be a fragment")
+                .isZero();
+
+        CacheResult miss = svc.lookup(req(OVER_WINDOW_PROMPT + " thanks"), "_anon", DEFAULT);
+        assertThat(miss.hit()).isFalse();
+        assertThat(miss.semantic())
+                .as("the skip is visible, distinct from a consulted miss")
+                .isEqualTo(CacheResult.SemanticOutcome.SKIPPED_WINDOW);
+        assertThat(embedder.embeds.get()).as("skipped means skipped: zero embeds").isZero();
+
+        // L1 exact still serves an identical retry - the guard removes only the fragment match.
+        assertThat(svc.lookup(req(OVER_WINDOW_PROMPT), "_anon", DEFAULT).source()).isEqualTo("HIT-L1");
+    }
+
+    @Test
+    void underWindowInputIsConsultedAndSaysSo() {
+        TinyWindowEmbedder embedder = new TinyWindowEmbedder();
+        CacheService svc = serviceWithEmbedder(embedder, new InMemoryVectorIndex(),
+                new CaffeineResponseStore(10_000, Duration.ofHours(24)));
+
+        CacheResult miss = svc.lookup(req("what is the capital of France"), "_anon", DEFAULT);
+        assertThat(miss.semantic()).isEqualTo(CacheResult.SemanticOutcome.CONSULTED);
+        assertThat(embedder.embeds.get()).isEqualTo(1);
+    }
+
+    @Test
+    void theWindowSkipIsCounted() {
+        // The fleet half of skip visibility: a deployment seeing hit rates fall on long traffic
+        // finds reason="window" on the existing l2_skipped counter family (reason="tools" set
+        // the precedent), instead of a mystery.
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        TinyWindowEmbedder embedder = new TinyWindowEmbedder();
+        CacheService svc = serviceWithEmbedder(embedder, new InMemoryVectorIndex(),
+                new CaffeineResponseStore(10_000, Duration.ofHours(24)), meters);
+
+        svc.lookup(req(OVER_WINDOW_PROMPT), "_anon", DEFAULT);
+        assertThat(meters.counter("gateway.cache.l2_skipped", "reason", "window").count())
+                .isEqualTo(1.0);
     }
 }

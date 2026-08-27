@@ -35,8 +35,52 @@ public class MiniLmTextEmbedder implements ContentEmbedder {
     /** Flipped only by {@link #warmUp()} — loaded is not proven. */
     private final AtomicBoolean ready = new AtomicBoolean(false);
 
+    /** The window this embedder ACTUALLY reads, derived behaviourally in the constructor. */
+    private final int maxInputTokens;
+
+    /** Truncation-OFF twin of the production tokenizer - exact token counts for {@link #fits}. */
+    private final ai.djl.huggingface.tokenizers.HuggingFaceTokenizer counting;
+
+    /** Uses the BAKED tokenizer artifact (the production default) for window derivation. */
     public MiniLmTextEmbedder(TransformersEmbeddingModel model) {
+        this(model, new org.springframework.core.io.DefaultResourceLoader().getResource(
+                "classpath:/onnx/all-MiniLM-L6-v2/tokenizer.json"));
+    }
+
+    /**
+     * @param tokenizerResource the SAME tokenizer artifact {@code model} was built with. The
+     *        window is derived from it BEHAVIOURALLY - a long text is pushed through the exact
+     *        production construction ({@code newInstance(InputStream, Map)}, no options) and the
+     *        cap is where the ids stop - so the number can never drift from what the pipeline
+     *        actually reads, which is precisely how the 128-token wrong-answer bug lived: a
+     *        config-level belief (512) diverging from the artifact-level truth (128). Fails
+     *        loudly when the artifact is uncapped (an over-window input would crash the fixed-
+     *        position ONNX session) or unreadable; {@code loadMiniLm}'s posture then applies
+     *        (auto mode falls back to hashing with a WARN, forced mode refuses boot).
+     */
+    public MiniLmTextEmbedder(TransformersEmbeddingModel model,
+                              org.springframework.core.io.Resource tokenizerResource) {
         this.model = model;
+        String probe = "word ".repeat(3000);
+        try (var in = tokenizerResource.getInputStream();
+             var production = ai.djl.huggingface.tokenizers.HuggingFaceTokenizer
+                     .newInstance(in, java.util.Map.of())) {
+            int derived = production.encode(probe).getIds().length;
+            if (derived < 16 || derived > 2999) {
+                throw new IllegalStateException("tokenizer artifact window derivation got " + derived
+                        + " ids for a 3000-word probe - the artifact is uncapped or degenerate; "
+                        + "an uncapped input would crash the " + DIM + "-d ONNX session at its "
+                        + "fixed position limit");
+            }
+            this.maxInputTokens = derived;
+            this.counting = ai.djl.huggingface.tokenizers.HuggingFaceTokenizer
+                    .newInstance(tokenizerResource.getInputStream(),
+                            java.util.Map.of("truncation", "false"));
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(
+                    "cannot read the MiniLM tokenizer artifact for window derivation: "
+                    + tokenizerResource.getDescription(), e);
+        }
     }
 
     @Override
@@ -57,6 +101,19 @@ public class MiniLmTextEmbedder implements ContentEmbedder {
      *  full-window query against them would be the old bug at a new length - the id change
      *  repartitions the L2 scope so they become unreachable and age out by TTL. */
     @Override public String id()         { return "minilm-all-MiniLM-L6-v2-tok512"; }
+
+    /** The derived window - see the two-arg constructor. 512 with the baked artifact. */
+    @Override
+    public int maxInputTokens() {
+        return maxInputTokens;
+    }
+
+    /** Exact count under this model's OWN tokenizer (truncation off), against the derived window. */
+    @Override
+    public boolean fits(ContentPart part) {
+        return part instanceof ContentPart.TextPart(String text)
+                && counting.encode(text).getIds().length <= maxInputTokens;
+    }
 
     /** Ready only after {@link #warmUp()} proves an embed end-to-end — see {@link ContentEmbedder#ready()}. */
     @Override

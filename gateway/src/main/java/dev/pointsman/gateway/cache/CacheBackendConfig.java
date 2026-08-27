@@ -238,10 +238,14 @@ public class CacheBackendConfig {
                 model.setModelResource(modelUri.trim());
             }
             // The tokenizer default is the BAKED artifact, never the remote one (see the constant).
-            model.setTokenizerResource(StringUtils.hasText(tokenizerUri)
-                    ? tokenizerUri.trim() : BAKED_MINILM_TOKENIZER);
+            String tokenizer = StringUtils.hasText(tokenizerUri)
+                    ? tokenizerUri.trim() : BAKED_MINILM_TOKENIZER;
+            model.setTokenizerResource(tokenizer);
             model.afterPropertiesSet(); // downloads (once) + initialises ONNX runtime + DJL tokenizer
-            MiniLmTextEmbedder embedder = new MiniLmTextEmbedder(model);
+            // The SAME artifact goes to the embedder for behavioural window derivation (fix 2):
+            // the skip guard's number comes from the pipeline itself, never from config.
+            MiniLmTextEmbedder embedder = new MiniLmTextEmbedder(model,
+                    new org.springframework.core.io.DefaultResourceLoader().getResource(tokenizer));
             embedder.warmUp();          // readiness probe: loaded ≠ proven — one real embed flips ready()
             log.info("all-MiniLM-L6-v2 model ready (probe passed) — semantic matching ACTIVE "
                     + "(gateway.cache.embedder.semantic=1)");
@@ -275,16 +279,27 @@ public class CacheBackendConfig {
     // ── HitVerifier (L2 false-positive guard) ─────────────────────────────────────
 
     @Bean
-    @ConditionalOnProperty(name = "pointsman.cache.verification", havingValue = "none", matchIfMissing = true)
+    @ConditionalOnProperty(name = "pointsman.cache.verification", havingValue = "none")
     HitVerifier acceptingHitVerifier() {
-        log.info("L2 hit verification: none (cosine threshold only)");
+        log.info("L2 hit verification: none (cosine threshold only) - EXPLICITLY chosen; the "
+                + "default is lexical");
         return new AcceptingHitVerifier();
     }
 
+    /**
+     * DEFAULT since fix 2 of the 128-token bug (previously opt-in): the docs prescribed pairing
+     * lexical verification with the risky context modes and nothing enforced it - a filed
+     * finding; this is where it stops being advice. Below the embedder's window two prompts can
+     * still share enough text to clear cosine while asking different questions. Trade-offs,
+     * stated: some genuine paraphrase hits with low lexical overlap are now rejected (recall
+     * traded for correctness), and new entries store their query text in index metadata so the
+     * verifier has something to compare - comparable exposure to the response bodies the store
+     * already holds. Opt out explicitly with {@code pointsman.cache.verification=none}.
+     */
     @Bean
-    @ConditionalOnProperty(name = "pointsman.cache.verification", havingValue = "lexical")
+    @ConditionalOnProperty(name = "pointsman.cache.verification", havingValue = "lexical", matchIfMissing = true)
     HitVerifier lexicalHitVerifier(@Value("${pointsman.cache.verification-min-overlap:0.4}") double minOverlap) {
-        log.info("L2 hit verification: lexical overlap (Jaccard ≥ {})", minOverlap);
+        log.info("L2 hit verification: lexical overlap (Jaccard >= {}) - the default", minOverlap);
         return new LexicalOverlapHitVerifier(minOverlap);
     }
 }

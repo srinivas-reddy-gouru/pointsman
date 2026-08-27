@@ -3,12 +3,17 @@ package dev.pointsman.gateway.cache;
 import dev.pointsman.gateway.api.dto.ChatCompletionResponse;
 
 /**
- * Outcome of a cache lookup. {@code source} matches the {@code X-Cache} response header value.
+ * Outcome of a cache lookup. {@code source} matches the {@code X-Cache} response header value;
+ * {@code semantic} matches {@code X-Cache-Semantic} - the always-on disclosure of what the
+ * semantic tier did for this request, so a caller staring at a suspicious answer (or a missing
+ * hit) can see whether L2 was consulted, skipped, or off without a purpose-built probe. The
+ * subsystem's failure mode is a confident wrong answer; it owes callers self-description.
  *
  * @param hit        whether a usable cached response was found
  * @param source     {@code "HIT-L1" | "HIT-L2" | "MISS"}
  * @param modality   the matched modality on an L2 hit; {@code null} on L1 hit / miss
  * @param similarity {@code 1.0} for L1, the cosine score for L2, {@code NaN} on miss
+ * @param semantic   what the semantic tier did (consulted, skipped and why, off)
  * @param response   the cached response on a hit; {@code null} on miss
  */
 public record CacheResult(
@@ -16,17 +21,62 @@ public record CacheResult(
         String source,
         Modality modality,
         double similarity,
+        SemanticOutcome semantic,
         ChatCompletionResponse response) {
 
+    /**
+     * What the semantic (L2) tier did for one request. {@code SKIPPED_WINDOW} is the guard from
+     * the 128-token wrong-answer bug: input beyond the embedder's real window is never matched
+     * on a fragment - the tier is skipped entirely and says so, so a deployment seeing hit rates
+     * fall on long traffic has the reason in the header and the counter, not a mystery.
+     */
+    public enum SemanticOutcome {
+        /** L2 was consulted: the input was embedded and the index queried. */
+        CONSULTED("consulted"),
+        /** Input exceeds the embedder's window - matching would use a fragment. */
+        SKIPPED_WINDOW("skipped-window"),
+        /** Tool requests never touch the semantic tier (T-2). */
+        SKIPPED_TOOLS("skipped-tools"),
+        /** The temperature mode refused semantic serving for this temperature. */
+        SKIPPED_TEMPERATURE("skipped-temperature"),
+        /** Below the min-prompt-chars guard. */
+        SKIPPED_SHORT("skipped-short"),
+        /** No ready embedder for the request's modality (warming, absent, or modality off). */
+        UNREADY("unready"),
+        /** The cache subsystem is disabled. */
+        DISABLED("disabled"),
+        /** The caller opted out via X-Cache-Control. */
+        BYPASSED("bypassed"),
+        /** The lookup failed internally and failed open. */
+        ERROR("error"),
+        /** L2 was never reached on this path (L1 short-circuit, legacy callers). */
+        NOT_CONSULTED("not-consulted");
+
+        private final String token;
+
+        SemanticOutcome(String token) {
+            this.token = token;
+        }
+
+        /** The X-Cache-Semantic wire value. */
+        public String token() {
+            return token;
+        }
+    }
+
     public static CacheResult miss() {
-        return new CacheResult(false, "MISS", null, Double.NaN, null);
+        return miss(SemanticOutcome.NOT_CONSULTED);
+    }
+
+    public static CacheResult miss(SemanticOutcome semantic) {
+        return new CacheResult(false, "MISS", null, Double.NaN, semantic, null);
     }
 
     public static CacheResult l1(ChatCompletionResponse response) {
-        return new CacheResult(true, "HIT-L1", null, 1.0, response);
+        return new CacheResult(true, "HIT-L1", null, 1.0, SemanticOutcome.NOT_CONSULTED, response);
     }
 
     public static CacheResult l2(Modality modality, double similarity, ChatCompletionResponse response) {
-        return new CacheResult(true, "HIT-L2", modality, similarity, response);
+        return new CacheResult(true, "HIT-L2", modality, similarity, SemanticOutcome.CONSULTED, response);
     }
 }

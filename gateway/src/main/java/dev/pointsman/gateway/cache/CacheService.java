@@ -180,7 +180,9 @@ public class CacheService {
     public CacheResult lookup(ChatCompletionRequest request, String tenantId, CacheControl control,
                               TemperatureMode temperatureOverride, ContextMode contextOverride) {
         if (!props.enabled() || control.skipRead()) {
-            return CacheResult.miss();
+            return CacheResult.miss(props.enabled()
+                    ? CacheResult.SemanticOutcome.BYPASSED
+                    : CacheResult.SemanticOutcome.DISABLED);
         }
         // The cache.lookup span carries the same outcome the X-Cache header reports.
         return tracing.in("cache.lookup", span -> {
@@ -203,7 +205,7 @@ public class CacheService {
             if (temperaturePolicy.shouldSkipRead(mode, request.temperature())) {
                 metrics.counter("gateway.cache.temperature_skips").increment();
                 metrics.counter("gateway.cache.misses").increment();
-                return CacheResult.miss();
+                return CacheResult.miss(CacheResult.SemanticOutcome.SKIPPED_TEMPERATURE);
             }
 
             List<ContentPart> parts = extractor.extract(request);
@@ -226,7 +228,8 @@ public class CacheService {
             // finish-reason-aware servability check; the temperature mode gates L2 for temperature > 0.
             ContextResolver.ResolvedContext ctx = contextResolver.resolve(request, contextOverride);
             List<ContentPart> queryParts = ctx.embedParts();
-            if (l2Eligible(request, queryParts, mode)) {
+            CacheResult.SemanticOutcome semantic = semanticEligibility(request, queryParts, mode);
+            if (semantic == CacheResult.SemanticOutcome.CONSULTED) {
                 Optional<CacheResult> l2Hit = l2Guarded("lookup",
                         () -> l2.lookup(queryParts, tenantId, contractScope(request, ctx.scopeKey()),
                                 props.l2TtlFor(modelKey(request))),
@@ -246,12 +249,12 @@ public class CacheService {
             }
 
             metrics.counter("gateway.cache.misses").increment();
-            return CacheResult.miss();
+            return CacheResult.miss(semantic);
 
         } catch (RuntimeException e) {
             metrics.counter("gateway.cache.errors", "stage", "lookup").increment();
             log.debug("cache lookup failed (failing open to provider): {}", e.toString());
-            return CacheResult.miss();
+            return CacheResult.miss(CacheResult.SemanticOutcome.ERROR);
         }
     }
 
@@ -295,7 +298,7 @@ public class CacheService {
             // per-model L2 TTL applies.
             ContextResolver.ResolvedContext ctx = contextResolver.resolve(request, contextOverride);
             List<ContentPart> queryParts = ctx.embedParts();
-            if (l2Eligible(request, queryParts, mode)) {
+            if (semanticEligibility(request, queryParts, mode) == CacheResult.SemanticOutcome.CONSULTED) {
                 String scope = contractScope(request, ctx.scopeKey());
                 java.time.Duration ttl = props.l2TtlFor(modelKey(request));
                 // Fire-and-forget: the response path never waits on Redis. Failures inside the task
@@ -408,10 +411,12 @@ public class CacheService {
     // ── Gates & helpers ─────────────────────────────────────────────────────────
 
     /**
-     * L2 is attempted only when the {@link TemperatureMode} allows it for this temperature (the
-     * determinism gate, {@code docs/semantic-cache.md} §3.4) and the prompt clears the min-length guard.
+     * Why (or that) the semantic tier runs for this request - ONE decision shared by the read
+     * and the write, returned as the reason so the skip is disclosable ({@code X-Cache-Semantic},
+     * the l2_skipped counter) instead of collapsing into an unexplained MISS.
      */
-    private boolean l2Eligible(ChatCompletionRequest request, List<ContentPart> parts, TemperatureMode mode) {
+    private CacheResult.SemanticOutcome semanticEligibility(ChatCompletionRequest request,
+                                                            List<ContentPart> parts, TemperatureMode mode) {
         if (hasTools(request)) {
             // T-2: A TOOL REQUEST NEVER TOUCHES THE SEMANTIC TIER, on read or on write.
             // L2 matches on embedded MESSAGE CONTENT, and two prompts can be near-identical while
@@ -423,10 +428,26 @@ public class CacheService {
             // L1 still serves these, and serves them well: an agent loop repeats the SAME tool set
             // on every turn, so the exact key hits constantly. Stated limitation, in the cache docs.
             metrics.counter("gateway.cache.l2_skipped", "reason", "tools").increment();
-            return false;
+            return CacheResult.SemanticOutcome.SKIPPED_TOOLS;
         }
-        return temperaturePolicy.semanticEligibleForTemperature(mode, request.temperature())
-                && meetsMinLength(parts);
+        if (!temperaturePolicy.semanticEligibleForTemperature(mode, request.temperature())) {
+            return CacheResult.SemanticOutcome.SKIPPED_TEMPERATURE;
+        }
+        if (!meetsMinLength(parts)) {
+            return CacheResult.SemanticOutcome.SKIPPED_SHORT;
+        }
+        if (!l2.consultable(parts)) {
+            return CacheResult.SemanticOutcome.UNREADY;
+        }
+        if (!l2.fitsWindow(parts)) {
+            // THE WINDOW GUARD (fix 2 of the 128-token bug): above the embedder's real window the
+            // semantic tier is skipped entirely - matching a fragment against whole documents is
+            // how a 30k-token document was served another's answer at cosine 1.0000. Counted here
+            // (the "tools" precedent) and disclosed on the wire via the returned outcome.
+            metrics.counter("gateway.cache.l2_skipped", "reason", "window").increment();
+            return CacheResult.SemanticOutcome.SKIPPED_WINDOW;
+        }
+        return CacheResult.SemanticOutcome.CONSULTED;
     }
 
     private static boolean hasTools(ChatCompletionRequest request) {
