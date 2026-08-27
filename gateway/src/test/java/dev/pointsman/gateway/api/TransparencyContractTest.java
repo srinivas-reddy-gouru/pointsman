@@ -86,6 +86,54 @@ class TransparencyContractTest {
                 .withStatus(200).withHeader("Content-Type", "application/json").withBody(ECHO)));
     }
 
+    // -- Model aliasing disclosure: the provider's own model rides a header ------
+
+    @Test
+    @DisplayName("the provider's concrete model is disclosed on X-Provider-Model; the body stays the request's")
+    void providerConcreteModelIsDisclosedOnTheHeaderNeverTheBody() {
+        // The live finding: four of five vendors serve a concrete model different from the one
+        // requested (deepseek-chat -> deepseek-v4-flash, gpt-4o-mini -> gpt-4o-mini-2024-07-18...)
+        // and mapResponse builds the body's model from the REQUEST side. The ruling: disclose on
+        // a header, never the body - the body is where the works-unchanged promise is most
+        // load-bearing (a client matching response.model against what it sent must not break).
+        providerMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse()
+                .withStatus(200).withHeader("Content-Type", "application/json").withBody("""
+                        {"id":"c","object":"chat.completion","model":"m-alias-2026-08-01",
+                         "choices":[{"index":0,"message":{"role":"assistant","content":"x"},"finish_reason":"stop"}],
+                         "usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}""")));
+        RegistryFixture.registry().model("m-alias").done()
+                .install(providerRepo, modelRepo, modelRegistry);
+        String key = ScopeChainFixture.chain().key("m-alias").issue(admin);
+
+        ResponseEntity<String> res = chat(key, "m-alias", Map.of());
+
+        assertThat(res.getStatusCode().value()).isEqualTo(200);
+        assertThat(res.getHeaders().getFirst("X-Provider-Model"))
+                .as("the provider's own claim, from ITS response - not the request-side echo")
+                .isEqualTo("m-alias-2026-08-01");
+        assertThat(res.getBody()).contains("\"model\":\"m-alias\"")
+                .doesNotContain("m-alias-2026-08-01");
+    }
+
+    @Test
+    @DisplayName("the header is ALWAYS present on a provider-served sync response, even when identical")
+    void theHeaderIsAlwaysPresentEvenWhenTheProviderAgrees() {
+        // Ruled always-present rather than present-only-on-divergence: absence is ambiguous
+        // (older gateway, cache hit, streamed response, error path all lack the header), so
+        // absence-as-agreement would be a false signal. A constant header lets a consumer alert
+        // on divergence with one comparison and costs nothing to ignore.
+        RegistryFixture.registry().model("m-same").done()
+                .install(providerRepo, modelRepo, modelRegistry);
+        String key = ScopeChainFixture.chain().key("m-same").issue(admin);
+
+        ResponseEntity<String> res = chat(key, "m-same", Map.of());
+
+        assertThat(res.getStatusCode().value()).isEqualTo(200);
+        assertThat(res.getHeaders().getFirst("X-Provider-Model"))
+                .as("ECHO stub returns the requested model - the header still appears")
+                .isEqualTo("m-same");
+    }
+
     // ── REQ-S10-03: RFC deprecation signaling ──────────────────────────────────
 
     @Test

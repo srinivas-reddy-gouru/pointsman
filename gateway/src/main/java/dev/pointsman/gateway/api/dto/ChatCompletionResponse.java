@@ -43,23 +43,50 @@ public record ChatCompletionResponse(
      * unless the operator opts in. Names and counts only, never content.
      */
     @com.fasterxml.jackson.annotation.JsonProperty("guardrail_results")
-    GuardrailResults guardrailResults
+    GuardrailResults guardrailResults,
+
+    /**
+     * The CONCRETE model the provider's own response named - the aliasing-disclosure carrier
+     * (four of five vendors serve a different concrete model than requested; verified live:
+     * deepseek-chat as deepseek-v4-flash, gpt-4o-mini as gpt-4o-mini-2024-07-18, ...).
+     * {@code @JsonIgnore} because the RULING is header-not-body: the body's {@code model} stays
+     * the request-side value (the works-unchanged promise is most load-bearing there - a client
+     * matching response.model against what it sent must not break), and the controller emits
+     * this as {@code X-Provider-Model} at the serve seam. Never serialized, so cached bodies and
+     * the wire shape are byte-identical to before.
+     */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    String providerModel
 ) {
     /** Pre-slice-② shape (existing adapters/tests): no service tier. */
     public ChatCompletionResponse(String id, String object, long created, String model,
                                   List<ChatChoice> choices, Usage usage) {
-        this(id, object, created, model, choices, usage, null, null);
+        this(id, object, created, model, choices, usage, null, null, null);
     }
 
     /** Pre-GR-2 shape (service tier, no guardrail results). */
     public ChatCompletionResponse(String id, String object, long created, String model,
                                   List<ChatChoice> choices, Usage usage, String serviceTier) {
-        this(id, object, created, model, choices, usage, serviceTier, null);
+        this(id, object, created, model, choices, usage, serviceTier, null, null);
+    }
+
+    /** Pre-disclosure canonical (guardrail results, no provider model) - existing callers. */
+    public ChatCompletionResponse(String id, String object, long created, String model,
+                                  List<ChatChoice> choices, Usage usage, String serviceTier,
+                                  GuardrailResults guardrailResults) {
+        this(id, object, created, model, choices, usage, serviceTier, guardrailResults, null);
+    }
+
+    /** The same response carrying the provider's concrete model (set once by the mapper). */
+    public ChatCompletionResponse withProviderModel(String concreteModel) {
+        return new ChatCompletionResponse(id, object, created, model, choices, usage,
+                serviceTier, guardrailResults, concreteModel);
     }
 
     /** A copy carrying the guardrail disclosure (the controller's end-of-request augmentation). */
     public ChatCompletionResponse withGuardrailResults(GuardrailResults results) {
-        return new ChatCompletionResponse(id, object, created, model, choices, usage, serviceTier, results);
+        return new ChatCompletionResponse(id, object, created, model, choices, usage, serviceTier,
+                results, providerModel);
     }
 
     /** Step 0 (guardrails v0.2): a copy with the choices replaced, every other component verbatim —
@@ -67,6 +94,7 @@ public record ChatCompletionResponse(
      *  {@code service_tier} silently dropped on output redaction; a new component is preserved here
      *  by construction, not by every mutator remembering it. */
     public ChatCompletionResponse withChoices(List<ChatChoice> newChoices) {
-        return new ChatCompletionResponse(id, object, created, model, newChoices, usage, serviceTier, guardrailResults);
+        return new ChatCompletionResponse(id, object, created, model, newChoices, usage, serviceTier,
+                guardrailResults, providerModel);
     }
 }

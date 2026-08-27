@@ -304,9 +304,15 @@ final class OpenAiDtoMapper {
             usage = usageOf(aiResponse.getMetadata().getUsage(), reasoningTokens);
         }
 
+        // The provider's own model claim, for the X-Provider-Model disclosure (@JsonIgnore
+        // carrier - never the body: response.model stays the request-side value by ruling).
+        String providerModel = aiResponse.getMetadata() != null
+                && aiResponse.getMetadata().getModel() != null
+                && !aiResponse.getMetadata().getModel().isBlank()
+                ? aiResponse.getMetadata().getModel() : null;
         return new ChatCompletionResponse(
                 generateId(), "chat.completion", Instant.now().getEpochSecond(),
-                model, List.of(choice), usage);
+                model, List.of(choice), usage).withProviderModel(providerModel);
     }
 
 

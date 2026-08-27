@@ -565,7 +565,7 @@ public class ChatCompletionsController {
                 auditLogger.logResponse(req, full, 0);
                 reportAttemptFailures(routing);       // hops that failed before the serving arm
                 reportReward(routing.get(), full, wasCacheHit(servletResponse), bundle);
-                decorateServe(servletResponse, routing, snapshot, full.model());
+                decorateServe(servletResponse, routing, snapshot, full.model(), full);
                 // GR-2: buffered replay knows BOTH stages before the first byte — the header covers
                 // input AND output outcomes (the pin the live stream can't match).
                 emitGuardrailDisclosure(servletResponse, gOutcome);
@@ -613,7 +613,7 @@ public class ChatCompletionsController {
             auditLogger.logResponse(req, response, elapsed);
             reportAttemptFailures(routing);       // hops that failed before the serving arm
             reportReward(routing.get(), response, wasCacheHit(servletResponse), bundle);
-            decorateServe(servletResponse, routing, snapshot, response.model());
+            decorateServe(servletResponse, routing, snapshot, response.model(), response);
             boolean hit = wasCacheHit(servletResponse);       // a cache hit drew no provider tokens/cost
             BigDecimal cost = hit ? BigDecimal.ZERO : costOf(response);   // computed ONCE — counter = ledger = trace
             tagServing(tracing.currentSpan(), hit ? null : routing.get(), cost);
@@ -826,6 +826,22 @@ public class ChatCompletionsController {
     private void decorateServe(jakarta.servlet.http.HttpServletResponse resp,
                                RoutingOutcome.Capture routing, RegistrySnapshot snapshot,
                                String servedModel) {
+        decorateServe(resp, routing, snapshot, servedModel, null);
+    }
+
+    private void decorateServe(jakarta.servlet.http.HttpServletResponse resp,
+                               RoutingOutcome.Capture routing, RegistrySnapshot snapshot,
+                               String servedModel, ChatCompletionResponse response) {
+        // Aliasing disclosure (ruled header-not-body): the provider's OWN model claim, from ITS
+        // response, on every provider-served sync response - ALWAYS present when known, even
+        // when identical to the request, because absence is ambiguous (older gateway, cache
+        // hit, streamed response, error path) and absence-as-agreement would be a false signal.
+        // Streams stay undisclosed, plainly: the concrete model arrives in the first chunk,
+        // chunk mapping rewrites it request-side, and there is no honest header value before
+        // the provider has spoken.
+        if (response != null && response.providerModel() != null) {
+            resp.setHeader("X-Provider-Model", response.providerModel());
+        }
         RoutingOutcome served = routing == null ? null : routing.get();
         if (served != null && served.armId() != null) {
             int cut = served.armId().indexOf(':');
