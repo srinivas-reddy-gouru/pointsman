@@ -108,17 +108,17 @@ class DynamicProviderOnboardingTest {
         // ── Onboard: exactly what scripts/onboard-providers.sh sends, minus the network ──
         onboard("deepseek", "https://api.deepseek.com", "env:DEEPSEEK_API_KEY",
                 Map.of("reasoningField", "reasoning_content"),
-                "deepseek-chat", "^deepseek-");
+                "deepseek-chat");
         onboard("grok", "https://api.x.ai/v1", "env:XAI_API_KEY",
                 Map.of(),
-                "grok-3", "^grok-");
+                "grok-3");
         onboard("groq", "https://api.groq.com/openai/v1", "env:GROQ_API_KEY",
                 Map.of("streamUsage", "stream_options"),
-                "llama-3.3-70b-versatile", "^llama-3\\.3");
+                "llama-3.3-70b-versatile");
         onboard("gemini-compat", "https://generativelanguage.googleapis.com/v1beta/openai",
                 "env:GEMINI_API_KEY",
                 Map.of("errorGrammar", "google", "maxTokensField", "max_completion_tokens"),
-                "gemini-2.0-flash", "^gemini-");
+                "gemini-2.0-flash");
 
         registry.initialLoad();
         RegistrySnapshot snap = registry.snapshot();
@@ -164,7 +164,7 @@ class DynamicProviderOnboardingTest {
         stub.start();
         try {
             onboard("loopvendor", "http://127.0.0.1:" + stub.getAddress().getPort(), "env:HOME",
-                    Map.of(), "loop-chat", "^loop-");
+                    Map.of(), "loop-chat");
             registry.initialLoad();
 
             ModelRouter router = router();
@@ -226,13 +226,14 @@ class DynamicProviderOnboardingTest {
 
     // ── Fixtures ──────────────────────────────────────────────────────────────
 
-    /** One vendor = two admin calls: the provider row, then a model bound to it with its pattern. */
+    /** One vendor = two admin calls: the provider row, then a model bound to it. (The pattern
+     *  parameter died with routing_patterns - the row's provider column IS the mapping.) */
     private void onboard(String name, String baseUrl, String credentialRef,
-                         Map<String, Object> quirks, String modelId, String pattern) {
+                         Map<String, Object> quirks, String modelId) {
         providerAdmin.create(new RegistryProviderRequest(name, "openai_compatible", baseUrl,
                 credentialRef, quirks, Map.of(), 30_000, true));
         modelAdmin.create(new RegistryModelRequest(name, modelId, null, null, null, null, null,
-                Map.of(), null, List.of(pattern), true, null, null));
+                Map.of(), null, null, true, null, null));
     }
 
     /** A production-shaped pipeline context over the live registry snapshot (anon A\* = full catalog). */

@@ -87,7 +87,8 @@ class MutatorFieldPreservationTest {
                 List.of(new ChatChoice(0, new ChatMessage("assistant", "reach jane@example.com"), "stop")),
                 new Usage(3, 5, 8),
                 "flex",
-                new GuardrailResults(List.of("earlier-rule"), Map.of("earlier-rule", 1), List.of()));
+                new GuardrailResults(List.of("earlier-rule"), Map.of("earlier-rule", 1), List.of()),
+                "gpt-4o-mini-2024-07-18");
     }
 
     // ── the registered mutators (GR-3's mutators add cases HERE — that's the integration) ──
