@@ -428,7 +428,7 @@ public class FallbackLadder {
     private RegistrySnapshot snapshot(LadderState state) {
         return state.pipeline == null
                 ? new RegistrySnapshot(RegistrySnapshot.SEED_VERSION, java.util.Map.of(),
-                        java.util.Map.of(), List.of(), java.util.Map.of(), java.util.Map.of())
+                        java.util.Map.of(), java.util.Map.of(), java.util.Map.of())
                 : state.pipeline.snapshot();
     }
 

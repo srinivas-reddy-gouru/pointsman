@@ -37,7 +37,7 @@ class ToolCapabilityGateTest {
         RegistrySnapshot snapshot = new RegistrySnapshot(1L,
                 Map.of("tool-capable", model("tool-capable", Map.of("features", List.of("tools"))),
                        "text-only", model("text-only", Map.of())),
-                Map.of(), List.of(), Map.of(), Map.of());
+                Map.of(), Map.of(), Map.of());
         var allowSet = new EffectiveAllowSetCalculator(true).compute(
                 TestBundles.bundle(null, true, null, null, null,
                         IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,

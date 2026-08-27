@@ -92,12 +92,22 @@ class RegistryModelWireFormatTest {
                 String.class);
         assertThat(provider.getStatusCode()).isEqualTo(HttpStatus.CREATED);
 
+        // The retired field is REFUSED at the wire with the reason - not silently dropped by
+        // Jackson leniency (the dead-patterns finding: an accepted no-op control is a lie).
+        ResponseEntity<String> refused = admin().postForEntity(url("/admin/registry/models"),
+                json("""
+                        {"provider_name":"pin-prov","model_id":"pin-model","input_per1k":0.001,
+                         "routing_patterns":["^pin-"],"enabled":true,"capabilities":{}}"""),
+                String.class);
+        assertThat(refused.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(refused.getBody()).contains("retired");
+
         // WRITE binds snake_case (mutation on the request record reddens here: provider_name → null)
         ResponseEntity<String> created = admin().postForEntity(url("/admin/registry/models"),
                 json("""
                         {"provider_name":"pin-prov","model_id":"pin-model","input_per1k":0.001,
                          "output_per1k":0.002,"context_window":128000,"max_output":4096,
-                         "routing_patterns":["^pin-"],"fallback_model":null,"enabled":true,
+                         "fallback_model":null,"enabled":true,
                          "capabilities":{}}"""),
                 String.class);
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
@@ -111,7 +121,6 @@ class RegistryModelWireFormatTest {
                 .contains("\"output_per1k\"")
                 .contains("\"context_window\"")
                 .contains("\"max_output\"")
-                .contains("\"routing_patterns\"")
                 .contains("\"fallback_model\"")
                 .contains("\"created_at\"")
                 .contains("\"updated_at\"");

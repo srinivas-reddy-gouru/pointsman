@@ -29,7 +29,6 @@ export interface ModelDraft {
    * server's PUT is a full-replace, so an edit that omitted this would
    * silently wipe the stored column. fromModel fills it; nothing edits it.
    */
-  routing_patterns: string; // newline-separated internally
   tags: string;
   lifecycle: Lifecycle;
   retirement_date: string;  // yyyy-mm-dd
@@ -78,7 +77,6 @@ export function draftToRequest(draft: ModelDraft): ModelRequest {
     context_window: parseNum(draft.context_window),
     max_output: parseNum(draft.max_output),
     fallback_model: draft.fallback_model.trim() || null,
-    routing_patterns: parseList(draft.routing_patterns, /\n+/),
     tags: parseList(draft.tags, /[,\s]+/),
     lifecycle: draft.lifecycle,
     retirement_date: draft.retirement_date.trim() ? new Date(draft.retirement_date).toISOString() : null,
@@ -91,7 +89,7 @@ export function draftToRequest(draft: ModelDraft): ModelRequest {
 export function emptyModelDraft(providerName: string): ModelDraft {
   return {
     provider_name: providerName, model_id: "", aliases: "", input_per1k: "", output_per1k: "",
-    context_window: "", max_output: "", fallback_model: "", routing_patterns: "", tags: "",
+    context_window: "", max_output: "", fallback_model: "", tags: "",
     lifecycle: "ACTIVE", retirement_date: "", successor_model: "", no_successor_ack: false,
     enabled: true,
   };
@@ -104,7 +102,6 @@ export function fromModel(m: Model): ModelDraft {
     input_per1k: m.input_per1k?.toString() ?? "", output_per1k: m.output_per1k?.toString() ?? "",
     context_window: m.context_window?.toString() ?? "", max_output: m.max_output?.toString() ?? "",
     fallback_model: m.fallback_model ?? "",
-    routing_patterns: (m.routing_patterns ?? []).join("\n"),
     tags: (m.tags ?? []).join(", "),
     lifecycle: m.lifecycle ?? "ACTIVE",
     retirement_date: m.retirement_date ? m.retirement_date.slice(0, 10) : "",

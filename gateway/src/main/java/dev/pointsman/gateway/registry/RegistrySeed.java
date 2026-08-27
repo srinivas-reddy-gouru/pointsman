@@ -15,7 +15,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * Builds the cold-boot fallback snapshot from the yaml {@code *Properties} beans — used ONLY when
@@ -85,19 +84,16 @@ public class RegistrySeed {
                     meta != null ? meta.tags() : List.of()));
         }
 
-        // Lenient like the old StaticRulesRouter boot: a bad yaml pattern is skipped with a WARN,
-        // never a cold-boot failure. (DB rows are the opposite — strict at write AND at build.)
-        List<RegistrySnapshot.RoutingPattern> patterns = new ArrayList<>();
-        for (RoutingProperties.RoutingRule rule : routing.rules()) {
-            for (String p : rule.patterns()) {
-                try {
-                    patterns.add(new RegistrySnapshot.RoutingPattern(
-                            Pattern.compile(p, Pattern.CASE_INSENSITIVE), rule.provider(), null));
-                } catch (java.util.regex.PatternSyntaxException bad) {
-                    log.warn("Ignoring invalid yaml routing pattern '{}' for provider '{}': {}",
-                            p, rule.provider(), bad.getMessage());
-                }
-            }
+        // routing.yml's rules block is RETIRED: nothing has consumed per-model/per-provider
+        // patterns since the routing-single-path hardening (requests resolve through Gate-1 to a
+        // registry id; concreteRoute reads the row's provider). The binding stays so existing
+        // files boot, but silence would be the lying-controls shape - so a non-empty block gets
+        // ONE honest warning instead of quiet acceptance.
+        if (routing.rules() != null && !routing.rules().isEmpty()) {
+            log.warn("routing.yml carries {} routing rule(s) with patterns - RETIRED and ignored: "
+                    + "requests resolve through the registry, not name patterns. Remove the rules "
+                    + "block; model-to-provider mapping lives on the registry rows.",
+                    routing.rules().size());
         }
 
         Map<String, String> providerFallbacks = new HashMap<>();
@@ -106,7 +102,7 @@ public class RegistrySeed {
         putIfPresent(providerFallbacks, "ollama", providers.ollamaFallbackModel());
 
         return new RegistrySnapshot(RegistrySnapshot.SEED_VERSION, models, aliases.aliases(),
-                patterns, providerFallbacks, seedProviders());
+                providerFallbacks, seedProviders());
     }
 
     /**

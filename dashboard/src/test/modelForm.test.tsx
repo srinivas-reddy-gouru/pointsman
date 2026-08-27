@@ -54,7 +54,9 @@ describe("the regex field is gone", () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
     expect(body.model_id).toBe("gpt-4o");
-    expect(body.routing_patterns).toEqual([]);
+    // routing_patterns is retired server-side; the request must not mention it at all
+    // (the door refuses any write that sets it).
+    expect("routing_patterns" in body).toBe(false);
   });
 });
 

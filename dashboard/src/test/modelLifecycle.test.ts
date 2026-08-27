@@ -1,6 +1,6 @@
 /**
  * The client-side REQ-REG lifecycle rules (the UI never eats a raw 400) +
- * the cost preview + the routing_patterns passthrough — all pure, tested
+ * the cost preview - all pure, tested
  * directly. (The regex tester is gone with its form control: resolution never
  * reads per-model patterns.)
  *
@@ -8,8 +8,6 @@
  *  · delete the DEPRECATED→retirement_date check → the "blocked" test reddens;
  *  · delete the RETIRED→successor/ack check → its test reddens;
  *  · make draftToRequest omit lifecycle → the "sends the lifecycle" test reddens;
- *  · M-WIPE: make draftToRequest send routing_patterns: [] always (or fromModel
- *    drop the row's patterns) → the passthrough test reddens.
  */
 import { describe, expect, it } from "vitest";
 import {
@@ -69,19 +67,11 @@ describe("draftToRequest", () => {
     expect(req.input_per1k).toBe(0.0025);
   });
 
-  // routing_patterns has NO form control (resolution never reads it — D-S3-1),
-  // but PUT is a full-replace server-side, so the draft must still round-trip
-  // the stored value or every edit would silently wipe the column.
-  it("routing_patterns passes through untouched: create sends [], edit round-trips the row", () => {
-    expect(draftToRequest(base({})).routing_patterns).toEqual([]);
-    const edited = fromModel({
-      id: "m1", provider_name: "openai", model_id: "gpt-4o", aliases: null,
-      input_per1k: null, output_per1k: null, context_window: null, max_output: null,
-      capabilities: null, fallback_model: null, routing_patterns: ["^gpt-4o", "^gpt4"],
-      enabled: true, deprecated_at: null, tags: null, lifecycle: "ACTIVE",
-      retirement_date: null, successor_model: null,
-    } as never);
-    expect(draftToRequest(edited).routing_patterns).toEqual(["^gpt-4o", "^gpt4"]);
+  // routing_patterns is RETIRED server-side (the door refuses writes that set it), so the
+  // draft no longer carries it at all - a request that never mentions the field cannot be
+  // refused, and there is no column left to wipe.
+  it("the retired routing_patterns field is never sent", () => {
+    expect("routing_patterns" in (draftToRequest(base({})) as object)).toBe(false);
   });
 });
 

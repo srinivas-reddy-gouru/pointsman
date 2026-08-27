@@ -26,7 +26,7 @@ import java.util.UUID;
  * ("openai" / "anthropic" / "ollama"), validated on write. The {@code providers} table is Phase 2.
  *
  * <p>Column types mirror V6 exactly so {@code ddl-auto: validate} keeps booting: JSONB capabilities,
- * {@code TEXT[]} aliases/routing_patterns/tags, {@code NUMERIC(12,6)} prices, TIMESTAMPTZ instants.
+ * {@code TEXT[]} aliases/tags, {@code NUMERIC(12,6)} prices, TIMESTAMPTZ instants.
  */
 @Entity
 @Table(name = "models", uniqueConstraints = @UniqueConstraint(columnNames = {"provider_id", "model_id"}))
@@ -81,11 +81,6 @@ public class RegistryModel {
 
     @Column(name = "fallback_model")
     private String fallbackModel;
-
-    /** Regex patterns routed to this model — replaces the yaml routing rules. {@code text[]}. */
-    @JdbcTypeCode(SqlTypes.ARRAY)
-    @Column(name = "routing_patterns")
-    private List<String> routingPatterns;
 
     @Column(name = "enabled", nullable = false)
     private boolean enabled = false;
@@ -144,7 +139,6 @@ public class RegistryModel {
     public Integer getMaxOutput()              { return maxOutput; }
     public Map<String, Object> getCapabilities() { return capabilities; }
     public String getFallbackModel()           { return fallbackModel; }
-    public List<String> getRoutingPatterns()   { return routingPatterns; }
     public boolean isEnabled()                 { return enabled; }
     public Instant getDeprecatedAt()           { return deprecatedAt; }
     public dev.pointsman.gateway.registry.Lifecycle getLifecycle() { return lifecycle; }
@@ -169,7 +163,6 @@ public class RegistryModel {
         this.capabilities = capabilities == null ? Map.of() : capabilities;
     }
     public void setFallbackModel(String fallbackModel) { this.fallbackModel = fallbackModel; }
-    public void setRoutingPatterns(List<String> routingPatterns) { this.routingPatterns = routingPatterns; }
     public void setEnabled(boolean enabled)            { this.enabled = enabled; }
     public void setDeprecatedAt(Instant deprecatedAt)  { this.deprecatedAt = deprecatedAt; }
     public void setLifecycle(dev.pointsman.gateway.registry.Lifecycle lifecycle) {

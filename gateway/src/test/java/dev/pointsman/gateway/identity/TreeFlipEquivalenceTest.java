@@ -47,7 +47,7 @@ class TreeFlipEquivalenceTest {
         models.put("m-a", entry("m-a", Lifecycle.ACTIVE, null));
         models.put("m-b", entry("m-b", Lifecycle.ACTIVE, null));
         models.put("m-old", entry("m-old", Lifecycle.RETIRED, "m-a"));
-        return new RegistrySnapshot(1, models, Map.of(), List.of(), Map.of(), Map.of());
+        return new RegistrySnapshot(1, models, Map.of(), Map.of(), Map.of());
     }
 
     private static RegistrySnapshot.ModelEntry entry(String id, Lifecycle lifecycle, String successor) {

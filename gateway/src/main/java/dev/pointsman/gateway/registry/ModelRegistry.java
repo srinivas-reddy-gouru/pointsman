@@ -156,9 +156,9 @@ public class ModelRegistry {
         }
         RegistrySnapshot previous = current.getAndSet(fresh);
         notifySwapListeners();
-        log.info("Model registry snapshot swapped: version {} → {} ({} models, {} aliases, {} patterns)",
+        log.info("Model registry snapshot swapped: version {} -> {} ({} models, {} aliases)",
                 previous == null ? "none" : previous.version(), fresh.version(),
-                fresh.models().size(), fresh.aliases().size(), fresh.routingPatterns().size());
+                fresh.models().size(), fresh.aliases().size());
         if (!fresh.isSeed() && seed.hasYamlModelConfig() && yamlSupersededWarned.compareAndSet(false, true)) {
             // One-time: the yaml model config still exists but the DB registry is now authoritative.
             log.warn("The DB model registry is authoritative (version {}) — yaml model/pricing/alias "
@@ -182,7 +182,6 @@ public class ModelRegistry {
 
         Map<String, RegistrySnapshot.ModelEntry> byId = new HashMap<>();
         Map<String, String> aliasMap = new HashMap<>();
-        List<RegistrySnapshot.RoutingPattern> patterns = new ArrayList<>();
 
         for (RegistryModel row : rows) {
             RegistryProvider provider = providersById.get(row.getProviderId());
@@ -224,15 +223,8 @@ public class ModelRegistry {
                     }
                 }
             }
-            if (row.getRoutingPatterns() != null) {
-                for (String p : row.getRoutingPatterns()) {
-                    patterns.add(new RegistrySnapshot.RoutingPattern(
-                            Pattern.compile(p, Pattern.CASE_INSENSITIVE),
-                            provider.getName(), row.getModelId()));
-                }
-            }
         }
-        return new RegistrySnapshot(version, byId, aliasMap, patterns, seed.providerFallbacks(),
+        return new RegistrySnapshot(version, byId, aliasMap, seed.providerFallbacks(),
                 providerEntries);
     }
 

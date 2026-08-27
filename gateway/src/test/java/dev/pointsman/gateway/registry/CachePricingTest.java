@@ -28,7 +28,7 @@ class CachePricingTest {
                 "openai", "m", new BigDecimal("10.00"), new BigDecimal("30.00"),
                 128000, 4096, Map.of(), null, null, List.of(),
                 Lifecycle.ACTIVE, null, null, null, null, cacheRead, cacheWrite);
-        return new RegistrySnapshot(1L, Map.of("m", entry), Map.of(), List.of(), Map.of(), Map.of());
+        return new RegistrySnapshot(1L, Map.of("m", entry), Map.of(), Map.of(), Map.of());
     }
 
     @Test

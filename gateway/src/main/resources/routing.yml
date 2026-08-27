@@ -155,7 +155,15 @@ pointsman:
     #   economy:
     #     strategy: cost
     #     candidates: [ { provider: ollama, model: llama3.3 } ]
-
+    groups:
+      test-arena:
+        strategy: bandit
+        candidates:
+          - { provider: openai,    model: gpt-4o-mini }
+          - { provider: deepseek,  model: deepseek-chat }
+          - { provider: kimi,      model: kimi-k2.6 }
+          - { provider: grok,      model: grok-4.3 }
+          - { provider: anthropic, model: claude-sonnet-4-5 }
     rules:
       # ── OpenAI ──────────────────────────────────────────────────────────────
       - provider: openai

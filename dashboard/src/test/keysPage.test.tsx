@@ -49,7 +49,7 @@ const KEY_ROW = {
 const MODEL_ROW = {
   id: "m1", provider_name: "openai", model_id: "gpt-4o-mini", aliases: null,
   input_per1k: 0.00015, output_per1k: 0.0006, context_window: 128000, max_output: 16384,
-  capabilities: null, fallback_model: null, routing_patterns: null, enabled: true,
+  capabilities: null, fallback_model: null, enabled: true,
   deprecated_at: null, tags: null, lifecycle: "ACTIVE",
 };
 

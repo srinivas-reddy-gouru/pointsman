@@ -15,7 +15,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
-import java.util.regex.PatternSyntaxException;
 import java.util.stream.Collectors;
 
 /**
@@ -216,15 +215,19 @@ public class RegistryAdminService {
             throw AdminException.badRequest("unknown provider_name '" + req.providerName()
                     + "' - must name an existing providers row (register the provider first)");
         }
-        if (req.routingPatterns() != null) {
-            for (String pattern : req.routingPatterns()) {
-                try {
-                    Pattern.compile(pattern);
-                } catch (PatternSyntaxException bad) {
-                    throw AdminException.badRequest("routing_pattern '" + pattern
-                            + "' does not compile: " + bad.getDescription());
-                }
-            }
+        // routing_patterns is RETIRED (the dead-patterns finding): the door validated and
+        // stored patterns nothing ran - requests resolve through Gate-1 to a registry id and
+        // concreteRoute reads the row's provider column; the per-model pattern path went with
+        // the routing-single-path hardening. An accepted control that does nothing is the
+        // lying-controls class, so a write that SETS patterns is refused with the reason.
+        // Null or empty passes (clients that never offered the field, and old callers sending
+        // the empty default, stay unbroken). ONE chokepoint: the import door calls this same
+        // validate, so a stale export carrying patterns gets the same refusal.
+        if (req.routingPatterns() != null && !req.routingPatterns().isEmpty()) {
+            throw AdminException.badRequest("routing_patterns is retired and no longer runs: "
+                    + "requests resolve through the registry (model id -> the row's provider), "
+                    + "never through name patterns. Remove the field from this write; for an old "
+                    + "export file, delete the routing_patterns key.");
         }
         if (req.enabled() && budgetEnforcementOn
                 && (req.inputPer1k() == null || req.outputPer1k() == null)) {
@@ -280,7 +283,6 @@ public class RegistryAdminService {
         row.setMaxOutput(req.maxOutput());
         row.setCapabilities(req.capabilities());
         row.setFallbackModel(req.fallbackModel());
-        row.setRoutingPatterns(req.routingPatterns());
         row.setEnabled(req.enabled());
         row.setDeprecatedAt(req.deprecatedAt());
         row.setTags(req.tags());

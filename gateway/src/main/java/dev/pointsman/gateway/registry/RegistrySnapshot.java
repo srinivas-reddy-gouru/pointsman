@@ -4,7 +4,6 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 /**
  * The DATA-PLANE view of the model registry: one immutable value built from a single control-plane
@@ -21,8 +20,6 @@ import java.util.regex.Pattern;
  * @param models            canonical model id → entry (enabled rows only; disabled models are
  *                          invisible to the data plane by construction)
  * @param aliases           alias → canonical model id
- * @param routingPatterns   compiled patterns in declaration order; DB-row patterns name their model,
- *                          yaml-rule patterns name only a provider ({@code modelId} null)
  * @param providerFallbacks provider name → its substitute model for the fallback chain (still
  *                          yaml-sourced this phase; a dedicated column is a Phase 2+ follow-up)
  * @param providers         provider name → entry (Phase 2): adapter type, base_url, quirks, and
@@ -33,7 +30,6 @@ public record RegistrySnapshot(
         long version,
         Map<String, ModelEntry> models,
         Map<String, String> aliases,
-        List<RoutingPattern> routingPatterns,
         Map<String, String> providerFallbacks,
         Map<String, ProviderEntry> providers) {
 
@@ -43,7 +39,6 @@ public record RegistrySnapshot(
     public RegistrySnapshot {
         models = Map.copyOf(models);
         aliases = Map.copyOf(aliases);
-        routingPatterns = List.copyOf(routingPatterns);
         providerFallbacks = Map.copyOf(providerFallbacks);
         providers = Map.copyOf(providers);
     }
@@ -179,8 +174,6 @@ public record RegistrySnapshot(
     }
 
     /** One compiled routing pattern; {@code modelId} is null for yaml provider-level rules. */
-    public record RoutingPattern(Pattern pattern, String provider, String modelId) { }
-
     /** Canonicalises an id-or-alias: alias → its model id; unknown ids pass through unchanged. */
     public String resolve(String idOrAlias) {
         if (idOrAlias == null) {

@@ -35,7 +35,7 @@ class EffectiveAllowSetCalculatorTest {
             models.put(id, entry(id, Lifecycle.ACTIVE, null));
         }
         models.putAll(extra);
-        return new RegistrySnapshot(1, models, Map.of(), List.of(), Map.of(), Map.of());
+        return new RegistrySnapshot(1, models, Map.of(), Map.of(), Map.of());
     }
 
     private static RegistrySnapshot.ModelEntry entry(String id, Lifecycle lifecycle, String successor) {

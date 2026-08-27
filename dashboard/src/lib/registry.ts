@@ -75,7 +75,6 @@ export interface Model {
   max_output: number | null;
   capabilities: Record<string, unknown> | null;
   fallback_model: string | null;
-  routing_patterns: string[] | null;
   enabled: boolean;
   deprecated_at: string | null;
   tags: string[] | null;
@@ -101,7 +100,6 @@ export interface ModelRequest {
   max_output?: number | null;
   capabilities?: Record<string, unknown>;
   fallback_model?: string | null;
-  routing_patterns?: string[];
   enabled: boolean;
   deprecated_at?: string | null;
   tags?: string[];

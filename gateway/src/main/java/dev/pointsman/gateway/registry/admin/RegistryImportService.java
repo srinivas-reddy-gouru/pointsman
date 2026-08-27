@@ -355,7 +355,7 @@ public class RegistryImportService {
                 .map(m -> new RegistryModelRequest(names.get(m.getProviderId()), m.getModelId(),
                         m.getAliases(), m.getInputPer1k(), m.getOutputPer1k(), m.getContextWindow(),
                         m.getMaxOutput(), m.getCapabilities(), m.getFallbackModel(),
-                        m.getRoutingPatterns(), m.isEnabled(), m.getDeprecatedAt(), m.getTags(),
+                        null, m.isEnabled(), m.getDeprecatedAt(), m.getTags(),
                         m.getLifecycle(), m.getRetirementDate(), m.getSuccessorModel(), m.getFamily(),
                         // a RETIRED row without a successor can only re-import with the explicit ack
                         m.getLifecycle() == dev.pointsman.gateway.registry.Lifecycle.RETIRED
@@ -390,7 +390,6 @@ public class RegistryImportService {
         put(diff, "max_output", row.getMaxOutput(), req.maxOutput());
         putJson(diff, "capabilities", row.getCapabilities(), req.capabilities());
         put(diff, "fallback_model", row.getFallbackModel(), req.fallbackModel());
-        put(diff, "routing_patterns", row.getRoutingPatterns(), req.routingPatterns());
         put(diff, "enabled", row.isEnabled(), req.enabled());
         put(diff, "deprecated_at", row.getDeprecatedAt(), req.deprecatedAt());
         put(diff, "tags", row.getTags(), req.tags());

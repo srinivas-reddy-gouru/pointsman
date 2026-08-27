@@ -67,9 +67,14 @@ class RegistryAdminServiceTest {
     }
 
     @Test
-    void rejectsANonCompilingRoutingPattern() {
-        assertThatThrownBy(() -> service.create(req(b -> b.patterns = List.of("(["))))
-                .isInstanceOf(AdminException.class).hasMessageContaining("does not compile");
+    void refusesRoutingPatternsWithTheRetirementReason() {
+        // The dead-patterns finding: the door validated and stored patterns that nothing ran
+        // (the only snapshot.routingPatterns() reader outside the registry package was a test).
+        // An accepted-and-confirmed control that does nothing is the lying-controls class; the
+        // honest door REFUSES the write and says why - even for a perfectly valid pattern.
+        assertThatThrownBy(() -> service.create(req(b -> b.patterns = List.of("^gpt-.*"))))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("retired");
         verify(models, never()).save(any());
     }
 

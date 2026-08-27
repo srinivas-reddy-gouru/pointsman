@@ -31,7 +31,7 @@ class AffordabilityFilterTest {
         models.put("cheap", entry("cheap", "0.001", "0.001"));
         models.put("mid", entry("mid", "0.01", "0.01"));
         models.put("premium", entry("premium", "0.10", "0.10"));
-        return new RegistrySnapshot(1, models, Map.of(), List.of(), Map.of(), Map.of());
+        return new RegistrySnapshot(1, models, Map.of(), Map.of(), Map.of());
     }
 
     private static RegistrySnapshot.ModelEntry entry(String id, String in, String out) {
@@ -69,7 +69,7 @@ class AffordabilityFilterTest {
         Map<String, RegistrySnapshot.ModelEntry> models = new java.util.HashMap<>();
         models.put("cheap", entry("cheap", "0.001", "0.001"));
         models.put("free", entry("free", "0", "0"));
-        RegistrySnapshot snap = new RegistrySnapshot(1, models, Map.of(), List.of(), Map.of(), Map.of());
+        RegistrySnapshot snap = new RegistrySnapshot(1, models, Map.of(), Map.of(), Map.of());
         List<RouteCandidate> out = filter.affordable(
                 List.of(RouteCandidate.of("openai", "cheap"), RouteCandidate.of("openai", "free")),
                 TEXT, snap, 1000, 1000, Optional.of(BigDecimal.ZERO));
@@ -106,7 +106,7 @@ class AffordabilityFilterTest {
                 Map.of("local", new RegistrySnapshot.ModelEntry("ollama", "local", null, null, 8000,
                         2048, Map.of(), null, null, List.of(), Lifecycle.ACTIVE, null, null, null,
                         CapabilityVector.NONE)),
-                Map.of(), List.of(), Map.of(), Map.of());
+                Map.of(), Map.of(), Map.of());
         assertThat(filter.estCost("local", TEXT, snap, 1000, 1000)).isEqualByComparingTo("0");
         assertThat(filter.affordable(List.of(RouteCandidate.of("ollama", "local")), TEXT, snap,
                 1000, 1000, Optional.of(BigDecimal.ZERO))).hasSize(1);

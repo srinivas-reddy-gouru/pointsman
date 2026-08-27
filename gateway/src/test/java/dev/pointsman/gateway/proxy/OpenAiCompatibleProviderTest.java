@@ -215,6 +215,6 @@ class OpenAiCompatibleProviderTest {
                                                  Map<String, RegistrySnapshot.ModelEntry> models) {
         Map<String, RegistrySnapshot.ProviderEntry> providers =
                 row == null ? Map.of() : Map.of(row.name(), row);
-        return new RegistrySnapshot(1L, models, Map.of(), List.of(), Map.of(), providers);
+        return new RegistrySnapshot(1L, models, Map.of(), Map.of(), providers);
     }
 }

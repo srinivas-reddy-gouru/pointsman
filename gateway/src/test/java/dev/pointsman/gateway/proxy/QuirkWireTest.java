@@ -271,7 +271,7 @@ class QuirkWireTest {
         RegistrySnapshot snap = new RegistrySnapshot(1L,
                 Map.of("stub-model", new RegistrySnapshot.ModelEntry(name, "stub-model",
                         null, null, null, null, Map.of(), null, null, List.of())),
-                Map.of(), List.of(), Map.of(), Map.of(name, row));
+                Map.of(), Map.of(), Map.of(name, row));
         when(registry.snapshot()).thenReturn(snap);
         return new OpenAiCompatibleProvider(name, registry, cache,
                 new ProviderExceptionMapper(List.of()));

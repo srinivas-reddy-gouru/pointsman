@@ -63,9 +63,6 @@ class ModelRegistryTest {
         assertThat(snap.entry("gpt-db").inputPer1k()).isEqualByComparingTo("0.000150");
         assertThat(snap.resolve("db-alias")).isEqualTo("gpt-db");         // alias → canonical
         assertThat(snap.entry("db-alias").provider()).isEqualTo("openai");
-        assertThat(snap.routingPatterns()).hasSize(1);
-        assertThat(snap.routingPatterns().get(0).pattern().matcher("gpt-db-mini").matches()).isTrue();
-        assertThat(snap.routingPatterns().get(0).modelId()).isEqualTo("gpt-db");
         assertThat(snap.providerFallbacks()).containsEntry("openai", "gpt-4o-mini"); // yaml-sourced (Phase 1)
         assertThat(gauge()).isEqualTo(7.0);
     }
@@ -87,23 +84,6 @@ class ModelRegistryTest {
     }
 
     @Test
-    void aRowThatNoLongerBuildsKeepsTheLastGoodSnapshot() {
-        when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow()));
-        when(versions.currentVersion()).thenReturn(Optional.of(7L));
-        registry.initialLoad();
-        RegistrySnapshot good = registry.snapshot();
-
-        RegistryModel broken = dbRow();
-        broken.setModelId("gpt-broken");
-        broken.setAliases(null);
-        broken.setRoutingPatterns(List.of("(["));             // invalid regex → strict build throws
-        when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow(), broken));
-        registry.reload();
-
-        assertThat(registry.snapshot()).isSameAs(good);
-    }
-
-    @Test
     void aDuplicateAliasAcrossRowsKeepsTheLastGoodSnapshot() {
         when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow()));
         when(versions.currentVersion()).thenReturn(Optional.of(7L));
@@ -112,7 +92,6 @@ class ModelRegistryTest {
 
         RegistryModel clash = dbRow();
         clash.setModelId("gpt-other");
-        clash.setRoutingPatterns(null);
         clash.setAliases(List.of("db-alias"));                // same alias, different model
         when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow(), clash));
         registry.reload();
@@ -145,8 +124,6 @@ class ModelRegistryTest {
         assertThat(gauge()).isEqualTo(-1.0);                  // "serving yaml" is a dashboard fact
         assertThat(seeded.entry("gpt-seed").inputPer1k()).isEqualByComparingTo("0.000150");
         assertThat(seeded.resolve("seed-alias")).isEqualTo("gpt-seed");
-        assertThat(seeded.routingPatterns().get(0).provider()).isEqualTo("ollama");
-        assertThat(seeded.routingPatterns().get(0).modelId()).isNull();   // yaml rules are provider-level
         assertThat(seeded.providerFallbacks()).containsEntry("anthropic", "claude-haiku-4-5");
 
         org.mockito.Mockito.reset(models);                    // DB comes back
@@ -184,7 +161,6 @@ class ModelRegistryTest {
         row.setOutputPer1k(new BigDecimal("0.000600"));
         row.setContextWindow(128_000);
         row.setEnabled(true);
-        row.setRoutingPatterns(List.of("^gpt-db.*$"));
         return row;
     }
 

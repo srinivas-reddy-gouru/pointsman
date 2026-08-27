@@ -482,7 +482,7 @@ class IdentityAdminServiceTest {
     private static dev.pointsman.gateway.registry.RegistrySnapshot registrySnapshot(
             java.util.Map<String, dev.pointsman.gateway.registry.RegistrySnapshot.ModelEntry> models) {
         return new dev.pointsman.gateway.registry.RegistrySnapshot(
-                1, models, java.util.Map.of(), List.of(), java.util.Map.of(), java.util.Map.of());
+                1, models, java.util.Map.of(), java.util.Map.of(), java.util.Map.of());
     }
 
     private static dev.pointsman.gateway.registry.RegistrySnapshot.ModelEntry modelEntry(

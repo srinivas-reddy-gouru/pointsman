@@ -26,7 +26,6 @@ public record RegistryModelResponse(
         Integer maxOutput,
         Map<String, Object> capabilities,
         String fallbackModel,
-        List<String> routingPatterns,
         boolean enabled,
         Instant deprecatedAt,
         List<String> tags,
@@ -48,7 +47,7 @@ public record RegistryModelResponse(
     static RegistryModelResponse of(RegistryModel m, String providerName, List<String> warnings) {
         return new RegistryModelResponse(m.getId(), providerName, m.getModelId(), m.getAliases(),
                 m.getInputPer1k(), m.getOutputPer1k(), m.getContextWindow(), m.getMaxOutput(),
-                m.getCapabilities(), m.getFallbackModel(), m.getRoutingPatterns(), m.isEnabled(),
+                m.getCapabilities(), m.getFallbackModel(), m.isEnabled(),
                 m.getDeprecatedAt(), m.getTags(), m.getLifecycle(), m.getRetirementDate(),
                 m.getSuccessorModel(), m.getFamily(), m.getCreatedAt(), m.getUpdatedAt(), warnings);
     }

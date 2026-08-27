@@ -36,6 +36,9 @@ public record RegistryModelRequest(
         Integer maxOutput,
         Map<String, Object> capabilities,
         String fallbackModel,
+        /** RETIRED - kept on the request shape so the door SEES the field and refuses a write
+         *  that sets it with the reason (validate()), instead of Jackson's lenient parse
+         *  silently dropping it - the silent-ignore would be the lying-controls shape again. */
         List<String> routingPatterns,
         boolean enabled,
         Instant deprecatedAt,

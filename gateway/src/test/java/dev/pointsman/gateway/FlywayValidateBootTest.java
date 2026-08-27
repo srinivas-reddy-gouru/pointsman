@@ -122,7 +122,8 @@ class FlywayValidateBootTest {
                 "37",   // V37 prompt-cache pricing (models cache rate pair + usage_events pricing_model_version)
                 "38",   // V38 policy_value (Arc B: tree-scoped policy storage, INTERSECT only, nothing reads it)
                 "39",   // V39 allow-lists project into policy_value (Arc D step 1; user level deliberately absent)
-                "40"    // V40 decision_log.served_arm (the reward's arm gets its own column; action stays the pick)
+                "40",   // V40 decision_log.served_arm (the reward's arm gets its own column; action stays the pick)
+                "41"    // V41 drops models.routing_patterns (retired: validated, stored, and run by nothing)
         );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.
@@ -167,7 +168,6 @@ class FlywayValidateBootTest {
         row.setMaxOutput(16_384);
         row.setCapabilities(Map.of("vision", true, "tools", false));
         row.setFallbackModel("gpt-4o-mini");
-        row.setRoutingPatterns(List.of("^gpt-boot.*$"));
         row.setEnabled(true);
         row.setDeprecatedAt(java.time.Instant.parse("2027-01-01T00:00:00Z"));
         row.setTags(List.of("boot", "proof"));
@@ -179,7 +179,6 @@ class FlywayValidateBootTest {
         assertThat(back.getOutputPer1k()).isEqualByComparingTo("0.000600");
         assertThat(back.getCapabilities()).containsEntry("vision", true)                      // JSONB
                                           .containsEntry("tools", false);
-        assertThat(back.getRoutingPatterns()).containsExactly("^gpt-boot.*$");
         assertThat(back.getDeprecatedAt()).isEqualTo("2027-01-01T00:00:00Z");                 // TIMESTAMPTZ
         assertThat(back.getTags()).containsExactly("boot", "proof");
         assertThat(back.isEnabled()).isTrue();

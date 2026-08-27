@@ -168,6 +168,6 @@ class DynamicChatModelCacheTest {
     }
 
     private static RegistrySnapshot snapshotWith(Map<String, RegistrySnapshot.ProviderEntry> providers) {
-        return new RegistrySnapshot(1L, Map.of(), Map.of(), java.util.List.of(), Map.of(), providers);
+        return new RegistrySnapshot(1L, Map.of(), Map.of(), Map.of(), providers);
     }
 }
