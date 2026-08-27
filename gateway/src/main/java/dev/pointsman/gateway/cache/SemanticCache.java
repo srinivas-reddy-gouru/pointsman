@@ -110,6 +110,12 @@ public class SemanticCache {
      * enabled embedder. Mirrors the per-part gate inside {@link #lookup}/{@link #store}, exposed
      * so {@link CacheService} can DISCLOSE "unready" distinctly from a consulted miss.
      */
+    /** The cosine threshold in force for {@code m} - surfaced on every response (fix 2's
+     *  always-on numbers): a suspicious hit is judged against the bar it actually faced. */
+    public double activeThreshold(Modality m) {
+        return thresholds.thresholdFor(m);
+    }
+
     public boolean consultable(List<ContentPart> parts) {
         for (ContentPart part : parts) {
             ContentEmbedder e = embedders.get(part.modality());
@@ -141,6 +147,32 @@ public class SemanticCache {
 
     // ── Read ────────────────────────────────────────────────────────────────────
 
+    /**
+     * Query vectors the READ path just computed, kept briefly so the write-through of the SAME
+     * miss reuses them instead of re-embedding ({@code M-VECTOR-REUSED}): the re-embed was async
+     * (no request latency) but doubled embedder compute per miss and contended on the same ONNX
+     * session. Content-keyed (tenant + scope + part texts), so it works regardless of which
+     * thread runs the store; bounded and short-lived; an absent entry just embeds as before -
+     * an optimisation, never a dependency.
+     */
+    private final com.github.benmanes.caffeine.cache.Cache<String, List<float[]>> recentQueryVectors =
+            com.github.benmanes.caffeine.cache.Caffeine.newBuilder()
+                    .maximumSize(512)
+                    .expireAfterWrite(Duration.ofMinutes(2))
+                    .build();
+
+    /** Content key for the vector memo; null when any part is non-text (no memoisation). */
+    private static String memoKey(List<ContentPart> parts, String tenantId, String scope) {
+        StringBuilder sb = new StringBuilder(tenantId).append('|').append(scope);
+        for (ContentPart part : parts) {
+            if (!(part instanceof ContentPart.TextPart(String text))) {
+                return null;
+            }
+            sb.append('|').append(text);
+        }
+        return CacheKeys.hex(CacheKeys.sha256(sb.toString()));
+    }
+
     /** Look up using the global L2 TTL for refresh-on-hit. */
     public Optional<CacheResult> lookup(List<ContentPart> parts, String tenantId, String scope) {
         return lookup(parts, tenantId, scope, defaultTtl());
@@ -157,7 +189,11 @@ public class SemanticCache {
         Map<String, Long> bornById = new HashMap<>(); // id → first-write time, for the max-age cap
         Modality singleModality = parts.size() == 1 ? parts.get(0).modality() : null;
 
-        for (ContentPart part : parts) {
+        // Embed every part first, then memoise, so the write-through of this same miss can
+        // reuse the vectors instead of recomputing them (see recentQueryVectors).
+        float[][] vectors = new float[parts.size()][];
+        for (int i = 0; i < parts.size(); i++) {
+            ContentPart part = parts.get(i);
             Modality m = part.modality();
             ContentEmbedder embedder = embedders.get(m);
             if (embedder == null || !embedder.ready() || !props.modalityEnabled(m)) {
@@ -166,7 +202,17 @@ public class SemanticCache {
                 // hits (would silently break require-semantic) and must never block the request.
                 return Optional.empty();
             }
-            float[] vector = embedder.embed(part);
+            vectors[i] = embedder.embed(part);
+        }
+        String memo = memoKey(parts, tenantId, scope);
+        if (memo != null) {
+            recentQueryVectors.put(memo, List.of(vectors));
+        }
+
+        for (int i = 0; i < parts.size(); i++) {
+            ContentPart part = parts.get(i);
+            Modality m = part.modality();
+            float[] vector = vectors[i];
             String ns = namespace(tenantId, m, scope);
             var hits = index.query(ns, vector, QUERY_TOP_K, thresholds.thresholdFor(m));
             Map<String, Double> byId = new HashMap<>();
@@ -235,13 +281,25 @@ public class SemanticCache {
         String responseId = UUID.randomUUID().toString();
         boolean storedAny = false;
 
-        for (ContentPart part : parts) {
+        // Reuse the read path's vectors for this exact content when available (see
+        // recentQueryVectors) - consumed on use so the memo stays small.
+        String memo = memoKey(parts, tenantId, scope);
+        List<float[]> reusable = memo == null ? null : recentQueryVectors.getIfPresent(memo);
+        if (reusable != null) {
+            recentQueryVectors.invalidate(memo);
+            if (reusable.size() != parts.size()) {
+                reusable = null;
+            }
+        }
+
+        for (int i = 0; i < parts.size(); i++) {
+            ContentPart part = parts.get(i);
             Modality m = part.modality();
             ContentEmbedder embedder = embedders.get(m);
             if (embedder == null || !embedder.ready() || !props.modalityEnabled(m)) {
                 continue; // nothing we can index for this modality yet (absent, warming, or disabled)
             }
-            float[] vector = embedder.embed(part);
+            float[] vector = reusable != null ? reusable.get(i) : embedder.embed(part);
             Map<String, String> metadata = new HashMap<>();
             metadata.put("modality", m.token());
             metadata.put("version", props.version());

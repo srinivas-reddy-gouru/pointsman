@@ -14,6 +14,9 @@ import dev.pointsman.gateway.api.dto.ChatCompletionResponse;
  * @param modality   the matched modality on an L2 hit; {@code null} on L1 hit / miss
  * @param similarity {@code 1.0} for L1, the cosine score for L2, {@code NaN} on miss
  * @param semantic   what the semantic tier did (consulted, skipped and why, off)
+ * @param threshold  the semantic cosine threshold in force for this request's modality
+ *                   ({@code NaN} when no semantic tier is configured) - always on the wire, so
+ *                   a suspicious hit or a missing one can be judged against the bar it faced
  * @param response   the cached response on a hit; {@code null} on miss
  */
 public record CacheResult(
@@ -22,7 +25,13 @@ public record CacheResult(
         Modality modality,
         double similarity,
         SemanticOutcome semantic,
+        double threshold,
         ChatCompletionResponse response) {
+
+    /** The same result carrying the threshold in force (applied once by CacheService). */
+    public CacheResult withThreshold(double thresholdInForce) {
+        return new CacheResult(hit, source, modality, similarity, semantic, thresholdInForce, response);
+    }
 
     /**
      * What the semantic (L2) tier did for one request. {@code SKIPPED_WINDOW} is the guard from
@@ -69,14 +78,14 @@ public record CacheResult(
     }
 
     public static CacheResult miss(SemanticOutcome semantic) {
-        return new CacheResult(false, "MISS", null, Double.NaN, semantic, null);
+        return new CacheResult(false, "MISS", null, Double.NaN, semantic, Double.NaN, null);
     }
 
     public static CacheResult l1(ChatCompletionResponse response) {
-        return new CacheResult(true, "HIT-L1", null, 1.0, SemanticOutcome.NOT_CONSULTED, response);
+        return new CacheResult(true, "HIT-L1", null, 1.0, SemanticOutcome.NOT_CONSULTED, Double.NaN, response);
     }
 
     public static CacheResult l2(Modality modality, double similarity, ChatCompletionResponse response) {
-        return new CacheResult(true, "HIT-L2", modality, similarity, SemanticOutcome.CONSULTED, response);
+        return new CacheResult(true, "HIT-L2", modality, similarity, SemanticOutcome.CONSULTED, Double.NaN, response);
     }
 }

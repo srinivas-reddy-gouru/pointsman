@@ -775,6 +775,54 @@ class CacheServiceTest {
     }
 
     @Test
+    void aMissDoesNotEmbedTheSameTextTwice() {
+        // M-VECTOR-REUSED: the lookup already computed the query vector; the write-through store
+        // of the same request must reuse it, not recompute. The re-embed was async (no request
+        // latency) but doubled embedder compute per miss and contended on the same ONNX session.
+        TinyWindowEmbedder embedder = new TinyWindowEmbedder();
+        CacheService svc = serviceWithEmbedder(embedder, new InMemoryVectorIndex(),
+                new CaffeineResponseStore(10_000, Duration.ofHours(24)));
+
+        ChatCompletionRequest r = req("what is the capital of France");
+        assertThat(svc.lookup(r, "_anon", DEFAULT).hit()).isFalse();
+        assertThat(embedder.embeds.get()).isEqualTo(1);
+
+        svc.store(r, resp("Paris."), "_anon", DEFAULT);
+        svc.awaitStores();
+        assertThat(embedder.embeds.get())
+                .as("the store reuses the lookup's vector - one embed per miss, not two")
+                .isEqualTo(1);
+
+        // And the reused vector is a REAL entry: a paraphrase now hits L2.
+        assertThat(svc.lookup(req("what is the capital of France ok"), "_anon", DEFAULT).source())
+                .isEqualTo("HIT-L2");
+    }
+
+    @Test
+    void aStoreWithoutAPriorLookupStillEmbeds() {
+        // The memo is an optimisation, never a dependency: a bare write-through (no lookup
+        // preceded, or the memo expired) embeds as before.
+        TinyWindowEmbedder embedder = new TinyWindowEmbedder();
+        CacheService svc = serviceWithEmbedder(embedder, new InMemoryVectorIndex(),
+                new CaffeineResponseStore(10_000, Duration.ofHours(24)));
+
+        svc.store(req("what is the capital of France"), resp("Paris."), "_anon", DEFAULT);
+        svc.awaitStores();
+        assertThat(embedder.embeds.get()).isEqualTo(1);
+    }
+
+    @Test
+    void everyLookupCarriesTheThresholdInForce() {
+        // The always-on numbers: an operator staring at a suspicious hit (or absence of one)
+        // reads the threshold in force off the response instead of the config repo.
+        CacheService svc = newService();
+        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).threshold()).isEqualTo(0.92);
+
+        svc.store(req(LONG_PROMPT), resp("Paris."), "_anon", DEFAULT);
+        assertThat(svc.lookup(req(LONG_PROMPT), "_anon", DEFAULT).threshold()).isEqualTo(0.92);
+    }
+
+    @Test
     void theWindowSkipIsCounted() {
         // The fleet half of skip visibility: a deployment seeing hit rates fall on long traffic
         // finds reason="window" on the existing l2_skipped counter family (reason="tools" set

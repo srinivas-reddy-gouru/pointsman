@@ -186,7 +186,10 @@ public class CacheService {
         }
         // The cache.lookup span carries the same outcome the X-Cache header reports.
         return tracing.in("cache.lookup", span -> {
-            CacheResult result = doLookup(request, tenantId, control, temperatureOverride, contextOverride);
+            // Always-on numbers: every result carries the threshold in force, so a suspicious
+            // hit (or a missing one) is judged against the bar it actually faced.
+            CacheResult result = doLookup(request, tenantId, control, temperatureOverride, contextOverride)
+                    .withThreshold(l2.activeThreshold(Modality.TEXT));
             dev.pointsman.gateway.observability.GatewayTracing.tag(span, "pointsman.cache",
                     result.hit() ? result.source() : "MISS");
             return result;

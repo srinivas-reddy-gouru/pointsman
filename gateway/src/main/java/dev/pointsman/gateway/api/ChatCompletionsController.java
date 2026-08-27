@@ -801,6 +801,10 @@ public class ChatCompletionsController {
         // whose long request BYPASSED the semantic tier (skipped-window) can tell that from an
         // ordinary consulted miss, so falling hit rates on long traffic explain themselves.
         servletResponse.setHeader("X-Cache-Semantic", cached.semantic().token());
+        if (!Double.isNaN(cached.threshold())) {
+            servletResponse.setHeader("X-Cache-Threshold",
+                    String.format(Locale.ROOT, "%.2f", cached.threshold()));
+        }
         if ("HIT-L2".equals(cached.source())) {
             servletResponse.setHeader("X-Cache-Similarity",
                     String.format(Locale.ROOT, "%.4f", cached.similarity()));
