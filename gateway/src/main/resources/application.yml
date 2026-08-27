@@ -472,11 +472,14 @@ pointsman:
     max-age-hours: 168         # 7 days
 
     # L2 hit verification (false-positive guard applied AFTER the cosine threshold):
-    #   none    → threshold only (default)
-    #   lexical → also require word-overlap (Jaccard) between query and the cached question.
-    #             Best paired with embedder=minilm: catches semantically-close-but-different
-    #             prompts the embedder over-generalises. Stores the query text in the index.
-    verification: none                  # none | lexical
+    #   lexical - THE DEFAULT (since the 128-token wrong-answer fix): also require word-overlap
+    #             (Jaccard) between query and the cached question - below the embedder's window
+    #             two prompts can still share enough text to clear cosine while asking different
+    #             questions. Stores the query text in the index.
+    #   none    - threshold only; an explicit operator opt-out.
+    # Deliberately NOT written out here: the default lives in ONE place (the bean condition),
+    # and an explicit value in the shipped config would silently pin whatever was current when
+    # it was written - which is exactly how the old "none" default survived its own retirement.
     verification-min-overlap: 0.4       # Jaccard floor for lexical mode
 
     # Redis L2 eviction (only used when vector-backend=redis). Entries already carry per-key TTL;
