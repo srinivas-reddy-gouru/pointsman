@@ -89,6 +89,14 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>
         </dependency>
+        <!-- Blackbird: bytecode-generated (MethodHandle) property access instead of reflection
+             for the SAME serialization - registered as a Module bean (JacksonConfig), picked up
+             by Boot's auto-configured ObjectMapper, which is the mapper on the /v1 hot path
+             (request parse + response render). Version from the Boot-managed jackson-bom. -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.module</groupId>
+            <artifactId>jackson-module-blackbird</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-webflux</artifactId>
