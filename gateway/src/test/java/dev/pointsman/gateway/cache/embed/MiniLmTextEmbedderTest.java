@@ -27,8 +27,39 @@ class MiniLmTextEmbedderTest {
     @BeforeAll
     static void loadModel() throws Exception {
         TransformersEmbeddingModel model = new TransformersEmbeddingModel();
+        // The BAKED tokenizer, exactly as CacheBackendConfig.loadMiniLm wires it - the remote
+        // default artifact is 128-capped (the wrong-answer bug this class now pins against).
+        model.setTokenizerResource(
+                dev.pointsman.gateway.cache.CacheBackendConfig.BAKED_MINILM_TOKENIZER);
         model.afterPropertiesSet();
         embedder = new MiniLmTextEmbedder(model);
+    }
+
+    private static String words(String seed, int count) {
+        String[] w = seed.split(" ");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < count; i++) {
+            sb.append(w[i % w.length]).append(' ');
+        }
+        return sb.toString().trim();
+    }
+
+    /**
+     * M-PREFIX-NOT-WHOLE, the cosine half (the id-level half runs in the estate via
+     * {@link MiniLmTokenizerArtifactTest}): two texts sharing a 200-token prefix and diverging
+     * completely after it must NOT embed identically. This is the assertion that would have
+     * caught the live wrong-answer (two 30k documents, shared opening, cosine 1.0000, second
+     * served the first's answer) and did not exist. RED against the remote default artifact
+     * (truncation.max_length 128); green with the baked 512 artifact.
+     */
+    @Test
+    void sharedPrefixMustNotEmbedIdentically() {
+        String common = words("the quarterly report covers revenue growth across all regions with detail", 200);
+        float[] a = embed(common + " " + words("population density in european capitals varies widely", 250));
+        float[] b = embed(common + " " + words("machine learning pipelines require gradient boosting models", 250));
+        assertThat(cosine(a, b))
+                .as("divergence after a shared 200-token prefix must move the vector")
+                .isLessThan(0.9999);
     }
 
     private static float[] embed(String text) {

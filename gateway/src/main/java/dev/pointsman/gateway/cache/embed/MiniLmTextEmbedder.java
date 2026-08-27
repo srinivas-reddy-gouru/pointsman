@@ -52,7 +52,11 @@ public class MiniLmTextEmbedder implements ContentEmbedder {
     @Override public int dimension()     { return DIM; }
     @Override public String namespace()  { return "text"; }
     @Override public Modality modality() { return Modality.TEXT; }
-    @Override public String id()         { return "minilm-all-MiniLM-L6-v2"; }
+    /** The {@code -tok512} suffix is the A-10 drift guard applied to the 128-token artifact fix:
+     *  vectors written under the capped artifact are 128-token FRAGMENT vectors, and comparing a
+     *  full-window query against them would be the old bug at a new length - the id change
+     *  repartitions the L2 scope so they become unreachable and age out by TTL. */
+    @Override public String id()         { return "minilm-all-MiniLM-L6-v2-tok512"; }
 
     /** Ready only after {@link #warmUp()} proves an embed end-to-end — see {@link ContentEmbedder#ready()}. */
     @Override

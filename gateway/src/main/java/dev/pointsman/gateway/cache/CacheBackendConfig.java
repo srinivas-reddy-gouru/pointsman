@@ -215,6 +215,18 @@ public class CacheBackendConfig {
         }
     }
 
+    /**
+     * The BAKED tokenizer artifact - the default since the 128-token wrong-answer bug. The
+     * artifact Spring AI downloads by default carries {@code truncation.max_length: 128}, so two
+     * long documents sharing only their opening tokenized to IDENTICAL ids, embedded to cosine
+     * 1.0000, and the second was served the first's answer on live traffic. This copy is that
+     * artifact with the one number corrected to the model's real 512-position window
+     * (truncation itself stays - an uncapped input would crash the ONNX session). Pinned by
+     * {@code MiniLmTokenizerArtifactTest} (ids) and {@code MiniLmTextEmbedderTest} (cosine).
+     * Also removes the tokenizer half of the tmpdir-redownload dependency noted above.
+     */
+    public static final String BAKED_MINILM_TOKENIZER = "classpath:/onnx/all-MiniLM-L6-v2/tokenizer.json";
+
     /** Loads MiniLM; throws an actionable IllegalStateException on any failure (network, artifact, init). */
     private static ContentEmbedder loadMiniLm(String modelUri, String tokenizerUri) {
         log.info("L2 text embedder: all-MiniLM-L6-v2 ONNX — loading (source: {}; cache: "
@@ -225,9 +237,9 @@ public class CacheBackendConfig {
             if (StringUtils.hasText(modelUri)) {
                 model.setModelResource(modelUri.trim());
             }
-            if (StringUtils.hasText(tokenizerUri)) {
-                model.setTokenizerResource(tokenizerUri.trim());
-            }
+            // The tokenizer default is the BAKED artifact, never the remote one (see the constant).
+            model.setTokenizerResource(StringUtils.hasText(tokenizerUri)
+                    ? tokenizerUri.trim() : BAKED_MINILM_TOKENIZER);
             model.afterPropertiesSet(); // downloads (once) + initialises ONNX runtime + DJL tokenizer
             MiniLmTextEmbedder embedder = new MiniLmTextEmbedder(model);
             embedder.warmUp();          // readiness probe: loaded ≠ proven — one real embed flips ready()

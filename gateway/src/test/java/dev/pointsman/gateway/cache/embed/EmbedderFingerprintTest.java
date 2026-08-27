@@ -41,7 +41,7 @@ class EmbedderFingerprintTest {
         // And it flows through the REAL fingerprint (namespace:id:dimension) the L2 scope folds in.
         assertThat(fingerprintOf(hashing)).isNotEqualTo(fingerprintOf(minilm));
         assertThat(fingerprintOf(hashing)).isEqualTo("text:hashing-text-v1:384");
-        assertThat(fingerprintOf(minilm)).isEqualTo("text:minilm-all-MiniLM-L6-v2:384");
+        assertThat(fingerprintOf(minilm)).isEqualTo("text:minilm-all-MiniLM-L6-v2-tok512:384");
     }
 
     private static String fingerprintOf(ContentEmbedder embedder) {
