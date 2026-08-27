@@ -103,14 +103,23 @@ class RegistryModelWireFormatTest {
         assertThat(refused.getBody()).contains("retired");
 
         // WRITE binds snake_case (mutation on the request record reddens here: provider_name → null)
+        // - including the cache-rate pair, whose spelling carries the documented digit trap:
+        // cache_read_per1k, NOT cache_read_per_1k (Jackson SNAKE_CASE does not split before
+        // digits), while the DB column is cache_read_per_1k. The admin door is the only writer.
         ResponseEntity<String> created = admin().postForEntity(url("/admin/registry/models"),
                 json("""
                         {"provider_name":"pin-prov","model_id":"pin-model","input_per1k":0.001,
                          "output_per1k":0.002,"context_window":128000,"max_output":4096,
+                         "cache_read_per1k":0.0001,"cache_write_per1k":0.00125,
                          "fallback_model":null,"enabled":true,
                          "capabilities":{}}"""),
                 String.class);
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(created.getBody())
+                .as("the declared cache rates land on the row and read back, snake_case")
+                .contains("\"cache_read_per1k\":0.0001")
+                .contains("\"cache_write_per1k\":0.00125")
+                .doesNotContain("cache_read_per_1k");
 
         // READ serializes snake_case — raw-string keys, so a naming drift can't hide
         String body = created.getBody();

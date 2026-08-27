@@ -202,6 +202,6 @@ class RegistryLifecycleAdminTest {
         return new RegistryModelRequest("openai", b.modelId, null,
                 new BigDecimal("0.000150"), new BigDecimal("0.000600"), 128_000, null,
                 b.caps, null, null, true, null, null,
-                b.lifecycle, b.retirement, b.successor, null, b.ack);
+                b.lifecycle, b.retirement, b.successor, null, b.ack, null, null);
     }
 }

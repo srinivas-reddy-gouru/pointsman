@@ -359,7 +359,8 @@ public class RegistryImportService {
                         m.getLifecycle(), m.getRetirementDate(), m.getSuccessorModel(), m.getFamily(),
                         // a RETIRED row without a successor can only re-import with the explicit ack
                         m.getLifecycle() == dev.pointsman.gateway.registry.Lifecycle.RETIRED
-                                && m.getSuccessorModel() == null))
+                                && m.getSuccessorModel() == null,
+                        m.getCacheReadPer1k(), m.getCacheWritePer1k()))
                 .toList();
         return new ImportDocument(providerOut, modelOut);
     }

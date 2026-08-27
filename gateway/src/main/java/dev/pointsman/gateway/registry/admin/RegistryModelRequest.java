@@ -47,7 +47,16 @@ public record RegistryModelRequest(
         Instant retirementDate,
         String successorModel,
         String family,
-        boolean noSuccessorAck) {
+        boolean noSuccessorAck,
+        /** Declared prompt-cache READ rate per 1k tokens (V37 columns; the admin door was the
+         *  missing writer - direct SQL was the only way in while a 200k-token request ledgered
+         *  every cached token at the full input rate). Wire spelling per the documented digit
+         *  trap: {@code cache_read_per1k} (SNAKE_CASE does not split before digits) while the
+         *  DB column is {@code cache_read_per_1k}. Null = undeclared (the overstating fallback
+         *  prices cached tokens at the input rate and CachePricingObserver announces it). */
+        BigDecimal cacheReadPer1k,
+        /** Declared prompt-cache WRITE rate per 1k tokens - the read rate's twin. */
+        BigDecimal cacheWritePer1k) {
 
     /** Pre-V11 shape (existing callers/tests): ACTIVE lifecycle, no successor/family/ack. */
     public RegistryModelRequest(String providerName, String modelId, List<String> aliases,
@@ -57,7 +66,7 @@ public record RegistryModelRequest(
                                 List<String> tags) {
         this(providerName, modelId, aliases, inputPer1k, outputPer1k, contextWindow, maxOutput,
                 capabilities, fallbackModel, routingPatterns, enabled, deprecatedAt, tags,
-                null, null, null, null, false);
+                null, null, null, null, false, null, null);
     }
 
     /** The effective lifecycle: absent reads as ACTIVE (the column default). */

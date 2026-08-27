@@ -290,6 +290,8 @@ public class RegistryAdminService {
         row.setRetirementDate(req.retirementDate());
         row.setSuccessorModel(req.successorModel());
         row.setFamily(req.family());
+        row.setCacheReadPer1k(req.cacheReadPer1k());
+        row.setCacheWritePer1k(req.cacheWritePer1k());
         return row;
     }
 

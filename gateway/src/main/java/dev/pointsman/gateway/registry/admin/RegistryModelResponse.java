@@ -35,6 +35,11 @@ public record RegistryModelResponse(
         String family,
         Instant createdAt,
         Instant updatedAt,
+        /** Declared prompt-cache rates (null = undeclared: the overstating input-rate fallback
+         *  applies and CachePricingObserver announces it). Wire: cache_read_per1k - the digit
+         *  trap, same as input_per1k. */
+        BigDecimal cacheReadPer1k,
+        BigDecimal cacheWritePer1k,
         /** N-2a (Ruling S): the DERIVED successor-narrowing warnings — what this RETIRED model
          *  claimed that its successor lacks. Never stored; recomputed per read from the one
          *  {@link dev.pointsman.gateway.registry.SuccessorNarrowing} derivation, so it is identical
@@ -49,6 +54,7 @@ public record RegistryModelResponse(
                 m.getInputPer1k(), m.getOutputPer1k(), m.getContextWindow(), m.getMaxOutput(),
                 m.getCapabilities(), m.getFallbackModel(), m.isEnabled(),
                 m.getDeprecatedAt(), m.getTags(), m.getLifecycle(), m.getRetirementDate(),
-                m.getSuccessorModel(), m.getFamily(), m.getCreatedAt(), m.getUpdatedAt(), warnings);
+                m.getSuccessorModel(), m.getFamily(), m.getCreatedAt(), m.getUpdatedAt(),
+                m.getCacheReadPer1k(), m.getCacheWritePer1k(), warnings);
     }
 }
