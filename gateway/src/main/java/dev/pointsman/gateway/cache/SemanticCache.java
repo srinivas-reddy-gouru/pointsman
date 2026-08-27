@@ -168,9 +168,14 @@ public class SemanticCache {
      * thread runs the store; bounded and short-lived; an absent entry just embeds as before -
      * an optimisation, never a dependency.
      */
+    // Sized ABOVE CacheService's async store queue (default 1000): the store that consumes a
+    // memo entry drains from that queue, so under a miss burst up to queue-depth memos are
+    // pending at once - a memo smaller than the queue evicts entries before their stores run
+    // and the burst re-embeds, which is the exact concurrent-store scenario the memo exists
+    // for. Worst case on overflow is an extra embed, never a wrong answer.
     private final com.github.benmanes.caffeine.cache.Cache<String, List<float[]>> recentQueryVectors =
             com.github.benmanes.caffeine.cache.Caffeine.newBuilder()
-                    .maximumSize(512)
+                    .maximumSize(1_536)
                     .expireAfterWrite(Duration.ofMinutes(2))
                     .build();
 
