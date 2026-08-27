@@ -19,6 +19,17 @@ import java.util.Map;
 public interface VectorIndex {
 
     /**
+     * The FIXED vector width this index can store, or {@code -1} when it accepts any width
+     * (the in-memory index compares lengths per query). A fixed-schema backend (RediSearch)
+     * declares its width so {@code SemanticCache} can REFUSE a mismatched embedder at boot -
+     * failing per-operation instead would be a silently dead semantic tier.
+     */
+    default int dimension() {
+        return -1;
+    }
+
+
+    /**
      * Insert or replace the vector stored under {@code (namespace, id)}.
      *
      * @param ttl entry lifetime; expired entries must never be returned by {@link #query}

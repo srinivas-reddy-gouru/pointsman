@@ -823,6 +823,26 @@ class CacheServiceTest {
     }
 
     @Test
+    void aThrowingEmbedderFailsOpenAndSaysError() {
+        // M-HOSTED-FAIL-OPEN's request-path half (a regression guard on standing armor, not a
+        // red-first pin): a hosted embedder is a network call on the request path, so a dead or
+        // slow endpoint must cost one swallowed error - the request proceeds, the outcome says
+        // error, and repeated failures feed the L2 breaker. The cache is never load-bearing.
+        ContentEmbedder dead = new HashingTextEmbedder() {
+            @Override public float[] embed(dev.pointsman.gateway.cache.content.ContentPart part) {
+                throw new RuntimeException("embedding endpoint down");
+            }
+            @Override public String id() { return "dead-hosted"; }
+        };
+        CacheService svc = serviceWithEmbedder(dead, new InMemoryVectorIndex(),
+                new CaffeineResponseStore(10_000, Duration.ofHours(24)));
+
+        CacheResult r = svc.lookup(req("what is the capital of France"), "_anon", DEFAULT);
+        assertThat(r.hit()).isFalse();
+        assertThat(r.semantic()).isEqualTo(CacheResult.SemanticOutcome.ERROR);
+    }
+
+    @Test
     void theWindowSkipIsCounted() {
         // The fleet half of skip visibility: a deployment seeing hit rates fall on long traffic
         // finds reason="window" on the existing l2_skipped counter family (reason="tools" set

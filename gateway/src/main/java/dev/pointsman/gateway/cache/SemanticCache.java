@@ -77,6 +77,19 @@ public class SemanticCache {
         for (ContentEmbedder e : embedderBeans) {
             this.embedders.putIfAbsent(e.modality(), e);
         }
+        // M-DIM-GUARD: a fixed-schema index (RediSearch, DIM 384) cannot store another width;
+        // per-operation failure would be a silently dead semantic tier, so a mismatch refuses
+        // HERE, at boot, actionably. Embedders that have not derived a dimension yet (-1, e.g. a
+        // hosted embedder whose boot probe failed) are checked by the same per-op fail-open that
+        // covers every other transient - the guard fires on the knowable case.
+        for (ContentEmbedder e : embedders.values()) {
+            if (index.dimension() > 0 && e.dimension() > 0 && e.dimension() != index.dimension()) {
+                throw new IllegalStateException("embedder '" + e.id() + "' produces "
+                        + e.dimension() + "-d vectors but the vector index stores a fixed dimension of "
+                        + index.dimension() + " - these spaces cannot share an index. Use the "
+                        + "in-memory vector backend, or an embedder matching the index width.");
+            }
+        }
         this.index = index;
         this.responseStore = responseStore;
         this.verifier = verifier;

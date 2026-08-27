@@ -169,6 +169,47 @@ public class CacheBackendConfig {
         return embedder;
     }
 
+    /**
+     * Hosted embedding as an operator choice (fix 3): an OpenAI-compatible /v1/embeddings
+     * endpoint replaces local MiniLM - how an operator buys a longer real window. Requires
+     * base-url, model, and max-input-tokens (the DECLARED window this embedder reports to the
+     * skip guard; no embeddings API discloses it). The API key arrives by ENVIRONMENT VARIABLE
+     * NAME (api-key-env), never as a value in config - invariant #5. A failed boot probe never
+     * fails the boot: the cache must not be load-bearing, so the embedder starts not-ready
+     * (L2 misses, gauge 0) and re-probes lazily until the service answers.
+     */
+    @Bean
+    @ConditionalOnProperty(name = "pointsman.cache.embedder", havingValue = "hosted")
+    ContentEmbedder hostedTextEmbedder(
+            io.micrometer.core.instrument.MeterRegistry metrics,
+            @Value("${pointsman.cache.hosted.base-url:}") String baseUrl,
+            @Value("${pointsman.cache.hosted.model:}") String model,
+            @Value("${pointsman.cache.hosted.max-input-tokens:0}") int maxInputTokens,
+            @Value("${pointsman.cache.hosted.api-key-env:}") String apiKeyEnv,
+            @Value("${pointsman.cache.hosted.timeout-ms:2000}") int timeoutMs) {
+        if (!StringUtils.hasText(baseUrl) || !StringUtils.hasText(model)) {
+            throw new IllegalStateException("pointsman.cache.embedder=hosted requires "
+                    + "pointsman.cache.hosted.base-url and pointsman.cache.hosted.model");
+        }
+        String apiKey = StringUtils.hasText(apiKeyEnv) ? System.getenv(apiKeyEnv.trim()) : null;
+        if (StringUtils.hasText(apiKeyEnv) && !StringUtils.hasText(apiKey)) {
+            log.warn("hosted embedder: api-key-env '{}' is set but that environment variable is "
+                    + "empty - requests will go out unauthenticated", apiKeyEnv.trim());
+        }
+        dev.pointsman.gateway.cache.embed.HostedTextEmbedder embedder =
+                new dev.pointsman.gateway.cache.embed.HostedTextEmbedder(
+                        baseUrl.trim(), model.trim(), maxInputTokens, apiKey, timeoutMs);
+        try {
+            embedder.warmUp();
+        } catch (RuntimeException e) {
+            log.warn("hosted embedder probe failed at boot ({}): {} - starting NOT READY; the "
+                    + "semantic tier misses (gauge 0) and the embedder re-probes every 30s",
+                    embedder.id(), e.getMessage());
+        }
+        registerSemanticGauge(metrics, embedder);
+        return embedder;
+    }
+
     @Bean
     @ConditionalOnProperty(name = "pointsman.cache.embedder", havingValue = "hashing")
     ContentEmbedder hashingTextEmbedder(org.springframework.core.env.Environment env,
@@ -270,8 +311,8 @@ public class CacheBackendConfig {
                                       ContentEmbedder embedder) {
         io.micrometer.core.instrument.Gauge
                 .builder("gateway.cache.embedder.semantic",
-                        () -> embedder instanceof MiniLmTextEmbedder m && m.ready() ? 1 : 0)
-                .description("1 = semantic MiniLM embedder active and warmed; "
+                        () -> !(embedder instanceof HashingTextEmbedder) && embedder.ready() ? 1 : 0)
+                .description("1 = a semantic embedder (MiniLM or hosted) active and warmed; "
                         + "0 = lexical hashing (false-positive-prone) or model not yet warm")
                 .register(metrics);
     }

@@ -70,6 +70,12 @@ public class RedisVectorIndex implements VectorIndex {
 
     /** all-MiniLM-L6-v2 / hashing embedder width — both share 384-d, so the index is fixed. */
     static final int DIM = 384;
+
+    /** The schema width - fixed at index creation; SemanticCache refuses mismatched embedders. */
+    @Override
+    public int dimension() {
+        return DIM;
+    }
     static final String INDEX = "pointsman-cache-idx";
     static final String PREFIX = "pointsmancache:";
 
