@@ -19,6 +19,12 @@ public final class TestIds {
         return p;
     }
 
+    /** Arc G: a sibling provider-credential row needs its generated id set the same way a
+     *  provider row does - the composer reads it as the member's stable identity. */
+    public static void setId(Object entity, UUID id) {
+        set(entity, id);
+    }
+
     private static void set(Object entity, UUID id) {
         try {
             Field f = entity.getClass().getDeclaredField("id");

@@ -50,8 +50,11 @@ import java.util.concurrent.TimeUnit;
  * </ul>
  *
  * <h2>Keying and eviction</h2>
- * One entry per provider <em>name</em>, stamped with a <b>config fingerprint</b> (base_url,
- * credential_ref, quirks, extra_headers, timeout). A row change ⇒ new fingerprint ⇒ the next call
+ * One entry per <em>(provider, provider-credential)</em> pair since Arc G, stamped with a
+ * <b>config fingerprint</b> (base_url, that member's credential_ref, quirks, extra_headers,
+ * timeout). Keyed by provider NAME alone, two keys on one provider would fight over one slot and
+ * rebuild the client on every alternation, closing a live connection pool and building a fresh one
+ * per request - worse than having one key at all. A row change ⇒ new fingerprint ⇒ the next call
  * builds a fresh ChatModel and the old entry is <b>closed</b> (gracefully, off-thread — in-flight
  * requests finish, new ones use the new client). {@link #sweep} (registered as a
  * {@code ModelRegistry} swap listener) closes entries whose provider vanished or was disabled.
@@ -104,7 +107,7 @@ public class DynamicChatModelCache {
         this.observationConvention = observationConvention;
         this.evictions = metrics.counter("gateway.dynamic.chatmodel.evictions");
         Gauge.builder("gateway.dynamic.chatmodel.cached", entries::size)
-                .description("live dynamically-built ChatModels (one per provider row version)")
+                .description("live dynamically-built ChatModels (one per provider-credential row version)")
                 .register(metrics);
     }
 
@@ -116,30 +119,67 @@ public class DynamicChatModelCache {
         return ensureEntry(provider).chatModel();
     }
 
+    /** The ChatModel built from ONE pool member's key (Arc G). */
+    public OpenAiChatModel chatModelFor(RegistrySnapshot.ProviderEntry provider,
+                                        RegistrySnapshot.ProviderCredential credential) {
+        return ensureEntry(provider, credential).chatModel();
+    }
+
+    /**
+     * The cache key. The member's STABLE id, not its label - a label is operator-renameable and a
+     * rename must not silently orphan a live client and its connection pool.
+     */
+    private static String keyOf(RegistrySnapshot.ProviderEntry provider,
+                               RegistrySnapshot.ProviderCredential credential) {
+        return provider.name() + "#" + credential.id();
+    }
+
+
+
     /**
      * The live cache entry for this provider row — ChatModel plus its parsed {@link QuirkSet} —
      * built (and the predecessor closed) when the row's fingerprint changed. Package-private: the
      * generic adapter reads both; everyone else goes through {@link #chatModelFor}.
      */
     Entry ensureEntry(RegistrySnapshot.ProviderEntry provider) {
-        String fingerprint = fingerprintOf(provider);
-        Entry current = entries.get(provider.name());
+        // Arc G: the pre-pool call site. A pool of one resolves to that one member, so this is
+        // byte-identical to what it always did; a larger pool resolves to the FIRST member, which
+        // is the primary. Selecting BETWEEN members is phase 3's job and belongs to a component
+        // that can see cooldowns and headroom, not to a cache.
+        java.util.List<RegistrySnapshot.ProviderCredential> pool = provider.providerCredentials();
+        if (pool.isEmpty()) {
+            // A provider whose credential lives outside the registry (the code-backed vendors) or
+            // one with no credential_ref at all. Compose the pool-of-one the old key implied, so
+            // the failure surface stays resolveCredential's actionable message rather than an NPE.
+            return ensureEntry(provider, RegistrySnapshot.ProviderCredential.primary(
+                    null, provider.credentialRef(), provider.credentialPresent()));
+        }
+        return ensureEntry(provider, pool.get(0));
+    }
+
+    Entry ensureEntry(RegistrySnapshot.ProviderEntry provider,
+                      RegistrySnapshot.ProviderCredential credential) {
+        String fingerprint = fingerprintOf(provider, credential);
+        String key = keyOf(provider, credential);
+        Entry current = entries.get(key);
         if (current != null && current.fingerprint.equals(fingerprint)) {
             return current;
         }
         // Build/replace under the map's per-key lock; construction is pure object wiring (no IO).
-        Entry fresh = entries.compute(provider.name(), (name, existing) -> {
+        Entry fresh = entries.compute(key, (k, existing) -> {
             if (existing != null && existing.fingerprint.equals(fingerprint)) {
                 return existing;                        // another thread already rebuilt
             }
             if (existing == null && entries.size() >= MAX_ENTRIES) {
                 throw new IllegalStateException("dynamic ChatModel cache is at its bound ("
-                        + MAX_ENTRIES + ") - refusing to build for provider '" + name
-                        + "'. This many live providers is almost certainly a misconfiguration.");
+                        + MAX_ENTRIES + ") - refusing to build for '" + k
+                        + "'. Each entry owns an HTTP client and a connection pool, and the bound "
+                        + "counts (provider, credential) pairs since provider pools - this many "
+                        + "live pairs is almost certainly a misconfiguration.");
             }
-            Entry built = build(provider, fingerprint);
+            Entry built = build(provider, credential, fingerprint);
             if (existing != null) {
-                closeAsync(existing, "row change for provider '" + name + "'");
+                closeAsync(existing, "row change for '" + k + "'");
             }
             return built;
         });
@@ -155,13 +195,36 @@ public class DynamicChatModelCache {
         if (snapshot == null) {
             return;
         }
-        entries.forEach((name, entry) -> {
-            RegistrySnapshot.ProviderEntry provider = snapshot.providers().get(name);
-            boolean stale = provider == null || !provider.enabled()
-                    || !fingerprintOf(provider).equals(entry.fingerprint);
-            if (stale && entries.remove(name, entry)) {
-                closeAsync(entry, "snapshot sweep: provider '" + name + "' "
-                        + (provider == null ? "removed" : !provider.enabled() ? "disabled" : "changed"));
+        entries.forEach((key, entry) -> {
+            // Arc G: the key is provider#credentialId, so BOTH halves have to be looked up. Left
+            // as a bare providers().get(key) this would find nothing for every entry and close the
+            // whole cache on every snapshot swap - the sweep turning into a stampede.
+            int cut = key.lastIndexOf('#');
+            String providerName = cut < 0 ? key : key.substring(0, cut);
+            String credentialId = cut < 0 ? null : key.substring(cut + 1);
+            RegistrySnapshot.ProviderEntry provider = snapshot.providers().get(providerName);
+            RegistrySnapshot.ProviderCredential member = provider == null ? null
+                    : provider.providerCredentials().stream()
+                            .filter(c -> c.id() != null && c.id().toString().equals(credentialId))
+                            .findFirst().orElse(null);
+
+            String why;
+            if (provider == null) {
+                why = "provider removed";
+            } else if (!provider.enabled()) {
+                why = "provider disabled";
+            } else if (member == null && credentialId != null) {
+                // The member's row was deleted or the operator switched it off. Its client and
+                // connection pool are now unreachable by any future call, so close them here
+                // rather than leaving a pool held open by a credential nobody can select.
+                why = "credential removed";
+            } else if (!fingerprintOf(provider, member).equals(entry.fingerprint)) {
+                why = "config changed";
+            } else {
+                return;
+            }
+            if (entries.remove(key, entry)) {
+                closeAsync(entry, "snapshot sweep: '" + key + "' " + why);
             }
         });
     }
@@ -189,11 +252,12 @@ public class DynamicChatModelCache {
     private static final org.springframework.retry.support.RetryTemplate NO_INNER_RETRY =
             org.springframework.retry.support.RetryTemplate.builder().maxAttempts(1).build();
 
-    private Entry build(RegistrySnapshot.ProviderEntry provider, String fingerprint) {
+    private Entry build(RegistrySnapshot.ProviderEntry provider,
+                        RegistrySnapshot.ProviderCredential credential, String fingerprint) {
         // Quirks parse FIRST: a row with an unknown quirk key/value must refuse before any
         // infrastructure is built (closed-set contract — same failure surface as a bad credential).
         QuirkSet quirks = QuirkSet.parse(provider.quirks());
-        String apiKey = resolveCredential(provider);
+        String apiKey = resolveCredential(provider, credential);
         Duration timeout = Duration.ofMillis(provider.timeoutMs() != null ? provider.timeoutMs() : 60_000);
 
         // Sync path: OUR JDK HttpClient (AutoCloseable — the assertable release handle).
@@ -285,33 +349,53 @@ public class DynamicChatModelCache {
                 .build());
     }
 
-    /** {@code env:NAME} → the value, or an actionable failure — NEVER a silent null-key client. */
-    private static String resolveCredential(RegistrySnapshot.ProviderEntry provider) {
-        // ProviderEntry deliberately carries only credential PRESENCE; the ref itself comes back
-        // through quirks-free config — we re-read the env by convention: the snapshot recorded
-        // whether it resolves, and the build re-resolves the actual value.
-        String ref = provider.credentialRef();
+    /**
+     * {@code env:NAME} → the value, or an actionable failure — NEVER a silent null-key client.
+     *
+     * <p>Arc G: the ref comes from the POOL MEMBER rather than the provider row, and that is the
+     * only thing pools change here. The chain is otherwise identical - the snapshot records only
+     * PRESENCE, the value is re-read from the environment at build time and never stored, and an
+     * unresolvable ref refuses loudly. Pools must not weaken that, so a member's ref is validated
+     * by the same scheme check the primary's is.
+     */
+    private static String resolveCredential(RegistrySnapshot.ProviderEntry provider,
+                                            RegistrySnapshot.ProviderCredential credential) {
+        String ref = credential == null ? null : credential.ref();
+        String who = credential == null || credential.isPrimary()
+                ? "provider '" + provider.name() + "'"
+                : "provider '" + provider.name() + "' credential '" + credential.label() + "'";
         if (ref == null || ref.isBlank()) {
-            throw new IllegalStateException("provider '" + provider.name()
-                    + "' has no credential_ref - an OpenAI-compatible provider needs one (env:NAME)");
+            throw new IllegalStateException(who
+                    + " has no credential_ref - an OpenAI-compatible provider needs one (env:NAME)");
         }
         if (!ref.startsWith("env:")) {
-            throw new IllegalStateException("provider '" + provider.name()
-                    + "' credential_ref '" + ref + "' has an unsupported scheme - only env:NAME is "
+            throw new IllegalStateException(who
+                    + " credential_ref '" + ref + "' has an unsupported scheme - only env:NAME is "
                     + "implemented (encrypted DB storage is the deferred v2, design §12)");
         }
         String name = ref.substring(4);
         String value = System.getenv(name);
         if (value == null || value.isBlank()) {
-            throw new IllegalStateException("provider '" + provider.name() + "' credential env var '"
+            throw new IllegalStateException(who + " credential env var '"
                     + name + "' is not set - set it (a secret-management action) or disable the "
-                    + "provider. Refusing to build a client with no key.");
+                    + "credential. Refusing to build a client with no key.");
         }
         return value;
     }
 
+    /** The pre-pool fingerprint - the provider's own credential_ref. Kept because
+     *  {@link #sweep} and the admin probe both fingerprint a ROW rather than a member. */
     static String fingerprintOf(RegistrySnapshot.ProviderEntry p) {
-        return Integer.toHexString(Objects.hash(p.baseUrl(), p.credentialRef(), p.quirks(),
+        return fingerprintOf(p, RegistrySnapshot.ProviderCredential.primary(
+                null, p.credentialRef(), p.credentialPresent()));
+    }
+
+    /** Arc G: the member's ref is what the client is built from, so it is what the fingerprint
+     *  must stamp - two members of one provider differ in exactly this and nothing else. */
+    static String fingerprintOf(RegistrySnapshot.ProviderEntry p,
+                                RegistrySnapshot.ProviderCredential credential) {
+        return Integer.toHexString(Objects.hash(p.baseUrl(),
+                credential == null ? p.credentialRef() : credential.ref(), p.quirks(),
                 p.extraHeaders(), p.timeoutMs(), p.enabled()))
                 + Integer.toHexString(Objects.hash(p.name()));
     }
@@ -344,8 +428,22 @@ public class DynamicChatModelCache {
 
     // ── observability seams (tests + cross-package propagation proofs) ───────
 
+    /**
+     * The live entry for a provider, by NAME. Arc G keys entries by (provider, credential), so
+     * this returns the FIRST entry belonging to that provider - which for a pool of one is the
+     * only one, and is what every pre-pool caller means. A pool-aware caller passes the member.
+     */
     public Entry entryFor(String providerName) {
-        return entries.get(providerName);
+        return entries.entrySet().stream()
+                .filter(e -> e.getKey().equals(providerName)
+                        || e.getKey().startsWith(providerName + "#"))
+                .map(java.util.Map.Entry::getValue)
+                .findFirst().orElse(null);
+    }
+
+    /** The live entry for one pool member, or null. */
+    public Entry entryFor(String providerName, java.util.UUID credentialId) {
+        return entries.get(providerName + "#" + credentialId);
     }
 
     int size() {

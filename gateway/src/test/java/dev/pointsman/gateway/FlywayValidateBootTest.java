@@ -123,7 +123,9 @@ class FlywayValidateBootTest {
                 "38",   // V38 policy_value (Arc B: tree-scoped policy storage, INTERSECT only, nothing reads it)
                 "39",   // V39 allow-lists project into policy_value (Arc D step 1; user level deliberately absent)
                 "40",   // V40 decision_log.served_arm (the reward's arm gets its own column; action stays the pick)
-                "41"    // V41 drops models.routing_patterns (retired: validated, stored, and run by nothing)
+                "41",   // V41 drops models.routing_patterns (retired: validated, stored, and run by nothing)
+                "42"    // V42 provider_credentials (Arc G: sibling OUTBOUND keys; siblings only,
+                        //     the primary stays on providers.credential_ref)
         );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.

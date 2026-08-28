@@ -65,11 +65,73 @@ public record RegistrySnapshot(
             Integer timeoutMs,
             boolean enabled,
             String credentialRef,
-            boolean credentialPresent) {
+            boolean credentialPresent,
+            java.util.List<ProviderCredential> providerCredentials) {
+
+        /** Pre-Arc-G shape: one credential, composed into a pool of one. Every call site that
+         *  predates provider pools keeps working and keeps meaning exactly what it meant. */
+        public ProviderEntry(String name, String adapterType, String baseUrl,
+                             Map<String, Object> quirks, Map<String, Object> extraHeaders,
+                             Integer timeoutMs, boolean enabled, String credentialRef,
+                             boolean credentialPresent) {
+            this(name, adapterType, baseUrl, quirks, extraHeaders, timeoutMs, enabled,
+                    credentialRef, credentialPresent,
+                    java.util.List.of(ProviderCredential.primary(null, credentialRef, credentialPresent)));
+        }
 
         public ProviderEntry {
             quirks = quirks == null ? Map.of() : Map.copyOf(quirks);
             extraHeaders = extraHeaders == null ? Map.of() : Map.copyOf(extraHeaders);
+            providerCredentials = providerCredentials == null
+                    ? java.util.List.of() : java.util.List.copyOf(providerCredentials);
+        }
+
+        /** The pool members that could actually serve a call right now: enabled, and with their
+         *  {@code env:NAME} present. An empty result means this provider has no usable key - the
+         *  same condition that makes {@code credentialPresent} false today, generalised. */
+        public java.util.List<ProviderCredential> livePoolMembers() {
+            return providerCredentials.stream()
+                    .filter(c -> c.enabled() && c.present())
+                    .toList();
+        }
+    }
+
+    /**
+     * One OUTBOUND provider key inside a provider's pool (Arc G).
+     *
+     * <p><b>Underneath the arm, never part of it.</b> An arm is {@code provider:model} and the
+     * bandit's posterior is a belief about what that MODEL does to answers; two keys on the same
+     * account return identical completions and differ only in how much traffic they will accept.
+     * That is capacity, and capacity is already exempt from the reward at one chokepoint
+     * ({@code ProviderCallOutcome.penalizesArm}: RateLimited and ProviderBillingExhausted among
+     * them). Nothing that selects between these members may reach the reward.
+     *
+     * @param id      STABLE identity for logs, metrics tags and cost attribution. For the primary
+     *                this is the provider's own row id, because the primary has no row of its own
+     *                yet; for a sibling it is that row's id. Never the secret, and never the label,
+     *                which an operator may rename while historical rows must keep their referent.
+     * @param label   operator-facing name, unique within the provider
+     * @param ref     {@code env:NAME} - a reference, resolved through the same chain as the
+     *                primary's, never a secret
+     * @param present whether {@code ref} resolved when this snapshot was built
+     * @param enabled whether the operator has this member switched on
+     */
+    public record ProviderCredential(java.util.UUID id, String label, String ref,
+                                     boolean present, boolean enabled) {
+
+        /** The label the primary always carries, so a pool of one reads the same everywhere. */
+        public static final String PRIMARY_LABEL = "primary";
+
+        /** The member composed from {@code providers.credential_ref} - the key every provider
+         *  already had before pools existed. */
+        public static ProviderCredential primary(java.util.UUID providerId, String ref,
+                                                 boolean present) {
+            return new ProviderCredential(providerId, PRIMARY_LABEL, ref, present, true);
+        }
+
+        /** True for the member that came from the providers row rather than its own. */
+        public boolean isPrimary() {
+            return PRIMARY_LABEL.equals(label);
         }
     }
 

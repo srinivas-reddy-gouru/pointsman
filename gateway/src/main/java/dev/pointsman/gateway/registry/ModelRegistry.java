@@ -51,9 +51,20 @@ public class ModelRegistry {
     private final RegistryProviderRepository providers;
     private final RegistryVersionRepository versions;
     private final RegistrySeed seed;
+    /** Arc G: sibling outbound keys. OPTIONAL so every fixture that predates provider pools
+     *  constructs this registry unchanged and composes pools of exactly one. */
+    private dev.pointsman.gateway.registry.admin.RegistryProviderCredentialRepository providerCredentials;
 
     /** G-8: rows whose capability JSONB failed to parse — loaded as CapabilityVector.NONE. */
     private final io.micrometer.core.instrument.Counter capabilityDrift;
+
+    /** Arc G: setter-injected like the other optional collaborators, so the pre-pool
+     *  constructor stays the one every fixture calls. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setProviderCredentials(
+            dev.pointsman.gateway.registry.admin.RegistryProviderCredentialRepository repo) {
+        this.providerCredentials = repo;
+    }
 
     public ModelRegistry(RegistryModelRepository models, RegistryProviderRepository providers,
                          RegistryVersionRepository versions, RegistrySeed seed, MeterRegistry metrics) {
@@ -172,12 +183,18 @@ public class ModelRegistry {
                                    long version) {
         Map<java.util.UUID, RegistryProvider> providersById = new HashMap<>();
         Map<String, RegistrySnapshot.ProviderEntry> providerEntries = new HashMap<>();
+        // Arc G: one read for every sibling key, grouped by provider. The table is operator-sized
+        // (a handful of rows per vendor), so a whole-table read per reload beats N queries and
+        // matches how models and providers are already loaded.
+        Map<java.util.UUID, java.util.List<dev.pointsman.gateway.registry.admin.RegistryProviderCredential>>
+                siblingsByProvider = loadSiblings();
         for (RegistryProvider p : providerRows) {
             providersById.put(p.getId(), p);
             providerEntries.put(p.getName(), new RegistrySnapshot.ProviderEntry(
                     p.getName(), p.getAdapterType(), p.getBaseUrl(), p.getQuirks(), p.getExtraHeaders(),
                     p.getTimeoutMs(), p.isEnabled(), p.getCredentialRef(),
-                    credentialResolves(p.getCredentialRef())));
+                    credentialResolves(p.getCredentialRef()),
+                    composePool(p, siblingsByProvider.getOrDefault(p.getId(), java.util.List.of()))));
         }
 
         Map<String, RegistrySnapshot.ModelEntry> byId = new HashMap<>();
@@ -226,6 +243,53 @@ public class ModelRegistry {
         }
         return new RegistrySnapshot(version, byId, aliasMap, seed.providerFallbacks(),
                 providerEntries);
+    }
+
+    /** Every sibling key, grouped by provider. Empty when the repository is absent (a fixture
+     *  that predates provider pools) - which composes pools of exactly one, today's behaviour. */
+    private Map<java.util.UUID, java.util.List<dev.pointsman.gateway.registry.admin.RegistryProviderCredential>>
+            loadSiblings() {
+        if (providerCredentials == null) {
+            return Map.of();
+        }
+        return providerCredentials.findAll().stream()
+                .collect(java.util.stream.Collectors.groupingBy(
+                        dev.pointsman.gateway.registry.admin.RegistryProviderCredential::getProviderId));
+    }
+
+    /**
+     * Arc G: the provider's outbound key pool, primary first.
+     *
+     * <p>The PRIMARY is composed from {@code providers.credential_ref} rather than read from
+     * {@code provider_credentials}, because that column is still what the admin door, the config
+     * import round-trip and the seed file write. Composing it here is what makes a provider with
+     * no sibling rows yield exactly the pool it had before pools existed - identical by
+     * construction, with no backfill to drift and no second copy of the same fact. It carries the
+     * PROVIDER's id as its stable identity, since it has no row of its own to take one from.
+     *
+     * <p>A provider with no {@code credential_ref} at all (the three code-backed vendors, whose
+     * key is a Spring AI property rather than a row) contributes NO primary member. That is
+     * honest rather than convenient: a code-backed provider genuinely cannot express a pool, which
+     * is the second instance of the filed finding that a code-backed provider cannot be quirked,
+     * and the fix for both is the same registry-row migration.
+     */
+    private static java.util.List<RegistrySnapshot.ProviderCredential> composePool(
+            RegistryProvider p,
+            java.util.List<dev.pointsman.gateway.registry.admin.RegistryProviderCredential> siblings) {
+        java.util.List<RegistrySnapshot.ProviderCredential> pool = new java.util.ArrayList<>();
+        if (p.getCredentialRef() != null && !p.getCredentialRef().isBlank()) {
+            pool.add(RegistrySnapshot.ProviderCredential.primary(
+                    p.getId(), p.getCredentialRef(), credentialResolves(p.getCredentialRef())));
+        }
+        siblings.stream()
+                // Deterministic order: selection must not depend on how the database felt about
+                // returning rows, or a round-robin tiebreak would silently vary per reload.
+                .sorted(java.util.Comparator.comparing(
+                        dev.pointsman.gateway.registry.admin.RegistryProviderCredential::getLabel))
+                .forEach(c -> pool.add(new RegistrySnapshot.ProviderCredential(
+                        c.getId(), c.getLabel(), c.getCredentialRef(),
+                        credentialResolves(c.getCredentialRef()), c.isEnabled())));
+        return java.util.List.copyOf(pool);
     }
 
     /** Whether an {@code env:NAME} credential reference resolves RIGHT NOW — presence only, never the value. */
