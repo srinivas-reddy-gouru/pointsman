@@ -7,6 +7,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 class TaskTypeClassifierTest {
 
@@ -137,15 +138,59 @@ class TaskTypeClassifierTest {
     }
 
     @Test
-    void theHintVocabularyIsTheClassifierFourPlusReasoning() {
-        // "reasoning" is hint-only: no regex can see "this needs thinking", and the measured
-        // per-task split (GSM8K parity at a fraction of the cost, MMLU 10 points apart) is a
-        // reasoning split the four content categories cannot name. The classifier itself must
-        // never emit it - hint-only means hint-only.
+    void theHintVocabularyIsTheClassifierFourPlusTwoHintOnlyValues() {
+        // Two values the classifier NEVER emits, both because no regex can see the property they
+        // name. "reasoning": the measured GSM8K split (parity at a fraction of the cost) is a
+        // reasoning split the four content categories cannot name. "knowledge": added when the
+        // offline replay showed MMLU and HellaSwag ranking two arms in OPPOSITE orders while
+        // sharing the "chat" key, so the blended posterior reported neither.
         assertThat(TaskTypeClassifier.HINT_VOCABULARY)
-                .containsExactlyInAnyOrder("code", "summarize", "extract", "chat", "reasoning");
+                .containsExactlyInAnyOrder("code", "summarize", "extract", "chat",
+                        "reasoning", "knowledge");
         assertThat(TaskTypeClassifier.classify(List.of(
                 new ChatMessage("user", "Prove that the square root of 2 is irrational"))))
                 .isNotEqualTo("reasoning");
+        assertThat(TaskTypeClassifier.classify(List.of(
+                new ChatMessage("user", "Which of the following is the capital of Australia?"))))
+                .isNotEqualTo("knowledge");
+    }
+
+    /**
+     * M-KNOWLEDGE-ACCEPTED. The behaviour change: a caller can now key broad factual recall
+     * separately from generic continuation. Before this value existed the header 400'd, which is
+     * why the split could not be expressed at all - the reason the MMLU/HellaSwag merge in
+     * {@code corpus/run.py} was not a lazy choice but the only one the vocabulary allowed.
+     */
+    @Test
+    void M_KNOWLEDGE_ACCEPTED_broadFactualRecallCanBeKeyedSeparately() {
+        assertThat(TaskTypeClassifier.parseHint("knowledge")).isEqualTo("knowledge");
+        assertThat(TaskTypeClassifier.parseHint("  Knowledge ")).isEqualTo("knowledge");
+        assertThat(TaskTypeClassifier.parseHint("KNOWLEDGE")).isEqualTo("knowledge");
+    }
+
+    /**
+     * M-MENU-MATCHES-VOCABULARY. The accepted set and the 400's menu are two lists that have to
+     * agree, and nothing made them. Adding a value is exactly when they drift: add to the set and
+     * forget the menu, and a caller sent a legal value gets a refusal whose menu omits it - an
+     * announcement that is false about the door it is standing in front of. Structural, so it
+     * catches the NEXT value too rather than only this one.
+     */
+    @Test
+    void M_MENU_MATCHES_VOCABULARY_theRefusalListsEveryValueTheDoorAccepts() {
+        String menu = catchThrowableOfType(
+                () -> TaskTypeClassifier.parseHint("no-such-task"),
+                dev.pointsman.gateway.exception.InvalidRouteDirectiveException.class).getMessage();
+
+        assertThat(TaskTypeClassifier.HINT_VOCABULARY)
+                .allSatisfy(value -> assertThat(menu)
+                        .as("the 400 menu must name every accepted value")
+                        .contains(value));
+        // …and the other direction: the menu must not advertise a value the door refuses.
+        for (String advertised : menu.substring(menu.indexOf("one of: ") + 8)
+                .replace(".", "").trim().split("\\|")) {
+            assertThat(TaskTypeClassifier.parseHint(advertised))
+                    .as("the menu advertises '%s', so the door must accept it", advertised)
+                    .isEqualTo(advertised);
+        }
     }
 }

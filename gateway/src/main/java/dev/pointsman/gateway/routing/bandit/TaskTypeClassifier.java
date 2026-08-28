@@ -43,10 +43,26 @@ public final class TaskTypeClassifier {
 
     /**
      * The CLOSED task-type vocabulary the {@code X-Task-Type} hint accepts: the classifier's four
-     * plus {@code reasoning}, which the classifier never emits (no regex can see "this needs
-     * thinking") and exists precisely because the measured per-task split the bandit should learn
-     * - one model matching a frontier model on GSM8K at a fraction of the cost while trailing it
-     * badly on MMLU - is a reasoning split the four content categories cannot name.
+     * plus TWO hint-only values, both added because a measured split existed that the four
+     * content categories could not name and no regex could ever see.
+     *
+     * <p>{@code reasoning} - one model matching a frontier model on GSM8K at a fraction of the
+     * cost while trailing it badly on MMLU. No regex can see "this needs thinking".
+     *
+     * <p>{@code knowledge} - BROAD FACTUAL RECALL, answering from what the model already knows:
+     * closed-book subject questions, domain lookups, "which of these is true of X". Added
+     * 2026-08-27 because the offline replay found MMLU and HellaSwag ranking two arms in
+     * OPPOSITE orders (grok leads MMLU by 10 points over claude; claude leads HellaSwag by 2.7
+     * over grok) while sharing the {@code chat} key, so the blended posterior reported neither
+     * and the arm that was merely good at both and cheap won the average. The vocabulary could
+     * not express the distinction the traffic contained, which is the only reason to grow it.
+     *
+     * <p><b>HellaSwag deliberately does NOT get a value.</b> Commonsense continuation - pick the
+     * plausible next event - is generic plausible-continuation work, and {@code chat} is exactly
+     * the catch-all for that. One new value splits the two suites, which is the whole
+     * requirement; a second would be a value per benchmark, and this set is closed precisely so
+     * that cannot happen. The test to apply to the next candidate is the one applied here: does
+     * it name a KIND OF WORK a gateway sees, or a dataset someone benchmarked?
      *
      * <p>CLOSED because the value becomes the bandit sampling-key suffix, and the learner
      * materializes state per key: {@code ThompsonRegistry} creates a sampler for any unseen key
@@ -55,8 +71,15 @@ public final class TaskTypeClassifier {
      * vocabulary would hand callers control of that cardinality - unbounded learner memory,
      * store rows, and parameter-payload growth on a 10s poll. Growing this set is a code change,
      * the same contract as the quirk set.
+     *
+     * <p>Two lists have to agree: this set and the 400's menu in
+     * {@code InvalidRouteDirectiveException.taskType}. M-MENU-MATCHES-VOCABULARY walks them
+     * against each other in both directions, because adding a value is exactly when they drift
+     * and a refusal whose menu omits a legal value is an announcement that is false about the
+     * door it stands in front of.
      */
-    static final Set<String> HINT_VOCABULARY = Set.of("code", "summarize", "extract", "chat", "reasoning");
+    static final Set<String> HINT_VOCABULARY = Set.of("code", "summarize", "extract", "chat",
+            "reasoning", "knowledge");
 
     /**
      * Parses the {@code X-Task-Type} header: null/blank means no hint (the classifier decides),
