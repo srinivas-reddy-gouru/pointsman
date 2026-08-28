@@ -99,6 +99,18 @@ export function OverlayLegend({ arms }: { arms: ArmBelief[] }) {
                 current favorite
               </span>
             )}
+            {/* An arm warm-started from offline data says so. "Favoured because we watched it
+                work" and "favoured because someone seeded it" are different facts, and only the
+                first is a statement about this deployment's traffic. Silent at 0, which is most
+                arms. */}
+            {a.seeded_observations > 0 && (
+              <span
+                className="rounded-full border border-hairline px-1.5 py-0.5 text-[10px] text-ink-faint"
+                title={`${fmt(a.seeded_observations)} of this belief is an offline prior; at least ${fmt(a.live_observations)} is your traffic`}
+              >
+                seeded {fmt(a.seeded_observations)}
+              </span>
+            )}
           </span>
         );
       })}

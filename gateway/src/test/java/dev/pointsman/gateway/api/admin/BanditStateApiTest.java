@@ -79,7 +79,40 @@ class BanditStateApiTest {
         Map<String, Map<String, LinTSSampling.Arm>> lints = Map.of(
                 orgA + ":extract", Map.of("gpt-4o", arm),
                 orgB + ":summarize", Map.of("gpt-4o", arm));
-        return new BanditParameters(412L, keys, System.currentTimeMillis(), lints);
+        // orgA:code's leader carries an R7 offline prior worth 10 pseudo-observations; every
+        // other arm is pure traffic. The surface has to be able to tell them apart.
+        Map<String, Map<String, Double>> seeded = Map.of(
+                orgA + ":code", Map.of("claude-sonnet-4-6", 10.0));
+        return new BanditParameters(412L, keys, System.currentTimeMillis(), lints, seeded);
+    }
+
+    // ── M-SEED-DISCLOSED ───────────────────────────────────────────────────────────
+
+    @org.junit.jupiter.api.Test
+    @DisplayName("M-SEED-DISCLOSED: a warm-started arm's belief is decomposed into offline prior "
+            + "and live traffic - an unseeded arm reads zero, never blank")
+    void aWarmStartedArmDeclaresHowMuchOfItsBeliefIsOffline() {
+        var body = get("admin", "/admin/bandit/state?org=" + orgA).getBody();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> workloads = (List<Map<String, Object>>) body.get("workloads");
+        Map<String, Object> code = workloads.stream()
+                .filter(w -> (orgA + ":code").equals(w.get("sampling_key")))
+                .findFirst().orElseThrow();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> arms = (List<Map<String, Object>>) code.get("arms");
+
+        Map<String, Object> seededArm = arms.stream()
+                .filter(a -> "claude-sonnet-4-6".equals(a.get("arm"))).findFirst().orElseThrow();
+        Map<String, Object> liveOnly = arms.stream()
+                .filter(a -> "gpt-4o".equals(a.get("arm"))).findFirst().orElseThrow();
+
+        // Beta(31,8): 37 observations of evidence, of which 10 came from a bake-off.
+        assertThat(((Number) seededArm.get("seeded_observations")).doubleValue()).isEqualTo(10.0);
+        assertThat(((Number) seededArm.get("live_observations")).doubleValue()).isEqualTo(27.0);
+        // Beta(7,13): 18 observations, all of them traffic. Zero, present, never absent - the
+        // same "an unseeded arm SAYS it is unseeded" posture as the three fetched states above.
+        assertThat(((Number) liveOnly.get("seeded_observations")).doubleValue()).isEqualTo(0.0);
+        assertThat(((Number) liveOnly.get("live_observations")).doubleValue()).isEqualTo(18.0);
     }
 
     // ── M-CROSS-ORG-ISOLATION ──────────────────────────────────────────────────────

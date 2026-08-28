@@ -38,8 +38,8 @@ function base(over: Partial<BeliefStateData>): BeliefStateData {
       sampling_key: "org-a:code", tenant: "org-a", task_type: "code",
       reward_composition: "additive",
       arms: [
-        { arm: "claude-sonnet-4-6", alpha: 31, beta: 8, mean: 31 / 39 },
-        { arm: "gpt-4o", alpha: 7, beta: 13, mean: 7 / 20 },
+        { arm: "claude-sonnet-4-6", alpha: 31, beta: 8, mean: 31 / 39, seeded_observations: 0, live_observations: 37 },
+        { arm: "gpt-4o", alpha: 7, beta: 13, mean: 7 / 20, seeded_observations: 0, live_observations: 18 },
       ],
     }],
     ...over,
@@ -159,14 +159,37 @@ describe("reward composition disclosure", () => {
       workloads: [
         { sampling_key: "org-a:code", tenant: "org-a", task_type: "code",
           reward_composition: "additive",
-          arms: [{ arm: "gpt-4o", alpha: 9, beta: 3, mean: 0.75 }] },
+          arms: [{ arm: "gpt-4o", alpha: 9, beta: 3, mean: 0.75, seeded_observations: 0, live_observations: 10 }] },
         { sampling_key: "org-a:code|rc=rate", tenant: "org-a", task_type: "code",
           reward_composition: "rate",
-          arms: [{ arm: "gpt-4o", alpha: 4, beta: 7, mean: 4 / 11 }] },
+          arms: [{ arm: "gpt-4o", alpha: 4, beta: 7, mean: 4 / 11, seeded_observations: 0, live_observations: 9 }] },
       ],
     }));
     renderPage();
     expect(await screen.findByText("reward: rate")).toBeInTheDocument();
     expect(screen.queryByText("reward: additive")).not.toBeInTheDocument();
+  });
+});
+
+describe("warm-start disclosure", () => {
+  // A belief you cannot decompose is a belief an operator cannot argue with. An arm carrying an
+  // offline prior says how much of it is offline; an arm that is pure traffic stays silent, so
+  // the badge means something when it appears.
+  it("badges an arm warm-started from offline data, and leaves untouched arms alone", async () => {
+    stateMock.mockResolvedValue(base({
+      workloads: [{
+        sampling_key: "org-a:mmlu", tenant: "org-a", task_type: "mmlu",
+        reward_composition: "additive",
+        arms: [
+          { arm: "grok-4.3", alpha: 10.3, beta: 1.7, mean: 10.3 / 12,
+            seeded_observations: 10, live_observations: 0 },
+          { arm: "gpt-4o", alpha: 7, beta: 13, mean: 7 / 20,
+            seeded_observations: 0, live_observations: 18 },
+        ],
+      }],
+    }));
+    renderPage();
+    expect(await screen.findByText("seeded 10")).toBeInTheDocument();
+    expect(screen.queryByText("seeded 0")).not.toBeInTheDocument();
   });
 });

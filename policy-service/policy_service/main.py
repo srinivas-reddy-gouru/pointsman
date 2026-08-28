@@ -22,6 +22,8 @@ from .schemas import (
     HealthResponse,
     ParametersResponse,
     RewardRequest,
+    SeedRequest,
+    SeedResponse,
 )
 
 logger = logging.getLogger(__name__)
@@ -125,6 +127,28 @@ async def parameters() -> ParametersResponse:
     if thompson_registry is None:
         raise HTTPException(status_code=503, detail="Thompson registry not initialized")
     return ParametersResponse.model_validate(thompson_registry.parameters_doc())
+
+
+@app.post("/policy/seed", response_model=SeedResponse)
+async def seed(req: SeedRequest) -> SeedResponse:
+    """R7 warm start: replace Beta(1,1) cold-start priors with offline measurements.
+
+    Deliberately an ENDPOINT and not a startup step. An operator decides to seed, with what data,
+    at what strength, and the log line and the response say what happened - a service that
+    silently pre-loaded beliefs from a file at boot would be a service whose routing nobody could
+    explain, and the explanation is most of what this endpoint is for.
+
+    Arms that already carry live evidence are REFUSED and listed, not overwritten. The prior's
+    strength is an equivalent-observation count and its default is ruled at ThompsonRegistry.seed.
+    """
+    if thompson_registry is None:
+        raise HTTPException(status_code=503, detail="Thompson registry not initialized")
+    try:
+        result = thompson_registry.seed(req.keys, strength=req.strength,
+                                        source=req.source, force=req.force)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return SeedResponse.model_validate(result)
 
 
 @app.post("/policy/reward", status_code=202)

@@ -105,7 +105,7 @@ public class BanditStateController {
             if (prefix != null && !samplingKey.startsWith(prefix)) {
                 return;
             }
-            workloads.add(toWorkload(samplingKey, arms));
+            workloads.add(toWorkload(samplingKey, arms, params));
         });
         workloads.sort(Comparator.comparing(Workload::samplingKey));
 
@@ -132,14 +132,19 @@ public class BanditStateController {
     }
 
     /** Split the sampling key back into its parts through the construction's own seam. */
-    private static Workload toWorkload(String samplingKey, Map<String, Beta> arms) {
+    private static Workload toWorkload(String samplingKey, Map<String, Beta> arms,
+                                       BanditParameters params) {
         SamplingKey parsed = SamplingKey.parse(samplingKey);
         String tenant = parsed.tenant();
         String taskType = parsed.taskType() == null ? samplingKey : parsed.taskType();
 
         List<ArmBelief> beliefs = arms.entrySet().stream()
-                .map(e -> new ArmBelief(e.getKey(), e.getValue().alpha(), e.getValue().beta(),
-                        mean(e.getValue())))
+                .map(e -> {
+                    double seeded = params.seededFor(samplingKey, e.getKey());
+                    double evidence = e.getValue().alpha() + e.getValue().beta() - 2.0;
+                    return new ArmBelief(e.getKey(), e.getValue().alpha(), e.getValue().beta(),
+                            mean(e.getValue()), seeded, Math.max(0.0, evidence - seeded));
+                })
                 .sorted(Comparator.comparingDouble(ArmBelief::mean).reversed())
                 .toList();
         return new Workload(samplingKey, tenant, taskType, parsed.compositionLabel(), beliefs);
@@ -168,8 +173,19 @@ public class BanditStateController {
      * predicate computed from these numbers — including the one this surface's own consumers use —
      * reads "converged" sooner for rating workloads. The ranking is unaffected; the tightness is
      * not. Documented at {@code ThompsonSampler.update}, where the trade was taken.
+     *
+     * <p><b>And since R7 some of it may not be traffic at all.</b> A warm-started arm carries an
+     * OFFLINE PRIOR - a bake-off measurement worth N pseudo-observations - inside the same
+     * alpha+beta. That is why {@code seeded_observations} and {@code live_observations} are here:
+     * without them an operator cannot tell "this arm is favoured because we watched it work"
+     * from "this arm is favoured because someone seeded it", and those are different facts that
+     * warrant different actions. {@code live_observations} is a FLOOR rather than an exact count,
+     * for the same reason the paragraph above gives - a weighted late signal counts as several -
+     * so read it as "at least this much of this belief is your traffic".
      */
-    public record ArmBelief(String arm, double alpha, double beta, double mean) { }
+    public record ArmBelief(String arm, double alpha, double beta, double mean,
+                           @JsonProperty("seeded_observations") double seededObservations,
+                           @JsonProperty("live_observations") double liveObservations) { }
 
     /**
      * One sampling key = one workload (tenant x task type x reward composition), arms ranked by

@@ -31,7 +31,7 @@ def test_self_describing_update_moves_the_named_arms_posterior(tmp_path) -> None
     doc = r.parameters_doc()
     arm = doc["keys"]["tenant-1:code"]["arms"]["openai:gpt-4o-mini"]
     # Beta(1,1) prior + one success + one failure → integer counts (exact conjugacy).
-    assert arm == {"alpha": 2.0, "beta": 2.0}
+    assert arm == {"alpha": 2.0, "beta": 2.0, "seeded": 0.0}
     assert doc["sampler"] == "thompson"
 
 
@@ -52,7 +52,7 @@ def test_posteriors_survive_a_restart_via_the_store(tmp_path) -> None:
 
     r2 = ThompsonRegistry(BanditStore(db))   # fresh instance, same SQLite file
     arm = r2.parameters_doc()["keys"]["t:code"]["arms"]["arm-x"]
-    assert arm == {"alpha": 2.0, "beta": 1.0}
+    assert arm == {"alpha": 2.0, "beta": 1.0, "seeded": 0.0}
 
 
 def test_reward_endpoint_routes_self_describing_to_thompson(tmp_path, monkeypatch) -> None:
@@ -67,7 +67,7 @@ def test_reward_endpoint_routes_self_describing_to_thompson(tmp_path, monkeypatc
 
     assert resp.status_code == 202
     arms = thompson.parameters_doc()["keys"]["tenant-9:chat"]["arms"]
-    assert arms["openai:gpt-4o-mini"] == {"alpha": 2.0, "beta": 1.0}
+    assert arms["openai:gpt-4o-mini"] == {"alpha": 2.0, "beta": 1.0, "seeded": 0.0}
 
 
 def test_provenance_is_recorded_and_survives_restart_without_changing_the_math(tmp_path) -> None:
@@ -79,12 +79,12 @@ def test_provenance_is_recorded_and_survives_restart_without_changing_the_math(t
 
     # The posterior update is IDENTICAL regardless of provenance (three reward=1.0 updates)…
     arm = r1.parameters_doc()["keys"]["t:chat"]["arms"]["arm-x"]
-    assert arm == {"alpha": 4.0, "beta": 1.0}
+    assert arm == {"alpha": 4.0, "beta": 1.0, "seeded": 0.0}
 
     # …but the blind-period share is recorded per arm and survives a restart, so a future
     # policy can down-weight/exclude it without a schema change.
     store2 = BanditStore(db)
-    assert store2.load_all()["t:chat"]["arm-x"] == (4.0, 1.0, 3, 2)
+    assert store2.load_all()["t:chat"]["arm-x"] == (4.0, 1.0, 3, 2, 0.0)   # +R7 seeded share
 
 
 def test_reward_endpoint_passes_provenance_through(tmp_path, monkeypatch) -> None:
@@ -111,4 +111,4 @@ def test_parameters_endpoint_publishes_the_document(tmp_path, monkeypatch) -> No
 
     assert doc["sampler"] == "thompson"
     assert doc["version"] >= 1
-    assert doc["keys"]["t1:code"]["arms"]["arm-a"] == {"alpha": 2.0, "beta": 1.0}
+    assert doc["keys"]["t1:code"]["arms"]["arm-a"] == {"alpha": 2.0, "beta": 1.0, "seeded": 0.0}

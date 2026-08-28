@@ -60,6 +60,11 @@ class RewardRequest(BaseModel):
 class ArmPosterior(BaseModel):
     alpha: float
     beta: float
+    # R7: how much of alpha+beta is an OFFLINE prior rather than observed traffic. Additive on
+    # the wire (an older gateway ignores it, exactly as it ignores change_points below), and it
+    # exists so a belief can be DECOMPOSED on a surface: "10 observations of a bake-off and 4 of
+    # your traffic" is an explanation, "alpha=8.2 beta=6.8" is not.
+    seeded: float = 0.0
 
 
 class KeyPosteriors(BaseModel):
@@ -85,6 +90,34 @@ class ParametersResponse(BaseModel):
     # R4: change-point detections since learner start (monitoring; additive — the gateway
     # tolerates unknown fields and ignores this one).
     change_points: int = 0
+
+
+class SeedRequest(BaseModel):
+    """Warm-start posteriors from offline measurements (R7). An EXPLICIT operator action.
+
+    ``keys`` maps a FULLY COMPOSED sampling key ("{tenant}:{task_type}", plus "|rc={composition}"
+    when the gateway runs a non-default reward composition) to {arm: prior mean reward in [0,1]}.
+    The key is given whole rather than as parts because the caller has to know which partition it
+    is seeding: a prior computed under one reward composition is not a prior for another, and
+    naming the key makes that a decision instead of an accident.
+    """
+    keys: dict[str, dict[str, float]]
+    # None means the service default (10 - the ruling is at ThompsonRegistry.seed).
+    strength: float | None = Field(default=None, gt=0.0, le=1000.0)
+    # Where these numbers came from. REQUIRED, and free text on purpose: it is written to the
+    # log line that will one day be the only record of why an arm started where it did.
+    source: str = Field(min_length=1, max_length=200)
+    # Overwrite arms that already carry live evidence. Off by default because overwriting learned
+    # belief with offline data is the one thing an operator running this would not expect.
+    force: bool = False
+
+
+class SeedResponse(BaseModel):
+    strength: float
+    source: str
+    seeded: list[dict[str, object]]
+    refused: list[dict[str, object]]
+    version: int
 
 
 class HealthResponse(BaseModel):

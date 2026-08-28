@@ -55,6 +55,9 @@ class ThompsonRegistry:
         self._lock = threading.Lock()
         self._samplers: dict[str, ThompsonSampler] = {}
         self._uniform_pulls: dict[tuple[str, str], int] = {}
+        #: R7: how much of each arm's alpha+beta came from an OFFLINE prior, so the belief can be
+        #: decomposed into "N observations of a bake-off, M of your traffic" on any surface.
+        self._seeded: dict[tuple[str, str], float] = {}
         self._version = 0
         # ── R4 non-stationarity config (research defaults; per-tenant JSON overrides) ──
         self._gamma_default = float(os.environ.get("BANDIT_DECAY_GAMMA", "0.999"))
@@ -130,12 +133,14 @@ class ThompsonRegistry:
     def _load_persisted(self) -> None:
         for arm_key, arms in self._store.load_all().items():
             sampler = self._new_sampler(arm_key)
-            for model, (alpha, beta, pulls, uniform_pulls) in arms.items():
+            for model, (alpha, beta, pulls, uniform_pulls, seeded_pulls) in arms.items():
                 sampler._ensure_arm(model)
                 sampler._alpha[model] = alpha
                 sampler._beta[model] = beta
                 sampler._pulls[model] = pulls
                 self._uniform_pulls[(arm_key, model)] = uniform_pulls
+                if seeded_pulls:
+                    self._seeded[(arm_key, model)] = seeded_pulls
             self._samplers[arm_key] = sampler
             self._version += 1
             logger.info("Loaded Thompson state: key=%s arms=%s", arm_key, list(arms.keys()))
@@ -191,7 +196,101 @@ class ThompsonRegistry:
             self._store.save_arm(
                 key, arm, sampler._alpha[arm], sampler._beta[arm], sampler._pulls[arm],
                 self._uniform_pulls.get((key, arm), 0),
+                self._seeded.get((key, arm), 0.0),
             )
+
+    #: R7: how many live observations an offline prior is WORTH. See seed() for the ruling.
+    DEFAULT_SEED_STRENGTH = float(os.environ.get("BANDIT_SEED_STRENGTH", "10"))
+
+    def seed(
+        self,
+        keys: dict[str, dict[str, float]],
+        strength: float | None = None,
+        source: str = "unspecified",
+        force: bool = False,
+    ) -> dict[str, object]:
+        """Warm-start posteriors from OFFLINE measurements. An EXPLICIT operator action.
+
+        ``keys`` maps a fully-composed sampling key to {arm: prior mean reward in [0,1]}. Each
+        seeded arm becomes ``Beta(1 + N*p, 1 + N*(1-p))`` - a Beta(1,1) prior updated by N
+        pseudo-observations at rate p, which is what "a prior worth N observations" means exactly.
+
+        HOW STRONG IS THE PRIOR? N defaults to 10, and the number is a judgement with four
+        reasons behind it, not a round figure:
+
+        1. It MOVES the cold start. Ten observations is enough to order five arms before the
+           first live request, which is the whole purpose: early exploration becomes ordered
+           rather than uniform.
+        2. It WASHES OUT. Live evidence overwhelms it on the timescale traffic actually arrives:
+           against a maximally wrong prior (seeded 0.95, true rate 0.10) the posterior mean is
+           0.52 after 10 live observations, 0.32 after 30, 0.18 after 100 and 0.13 after 300.
+           And the R4 discount (gamma 0.999, effective memory ~1000 observations) forgets the
+           prior along with everything else, so it cannot persist indefinitely even unopposed.
+        3. It CROSSES OVER FAST when it is wrong about the ORDER, which is the failure that
+           matters. An arm seeded 0.95 but performing at 0.10, against one seeded 0.50 and
+           performing at 0.90, loses the lead after EIGHT live observations each. A prior that
+           took a hundred requests to overturn would be a prior that decides.
+        4. It STAYS UNDER THE CONFIDENCE GATE. The gateway's learned-weights override engages
+           only when every arm has alpha+beta-2 >= 30 live pulls, and that count cannot tell a
+           prior from evidence. A prior of 30 would silently satisfy a gate whose whole meaning
+           is "we have watched this arm work HERE". Ten leaves the gate meaning what it says.
+
+        And the honest limit on all four: the bake-off this is built from is 150 samples per
+        suite on one corpus at one point in time. Claiming it is worth more than ten observations
+        of the traffic an operator actually has would be claiming more than it measured.
+
+        SEEDING REFUSES AN ARM THAT ALREADY CARRIES EVIDENCE (alpha+beta > 2) unless ``force``,
+        because overwriting learned belief with offline data is the one thing an operator running
+        this would not expect it to do. Refusals are REPORTED per arm, never silent.
+
+        It is deliberately not a boot-time behaviour. A gateway that silently pre-loads beliefs
+        from a file on startup is a gateway whose routing cannot be explained: the operator did
+        not choose it, cannot see when it happened, and cannot tell it from learning.
+        """
+        n = self.DEFAULT_SEED_STRENGTH if strength is None else float(strength)
+        if n <= 0:
+            raise ValueError("seed strength must be positive")
+
+        seeded: list[dict[str, object]] = []
+        refused: list[dict[str, object]] = []
+        with self._lock:
+            for key, arms in keys.items():
+                sampler = self._samplers.get(key)
+                if sampler is None:
+                    sampler = self._samplers.setdefault(key, self._new_sampler(key))
+                for arm, prior_mean in arms.items():
+                    if not 0.0 <= prior_mean <= 1.0:
+                        refused.append({"key": key, "arm": arm,
+                                        "reason": f"prior_mean {prior_mean} is outside [0,1]"})
+                        continue
+                    sampler._ensure_arm(arm)
+                    evidence = sampler._alpha[arm] + sampler._beta[arm] - 2.0
+                    if evidence > 1e-9 and not force:
+                        refused.append({
+                            "key": key, "arm": arm,
+                            "reason": f"already carries {evidence:.1f} observations - "
+                                      "seeding would overwrite learned belief (pass force=true "
+                                      "only if that is what you mean)"})
+                        continue
+                    sampler._alpha[arm] = 1.0 + n * prior_mean
+                    sampler._beta[arm] = 1.0 + n * (1.0 - prior_mean)
+                    self._seeded[(key, arm)] = n
+                    self._store.save_arm(key, arm, sampler._alpha[arm], sampler._beta[arm],
+                                         sampler._pulls[arm],
+                                         self._uniform_pulls.get((key, arm), 0), n)
+                    seeded.append({"key": key, "arm": arm, "prior_mean": prior_mean,
+                                   "alpha": sampler._alpha[arm], "beta": sampler._beta[arm]})
+            if seeded:
+                self._version += 1
+        logger.info(
+            "SEEDED %d arm(s) across %d key(s) at strength %.1f from source=%r; %d refused. "
+            "This is an offline prior, not evidence: it is recorded per arm as seeded_pulls and "
+            "published as 'seeded' so any surface can say which part of a belief is measured "
+            "traffic.",
+            len(seeded), len({s["key"] for s in seeded}), n, source, len(refused),
+        )
+        return {"strength": n, "source": source, "seeded": seeded, "refused": refused,
+                "version": self._version}
 
     def parameters_doc(self) -> dict[str, object]:
         """The published document the gateway snapshots: version + per-key per-arm Beta(α,β)."""
@@ -199,7 +298,10 @@ class ThompsonRegistry:
             keys = {
                 key: {
                     "arms": {
-                        arm: {"alpha": sampler._alpha[arm], "beta": sampler._beta[arm]}
+                        arm: {"alpha": sampler._alpha[arm], "beta": sampler._beta[arm],
+                              # R7: the offline share of this belief. Additive on the wire - an
+                              # older gateway ignores it, exactly as it ignores change_points.
+                              "seeded": self._seeded.get((key, arm), 0.0)}
                         for arm in sampler._alpha
                     }
                 }

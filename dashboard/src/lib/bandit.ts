@@ -17,6 +17,16 @@ export interface ArmBelief {
   alpha: number;
   beta: number;
   mean: number;
+  /**
+   * How much of alpha+beta came from an OFFLINE PRIOR (a warm start from bake-off data) rather
+   * than from observed traffic. Without this an operator cannot tell "this arm is favoured
+   * because we watched it work" from "this arm is favoured because someone seeded it", and those
+   * warrant different actions. 0 for an arm nobody seeded, which is most of them.
+   */
+  seeded_observations: number;
+  /** At least this much of the belief is your traffic (a floor - a weighted late signal counts
+   *  as several observations, as the arm-belief note on the server says). */
+  live_observations: number;
 }
 
 export interface Workload {

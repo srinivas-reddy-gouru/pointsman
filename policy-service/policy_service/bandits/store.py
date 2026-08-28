@@ -50,6 +50,13 @@ class BanditStore:
             # the ALTER failing means the column is already there).
             with contextlib.suppress(sqlite3.OperationalError):
                 conn.execute("ALTER TABLE arm_state ADD COLUMN uniform_pulls INTEGER NOT NULL DEFAULT 0")
+            # R7 warm start: how much of this arm's alpha+beta came from an OFFLINE prior rather
+            # than from live traffic. Same additive shape as uniform_pulls above, and the same
+            # reason: the posterior update does not depend on it, but the ability to say later
+            # "this belief is N observations of a bake-off and M of your traffic" does, and a
+            # belief you cannot decompose is a belief an operator cannot argue with.
+            with contextlib.suppress(sqlite3.OperationalError):
+                conn.execute("ALTER TABLE arm_state ADD COLUMN seeded_pulls REAL NOT NULL DEFAULT 0")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS lints_state (
                     arm_key    TEXT NOT NULL,
@@ -82,15 +89,16 @@ class BanditStore:
 
     # ── Thompson Sampling persistence ─────────────────────────────────────────
 
-    def load_all(self) -> dict[str, dict[str, tuple[float, float, int, int]]]:
-        """Returns {arm_key: {model: (alpha, beta, pulls, uniform_pulls)}}."""
-        result: dict[str, dict[str, tuple[float, float, int, int]]] = {}
+    def load_all(self) -> dict[str, dict[str, tuple[float, float, int, int, float]]]:
+        """Returns {arm_key: {model: (alpha, beta, pulls, uniform_pulls, seeded_pulls)}}."""
+        result: dict[str, dict[str, tuple[float, float, int, int, float]]] = {}
         with self._connect() as conn:
-            for arm_key, model, alpha, beta, pulls, uniform_pulls in conn.execute(
-                "SELECT arm_key, model, alpha, beta, pulls, uniform_pulls"
+            for arm_key, model, alpha, beta, pulls, uniform_pulls, seeded_pulls in conn.execute(
+                "SELECT arm_key, model, alpha, beta, pulls, uniform_pulls, seeded_pulls"
                 " FROM arm_state ORDER BY arm_key, model"
             ):
-                result.setdefault(arm_key, {})[model] = (alpha, beta, int(pulls), int(uniform_pulls))
+                result.setdefault(arm_key, {})[model] = (
+                    alpha, beta, int(pulls), int(uniform_pulls), float(seeded_pulls))
         return result
 
     def get_meta(self, key: str) -> str | None:
@@ -134,14 +142,14 @@ class BanditStore:
 
     def save_arm(
         self, arm_key: str, model: str, alpha: float, beta: float, pulls: int,
-        uniform_pulls: int = 0,
+        uniform_pulls: int = 0, seeded_pulls: float = 0.0,
     ) -> None:
         with self._connect() as conn:
             conn.execute(
                 """INSERT OR REPLACE INTO arm_state
-                       (arm_key, model, alpha, beta, pulls, uniform_pulls, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)""",
-                (arm_key, model, alpha, beta, pulls, uniform_pulls),
+                       (arm_key, model, alpha, beta, pulls, uniform_pulls, seeded_pulls, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)""",
+                (arm_key, model, alpha, beta, pulls, uniform_pulls, seeded_pulls),
             )
 
     # ── LinUCB persistence ────────────────────────────────────────────────────

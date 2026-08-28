@@ -35,7 +35,8 @@ def test_old_schema_linucb_state_is_reset_once_with_receipts_kept(tmp_path) -> N
 
     assert store.load_linucb_all() == {}                                 # LinUCB discarded
     assert store.get_meta("linucb_feature_schema") == str(FEATURE_SCHEMA_VERSION)
-    assert store.load_all()["t:chat"]["m1"] == (4.0, 2.0, 4, 2)          # Thompson + receipts intact
+    # (alpha, beta, pulls, uniform_pulls, seeded_pulls) - the R7 offline share is 0 here.
+    assert store.load_all()["t:chat"]["m1"] == (4.0, 2.0, 4, 2, 0.0)     # Thompson + receipts intact
 
     # Second boot: schema matches → NO second reset (fresh learning survives restarts).
     store.save_linucb_arm(arm_key="t:chat", model="m1", A=np.eye(5), b=np.ones(5))
