@@ -23,8 +23,14 @@ class StreamingCacheReplayerTest {
                 List.of(new ChatChoice(0, new ChatMessage("assistant", content), "stop")), new Usage(10, 8, 18));
     }
 
+    /** Reassemble as a CORRECT client does: skip chunks with no choices. The trailing usage chunk
+     *  carries {@code choices: []} (OpenAI's shape), and this helper used to do an unconditional
+     *  {@code choices().get(0)} - which is exactly the assumption a naive consumer makes and
+     *  exactly why the usage chunk must be shaped the way OpenAI shapes it rather than by
+     *  hanging usage off the finish chunk. */
     private static String reassemble(List<ChatChunk> chunks) {
         return chunks.stream()
+                .filter(c -> !c.choices().isEmpty())
                 .map(c -> c.choices().get(0).delta().content())
                 .filter(Objects::nonNull)
                 .reduce("", String::concat);
@@ -35,7 +41,12 @@ class StreamingCacheReplayerTest {
         var replayer = new StreamingCacheReplayer("single", 0, JSON);
         List<ChatChunk> chunks = replayer.toChunks(resp(ANSWER));
 
-        assertThat(chunks).hasSize(3);
+        // role + content + finish + the trailing usage chunk. The fourth is new: this fixture's
+        // response has always carried Usage(10, 8, 18) and the replayer has always dropped it,
+        // which is the defect StreamingUsageOnTheWireTest now pins ON THE WIRE.
+        assertThat(chunks).hasSize(4);
+        assertThat(chunks.get(3).usage()).isNotNull();
+        assertThat(chunks.get(3).choices()).isEmpty();
         assertThat(chunks).allSatisfy(c -> assertThat(c.object()).isEqualTo("chat.completion.chunk"));
         // role δ
         assertThat(chunks.get(0).choices().get(0).delta().role()).isEqualTo("assistant");

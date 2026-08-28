@@ -109,6 +109,23 @@ public class StreamingCacheReplayer {
             out.add(chunk(cached, new ChatChoiceDelta(0, new ChatMessage(null, piece), null))); // content δ
         }
         out.add(chunk(cached, new ChatChoiceDelta(0, new ChatMessage(null, null), finish))); // finish δ ({}, stop)
+
+        // THE USAGE CHUNK. Everything above re-shapes a COMPLETE response into deltas, and until
+        // this line it dropped the one field that has no delta form: the token counts. The
+        // assembled response carried them, the ledger row carried them, and the bytes leaving the
+        // process did not - so a streamed caller was billed for tokens it was never told about.
+        //
+        // OpenAI's shape, deliberately: a chunk of its OWN, after the finish chunk, with an EMPTY
+        // choices array. A client reading choices[0] on every chunk must not trip over it, and one
+        // that stops at [DONE] must still see it - so it goes before the terminator, never after.
+        //
+        // Absent usage adds NO chunk. A response the provider reported nothing for must not gain
+        // an invented zero: the same present-only discipline the reward composition uses, for the
+        // same reason - a fabricated number is worse than an honest absence.
+        if (cached.usage() != null) {
+            out.add(new ChatChunk(cached.id(), "chat.completion.chunk", cached.created(),
+                    cached.model(), List.of(), cached.usage()));
+        }
         return out;
     }
 
