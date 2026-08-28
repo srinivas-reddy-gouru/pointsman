@@ -26,14 +26,29 @@ public record PolicyRewardRequest(
         @JsonProperty("weight") double weight,
         // R5: raw ln(prompt tokens) so the learner can build the LinTS feature vector for this
         // reward (normalized learner-side; null → LinTS state simply doesn't update).
-        @JsonProperty("log_prompt_length") Double logPromptLength
+        @JsonProperty("log_prompt_length") Double logPromptLength,
+        // The reward COMPOSITION this scalar was computed under - the third part of the learner
+        // key, alongside tenant and task type. It travels as its own field rather than folded
+        // into either of them because the learner keys per-tenant decay config off tenant and
+        // one-hots the task type: a tag inside either half would silently break both. Empty (or
+        // absent, for an older gateway) means the default additive shape, and the learner then
+        // composes exactly the key it always did.
+        @JsonProperty("reward_composition") String rewardComposition
 ) {
     /** Pre-R5 shape (no LinTS context). */
     public PolicyRewardRequest(String decisionId, double reward, long latencyMs, double costUsd,
                                Double qualityScore, String tenant, String taskType, String arm,
                                String decisionProvenance) {
         this(decisionId, reward, latencyMs, costUsd, qualityScore, tenant, taskType, arm,
-                decisionProvenance, 1.0, null);
+                decisionProvenance, 1.0, null, "");
+    }
+
+    /** Pre-composition shape (default additive) - call sites that predate the switch. */
+    public PolicyRewardRequest(String decisionId, double reward, long latencyMs, double costUsd,
+                               Double qualityScore, String tenant, String taskType, String arm,
+                               String decisionProvenance, double weight, Double logPromptLength) {
+        this(decisionId, reward, latencyMs, costUsd, qualityScore, tenant, taskType, arm,
+                decisionProvenance, weight, logPromptLength, "");
     }
 
     /** Legacy shape (decision_id-correlated; the feedback path still uses it — see TODO(1d)). */

@@ -103,9 +103,29 @@ class ThompsonRegistry:
     def _new_sampler(self, key: str) -> ThompsonSampler:
         return ThompsonSampler(arms=[], gamma=self._gamma_for(key), cap=self._cap_for(key))
 
+    #: The composition-tag separator. Must match the gateway's SamplingKey.TAG_SEPARATOR
+    #: exactly - the gateway samples from the key it composes and this service publishes the
+    #: key it composes, and a one-character disagreement is a silent permanent cold start.
+    TAG_SEPARATOR = "|rc="
+
     @staticmethod
-    def _key(tenant: str, task_type: str) -> str:
-        return f"{tenant}:{task_type}"
+    def _key(tenant: str, task_type: str, composition: str | None = None) -> str:
+        """The posterior key: tenant, task type, and the reward composition it was trained under.
+
+        The composition is part of the key because it is part of what the posterior MEANS. Under
+        the default (additive) shape the tag is EMPTY and the key is byte-identical to every key
+        this service has ever written, so flipping the composition partitions rather than
+        corrupts: the old posteriors freeze intact under their untagged keys, the new ones
+        accumulate under tagged ones, and flipping back resumes the originals. The gateway's
+        SamplingKey.compose is the same function on the other side of the wire.
+
+        Note ``_tenant_of`` still finds the tenant correctly under a tagged key: the tag is a
+        SUFFIX, so the last ':' remains the tenant/task boundary.
+        """
+        key = f"{tenant}:{task_type}"
+        if composition:
+            key += f"{ThompsonRegistry.TAG_SEPARATOR}{composition}"
+        return key
 
     def _load_persisted(self) -> None:
         for arm_key, arms in self._store.load_all().items():
@@ -125,6 +145,7 @@ class ThompsonRegistry:
         provenance: str | None = None,
         log_prompt_length: float | None = None,
         weight: float = 1.0,
+        composition: str | None = None,
     ) -> None:
         """Self-describing reward: attribute ``reward`` to ``arm`` under the key's posterior.
 
@@ -136,7 +157,7 @@ class ThompsonRegistry:
         persisted per arm, so a future policy (down-weighting, exclusion, decay) can be applied
         retroactively-informed without a schema change.
         """
-        key = self._key(tenant, task_type)
+        key = self._key(tenant, task_type, composition)
         with self._lock:
             sampler = self._samplers.get(key)
             if sampler is None:

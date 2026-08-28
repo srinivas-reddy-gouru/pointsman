@@ -100,7 +100,9 @@ public class LinTSStrategy implements RoutingStrategy {
             String taskType = context.taskType() != null
                     ? context.taskType()
                     : TaskTypeClassifier.classify(context.messages());
-            String samplingKey = context.tenantId() + ":" + taskType;
+            // Same seam as BanditStrategy - the two samplers must key the same request the same
+            // way, composition tag included, or the posteriors fragment across strategies.
+            String samplingKey = parameters.samplingKey(context.tenantId(), taskType);
             BanditParameters params = parameters.current();
             Map<String, LinTSSampling.Arm> published =
                     params == null ? Map.of() : params.lintsFor(samplingKey);

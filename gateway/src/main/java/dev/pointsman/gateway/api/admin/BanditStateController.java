@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import dev.pointsman.gateway.routing.bandit.BanditParameters;
 import dev.pointsman.gateway.routing.bandit.BanditParametersRegistry;
+import dev.pointsman.gateway.routing.bandit.SamplingKey;
 import dev.pointsman.gateway.routing.bandit.ThompsonSampling.Beta;
 import dev.pointsman.gateway.core.shadow.ShadowAuthz.TargetKind;
 import dev.pointsman.gateway.tenancy.ControlPlaneAuthz;
@@ -130,18 +131,18 @@ public class BanditStateController {
         return actor.getOrgId();              // server-injected; a client-supplied org is ignored
     }
 
-    /** Split the sampling key back into its tenant + task halves (last ':' — the construction's own split). */
+    /** Split the sampling key back into its parts through the construction's own seam. */
     private static Workload toWorkload(String samplingKey, Map<String, Beta> arms) {
-        int cut = samplingKey.lastIndexOf(':');
-        String tenant = cut > 0 ? samplingKey.substring(0, cut) : null;
-        String taskType = cut > 0 ? samplingKey.substring(cut + 1) : samplingKey;
+        SamplingKey parsed = SamplingKey.parse(samplingKey);
+        String tenant = parsed.tenant();
+        String taskType = parsed.taskType() == null ? samplingKey : parsed.taskType();
 
         List<ArmBelief> beliefs = arms.entrySet().stream()
                 .map(e -> new ArmBelief(e.getKey(), e.getValue().alpha(), e.getValue().beta(),
                         mean(e.getValue())))
                 .sorted(Comparator.comparingDouble(ArmBelief::mean).reversed())
                 .toList();
-        return new Workload(samplingKey, tenant, taskType, beliefs);
+        return new Workload(samplingKey, tenant, taskType, parsed.compositionLabel(), beliefs);
     }
 
     private static double mean(Beta b) {
@@ -170,11 +171,22 @@ public class BanditStateController {
      */
     public record ArmBelief(String arm, double alpha, double beta, double mean) { }
 
-    /** One sampling key = one workload (tenant × task type), arms ranked by posterior mean. */
+    /**
+     * One sampling key = one workload (tenant x task type x reward composition), arms ranked by
+     * posterior mean.
+     *
+     * <p><b>{@code reward_composition} is not decoration.</b> A Beta posterior is a belief about
+     * ONE reward definition, so two workloads that differ only in this field are two different
+     * beliefs about the same tenant and task and must never be read as one - which is exactly why
+     * the composition rides the key rather than sitting in a config file the surface would have to
+     * be trusted to have read. {@code "additive"} is the default shape; a workload trained under
+     * another names it.
+     */
     public record Workload(
             @JsonProperty("sampling_key") String samplingKey,
             String tenant,
             @JsonProperty("task_type") String taskType,
+            @JsonProperty("reward_composition") String rewardComposition,
             List<ArmBelief> arms) { }
 
     /**

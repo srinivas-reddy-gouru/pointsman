@@ -67,7 +67,8 @@ public class RewardReporter implements SmartLifecycle {
     /** One queued reward: a request outcome (usage-based) or a feedback score (quality-based).
      *  {@code traceContext} is the ORIGINATING request's trace, captured at enqueue time on the
      *  request thread — the dispatch thread parents the reward span to it (null = untraced). */
-    private record PendingReward(String decisionId, String tenant, String taskType, String arm,
+    private record PendingReward(String decisionId, String tenant, String taskType,
+                                 String composition, String arm,
                                  String provenance, long latencyMs, String model, Usage usage,
                                  String finishReason, Double feedbackScore,
                                  java.util.List<String> candidateArms, boolean failed,
@@ -105,6 +106,8 @@ public class RewardReporter implements SmartLifecycle {
     private final Counter delivered;
     private final Counter uncorrelatedFeedback;
     private final Counter unauthorizedFeedback;   // NEW-1: feedback for a decision the submitter didn't make
+    /** Requests the active composition could not score for want of ANY quality signal. */
+    private final Counter noQualitySignal;
     private final MeterRegistry meters;
 
     public RewardReporter(PolicyClient policyClient, RewardComputer rewardComputer,
@@ -148,6 +151,11 @@ public class RewardReporter implements SmartLifecycle {
         this.unauthorizedFeedback = Counter.builder("gateway.bandit.feedback.unauthorized")
                 .description("NEW-1: feedback for a decision the submitting key did not make — dropped, counted")
                 .register(meters);
+        this.noQualitySignal = Counter.builder("gateway.bandit.rewards.no_quality_signal")
+                .description("Requests the active reward composition could not score because no "
+                        + "quality component was observed at all - reported as an ABSENT reward, "
+                        + "never as zero and never as neutral (see RewardComposition)")
+                .register(meters);
         Gauge.builder("gateway.bandit.rewards.queue.depth", queue::size)
                 .description("Rewards waiting for dispatch (bounded)")
                 .register(meters);
@@ -163,16 +171,18 @@ public class RewardReporter implements SmartLifecycle {
      */
     public void reportAsync(RoutingOutcome outcome, long latencyMs,
                             String model, Usage usage, String finishReason, java.util.UUID ownerKeyId) {
-        String key = outcome.samplingKey();
-        int cut = key == null ? -1 : key.lastIndexOf(':');
-        String tenant = cut > 0 ? key.substring(0, cut) : null;
-        String taskType = cut > 0 ? key.substring(cut + 1) : null;
+        // M-KEY-REDERIVED holds: the KEY is copied verbatim from the decision and never rebuilt.
+        // What happens here is the reverse - the key is SPLIT into the parts the wire carries, so
+        // the learner reassembles the identical key from (tenant, task_type, reward_composition).
+        SamplingKey key = SamplingKey.parse(outcome.samplingKey());
 
         io.micrometer.tracing.TraceContext trace = tracing.captureContext();
         recentDecisions.put(outcome.decisionId(),
-                new CorrelationMemo(key, outcome.armId(), outcome.provenance(), ownerKeyId, trace));
+                new CorrelationMemo(outcome.samplingKey(), outcome.armId(), outcome.provenance(),
+                        ownerKeyId, trace));
 
-        offer(new PendingReward(outcome.decisionId(), tenant, taskType, outcome.armId(),
+        offer(new PendingReward(outcome.decisionId(), key.tenant(), key.taskType(),
+                key.composition(), outcome.armId(),
                 outcome.provenance(), latencyMs, model, usage, finishReason, null,
                 outcome.candidateArms(), false, trace));
     }
@@ -187,11 +197,9 @@ public class RewardReporter implements SmartLifecycle {
         if (outcome == null || outcome.decisionId() == null) {
             return;   // no bandit decision → nothing to learn from
         }
-        String key = outcome.samplingKey();
-        int cut = key == null ? -1 : key.lastIndexOf(':');
-        offer(new PendingReward(outcome.decisionId(),
-                cut > 0 ? key.substring(0, cut) : null,
-                cut > 0 ? key.substring(cut + 1) : null,
+        SamplingKey key = SamplingKey.parse(outcome.samplingKey());
+        offer(new PendingReward(outcome.decisionId(), key.tenant(), key.taskType(),
+                key.composition(),
                 outcome.armId(), outcome.provenance(), 0L, null, null, null, null,
                 null, true, tracing.captureContext()));
     }
@@ -218,11 +226,8 @@ public class RewardReporter implements SmartLifecycle {
             log.debug("[feedback] rejected decisionId={}: not owned by the submitting key", decisionId);
             return false;
         }
-        String key = memo.samplingKey();
-        int cut = key == null ? -1 : key.lastIndexOf(':');
-        offer(new PendingReward(decisionId,
-                cut > 0 ? key.substring(0, cut) : null,
-                cut > 0 ? key.substring(cut + 1) : null,
+        SamplingKey key = SamplingKey.parse(memo.samplingKey());
+        offer(new PendingReward(decisionId, key.tenant(), key.taskType(), key.composition(),
                 memo.armId(), memo.provenance(), 0L, null, null, null, score, null, false,
                 memo.traceContext()));   // the ORIGINATING request's trace, not the feedback call's
         return true;
@@ -276,6 +281,9 @@ public class RewardReporter implements SmartLifecycle {
     private void deliverWithRetry(PendingReward p) {
         try {
             PolicyRewardRequest request = buildRequest(p);
+            if (request == null) {
+                return;   // the composition had nothing to say about this request; already counted
+            }
             // R4 monitoring: the per-arm reward stream as a live metric — a dashboard computes
             // windowed rate-change over it (the "this arm is drifting" proxy). Arm cardinality is
             // bounded by the candidate catalog. Recorded at computed-reward time, delivery-independent.
@@ -330,7 +338,8 @@ public class RewardReporter implements SmartLifecycle {
             // posterior as well as moving it.)
             return new PolicyRewardRequest(p.decisionId(), p.feedbackScore(), 0L, 0.0,
                     p.feedbackScore(), p.tenant(), p.taskType(), p.arm(), p.provenance(),
-                    rewardComputer.weightFor(p.tenant(), RewardProperties.EXPLICIT), null);
+                    rewardComputer.weightFor(p.tenant(), RewardProperties.EXPLICIT), null,
+                    p.composition());
         }
         if (p.failed()) {
             RewardComputer.RewardBreakdown floor = rewardComputer.compute(
@@ -340,7 +349,8 @@ public class RewardReporter implements SmartLifecycle {
                         floor.components(), p.arm());
             }
             return new PolicyRewardRequest(p.decisionId(), floor.reward(), 0L, 0.0,
-                    null, p.tenant(), p.taskType(), p.arm(), p.provenance());
+                    null, p.tenant(), p.taskType(), p.arm(), p.provenance(), 1.0, null,
+                    p.composition());
         }
         int prompt     = p.usage() != null ? p.usage().promptTokens()     : 0;
         int completion = p.usage() != null ? p.usage().completionTokens() : 0;
@@ -367,6 +377,16 @@ public class RewardReporter implements SmartLifecycle {
                         p.usage() != null ? p.usage().completionTokens() : null,
                         cost.doubleValue(), candidateCosts, null, judgeScore),
                 p.tenant());
+        if (!breakdown.present()) {
+            // No quality component was observed at all, under a composition whose numerator IS
+            // quality. There is no rate to report and both fillings are dishonest (see
+            // RewardComposition). Nothing is delivered and nothing joins the decision log: a null
+            // reward column reads as "not observed", which is the truth. Counted, never silent.
+            noQualitySignal.increment();
+            log.debug("[bandit] no reward for decisionId={}: composition needs a quality signal "
+                    + "and none was observed (provider returned no usage?)", p.decisionId());
+            return null;
+        }
         if (decisionLogger != null) {
             // p.arm() is the SERVED arm (the withArm re-based outcome) - the divergence column.
             decisionLogger.recordReward(p.decisionId(), breakdown.reward(), p.latencyMs(),
@@ -378,7 +398,7 @@ public class RewardReporter implements SmartLifecycle {
         return new PolicyRewardRequest(p.decisionId(), breakdown.reward(), p.latencyMs(),
                 cost.doubleValue(), null, p.tenant(), p.taskType(), p.arm(), p.provenance(),
                 1.0,   // the request-time reward IS the composition - it carries no extra weight
-                logPromptLength);
+                logPromptLength, p.composition());
     }
 
     // ── Lifecycle: graceful, bounded drain ────────────────────────────────────

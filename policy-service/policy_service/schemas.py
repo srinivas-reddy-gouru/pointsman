@@ -45,6 +45,16 @@ class RewardRequest(BaseModel):
     # R5: raw ln(prompt tokens) so the learner can build the LinTS feature vector for this
     # reward (normalised learner-side; absent → LinTS state simply doesn't update).
     log_prompt_length: float | None = None
+    # The reward COMPOSITION this scalar was computed under. It is the THIRD part of the
+    # posterior key, not metadata: a Beta posterior is a belief about one reward definition, and
+    # blending two definitions into one distribution is worse than either. Absent or empty is the
+    # default additive shape, which composes exactly the key this service always composed - so an
+    # older gateway, and every row already in the store, keep working untouched.
+    #
+    # It is a SEPARATE field rather than a tag inside tenant or task_type on purpose: tenant keys
+    # the per-tenant decay/cap/change-point config below, and task_type is one-hot encoded into
+    # the LinTS feature vector, so a tag inside either would silently corrupt both.
+    reward_composition: str | None = None
 
 
 class ArmPosterior(BaseModel):

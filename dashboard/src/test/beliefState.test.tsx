@@ -36,6 +36,7 @@ function base(over: Partial<BeliefStateData>): BeliefStateData {
     age_seconds: 3, poll_interval_ms: 10000, lints_key_count: 0,
     workloads: [{
       sampling_key: "org-a:code", tenant: "org-a", task_type: "code",
+      reward_composition: "additive",
       arms: [
         { arm: "claude-sonnet-4-6", alpha: 31, beta: 8, mean: 31 / 39 },
         { arm: "gpt-4o", alpha: 7, beta: 13, mean: 7 / 20 },
@@ -146,5 +147,26 @@ describe("the populated belief view", () => {
     stateMock.mockResolvedValue(base({ age_seconds: 999 }));   // > 3 poll intervals
     renderPage();
     expect(await screen.findByText(/learning stale/i)).toBeInTheDocument();
+  });
+});
+
+describe("reward composition disclosure", () => {
+  // A posterior is a belief about ONE reward definition. Two workloads that differ only in the
+  // composition are two different beliefs, so the surface must say which - but only when it is
+  // not the default, or every card on an untouched deployment grows noise.
+  it("names a non-default reward composition and stays silent on the default", async () => {
+    stateMock.mockResolvedValue(base({
+      workloads: [
+        { sampling_key: "org-a:code", tenant: "org-a", task_type: "code",
+          reward_composition: "additive",
+          arms: [{ arm: "gpt-4o", alpha: 9, beta: 3, mean: 0.75 }] },
+        { sampling_key: "org-a:code|rc=rate", tenant: "org-a", task_type: "code",
+          reward_composition: "rate",
+          arms: [{ arm: "gpt-4o", alpha: 4, beta: 7, mean: 4 / 11 }] },
+      ],
+    }));
+    renderPage();
+    expect(await screen.findByText("reward: rate")).toBeInTheDocument();
+    expect(screen.queryByText("reward: additive")).not.toBeInTheDocument();
   });
 });

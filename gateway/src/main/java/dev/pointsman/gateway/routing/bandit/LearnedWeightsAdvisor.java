@@ -55,6 +55,17 @@ public class LearnedWeightsAdvisor {
     }
 
     /**
+     * The key naming a (tenant, taskType) workload in the held parameter document - delegated to
+     * the registry so this advisor's lookup and the samplers' lookup can never name a key
+     * differently (the composition tag). Exposed because {@code ModelRouter} composes the key for
+     * its own call and has no registry of its own; this advisor is the bandit-gated bean it
+     * already holds.
+     */
+    public String samplingKey(String tenant, String taskType) {
+        return parameters.samplingKey(tenant, taskType);
+    }
+
+    /**
      * Learned candidate weights for the group, or empty when the gate fails / no snapshot —
      * in which case the caller uses the operator's static weights (fail-static).
      */

@@ -108,6 +108,18 @@ function WorkloadCard({ workload, showTenant }: { workload: Workload; showTenant
           <span className="font-data text-[11px] text-ink-faint">
             {showTenant ? workload.sampling_key : workload.task_type}
           </span>
+          {/* Named only when it is NOT the default shape: a posterior trained under a different
+              reward composition is a different belief, and reading two of them as one workload is
+              the mistake this label exists to prevent. Silent under "additive" so an untouched
+              deployment's page is unchanged. */}
+          {workload.reward_composition !== "additive" && (
+            <span
+              className="inline-flex items-center rounded-md border border-hairline px-1.5 py-0.5 font-data text-[10.5px] text-ink-faint"
+              title="Reward composition this posterior was trained under. Posteriors trained under different compositions are not comparable."
+            >
+              reward: {workload.reward_composition}
+            </span>
+          )}
         </div>
         <span className={cn("inline-flex flex-none items-center rounded-md px-2 py-0.5 text-[11.5px] font-medium", chip.cls)}
           title={conv.separation != null

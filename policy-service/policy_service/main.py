@@ -137,10 +137,12 @@ async def reward(req: RewardRequest) -> dict[str, bool]:
         thompson_registry.update(req.tenant, req.task_type, req.arm, req.reward,
                                  provenance=req.decision_provenance,
                                  log_prompt_length=req.log_prompt_length,
-                                 weight=req.weight)
+                                 weight=req.weight,
+                                 composition=req.reward_composition)
         logger.debug(
-            "reward(self-describing): key=%s:%s arm=%s reward=%.3f",
-            req.tenant, req.task_type, req.arm, req.reward,
+            "reward(self-describing): key=%s:%s composition=%s arm=%s reward=%.3f",
+            req.tenant, req.task_type, req.reward_composition or "additive",
+            req.arm, req.reward,
         )
         return {"accepted": True}
 

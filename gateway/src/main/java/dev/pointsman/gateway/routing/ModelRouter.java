@@ -850,8 +850,10 @@ public class ModelRouter {
                 || !dev.pointsman.gateway.routing.strategy.WeightedRandomStrategy.NAME.equals(group.strategyName())) {
             return new Advised(candidates, null);
         }
-        String samplingKey = currentTenant() + ":"
-                + dev.pointsman.gateway.routing.bandit.TaskTypeClassifier.classify(request.messages());
+        // Through the advisor's seam, not string-built here: the key must carry the same reward
+        // composition tag the samplers and the learner use, or this lookup silently misses.
+        String samplingKey = learnedWeightsAdvisor.samplingKey(currentTenant(),
+                dev.pointsman.gateway.routing.bandit.TaskTypeClassifier.classify(request.messages()));
         return learnedWeightsAdvisor.learnedCandidates(samplingKey, candidates)
                 .map(learned -> new Advised(learned, "learned_weights"))
                 .orElseGet(() -> new Advised(candidates, "static_weights"));

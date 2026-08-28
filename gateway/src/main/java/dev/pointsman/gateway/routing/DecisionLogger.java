@@ -133,9 +133,14 @@ public class DecisionLogger implements SmartLifecycle {
         if (sampledOut()) {
             return;
         }
-        int cut = samplingKey == null ? -1 : samplingKey.lastIndexOf(':');
-        String tenant = cut > 0 ? samplingKey.substring(0, cut) : null;
-        String taskType = cut > 0 ? samplingKey.substring(cut + 1) : null;
+        // Parsed through the one seam: the tenant and task_type COLUMNS must stay clean of the
+        // reward-composition tag (they are grouped and joined on), while the full tagged key rides
+        // in the metadata below - which is what tells an offline reader which composition trained
+        // the posteriors this row was sampled from.
+        dev.pointsman.gateway.routing.bandit.SamplingKey parsed =
+                dev.pointsman.gateway.routing.bandit.SamplingKey.parse(samplingKey);
+        String tenant = parsed.tenant();
+        String taskType = parsed.taskType();
 
         boolean posterior = BanditStrategy.PROVENANCE_POSTERIOR.equals(provenance);
         // Floor picks (R4) and uniform-prior picks are both uniform draws → propensity EXACTLY
@@ -165,11 +170,12 @@ public class DecisionLogger implements SmartLifecycle {
         if (sampledOut()) {
             return;
         }
-        int cut = samplingKey == null ? -1 : samplingKey.lastIndexOf(':');
+        dev.pointsman.gateway.routing.bandit.SamplingKey parsed =
+                dev.pointsman.gateway.routing.bandit.SamplingKey.parse(samplingKey);
         boolean posterior = BanditStrategy.PROVENANCE_POSTERIOR.equals(provenance);
         offer(new Op.Insert(entry(decisionId,
-                cut > 0 ? samplingKey.substring(0, cut) : null,
-                cut > 0 ? samplingKey.substring(cut + 1) : null,
+                parsed.tenant(),
+                parsed.taskType(),
                 "lints", provenance, chosen.id(), candidates,
                 "{\"sampling_key\":" + json(samplingKey) + "}",
                 posterior ? null : 1.0 / candidates.size(),

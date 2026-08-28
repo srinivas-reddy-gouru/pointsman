@@ -140,7 +140,10 @@ public class BanditStrategy implements RoutingStrategy {
             String taskType = context.taskType() != null
                     ? context.taskType()
                     : TaskTypeClassifier.classify(context.messages());
-            String samplingKey = context.tenantId() + ":" + taskType;
+            // The key comes from the registry (see BanditParametersRegistry.samplingKey): it must
+            // name the same key the learner publishes, composition tag and all, or this sampler
+            // reads a cold-start prior forever without a single error.
+            String samplingKey = parameters.samplingKey(context.tenantId(), taskType);
             BanditParameters params = parameters.current();
 
             // Provenance: a decision is "posterior" only when the learner has published this key.

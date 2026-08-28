@@ -41,8 +41,24 @@ public class BanditParametersRegistry {
     private final AtomicLong lastSuccessMs = new AtomicLong(-1);
     private final Counter fetchFailures;
     private volatile boolean pollingDegraded = false;
+    /** The reward composition every key this gateway names is tagged with (see {@link #samplingKey}). */
+    private final RewardComposition composition;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    public BanditParametersRegistry(PolicyClient policyClient, MeterRegistry meters,
+                                    RewardCompositionProperties composition) {
+        this(policyClient, meters, composition == null
+                ? RewardComposition.ADDITIVE : composition.active());
+    }
+
+    /** The default-composition shape - call sites that predate the switch. */
     public BanditParametersRegistry(PolicyClient policyClient, MeterRegistry meters) {
+        this(policyClient, meters, RewardComposition.ADDITIVE);
+    }
+
+    public BanditParametersRegistry(PolicyClient policyClient, MeterRegistry meters,
+                                    RewardComposition composition) {
+        this.composition = composition == null ? RewardComposition.ADDITIVE : composition;
         this.policyClient = policyClient;
         this.fetchFailures = Counter.builder("gateway.bandit.params.fetch.failures")
                 .description("Parameter polls that failed (learner unreachable or bad payload)")
@@ -65,6 +81,25 @@ public class BanditParametersRegistry {
     /** The snapshot the hot path samples from; null until the first successful fetch. */
     public BanditParameters current() {
         return current.get();
+    }
+
+    /**
+     * The key naming this (tenant, taskType) workload's posterior IN THE DOCUMENT THIS REGISTRY
+     * HOLDS - the one seam every sampler, advisor and reward must go through.
+     *
+     * <p>It lives here rather than in each strategy because the key is not a formatting choice:
+     * it indexes the published parameter document, and a sampler that names a key the learner
+     * does not publish falls silently to the cold-start prior forever. The composition tag makes
+     * that hazard real (a rate-composition learner publishes rate-tagged keys), so the one thing
+     * that must never diverge is owned by the one bean all three readers already inject.
+     */
+    public String samplingKey(String tenant, String taskType) {
+        return SamplingKey.compose(tenant, taskType, composition);
+    }
+
+    /** The composition this gateway tags its keys with - disclosed on the belief surface. */
+    public RewardComposition composition() {
+        return composition;
     }
 
     @Scheduled(fixedDelayString = "${pointsman.bandit.params-poll-ms:10000}")

@@ -22,6 +22,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @EnableAsync
 @EnableScheduling
 @EnableConfigurationProperties({dev.pointsman.gateway.routing.bandit.RewardProperties.class,
+        dev.pointsman.gateway.routing.bandit.RewardCompositionProperties.class,
         dev.pointsman.gateway.routing.bandit.ExplorationProperties.class,
         ProviderProperties.class, RoutingProperties.class,
         ModelAliasProperties.class, CacheProperties.class,

@@ -23,6 +23,13 @@ export interface Workload {
   sampling_key: string;
   tenant: string | null;
   task_type: string;
+  /**
+   * The reward composition this posterior was trained under ("additive" is the default shape).
+   * Two workloads differing only in this field are two different BELIEFS about the same tenant
+   * and task, and must never be read as one - which is why it rides the sampling key rather than
+   * sitting in a config file this page would have to be trusted to have read.
+   */
+  reward_composition: string;
   arms: ArmBelief[];
 }
 

@@ -42,6 +42,20 @@ public record RewardProperties(
     public static final String ACCEPTANCE = "acceptance";       // reserved: Layer 2 unobservable
     public static final String ABANDONMENT = "abandonment";     // reserved: Layer 2 unobservable
 
+    /**
+     * The components that measure what a call CONSUMED rather than how good its answer was.
+     * Under {@link RewardComposition#ADDITIVE} this set is unused - every component votes in one
+     * mean. Under {@link RewardComposition#RATE} it is the partition: these lengthen the service
+     * cycle in the denominator, everything else composes the quality numerator.
+     *
+     * <p>The partition is TOTAL over the closed vocabulary above by design, so a component added
+     * later cannot fall through it silently: {@code error_penalty} never reaches a composition
+     * (it is a floor override that returns first), and every remaining name - {@code length},
+     * {@code format}, {@code explicit}, {@code judge}, and the three reserved Layer-2 behaviour
+     * signals - is a statement about the ANSWER and belongs in the numerator.
+     */
+    public static final java.util.Set<String> CONSUMPTION_COMPONENTS = java.util.Set.of(LATENCY, COST);
+
     private static final Map<String, Double> DEFAULT_WEIGHTS = Map.of(
             LATENCY, 1.0, LENGTH, 0.5, FORMAT, 1.0, EXPLICIT, 3.0, JUDGE, 1.0,
             REGENERATION, 2.0, ACCEPTANCE, 1.5, ABANDONMENT, 0.5);

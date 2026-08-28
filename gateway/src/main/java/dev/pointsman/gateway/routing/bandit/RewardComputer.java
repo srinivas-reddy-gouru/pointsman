@@ -30,6 +30,17 @@ import java.util.Map;
  * sliding-window cost percentile.
  *
  * <p>The composed [0,1] scalar feeds R1's Agrawal–Goyal binarization unchanged.
+ *
+ * <h2>Two compositions, one default (see {@link RewardComposition})</h2>
+ * Everything above describes {@link RewardComposition#ADDITIVE}, which is the default and stays
+ * the default until measurement says otherwise. {@link RewardComposition#RATE} keeps every
+ * component's definition, range and weight and changes only how they combine: quality composes
+ * the numerator, latency and relative cost lengthen a service cycle in the denominator, so
+ * quality cannot be outvoted by speed and price. The choice is
+ * {@code pointsman.bandit.composition.active}, it rides the sampling key, and posteriors trained
+ * under the two shapes never mix. The per-component values this class RECORDS are identical
+ * under both - only the scalar differs - so {@code reward_components} stays comparable across
+ * the flip.
  */
 @Component
 public class RewardComputer {
@@ -55,13 +66,46 @@ public class RewardComputer {
         }
     }
 
-    /** The composed reward plus the per-component breakdown R2 logs (acceptance 7). */
-    public record RewardBreakdown(double reward, Map<String, Double> components) { }
+    /**
+     * The composed reward plus the per-component breakdown R2 logs (acceptance 7).
+     *
+     * <p>{@code present} is false ONLY under {@link RewardComposition#RATE} when no quality
+     * component was observed at all: a rate whose numerator was never measured is not a number,
+     * and both available fillings are dishonest (0.0 punishes a missing signal, 0.5 invents an
+     * observation). The caller delivers nothing and counts it. The components map is still
+     * populated, so the absence is inspectable rather than blank.
+     */
+    public record RewardBreakdown(double reward, Map<String, Double> components, boolean present) {
+
+        /** The ordinary shape: a reward that exists. */
+        public RewardBreakdown(double reward, Map<String, Double> components) {
+            this(reward, components, true);
+        }
+    }
 
     private final RewardProperties props;
+    /** Which shape composes the scalar. Never null - {@link RewardComposition#ADDITIVE} is the
+     *  default and the constructors below are the only place that is decided for an absent value. */
+    private final RewardComposition composition;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    public RewardComputer(RewardProperties props, RewardCompositionProperties composition) {
+        this(props, composition == null ? RewardComposition.ADDITIVE : composition.active());
+    }
+
+    /** The default-composition shape - every call site that predates the switch. */
     public RewardComputer(RewardProperties props) {
+        this(props, RewardComposition.ADDITIVE);
+    }
+
+    public RewardComputer(RewardProperties props, RewardComposition composition) {
         this.props = props;
+        this.composition = composition == null ? RewardComposition.ADDITIVE : composition;
+    }
+
+    /** The shape this computer composes with - what the sampling key must be tagged with. */
+    public RewardComposition composition() {
+        return composition;
     }
 
     /** The configured weight of one component for one tenant - what a LATE signal must carry
@@ -131,17 +175,83 @@ public class RewardComputer {
         }
 
         // ── composition over PRESENT components only ──
+        return composition == RewardComposition.RATE
+                ? rate(components, s, tenant)
+                : additive(components, tenant);
+    }
+
+    /**
+     * The shipped shape: one weighted mean in which every component votes. Byte-for-byte the
+     * arithmetic this class has always had - the switch added a branch above it, nothing else.
+     */
+    private RewardBreakdown additive(Map<String, Double> components, String tenant) {
         double weightedSum = 0.0;
         double weightSum = 0.0;
         for (Map.Entry<String, Double> c : components.entrySet()) {
-            double weight = RewardProperties.COST.equals(c.getKey())
-                    ? props.costWeightFor(tenant)
-                    : props.weightFor(tenant, c.getKey());
+            double weight = weightOf(c.getKey(), tenant);
             weightedSum += weight * c.getValue();
             weightSum += weight;
         }
         double reward = weightSum > 0 ? weightedSum / weightSum : 0.5;
         return new RewardBreakdown(clamp01(reward), components);
+    }
+
+    /**
+     * Quality per service cycle (see {@link RewardComposition#RATE}):
+     *
+     * <pre>reward = quality / (1 + latency/L_ref + cost_exchange * relative_cost)</pre>
+     *
+     * <b>The numerator</b> is the weighted mean over the QUALITY-BEARING components present -
+     * the same weights, the same present-only rule, the same per-tenant overrides. Nothing about
+     * how a component is measured changes; only which side of the bar it lands on.
+     *
+     * <b>The denominator</b> is a service cycle: one accounting unit for the call itself, plus
+     * what the call CONSUMED. Time consumes {@code latencyMs / latencyTargetMs} - deliberately
+     * the RAW ratio and not the clamped latency score, because a cycle can be arbitrarily long
+     * and a 10x-over-budget answer must keep costing more (the score saturates at 2x target and
+     * stops discriminating exactly where slowness starts to matter). Money consumes the arm's
+     * position in the candidate price range, scaled by the tenant's cost weight, which under this
+     * shape reads as RouterBench's willingness-to-pay: at 1.0, the priciest arm on the table
+     * costs one extra service cycle. Both terms are non-negative, so the denominator is at least
+     * 1 and the reward stays in [0,1] with no clamping to hide a modelling error.
+     *
+     * <b>The consumption terms are the SAME observations the components map already records</b>,
+     * re-read from the signals rather than inverted out of the scores, so the log keeps reporting
+     * component values on their published [0,1] scale under both shapes and stays comparable.
+     * The cost term is present under exactly the conditions the cost COMPONENT is present, which
+     * is how Ruling 2's three omissions carry over without being restated here.
+     */
+    private RewardBreakdown rate(Map<String, Double> components, RewardSignals s, String tenant) {
+        double qualityWeighted = 0.0;
+        double qualityWeight = 0.0;
+        for (Map.Entry<String, Double> c : components.entrySet()) {
+            if (RewardProperties.CONSUMPTION_COMPONENTS.contains(c.getKey())) {
+                continue;                       // a consumption; it lengthens the cycle instead
+            }
+            double weight = weightOf(c.getKey(), tenant);
+            qualityWeighted += weight * c.getValue();
+            qualityWeight += weight;
+        }
+        if (qualityWeight <= 0) {
+            // No quality observation at all. Absent, not zero and not neutral - see RewardBreakdown.
+            return new RewardBreakdown(0.0, components, false);
+        }
+        double quality = qualityWeighted / qualityWeight;
+
+        double cycle = 1.0 + (double) s.latencyMs() / props.latencyTargetMs();
+        Double costScore = components.get(RewardProperties.COST);
+        if (costScore != null) {
+            // The component is the SCORE (1 = cheapest on the table); the consumption is its
+            // complement. Present only when the score is - the omissions ride along untouched.
+            cycle += props.costWeightFor(tenant) * (1.0 - costScore);
+        }
+        return new RewardBreakdown(clamp01(quality / cycle), components);
+    }
+
+    private double weightOf(String component, String tenant) {
+        return RewardProperties.COST.equals(component)
+                ? props.costWeightFor(tenant)
+                : props.weightFor(tenant, component);
     }
 
     /** Empty → 0; truncated → 0.3; absurdly long vs the prompt → 0.5; sane → 1. */
