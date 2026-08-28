@@ -56,15 +56,27 @@ public sealed interface ProviderCallOutcome {
     }
 
     /** The failed arm receives the error penalty (REQ-S9-07) — never for the caller's error, and never
-     *  for a budget reserve race, a model-keyed rule crossing, or a provider RATE LIMIT (the model
-     *  isn't at fault; policy/contention/capacity is not the arm's quality - a 429 produced NO
-     *  answer, not a bad one, and the binarization made the penalty deterministic: Bernoulli(0.0)
-     *  always draws zero, a reliable beta += 1 per 429. Eligibility while limited stays
-     *  quality-blind via the cooldown and the breaker). Transient faults and 5xx keep the
-     *  penalty: there the arm's own health IS what failed - the signal R3 exists for. */
+     *  for a budget reserve race, a model-keyed rule crossing, a provider RATE LIMIT, or an
+     *  EXHAUSTED PROVIDER ACCOUNT (the model isn't at fault; policy/contention/capacity is not
+     *  the arm's quality - a 429 produced NO answer, not a bad one, and the binarization made
+     *  the penalty deterministic: Bernoulli(0.0) always draws zero, a reliable beta += 1 per
+     *  429. Billing is the purest of the four capacity facts AND a fact about the ACCOUNT, not
+     *  the model - learning anything about the arm from it is doubly wrong. Eligibility while
+     *  limited stays quality-blind via the cooldown and the breaker). Transient faults and 5xx
+     *  keep the penalty: there the arm's own health IS what failed - the signal R3 exists for.
+     *
+     *  RULED, not accidental: {@link ContextLengthExceeded} KEEPS the penalty. Unlike a wallet,
+     *  a rate limit, or a budget race, a too-small window is a DURABLE fact about this model
+     *  against this tenant's traffic - exactly the model-vs-workload fit the sampler exists to
+     *  learn (the reward keys on tenant and task type, so a long-prompt tenant SHOULD drift off
+     *  small-window arms). The ascending-window chain serves the immediate request, and the
+     *  condition only reaches the ladder when the registry omits the window - a declared window
+     *  refuses pre-flight at zero cost - so the penalty is confined to the undeclared-window
+     *  state whose real fix is declaring it. Pinned in ProviderCallOutcomeSemanticsTest. */
     default boolean penalizesArm() {
         return !(this instanceof NonRetryableCallerError) && !(this instanceof BudgetReserved)
-                && !(this instanceof ModelRuleLimited) && !(this instanceof RateLimited);
+                && !(this instanceof ModelRuleLimited) && !(this instanceof RateLimited)
+                && !(this instanceof ProviderBillingExhausted);
     }
 
     /** REQ-S4-07 (B-7): a candidate eliminated for BUDGET, not health — the terminal error is a 402,
@@ -84,7 +96,10 @@ public sealed interface ProviderCallOutcome {
      * pattern, not one blip. Deployment-granular cooldown is the S7 refinement.
      */
     default boolean cooldownsProvider() {
-        return this instanceof RateLimited;
+        // Billing exhaustion cools like a rate limit rather than feeding the breaker: the
+        // cooldown's probe clock re-checks the provider and heals the moment the account is
+        // topped up, where an OPEN breaker would keep excluding it after the fix.
+        return this instanceof RateLimited || this instanceof ProviderBillingExhausted;
     }
 
     /** Registry-suspect drift event: upstream disagrees with the snapshot's claim. */
@@ -104,6 +119,18 @@ public sealed interface ProviderCallOutcome {
     record CapabilityMismatchUpstream(GatewayException cause) implements ProviderCallOutcome { }
 
     record ContextLengthExceeded(GatewayException cause) implements ProviderCallOutcome { }
+
+    /**
+     * The GATEWAY'S account with the provider is out of money or quota (DeepSeek 402
+     * "Insufficient Balance"; OpenAI {@code insufficient_quota} on 429). The purest capacity
+     * fact in the taxonomy - and a fact about the ACCOUNT, not the model - so it never
+     * penalizes, cools the deployment down like a rate limit (probes resume on the cooldown
+     * clock and heal the moment the account is topped up), and never feeds the breaker
+     * (the exception's {@code isRetryable()=false} keeps it out of the recording predicate:
+     * an open circuit would keep excluding the provider AFTER the top-up).
+     */
+    record ProviderBillingExhausted(dev.pointsman.gateway.exception.ProviderBillingException cause)
+            implements ProviderCallOutcome { }
 
     record NonRetryableCallerError(GatewayException cause) implements ProviderCallOutcome { }
 
@@ -146,6 +173,7 @@ public sealed interface ProviderCallOutcome {
             case ModelNotFoundUpstream m -> "model_not_found_upstream";
             case CapabilityMismatchUpstream c -> "capability_mismatch";
             case ContextLengthExceeded c -> "context_length";
+            case ProviderBillingExhausted b -> "billing_exhausted";
             case NonRetryableCallerError n -> "caller_error";
             case BudgetReserved b -> "budget";
             case ModelRuleLimited m -> "model_limited";
@@ -170,6 +198,7 @@ public sealed interface ProviderCallOutcome {
             case RateLimitException r -> new RateLimited(r);
             case ModelNotFoundException m -> new ModelNotFoundUpstream(m);
             case ContextWindowExceededException c -> new ContextLengthExceeded(c);
+            case dev.pointsman.gateway.exception.ProviderBillingException b -> new ProviderBillingExhausted(b);
             case ContentPolicyException p -> new NonRetryableCallerError(p);
             case ProviderUnavailableException u -> new UpstreamServerError(u, false);
             case UpstreamAuthException a ->

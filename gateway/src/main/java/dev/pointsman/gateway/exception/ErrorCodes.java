@@ -15,6 +15,7 @@ public final class ErrorCodes {
 
     /** Prompt exceeds the model's context window â OpenAI's canonical code, kept verbatim. */
     public static final String CONTEXT_LENGTH_EXCEEDED     = "context_length_exceeded";
+    public static final String PROVIDER_BILLING_EXHAUSTED   = "provider_billing_exhausted";
     public static final String MODEL_NOT_FOUND             = "model_not_found";
     public static final String RATE_LIMIT_EXCEEDED         = "rate_limit_exceeded";
     public static final String CONTENT_POLICY_VIOLATION    = "content_policy_violation";

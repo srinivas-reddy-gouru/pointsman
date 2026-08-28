@@ -624,7 +624,7 @@ public class ModelRouter {
             budgetAttempt.release();
             return Flux.error(breach);      // never laddered (surfaced, not recovered)
         }
-        CircuitBreaker cb = cbRegistry.circuitBreaker(provider.name());
+        CircuitBreaker cb = breakerFor(provider.name());
         AtomicLong startNanos = new AtomicLong();
         RouteCandidate attempt = candidate;
         return provider.stream(effectiveRequest(request, attempt, pipeline))
@@ -1046,9 +1046,22 @@ public class ModelRouter {
 
     // ── Resilience4j wrappers ──────────────────────────────────────────────────
 
+    /**
+     * The breaker for a provider, with the retryable-only RECORDING rule on dynamic creation:
+     * the yml instances (openai/anthropic/ollama) already exist with their customizers and are
+     * returned as-is; a row-backed provider's breaker is created here on first traffic and
+     * previously inherited configs.default WITHOUT the predicate - counting caller errors and
+     * billing exhaustion toward opening (see BreakerRecordingConfig.retryableOnly).
+     */
+    private CircuitBreaker breakerFor(String providerName) {
+        return cbRegistry.circuitBreaker(providerName, () ->
+                dev.pointsman.gateway.routing.BreakerRecordingConfig.retryableOnly(
+                        cbRegistry.getDefaultConfig()));
+    }
+
     private ChatCompletionResponse resilientComplete(LlmProvider provider,
                                                      ChatCompletionRequest req) {
-        CircuitBreaker cb    = cbRegistry.circuitBreaker(provider.name());
+        CircuitBreaker cb    = breakerFor(provider.name());
         Retry          retry = retryRegistry.retry(provider.name());
 
         Supplier<ChatCompletionResponse> decorated =

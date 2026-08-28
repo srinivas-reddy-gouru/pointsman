@@ -44,6 +44,41 @@ class BreakerRecordingConfigTest {
     }
 
     @Test
+    void billingExhaustionNeverOpensTheBreaker() {
+        // The ordered posture: cooldown-style, not breaker-feeding. An empty provider account is
+        // the operator's condition; an OPEN circuit would keep the provider excluded AFTER the
+        // top-up, where the cooldown's probe clock heals immediately. isRetryable()=false routes
+        // it out of the recording predicate.
+        assertThat(BreakerRecordingConfig.isRetryableFault(
+                new dev.pointsman.gateway.exception.ProviderBillingException(
+                        "deepseek", "deepseek-chat", null))).isFalse();
+        CircuitBreaker cb = CircuitBreaker.of("billing", config());
+        for (int i = 0; i < 4; i++) {
+            fail(cb, new dev.pointsman.gateway.exception.ProviderBillingException(
+                    "deepseek", "deepseek-chat", null));
+        }
+        assertThat(cb.getState()).isEqualTo(CircuitBreaker.State.CLOSED);
+    }
+
+    @Test
+    void dynamicBreakersInheritTheRecordingRule() {
+        // The row-backed gap: dynamically created breakers inherited configs.default WITHOUT the
+        // predicate, so caller errors and billing exhaustion counted toward opening deepseek's
+        // breaker while the three yml-named vendors were protected. retryableOnly() is what
+        // ModelRouter.breakerFor now passes at creation.
+        CircuitBreakerConfig derived = BreakerRecordingConfig.retryableOnly(
+                CircuitBreakerConfig.custom()
+                        .slidingWindowSize(4).minimumNumberOfCalls(4).failureRateThreshold(50f)
+                        .build());
+        CircuitBreaker cb = CircuitBreaker.of("row-backed", derived);
+        for (int i = 0; i < 4; i++) {
+            fail(cb, new dev.pointsman.gateway.exception.ProviderBillingException(
+                    "deepseek", "deepseek-chat", null));
+        }
+        assertThat(cb.getState()).isEqualTo(CircuitBreaker.State.CLOSED);
+    }
+
+    @Test
     void nonRetryableFaultsDoNotOpenTheBreaker() {
         CircuitBreaker cb = CircuitBreaker.of("non-retryable", config());
         for (int i = 0; i < 4; i++) {

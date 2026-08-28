@@ -182,7 +182,14 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
             case 404      -> new ModelNotFoundException(provider, model, raw);
             case 408, 504 -> new ProviderTimeoutException(provider, model, raw);
             case 422      -> new InvalidRequestException(provider, model, raw);
-            case 429      -> new RateLimitException(provider, model, raw);
+            // 402 Payment Required IS billing by definition (DeepSeek: "Insufficient Balance").
+            case 402      -> providerBillingExhausted(provider, model, raw, body);
+            // A 429 is usually contention - but OpenAI ships EXHAUSTED QUOTA on this status too
+            // (code insufficient_quota), and the two need opposite operator stories: a rate
+            // limit resolves itself, an empty account does not. Body-sniff before defaulting.
+            case 429      -> looksLikeBillingExhaustion(body)
+                    ? providerBillingExhausted(provider, model, raw, body)
+                    : new RateLimitException(provider, model, raw);
             case 500, 502 -> new BadGatewayException(provider, model, raw);
             case 503, 529 -> new ProviderUnavailableException(provider, model, raw);
             case 400      -> map400ByBody(body, provider, model, raw);
@@ -205,6 +212,10 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
                 || lower.contains("maximum context length")) {
             return new ContextWindowExceededException(provider, model, raw);
         }
+        // Anthropic ships billing exhaustion as a 400: "Your credit balance is too low".
+        if (looksLikeBillingExhaustion(lower)) {
+            return providerBillingExhausted(provider, model, raw, body);
+        }
         if (lower.contains("content_filter")
                 || lower.contains("content_policy")
                 || lower.contains("safety")
@@ -221,6 +232,10 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
         if (text == null) return new BadGatewayException(provider, model, raw);
         String lower = text.toLowerCase();
 
+        // Billing before rate limit: insufficient_quota messages also mention quota/limits.
+        if (looksLikeBillingExhaustion(lower)) {
+            return providerBillingExhausted(provider, model, raw, text);
+        }
         if (lower.contains("rate limit") || lower.contains("too many requests")
                 || lower.contains("ratelimit")) {
             return new RateLimitException(provider, model, raw);
@@ -251,6 +266,43 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
         log.warn("[{}] no specific mapping found; defaulting to BadGatewayException. text={}",
                 provider, abbreviate(text));
         return new BadGatewayException(provider, model, raw);
+    }
+
+    /**
+     * The billing-exhaustion census, deliberately CONSERVATIVE - the three shapes established
+     * from vendor documentation (DeepSeek 402 "insufficient balance"; OpenAI 429 code
+     * {@code insufficient_quota}; Anthropic 400 "credit balance is too low"). Bare "quota" is
+     * NOT matched: it is rate-limit vocabulary at several vendors, and misreading contention as
+     * an empty account would fire the operator-action ERROR for a condition that heals itself.
+     * A vendor whose billing dialect none of these cover belongs in that vendor's
+     * {@link #mapProviderSpecific} hook once its real shape is established - the same
+     * no-speculative-vocabulary posture as the closed quirk set, applied at the layer where
+     * vendor error dialects already live in code.
+     */
+    private static boolean looksLikeBillingExhaustion(String lowerText) {
+        if (lowerText == null) {
+            return false;
+        }
+        String lower = lowerText.toLowerCase();
+        return lower.contains("insufficient balance")
+                || lower.contains("insufficient_quota")
+                || lower.contains("credit balance is too low")
+                || lower.contains("insufficient credits");
+    }
+
+    /**
+     * Billing exhaustion is the SECOND condition where the gateway can do nothing and a human
+     * must act (the first is a rejected credential, whose treatment this mirrors): the caller
+     * sees a sanitized 502 and the fallback chain serves; the operator gets the page-someone
+     * line. A rate limit never needs this - it resolves itself; an empty account does not.
+     */
+    private static GatewayException providerBillingExhausted(
+            String provider, String model, Throwable raw, String detail) {
+        log.error("[{}] provider account balance/quota EXHAUSTED - OPERATOR ACTION REQUIRED: "
+                        + "top up or raise the quota for this provider's account; until then its "
+                        + "traffic is served by fallbacks (cooldown probes re-check it). "
+                        + "Upstream detail: {}", provider, abbreviate(detail));
+        return new dev.pointsman.gateway.exception.ProviderBillingException(provider, model, raw);
     }
 
     /**

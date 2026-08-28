@@ -54,4 +54,21 @@ public class BreakerRecordingConfig {
     static boolean isRetryableFault(Throwable t) {
         return !(t instanceof GatewayException ge) || ge.isRetryable();
     }
+
+    /**
+     * The SAME recording rule for DYNAMICALLY created breakers (row-backed providers). The
+     * per-instance customizers above cover only the three code-backed names; a breaker created
+     * at first traffic for a registry row inherited {@code configs.default} WITHOUT the
+     * predicate - so a caller-shaped 400, or an exhausted provider account (isRetryable=false
+     * by design: an open circuit would keep excluding the provider AFTER the top-up), counted
+     * toward opening it. {@code ModelRouter} passes this config at both breaker-creation
+     * sites; for the three eagerly-created yml instances the registry returns the existing
+     * breaker and this config is ignored, so their customized behaviour is untouched.
+     */
+    public static io.github.resilience4j.circuitbreaker.CircuitBreakerConfig retryableOnly(
+            io.github.resilience4j.circuitbreaker.CircuitBreakerConfig base) {
+        return io.github.resilience4j.circuitbreaker.CircuitBreakerConfig.from(base)
+                .recordException(BreakerRecordingConfig::isRetryableFault)
+                .build();
+    }
 }
