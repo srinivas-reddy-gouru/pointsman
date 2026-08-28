@@ -133,7 +133,18 @@ public class OpenAiCompatibleProvider implements LlmProvider {
                             + " in the registry snapshot"));
         }
         try {
-            return chatModels.ensureEntry(entry);
+            // Arc G: the outbound key the router selected for THIS attempt, riding MDC because the
+            // adapter resolves on the request thread (the same reason the reasoning quirk does).
+            // Absent - a provider expressing no credentials, or a fixture with no router - resolves
+            // the pool's first member, which for a pool of one is exactly what it always was.
+            String selected = org.slf4j.MDC.get(
+                    dev.pointsman.gateway.routing.ModelRouter.PROVIDER_CREDENTIAL);
+            RegistrySnapshot.ProviderCredential member = selected == null ? null
+                    : entry.providerCredentials().stream()
+                            .filter(c -> c.id() != null && c.id().toString().equals(selected))
+                            .findFirst().orElse(null);
+            return member == null ? chatModels.ensureEntry(entry)
+                                  : chatModels.ensureEntry(entry, member);
         } catch (IllegalStateException buildFailure) {
             // Unresolvable credential / unknown quirk / cache bound — provider-unhealthy,
             // feeds the commit-4 probe.

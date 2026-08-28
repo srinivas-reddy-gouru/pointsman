@@ -64,7 +64,8 @@ class StreamingLadderRouterTest {
         CandidateResolver resolver = new CandidateResolver(routing, new WhenExpressionEvaluator());
         CooldownCache cooldown = new CooldownCache(Optional.empty(), 5);
         FallbackLadder ladder = new FallbackLadder(resolver, new DeploymentRegistry(),
-                CircuitBreakerRegistry.ofDefaults(), cooldown, 5, true, true, 5);
+                CircuitBreakerRegistry.ofDefaults(), cooldown,
+                ProviderCredentialPool.deploymentOnly(cooldown), 5, true, true, 5);
         router = new ModelRouter(List.of(openAi, anthropic),
                 CircuitBreakerRegistry.ofDefaults(),
                 RetryRegistry.of(RetryConfig.custom().maxAttempts(1).build()),

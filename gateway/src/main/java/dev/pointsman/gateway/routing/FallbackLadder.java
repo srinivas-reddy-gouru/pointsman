@@ -79,6 +79,10 @@ public class FallbackLadder {
     private final DeploymentRegistry deploymentRegistry;
     private final CircuitBreakerRegistry cbRegistry;
     private final CooldownCache cooldownCache;
+    /** Arc G: the ladder's half of the two-sided reader change - see {@link #healthy}. REQUIRED
+     *  for the same reason HealthFilter's is: a rung still asking "is this deployment cooled"
+     *  after the write re-keyed would never exclude anything. */
+    private final ProviderCredentialPool credentials;
     private final int maxAttempts;
     private final boolean allowTierUp;
     private final boolean allowTierDown;
@@ -89,6 +93,7 @@ public class FallbackLadder {
                           DeploymentRegistry deploymentRegistry,
                           CircuitBreakerRegistry cbRegistry,
                           CooldownCache cooldownCache,
+                          ProviderCredentialPool credentials,
                           @Value("${pointsman.fallback.max-attempts:5}") int maxAttempts,
                           @Value("${pointsman.fallback.allow-tier-up:true}") boolean allowTierUp,
                           @Value("${pointsman.fallback.allow-tier-down:true}") boolean allowTierDown,
@@ -97,6 +102,7 @@ public class FallbackLadder {
         this.deploymentRegistry = deploymentRegistry;
         this.cbRegistry = cbRegistry;
         this.cooldownCache = cooldownCache;
+        this.credentials = credentials;
         this.maxAttempts = maxAttempts;
         this.allowTierUp = allowTierUp;
         this.allowTierDown = allowTierDown;
@@ -439,7 +445,10 @@ public class FallbackLadder {
         if (s == CircuitBreaker.State.OPEN || s == CircuitBreaker.State.FORCED_OPEN) {
             return false;   // breaker stays per-PROVIDER (5xx)
         }
-        return !cooldownCache.isOnCooldown(candidate.id());   // cooldown per-DEPLOYMENT (429, REQ-S7-03)
+        // Arc G: the SECOND of the two readers, and it changes MEANING with the first. "Does this
+        // deployment have any live outbound key", not "is this deployment cooled" - a rung whose
+        // provider holds a fresh sibling key is still walkable.
+        return credentials.available(candidate);
     }
 
     // ── preference (REQ-S9-09: an ordering, never an exclusion) ────────────────

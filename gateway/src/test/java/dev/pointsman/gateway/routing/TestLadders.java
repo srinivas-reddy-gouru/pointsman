@@ -19,6 +19,7 @@ public final class TestLadders {
 
     public static FallbackLadder ladder(CandidateResolver candidateResolver, CooldownCache cooldown) {
         return new FallbackLadder(candidateResolver, new DeploymentRegistry(),
-                CircuitBreakerRegistry.ofDefaults(), cooldown, 5, true, true, 5);
+                CircuitBreakerRegistry.ofDefaults(), cooldown,
+                ProviderCredentialPool.deploymentOnly(cooldown), 5, true, true, 5);
     }
 }

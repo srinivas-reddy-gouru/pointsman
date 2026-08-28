@@ -70,7 +70,8 @@ class BreakerDefaultConfigTest {
                 .automaticTransitionFromOpenToHalfOpenEnabled(true)
                 .waitDurationInOpenState(Duration.ofMillis(200))
                 .build());
-        HealthFilter filter = new HealthFilter(fast, new CooldownCache(Optional.empty(), 5));
+        HealthFilter filter = new HealthFilter(fast, new CooldownCache(Optional.empty(), 5),
+                dev.pointsman.gateway.routing.ProviderCredentialPool.deploymentOnly());
         RouteCandidate pinned = RouteCandidate.of("wedged", "wedged-model");
         RouteCandidate sibling = RouteCandidate.of("healthy", "other-model");
         RouteContext ctx = new RouteContext(null, "wedged-model");

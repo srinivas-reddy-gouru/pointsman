@@ -14,6 +14,14 @@ import java.util.List;
  * breaker or an active rate-limit cooldown, so the strategy only picks — and the fallback chain
  * only contains — providers that are ready to accept traffic.
  *
+ * <h2>Arc G: the question changed meaning, not just key</h2>
+ * This used to ask "is this deployment cooled". Since the cooldown write re-keys to the MEMBER
+ * that served, it asks {@link ProviderCredentialPool#available} - "does this deployment have any
+ * live outbound key". One 429 on one key no longer removes a provider whose other key is fresh;
+ * a deployment whose every key is cooled still leaves the candidate set, exactly as before. A
+ * provider that expresses no credentials at all falls through to the deployment-keyed cooldown
+ * byte for byte.
+ *
  * <h2>Two independent signals</h2>
  * <ul>
  *   <li><b>Circuit breaker OPEN</b> — provider has failed repeatedly over the CB window
@@ -35,10 +43,16 @@ public class HealthFilter implements RouteFilter {
 
     private final CircuitBreakerRegistry cbRegistry;
     private final CooldownCache cooldownCache;
+    private final ProviderCredentialPool credentials;
 
-    public HealthFilter(CircuitBreakerRegistry cbRegistry, CooldownCache cooldownCache) {
+    /** REQUIRED, not optional: with the cooldown write re-keyed to the member that served, a
+     *  filter still asking "is this deployment cooled" would never exclude anything. Wiring the
+     *  pool in cannot be forgotten, because there is no constructor without it. */
+    public HealthFilter(CircuitBreakerRegistry cbRegistry, CooldownCache cooldownCache,
+                        ProviderCredentialPool credentials) {
         this.cbRegistry   = cbRegistry;
         this.cooldownCache = cooldownCache;
+        this.credentials  = credentials;
     }
 
     @Override
@@ -65,7 +79,7 @@ public class HealthFilter implements RouteFilter {
         List<RouteCandidate> healthy = candidates.stream()
                 .filter(c -> (pinned != null && pinned.equals(c.model()))
                           || (!isBreakerOpen(c.providerName())             // breaker stays per-PROVIDER (5xx)
-                          && !cooldownCache.isOnCooldown(c.id())))         // cooldown per-DEPLOYMENT (429, REQ-S7-03)
+                          && credentials.available(c)))                    // ANY live outbound key (Arc G)
                 .toList();
 
         if (healthy.isEmpty()) {

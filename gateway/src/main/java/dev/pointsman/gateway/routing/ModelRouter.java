@@ -84,6 +84,18 @@ public class ModelRouter {
      *  runs on the request thread for both serve paths - cleared by RequestCorrelationFilter). */
     public static final String TASK_TYPE = "pointsman-task-type";
 
+    /**
+     * Arc G: the OUTBOUND provider credential selected for the attempt in flight. It rides MDC for
+     * the same reason X-Include-Reasoning does - the adapter resolves its client on the request
+     * thread, where MDC is populated, and threading a member through {@code LlmProvider} would
+     * change the interface for the three code-backed beans that cannot use one.
+     *
+     * <p>Set immediately before each attempt and read back by {@code attemptBookkeeping}, so the
+     * 429 or 402 cools the member that ACTUALLY served rather than the deployment. Per-attempt by
+     * construction: the next rung overwrites it before its own call.
+     */
+    public static final String PROVIDER_CREDENTIAL = "pointsman-provider-credential";
+
     private final List<LlmProvider>       providers;
     private final CircuitBreakerRegistry  cbRegistry;
     private final RetryRegistry           retryRegistry;
@@ -93,6 +105,10 @@ public class ModelRouter {
     private final RouteFilterChain        filterChain;
     private final ProviderHealthRegistry  healthRegistry;
     private final CooldownCache           cooldownCache;
+    /** Arc G: selects the outbound key for an attempt and owns the member-keyed cooldown. Set by
+     *  the same setter pattern as the other optional collaborators, so every pre-pool fixture that
+     *  constructs this router keeps working and keeps cooling deployments. */
+    private ProviderCredentialPool credentialPool = ProviderCredentialPool.deploymentOnly();
     private final SemanticGroupRouter     semanticGroupRouter;   // null when no groups have descriptions
     /** R2 propensity log (nullable in unit fixtures): non-bandit decisions log here; the bandit
      *  logs its own (it alone holds the exact posterior snapshot it sampled from). */
@@ -337,6 +353,10 @@ public class ModelRouter {
                 continue;
             }
             LlmProvider provider = providerByName(candidate.providerName());
+            // Arc G: pick the outbound key for THIS attempt, before the call, on the request
+            // thread where MDC is populated. The adapter reads it to choose its client and the
+            // bookkeeping below reads it to cool the key that actually served.
+            selectCredential(candidate, request);
             ProviderCallOutcome callOutcome;
             if (provider == null) {
                 budgetAttempt.release();
@@ -451,7 +471,12 @@ public class ModelRouter {
             outcome.recordFailedAttempt(decided.withArm(candidate.id()));   // REQ-S9-07
         }
         if (callOutcome.cooldownsProvider()) {
-            cooldownCache.cooldown(candidate.id());   // REQ-S7-03: cool THIS deployment, not its siblings
+            // REQ-S7-03 cooled THIS deployment, not its provider siblings. Arc G narrows it one
+            // level further: cool the MEMBER that served, not the deployment. Both a 429 and a 402
+            // are facts about an ACCOUNT - one key's limit says nothing about another key's, and a
+            // drained account says nothing about a funded one. A provider expressing no
+            // credentials cools the deployment exactly as before (null member).
+            credentialPool.cooldown(candidate.id(), selectedCredential(candidate));
         }
         if (callOutcome.emitsDriftEvent()) {
             meters.counter("gateway.registry.drift_suspect", "kind", callOutcome.label()).increment();
@@ -610,6 +635,10 @@ public class ModelRouter {
                     previousFailure, budgetGate);
         }
         LlmProvider provider = providerByName(candidate.providerName());
+        // Arc G, the STREAMING half of the same selection. It has to happen here too: the adapter
+        // resolves its entry on the request thread during Flux construction (the reasoning-quirk
+        // comment there says so), and a 429 on a streamed attempt must cool the same key.
+        selectCredential(candidate, request);
         if (provider == null) {
             budgetAttempt.release();
             ProviderCallOutcome oc = ProviderCallOutcome.classify(
@@ -894,6 +923,34 @@ public class ModelRouter {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setDynamicProviderSource(DynamicProviderSource source) {
         this.dynamicProviders = source;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setProviderCredentialPool(ProviderCredentialPool pool) {
+        this.credentialPool = pool;
+    }
+
+    /**
+     * The member selected for the attempt about to run, recorded in MDC so the adapter builds its
+     * client from that key and {@code attemptBookkeeping} cools that key. Empty when the provider
+     * expresses no credentials, which is the deployment-cooldown path.
+     */
+    private void selectCredential(RouteCandidate candidate, ChatCompletionRequest request) {
+        int estimatedTokens = request == null ? 1
+                : RequestProfile.of(request).estimatedTokens();
+        credentialPool.select(candidate, estimatedTokens).ifPresentOrElse(
+                member -> MDC.put(PROVIDER_CREDENTIAL, member.id().toString()),
+                () -> MDC.remove(PROVIDER_CREDENTIAL));
+    }
+
+    /** The member recorded by {@link #selectCredential} for this attempt, or null. */
+    private dev.pointsman.gateway.registry.RegistrySnapshot.ProviderCredential selectedCredential(
+            RouteCandidate candidate) {
+        String id = MDC.get(PROVIDER_CREDENTIAL);
+        if (id == null) {
+            return null;
+        }
+        return credentialPool.liveOrKnownMember(candidate, id);
     }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)

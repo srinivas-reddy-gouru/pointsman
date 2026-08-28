@@ -35,7 +35,7 @@ class HealthFilterConsistencyTest {
 
     private final CircuitBreakerRegistry breakers = CircuitBreakerRegistry.ofDefaults();
     private final CooldownCache cooldown = new CooldownCache(Optional.empty(), 5);
-    private final HealthFilter filter = new HealthFilter(breakers, cooldown);
+    private final HealthFilter filter = new HealthFilter(breakers, cooldown, ProviderCredentialPool.deploymentOnly(cooldown));
 
     private static RouteContext context(String pinnedModel, RouteDirectives directives) {
         ChatCompletionRequest request = new ChatCompletionRequest(pinnedModel,

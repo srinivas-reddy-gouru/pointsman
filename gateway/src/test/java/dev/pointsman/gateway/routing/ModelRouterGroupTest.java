@@ -104,7 +104,7 @@ class ModelRouterGroupTest {
         when(anthropicProvider.name()).thenReturn("anthropic");
         dev.pointsman.gateway.routing.CooldownCache cooldown = freshCooldown();
         RouteFilterChain chain = new RouteFilterChain(
-                List.of(constraintFilter, new HealthFilter(breakers, cooldown)), "");
+                List.of(constraintFilter, new HealthFilter(breakers, cooldown, ProviderCredentialPool.deploymentOnly(cooldown))), "");
         return new ModelRouter(List.of(openAiProvider, anthropicProvider),
                 breakers, NO_WAIT_RETRY,
                 resolver, STRATEGY_REGISTRY, registry, chain, NO_OP_HEALTH, cooldown,
@@ -358,7 +358,7 @@ class ModelRouterGroupTest {
                 Map.of("economy", economy, "balanced", balanced)), NO_OP_WHEN);
         dev.pointsman.gateway.routing.CooldownCache cooldown = freshCooldown();
         RouteFilterChain chain = new RouteFilterChain(
-                List.of(constraintFilter, new HealthFilter(breakers, cooldown)), "");
+                List.of(constraintFilter, new HealthFilter(breakers, cooldown, ProviderCredentialPool.deploymentOnly(cooldown))), "");
         ModelRouter router = new ModelRouter(List.of(openAiProvider, anthropicProvider),
                 breakers, NO_WAIT_RETRY, resolver, STRATEGY_REGISTRY, registry, chain,
                 NO_OP_HEALTH, cooldown, null, null, null,
