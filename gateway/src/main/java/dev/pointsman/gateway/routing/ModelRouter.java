@@ -395,9 +395,13 @@ public class ModelRouter {
                     // decided. If the ladder fell over, the warm prefix is on the sibling - pinning
                     // the arm that just failed would send the next turn to a cold cache behind a
                     // fresh cooldown. Same rule as the reward's serving-arm attribution below.
-                    if (group.sessionAffinity()) {
-                        sessionAffinity.pin(outcome.conversationKey(), candidate.providerName());
-                    }
+                    //
+                    // ONE off switch, not two: a null conversation key is the whole guard, and it
+                    // is null exactly when decide() did not set it - affinity off for the group, or
+                    // a request with no identifiable conversation. The streaming twin cannot see
+                    // `group` at its serve point, so a second flag-check here would be a guard only
+                    // one of the two paths could have, which is how the two quietly diverge.
+                    sessionAffinity.pin(outcome.conversationKey(), candidate.providerName());
                     // Reward-attribution invariant: the reward lands on the arm that ACTUALLY served.
                     // RT-3 (REQ-S7-04): re-base the reward cost-baseline to the SERVING rung's candidates.
                     if (!candidate.id().equals(decided.armId())) {
