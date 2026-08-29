@@ -64,14 +64,14 @@ describe("LimitCell reads the server's effective (M-EFFECTIVE-FROM-SERVER)", () 
     const uncapped = { rpm: view(null, null, null, null), tpm: view(null, null, null, null),
       budget_usd: view(null, null, null, null), concurrency: view(null, null, null, null) } as EffectiveLimits;
     rerender(<table><tbody><tr><td><LimitCell eff={uncapped} /></td></tr></tbody></table>);
-    expect(screen.getByTestId("limit-cell")).toHaveTextContent("—");
+    expect(screen.getByTestId("limit-cell")).toHaveTextContent("-");
     expect(screen.getByTestId("limit-cell")).not.toHaveTextContent("0");
   });
 });
 
 // ── M-EDIT-NOT-DRILL ─────────────────────────────────────────────────────────────
 describe("the edit affordance opens the editor without drilling (M-EDIT-NOT-DRILL)", () => {
-  it("stops row propagation — onEdit fires, the row's onClick does not", async () => {
+  it("stops row propagation - onEdit fires, the row's onClick does not", async () => {
     const onEdit = vi.fn();
     const rowClick = vi.fn();
     const user = userEvent.setup();
@@ -107,7 +107,7 @@ describe("the editor reads caps from the effective-read (M-CAP-FROM-SERVER) + wi
 
   it("the key level shows the window badge too - post-flip a key's budget rides its own rule", async () => {
     effMock.mockResolvedValue(eff);
-    renderWithQC(<LimitsEditor level="key" id="k1" name="sk-…" onClose={vi.fn()} />);
+    renderWithQC(<LimitsEditor level="key" id="k1" name="sk-..." onClose={vi.fn()} />);
     expect(await screen.findByLabelText("Budget (USD)")).toBeInTheDocument();
     expect(screen.getByTestId("window-readonly")).toBeInTheDocument();
   });

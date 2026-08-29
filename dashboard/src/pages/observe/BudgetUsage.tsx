@@ -49,7 +49,7 @@ export default function BudgetUsage() {
     { key: "name", label: SINGULAR[type], render: (r) => <NameCell name={r.name} id={r.entity_id} /> },
     // the Tenant column is redundant for a single-org viewer, and ORG rows ARE the tenant — show it only when it adds info
     ...(isOperator && type !== "ORG"
-      ? [{ key: "tenant", label: "Tenant", render: (r: OpsSpendRow) => <span className="text-[12px] text-ink-soft">{r.org_name ?? "—"}</span> }]
+      ? [{ key: "tenant", label: "Tenant", render: (r: OpsSpendRow) => <span className="text-[12px] text-ink-soft">{r.org_name ?? "-"}</span> }]
       : []),
     { key: "spend", align: "right" as const,
       label: <SortHead active={sort === "spend"} onClick={() => { setSort("spend"); setPage(0); }}>Spend</SortHead>,
@@ -70,7 +70,7 @@ export default function BudgetUsage() {
         <div>
           <h1 className="text-[23px] font-semibold tracking-tight text-ink">Budget usage</h1>
           <p className="mt-1 max-w-[66ch] text-[13.5px] leading-relaxed text-ink-soft">
-            Spend against effective budget across the estate — who’s over, who’s near, who’s top. Edit the
+            Spend against effective budget across the estate - who's over, who's near, who's top. Edit the
             limits in <b className="text-ink">Control › Budgets &amp; limits</b>; watch them here.
             {isOperator ? " Cross-tenant for an operator." : " Scoped to your organization."}
           </p>
@@ -84,7 +84,7 @@ export default function BudgetUsage() {
         columns={columns}
         rowKey={(r) => r.entity_id}
         onRowClick={(r) => { const to = drillTo(r); if (to) nav(to); }}
-        search={search} onSearch={setSearch} searchPlaceholder="Search by id…"
+        search={search} onSearch={setSearch} searchPlaceholder="Search by id..."
         sort="" onSort={() => {}}
         page={page} onPage={setPage}
         noun={NOUN[type]}
@@ -116,7 +116,7 @@ export default function BudgetUsage() {
             <h3 className="text-lg font-semibold text-ink">No spend data yet</h3>
             <p className="mx-auto mt-1.5 max-w-md text-sm leading-relaxed text-ink-soft">
               The rollup runs every minute. Once the first window is aggregated, {NOUN[type]} with activity
-              will appear here — ranked by utilization.
+              will appear here - ranked by utilization.
             </p>
           </div>
         }
@@ -144,7 +144,7 @@ function FreshnessChip({ asOf, staleWindow, loading }: { asOf: string | null; st
     : "";
   const label = asOf
     ? "as of " + new Date(asOf).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + win
-    : loading ? "loading…" : "not yet run";
+    : loading ? "loading..." : "not yet run";
   return (
     <span className="inline-flex flex-none items-center gap-1.5 whitespace-nowrap rounded-full border border-hairline bg-surface px-2.5 py-1 text-[12px] text-ink-faint">
       <span aria-hidden className={cn("size-1.5 rounded-full", asOf ? "bg-ok" : "bg-ink-faint")} />

@@ -81,7 +81,7 @@ describe("honest degradation (the designed absent state)", () => {
 });
 
 describe("chart color discipline", () => {
-  it("the source uses the one blue + inks — never aurora tokens as data colors", async () => {
+  it("the source uses the one blue + inks - never aurora tokens as data colors", async () => {
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
     const src = readFileSync(resolve(process.cwd(), "src/pages/observe/Overview.tsx"), "utf8");

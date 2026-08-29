@@ -65,7 +65,7 @@ describe("login", () => {
     expect(screen.getByText("root")).toBeInTheDocument();
   });
 
-  it("failure shows the single opaque message — no distinguishing lockout from bad password", async () => {
+  it("failure shows the single opaque message - no distinguishing lockout from bad password", async () => {
     stubAuthEndpoints({
       me: json(401),
       login: json(401, {
@@ -81,14 +81,14 @@ describe("login", () => {
     await user.click(screen.getByRole("button", { name: "Sign in" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "That didn't work — check your username and password."
+      "That didn't work - check your username and password."
     );
     // still on the login screen
     expect(screen.getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
   });
 });
 
-describe("the role-aware shell (cosmetic — server is the gate)", () => {
+describe("the role-aware shell (cosmetic - server is the gate)", () => {
   it("an ADMIN sees all four sections", async () => {
     stubAuthEndpoints({ me: json(200, ADMIN) });
     render(<App />);

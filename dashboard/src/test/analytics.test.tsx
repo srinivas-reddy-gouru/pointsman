@@ -118,7 +118,7 @@ describe("the Analytics tabs", () => {
     expect(screen.queryByText("Success rate")).not.toBeInTheDocument();
   });
 
-  it("Cache: the dollar figure is NEVER unlabeled (Q3(a) — M-UNLABELED's target), the delta beside it", async () => {
+  it("Cache: the dollar figure is NEVER unlabeled (Q3(a) - M-UNLABELED's target), the delta beside it", async () => {
     renderPage();
     const user = userEvent.setup();
     await user.click(await screen.findByRole("tab", { name: /cache/i }));
@@ -143,17 +143,17 @@ describe("the Analytics tabs", () => {
     const user = userEvent.setup();
     await user.click(screen.getByLabelText(/group by/i));
     await user.click(await screen.findByRole("option", { name: /api key/i }));
-    expect(await screen.findByText(/checkout-bot · a5d6d9d5…/)).toBeInTheDocument();
+    expect(await screen.findByText(/checkout-bot · a5d6d9d5.../)).toBeInTheDocument();
     expect(screen.queryByText("6527275f-8285-4696-b37e-5b0af36aecc9")).not.toBeInTheDocument();
   });
 
-  it("chips: an EMPTY prior window renders NO chips — never '+\u221e%'", async () => {
+  it("chips: an EMPTY prior window renders NO chips - never '+\u221e%'", async () => {
     renderPage();   // OVERVIEW carries prior_totals: null
     await screen.findByText("90.0%");
     expect(screen.queryAllByTestId("delta-chip")).toHaveLength(0);
   });
 
-  it("chips THE PIN: a tiny prior renders 'new traffic window' on every card — never a bare huge %", async () => {
+  it("chips THE PIN: a tiny prior renders 'new traffic window' on every card - never a bare huge %", async () => {
     stub(OVERVIEW_TINY_PRIOR);
     renderPage();   // prior has 3 requests; current 62 → a bare chip would scream "1966%"
     await screen.findByText("90.0%");

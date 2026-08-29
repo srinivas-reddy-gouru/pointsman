@@ -72,11 +72,11 @@ export default function TenantGuardrails({ orgId }: { orgId: string }) {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-ink">Your guardrails</h1>
         <p className="mt-1 max-w-2xl text-sm leading-relaxed text-ink-soft">
-          You start from your operator's baseline — the <b className="text-ink">floor</b> — and can
+          You start from your operator's baseline - the <b className="text-ink">floor</b> - and can
           only make a rule <b className="text-ink">stricter</b>, never looser. A rule the operator{" "}
           <b className="text-ink">enforces</b> you can match or exceed but not switch off; a rule
           they <b className="text-ink">locked</b> is fixed. The <b className="text-ink">effective</b>{" "}
-          badge is exactly what runs for your requests. Changes take effect on the next request — no
+          badge is exactly what runs for your requests. Changes take effect on the next request - no
           restart.
         </p>
       </div>
@@ -189,7 +189,7 @@ function TenantCard({ r, onSave, saved }: {
 
       {locked ? (
         <div className="mt-3 border-t border-hairline pt-3 text-[11.5px] text-ink-faint">
-          Your operator has locked this rule — it runs exactly at the floor for every org.
+          Your operator has locked this rule - it runs exactly at the floor for every org.
         </div>
       ) : (
         <div className="mt-3 space-y-2 border-t border-hairline pt-3">
@@ -203,7 +203,7 @@ function TenantCard({ r, onSave, saved }: {
               />
               enabled
               {enableForced && (
-                <span className="text-[10px] text-ink-faint">— required by operator</span>
+                <span className="text-[10px] text-ink-faint">- required by operator</span>
               )}
             </label>
             <div className="ml-auto inline-flex overflow-hidden rounded-lg border border-hairline">
@@ -213,7 +213,7 @@ function TenantCard({ r, onSave, saved }: {
                   <button key={m} type="button" disabled={blocked}
                     onClick={() => commit({ mode: m })}
                     aria-pressed={eff.mode === m}
-                    title={blocked ? "the operator enforces this rule — you can't downgrade it" : undefined}
+                    title={blocked ? "the operator enforces this rule - you can't downgrade it" : undefined}
                     className={cn("px-2.5 py-1 text-[11px] font-medium",
                       blocked && "cursor-not-allowed opacity-40",
                       eff.mode === m ? "bg-primary text-white" : "bg-white text-ink-soft hover:bg-surface")}>
@@ -258,7 +258,7 @@ export function TenantParamControls({ r, capCeiling, relax, commit }: {
         label="models"
         value={models}
         onCommit={(list) => commit({ param: { models: list } })}
-        placeholder="narrow to a subset…"
+        placeholder="narrow to a subset..."
         hint={relax ? undefined : "you can only narrow the operator's list"}
       />
     );

@@ -104,7 +104,7 @@ describe("the Test button re-probes", () => {
   });
 });
 
-describe("Ruling A — the first-provider wizard", () => {
+describe("Ruling A - the first-provider wizard", () => {
   it("reaches a live provider via create-disabled → probe → enable", async () => {
     const calls: { url: string; method: string; body: Record<string, unknown> }[] = [];
     // empty list → wizard empty state
@@ -146,7 +146,7 @@ describe("Ruling A — the first-provider wizard", () => {
   });
 });
 
-describe("Ruling B — curated quirks editor", () => {
+describe("Ruling B - curated quirks editor", () => {
   it("toggling a curated quirk produces the right quirks map + the why copy renders", async () => {
     function Harness() {
       const [q, setQ] = useState<Quirks>({});

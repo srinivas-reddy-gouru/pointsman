@@ -24,7 +24,7 @@ export default function ControlRouting() {
         <h1 className="text-2xl font-semibold tracking-tight text-ink">Routing</h1>
         <p className="mt-1 max-w-2xl text-sm text-ink-soft">
           How a request becomes a model call: groups route by strategy over weighted candidates;
-          the fallback ladder catches failures. This page shows the engine's live configuration —
+          the fallback ladder catches failures. This page shows the engine's live configuration -
           values and provenance, exactly as loaded.
         </p>
       </header>
@@ -39,7 +39,7 @@ export default function ControlRouting() {
       <ConfigCard title={`Model groups (${groups.length})`}>
         {groups.length === 0 ? (
           <p className="px-4 py-6 text-sm text-ink-soft">
-            No groups configured — requests route by their concrete model's registry row.
+            No groups configured - requests route by their concrete model's registry row.
           </p>
         ) : (
           <RegistryTable head={
@@ -64,7 +64,7 @@ function GroupRow({ entry }: { entry: ConfigEntry }) {
         <span className="text-[13px] font-medium text-ink">{name}</span>
         {g.description && <span className="mt-px block text-[11px] text-ink-faint">{g.description}</span>}
       </Td>
-      <Td><span className="font-data text-xs text-ink">{g.strategy ?? "—"}</span></Td>
+      <Td><span className="font-data text-xs text-ink">{g.strategy ?? "-"}</span></Td>
       <Td>
         <div className="space-y-0.5">
           {g.candidates.map((c) => (

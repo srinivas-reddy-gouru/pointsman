@@ -18,7 +18,7 @@ export function RewardCell({ reward, settled }: { reward: number | null; settled
   if (reward === null || !settled) {
     return (
       <span className="inline-flex items-center justify-end gap-2">
-        <span className="font-data text-[15px] text-ink-faint">—</span>
+        <span className="font-data text-[15px] text-ink-faint">-</span>
         <span className="text-[11px] text-ink-faint">pending</span>
       </span>
     );
@@ -55,7 +55,7 @@ export function ProvenanceChip({ provenance }: { provenance: Provenance | null }
   return (
     <span className={cn("inline-flex items-center rounded-md px-2 py-0.5 text-[11.5px] font-medium",
       p ? p.cls : "bg-surface text-ink-faint")}>
-      {p ? p.label : "—"}
+      {p ? p.label : "-"}
     </span>
   );
 }

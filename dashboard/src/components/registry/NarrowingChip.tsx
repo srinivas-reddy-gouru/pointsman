@@ -105,7 +105,7 @@ export function NarrowingPanel({ warnings, successor }: { warnings: string[]; su
       </div>
       <p className="mt-2 text-[11px] leading-relaxed text-ink-faint">
         Derived from the capability delta at the edge. The write that set this successor{" "}
-        <em>succeeded</em> — this is a standing property of the registry, not a rejection.
+        <em>succeeded</em> - this is a standing property of the registry, not a rejection.
       </p>
     </div>
   );

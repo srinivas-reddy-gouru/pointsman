@@ -21,7 +21,7 @@ import type { Model } from "@/lib/registry";
 
 // ── the formatter (pure) ───────────────────────────────────────────────────────────
 
-describe("formatNarrowing — the wire shapes, and the verbatim fallback", () => {
+describe("formatNarrowing - the wire shapes, and the verbatim fallback", () => {
   it("parses all six wire shapes with the right kind", () => {
     expect(formatNarrowing("successor lacks input modality 'image'"))
         .toEqual({ text: "image (input)", kind: "modality" });
@@ -41,7 +41,7 @@ describe("formatNarrowing — the wire shapes, and the verbatim fallback", () =>
     expect(formatNarrowing("successor lacks feature 'service_tiers'").text).toBe("service tiers");
   });
 
-  it("an UNKNOWN shape falls back verbatim — information is never dropped", () => {
+  it("an UNKNOWN shape falls back verbatim - information is never dropped", () => {
     expect(formatNarrowing("some future warning the client has never seen"))
         .toEqual({ text: "some future warning the client has never seen", kind: "other" });
   });
@@ -108,7 +108,7 @@ function renderModels() {
   );
 }
 
-describe("Models rows — the read-surface annotation", () => {
+describe("Models rows - the read-surface annotation", () => {
   beforeEach(() => {
     listMock.mockReset();
     providersMock.mockReset();
@@ -174,7 +174,7 @@ function planResponse(withNarrowing: boolean) {
   };
 }
 
-describe("Import plan — narrowing visible before apply", () => {
+describe("Import plan - narrowing visible before apply", () => {
   beforeEach(() => {
     fetchMock.mockReset();
     vi.stubGlobal("fetch", fetchMock);
@@ -197,7 +197,7 @@ describe("Import plan — narrowing visible before apply", () => {
     const row = screen.getByTestId("plan-narrowing");
     expect(within(row).getByText(/successor narrows: image \(input\), tools/)).toBeInTheDocument();
     expect(screen.getByTestId("narrowing-gate"))
-        .toHaveTextContent("1 entry narrows capability — review before applying");
+        .toHaveTextContent("1 entry narrows capability - review before applying");
   });
 
   it("no narrowing ⇒ no chip and NO gate line (silence at the plan level too)", async () => {

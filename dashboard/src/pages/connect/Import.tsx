@@ -65,7 +65,7 @@ export default function Import() {
       setStep(2);
     } catch (e) {
       // a parse-level 400: the server's own message IS the malformed-YAML experience
-      setStepOneError(e instanceof ImportParseError ? e.message : "Import check failed — try again.");
+      setStepOneError(e instanceof ImportParseError ? e.message : "Import check failed - try again.");
     } finally {
       setBusy(false);
     }
@@ -86,7 +86,7 @@ export default function Import() {
         setStep(2);
       }
     } catch (e) {
-      setStepOneError(e instanceof ImportParseError ? e.message : "Apply failed — try again.");
+      setStepOneError(e instanceof ImportParseError ? e.message : "Apply failed - try again.");
       setStep(1);
     } finally {
       setBusy(false);
@@ -108,7 +108,7 @@ export default function Import() {
           <div>
             <h1 className="text-[26px] font-semibold tracking-[-0.02em] text-ink">Import</h1>
             <p className="mt-1 text-[13.5px] text-ink-soft">
-              A whole registry from one file — reviewed line by line before anything applies.
+              A whole registry from one file - reviewed line by line before anything applies.
             </p>
           </div>
           <div className="flex gap-2.5">
@@ -224,9 +224,9 @@ function StepProvide({ raw, setRaw, error, busy, onFile, onCheck, fileRef }: {
     <div className="rounded-[14px] border border-hairline bg-white/70 p-6 shadow-(--shadow-card) backdrop-blur-lg">
       <div className="flex items-center justify-between">
         <p className="text-sm text-ink-soft">
-          Upload a config file or paste it below — JSON or YAML, the API's own shapes.
+          Upload a config file or paste it below - JSON or YAML, the API's own shapes.
         </p>
-        <GlassButton onClick={() => fileRef.current?.click()}>Choose file…</GlassButton>
+        <GlassButton onClick={() => fileRef.current?.click()}>Choose file...</GlassButton>
         <input ref={fileRef} type="file" accept=".json,.yaml,.yml,.txt" className="hidden"
           data-testid="import-file"
           onChange={async (e) => {
@@ -238,7 +238,7 @@ function StepProvide({ raw, setRaw, error, busy, onFile, onCheck, fileRef }: {
         value={raw}
         onChange={(e) => setRaw(e.target.value)}
         spellCheck={false}
-        placeholder={"providers:\n  - name: openai\n    adapter_type: openai\n    enabled: true\nmodels:\n  - provider_name: openai\n    model_id: gpt-4o\n    …"}
+        placeholder={"providers:\n  - name: openai\n    adapter_type: openai\n    enabled: true\nmodels:\n  - provider_name: openai\n    model_id: gpt-4o\n    ..."}
         className="mt-4 h-64 w-full resize-y rounded-(--radius-control) border border-hairline bg-ground p-3 font-data text-xs leading-relaxed text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
         aria-label="Config file content" />
       {error && (
@@ -250,7 +250,7 @@ function StepProvide({ raw, setRaw, error, busy, onFile, onCheck, fileRef }: {
         <button onClick={onCheck} disabled={busy || raw.trim() === ""}
           className="rounded-[11px] px-5 py-2 text-sm font-semibold text-white disabled:opacity-60"
           style={{ background: "linear-gradient(135deg, var(--color-primary), var(--color-aurora-violet))" }}>
-          {busy ? "Checking…" : "Check file"}
+          {busy ? "Checking..." : "Check file"}
         </button>
       </div>
     </div>
@@ -290,7 +290,7 @@ function StepReview({ plan, source, busy, onChangeFile, onRecheck, onApply }: {
         </div>
         {/* the no-delete truth line — where a decK-trained eye parks */}
         <p data-testid="no-delete-line" className="mt-2 text-[12.5px] text-ink-soft">
-          Imports create and update — they never delete. Remove models from the Models page.
+          Imports create and update - they never delete. Remove models from the Models page.
         </p>
       </div>
 
@@ -304,12 +304,12 @@ function StepReview({ plan, source, busy, onChangeFile, onRecheck, onApply }: {
         <span className="text-[12.5px] text-ink-soft">
           {plan.errors > 0 ? (
             <><b className="font-semibold text-[#c4373d]">{plan.errors} error{plan.errors === 1 ? "" : "s"}</b>
-              {" "}— imports apply all-or-nothing; fix the file and re-check.</>
+              {" "}- imports apply all-or-nothing; fix the file and re-check.</>
           ) : changes === 0 ? (
-            <>Everything matches — nothing to apply.</>
+            <>Everything matches - nothing to apply.</>
           ) : (
             <><b className="font-medium text-ink">{changes} change{changes === 1 ? "" : "s"} ready</b>
-              {" "}— {plan.creates} create · {plan.updates} update</>
+              {" "}- {plan.creates} create · {plan.updates} update</>
           )}
         </span>
         <span className="flex-1" />
@@ -318,7 +318,7 @@ function StepReview({ plan, source, busy, onChangeFile, onRecheck, onApply }: {
         {narrowing > 0 && (
           <span data-testid="narrowing-gate" className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8a5300]">
             <span aria-hidden>⚠</span>
-            {narrowing} {narrowing === 1 ? "entry narrows" : "entries narrow"} capability — review before applying
+            {narrowing} {narrowing === 1 ? "entry narrows" : "entries narrow"} capability - review before applying
           </span>
         )}
         <span data-testid="nothing-changed-line" className="text-xs text-ink-faint">
@@ -333,7 +333,7 @@ function StepReview({ plan, source, busy, onChangeFile, onRecheck, onApply }: {
               ? "linear-gradient(135deg, #8ea8f7, #b9a4f2)"
               : "linear-gradient(135deg, var(--color-primary), var(--color-aurora-violet))",
           }}>
-          {busy ? "Applying…" : `Apply ${changes} change${changes === 1 ? "" : "s"}`}
+          {busy ? "Applying..." : `Apply ${changes} change${changes === 1 ? "" : "s"}`}
         </button>
       </div>
     </>
@@ -395,7 +395,7 @@ function PlanRow({ entry }: { entry: PlanEntry }) {
             <div key={field}>
               <div className="border-b border-hairline bg-surface px-3 py-1.5 text-[10.5px] tracking-[0.05em] text-ink-faint">{field}</div>
               <div className="flex gap-2.5 bg-[#fff5f5] px-3 py-[5px] text-[#a3383d]">
-                <span className="w-2.5 flex-none text-[#d4696d]">−</span>{field}: {fmt(change.from)}
+                <span className="w-2.5 flex-none text-[#d4696d]">-</span>{field}: {fmt(change.from)}
               </div>
               <div className="flex gap-2.5 bg-[#f0fbf7] px-3 py-[5px] text-[#0b7a5c]">
                 <span className="w-2.5 flex-none text-[#2bb890]">+</span>{field}: {fmt(change.to)}
@@ -469,7 +469,7 @@ function GlassButton({ children, onClick, disabled, asChild }: {
 }
 
 function fmt(v: unknown): string {
-  if (v == null) return "—";
+  if (v == null) return "-";
   if (typeof v === "object") return JSON.stringify(v);
   return String(v);
 }

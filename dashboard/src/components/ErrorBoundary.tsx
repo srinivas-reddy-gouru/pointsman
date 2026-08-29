@@ -68,10 +68,10 @@ export function PageFallback({ caught, pathname }: { caught: CaughtRenderError; 
       <h2 className="mt-3 text-lg font-semibold text-ink">This page hit a render error</h2>
       <p className="mx-auto mt-1.5 max-w-md text-[13px] leading-relaxed text-ink-soft">
         <span className="font-data">{pathname}</span> could not render. The rest of the dashboard is
-        unaffected — use the navigation to keep working; returning here retries the page.
+        unaffected - use the navigation to keep working; returning here retries the page.
       </p>
       <p className="mt-3 font-data text-[11px] text-ink-faint">
-        {caught.name} · ref {caught.id} — details in the browser console
+        {caught.name} · ref {caught.id} - details in the browser console
       </p>
     </div>
   );
@@ -103,7 +103,7 @@ export function ChartBoundary({ height = 150, children }: { height?: number; chi
           className="flex items-center justify-center gap-2 rounded-(--radius-control) border border-dashed border-danger/40 bg-danger/5 text-[12.5px] text-danger">
           <AlertTriangle aria-hidden className="size-4" />
           <span>
-            This chart couldn’t be drawn — render error
+            This chart couldn't be drawn - render error
             <span className="ml-1.5 font-data text-[11px] opacity-80">({caught.name} · ref {caught.id})</span>
           </span>
         </div>

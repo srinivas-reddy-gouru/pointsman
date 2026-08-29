@@ -63,8 +63,8 @@ beforeEach(() => {
 
 // ── M-BAR-NO-FAKE-ZERO (the UtilizationBar unit) ──────────────────────────────────
 
-describe("UtilizationBar — no fake zeros", () => {
-  it("uncapped (effective null) renders NO bar — a 'no budget' chip, never a track", () => {
+describe("UtilizationBar - no fake zeros", () => {
+  it("uncapped (effective null) renders NO bar - a 'no budget' chip, never a track", () => {
     const { container } = render(<UtilizationBar spend={92} effective={null} utilization={null} />);
     expect(screen.getByTestId("util-uncapped")).toHaveTextContent("no budget");
     // the honest-negative: no under/near/over track element exists
@@ -72,9 +72,9 @@ describe("UtilizationBar — no fake zeros", () => {
     expect(screen.queryByText("0%")).toBeNull();
   });
 
-  it("missing rollup + job never ran renders '—', never a 0% bar", () => {
+  it("missing rollup + job never ran renders '-', never a 0% bar", () => {
     render(<UtilizationBar spend={0} effective={300} hasRollup={false} jobRan={false} />);
-    expect(screen.getByTestId("util-unknown")).toHaveTextContent("—");
+    expect(screen.getByTestId("util-unknown")).toHaveTextContent("-");
     expect(screen.queryByText("0%")).toBeNull();
   });
 

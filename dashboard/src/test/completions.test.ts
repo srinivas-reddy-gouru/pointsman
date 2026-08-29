@@ -64,7 +64,7 @@ describe("sendCompletion", () => {
   });
 });
 
-describe("reconstructFlow — stages only from real values (B1)", () => {
+describe("reconstructFlow - stages only from real values (B1)", () => {
   function result(headers: Record<string, string>, usage: CompletionResult["usage"] = null,
     servedModel: string | null = null): CompletionResult {
     const h = new Headers(headers);
@@ -86,7 +86,7 @@ describe("reconstructFlow — stages only from real values (B1)", () => {
     };
   }
 
-  it("full headers → resolve, cache, route, result — in pipeline order", () => {
+  it("full headers → resolve, cache, route, result - in pipeline order", () => {
     const flow = reconstructFlow(result(FULL_HEADERS, null, "gpt-4o"));
     expect(flow.map((s) => s.key)).toEqual(["resolve", "cache", "route", "result"]);
     expect(flow.find((s) => s.key === "route")!.detail).toContain("openai");

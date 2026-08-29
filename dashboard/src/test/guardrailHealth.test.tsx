@@ -57,8 +57,8 @@ function response(over: Partial<GuardrailHealthResponse>): GuardrailHealthRespon
   return {
     window_hours: 24, bucket_hours: 3,
     scopes: {
-      counts: "cluster-wide — audit-backed rows, exact (sampling-exempt), not sampled",
-      latency: "this-instance — process-local metrics registry",
+      counts: "cluster-wide - audit-backed rows, exact (sampling-exempt), not sampled",
+      latency: "this-instance - process-local metrics registry",
     },
     rules: [], latency: [],
     summary: { rules_enabled: 0, enforce: 0, monitor: 0, external_rules: 0, events_open: 0, events_closed: 0 },
@@ -80,7 +80,7 @@ beforeEach(() => getMock.mockReset());
 
 // ── the derived storm rule — unit, threshold visible ─────────────────────────────────
 
-describe("storm predictor — derived, threshold exported", () => {
+describe("storm predictor - derived, threshold exported", () => {
   it("headroom is the budget fraction above p99; null p99 → null, never a fabricated number", () => {
     expect(headroom(2950, 3000)).toBeCloseTo(1 - 2950 / 3000, 9);
     expect(headroom(null, 3000)).toBeNull();
@@ -97,7 +97,7 @@ describe("storm predictor — derived, threshold exported", () => {
 // ── M-NEVER-SUMMED-RENDER ────────────────────────────────────────────────────────────
 
 describe("M-NEVER-SUMMED-RENDER: open and closed are never one number", () => {
-  it("renders the split in the strip and the card — and the sum appears nowhere", async () => {
+  it("renders the split in the strip and the card - and the sum appears nowhere", async () => {
     // 9 open + 22 closed: the sum (31) must not exist as a rendered figure anywhere
     getMock.mockResolvedValue(response({
       rules: [rule({

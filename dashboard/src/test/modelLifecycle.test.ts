@@ -51,7 +51,7 @@ describe("validateLifecycle", () => {
 });
 
 describe("draftToRequest", () => {
-  it("ALWAYS sends the lifecycle (never omits it — REQ-REG-03)", () => {
+  it("ALWAYS sends the lifecycle (never omits it - REQ-REG-03)", () => {
     const req = draftToRequest(base({ lifecycle: "DEPRECATED", retirement_date: "2027-01-01" }));
     expect(req.lifecycle).toBe("DEPRECATED");
     expect("lifecycle" in req).toBe(true);

@@ -139,8 +139,8 @@ export function ModelForm({
           <div data-testid="fallback-info" className="overflow-hidden rounded-(--radius-control) border border-hairline bg-surface/50 p-3 text-xs leading-relaxed text-ink-soft space-y-1.5">
             <p>The model to try when this one is unavailable. Three things can override it:</p>
             <ul className="list-disc space-y-1 pl-4">
-              <li>The fallback is only used if it's allowed for the requesting key — a key's allow-list always wins; a fallback outside it is skipped.</li>
-              <li>The fallback must support what the request needs — if the request needs a capability (say, vision) this fallback lacks, it's skipped.</li>
+              <li>The fallback is only used if it's allowed for the requesting key - a key's allow-list always wins; a fallback outside it is skipped.</li>
+              <li>The fallback must support what the request needs - if the request needs a capability (say, vision) this fallback lacks, it's skipped.</li>
               <li>Fallbacks are tried after other deployments of this exact model, and before the gateway's automatic same-family and tier fallbacks.</li>
             </ul>
             <p className="text-ink-faint">Fallbacks chain: if this model's fallback has a fallback of its own, the gateway follows the links (loops are detected and stopped).</p>
@@ -206,7 +206,7 @@ export function ModelForm({
         <div className="flex gap-2">
           <Button type="button" variant="outline" onClick={onDone} disabled={save.isPending}>Cancel</Button>
           <Button type="submit" disabled={save.isPending || !draft.provider_name || !draft.model_id.trim()}>
-            {save.isPending ? "Saving…" : editing ? "Save changes" : "Add model"}
+            {save.isPending ? "Saving..." : editing ? "Save changes" : "Add model"}
           </Button>
         </div>
       </div>

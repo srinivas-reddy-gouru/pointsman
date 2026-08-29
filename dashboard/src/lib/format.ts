@@ -41,13 +41,13 @@ export function fullUsd(n: number): string {
 
 /** 141.4 → "141 ms" · null → "—" (pre-V14 rows: absent, never zero). */
 export function ms(n: number | null | undefined): string {
-  return n == null ? "—" : `${Math.round(n)} ms`;
+  return n == null ? "-" : `${Math.round(n)} ms`;
 }
 
 /** Axis-safe compact milliseconds: 1200 → "1.2K ms" (the space is load-bearing — "1.2Kms"
  *  is the bug this kills), 912 → "912 ms", null → "—". */
 export function compactMs(n: number | null | undefined): string {
-  return n == null ? "—" : `${compactNumber(Math.round(n))} ms`;
+  return n == null ? "-" : `${compactNumber(Math.round(n))} ms`;
 }
 
 /** The delta vs a prior value: null when unrenderable (no prior / prior 0 — never "+∞%"). */

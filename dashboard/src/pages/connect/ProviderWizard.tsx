@@ -97,7 +97,7 @@ export function ProviderWizard({ onExit }: { onExit: () => void }) {
           <div className="mt-8 space-y-5">
             <div>
               <h2 className="text-xl font-semibold tracking-tight text-ink">How it connects</h2>
-              <p className="mt-1 text-sm text-ink-soft">The secret stays in your environment — you point at it by name.</p>
+              <p className="mt-1 text-sm text-ink-soft">The secret stays in your environment - you point at it by name.</p>
             </div>
             {needsUrl && (
               <div className="space-y-1.5">
@@ -109,12 +109,12 @@ export function ProviderWizard({ onExit }: { onExit: () => void }) {
               <Label htmlFor="wz-cred">Credential reference</Label>
               <Input id="wz-cred" className="font-data" value={credentialRef}
                 onChange={(e) => setCredentialRef(e.target.value)} placeholder="env:DEEPSEEK_API_KEY" />
-              <p className="text-xs text-ink-faint">Set this env var where the gateway runs. We check it exists on the next step — we never read its value.</p>
+              <p className="text-xs text-ink-faint">Set this env var where the gateway runs. We check it exists on the next step - we never read its value.</p>
             </div>
             <div className="flex gap-2">
               <Button variant="outline" onClick={() => setStep("adapter")}>Back</Button>
               <Button className="flex-1" disabled={create.isPending} onClick={() => create.mutate()}>
-                {create.isPending ? "Creating…" : "Create & probe"}
+                {create.isPending ? "Creating..." : "Create & probe"}
               </Button>
             </div>
             {create.error instanceof ApiError && <p role="alert" className="text-sm text-danger">{create.error.message}</p>}
@@ -133,11 +133,11 @@ export function ProviderWizard({ onExit }: { onExit: () => void }) {
             </div>
             <div className="flex gap-2">
               <Button variant="outline" disabled={probe.isPending} onClick={() => probe.mutate()}>
-                {probe.isPending ? "Probing…" : created.probe_status ? "Probe again" : "Run probe"}
+                {probe.isPending ? "Probing..." : created.probe_status ? "Probe again" : "Run probe"}
               </Button>
               <Button className="flex-1" disabled={enable.isPending || created.probe_status !== "ok"}
                 onClick={() => enable.mutate()}>
-                {enable.isPending ? "Enabling…" : "Enable provider"}
+                {enable.isPending ? "Enabling..." : "Enable provider"}
               </Button>
             </div>
             <button className="text-xs text-ink-faint hover:text-ink" onClick={() => enable.mutate()}>
@@ -152,7 +152,7 @@ export function ProviderWizard({ onExit }: { onExit: () => void }) {
               <Check className="size-6" aria-hidden />
             </div>
             <h2 className="text-xl font-semibold tracking-tight text-ink">{created.name} is live</h2>
-            <p className="mt-1 text-sm text-ink-soft">Add models under it next — then a key, and your first request.</p>
+            <p className="mt-1 text-sm text-ink-soft">Add models under it next - then a key, and your first request.</p>
             {/* Ruling C: the onboarding climax continues provider→model→key→send. */}
             <div className="mt-6 flex items-center justify-center gap-2">
               <Button variant="outline" onClick={onExit}>Done</Button>

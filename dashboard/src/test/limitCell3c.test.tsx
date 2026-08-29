@@ -49,7 +49,7 @@ describe("LimitCell 3c recomposition", () => {
 
   it("the genuinely inherited no-rollup case keeps its provenance", () => {
     cell({ eff: budget(null, 300, "org"), rollup: null, jobRan: false });
-    expect(screen.getByTestId("cell-unknown")).toHaveTextContent("—");
+    expect(screen.getByTestId("cell-unknown")).toHaveTextContent("-");
     const note = screen.getByTestId("cell-inherit");
     expect(note).toHaveTextContent("inherit → $300");
     expect(note).toHaveTextContent("org");
@@ -78,9 +78,9 @@ describe("LimitCell 3c recomposition", () => {
     expect(screen.queryByTestId("cell-diverged")).toBeNull();
   });
 
-  it("no rollup + job never ran → '—' with the limit still shown", () => {
+  it("no rollup + job never ran → '-' with the limit still shown", () => {
     cell({ eff: budget(300, 300, "key"), rollup: null, jobRan: false });
-    expect(screen.getByTestId("cell-unknown")).toHaveTextContent("—");
+    expect(screen.getByTestId("cell-unknown")).toHaveTextContent("-");
     expect(screen.getByText(/limit \$300/)).toBeInTheDocument();
   });
 });

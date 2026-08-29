@@ -105,7 +105,7 @@ export function PaginatedTable<T>({
           server-paginated · index-backed
         </span>
         <span className="ml-auto text-xs text-ink-faint" data-testid="page-count">
-          {total === 0 ? "0" : `${from.toLocaleString()}–${to.toLocaleString()}`} of {total.toLocaleString()}
+          {total === 0 ? "0" : `${from.toLocaleString()}-${to.toLocaleString()}`} of {total.toLocaleString()}
         </span>
       </div>
 
@@ -179,7 +179,7 @@ function NoMatch({ search, noun }: { search: string; noun: string }) {
     <div className="px-6 py-16 text-center">
       <h3 className="text-lg font-semibold text-ink">No matches</h3>
       <p className="mx-auto mt-1.5 max-w-sm text-sm leading-relaxed text-ink-soft">
-        Nothing in {noun} matches “{search.trim()}”. Search ran server-side across every row — try a
+        Nothing in {noun} matches "{search.trim()}". Search ran server-side across every row - try a
         different name or id.
       </p>
     </div>

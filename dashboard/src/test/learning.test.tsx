@@ -63,10 +63,10 @@ beforeEach(() => {
 
 // ── M-REWARD-PENDING-NOT-ZERO (the unit) ──────────────────────────────────────────
 
-describe("RewardCell — pending is never zero", () => {
-  it("a null reward renders '—' + pending, never a 0", () => {
+describe("RewardCell - pending is never zero", () => {
+  it("a null reward renders '-' + pending, never a 0", () => {
     render(<RewardCell reward={null} settled={false} />);
-    expect(screen.getByText("—")).toBeInTheDocument();
+    expect(screen.getByText("-")).toBeInTheDocument();
     expect(screen.getByText("pending")).toBeInTheDocument();
     expect(screen.queryByText("0.00")).toBeNull();
   });

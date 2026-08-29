@@ -111,7 +111,7 @@ describe("models client", () => {
     expect(lastCall().init.method).toBe("DELETE");
   });
 
-  it("MODEL payload is snake_case on the wire (the unified casing — no camelCase remnant)", async () => {
+  it("MODEL payload is snake_case on the wire (the unified casing - no camelCase remnant)", async () => {
     respond(201, {});
     await models.create({
       provider_name: "openai", model_id: "gpt-4o",

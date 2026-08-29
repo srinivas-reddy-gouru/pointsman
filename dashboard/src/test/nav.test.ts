@@ -18,7 +18,7 @@ const MEMBER: Me = { accountId: "c", username: "m", role: "VIEWER", orgId: "o1",
 const connect = NAV_SECTIONS.find((s) => s.key === "connect")!;
 const labels = (me: Me) => visiblePages(connect, me).map((p) => p.label);
 
-describe("D1 — registry nav items are ADMIN-only", () => {
+describe("D1 - registry nav items are ADMIN-only", () => {
   it("ADMIN sees Providers, Models, and API keys", () => {
     expect(labels(ADMIN)).toEqual(["Providers", "Models", "API keys", "Import"]);
   });

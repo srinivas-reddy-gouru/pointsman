@@ -39,8 +39,8 @@ export default function UsersList() {
     placeholderData: keepPreviousData,
   });
 
-  const orgName = orgQ.data?.name ?? "…";
-  const appName = appQ.data?.name ?? "…";
+  const orgName = orgQ.data?.name ?? "...";
+  const appName = appQ.data?.name ?? "...";
   const orgApps = `/admin-area/orgs/${orgId}/apps`;
   const crumbs: Crumb[] = isGlobalAdmin
     ? [{ label: "Organizations", to: "/admin-area/orgs" }, { label: orgName, to: orgApps }, { label: appName }, { label: "Users" }]
@@ -48,7 +48,7 @@ export default function UsersList() {
 
   const columns: Column<UserRow>[] = [
     { key: "email", label: "User", sortKey: "email",
-      render: (u) => <NameCell name={u.email ?? "(service account — no email)"} id={u.id} /> },
+      render: (u) => <NameCell name={u.email ?? "(service account - no email)"} id={u.id} /> },
     { key: "keys", label: "Keys", align: "right", render: (u) => <CountCell n={u.keys_count} /> },
     { key: "limits", label: "Limits", render: (u) => <LimitCell eff={u.effective_limits} rollup={u.rollup} jobRan={!!q.data?.rollup_as_of} /> },
     { key: "edit", label: "", align: "right", render: (u) => <EditLimitsButton onEdit={() => setEditing(u)} /> },
@@ -65,7 +65,7 @@ export default function UsersList() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink">Users</h1>
           <p className="mt-1 text-[13.5px] text-ink-soft">
-            Users under <b className="text-ink">{appName}</b> — the identities whose limits a key inherits.
+            Users under <b className="text-ink">{appName}</b> - the identities whose limits a key inherits.
           </p>
           <div className="mt-2"><RollupFreshness asOf={q.data?.rollup_as_of} staleWindow={q.data?.rollup_stale_window} /></div>
         </div>
@@ -86,7 +86,7 @@ export default function UsersList() {
         columns={columns}
         rowKey={(u) => u.id}
         onRowClick={(u) => nav(`/admin-area/orgs/${orgId}/apps/${appId}/users/${u.id}/keys`)}
-        search={search} onSearch={setSearch} searchPlaceholder="Search users by email or id…"
+        search={search} onSearch={setSearch} searchPlaceholder="Search users by email or id..."
         sort={sort} onSort={setSort}
         page={page} onPage={setPage}
         noun="users"
@@ -130,7 +130,7 @@ function CreateUserDialog({ open, onOpenChange, appId, onCreated }: {
           </label>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={!email.trim() || create.isPending}>{create.isPending ? "Creating…" : "Create"}</Button>
+            <Button type="submit" disabled={!email.trim() || create.isPending}>{create.isPending ? "Creating..." : "Create"}</Button>
           </div>
         </form>
       </DialogContent>

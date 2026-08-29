@@ -71,9 +71,9 @@ export default function KeysLeaf() {
     onSuccess: () => { invalidate(); setRevoking(null); },
   });
 
-  const appName = appQ.data?.name ?? "…";
-  const orgName = orgQ.data?.name ?? "…";
-  const userEmail = userQ.data?.email ?? "…";
+  const appName = appQ.data?.name ?? "...";
+  const orgName = orgQ.data?.name ?? "...";
+  const userEmail = userQ.data?.email ?? "...";
   const orgApps = `/admin-area/orgs/${orgId}/apps`;
   const appUsers = `/admin-area/orgs/${orgId}/apps/${appId}/users`;
   // The leaf label: "Keys" under a user; "Standalone keys" under an app (the un-attributed service keys).
@@ -92,7 +92,7 @@ export default function KeysLeaf() {
   const columns: Column<Key>[] = [
     { key: "key", label: "Key", render: (k) => (
       <div>
-        <div className="font-data text-[12.5px] text-ink">{k.key_prefix}…</div>
+        <div className="font-data text-[12.5px] text-ink">{k.key_prefix}...</div>
         {k.label && <div className="mt-0.5 text-[11px] text-ink-faint">{k.label}</div>}
       </div>
     ) },
@@ -104,7 +104,7 @@ export default function KeysLeaf() {
     // context on line 2. RPM/TPM keep their own columns.
     { key: "budget", label: "Budget", render: (k) => <LimitCell eff={k.effective_limits ?? null} rollup={k.rollup} jobRan={!!q.data?.rollup_as_of} /> },
     { key: "rate", label: "RPM / TPM", align: "right", render: (k) =>
-      <span className="font-data text-ink-soft">{k.rate_limit_rpm ?? "—"} / {k.rate_limit_tpm ?? "—"}</span> },
+      <span className="font-data text-ink-soft">{k.rate_limit_rpm ?? "-"} / {k.rate_limit_tpm ?? "-"}</span> },
     { key: "expires", label: "Expires", render: (k) =>
       <span className="text-[12.5px] text-ink-soft">{k.expires_at ? new Date(k.expires_at).toLocaleDateString() : "never"}</span> },
     // V37 semantics: coarse to a window; null = NEVER used, a different story from long-unused
@@ -123,8 +123,8 @@ export default function KeysLeaf() {
         </h1>
         <p className="mt-1 text-[13.5px] text-ink-soft">
           {parent === "user"
-            ? <>Keys <b className="text-ink">attributed to {userEmail}</b> — they inherit the user's limits.</>
-            : <>Service keys under <b className="text-ink">{appName}</b> with no user — scoped, budgeted, revocable.</>}
+            ? <>Keys <b className="text-ink">attributed to {userEmail}</b> - they inherit the user's limits.</>
+            : <>Service keys under <b className="text-ink">{appName}</b> with no user - scoped, budgeted, revocable.</>}
         </p>
         <div className="mt-2"><RollupFreshness asOf={q.data?.rollup_as_of} staleWindow={q.data?.rollup_stale_window} /></div>
       </div>
@@ -163,7 +163,7 @@ export default function KeysLeaf() {
         columns={columns}
         rowKey={(k) => k.id}
         onRowClick={(k) => setDetail(k)}
-        search={search} onSearch={setSearch} searchPlaceholder="Search keys by prefix or label…"
+        search={search} onSearch={setSearch} searchPlaceholder="Search keys by prefix or label..."
         sort={sort} onSort={setSort}
         page={page} onPage={setPage}
         noun="keys"
@@ -171,7 +171,7 @@ export default function KeysLeaf() {
           <div className="px-6 py-16 text-center">
             <h3 className="text-lg font-semibold text-ink">No keys yet</h3>
             <p className="mx-auto mt-1.5 max-w-sm text-sm leading-relaxed text-ink-soft">
-              A virtual key is how this app reaches the gateway — scoped to models, budget, and rate limits. Create one to start.
+              A virtual key is how this app reaches the gateway - scoped to models, budget, and rate limits. Create one to start.
             </p>
             <Button className="mx-auto mt-4" onClick={() => setCreating(true)}><Plus aria-hidden /> Create key</Button>
           </div>
@@ -207,15 +207,15 @@ export default function KeysLeaf() {
       />
 
       {editingLimits && (
-        <LimitsEditor level="key" id={editingLimits.id} name={`${editingLimits.key_prefix}…`}
+        <LimitsEditor level="key" id={editingLimits.id} name={`${editingLimits.key_prefix}...`}
           onClose={() => setEditingLimits(null)} onSaved={invalidate} />
       )}
 
       <ConfirmDialog
         open={!!revoking}
         onOpenChange={(o) => { if (!o) setRevoking(null); }}
-        title={`Revoke ${revoking?.key_prefix}…?`}
-        description="Apps using this key stop working immediately. This can't be undone — rotate instead if you just need a fresh secret."
+        title={`Revoke ${revoking?.key_prefix}...?`}
+        description="Apps using this key stop working immediately. This can't be undone - rotate instead if you just need a fresh secret."
         confirmLabel="Revoke key"
         busy={revoke.isPending}
         onConfirm={() => revoking && revoke.mutate(revoking)}

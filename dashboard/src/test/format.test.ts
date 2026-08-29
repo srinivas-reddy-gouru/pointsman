@@ -49,17 +49,17 @@ describe("deltaPct honesty", () => {
 });
 
 describe("compactMs axis spacing", () => {
-  it("1200 → '1.2K ms' — the space is load-bearing ('1.2Kms' is the bug)", () => {
+  it("1200 → '1.2K ms' - the space is load-bearing ('1.2Kms' is the bug)", () => {
     expect(compactMs(1200)).toBe("1.2K ms");
     expect(compactMs(1200)).not.toMatch(/Kms/);
   });
-  it("912 → '912 ms'; null → '—'", () => {
+  it("912 → '912 ms'; null → '-'", () => {
     expect(compactMs(912)).toBe("912 ms");
-    expect(compactMs(null)).toBe("—");
+    expect(compactMs(null)).toBe("-");
   });
 });
 
-describe("chipFor — the noise-suppression decision table", () => {
+describe("chipFor - the noise-suppression decision table", () => {
   it("empty prior window → no chip at all", () => {
     expect(chipFor(83, 0, 0)).toEqual({ kind: "none" });
     expect(chipFor(83, null, null)).toEqual({ kind: "none" });
@@ -81,9 +81,9 @@ describe("chipFor — the noise-suppression decision table", () => {
 });
 
 describe("ms absence", () => {
-  it("null latency renders —, never 0 ms (the pre-V14 rule)", () => {
-    expect(ms(null)).toBe("—");
-    expect(ms(undefined)).toBe("—");
+  it("null latency renders -, never 0 ms (the pre-V14 rule)", () => {
+    expect(ms(null)).toBe("-");
+    expect(ms(undefined)).toBe("-");
     expect(ms(141.4)).toBe("141 ms");
   });
 });

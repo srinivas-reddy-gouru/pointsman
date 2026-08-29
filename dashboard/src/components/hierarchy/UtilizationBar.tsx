@@ -36,7 +36,7 @@ export function UtilizationBar({
     return jobRan ? (
       <span className="font-data text-[12px] text-ink-faint" data-testid="util-zero">${0} · no spend</span>
     ) : (
-      <span className="text-ink-faint" data-testid="util-unknown">—</span>
+      <span className="text-ink-faint" data-testid="util-unknown">-</span>
     );
   }
 
@@ -58,7 +58,7 @@ export function UtilizationBar({
   const help =
     state === "over"
       ? "Over 100% is possible: spend was recorded before the limit was tightened below it (we stop new "
-        + "spend, we can’t un-spend), or a request’s final cost exceeded the pre-call estimate it was admitted on."
+        + "spend, we can't un-spend), or a request's final cost exceeded the pre-call estimate it was admitted on."
       : undefined;
 
   return (

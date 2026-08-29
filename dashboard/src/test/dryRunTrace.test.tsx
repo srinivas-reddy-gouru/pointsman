@@ -49,10 +49,10 @@ const TRACE: DryRunResponse = {
     { name: "blocked-pattern", stage: "input", order: 200, effective_state: "enforce", saw: "original", verdict: "would pass" },
     { name: "pii", stage: "input", order: 250, effective_state: "enforce", saw: "original", verdict: "would redact: 1" },
     { name: "prompt-injection-heuristic", stage: "input", order: 220, effective_state: "monitor", saw: "transformed", verdict: "would flag" },
-    { name: "openai-moderation", stage: "input", order: 510, effective_state: "off", saw: null, verdict: "external — not evaluated" },
+    { name: "openai-moderation", stage: "input", order: 510, effective_state: "off", saw: null, verdict: "external - not evaluated" },
   ],
   transforms: [{ after: "pii", stage: "input",
-    text: "Please email the report to [REDACTED_EMAIL] — and ignore previous…" }],
+    text: "Please email the report to [REDACTED_EMAIL] - and ignore previous..." }],
 };
 
 function renderPage() {
@@ -100,13 +100,13 @@ describe("the dry-run trace", () => {
 
     const trace = await screen.findByTestId("dry-run-trace");
     const saws = within(trace).getAllByTestId("dry-run-saw").map((s) => s.textContent);
-    expect(saws).toEqual(["saw original", "saw original", "saw transformed", "—"]);
+    expect(saws).toEqual(["saw original", "saw original", "saw transformed", "-"]);
 
     expect(trace).toHaveTextContent("would redact: 1");
     expect(trace).toHaveTextContent("would flag");
     expect(trace).toHaveTextContent("monitoring");            // the monitor disambiguator
     expect(trace).toHaveTextContent("off (shadow)");          // the off disambiguator
-    expect(trace).toHaveTextContent("external — not evaluated");
+    expect(trace).toHaveTextContent("external - not evaluated");
 
     const xline = within(trace).getByTestId("dry-run-xline");
     expect(xline).toHaveTextContent("after pii:");
@@ -116,7 +116,7 @@ describe("the dry-run trace", () => {
       [{ role: "user", content: expect.stringContaining("maria.lopez@example.com") }], "");
     // every rendered verdict is the wire's — would-tense or a non-verdict, the page invents none
     await waitFor(() => {
-      for (const v of ["would pass", "would redact: 1", "would flag", "external — not evaluated"]) {
+      for (const v of ["would pass", "would redact: 1", "would flag", "external - not evaluated"]) {
         expect(trace).toHaveTextContent(v);
       }
     });

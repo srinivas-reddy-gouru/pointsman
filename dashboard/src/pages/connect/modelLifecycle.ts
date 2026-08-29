@@ -53,11 +53,11 @@ export function validateLifecycle(draft: ModelDraft, editingNonActive: boolean):
     errors.retirement_date = "A deprecated model needs a retirement date.";
   }
   if (draft.lifecycle === "RETIRED" && !draft.successor_model.trim() && !draft.no_successor_ack) {
-    errors.successor_model = "A retired model needs a successor — or acknowledge it has none.";
+    errors.successor_model = "A retired model needs a successor - or acknowledge it has none.";
   }
   // REQ-REG-03: guard against silently regressing a non-ACTIVE row to ACTIVE.
   if (editingNonActive && draft.lifecycle === "ACTIVE") {
-    errors.lifecycle = "This model isn't active — re-activating is a deliberate change; pick its real lifecycle.";
+    errors.lifecycle = "This model isn't active - re-activating is a deliberate change; pick its real lifecycle.";
   }
 
   return { ok: Object.keys(errors).length === 0, errors };

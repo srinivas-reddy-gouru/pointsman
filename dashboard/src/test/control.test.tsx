@@ -39,7 +39,7 @@ const EFFECTIVE = {
     }, "boot"),
     entry("pointsman.fallback.max-attempts", 3, "boot"),
     entry("pointsman.routing.rules", [], "boot", "yaml",
-      "cold-boot seed patterns — not live routing (the registry routes)"),
+      "cold-boot seed patterns - not live routing (the registry routes)"),
   ],
   guardrails: [
     entry("pointsman.guardrails.enabled", true, "boot", "default"),
@@ -70,13 +70,13 @@ const EFFECTIVE = {
   budgets: [
     entry("pointsman.ratelimit.strategy", "token-bucket", "refreshable", "default"),
     entry("pointsman.ratelimit.global-rpm", null, "refreshable", "default",
-      "tenant-wide RPM ceiling — null means uncapped"),
+      "tenant-wide RPM ceiling - null means uncapped"),
   ],
   cache: [
     entry("pointsman.cache.enabled", true, "boot"),
     entry("pointsman.cache.l1.max-size", 10000, "boot", "default"),
     entry("pointsman.cache.modalities.text.threshold", 0.95, "live", "env-override",
-      "L2 cosine match floor — tunable at runtime via the operator's actuator flow"),
+      "L2 cosine match floor - tunable at runtime via the operator's actuator flow"),
     entry("pointsman.cache.l2.ttl-hours", 24, "boot"),
   ],
 };
@@ -195,7 +195,7 @@ describe("the four pages", () => {
   it("Routing: the legacy entries carry the cold-boot honesty description", async () => {
     renderPage(ControlRouting);
     await screen.findByText("chat-smart");
-    expect(screen.getByText(/cold-boot seed patterns — not live routing/)).toBeInTheDocument();
+    expect(screen.getByText(/cold-boot seed patterns - not live routing/)).toBeInTheDocument();
   });
 
   // UX-2 pin ports/retirements, each named:
@@ -255,7 +255,7 @@ describe("the four pages", () => {
     expect(body).toMatchObject({ enabled: true, mode: "monitor" });
   });
 
-  it("Guardrails Off-section successor: a disabled rule lives in Off with one action — start monitoring = enabled+MONITOR", async () => {
+  it("Guardrails Off-section successor: a disabled rule lives in Off with one action - start monitoring = enabled+MONITOR", async () => {
     renderPage(ControlGuardrails);
     const user = userEvent.setup();
     const off = await screen.findByTestId("section-off");
@@ -328,7 +328,7 @@ describe("the nav gate (the §5 ruling + P5c amendment)", () => {
   });
 });
 
-describe("P5c — the tenant guardrail panel (RESTRICT-ONLY, no-lying-controls)", () => {
+describe("P5c - the tenant guardrail panel (RESTRICT-ONLY, no-lying-controls)", () => {
   const renderTenant = () => { mockAuth.me = TENANT_ME; return renderPage(ControlGuardrails); };
 
   it("the role branch: a TENANT_ADMIN gets the tenant panel (tenant-rule cards), not the global flow", async () => {
@@ -400,7 +400,7 @@ describe("P5c — the tenant guardrail panel (RESTRICT-ONLY, no-lying-controls)"
     expect(body).not.toHaveProperty("tenant_policy");   // the operator lever is absent from the tenant surface
   });
 
-  it("M-CAP-CEILING: the cap input is bounded by the floor — a raise past it clamps down, never loosens", async () => {
+  it("M-CAP-CEILING: the cap input is bounded by the floor - a raise past it clamps down, never loosens", async () => {
     renderTenant();
     const cards = await screen.findAllByTestId("tenant-rule");
     const user = userEvent.setup();

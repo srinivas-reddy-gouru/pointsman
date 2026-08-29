@@ -67,7 +67,7 @@ export function QuirksEditor({
               </button>
             ))}
           </div>
-          <Why>Presets fill the flags below — the same values the launch onboarding script uses. You can still adjust each one.</Why>
+          <Why>Presets fill the flags below - the same values the launch onboarding script uses. You can still adjust each one.</Why>
         </div>
       )}
 
@@ -94,7 +94,7 @@ export function QuirksEditor({
       <div className="flex items-start justify-between gap-4">
         <div>
           <Label htmlFor="quirk-stream-usage">Request token usage on streams</Label>
-          <Why>Adds <span className="font-data">stream_options.include_usage</span> so streamed responses report token counts — without it, streaming costs are estimated, not exact.</Why>
+          <Why>Adds <span className="font-data">stream_options.include_usage</span> so streamed responses report token counts - without it, streaming costs are estimated, not exact.</Why>
         </div>
         <Switch
           id="quirk-stream-usage"
@@ -199,7 +199,7 @@ export function QuirksEditor({
             <SelectItem value="google">Google-style errors</SelectItem>
           </SelectContent>
         </Select>
-        <Why>Which error JSON the vendor speaks. Getting this right is how failures classify correctly — retry a rate-limit, don't retry a bad request.</Why>
+        <Why>Which error JSON the vendor speaks. Getting this right is how failures classify correctly - retry a rate-limit, don't retry a bad request.</Why>
       </div>
 
       {/* Advanced: raw JSON escape hatch */}
@@ -210,7 +210,7 @@ export function QuirksEditor({
           onClick={() => { setAdvancedOpen(!advancedOpen); setRawDraft(null); setRawError(null); }}
           aria-expanded={advancedOpen}
         >
-          {advancedOpen ? "▾" : "▸"} Advanced — edit raw quirks JSON
+          {advancedOpen ? "▾" : "▸"} Advanced - edit raw quirks JSON
         </button>
         {advancedOpen && (
           <div className="mt-2">
@@ -224,12 +224,12 @@ export function QuirksEditor({
                   onChange(JSON.parse(e.target.value));
                   setRawError(null);
                 } catch {
-                  setRawError("Not valid JSON yet — the toggles above still hold the last good value.");
+                  setRawError("Not valid JSON yet - the toggles above still hold the last good value.");
                 }
               }}
             />
             {rawError && <p role="alert" className="mt-1 text-xs text-danger">{rawError}</p>}
-            <Why>The server refuses unknown keys or values (the quirk set is closed) — this hatch is for pasting a known-good config, not inventing new flags.</Why>
+            <Why>The server refuses unknown keys or values (the quirk set is closed) - this hatch is for pasting a known-good config, not inventing new flags.</Why>
           </div>
         )}
       </div>

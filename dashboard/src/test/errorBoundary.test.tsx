@@ -67,7 +67,7 @@ describe("the page-seam boundary", () => {
     expect(screen.getByRole("link", { name: "Analytics" })).toBeInTheDocument();
   });
 
-  it("REDACT-BY-DEFAULT: the thrown message never reaches the DOM — class name + ref only", () => {
+  it("REDACT-BY-DEFAULT: the thrown message never reaches the DOM - class name + ref only", () => {
     renderShellWith("/observe/requests");
     expect(screen.queryByText(/SENTINEL_SECRET/)).toBeNull();
     expect(screen.getByText(/Error · ref [a-z0-9]+/)).toBeInTheDocument();
@@ -75,7 +75,7 @@ describe("the page-seam boundary", () => {
     expect(consoleSpy).toHaveBeenCalled();
   });
 
-  it("NAVIGATION RECOVERS: the pathname key resets the boundary — the nav IS the retry", async () => {
+  it("NAVIGATION RECOVERS: the pathname key resets the boundary - the nav IS the retry", async () => {
     renderShellWith("/observe/requests");
     expect(screen.getByTestId("page-render-error")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("link", { name: "Analytics" }));
@@ -90,14 +90,14 @@ describe("the chart-slot boundary", () => {
   it("a throwing chart fails IN-SLOT while captions, disclosures, and siblings keep rendering", () => {
     render(
       <section>
-        <div>share of traffic over time — the caption</div>
+        <div>share of traffic over time - the caption</div>
         <ChartBoundary height={170}><Bomb /></ChartBoundary>
         <div>25% sample · shares and counts are estimates</div>
         <div>a sibling chart placeholder that still renders</div>
       </section>,
     );
     expect(screen.getByTestId("chart-render-error")).toBeInTheDocument();
-    expect(screen.getByText(/This chart couldn’t be drawn — render error/)).toBeInTheDocument();
+    expect(screen.getByText(/This chart couldn't be drawn - render error/)).toBeInTheDocument();
     expect(screen.getByText(/the caption/)).toBeInTheDocument();
     expect(screen.getByText(/shares and counts are estimates/)).toBeInTheDocument();
     expect(screen.getByText(/sibling chart placeholder/)).toBeInTheDocument();
@@ -107,9 +107,9 @@ describe("the chart-slot boundary", () => {
     render(<ChartBoundary height={150}><Bomb /></ChartBoundary>);
     const fallback = screen.getByTestId("chart-render-error");
     // distinct copy — a render error must never wear the empty states' words
-    expect(fallback).toHaveTextContent(/couldn’t be drawn/);
+    expect(fallback).toHaveTextContent(/couldn't be drawn/);
     expect(screen.queryByText(/Nothing to converge on yet/)).toBeNull();
-    expect(screen.queryByText(/hasn’t arrived yet/)).toBeNull();
+    expect(screen.queryByText(/hasn't arrived yet/)).toBeNull();
     expect(screen.queryByText(/no bandit-routed/)).toBeNull();
     // and never the sentinel message content either
     expect(screen.queryByText(/SENTINEL_SECRET/)).toBeNull();

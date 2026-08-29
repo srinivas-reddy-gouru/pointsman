@@ -70,7 +70,7 @@ export function KeyForm({
       <div className="space-y-1.5">
         <Label htmlFor="kf-label">Label</Label>
         <Input id="kf-label" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="prod-checkout-bot" />
-        <p className="text-xs text-ink-faint">A name you'll recognize in the list — the key itself is unreadable by design.</p>
+        <p className="text-xs text-ink-faint">A name you'll recognize in the list - the key itself is unreadable by design.</p>
       </div>
 
       <div className="space-y-1.5">
@@ -109,13 +109,13 @@ export function KeyForm({
             );
           })}
           {modelOptions.length === 0 && (
-            <p className="text-xs text-ink-faint">No enabled models yet — add one under Connect → Models.</p>
+            <p className="text-xs text-ink-faint">No enabled models yet - add one under Connect → Models.</p>
           )}
         </div>
         <p className="text-xs text-ink-faint">
           {allowed.length === 0
             ? "None selected = the key can use every model. Pick some to scope it down."
-            : `Scoped to ${allowed.length} model${allowed.length > 1 ? "s" : ""} — anything else gets a real 403.`}
+            : `Scoped to ${allowed.length} model${allowed.length > 1 ? "s" : ""} - anything else gets a real 403.`}
         </p>
       </div>
 
@@ -150,7 +150,7 @@ export function KeyForm({
       <div className="flex justify-end gap-2 pt-1">
         <Button type="button" variant="outline" onClick={onCancel} disabled={create.isPending}>Cancel</Button>
         <Button type="submit" disabled={create.isPending || !numbersOk || kind === ""}>
-          {create.isPending ? "Creating…" : "Create key"}
+          {create.isPending ? "Creating..." : "Create key"}
         </Button>
       </div>
       {create.error instanceof ApiError && <p role="alert" className="text-sm text-danger">{create.error.message}</p>}

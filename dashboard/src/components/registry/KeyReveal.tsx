@@ -47,10 +47,10 @@ export function KeyReveal({
       {/* a MOMENT: the reveal rises in rather than appearing */}
       <div className="animate-rise-in mx-auto max-w-lg">
         <h2 className="text-xl font-semibold tracking-tight text-ink">
-          {issued.label ? `“${issued.label}” is ready` : "Your key is ready"}
+          {issued.label ? `"${issued.label}" is ready` : "Your key is ready"}
         </h2>
         <p className="mt-1 text-sm font-medium text-warn">
-          Store it now — you won't see this key again. The gateway keeps only its hash.
+          Store it now - you won't see this key again. The gateway keeps only its hash.
         </p>
 
         <div className="mt-4 flex items-stretch gap-2">

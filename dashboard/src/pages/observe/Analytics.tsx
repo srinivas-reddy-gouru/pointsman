@@ -63,7 +63,7 @@ export default function Analytics() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink">Analytics</h1>
-          <p className="mt-1 text-sm text-ink-soft">Your organization's traffic, from the usage ledger — no external backend required.</p>
+          <p className="mt-1 text-sm text-ink-soft">Your organization's traffic, from the usage ledger - no external backend required.</p>
         </div>
         <div className="flex items-end gap-3">
           {me?.orgId == null && (orgList.data?.length ?? 0) > 1 && (
@@ -194,7 +194,7 @@ function DeltaChip({ current, prior, priorRequests, direction, windowLabel }: {
     return (
       <span data-testid="delta-chip" data-tone="flat"
         className="inline-flex items-center gap-1 rounded-full bg-surface px-2 py-0.5 text-[11.5px] font-medium text-ink-soft">
-        — steady
+        - steady
       </span>
     );
   }
@@ -256,7 +256,7 @@ function OverviewTab({ orgId, window }: { orgId: string; window: AnalyticsWindow
   });
   if (q.isLoading || !q.data) return <div className="h-40" aria-busy="true" />;
   const d = q.data;
-  if (d.totals.requests === 0) return <Empty text="No traffic in this window — send a request via Connect → API keys, or widen the window." />;
+  if (d.totals.requests === 0) return <Empty text="No traffic in this window - send a request via Connect → API keys, or widen the window." />;
 
   const t = d.totals;
   const p = d.prior_totals;
@@ -272,7 +272,7 @@ function OverviewTab({ orgId, window }: { orgId: string; window: AnalyticsWindow
         chip={<DeltaChip current={t.requests} prior={p?.requests} priorRequests={pReq} direction="up-good" windowLabel={wl} />}
         sparkValues={vals((b) => b.requests)} sparkFill />
       <KpiCard label="Success"
-        value={t.success_rate_pct == null ? "—" : `${t.success_rate_pct.toFixed(1)}%`}
+        value={t.success_rate_pct == null ? "-" : `${t.success_rate_pct.toFixed(1)}%`}
         chip={<DeltaChip current={t.success_rate_pct ?? 0} prior={p?.success_rate_pct} priorRequests={pReq} direction="up-good" windowLabel={wl} />}
         sparkValues={vals((b) => b.requests === 0 ? 100 : (1 - b.failures / b.requests) * 100)}
         sparkStroke={OK} />
@@ -280,7 +280,7 @@ function OverviewTab({ orgId, window }: { orgId: string; window: AnalyticsWindow
         chip={<DeltaChip current={Number(t.spend)} prior={p == null ? null : Number(p.spend)} priorRequests={pReq} direction="up-bad" windowLabel={wl} />}
         sparkValues={vals((b) => Number(b.spend))} />
       <KpiCard label="P95 latency"
-        value={t.p95_latency_ms == null ? "—" : compactNumber(Math.round(t.p95_latency_ms))}
+        value={t.p95_latency_ms == null ? "-" : compactNumber(Math.round(t.p95_latency_ms))}
         unit={t.p95_latency_ms == null ? undefined : "ms"} title={t.p95_latency_ms == null ? undefined : fullNumber(t.p95_latency_ms)}
         chip={<DeltaChip current={t.p95_latency_ms ?? 0} prior={p?.p95_latency_ms} priorRequests={pReq} direction="up-bad" windowLabel={wl} />}
         sparkValues={vals((b) => b.p95_latency_ms ?? 0)} />
@@ -482,8 +482,8 @@ function LatencyBand({ data, height }: { data: AnalyticsPoint[]; height: number 
         <YAxis tick={axisTick} axisLine={false} tickLine={false} tickCount={3} width={56}
           tickFormatter={(v) => compactMs(Number(v))} />
         <Tooltip labelFormatter={(x) => dt(Number(x))} contentStyle={tooltipStyle}
-          formatter={(v) => Array.isArray(v) ? v.map((x) => x == null ? "—" : `${Math.round(Number(x))} ms`).join(" – ")
-            : v == null ? "—" : `${Math.round(Number(v))} ms`} />
+          formatter={(v) => Array.isArray(v) ? v.map((x) => x == null ? "-" : `${Math.round(Number(x))} ms`).join(" - ")
+            : v == null ? "-" : `${Math.round(Number(v))} ms`} />
         {/* the band: filled between p50 and p95 at 7% blue */}
         <Area type="monotone" dataKey="band" stroke="none" fill="#3565f0" fillOpacity={0.07}
           connectNulls={false} isAnimationActive={false} />
@@ -535,8 +535,8 @@ function SpendByModel({ rows }: { rows: GroupRow[] }) {
   return (
     <div className="space-y-3 py-1">
       {top5.map((r, i) => (
-        <div key={r.value ?? "—"} className="flex items-center gap-3">
-          <span className="w-36 truncate text-xs text-ink" title={r.value ?? "—"}>{r.value ?? "—"}</span>
+        <div key={r.value ?? "-"} className="flex items-center gap-3">
+          <span className="w-36 truncate text-xs text-ink" title={r.value ?? "-"}>{r.value ?? "-"}</span>
           <div className="flex-1">
             <div className="h-3 rounded-[4px] bg-primary"
               style={{ width: `${Math.max(2, (Number(r.cost) / max) * 100)}%`, opacity: RAMP[i] }} />
@@ -566,7 +566,7 @@ function GroupByTable({ orgId, window, fixedDimension }: {
   });
   const keyName = useMemo(() => {
     const m = new Map<string, string>();
-    for (const k of keyList.data ?? []) m.set(k.id, `${k.label ?? "unlabeled"} · ${k.key_prefix}…`);
+    for (const k of keyList.data ?? []) m.set(k.id, `${k.label ?? "unlabeled"} · ${k.key_prefix}...`);
     return m;
   }, [keyList.data]);
   // model → provider, joined client-side from the registry (same pattern as key label·prefix)
@@ -614,11 +614,11 @@ function GroupByTable({ orgId, window, fixedDimension }: {
             <tr key={r.value ?? "(none)"} className="transition-colors hover:bg-surface">
               <Td>
                 <span className="text-[13px] font-medium text-ink">
-                  {dimension === "key" && r.value ? (keyName.get(r.value) ?? `${r.value.slice(0, 8)}…`) : (r.value ?? "—")}
+                  {dimension === "key" && r.value ? (keyName.get(r.value) ?? `${r.value.slice(0, 8)}...`) : (r.value ?? "-")}
                 </span>
                 {dimension === "model" && (
                   <span className="mt-px block font-data text-[11px] text-ink-faint">
-                    {(r.value && providerOf.get(r.value)) ?? "—"}
+                    {(r.value && providerOf.get(r.value)) ?? "-"}
                   </span>
                 )}
               </Td>
@@ -630,7 +630,7 @@ function GroupByTable({ orgId, window, fixedDimension }: {
               <Td className="text-right"><span className="font-data text-ink" title={fullNumber(r.requests)}>{compactNumber(r.requests)}</span></Td>
               <Td className="text-right font-data">
                 <span className={r.success_rate_pct != null && r.success_rate_pct < 99 ? "text-[#c4373d]" : "text-[#0c8a67]"}>
-                  {r.success_rate_pct == null ? "—" : `${r.success_rate_pct.toFixed(1)}%`}
+                  {r.success_rate_pct == null ? "-" : `${r.success_rate_pct.toFixed(1)}%`}
                 </span>
               </Td>
               <Td className="text-right"><span className="font-data text-ink-soft" title={fullNumber(r.prompt_tokens)}>{compactNumber(r.prompt_tokens)}</span></Td>
@@ -685,7 +685,7 @@ function CacheTab({ orgId, window }: { orgId: string; window: AnalyticsWindow })
   });
   if (q.isLoading || !q.data) return <div className="h-40" aria-busy="true" />;
   const d = q.data;
-  if (d.hits + d.misses === 0) return <Empty text="No cache activity in this window — the semantic cache may not be enabled, or there was no traffic." />;
+  if (d.hits + d.misses === 0) return <Empty text="No cache activity in this window - the semantic cache may not be enabled, or there was no traffic." />;
 
   const delta = d.hit_mean_latency_ms != null && d.miss_mean_latency_ms != null
     ? d.miss_mean_latency_ms - d.hit_mean_latency_ms : null;
@@ -693,19 +693,19 @@ function CacheTab({ orgId, window }: { orgId: string; window: AnalyticsWindow })
 
   return (
     <div className="grid grid-cols-4 gap-4 lg:grid-cols-8 xl:grid-cols-12">
-      <KpiCard label="Hit rate" value={d.hit_rate_pct == null ? "—" : `${d.hit_rate_pct.toFixed(1)}%`}
+      <KpiCard label="Hit rate" value={d.hit_rate_pct == null ? "-" : `${d.hit_rate_pct.toFixed(1)}%`}
         sparkValues={hitVals} span="col-span-2 lg:col-span-4 xl:col-span-3" />
       <KpiCard label="Hits / misses"
         value={`${compactNumber(d.hits)} / ${compactNumber(d.misses)}`}
         title={`${fullNumber(d.hits)} hits, ${fullNumber(d.misses)} misses`} span="col-span-2 lg:col-span-4 xl:col-span-3" />
       <KpiCard label="Latency saved per hit"
-        value={delta == null ? "—" : compactNumber(Math.round(delta))}
+        value={delta == null ? "-" : compactNumber(Math.round(delta))}
         unit={delta == null ? undefined : "ms"} span="col-span-2 lg:col-span-4 xl:col-span-3" />
       <KpiCard span="col-span-2 lg:col-span-4 xl:col-span-3" label="Spend avoided" value={`~${compactUsd(Number(d.saved_estimate_usd))}`}
         title={fullUsd(Number(d.saved_estimate_usd))}
         footnote={
           <p data-testid="cache-estimate-label" className="text-[11px] leading-snug text-ink-faint">
-            estimated at current prices — hit tokens × today's registry rates
+            estimated at current prices - hit tokens × today's registry rates
           </p>
         } />
 
@@ -753,7 +753,7 @@ function ErrorsTab({ orgId, window }: { orgId: string; window: AnalyticsWindow }
   if (q.isLoading || !q.data) return <div className="h-40" aria-busy="true" />;
   const d = q.data;
   const totalFailures = d.by_type.reduce((a, b) => a + b.count, 0);
-  if (totalFailures === 0) return <Empty text="No failures in this window — that's the good kind of empty. Pre-auth failures (bad keys) live in metrics and logs." />;
+  if (totalFailures === 0) return <Empty text="No failures in this window - that's the good kind of empty. Pre-auth failures (bad keys) live in metrics and logs." />;
 
   const top = d.by_type.slice(0, 5);
   const other = d.by_type.slice(5).reduce((a, b) => a + b.count, 0);

@@ -31,15 +31,15 @@ export default function ControlCache() {
       </header>
 
       <ConfigCard title="The cache" entries={general} />
-      <ConfigCard title="L1 — exact match, in process" entries={l1} />
-      <ConfigCard title="L2 — semantic match">
+      <ConfigCard title="L1 - exact match, in process" entries={l1} />
+      <ConfigCard title="L2 - semantic match">
         {threshold && (
           <>
             <ConfigRow entry={threshold} />
             <p data-testid="threshold-actuator-copy" className="border-b border-hairline px-4 pb-3 pt-1 text-[12px] text-ink-faint">
               Operators retune this on a running instance via the management port's
               <code className="mx-1 font-data">POST /actuator/env</code> +
-              <code className="mx-1 font-data">POST /actuator/refresh</code> flow — network-restricted
+              <code className="mx-1 font-data">POST /actuator/refresh</code> flow - network-restricted
               by deployment, so this page reports it rather than proxying it.
             </p>
           </>

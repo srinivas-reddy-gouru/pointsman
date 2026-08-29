@@ -20,14 +20,14 @@ export function NameCell({ name, id }: { name: string; id: string }) {
   return (
     <div>
       <div className="font-medium text-ink">{name}</div>
-      <div className="mt-0.5 font-data text-[11px] text-ink-faint">{id.slice(0, 8)}…</div>
+      <div className="mt-0.5 font-data text-[11px] text-ink-faint">{id.slice(0, 8)}...</div>
     </div>
   );
 }
 
 /** A batched child count (never a per-row query); "—" when absent. */
 export function CountCell({ n }: { n: number | null }) {
-  return <span className="font-data text-ink-soft">{n == null ? "—" : n.toLocaleString()}</span>;
+  return <span className="font-data text-ink-soft">{n == null ? "-" : n.toLocaleString()}</span>;
 }
 
 /**
@@ -92,7 +92,7 @@ export function LimitCell({ eff, rollup, jobRan = false }:
   if (!hasRollup) {
     line1 = jobRan
       ? <span className="font-data text-[12px] text-ink-faint" data-testid="cell-zero">$0 · no spend</span>
-      : <span className="text-ink-faint" data-testid="cell-unknown">—</span>;
+      : <span className="text-ink-faint" data-testid="cell-unknown">-</span>;
     ceilingShownOnLine1 = false;                              // no bar → line 2 must carry the limit value
   } else if (rollupEffective == null) {
     // uncapped at as_of → NO bar; tense the tag when a budget has since been set (the tweak)
@@ -193,7 +193,7 @@ export function ModelsSummary({ models }: { models: string[] | null }) {
     <span data-testid="models-summary"
       className="inline-flex items-center rounded-full border border-hairline bg-surface px-2 py-0.5 text-[11px] text-ink-soft">
       <span className="font-data font-medium text-ink">{models.length.toLocaleString()}</span>
-      {" "}model{models.length === 1 ? "" : "s"}
+      {" "}model{models.length === 1 ? "" : "s"}
     </span>
   );
 }

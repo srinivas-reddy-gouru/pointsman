@@ -57,7 +57,7 @@ export default function Requests() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink">Requests</h1>
-          <p className="mt-1 text-sm text-ink-soft">Every request, from the usage ledger — what ran, what it cost, what failed.</p>
+          <p className="mt-1 text-sm text-ink-soft">Every request, from the usage ledger - what ran, what it cost, what failed.</p>
         </div>
         {me?.orgId == null && (orgList.data?.length ?? 0) > 1 && (
           <div className="w-56">
@@ -109,7 +109,7 @@ export default function Requests() {
 
       {list.isSuccess && rows.length === 0 ? (
         <div className="mt-6 rounded-(--radius-card) border border-hairline bg-surface/50 p-10 text-center text-sm text-ink-soft">
-          No served requests match — send one via Connect → API keys, or widen the filters.
+          No served requests match - send one via Connect → API keys, or widen the filters.
         </div>
       ) : (
         <RegistryTable className="mt-4" head={
@@ -125,12 +125,12 @@ export default function Requests() {
                   ? <Badge variant="danger"><span className="font-data">{r.status} {r.error_type ?? ""}</span></Badge>
                   : <Badge variant="ok"><span className="font-data">{r.status ?? 200}</span></Badge>}
               </Td>
-              <Td><span className="font-data text-ink">{r.model ?? "—"}</span></Td>
-              <Td className="text-right font-data text-ink-soft">{r.latency_ms != null ? `${r.latency_ms} ms` : "—"}</Td>
-              <Td className="text-right font-data text-ink-soft">{failed ? "—" : r.total_tokens}</Td>
-              <Td className="text-right font-data text-ink">{failed || r.cache_hit ? "—" : `$${Number(r.cost_usd).toFixed(6)}`}</Td>
-              <Td>{failed ? <span className="text-ink-faint">—</span> : r.cache_hit ? <Badge variant="ok">hit</Badge> : <Badge variant="neutral">miss</Badge>}</Td>
-              <Td className="font-data text-xs text-ink-faint">{r.trace_id ? r.trace_id.slice(0, 12) : "—"}</Td>
+              <Td><span className="font-data text-ink">{r.model ?? "-"}</span></Td>
+              <Td className="text-right font-data text-ink-soft">{r.latency_ms != null ? `${r.latency_ms} ms` : "-"}</Td>
+              <Td className="text-right font-data text-ink-soft">{failed ? "-" : r.total_tokens}</Td>
+              <Td className="text-right font-data text-ink">{failed || r.cache_hit ? "-" : `$${Number(r.cost_usd).toFixed(6)}`}</Td>
+              <Td>{failed ? <span className="text-ink-faint">-</span> : r.cache_hit ? <Badge variant="ok">hit</Badge> : <Badge variant="neutral">miss</Badge>}</Td>
+              <Td className="font-data text-xs text-ink-faint">{r.trace_id ? r.trace_id.slice(0, 12) : "-"}</Td>
             </tr>
             );
           })}
@@ -171,7 +171,7 @@ function RequestDetail({ r }: { r: LedgerRequest }) {
     fields.push(["Tokens", <span className="font-data">{r.total_tokens} ({r.prompt_tokens} in / {r.completion_tokens} out)</span>]);
     fields.push([r.cache_hit ? "Cost" : "Cost (real spend)",
       r.cache_hit
-        ? <span>none — <span className="text-ok">served from the semantic cache</span></span>
+        ? <span>none - <span className="text-ok">served from the semantic cache</span></span>
         : <span className="font-data">${Number(r.cost_usd).toFixed(6)}</span>]);
   }
   // only-present scope fields (null = the scope doesn't apply to the key)
@@ -197,7 +197,7 @@ function RequestDetail({ r }: { r: LedgerRequest }) {
           <>
             <div className="mb-1 font-data text-[11px] uppercase tracking-[0.05em] text-ink-faint">Trace</div>
             <div className="font-data text-ink">{r.trace_id}</div>
-            <p className="mt-1 text-ink-soft">The routing narrative — resolution, rung path, attempts — lives in this request's trace.</p>
+            <p className="mt-1 text-ink-soft">The routing narrative - resolution, rung path, attempts - lives in this request's trace.</p>
           </>
         ) : (
           <p className="text-ink-soft">Tracing was not enabled for this request.</p>

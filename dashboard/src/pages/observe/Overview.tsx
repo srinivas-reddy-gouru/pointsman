@@ -34,7 +34,7 @@ export default function Overview() {
     <div>
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-ink">Overview</h1>
-        <p className="mt-1 text-sm text-ink-soft">Gateway health across all tenants — the operator's view, from Prometheus.</p>
+        <p className="mt-1 text-sm text-ink-soft">Gateway health across all tenants - the operator's view, from Prometheus.</p>
       </div>
 
       {me?.role !== "ADMIN" ? (
@@ -44,7 +44,7 @@ export default function Overview() {
         <div className="mt-6 h-40" aria-busy="true" />
       ) : !overview.data || !overview.data.available ? (
         <NotConfigured title="Metrics backend not configured"
-          body={`The gateway couldn't reach Prometheus${overview.data?.reason ? ` — ${overview.data.reason}` : ""}. Start the full docker compose (it includes Prometheus scraping the gateway), or point pointsman.observability.prometheus.url at your own Prometheus.`} />
+          body={`The gateway couldn't reach Prometheus${overview.data?.reason ? ` - ${overview.data.reason}` : ""}. Start the full docker compose (it includes Prometheus scraping the gateway), or point pointsman.observability.prometheus.url at your own Prometheus.`} />
       ) : (
         <Instrument data={overview.data} />
       )}
@@ -77,10 +77,10 @@ function Instrument({ data }: { data: OverviewData }) {
     <div className="mt-6 space-y-6">
       {/* golden signals — quiet, instrument-like */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Stat label="Request rate" value={rate == null ? "—" : rate.toFixed(1)} unit="req/min" delay={0} />
-        <Stat label="P95 latency" value={p95 == null ? "—" : Math.round(p95).toString()} unit="ms" delay={40} />
-        <Stat label="Error rate" value={err == null ? "—" : err.toFixed(2)} unit="%" tone={err != null && err > 1 ? "danger" : undefined} delay={80} />
-        <Stat label="Cache hit rate" value={cache?.hit_rate_pct == null ? "—" : cache.hit_rate_pct.toFixed(0)} unit="%" delay={120} />
+        <Stat label="Request rate" value={rate == null ? "-" : rate.toFixed(1)} unit="req/min" delay={0} />
+        <Stat label="P95 latency" value={p95 == null ? "-" : Math.round(p95).toString()} unit="ms" delay={40} />
+        <Stat label="Error rate" value={err == null ? "-" : err.toFixed(2)} unit="%" tone={err != null && err > 1 ? "danger" : undefined} delay={80} />
+        <Stat label="Cache hit rate" value={cache?.hit_rate_pct == null ? "-" : cache.hit_rate_pct.toFixed(0)} unit="%" delay={120} />
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">

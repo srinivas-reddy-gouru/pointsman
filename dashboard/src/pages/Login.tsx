@@ -76,12 +76,12 @@ export default function Login() {
 
             {failed && (
               <p role="alert" className="text-sm text-danger">
-                That didn't work — check your username and password.
+                That didn't work - check your username and password.
               </p>
             )}
 
             <Button type="submit" className="w-full" disabled={busy}>
-              {busy ? "Signing in…" : "Sign in"}
+              {busy ? "Signing in..." : "Sign in"}
             </Button>
           </form>
         </div>

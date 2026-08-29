@@ -60,7 +60,7 @@ beforeEach(() => {
 
 // ── the derived rules ──────────────────────────────────────────────────────────────
 
-describe("share entropy + convergence state — derived, thresholds visible", () => {
+describe("share entropy + convergence state - derived, thresholds visible", () => {
   it("evenly split traffic has entropy 1.0 and reads 'exploring'", () => {
     expect(shareEntropy([0.25, 0.25, 0.25, 0.25])).toBeCloseTo(1.0, 9);
     expect(shareConvergence(1.0, 1.0)).toBe("exploring");
@@ -76,7 +76,7 @@ describe("share entropy + convergence state — derived, thresholds visible", ()
     expect(shareConvergence(0.95, 0.75)).toBe("narrowing");
   });
 
-  it("a flat, high entropy stays 'exploring' — no trend is not narrowing", () => {
+  it("a flat, high entropy stays 'exploring' - no trend is not narrowing", () => {
     expect(shareConvergence(0.9, 0.88)).toBe("exploring");
   });
 
@@ -85,7 +85,7 @@ describe("share entropy + convergence state — derived, thresholds visible", ()
   });
 });
 
-describe("settling — the partial-denominator guard", () => {
+describe("settling - the partial-denominator guard", () => {
   it("a bucket with >25% pending is settling; at or below is not", () => {
     expect(isSettling(30, 100)).toBe(true);
     expect(isSettling(25, 100)).toBe(false);

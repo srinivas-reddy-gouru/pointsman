@@ -64,7 +64,7 @@ export default function Convergence() {
         <span className="font-data text-[12px] text-ink-faint">GET /admin/ops/convergence</span>
       </div>
       <p className="mb-3 max-w-[68ch] text-[13.5px] leading-relaxed text-ink-soft">
-        How routing evolves per workload — which arm the router increasingly favors, and how the
+        How routing evolves per workload - which arm the router increasingly favors, and how the
         outcomes score along the way.
         {isOperator ? " Cross-tenant for an operator." : " Scoped to your organization."}
       </p>
@@ -97,10 +97,10 @@ export default function Convergence() {
       <div className="mb-3 flex items-start gap-2.5 rounded-(--radius-control) bg-surface px-3.5 py-3 text-[12.5px] leading-relaxed text-ink-soft">
         <Info aria-hidden className="mt-0.5 size-4 flex-none opacity-70" />
         <p>
-          Convergence here is <em>share-shift</em> — the router routing an arm more and more for a
+          Convergence here is <em>share-shift</em> - the router routing an arm more and more for a
           workload. That is an observation, not a verdict: it says which arm the router increasingly
           favors, not which arm is objectively best. No regret is shown, because that would need a
-          counterfactual this data doesn’t hold.
+          counterfactual this data doesn't hold.
         </p>
       </div>
 
@@ -134,7 +134,7 @@ interface Workload {
 function groupWorkloads(items: ConvergenceBucket[]): Workload[] {
   const byTask = new Map<string, ConvergenceBucket[]>();
   for (const it of items) {
-    const key = it.task_type ?? "—";
+    const key = it.task_type ?? "-";
     (byTask.get(key) ?? byTask.set(key, []).get(key)!).push(it);
   }
 
@@ -214,7 +214,7 @@ function WorkloadCard({ w, granularity }: { w: Workload; granularity: "hour" | "
       </header>
 
       <div className="mb-0.5 text-[11px] tracking-[0.02em] text-ink-faint">
-        share of traffic over time — convergence reads as one band widening
+        share of traffic over time - convergence reads as one band widening
       </div>
       <ChartBoundary height={170}>
       <ResponsiveContainer width="100%" height={170}>
@@ -245,7 +245,7 @@ function WorkloadCard({ w, granularity }: { w: Workload; granularity: "hour" | "
       </div>
 
       <div className="mt-3.5 mb-0.5 text-[11px] tracking-[0.02em] text-ink-faint">
-        mean reward per arm — settled decisions only
+        mean reward per arm - settled decisions only
       </div>
       <ChartBoundary height={130}>
       <ResponsiveContainer width="100%" height={130}>
@@ -370,8 +370,8 @@ function EmptyState({ isOperator }: { isOperator: boolean }) {
       <h3 className="mt-2 text-lg font-semibold text-ink">Nothing to converge on yet</h3>
       <p className="mx-auto mt-1.5 max-w-md text-[13px] leading-relaxed text-ink-soft">
         {isOperator
-          ? "No bandit-routed decisions have been logged, so there is nothing to chart. This view covers learning-routed traffic — switch a route to a bandit strategy to populate it."
-          : "Your traffic uses a static strategy, so there are no bandit-routed decisions to chart. This view covers learning-routed traffic — switch a route to a bandit strategy to populate it."}
+          ? "No bandit-routed decisions have been logged, so there is nothing to chart. This view covers learning-routed traffic - switch a route to a bandit strategy to populate it."
+          : "Your traffic uses a static strategy, so there are no bandit-routed decisions to chart. This view covers learning-routed traffic - switch a route to a bandit strategy to populate it."}
       </p>
     </div>
   );

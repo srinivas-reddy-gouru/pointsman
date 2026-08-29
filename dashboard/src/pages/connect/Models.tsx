@@ -65,7 +65,7 @@ export default function Models() {
             <p className="mt-2 text-sm leading-relaxed text-ink-soft">
               {noProviders
                 ? "Models hang off a provider. Connect a provider, then register the models it serves."
-                : "Register the models your providers serve — with prices, routing patterns, and lifecycle."}
+                : "Register the models your providers serve - with prices, routing patterns, and lifecycle."}
             </p>
             {!noProviders && (
               <Button className="mt-6" onClick={() => setCreating(true)}><Plus aria-hidden /> Add a model</Button>
@@ -115,9 +115,9 @@ export default function Models() {
                       </div>
                     )}
                   </Td>
-                  <Td className="text-right font-data text-ink-soft">{m.input_per1k != null ? `$${m.input_per1k}` : "—"}</Td>
-                  <Td className="text-right font-data text-ink-soft">{m.output_per1k != null ? `$${m.output_per1k}` : "—"}</Td>
-                  <Td className="text-right font-data text-ink-soft">{m.context_window?.toLocaleString() ?? "—"}</Td>
+                  <Td className="text-right font-data text-ink-soft">{m.input_per1k != null ? `$${m.input_per1k}` : "-"}</Td>
+                  <Td className="text-right font-data text-ink-soft">{m.output_per1k != null ? `$${m.output_per1k}` : "-"}</Td>
+                  <Td className="text-right font-data text-ink-soft">{m.context_window?.toLocaleString() ?? "-"}</Td>
                   <Td><LifecycleBadge lifecycle={m.lifecycle} /></Td>
                   <Td className="text-center">
                     <Switch checked={m.enabled} aria-label={`${m.model_id} enabled`} onCheckedChange={() => toggle.mutate(m)} />

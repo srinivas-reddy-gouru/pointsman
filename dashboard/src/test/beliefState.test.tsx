@@ -61,12 +61,12 @@ beforeEach(() => {
 
 // ── the convergence rule (the unit) ────────────────────────────────────────────────
 
-describe("convergence — derived from the belief, not decoration", () => {
+describe("convergence - derived from the belief, not decoration", () => {
   it("a clear leader over a beaten rival reads 'converged'", () => {
     expect(convergence([{ alpha: 31, beta: 8 }, { alpha: 7, beta: 13 }]).state).toBe("converged");
   });
 
-  it("overlapping, barely-observed arms read 'still exploring' — a big mean gap is NOT enough when both are uncertain", () => {
+  it("overlapping, barely-observed arms read 'still exploring' - a big mean gap is NOT enough when both are uncertain", () => {
     // means .57 vs .43 but only ~7 observations each: the curves still overlap heavily
     expect(convergence([{ alpha: 4, beta: 3 }, { alpha: 3, beta: 4 }]).state).toBe("exploring");
   });
@@ -83,17 +83,17 @@ describe("convergence — derived from the belief, not decoration", () => {
 // ── M-THREE-STATES-DISTINCT ────────────────────────────────────────────────────────
 
 describe("the three states stay distinct", () => {
-  it("bandit OFF renders its own panel — a config truth, not a failed learner", async () => {
+  it("bandit OFF renders its own panel - a config truth, not a failed learner", async () => {
     stateMock.mockResolvedValue(base({ enabled: false, fetched: false, version: null, workloads: [], age_seconds: null }));
     renderPage();
     expect(await screen.findByText(/Bandit routing is switched off/i)).toBeInTheDocument();
-    expect(screen.queryByText(/hasn’t arrived yet/i)).toBeNull();
+    expect(screen.queryByText(/hasn't arrived yet/i)).toBeNull();
   });
 
-  it("enabled but NEVER FETCHED renders the 'learning hasn’t arrived' panel", async () => {
+  it("enabled but NEVER FETCHED renders the 'learning hasn't arrived' panel", async () => {
     stateMock.mockResolvedValue(base({ enabled: true, fetched: false, version: null, workloads: [], age_seconds: null }));
     renderPage();
-    expect(await screen.findByText(/Learning hasn’t arrived yet/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Learning hasn't arrived yet/i)).toBeInTheDocument();
     expect(screen.queryByText(/switched off/i)).toBeNull();
   });
 
@@ -101,7 +101,7 @@ describe("the three states stay distinct", () => {
     stateMock.mockResolvedValue(base({ workloads: [] }));
     renderPage();
     expect(await screen.findByText(/No bandit-routed workloads yet/i)).toBeInTheDocument();
-    expect(screen.queryByText(/hasn’t arrived yet/i)).toBeNull();
+    expect(screen.queryByText(/hasn't arrived yet/i)).toBeNull();
     expect(screen.queryByText(/switched off/i)).toBeNull();
   });
 });

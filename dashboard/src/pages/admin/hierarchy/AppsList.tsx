@@ -36,7 +36,7 @@ export default function AppsList() {
     placeholderData: keepPreviousData,
   });
 
-  const orgName = orgQ.data?.name ?? "…";
+  const orgName = orgQ.data?.name ?? "...";
   const crumbs: Crumb[] = isGlobalAdmin
     ? [{ label: "Organizations", to: "/admin-area/orgs" }, { label: orgName }, { label: "Apps" }]
     : [{ label: orgName, locked: true }, { label: "Apps" }];
@@ -73,7 +73,7 @@ export default function AppsList() {
         columns={columns}
         rowKey={(a) => a.id}
         onRowClick={(a) => nav(`/admin-area/orgs/${orgId}/apps/${a.id}/users`)}
-        search={search} onSearch={setSearch} searchPlaceholder="Search apps by name or id…"
+        search={search} onSearch={setSearch} searchPlaceholder="Search apps by name or id..."
         sort={sort} onSort={setSort}
         page={page} onPage={setPage}
         noun="apps"
@@ -81,7 +81,7 @@ export default function AppsList() {
           <div className="px-6 py-16 text-center">
             <h3 className="text-lg font-semibold text-ink">No apps yet</h3>
             <p className="mx-auto mt-1.5 max-w-sm text-sm leading-relaxed text-ink-soft">
-              An app is a product surface within this org — a website, a mobile client, a batch job. Create one to scope its keys.
+              An app is a product surface within this org - a website, a mobile client, a batch job. Create one to scope its keys.
             </p>
             <Button className="mx-auto mt-4" onClick={() => setCreating(true)}><Plus aria-hidden /> New app</Button>
           </div>
@@ -117,7 +117,7 @@ function CreateAppDialog({ open, onOpenChange, orgId, onCreated }: {
           </label>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={!name.trim() || create.isPending}>{create.isPending ? "Creating…" : "Create"}</Button>
+            <Button type="submit" disabled={!name.trim() || create.isPending}>{create.isPending ? "Creating..." : "Create"}</Button>
           </div>
         </form>
       </DialogContent>

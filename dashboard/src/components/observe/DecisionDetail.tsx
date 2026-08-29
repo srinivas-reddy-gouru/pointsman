@@ -24,7 +24,7 @@ export function DecisionDetail({ decision, onClose }: { decision: Decision | nul
               </DialogTitle>
             </DialogHeader>
             <p className="-mt-1 font-data text-[12px] text-ink-faint">
-              {new Date(decision.ts).toLocaleString()} · {decision.task_type ?? "—"} · {decision.decision_id}
+              {new Date(decision.ts).toLocaleString()} · {decision.task_type ?? "-"} · {decision.decision_id}
             </p>
 
             <WhyModel decision={decision} />
@@ -47,7 +47,7 @@ function WhyModel({ decision }: { decision: Decision }) {
       <SectionTitle>Why this model</SectionTitle>
       {!arms || arms.length === 0 ? (
         <p className="text-[12.5px] leading-relaxed text-ink-soft">
-          No belief snapshot was recorded for this decision — the posteriors column was empty or unreadable.
+          No belief snapshot was recorded for this decision - the posteriors column was empty or unreadable.
           Nothing is drawn rather than a guessed curve.
         </p>
       ) : (
@@ -85,11 +85,11 @@ function WhyModel({ decision }: { decision: Decision }) {
 function narrate(d: Decision): string {
   switch (d.provenance) {
     case "uniform_prior":
-      return "No belief yet for this workload — every arm sits at the flat β(1,1) prior, so the draw was effectively uniform.";
+      return "No belief yet for this workload - every arm sits at the flat β(1,1) prior, so the draw was effectively uniform.";
     case "exploration_floor":
       return `The exploration floor forced a non-greedy pick: the router chose ${d.action} to keep learning, even though it was not the highest-mean arm.`;
     case "posterior":
-      return `The router sampled one draw per arm from its current belief and took the highest — ${d.action}.`;
+      return `The router sampled one draw per arm from its current belief and took the highest - ${d.action}.`;
     default:
       return "This decision was made by a static strategy, so there is no bandit belief behind it.";
   }
@@ -105,7 +105,7 @@ function WhyReward({ decision }: { decision: Decision }) {
       <section>
         <SectionTitle>Why this reward</SectionTitle>
         <p className="text-[12.5px] leading-relaxed text-ink-soft">
-          The outcome has not landed yet. <span className="font-data text-[11.5px]">reward_at</span> is null —
+          The outcome has not landed yet. <span className="font-data text-[11.5px]">reward_at</span> is null -
           the decision is recorded, the reward update has not arrived. Shown as pending, never as a zero.
         </p>
       </section>
@@ -137,7 +137,7 @@ function WhyReward({ decision }: { decision: Decision }) {
                 </span>
                 <span className="w-[36px] flex-none text-right font-data text-[12px] text-ink">{v.toFixed(2)}</span>
                 <span className="w-[46px] flex-none text-right font-data text-[11px] text-ink-faint">
-                  {w != null ? `w ${w.toFixed(2)}` : "—"}
+                  {w != null ? `w ${w.toFixed(2)}` : "-"}
                 </span>
               </div>
             );
@@ -152,9 +152,9 @@ function WhyReward({ decision }: { decision: Decision }) {
       </div>
       <p className="mt-2 text-[12px] leading-relaxed text-ink-soft">
         {zero
-          ? "The request failed, so error_penalty short-circuits the whole reward to a genuine 0.00 — a real settled value, not a pending gap."
+          ? "The request failed, so error_penalty short-circuits the whole reward to a genuine 0.00 - a real settled value, not a pending gap."
           : "Weighted mean over the components present. "}
-        Weights are read for this decision’s tenant and reflect the <b className="font-medium text-ink">active</b> config,
+        Weights are read for this decision's tenant and reflect the <b className="font-medium text-ink">active</b> config,
         not necessarily the config at decision time.
       </p>
     </section>
@@ -163,9 +163,9 @@ function WhyReward({ decision }: { decision: Decision }) {
 
 function Meta({ decision }: { decision: Decision }) {
   const items: [string, string][] = [
-    ["candidates", decision.candidate_count != null ? String(decision.candidate_count) : "—"],
+    ["candidates", decision.candidate_count != null ? String(decision.candidate_count) : "-"],
     ["propensity", decision.propensity != null ? decision.propensity.toFixed(3) : "null (posterior draw)"],
-    ["params_version", decision.params_version != null ? String(decision.params_version) : "—"],
+    ["params_version", decision.params_version != null ? String(decision.params_version) : "-"],
     ["strategy", decision.strategy],
   ];
   return (

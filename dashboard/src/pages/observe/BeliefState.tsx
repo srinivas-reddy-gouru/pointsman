@@ -56,18 +56,18 @@ export default function BeliefState() {
       {s && !s.enabled ? (
         <Panel icon={<PowerOff className="size-5" />} title="Bandit routing is switched off">
           No learner is running, so there is no belief to show. Traffic is routed by the static
-          strategies instead. This is a configuration state — not a learner that failed to report.
+          strategies instead. This is a configuration state - not a learner that failed to report.
         </Panel>
       ) : s && !s.fetched ? (
-        <Panel icon={<CloudOff className="size-5" />} title="Learning hasn’t arrived yet">
-          The parameters registry is empty — <span className="font-data text-[12px]">current()</span> is
+        <Panel icon={<CloudOff className="size-5" />} title="Learning hasn't arrived yet">
+          The parameters registry is empty - <span className="font-data text-[12px]">current()</span> is
           null until the first successful poll of the policy service. No belief has been fetched, so
           there is nothing to draw. This is distinct from every arm sitting at a flat prior.
         </Panel>
       ) : s && s.workloads.length === 0 ? (
         <Panel icon={<CloudOff className="size-5" />} title="No bandit-routed workloads yet">
           The router is learning, but nothing in {isOperator ? "any organization" : "your organization"} has
-          been routed by a bandit strategy yet — so there are no workloads to believe anything about.
+          been routed by a bandit strategy yet - so there are no workloads to believe anything about.
           Switch a route to a bandit strategy to populate this.
         </Panel>
       ) : (
@@ -79,8 +79,8 @@ export default function BeliefState() {
       {/* The honest ceiling — stated, not worked around with an invented chart. */}
       {s?.fetched && s.workloads.length > 0 && (
         <Note icon={<Camera className="size-4" />} tone="mute">
-          This is the belief <em>right now</em> — a single snapshot from the in-memory registry, not a
-          history. How each curve got here isn’t stored; charting the trajectory over time would need
+          This is the belief <em>right now</em> - a single snapshot from the in-memory registry, not a
+          history. How each curve got here isn't stored; charting the trajectory over time would need
           new time-series capture.
         </Note>
       )}
@@ -89,8 +89,8 @@ export default function BeliefState() {
       {!!s?.lints_key_count && s.lints_key_count > 0 && (
         <Note icon={<Triangle className="size-4" />} tone="violet">
           {s.lints_key_count} sampling key{s.lints_key_count === 1 ? "" : "s"} route via LinTS
-          (contextual). Their state isn’t a single Beta per arm — it’s a linear model per arm — so it
-          renders differently and isn’t shown in this Beta view.
+          (contextual). Their state isn't a single Beta per arm - it's a linear model per arm - so it
+          renders differently and isn't shown in this Beta view.
         </Note>
       )}
     </div>
@@ -112,7 +112,7 @@ function WorkloadCard({ workload, showTenant }: { workload: Workload; showTenant
         <span className={cn("inline-flex flex-none items-center rounded-md px-2 py-0.5 text-[11.5px] font-medium", chip.cls)}
           title={conv.separation != null
             ? `leader vs. runner-up separation ${conv.separation.toFixed(1)}σ (≥2 converged, ≥1 narrowing)`
-            : "a single arm — nothing to separate from"}>
+            : "a single arm - nothing to separate from"}>
           {chip.label}
         </span>
       </header>
@@ -135,12 +135,12 @@ function LivenessStrip({ state, loading }: { state: { enabled: boolean; fetched:
         <span aria-hidden className={cn("size-1.5 rounded-full",
           live ? "bg-ok" : state.enabled ? "bg-warn" : "bg-ink-faint")} />
         {!state.enabled ? "bandit routing off"
-          : !state.fetched ? (loading ? "loading…" : "never fetched")
+          : !state.fetched ? (loading ? "loading..." : "never fetched")
           : stale ? "learning stale" : "learning live"}
       </span>
       <span><span className="font-data text-[11px] text-ink-faint">params_version</span>{" "}
-        <span className="font-data">{state.version ?? "—"}</span></span>
-      <span>last fetched {state.age_seconds != null ? `${formatAge(state.age_seconds)} ago` : "—"}</span>
+        <span className="font-data">{state.version ?? "-"}</span></span>
+      <span>last fetched {state.age_seconds != null ? `${formatAge(state.age_seconds)} ago` : "-"}</span>
       <span className="text-ink-faint">polls every {Math.round(state.poll_interval_ms / 1000)}s</span>
     </div>
   );
