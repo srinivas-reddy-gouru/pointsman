@@ -25,15 +25,8 @@ export const CONTROL_EFFECTIVE = {
   routing: [
     entry("pointsman.routing.default-strategy", "weighted-random", "refreshable",
       "strategy used when a group names none - rebinds on operator refresh"),
-    entry("pointsman.routing.groups.chat-balanced", {
-      strategy: "weighted-random", downgrade_to: null, when: null,
-      description: "Everyday chat, split across two vendors",
-      learned_weights: false,
-      candidates: [
-        { provider: "openai", model: "gpt-4o-mini", weight: 7 },
-        { provider: "anthropic", model: "claude-haiku-4-5", weight: 3 },
-      ],
-    }, "boot", "model group - the strategy ladder's unit of routing"),
+    // Order matters: groups are checked top to bottom and the first fit wins, so the
+    // catch-all must come last or nothing below it is ever reached.
     entry("pointsman.routing.groups.chat-quality", {
       strategy: "bandit", downgrade_to: "chat-balanced",
       when: "#headers['X-Priority'] == 'high'",
@@ -51,6 +44,15 @@ export const CONTROL_EFFECTIVE = {
       candidates: [
         { provider: "deepseek", model: "deepseek-chat", weight: 5 },
         { provider: "ollama", model: "llama3.1", weight: 5 },
+      ],
+    }, "boot", "model group - the strategy ladder's unit of routing"),
+    entry("pointsman.routing.groups.chat-balanced", {
+      strategy: "weighted-random", downgrade_to: null, when: null,
+      description: "Everyday chat, split across two vendors",
+      learned_weights: false,
+      candidates: [
+        { provider: "openai", model: "gpt-4o-mini", weight: 7 },
+        { provider: "anthropic", model: "claude-haiku-4-5", weight: 3 },
       ],
     }, "boot", "model group - the strategy ladder's unit of routing"),
     entry("pointsman.routing.smart-routing-enabled", true, "boot",

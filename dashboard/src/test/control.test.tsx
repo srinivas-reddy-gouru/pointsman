@@ -184,53 +184,104 @@ describe("NO-LYING-CONTROLS (the phase's load-bearing pin)", () => {
 });
 
 describe("the four pages", () => {
-  it("Routing: a group renders its strategy, its condition, and each candidate's SHARE", async () => {
+  /**
+   * The page is two tabs after review: "How it works" (the flow, learned once) and "Current
+   * settings" (the values, checked often). Mixing them was the reported problem - a newcomer was
+   * handed config they could not read, an operator was handed a lesson they did not need.
+   */
+  const flow = () => renderPage(ControlRouting);
+  const config = async () => {
     renderPage(ControlRouting);
-    expect(await screen.findByText("chat-smart")).toBeInTheDocument();
-    expect(screen.getByText(/openai \/ gpt-4o-mini/)).toBeInTheDocument();
-    expect(screen.getByText("#headers['X-Priority'] == 'high'")).toBeInTheDocument();
-    // "w7" was the old render and it is not readable: a weight only means something against its
-    // siblings. 7 and 3 are 70% and 30%.
-    expect(screen.getByText("~70% of traffic")).toBeInTheDocument();
-    expect(screen.getByText("~30% of traffic")).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("tab", { name: /current settings/i }));
+  };
+
+  it("Routing: opens on the flow, and says what routing IS before any jargon", async () => {
+    flow();
+    // The first question a newcomer has is not "what is this set to" but "what is this".
+    expect(await screen.findByTestId("routing-primer")).toHaveTextContent(/pointsman is the railway worker/i);
+    expect(screen.getByText(/decides which AI model actually answers/i)).toBeInTheDocument();
   });
 
-  it("Routing: the four stages are named in execution order", async () => {
-    // The page's whole premise: an operator arrives asking what happens to a request, not what a
-    // config key is set to. If the stages stop being the spine, this page is a config dump again.
-    renderPage(ControlRouting);
-    await screen.findByText("chat-smart");
-    for (const [n, title] of [[1, "Resolve the name"], [2, "Assemble the candidates"],
-                              [3, "Choose one"], [4, "Recover from a failure"]] as const) {
+  it("Routing: the four stages are named as things that HAPPEN, in order", async () => {
+    flow();
+    await screen.findByTestId("routing-primer");
+    for (const [n, title] of [[1, "Work out which model was asked for"],
+                              [2, "Gather the models that could answer it"],
+                              [3, "Pick one of them"],
+                              [4, "Try someone else if that fails"]] as const) {
       expect(within(screen.getByTestId(`routing-stage-${n}`)).getByText(title)).toBeInTheDocument();
     }
   });
 
-  it("Routing: the active strategy is explained, and the alternatives are reachable", async () => {
-    renderPage(ControlRouting);
-    await screen.findByText("chat-smart");
-    // The bare name was the whole disclosure before; now it comes with what it does.
-    expect(screen.getByText(/weight 7 takes about 7x the traffic/i)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: /all 10 strategies/i }));
-    expect(screen.getByText("bandit")).toBeInTheDocument();
-    expect(screen.getByText(/Thompson sampling over per-arm Beta posteriors/i)).toBeInTheDocument();
+  it("Routing: the walkthrough traces a request, and says it sends nothing", async () => {
+    // The reported fix: reading is a poor way to learn a decision procedure, so the flow is
+    // drivable. The honesty label is not decoration - a walkthrough that reads like a live trace
+    // is a lie a newcomer has no way to catch.
+    flow();
+    const sim = await screen.findByTestId("routing-walkthrough");
+    expect(sim).toHaveTextContent(/Nothing is sent/i);
+    expect(within(sim).getByTestId("sim-steps")).toHaveTextContent(/Step 1/);
   });
 
-  it("Routing: the fallback ladder names its rungs, not just a retry count", async () => {
-    renderPage(ControlRouting);
-    await screen.findByText("chat-smart");
-    expect(screen.getByText("The declared fallback_model chain")).toBeInTheDocument();
-    expect(screen.getByText("One tier down")).toBeInTheDocument();
+  it("Routing: the walkthrough re-runs when the request changes, and explains WHY a group took it", async () => {
+    flow();
+    await screen.findByTestId("routing-walkthrough");
+    const steps = () => screen.getByTestId("sim-steps").textContent ?? "";
+
+    // With no header, the conditional group cannot match and the walkthrough must say so.
+    expect(steps()).toMatch(/does not match/i);
+
+    await userEvent.click(screen.getByTestId("sim-header-X-Priority"));
+    expect(steps()).toMatch(/chat-smart/);
+    expect(steps()).toMatch(/the request carries X-Priority: high/i);
   });
 
-  it("Routing: cold-boot seed patterns are separated from live config, and say so", async () => {
-    // The honesty fix: these two keys read exactly like live routing rules and are ignored on
-    // every request. Beside live values they were one more grey line; here they are labelled.
-    renderPage(ControlRouting);
-    await screen.findByText("chat-smart");
-    const fold = screen.getByTestId("routing-seed-only");
+  it("Routing: an unknown model name stops the walkthrough, and names the rule that stopped it", async () => {
+    flow();
+    await screen.findByTestId("routing-walkthrough");
+    await userEvent.selectOptions(screen.getByTestId("sim-model"), "a-model-nobody-registered");
+    const steps = screen.getByTestId("sim-steps");
+    expect(steps).toHaveTextContent(/is not a name Pointsman knows/i);
+    expect(steps).toHaveTextContent(/unknown-model setting, which is "reject"/i);
+  });
+
+  it("Routing: the flow explains the choosing rule in use, without the algorithm's name doing the work", async () => {
+    flow();
+    await screen.findByTestId("routing-primer");
+    expect(screen.getByText(/wins about seven times as often/i)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /see all 10 rules/i }));
+    expect(screen.getByText(/Learns which model gives better answers/i)).toBeInTheDocument();
+  });
+
+  it("Routing: the fallback ladder names its steps, not just a retry count", async () => {
+    flow();
+    await screen.findByTestId("routing-primer");
+    expect(screen.getByText("The backup you named yourself")).toBeInTheDocument();
+    expect(screen.getByText("Something cheaper")).toBeInTheDocument();
+  });
+
+  it("Routing: settings tab shows a group's condition and each model's SHARE", async () => {
+    await config();
+    expect(await screen.findByText(/openai \/ gpt-4o-mini/)).toBeInTheDocument();
+    expect(screen.getByText("#headers['X-Priority'] == 'high'")).toBeInTheDocument();
+    // "w7" was the old render, and a weight means nothing without its siblings. 7 and 3 are 70/30.
+    expect(screen.getByText("~70% of traffic")).toBeInTheDocument();
+    expect(screen.getByText("~30% of traffic")).toBeInTheDocument();
+  });
+
+  it("Routing: settings tab explains why nothing is editable instead of just not offering it", async () => {
+    await config();
+    expect(await screen.findByText(/could accept your change and the running gateway would carry on ignoring it/i))
+      .toBeInTheDocument();
+  });
+
+  it("Routing: first-startup leftovers are separated from live settings, and say so", async () => {
+    // The honesty fix: these keys read exactly like live routing rules and are ignored on every
+    // request. Beside live values they were one more grey line; here they are labelled.
+    await config();
+    const fold = await screen.findByTestId("routing-seed-only");
     expect(within(fold).getByText(/not live routing/)).toBeInTheDocument();
-    expect(within(fold).getByText(/ignored on every request afterwards/i)).toBeInTheDocument();
+    expect(within(fold).getByText(/ignored on every request since/i)).toBeInTheDocument();
 
     await userEvent.click(within(fold).getByRole("button"));
     expect(screen.getByText(/cold-boot seed patterns - not live routing/)).toBeInTheDocument();
