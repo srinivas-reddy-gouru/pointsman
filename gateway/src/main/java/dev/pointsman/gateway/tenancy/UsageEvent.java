@@ -101,6 +101,22 @@ public class UsageEvent {
     @Column(name = "latency_ms", updatable = false)
     private Long latencyMs;
 
+    /**
+     * The OUTBOUND provider key that served this request (Arc G) — the pool member's stable id,
+     * never its {@code credential_ref} and never its label, because an operator renaming an env
+     * var or a label must not break correlation across historical rows.
+     *
+     * <p><b>Not {@link #apiKeyId}.</b> That one is the INBOUND virtual key: who asked. This is
+     * which of our own outbound keys paid. Two different secrets, one row, which is exactly why
+     * the column is not called {@code credential_id}.
+     *
+     * <p>NULL on every row written before pools could be attributed, and on traffic through a
+     * provider that expresses no addressable credential. Never backfilled: a past row's key is a
+     * fact about what happened, and today's pool cannot recover it.
+     */
+    @Column(name = "provider_credential_id", updatable = false)
+    private UUID providerCredentialId;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -136,6 +152,16 @@ public class UsageEvent {
                       int promptTokens, int completionTokens, int totalTokens,
                       BigDecimal costUsd, boolean cacheHit, String traceId,
                       Integer status, String errorType, Long latencyMs) {
+        this(orgId, appId, userId, apiKeyId, model, provider, promptTokens, completionTokens,
+                totalTokens, costUsd, cacheHit, traceId, status, errorType, latencyMs, null);
+    }
+
+    /** Arc G: the same row, naming the OUTBOUND key that served it. */
+    public UsageEvent(UUID orgId, UUID appId, UUID userId, UUID apiKeyId, String model, String provider,
+                      int promptTokens, int completionTokens, int totalTokens,
+                      BigDecimal costUsd, boolean cacheHit, String traceId,
+                      Integer status, String errorType, Long latencyMs, UUID providerCredentialId) {
+        this.providerCredentialId = providerCredentialId;
         this.orgId = orgId;
         this.appId = appId;
         this.userId = userId;
@@ -225,5 +251,9 @@ public class UsageEvent {
 
     public Long getLatencyMs() {
         return latencyMs;
+    }
+
+    public UUID getProviderCredentialId() {
+        return providerCredentialId;
     }
 }

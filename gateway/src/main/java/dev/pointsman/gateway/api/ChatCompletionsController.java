@@ -570,7 +570,8 @@ public class ChatCompletionsController {
                 // input AND output outcomes (the pin the live stream can't match).
                 emitGuardrailDisclosure(servletResponse, gOutcome);
                 // synchronous exit (buffered replay) → reconcile + release + record now
-                reconcileAndRelease(slot, bundle, full, wasCacheHit(servletResponse), routing.get(), ruleCount);
+                reconcileAndRelease(slot, bundle, full, wasCacheHit(servletResponse), routing.get(), ruleCount,
+                        routing.servedProviderCredential());
                 return streamReplayer.replay(full);
             }
 
@@ -585,7 +586,7 @@ public class ChatCompletionsController {
                     setCacheHeaders(servletResponse, cached);
                     auditLogger.logResponse(req, cached.response(), 0);
                     // synchronous exit (cache hit) → reconcile + release + record (cost 0, no provider spend)
-                    reconcileAndRelease(slot, bundle, cached.response(), true, null, ruleCount);
+                    reconcileAndRelease(slot, bundle, cached.response(), true, null, ruleCount, null);
                     return streamReplayer.replay(cached.response());
                 }
                 setCacheHeaders(servletResponse, cached);
@@ -621,7 +622,10 @@ public class ChatCompletionsController {
             reconciled = true;
             // Recorded whether or not rate limiting ran (Redis-off runs auth without it) — usage
             // accounting must not depend on the budget backend. Same cost value as the reconcile above.
-            recordNewPathUsage(bundle, response, cost, hit, tracing.currentTraceId());
+            // Arc G: the outbound key that served, read off the per-request Capture rather than
+            // MDC - the same reason the trace id is read here rather than inside the @Async write.
+            recordNewPathUsage(bundle, response, cost, hit, tracing.currentTraceId(),
+                    routing.servedProviderCredential());
             recordGoldenSpend(hit ? null : routing.get(), response, cost, hit);   // O-5 $ signal
             // GR-2: disclose LAST — after audit/reward/accounting saw the un-augmented response, and
             // after the cache stored its copy (outcomes are per-request, never cached).
@@ -939,7 +943,8 @@ public class ChatCompletionsController {
     private void reconcileAndRelease(ConcurrencySlot slot, IdentityBundle bundle,
                                      ChatCompletionResponse response, boolean cacheHit,
                                      RoutingOutcome outcome,
-                                     dev.pointsman.gateway.ratelimit.LimitRuleEngine.Count ruleCount) {
+                                     dev.pointsman.gateway.ratelimit.LimitRuleEngine.Count ruleCount,
+                                     java.util.UUID providerCredentialId) {
         // A cache hit drew no provider tokens/cost → no TPM/budget draw: reconcile to zero, refunding the
         // reserve. Matches the legacy path (UsageRecorder charges 0 for a hit) and keeps the live counter
         // in step with the ledger row (also 0), so the two never diverge on cache hits.
@@ -950,7 +955,8 @@ public class ChatCompletionsController {
         if (slot != null) {
             slot.release();
         }
-        recordNewPathUsage(bundle, response, cost, cacheHit, tracing.currentTraceId());
+        recordNewPathUsage(bundle, response, cost, cacheHit, tracing.currentTraceId(),
+                elapsedSinceReceipt(), providerCredentialId);
         recordGoldenSpend(cacheHit ? null : outcome, response, cost, cacheHit);   // O-5 $ signal
     }
 
@@ -960,8 +966,10 @@ public class ChatCompletionsController {
      *  is computed by the CALLER on the thread that still holds the span — the @Async recorder thread has
      *  no trace context. No-op on the legacy path (null bundle). */
     private void recordNewPathUsage(IdentityBundle bundle, ChatCompletionResponse response,
-                                    BigDecimal cost, boolean cacheHit, String traceId) {
-        recordNewPathUsage(bundle, response, cost, cacheHit, traceId, elapsedSinceReceipt());
+                                    BigDecimal cost, boolean cacheHit, String traceId,
+                                    java.util.UUID providerCredentialId) {
+        recordNewPathUsage(bundle, response, cost, cacheHit, traceId, elapsedSinceReceipt(),
+                providerCredentialId);
     }
 
     /** The explicit-latency shape: the STREAMING path computes its latency from a receipt stamp
@@ -969,12 +977,13 @@ public class ChatCompletionsController {
      *  because this write runs in doFinally on a Reactor thread where the request-bound
      *  ThreadLocal below is empty - the streamTraceId pattern applied to the timestamp. */
     private void recordNewPathUsage(IdentityBundle bundle, ChatCompletionResponse response,
-                                    BigDecimal cost, boolean cacheHit, String traceId, Long latencyMs) {
+                                    BigDecimal cost, boolean cacheHit, String traceId, Long latencyMs,
+                                    java.util.UUID providerCredentialId) {
         if (bundle == null || response == null) {
             return;
         }
         usageRecorder.recordNewPath(bundle, response.model(), response.usage(), cost, cacheHit, traceId,
-                latencyMs);
+                latencyMs, providerCredentialId);
     }
 
     /** Phase A: the ledger's uniform latency - receipt (correlation-filter stamp) to now.
@@ -1356,7 +1365,8 @@ public class ChatCompletionsController {
                     }
                     if (assembled != null) {
                         recordNewPathUsage(bundle, assembled, cost, false, streamTraceId,
-                                System.currentTimeMillis() - receiptMs);   // durable ledger write (async)
+                                System.currentTimeMillis() - receiptMs,     // durable ledger write (async)
+                                routing.servedProviderCredential());        // Arc G: the key that paid
                     }
                 })
                 .subscribe(

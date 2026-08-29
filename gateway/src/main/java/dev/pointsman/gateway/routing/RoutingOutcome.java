@@ -99,6 +99,25 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
                 java.util.Collections.synchronizedList(new java.util.ArrayList<>());
         /** The ladder walk's state (attempt path, rungs) for S10 disclosure; null = no ladder. */
         private volatile FallbackLadder.LadderState ladder;
+        /**
+         * Arc G phase 4: the OUTBOUND pool member the serving attempt used, for the ledger's
+         * {@code provider_credential_id}. Last write wins, exactly like {@link #value} — the
+         * router selects a member before every attempt, so after the walk this holds the one that
+         * actually served rather than one that failed and was left behind.
+         *
+         * <p><b>On the Capture and deliberately NOT on the {@link RoutingOutcome} record.</b> That
+         * record is the routing/reward correlation carrier, and the arc's founding ruling is that a
+         * credential sits UNDERNEATH the arm: capacity, never quality. Putting a key on the value
+         * that travels to reward reporting is precisely the smuggling the ruling forbids, so the
+         * capacity fact rides the per-request cell instead and reaches only the ledger.
+         *
+         * <p>It also has to be here rather than in MDC, which is where the router puts it for the
+         * adapter: the streaming ledger write happens in {@code doFinally} on a Reactor thread
+         * where the request-bound ThreadLocal is empty. This cell is a plain object and reads
+         * correctly from either thread — the same reason the trace id and the receipt stamp are
+         * captured and passed rather than looked up.
+         */
+        private volatile java.util.UUID servedProviderCredential;
 
         /** Records the outcome of the (latest) routing decision for this request. */
         public void record(RoutingOutcome outcome) {
@@ -129,6 +148,18 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
 
         public FallbackLadder.LadderState ladder() {
             return ladder;
+        }
+
+        /** Records the member selected for the attempt about to run. Null clears it — a provider
+         *  expressing no credentials has nothing to attribute, and a stale id from a previous rung
+         *  would name the wrong account. */
+        public void servedProviderCredential(java.util.UUID id) {
+            this.servedProviderCredential = id;
+        }
+
+        /** The member that served, or null. */
+        public java.util.UUID servedProviderCredential() {
+            return servedProviderCredential;
         }
     }
 }

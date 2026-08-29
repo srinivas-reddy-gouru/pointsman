@@ -356,7 +356,7 @@ public class ModelRouter {
             // Arc G: pick the outbound key for THIS attempt, before the call, on the request
             // thread where MDC is populated. The adapter reads it to choose its client and the
             // bookkeeping below reads it to cool the key that actually served.
-            selectCredential(candidate, request);
+            selectCredential(candidate, request, outcome);
             ProviderCallOutcome callOutcome;
             if (provider == null) {
                 budgetAttempt.release();
@@ -643,7 +643,7 @@ public class ModelRouter {
         // Arc G, the STREAMING half of the same selection. It has to happen here too: the adapter
         // resolves its entry on the request thread during Flux construction (the reasoning-quirk
         // comment there says so), and a 429 on a streamed attempt must cool the same key.
-        selectCredential(candidate, request);
+        selectCredential(candidate, request, outcome);
         if (provider == null) {
             budgetAttempt.release();
             ProviderCallOutcome oc = ProviderCallOutcome.classify(
@@ -940,12 +940,26 @@ public class ModelRouter {
      * client from that key and {@code attemptBookkeeping} cools that key. Empty when the provider
      * expresses no credentials, which is the deployment-cooldown path.
      */
-    private void selectCredential(RouteCandidate candidate, ChatCompletionRequest request) {
+    private void selectCredential(RouteCandidate candidate, ChatCompletionRequest request,
+                                  RoutingOutcome.Capture outcome) {
         int estimatedTokens = request == null ? 1
                 : RequestProfile.of(request).estimatedTokens();
         credentialPool.select(candidate, estimatedTokens).ifPresentOrElse(
-                member -> MDC.put(PROVIDER_CREDENTIAL, member.id().toString()),
-                () -> MDC.remove(PROVIDER_CREDENTIAL));
+                member -> {
+                    MDC.put(PROVIDER_CREDENTIAL, member.id().toString());
+                    // Arc G phase 4: MDC is for the adapter, on this thread. The Capture is for the
+                    // LEDGER, which writes from a Reactor thread on the streaming path where the
+                    // ThreadLocal is gone. Both, because they are read from different places.
+                    if (outcome != null) {
+                        outcome.servedProviderCredential(member.id());
+                    }
+                },
+                () -> {
+                    MDC.remove(PROVIDER_CREDENTIAL);
+                    if (outcome != null) {
+                        outcome.servedProviderCredential(null);
+                    }
+                });
     }
 
     /** The member recorded by {@link #selectCredential} for this attempt, or null. */

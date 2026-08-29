@@ -57,6 +57,26 @@ public class UsageRecorder {
     @Async
     public void recordNewPath(IdentityBundle bundle, String model, Usage usage, BigDecimal cost,
                               boolean cacheHit, String traceId, Long latencyMs) {
+        recordNewPath(bundle, model, usage, cost, cacheHit, traceId, latencyMs, null);
+    }
+
+    /**
+     * Arc G: the same write, naming the OUTBOUND pool member that served it.
+     *
+     * <p>{@code providerCredentialId} is read by the CALLER off the per-request
+     * {@code RoutingOutcome.Capture}, for the same reason {@code traceId} and {@code latencyMs}
+     * are computed there — this method runs {@link Async @Async}, and on the streaming path the
+     * caller itself is already on a Reactor thread where the request's ThreadLocals are empty. The
+     * router also puts the member in MDC for the adapter to read, and MDC is precisely the carrier
+     * that would not survive either hop.
+     *
+     * <p>Null when the provider expresses no addressable credential, which is honest rather than
+     * convenient: inventing an id there would destroy the meaning of a null row.
+     */
+    @Async
+    public void recordNewPath(IdentityBundle bundle, String model, Usage usage, BigDecimal cost,
+                              boolean cacheHit, String traceId, Long latencyMs,
+                              java.util.UUID providerCredentialId) {
         if (bundle == null) {
             return;
         }
@@ -69,7 +89,7 @@ public class UsageRecorder {
                     bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
                     model, providerName(model),
                     prompt, completion, total, spend, cacheHit, traceId,
-                    200, null, latencyMs));
+                    200, null, latencyMs, providerCredentialId));
         } catch (Exception e) {
             log.warn("Usage recording failed (non-fatal): {}", e.getMessage());
         }
@@ -81,6 +101,12 @@ public class UsageRecorder {
      * amounts — a failure billed nothing; never invented usage). Same {@link Async @Async}
      * fail-safe as the success path: recording can never affect the response (P99 untouched).
      * Pre-identity failures never reach here — no bundle, no org, not recorded (the boundary).
+     *
+     * <p><b>No outbound-credential attribution here, deliberately.</b> A failure row carries zero
+     * tokens and zero cost by the ruling above, so there is no spend to attribute; naming a key on
+     * a row that charged nothing would put rows in the per-key sum that add nothing to it, and the
+     * ladder's per-attempt story — including which keys were tried and failed — already lives in
+     * traces rather than in this table.
      */
     @Async
     public void recordFailure(IdentityBundle bundle, String model, int status, String errorType,
