@@ -25,7 +25,7 @@ class RoutingStrategyVocabularyTest {
 
     private static final List<RoutingStrategy> ALL_BUT_BANDIT = List.of(
             new PriorityStrategy(), new WeightedRandomStrategy(), new RoundRobinStrategy(),
-            new RandomStrategy(), new LeastBusyStrategy(null), new CostStrategy(null),
+            new RandomStrategy(), new LeastBusyStrategy(null), new CostStrategy(null, new io.micrometer.core.instrument.simple.SimpleMeterRegistry()),
             new LatencyStrategy(null, 1.5), new RateLimitAwareStrategy(null));
 
     private static RoutingProperties routingWith(Map<String, String> groupStrategies) {

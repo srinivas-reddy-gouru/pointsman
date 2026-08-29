@@ -72,7 +72,8 @@ public final class TestRegistries {
     }
 
     public static CostStrategy costStrategy(PricingProperties pricing) {
-        return new CostStrategy(ofPricing(pricing));
+        return new CostStrategy(ofPricing(pricing),
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
     }
 
     private static RoutingProperties emptyRouting() {
