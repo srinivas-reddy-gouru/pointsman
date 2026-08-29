@@ -59,6 +59,50 @@ class ProviderCredentialPoolCacheTest {
     }
 
     /**
+     * M-ROTATION-DRAINS-THE-OLD-CLIENT (Arc G phase 4). Rotation replaces the secret behind a LIVE
+     * key while keeping the key's id, which is what makes it not a create plus a delete - three
+     * things correlate on that id: the ledger's spend attribution, the member cooldown key, and
+     * this cache entry.
+     *
+     * <p>That stability is exactly what raises the lifecycle question: in-flight requests hold a
+     * client built from the OLD ref, and if the entry were merely reused the pool would keep a live
+     * client on a dead credential. It is not, and the reason is that rotation adds NO new lifecycle
+     * - the entry is fingerprinted on the member's ref, so a rotation is a fingerprint change and
+     * takes the same path a base_url or timeout edit has always taken. One cache key, a fresh entry
+     * under it, and the predecessor CLOSED rather than dereferenced (it owns an HTTP client and a
+     * connection pool).
+     *
+     * <p>DRAIN, NOT CUT, and that is the ruling: the close runs off-thread on the closer, JDK 21's
+     * {@code HttpClient.close()} waits for in-flight exchanges, and the netty ConnectionProvider
+     * releases connections as they return. A request already accepted by the provider under a key
+     * that was valid when it was sent finishes on that key. Cutting would fail it for an operator
+     * action it had nothing to do with.
+     */
+    @Test
+    void M_ROTATION_DRAINS_THE_OLD_CLIENT() {
+        DynamicChatModelCache cache = cache();
+        RegistrySnapshot.ProviderEntry provider = twoKeyProvider();
+        RegistrySnapshot.ProviderCredential before = provider.providerCredentials().get(1);
+        // The rotation: same id, same label, a different env pointer behind it.
+        RegistrySnapshot.ProviderCredential after = new RegistrySnapshot.ProviderCredential(
+                SIBLING_ID, before.label(), "env:SHELL", true, true);
+        RegistrySnapshot.ProviderEntry rotated = new RegistrySnapshot.ProviderEntry(
+                provider.name(), provider.adapterType(), provider.baseUrl(), provider.quirks(),
+                provider.extraHeaders(), provider.timeoutMs(), provider.enabled(),
+                provider.credentialRef(), provider.credentialPresent(),
+                java.util.List.of(provider.providerCredentials().get(0), after));
+
+        DynamicChatModelCache.Entry old = cache.ensureEntry(provider, before);
+        DynamicChatModelCache.Entry fresh = cache.ensureEntry(rotated, after);
+        cache.awaitCloses();
+
+        assertThat(fresh).isNotSameAs(old);                          // rebuilt, not reused
+        assertThat(fresh.fingerprint()).isNotEqualTo(old.fingerprint());
+        assertThat(cache.size()).isEqualTo(1);                       // ONE key: same id, one slot
+        assertThat(cache.entryFor("deepseek", SIBLING_ID)).isSameAs(fresh);
+    }
+
+    /**
      * M-CACHE-MEMBER-IS-STABLE. Asking for the same member twice returns the same entry, so the
      * alternation between two keys rebuilds nothing. Only meaningful beside the test above; the
      * two together say "two entries, each stable".
