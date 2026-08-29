@@ -78,6 +78,32 @@ public class ProviderHealthRegistry {
     }
 
     /**
+     * Remaining TPM headroom in TOKENS - how many more this provider can take in this window before
+     * it reaches the usable ceiling. This is what the {@code usage} strategy ranks by, and it is the
+     * same arithmetic {@link #isAvailable} uses to answer yes or no, exposed as a quantity.
+     *
+     * <p><b>Absolute, deliberately, not a fraction of the ceiling.</b> The two answer different
+     * questions and only one of them is a routing question. A fraction answers "who is closest to
+     * being throttled", which is a health and alerting question. Routing asks "who can absorb this
+     * request", and that is absolute: a provider 6 percent into a 10M limit has 8.5M tokens of room,
+     * while one 1 percent into a 10k limit has 8.9k - about eight more requests. Ranking by fraction
+     * would keep choosing the tiny provider for being proportionally empty and throttle it almost
+     * immediately.
+     *
+     * <p><b>No declared limit means INFINITE headroom</b> ({@link Double#MAX_VALUE}) - that is what
+     * an operator said by not declaring one, and it is the same answer {@link #isAvailable} already
+     * gives for an unconfigured provider. The alternative, treating it as unrankable, would exclude
+     * every provider in a deployment that declares no limits, which is the default configuration.
+     */
+    public double tpmHeadroom(String providerName) {
+        ProviderRateLimit limit = limits.get(providerName);
+        if (limit == null || limit.tpm() <= 0) {
+            return Double.MAX_VALUE;
+        }
+        return Math.max(0.0, limit.tpm() * CAPACITY_THRESHOLD - getCurrentTpm(providerName));
+    }
+
+    /**
      * Returns {@code true} if the provider has capacity for {@code estimatedTokens} more tokens in
      * this window. Returns {@code true} when no limits are configured for the provider (safe default).
      */
