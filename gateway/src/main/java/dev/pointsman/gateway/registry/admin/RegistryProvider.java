@@ -43,8 +43,6 @@ public class RegistryProvider {
     @Column(name = "credential_ref")
     private String credentialRef;
 
-    /** The CLOSED per-vendor flag set (design §9). Native JSONB. */
-    @JdbcTypeCode(SqlTypes.JSON)
     /** The PRIMARY credential's ceiling (Arc G phase 4). It sits here because
      *  {@link #credentialRef} does: phase 1 composed the pool as primary-from-providers plus
      *  siblings-from-provider_credentials rather than backfilling, so the primary's limit follows
@@ -52,6 +50,8 @@ public class RegistryProvider {
     @Column(name = "credential_tpm_limit")
     private Long credentialTpmLimit;
 
+    /** The CLOSED per-vendor flag set (design §9). Native JSONB. */
+    @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "quirks", nullable = false)
     private Map<String, Object> quirks = Map.of();
 

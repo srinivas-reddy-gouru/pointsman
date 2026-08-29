@@ -124,8 +124,15 @@ class FlywayValidateBootTest {
                 "39",   // V39 allow-lists project into policy_value (Arc D step 1; user level deliberately absent)
                 "40",   // V40 decision_log.served_arm (the reward's arm gets its own column; action stays the pick)
                 "41",   // V41 drops models.routing_patterns (retired: validated, stored, and run by nothing)
-                "42"    // V42 provider_credentials (Arc G: sibling OUTBOUND keys; siblings only,
+                "42",   // V42 provider_credentials (Arc G: sibling OUTBOUND keys; siblings only,
                         //     the primary stays on providers.credential_ref)
+                "43",   // V43 per-member TPM ceiling (Arc G phase 4: provider_credentials.tpm_limit
+                        //     plus providers.credential_tpm_limit for the composed primary - a
+                        //     number, not a vocabulary; null means infinite headroom)
+                "44"    // V44 usage_events.provider_credential_id (Arc G phase 4: which OUTBOUND
+                        //     key paid. Named in full - api_key_id on this same row is the INBOUND
+                        //     one. Nullable, never backfilled, not an FK: a ledger row keeps
+                        //     naming the key that paid after that key is deleted)
         );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.
