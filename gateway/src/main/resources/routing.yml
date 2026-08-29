@@ -85,11 +85,31 @@ pointsman:
     # A request whose model is NOT a group keeps the provider-by-rules routing
     # below, unchanged — groups are purely additive.
     #
-    # `default-strategy` applies when a group omits `strategy`. Available rungs:
-    #   priority | weighted-random | round-robin | random        (deterministic / stochastic)
-    #   latency | cost | least-busy                               (health/metric-aware — available)
-    #   usage                                                     (TPM headroom — later)
-    #   bandit (thompson) | linucb                                (adaptive — the wedge, opt-in, later)
+    # `default-strategy` applies when a group omits `strategy`. Every legal name appears on a
+    # marked line below, and a test parses those lines and walks them against the registry's closed
+    # vocabulary (RoutingStrategies) - this list and that set are the same fact, and used not to
+    # be: four names here resolved to nothing, and an unknown name silently became weighted-random.
+    # An unknown name now REFUSES AT BOOT and names the legal set.
+    # (The marker token appears ONLY on the data lines, so the test parses names and not prose.)
+    #
+    #   strategy-names: priority | weighted-random | round-robin | random
+    #                                                             (deterministic / stochastic)
+    #   strategy-names: latency | cost | least-busy | usage
+    #                                                             (metric-aware; latency, cost and
+    #                                                             usage are aliases of the bean
+    #                                                             names latency-based, cost-based
+    #                                                             and rate-limit-aware)
+    #   strategy-names: bandit | lints
+    #                                                             (adaptive - the wedge, opt-in.
+    #                                                             FLAG-GATED on
+    #                                                             pointsman.bandit.enabled: with
+    #                                                             the flag off these are still
+    #                                                             LEGAL config and degrade to the
+    #                                                             default, they are not typos.
+    #                                                             `lints` is Linear Thompson
+    #                                                             Sampling; it was advertised as
+    #                                                             `linucb`, which is a different
+    #                                                             algorithm and never existed here)
     # Health filtering applies to every group: a candidate whose provider breaker is OPEN is dropped
     # from selection until it recovers. The bandit is NEVER forced: the default is weighted-random.
     default-strategy: weighted-random

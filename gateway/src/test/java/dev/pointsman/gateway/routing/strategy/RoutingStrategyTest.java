@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Unit tests for the routing strategy ladder ({@link RoutingStrategy} implementations + registry). */
 class RoutingStrategyTest {
@@ -95,12 +96,28 @@ class RoutingStrategyTest {
         assertThat(reg.get("round-robin").name()).isEqualTo("round-robin");
         assertThat(reg.getDefault().name()).isEqualTo("priority");
         assertThat(reg.get(null).name()).isEqualTo("priority");        // null → default
-        assertThat(reg.get("does-not-exist").name()).isEqualTo("priority"); // unknown → default
+        // Unknown → default is now DEFENCE IN DEPTH only: construction refuses an unknown name
+        // before any request reaches here (RoutingStrategyVocabularyTest). This branch stays
+        // reachable for a name that is legal but whose bean is absent - the flag-gated case.
+        assertThat(reg.get("does-not-exist").name()).isEqualTo("priority");
+    }
+
+    /** MOVER: this asserted that a nonexistent default silently became weighted-random. That
+     *  silence is the defect - a typo in default-strategy applies to every group that omits one -
+     *  so it now refuses at construction and names the legal set. The fallback it used to assert
+     *  survives for the case that deserves it: a LEGAL name whose bean is flag-gated off. */
+    @Test
+    void registryRefusesAnUnknownConfiguredDefault() {
+        assertThatThrownBy(() -> registry("nonexistent-default"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("default-strategy")
+                .hasMessageContaining("nonexistent-default");
     }
 
     @Test
-    void registryFallsBackToWeightedRandomWhenConfiguredDefaultMissing() {
-        assertThat(registry("nonexistent-default").getDefault().name()).isEqualTo("weighted-random");
+    void registryFallsBackToWeightedRandomWhenTheDefaultIsFlagGatedOff() {
+        // "bandit" is legal config but its bean is absent here - degrade, never refuse.
+        assertThat(registry("bandit").getDefault().name()).isEqualTo("weighted-random");
     }
 
     @Test

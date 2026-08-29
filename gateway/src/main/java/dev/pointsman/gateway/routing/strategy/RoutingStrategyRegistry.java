@@ -17,8 +17,19 @@ import java.util.stream.Collectors;
  * rung on the ladder is added simply by creating a {@code @Component} — the same plug-and-play pattern
  * the cache and guardrails use.
  *
- * <p>An unknown or absent name resolves to the configured default ({@code pointsman.routing.default-strategy},
- * itself defaulting to {@code weighted-random}), so a typo degrades to a safe strategy rather than failing.
+ * <h2>An unknown name REFUSES; an absent one degrades</h2>
+ * A typo used to resolve to the default with a WARN, so a group configured {@code strategy: cost}
+ * silently got weighted-random. It now refuses at construction - which is boot, and every config
+ * refresh, since this bean is {@code @RefreshScope}d. A warning in a boot log is not a signal an
+ * operator sees; that lesson is measured in this program, not assumed.
+ *
+ * <p>The distinction that makes the refusal safe: names are checked against
+ * {@link RoutingStrategies}, a CLOSED vocabulary independent of which beans Spring wired.
+ * {@code bandit} and {@code lints} are flag-gated, and {@code routing.yml} ships a live group
+ * configured {@code strategy: bandit} - so with the flag off their beans are absent in production
+ * and in every test context. Known-but-absent is a degradation and keeps the old WARN-and-default
+ * behaviour; unknown is a typo and refuses. Conflating them would fail startup for every
+ * deployment with that group configured and the flag unset.
  */
 @Component
 @RefreshScope
@@ -29,15 +40,46 @@ public class RoutingStrategyRegistry {
     private final Map<String, RoutingStrategy> byName;
     private final RoutingStrategy defaultStrategy;
 
+    /** Pre-validation shape - fixtures that configure no groups. */
+    public RoutingStrategyRegistry(List<RoutingStrategy> strategies, String defaultName) {
+        this(strategies, defaultName, null);
+    }
+
+    /** Throws when {@code name} is not in the closed vocabulary. A blank name is legal (it means
+     *  "use the default"), and a KNOWN name whose bean is absent is legal too. */
+    private static void refuseUnknown(String where, String name) {
+        if (name == null || name.isBlank() || RoutingStrategies.isKnown(name)) {
+            return;
+        }
+        throw new IllegalStateException("Unknown routing strategy '" + name + "' configured for "
+                + where + ". Legal values: " + RoutingStrategies.menu()
+                + ". (A strategy whose feature flag is off is still legal and degrades to the "
+                + "default; this name is not a strategy at all.)");
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public RoutingStrategyRegistry(List<RoutingStrategy> strategies,
-                                   @Value("${pointsman.routing.default-strategy:weighted-random}") String defaultName) {
+                                   @Value("${pointsman.routing.default-strategy:weighted-random}") String defaultName,
+                                   dev.pointsman.gateway.config.RoutingProperties routing) {
         this.byName = strategies.stream()
                 .collect(Collectors.toUnmodifiableMap(RoutingStrategy::name, Function.identity()));
 
-        RoutingStrategy resolved = byName.get(defaultName);
+        // REFUSE FIRST, before anything resolves. A typo is a deploy-time mistake in static yaml,
+        // and boot is the moment the operator is watching; failing at first use instead would ship
+        // the mistake and let traffic discover it.
+        refuseUnknown("default-strategy", defaultName);
+        if (routing != null && routing.groups() != null) {
+            routing.groups().forEach((groupName, group) ->
+                    refuseUnknown("group '" + groupName + "'",
+                            group == null ? null : group.strategy()));
+        }
+
+        RoutingStrategy resolved = byName.get(RoutingStrategies.canonical(defaultName));
         if (resolved == null) {
+            // Known but not wired - the flag-gated case for the DEFAULT. Degrade, never refuse.
             resolved = byName.getOrDefault(WeightedRandomStrategy.NAME, strategies.get(0));
-            log.warn("Configured default routing strategy '{}' not found; using '{}'. Available: {}",
+            log.warn("Default routing strategy '{}' is legal but not registered (its feature flag "
+                            + "is off); using '{}'. Registered: {}",
                     defaultName, resolved.name(), byName.keySet());
         }
         this.defaultStrategy = resolved;
@@ -49,9 +91,12 @@ public class RoutingStrategyRegistry {
         if (name == null || name.isBlank()) {
             return defaultStrategy;
         }
-        RoutingStrategy strategy = byName.get(name);
+        RoutingStrategy strategy = byName.get(RoutingStrategies.canonical(name));
         if (strategy == null) {
-            log.warn("Unknown routing strategy '{}'; using default '{}'", name, defaultStrategy.name());
+            // Reachable only for a KNOWN name whose bean is absent (a feature flag is off) -
+            // construction refused anything else. Unchanged behaviour for the bandit-off case.
+            log.warn("Routing strategy '{}' is not registered (its feature flag is off); using "
+                    + "default '{}'", name, defaultStrategy.name());
             return defaultStrategy;
         }
         return strategy;
