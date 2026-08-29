@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "type-check": "tsc --noEmit",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "dev:mock": "VITE_MOCK=1 vite"
   },
   "dependencies": {
     "@fontsource/geist-mono": "^5.2.8",

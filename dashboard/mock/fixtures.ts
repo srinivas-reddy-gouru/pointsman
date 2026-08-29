@@ -1,0 +1,244 @@
+/**
+ * Dev-only fixtures for `npm run dev:mock`.
+ *
+ * <p>These exist so the dashboard can be LOOKED AT without booting Postgres, Redis, the gateway and
+ * the policy service - useful when reviewing a UI change, and necessary when another session is
+ * already holding those ports.
+ *
+ * <p><b>The rule these fixtures follow, which the unit-test fixtures did not:</b> every shape here
+ * is transcribed from the Java writer, not from what the TypeScript type hoped for. That distinction
+ * is not academic - `posteriors` below is the object form `DecisionLogger.logBandit` actually
+ * persists, and the array form the old test fixture used is what let a crash ship. A mock that
+ * agrees with the client instead of the server is a mock that hides exactly the bugs it should
+ * catch.
+ */
+
+export const ME = {
+  accountId: "acc-dev", username: "admin", role: "ADMIN", orgId: null,
+  workspaces: [] as { id: string; name: string; role: string }[],
+};
+
+const entry = (key: string, value: unknown, mutability: string, description: string,
+               source = "yaml") => ({ key, value, source, mutability, description });
+
+export const CONTROL_EFFECTIVE = {
+  routing: [
+    entry("pointsman.routing.default-strategy", "weighted-random", "refreshable",
+      "strategy used when a group names none - rebinds on operator refresh"),
+    entry("pointsman.routing.groups.chat-balanced", {
+      strategy: "weighted-random", downgrade_to: null, when: null,
+      description: "Everyday chat, split across two vendors",
+      learned_weights: false,
+      candidates: [
+        { provider: "openai", model: "gpt-4o-mini", weight: 7 },
+        { provider: "anthropic", model: "claude-haiku-4-5", weight: 3 },
+      ],
+    }, "boot", "model group - the strategy ladder's unit of routing"),
+    entry("pointsman.routing.groups.chat-quality", {
+      strategy: "bandit", downgrade_to: "chat-balanced",
+      when: "#headers['X-Priority'] == 'high'",
+      description: "High-priority work, routed by outcome",
+      learned_weights: true,
+      candidates: [
+        { provider: "openai", model: "gpt-4o", weight: null },
+        { provider: "anthropic", model: "claude-sonnet-4-6", weight: null },
+      ],
+    }, "boot", "model group - the strategy ladder's unit of routing"),
+    // Weights declared under a strategy that ignores them: the page must call this out.
+    entry("pointsman.routing.groups.batch-cheap", {
+      strategy: "round-robin", downgrade_to: null, when: "#headers['X-Batch'] == 'true'",
+      description: "Overnight batch work", learned_weights: false,
+      candidates: [
+        { provider: "deepseek", model: "deepseek-chat", weight: 5 },
+        { provider: "ollama", model: "llama3.1", weight: 5 },
+      ],
+    }, "boot", "model group - the strategy ladder's unit of routing"),
+    entry("pointsman.routing.smart-routing-enabled", true, "boot",
+      "blank-model requests route by tier (default/balanced/quality)"),
+    entry("pointsman.routing.provider-limits", { openai: 30000, anthropic: 20000 }, "boot",
+      "outbound capacity thresholds per provider (ProviderHealthRegistry)"),
+    entry("pointsman.routing.cooldown-seconds", 30, "boot",
+      "provider bench time after repeated failures"),
+    entry("pointsman.fallback.max-attempts", 3, "boot", "fallback ladder walk bound per request"),
+    entry("pointsman.fallback.allow-tier-up", false, "boot",
+      "may the ladder escalate to a pricier tier"),
+    entry("pointsman.resolution.unknown-model", "reject", "boot",
+      "what an unknown model name resolves to"),
+    entry("pointsman.bandit.policy-service-url", "http://localhost:8081", "boot",
+      "the Thompson-sampling sidecar - 50ms budget, fail-static to yaml weights"),
+    entry("pointsman.bandit.exploration.floor", 0.05, "boot",
+      "e floor - a drifted arm is never permanently abandoned"),
+    entry("pointsman.routing.default-provider", "openai", "boot",
+      "cold-boot seed patterns - not live routing (the registry routes)"),
+    entry("pointsman.routing.rules", [], "boot",
+      "cold-boot seed patterns - not live routing (the registry routes)"),
+  ],
+  guardrails: [
+    entry("pointsman.guardrails.enabled", true, "boot", "the guardrail chain's master switch", "default"),
+  ],
+  budgets: [
+    entry("pointsman.budget.enforcement-enabled", true, "boot", "refuse over-budget requests", "default"),
+  ],
+  cache: [
+    entry("pointsman.cache.enabled", true, "boot", "the two-tier cache's master switch", "default"),
+    entry("pointsman.cache.l1.max-size", 10000, "boot", "L1 entries held in process", "default"),
+    entry("pointsman.cache.l1.ttl-seconds", 300, "boot", "L1 entry lifetime", "default"),
+    entry("pointsman.cache.modalities.text.threshold", 0.92, "live",
+      "L2 cosine match floor - tunable at runtime via the operator's actuator flow"),
+    entry("pointsman.cache.l2.ttl-seconds", 3600, "boot", "L2 vector entry lifetime", "default"),
+    entry("pointsman.cache.model-ttl-hours", 24, "boot", "per-model cache lifetime cap", "default"),
+  ],
+};
+
+/**
+ * The posteriors column EXACTLY as DecisionLogger.logBandit writes it: an object keyed by arm id
+ * whose values are ThompsonSampling.Beta records. Not an array.
+ */
+const thompsonWire = (arms: Record<string, [number, number]>) =>
+  Object.fromEntries(Object.entries(arms).map(([k, [a, b]]) => [k, { alpha: a, beta: b }]));
+
+const now = Date.now();
+const ago = (mins: number) => new Date(now - mins * 60_000).toISOString();
+
+export const DECISIONS = {
+  items: [
+    {
+      decision_id: "d-8842", ts: ago(2), tenant: "acme", task_type: "code",
+      strategy: "bandit", provenance: "posterior", action: "claude-sonnet-4-6",
+      served_arm: null, candidates: null, candidate_count: 2, propensity: null,
+      posteriors: thompsonWire({ "claude-sonnet-4-6": [28, 7], "gpt-4o": [6, 11] }),
+      params_version: 412, reward: 0.81, latency_ms: 900, cost_usd: 0.012,
+      feedback_score: null, reward_at: ago(1),
+      reward_components: { latency: 0.9, cost: 0.42, length: 0.88 },
+      weights: { latency: 0.3, cost: 0.2, length: 0.1 },
+    },
+    {
+      // The re-routed row: the sampler picked one arm, another served.
+      decision_id: "d-8841", ts: ago(6), tenant: "acme", task_type: "chat",
+      strategy: "bandit", provenance: "exploration_floor", action: "gpt-4o",
+      served_arm: "gpt-4o-mini", candidates: null, candidate_count: 3, propensity: 0.333,
+      posteriors: thompsonWire({ "gpt-4o": [3, 2], "gpt-4o-mini": [14, 9], "claude-haiku-4-5": [1, 1] }),
+      params_version: 412, reward: null, latency_ms: 640, cost_usd: 0.001,
+      feedback_score: null, reward_at: null, reward_components: null, weights: null,
+    },
+    {
+      // A LinTS row: its snapshot is a linear model, not a Beta. The detail must disclose, not draw.
+      decision_id: "d-8840", ts: ago(11), tenant: "acme", task_type: "code",
+      strategy: "lints", provenance: "posterior", action: "gpt-4o",
+      served_arm: null, candidates: null, candidate_count: 2, propensity: null,
+      posteriors: {
+        sampler: "lints", v: 12,
+        "gpt-4o": { theta: [0.41, -0.2, 0.08, 0.3, -0.05], chol: [[1, 0], [0, 1]] },
+        "claude-sonnet-4-6": "prior",
+      },
+      params_version: 412, reward: 0.64, latency_ms: 1180, cost_usd: 0.02,
+      feedback_score: null, reward_at: ago(9),
+      reward_components: { latency: 0.55, cost: 0.7 }, weights: { latency: 0.3, cost: 0.2 },
+    },
+    {
+      // A settled failure: a genuine 0.00, never rendered as pending.
+      decision_id: "d-8839", ts: ago(19), tenant: "globex", task_type: "chat",
+      strategy: "bandit", provenance: "uniform_prior", action: "claude-haiku-4-5",
+      served_arm: null, candidates: null, candidate_count: 2, propensity: 0.5,
+      posteriors: thompsonWire({ "claude-haiku-4-5": [1, 1], "gpt-4o-mini": [1, 1] }),
+      params_version: null, reward: 0, latency_ms: 30_000, cost_usd: 0,
+      feedback_score: null, reward_at: ago(18),
+      reward_components: { error_penalty: 0 }, weights: { error_penalty: 1 },
+    },
+  ],
+  page: 0, size: 25, total_items: 4, total_pages: 1,
+  disclosures: { sample_rate: 0.25, dropped_total: 118 },
+};
+
+export const BANDIT_STATE = {
+  enabled: true, fetched: true, version: 412,
+  fetched_at: new Date(now - 4000).toISOString(), age_seconds: 4, poll_interval_ms: 10_000,
+  lints_key_count: 1,
+  workloads: [
+    {
+      sampling_key: "acme:code", tenant: "acme", task_type: "code",
+      arms: [
+        { arm: "claude-sonnet-4-6", alpha: 28, beta: 7, mean: 28 / 35 },
+        { arm: "gpt-4o", alpha: 6, beta: 11, mean: 6 / 17 },
+      ],
+    },
+    {
+      // Deliberately thin: 6 outcomes total. The evidence line must warn.
+      sampling_key: "acme:chat", tenant: "acme", task_type: "chat",
+      arms: [
+        { arm: "gpt-4o-mini", alpha: 4, beta: 2, mean: 4 / 6 },
+        { arm: "claude-haiku-4-5", alpha: 1, beta: 1, mean: 0.5 },
+      ],
+    },
+  ],
+};
+
+const buckets = Array.from({ length: 12 }, (_, i) => new Date(now - (11 - i) * 86_400_000).toISOString());
+export const CONVERGENCE = {
+  granularity: "day",
+  disclosures: { sample_rate: 0.25, dropped_total: 118 },
+  items: buckets.flatMap((bucket, i) => {
+    const lean = Math.min(0.9, 0.5 + i * 0.035);
+    return [
+      { bucket, task_type: "code", arm: "claude-sonnet-4-6", decisions: Math.round(120 * lean),
+        share: lean, mean_reward: 0.7 + i * 0.012, settled: Math.round(110 * lean),
+        pending: i > 9 ? 40 : 4, exploit: Math.round(100 * lean), explore: 12, cold_start: 0 },
+      { bucket, task_type: "code", arm: "gpt-4o", decisions: Math.round(120 * (1 - lean)),
+        share: 1 - lean, mean_reward: 0.62 - i * 0.004, settled: Math.round(110 * (1 - lean)),
+        pending: i > 9 ? 20 : 2, exploit: Math.round(80 * (1 - lean)), explore: 14, cold_start: 0 },
+    ];
+  }),
+};
+
+export const PROVIDERS = [
+  { id: "p-1", name: "openai", adapter_type: "openai", base_url: null,
+    credential_ref: "env:OPENAI_API_KEY", credential_present: true, quirks: {},
+    extra_headers: null, timeout_ms: 60000, enabled: true },
+  { id: "p-2", name: "anthropic", adapter_type: "anthropic", base_url: null,
+    credential_ref: "env:ANTHROPIC_API_KEY", credential_present: true, quirks: {},
+    extra_headers: null, timeout_ms: 60000, enabled: true },
+  { id: "p-3", name: "deepseek", adapter_type: "openai_compatible",
+    base_url: "https://api.deepseek.com/v1", credential_ref: "env:DEEPSEEK_API_KEY",
+    credential_present: false, quirks: { maxTokensField: "max_tokens" },
+    extra_headers: null, timeout_ms: 60000, enabled: false },
+];
+
+const model = (over: Record<string, unknown>) => ({
+  id: crypto.randomUUID(), provider_name: "openai", model_id: "gpt-4o", aliases: null,
+  input_per1k: 0.005, output_per1k: 0.015, cache_read_per1k: null, cache_write_per1k: null,
+  context_window: 128000, max_output: 16384, capabilities: null, fallback_model: null,
+  enabled: true, deprecated_at: null, tags: null, lifecycle: "ACTIVE", retirement_date: null,
+  successor_model: null, family: null, created_at: ago(60 * 24 * 30), updated_at: ago(60),
+  warnings: null, ...over,
+});
+
+export const MODELS = [
+  // One declared, the rest undeclared - so the "undeclared" column reads at a glance.
+  model({ model_id: "gpt-4o", cache_read_per1k: 0.0005, cache_write_per1k: 0.00625 }),
+  model({ model_id: "gpt-4o-mini", input_per1k: 0.0006, output_per1k: 0.0024 }),
+  model({ provider_name: "anthropic", model_id: "claude-sonnet-4-6", input_per1k: 0.003,
+    output_per1k: 0.015, family: "claude" }),
+  model({ provider_name: "anthropic", model_id: "claude-haiku-4-5", input_per1k: 0.0008,
+    output_per1k: 0.004, family: "claude" }),
+];
+
+export const METRICS_OVERVIEW = {
+  window_minutes: 60,
+  requests: { total: 4820, ok: 4711, failed: 109 },
+  cache: { hits: 612, misses: 4208 },
+  spend: { window_usd: 18.4231 },
+  bandit: { rewards_delivered: 3990, params_age_seconds: 4, params_version: 412 },
+  latency_ms: { p50: [], p95: [], p99: [] },
+};
+
+export const REQUESTS = {
+  items: Array.from({ length: 8 }, (_, i) => ({
+    id: 900 - i, ts: ago(i * 3 + 1), api_key_id: "k-1", org_id: "acme",
+    requested_model: "gpt-4o", served_model: i % 4 === 3 ? "gpt-4o-mini" : "gpt-4o",
+    provider: "openai", status: i % 7 === 5 ? 503 : 200,
+    error_type: i % 7 === 5 ? "all_allowed_models_unavailable" : null,
+    latency_ms: 420 + i * 37, prompt_tokens: 800 + i * 12, completion_tokens: 200 + i * 5,
+    total_tokens: 1000 + i * 17, cost_usd: 0.004 + i * 0.0003, cache: i % 5 === 0 ? "HIT" : "MISS",
+  })),
+  page: 0, size: 25, total_items: 8, total_pages: 1,
+};
