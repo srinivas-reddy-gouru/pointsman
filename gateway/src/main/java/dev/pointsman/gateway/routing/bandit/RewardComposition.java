@@ -13,6 +13,33 @@ package dev.pointsman.gateway.routing.bandit;
  * models ranked the two most accurate arms LAST (gpt-4o-mini 0.938, deepseek 0.931, claude
  * 0.559, grok 0.388, against bake-off accuracies of 86.9 / 88.0 / 92.9 / 94.9).
  *
+ * <h2>RATE - EXPERIMENTAL. Do not enable it expecting better routing</h2>
+ * The shape is sound and the property below is real, but the composition as it stands does not
+ * learn faster - it learns MUCH slower, and the reason is structural rather than a tuning miss.
+ *
+ * <p><b>The arithmetic.</b> Dividing by {@code (1 + latency/L_ref + exchange * cost)} compresses
+ * realistic rewards into roughly 0.03 to 0.34. Compression alone would be harmless if the learner
+ * consumed the scalar directly - but it does not: the composed reward feeds a Bernoulli
+ * binarization, and the observations a Beta posterior needs to separate two arms scale as
+ * {@code 1/delta^2} in the gap between them. So squeezing a 0.20 gap down to 0.04 does not cost
+ * five times the requests. It costs TWENTY-FIVE times. Measured, not derived: a 3000-request run
+ * over four real models never separated any arm.
+ *
+ * <p><b>Normalisation does not fix it.</b> The obvious repair - rescale the compressed range back
+ * to [0,1] - makes the target NON-STATIONARY, because the scale then depends on the running
+ * distribution of rewards. That is precisely the hazard the composition tag exists to prevent
+ * (posteriors trained under two reward definitions must not be blended), reintroduced INSIDE a
+ * single key where no tag can catch it. And {@code L_ref} cannot separate the two problems: it is
+ * simultaneously the compression factor and the latency/quality exchange rate, so tuning it to
+ * decompress the range retunes the trade the shape exists to express. One knob, two jobs.
+ *
+ * <p><b>The third path, as future work.</b> The compression only hurts BECAUSE of the Bernoulli
+ * step - a continuous-reward posterior (Gaussian, or a Beta fed the scalar as a fractional
+ * observation) would pay far less for a compressed range, since it uses the magnitude rather than
+ * a coin flip derived from it. That is a real option and it is not taken here, because Bernoulli
+ * Thompson was a deliberate ruling with its own reasons (a bounded, well-understood posterior with
+ * a cross-language parity gate), and reopening it is its own slice rather than a tuning change.
+ *
  * <h2>RATE - quality per unit of service capacity</h2>
  * <pre>reward = quality / (1 + latency/L_ref + cost_exchange * relative_cost)</pre>
  * The generalisation of LQM-ContextRoute's latency-quality matching score
@@ -64,7 +91,8 @@ public enum RewardComposition {
     /** The weighted mean over present components. The default; tag is empty by design. */
     ADDITIVE(""),
 
-    /** Quality per service cycle. Opt-in until measurement says otherwise. */
+    /** Quality per service cycle. EXPERIMENTAL: the shape is sound but its compressed range costs
+     *  ~25x the observations through the Bernoulli step. See the class javadoc. */
     RATE("rate");
 
     private final String tag;

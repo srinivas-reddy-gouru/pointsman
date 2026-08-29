@@ -7,6 +7,125 @@
 
 ---
 
+## 0. Choosing a strategy
+
+*This section describes what SHIPPED. Sections 1 through 12 below are the original design
+document and predate several of the decisions here; where they disagree, this section is
+the code.*
+
+### The decision table
+
+| Strategy | Optimises for | Needs configured | Needs feedback | Deterministic | What it does badly |
+|---|---|---|---|---|---|
+| `priority` | Nothing - first candidate always | candidate order | no | yes | Never spreads load. Candidate two serves only when candidate one fails, so a two-provider group is a one-provider group with a spare. |
+| `weighted-random` | An operator's declared split | per-candidate `weight` | no | no | Cannot react to anything. A weight is a belief you typed once; it stays wrong until you retype it. |
+| `round-robin` | Even attempt count | candidate order | no | yes | Even over ATTEMPTS, not over load: it counts requests, not the work in them, so it rotates evenly into a slower provider. |
+| `random` | Nothing - uniform draw | nothing | no | no | Ignores every signal the gateway has, including price. Useful as a control arm, rarely as a policy. |
+| `latency-based` (alias `latency`) | Observed end-to-end latency | nothing | no | yes, given state | Backward-looking: it chases the provider that was fast a minute ago. Every candidate must earn a sample after a restart, so the first N requests are cold-start probes rather than choices. |
+| `cost-based` (alias `cost`) | Declared price | `input_per_1k` / `output_per_1k` on every model | no | yes | Ranks on the DECLARED price of a nominal 1k-in / 1k-out call, so it cannot tell a 10-token completion from a 4000-token one. It reads the price list, never your spend. |
+| `least-busy` | In-flight concurrency | nothing | no | yes, given state | Degenerates into `priority` at low concurrency: zero in flight everywhere means every candidate ties, and the tie-break keeps candidate zero. It only starts choosing once you are actually loaded. |
+| `rate-limit-aware` (alias `usage`) | Remaining TPM headroom | `provider-limits` per provider | no | yes, given state | Silent no-op without declared limits: no ceiling means infinite headroom for everyone, so every candidate ties and it becomes `priority`. |
+| `bandit` | Learned reward (latency, relative cost, length sanity, any feedback) | the policy service; `pointsman.bandit.enabled` | **yes, to learn about quality** | no | Learns only from what it can observe. With no quality signal wired it optimises efficiency and calls it reward - see [bandit-routing-research.md](bandit-routing-research.md). Needs traffic: roughly 1000+ requests/day per arm before a posterior means much. |
+| `lints` | The same, conditioned on request features | the policy service; the LinTS flag | **yes** | no | Everything above, plus a feature vector it needs enough traffic to fit. |
+
+**Composable with all of the above:** `session-affinity: true` keeps a multi-turn conversation
+on the provider it is already talking to, so the provider's prompt cache can hit. It is a
+wrapper, not a rung - it decides whether the strategy above runs at all - so it pairs with any
+row in the table. What it costs: a pinned conversation will not move to an arm the strategy
+would now prefer, for up to five idle minutes.
+
+### No strategy thinks about availability
+
+This is worth stating plainly because it is the single most common thing to get wrong when
+reading the table above, or when writing a strategy of your own.
+
+**The filter chain runs before selection.** By the time a strategy sees a candidate list, every
+candidate in it has already passed the capability gate, the context-window check, the budget
+and model-rule gate, and the health filter - which excludes anything cooled by a 429, behind an
+open circuit breaker, or with no live outbound credential. A strategy therefore never needs to
+ask "is this provider up", and it must not try: a strategy that consults health is duplicating
+a check that already ran, against staler state, and the two will disagree.
+
+The corollary a strategy author needs: **the candidate list varies in size between requests, for
+the same group.** Three candidates on one request and one on the next is normal, not an error.
+Index arithmetic must survive it (`Math.floorMod`, not `%`), and per-group state must not assume
+a fixed arity.
+
+---
+
+## 0.1 Writing your own strategy
+
+The strategy ladder is an extension point, and it has been one since the first rung. Adding a
+rung is one `@Component`; nothing needs to be registered, listed, or configured.
+
+```java
+package com.yourcompany.routing;
+
+import dev.pointsman.gateway.routing.strategy.*;
+import org.springframework.stereotype.Component;
+import java.util.List;
+
+@Component
+public class BusinessHoursStrategy implements RoutingStrategy {
+
+    @Override
+    public String name() {
+        return "business-hours";   // what an operator writes in `strategy:`
+    }
+
+    @Override
+    public RoutingDecision select(RoutingContext context, List<RouteCandidate> candidates) {
+        // candidates is non-empty and ALREADY FILTERED. Never return null, never throw.
+        RouteCandidate pick = isBusinessHours() ? candidates.get(0)
+                : candidates.get(candidates.size() - 1);
+        return RoutingDecision.of(pick, name());
+    }
+}
+```
+
+**What the registry does with it.** `RoutingStrategyRegistry` takes `List<RoutingStrategy>` in
+its constructor, so Spring hands it every bean implementing the interface, including yours. It
+indexes them by `name()`. A group configured `strategy: business-hours` then resolves to your
+bean. There is no registration call and no list to add yourself to.
+
+**The three-way name legality rule.** Your name resolves if any one of these holds:
+
+1. It is in the built-in vocabulary (`RoutingStrategies`), which is the closed set of names this
+   gateway ships.
+2. **A bean is registered under it** - which is the case for yours. This branch exists precisely
+   so that the extension point works: a custom strategy is legal whether or not it appears on any
+   list the gateway maintains.
+3. It is blank, meaning "use the configured default".
+
+A name matching none of the three is a typo, and the gateway **refuses to start** rather than
+silently falling back to the default. That refusal is why the second branch has to exist: without
+it, a vocabulary-only check would reject every custom strategy at boot. Note the asymmetry that
+makes the refusal safe - a name that IS in the vocabulary but whose bean is absent (a
+feature-flagged strategy with its flag off) is legal and degrades to the default. A typo is
+neither, and only a typo is refused.
+
+**The contract, in full.** `candidates` is non-empty and already filtered. Return one of them.
+Never return null and never throw - on any uncertainty, fall back to `candidates.get(0)`, which
+is the highest-priority candidate. Routing must not be able to break a request.
+
+**Two things to know if you keep state.** Key it by `context.groupName()`, which is the RESOLVED
+group and is not always `context.requestedModel()` - the semantic path resolves a group from a
+blank model, and the tier-downgrade path routes within a group the caller never named. And
+remember your bean is a singleton shared by every group that names it: one counter on the bean is
+one counter shared across unrelated groups, which is a defect this repo shipped and fixed in
+`round-robin`.
+
+**What you get for free.** Your decision flows through the same machinery as a built-in one: it
+is logged to the propensity log (deterministic strategies log propensity 1.0), tagged on the
+trace span, disclosed in the response headers, and subject to Gate 2 - which refuses the request
+rather than silently re-routing if your strategy returns a candidate outside the allowed set.
+
+**What you do not get.** Reward. Only the learning strategies mint a reward-correlatable decision
+id; a custom strategy's decisions are logged but never fed back. If you want learning, the arm
+you want is `bandit`.
+
+---
+
 ## 1. The Two-Mode System
 
 ```
@@ -744,18 +863,13 @@ pointsman:
 
 ## 9. Strategy Comparison
 
-| Strategy | I/O at routing time | Latency overhead | Best for |
-|---|---|---|---|
-| `weighted-random` | None | ~0 ms | Production default; when no specific problem to solve |
-| `latency-based` | Redis GET (batched) | 2–5 ms | When providers have meaningfully different latency profiles |
-| `cost-based` | None (in-memory table) | ~0 ms | Batch workloads; background processing; cost-sensitive tenants |
-| `least-busy` | None (in-memory counter) | ~0 ms | When concurrency, not quota, is the bottleneck |
-| `rate-limit-aware` | Redis MGET (reuses Layer 2) | 2–10 ms | When managing tight provider quota windows precisely |
-| `bandit` | HTTP to policy service | 10–50 ms | Production with enough traffic to learn (~1000+ requests/day) |
-
-**Latency budget:** All static strategies add < 10 ms to the routing decision.
-The bandit adds 10–50 ms (policy service round-trip) but the 50 ms timeout means
-it never adds more than that — it degrades to `weighted-random` under timeouts.
+> **Superseded by [section 0](#0-choosing-a-strategy).** The design-era table that stood here
+> costed the bandit at 10-50 ms for a policy-service round trip per decision. That is not what
+> shipped: the gateway samples published posteriors **in process**, so a bandit decision makes no
+> network call and costs the same order as a static one. The policy service publishes parameters
+> out of band and its absence degrades routing rather than blocking it. The table also predated
+> the strategy aliases and `session-affinity`. Section 0 is the shipped behaviour; this section is
+> kept for the design reasoning below it.
 
 ---
 
