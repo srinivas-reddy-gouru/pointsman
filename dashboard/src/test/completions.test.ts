@@ -73,6 +73,7 @@ describe("reconstructFlow - stages only from real values (B1)", () => {
       headers: {
         requestedModel: h.get("X-Requested-Model"),
         resolvedModel: h.get("X-Resolved-Model"),
+        providerModel: h.get("X-Provider-Model"),
         modelResolution: h.get("X-Model-Resolution"),
         servedProvider: h.get("X-Served-Provider"),
         attemptedModels: h.get("X-Attempted-Models")?.split(",").map((s) => s.trim()) ?? null,
@@ -99,6 +100,34 @@ describe("reconstructFlow - stages only from real values (B1)", () => {
     // and a completely header-less response (network edge) renders zero stages
     expect(reconstructFlow(result({}))).toEqual([]);
   });
+
+  /**
+   * b4832bc disclosed the provider's own model claim on X-Provider-Model, never in the body. The
+   * header's absence is deliberately NOT a claim that nothing was rewritten - it is absent on
+   * cache hits, streams and error paths too, so a missing header must stay silent rather than
+   * render as agreement.
+   */
+  it("provider-model: a stage appears when the provider served a name we did not resolve to", () => {
+    const flow = reconstructFlow(result({
+      "X-Requested-Model": "gpt-4o",
+      "X-Resolved-Model": "gpt-4o",
+      "X-Provider-Model": "gpt-4o-2026-08-01",
+    }));
+    expect(flow.find((st) => st.key === "provider-model")?.detail).toBe("gpt-4o-2026-08-01");
+  });
+
+  it("provider-model: silent when the provider served exactly what we resolved to", () => {
+    const flow = reconstructFlow(result({
+      "X-Resolved-Model": "gpt-4o", "X-Provider-Model": "gpt-4o",
+    }));
+    expect(flow.find((st) => st.key === "provider-model")).toBeUndefined();
+  });
+
+  it("provider-model: silent when the header is absent, which is not agreement", () => {
+    const flow = reconstructFlow(result({ "X-Resolved-Model": "gpt-4o", "X-Cache": "HIT" }));
+    expect(flow.find((st) => st.key === "provider-model")).toBeUndefined();
+  });
+
 
   it("the fallback stage appears ONLY when the request actually laddered (>1 attempted)", () => {
     const laddered = reconstructFlow(result({
@@ -127,3 +156,4 @@ describe("reconstructFlow - stages only from real values (B1)", () => {
     expect(detail).not.toContain("$");
   });
 });
+

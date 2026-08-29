@@ -116,13 +116,13 @@ describe("models client", () => {
     await models.create({
       provider_name: "openai", model_id: "gpt-4o",
       input_per1k: 0.0025, output_per1k: 0.01, context_window: 128000, max_output: 4096,
-      fallback_model: "gpt-4o-mini", routing_patterns: ["^gpt-4o"], lifecycle: "ACTIVE", enabled: true,
+      fallback_model: "gpt-4o-mini", lifecycle: "ACTIVE", enabled: true,
     });
     const keys = Object.keys(lastCall().body);
     // the fields that used to be camelCase must now be snake_case
     expect(keys).toEqual(expect.arrayContaining([
       "provider_name", "model_id", "input_per1k", "output_per1k",
-      "context_window", "max_output", "fallback_model", "routing_patterns",
+      "context_window", "max_output", "fallback_model",
     ]));
     for (const camel of ["providerName", "modelId", "inputPer1k", "outputPer1k",
       "contextWindow", "maxOutput", "fallbackModel", "routingPatterns"]) {

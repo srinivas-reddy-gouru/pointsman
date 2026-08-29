@@ -82,3 +82,44 @@ describe("dailyCostEstimate", () => {
     expect(dailyCostEstimate(null, null)).toBe(0);
   });
 });
+
+/**
+ * 947a5af opened the cache-rate admin door (cache_read_per1k / cache_write_per1k on the model
+ * request and response) after the dashboard's last commit, so the form had no way to write them
+ * and direct SQL stayed the only route in. These pin the round trip.
+ *
+ * The wire spelling is the trap the server documents: cache_read_per1k on the wire, the DB column
+ * being cache_read_per_1k. Getting it wrong here fails silently - the field is optional, so a
+ * misspelled key is dropped server-side and the operator watches their rate vanish.
+ */
+describe("prompt-cache rates round-trip through the draft", () => {
+  it("sends the rates under the wire spelling, not the column spelling", () => {
+    const req = draftToRequest(base({ cache_read_per1k: "0.00025", cache_write_per1k: "0.00125" }));
+    expect(req.cache_read_per1k).toBe(0.00025);
+    expect(req.cache_write_per1k).toBe(0.00125);
+    expect(Object.keys(req)).toContain("cache_read_per1k");
+    expect(Object.keys(req)).not.toContain("cache_read_per_1k");
+  });
+
+  it("sends null for a blank rate - undeclared, which is NOT zero", () => {
+    // Zero would mean "cached tokens are free"; null means "no rate declared", and the gateway
+    // then prices them at the full input rate. Collapsing the two would understate cost.
+    const req = draftToRequest(base({ cache_read_per1k: "", cache_write_per1k: "" }));
+    expect(req.cache_read_per1k).toBeNull();
+    expect(req.cache_write_per1k).toBeNull();
+  });
+
+  it("carries a declared rate back into the draft so an edit cannot silently wipe it", () => {
+    // The server's PUT is a full replace, so a field the draft forgets is a field the edit deletes.
+    const draft = fromModel({
+      id: "m1", provider_name: "openai", model_id: "gpt-4o", aliases: null,
+      input_per1k: 0.0025, output_per1k: 0.01, cache_read_per1k: 0.00025, cache_write_per1k: 0.00125,
+      context_window: null, max_output: null, capabilities: null, fallback_model: null,
+      enabled: true, deprecated_at: null, tags: null, lifecycle: "ACTIVE", retirement_date: null,
+      successor_model: null, family: null, created_at: "2026-08-01T00:00:00Z",
+      updated_at: "2026-08-01T00:00:00Z",
+    });
+    expect(draft.cache_read_per1k).toBe("0.00025");
+    expect(draftToRequest(draft).cache_write_per1k).toBe(0.00125);
+  });
+});

@@ -26,7 +26,7 @@ export default function Overview() {
   const overview = useQuery({
     queryKey: ["observe-overview"],
     queryFn: observeMetrics.overview,
-    refetchInterval: 30_000,
+    refetchInterval: 10_000,   // the observe cadence, shared with the other seven observe pages
     enabled: me?.role === "ADMIN",
   });
 

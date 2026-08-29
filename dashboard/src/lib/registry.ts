@@ -71,6 +71,12 @@ export interface Model {
   aliases: string[] | null;
   input_per1k: number | null;
   output_per1k: number | null;
+  /** Declared prompt-cache rates per 1k tokens. null = UNDECLARED, and the gateway then prices
+   *  cached tokens at the full input rate - arithmetic that errs by OVERSTATING, so a budget
+   *  refuses early rather than late. Wire spelling is the digit trap the server documents:
+   *  cache_read_per1k here, cache_read_per_1k as the DB column. */
+  cache_read_per1k: number | null;
+  cache_write_per1k: number | null;
   context_window: number | null;
   max_output: number | null;
   capabilities: Record<string, unknown> | null;
@@ -96,6 +102,8 @@ export interface ModelRequest {
   aliases?: string[];
   input_per1k?: number | null;
   output_per1k?: number | null;
+  cache_read_per1k?: number | null;
+  cache_write_per1k?: number | null;
   context_window?: number | null;
   max_output?: number | null;
   capabilities?: Record<string, unknown>;

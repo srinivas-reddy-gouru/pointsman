@@ -20,6 +20,11 @@ export interface ModelDraft {
   aliases: string;          // comma/space separated in the form
   input_per1k: string;
   output_per1k: string;
+  /** Prompt-cache rates. Blank means UNDECLARED, which is not the same as free: the gateway
+   *  falls back to the full input rate for cached tokens, so leaving these empty overstates
+   *  cost and leaves the router unable to tell a cache-heavy model from a cold one. */
+  cache_read_per1k: string;
+  cache_write_per1k: string;
   context_window: string;
   max_output: string;
   fallback_model: string;
@@ -74,6 +79,8 @@ export function draftToRequest(draft: ModelDraft): ModelRequest {
     aliases: parseList(draft.aliases, /[,\s]+/),
     input_per1k: parseNum(draft.input_per1k),
     output_per1k: parseNum(draft.output_per1k),
+    cache_read_per1k: parseNum(draft.cache_read_per1k),
+    cache_write_per1k: parseNum(draft.cache_write_per1k),
     context_window: parseNum(draft.context_window),
     max_output: parseNum(draft.max_output),
     fallback_model: draft.fallback_model.trim() || null,
@@ -89,6 +96,7 @@ export function draftToRequest(draft: ModelDraft): ModelRequest {
 export function emptyModelDraft(providerName: string): ModelDraft {
   return {
     provider_name: providerName, model_id: "", aliases: "", input_per1k: "", output_per1k: "",
+    cache_read_per1k: "", cache_write_per1k: "",
     context_window: "", max_output: "", fallback_model: "", tags: "",
     lifecycle: "ACTIVE", retirement_date: "", successor_model: "", no_successor_ack: false,
     enabled: true,
@@ -100,6 +108,8 @@ export function fromModel(m: Model): ModelDraft {
     provider_name: m.provider_name, model_id: m.model_id,
     aliases: (m.aliases ?? []).join(", "),
     input_per1k: m.input_per1k?.toString() ?? "", output_per1k: m.output_per1k?.toString() ?? "",
+    cache_read_per1k: m.cache_read_per1k?.toString() ?? "",
+    cache_write_per1k: m.cache_write_per1k?.toString() ?? "",
     context_window: m.context_window?.toString() ?? "", max_output: m.max_output?.toString() ?? "",
     fallback_model: m.fallback_model ?? "",
     tags: (m.tags ?? []).join(", "),

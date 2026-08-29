@@ -109,6 +109,36 @@ export function ModelForm({
         </p>
       )}
 
+      {/* Prompt-cache rates. Blank is not "free" and not "zero" - it is UNDECLARED, and the
+          gateway then prices cached tokens at the full input rate. That errs by overstating (a
+          budget refuses early rather than late), but it also means a model serving 90% from cache
+          prices identically to one serving none, so the router gets no cost signal to learn from.
+          Both consequences are stated here, because the field's whole job is to be filled in. */}
+      <div className="grid grid-cols-2 gap-4">
+        <div className="space-y-1.5">
+          <Label htmlFor="mf-cache-read">Cache read $/1k tokens</Label>
+          <Input id="mf-cache-read" type="number" step="0.0001" className="font-data"
+            value={draft.cache_read_per1k}
+            onChange={(e) => setDraft({ ...draft, cache_read_per1k: e.target.value })}
+            placeholder="optional" />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="mf-cache-write">Cache write $/1k tokens</Label>
+          <Input id="mf-cache-write" type="number" step="0.0001" className="font-data"
+            value={draft.cache_write_per1k}
+            onChange={(e) => setDraft({ ...draft, cache_write_per1k: e.target.value })}
+            placeholder="optional" />
+        </div>
+      </div>
+      {!draft.cache_read_per1k && !draft.cache_write_per1k && (
+        <p data-testid="cache-rate-undeclared" className="text-xs leading-relaxed text-ink-faint">
+          Left blank, cached tokens are billed at the full input rate. That overstates cost rather
+          than understating it, so budgets stay safe - but the router cannot tell a model serving
+          most of its tokens from cache apart from one serving none, so it loses a cost signal it
+          would otherwise learn from.
+        </p>
+      )}
+
       <div className="grid grid-cols-2 gap-4">
         <div className="space-y-1.5">
           <Label htmlFor="mf-ctx">Context window</Label>

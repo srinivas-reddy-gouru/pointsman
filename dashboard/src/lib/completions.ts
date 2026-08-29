@@ -32,6 +32,17 @@ export interface Usage {
 export interface CompletionHeaders {
   requestedModel: string | null;
   resolvedModel: string | null;
+  /**
+   * b4832bc: the provider's OWN model claim, disclosed on a header and deliberately NOT in the
+   * body (the body keeps the alias the caller asked for, so an OpenAI-compatible client sees what
+   * it expects). It differs from resolvedModel when an alias points at a dated snapshot - asking
+   * for "gpt-4o" and being served "gpt-4o-2026-08-01" is the case worth seeing.
+   *
+   * <p>The header is absent on cache hits, streamed responses and error paths, because there is no
+   * honest value before the provider has spoken. Absence is therefore NOT agreement, and the trace
+   * shows this stage only when the header is present AND actually differs.
+   */
+  providerModel: string | null;
   modelResolution: string | null;   // "exact" | "alias …" | "fallback …" etc.
   servedProvider: string | null;
   attemptedModels: string[] | null; // the fallback ladder path, if it laddered
@@ -50,6 +61,7 @@ function parseHeaders(h: Headers): CompletionHeaders {
   return {
     requestedModel: h.get("X-Requested-Model"),
     resolvedModel: h.get("X-Resolved-Model"),
+    providerModel: h.get("X-Provider-Model"),
     modelResolution: h.get("X-Model-Resolution"),
     servedProvider: h.get("X-Served-Provider"),
     attemptedModels: attempted ? attempted.split(",").map((s) => s.trim()).filter(Boolean) : null,
@@ -113,7 +125,7 @@ export async function sendCompletion(
 
 /* ── flow reconstruction (only real-backed stages) ─────────────────────────── */
 
-export type FlowStageKey = "resolve" | "cache" | "route" | "attempts" | "result";
+export type FlowStageKey = "resolve" | "cache" | "route" | "provider-model" | "attempts" | "result";
 
 export interface FlowStage {
   key: FlowStageKey;
@@ -151,6 +163,16 @@ export function reconstructFlow(r: CompletionResult): FlowStage[] {
     stages.push({
       key: "route", label: "Route", hue: "iris",
       detail: `${h.servedProvider ?? "provider"}${mode}`,
+    });
+  }
+
+  // The provider served something other than the name we resolved to - an alias resolving to a
+  // dated snapshot, most often. Shown only on a real difference: repeating the same string as a
+  // separate stage would be noise, and absence of the header is not a claim that they matched.
+  if (h.providerModel && h.providerModel !== h.resolvedModel) {
+    stages.push({
+      key: "provider-model", label: "Provider served", hue: "iris",
+      detail: h.providerModel,
     });
   }
 
