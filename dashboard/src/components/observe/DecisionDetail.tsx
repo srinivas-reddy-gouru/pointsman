@@ -2,7 +2,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { BetaCurve } from "@/components/observe/BetaCurve";
 import { ProvenanceChip } from "@/components/observe/reward";
 import { cn } from "@/lib/utils";
-import { betaMean, type Decision } from "@/lib/decisions";
+import { betaMean, parsePosteriors, type Decision } from "@/lib/decisions";
 import { observations } from "@/lib/beta";
 import { Check } from "lucide-react";
 
@@ -43,19 +43,34 @@ export function DecisionDetail({ decision, onClose }: { decision: Decision | nul
 
 /** Why this model — the per-arm belief at decision time, narrated by provenance. */
 function WhyModel({ decision }: { decision: Decision }) {
-  const arms = decision.posteriors;
+  const snapshot = parsePosteriors(decision.posteriors);
   return (
     <section className="mt-4">
       <SectionTitle>Why this model</SectionTitle>
-      {!arms || arms.length === 0 ? (
+      {snapshot === null ? (
         <p className="text-[12.5px] leading-relaxed text-ink-soft">
           No belief snapshot was recorded for this decision - the posteriors column was empty or unreadable.
           Nothing is drawn rather than a guessed curve.
         </p>
+      ) : snapshot.kind === "lints" ? (
+        // Ruling H, as BeliefState applies it: a LinTS snapshot is a linear model per arm
+        // (θ̂ + Cholesky factor), not a Beta. Drawing it as a Beta would be a fabricated curve,
+        // so the arms are named and the shape is disclosed instead.
+        <>
+          <p className="text-[12.5px] leading-relaxed text-ink-soft">
+            This decision was routed by LinTS, the contextual sampler. Its belief is a linear model
+            per arm rather than a single Beta, so there is no curve to draw here - the snapshot is
+            recorded for offline reconstruction, not for this view.
+          </p>
+          <p className="mt-2 text-[12px] text-ink-faint">
+            Arms considered: <span className="font-data">{snapshot.arms.join(", ")}</span>
+          </p>
+          <p className="mt-2 text-[12px] leading-relaxed text-ink-soft">{narrate(decision)}</p>
+        </>
       ) : (
         <>
           <div className="space-y-1">
-            {arms.map((p) => {
+            {snapshot.arms.map((p) => {
               const chosen = p.arm === decision.action;
               const hasBelief = p.a != null && p.b != null;
               return (
