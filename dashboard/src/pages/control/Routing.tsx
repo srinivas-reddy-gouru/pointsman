@@ -13,6 +13,7 @@ import {
 import {
   parseGroups, probeableHeaders, simulate, type SimRequest, type SimStep,
 } from "@/pages/control/routeSim";
+import { RouteFlow } from "@/pages/control/RouteFlow";
 
 /**
  * Control > Routing.
@@ -148,6 +149,7 @@ function Walkthrough({ entries }: { entries: ConfigEntry[] }) {
   const [model, setModel] = useState(models[0] ?? "gpt-4o");
   const [on, setOn] = useState<Record<string, boolean>>({});
   const [ran, setRan] = useState(false);
+  const [selected, setSelected] = useState(1);
 
   const req: SimRequest = {
     model,
@@ -165,8 +167,8 @@ function Walkthrough({ entries }: { entries: ConfigEntry[] }) {
           Try it: build a request and see where it goes
         </h2>
         <p className="mt-1 max-w-[70ch] text-[12.5px] leading-relaxed text-ink-soft">
-          Pick a model, switch on a header or two, and Pointsman will walk you through what its
-          current rules say would happen.{" "}
+          Pick a model, switch on a header or two, then hover the steps to see what happens at each
+          one. The path lights up as far as the request gets.{" "}
           <b className="font-medium text-ink">Nothing is sent</b> - this reads the settings on this
           page and explains them. No request reaches a provider and nothing is charged.
         </p>
@@ -177,7 +179,7 @@ function Walkthrough({ entries }: { entries: ConfigEntry[] }) {
           <span className="text-[11px] font-semibold uppercase tracking-[0.07em] text-ink-faint">
             The caller asks for
           </span>
-          <select value={model} onChange={(e) => { setModel(e.target.value); setRan(true); }}
+          <select value={model} onChange={(e) => { setModel(e.target.value); setRan(true); setSelected(1); }}
             data-testid="sim-model"
             className="rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 font-data text-[12.5px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
             {models.map((m) => <option key={m} value={m}>{m}</option>)}
@@ -198,7 +200,7 @@ function Walkthrough({ entries }: { entries: ConfigEntry[] }) {
                 return (
                   <button key={key} type="button" data-testid={`sim-header-${p.header}`}
                     aria-pressed={active}
-                    onClick={() => { setOn((s) => ({ ...s, [key]: !s[key] })); setRan(true); }}
+                    onClick={() => { setOn((s) => ({ ...s, [key]: !s[key] })); setRan(true); setSelected(1); }}
                     className={cn("rounded-full border px-2.5 py-1 font-data text-[11.5px] transition-colors",
                       active ? "border-primary bg-primary-wash text-primary-deep"
                              : "border-hairline bg-ground text-ink-soft hover:text-ink")}>
@@ -211,13 +213,26 @@ function Walkthrough({ entries }: { entries: ConfigEntry[] }) {
         )}
       </div>
 
-      <ol data-testid="sim-steps" className="divide-y divide-hairline">
-        {result.steps.map((step) => <SimStepRow key={step.stage} step={step} />)}
-      </ol>
+      <RouteFlow steps={result.steps} selected={selected} onSelect={setSelected} />
+
+      {/*
+        The same trace as a linear list. Kept, not replaced: the diagram is faster to read but it
+        shows one stage at a time, and someone comparing all four - or reading with a screen reader,
+        or copying the reasoning into a ticket - wants it laid out at once.
+      */}
+      <details className="border-t border-hairline">
+        <summary className="cursor-pointer px-4 py-2.5 text-[12px] font-medium text-primary-deep hover:underline">
+          Read all {result.steps.length} step{result.steps.length === 1 ? "" : "s"} as a list
+        </summary>
+        <ol data-testid="sim-steps" className="divide-y divide-hairline border-t border-hairline">
+          {result.steps.map((step) => <SimStepRow key={step.stage} step={step} />)}
+        </ol>
+      </details>
 
       {!ran && (
         <p className="border-t border-hairline px-4 py-2.5 text-[11.5px] text-ink-faint">
-          Change the model or a header above and the walkthrough re-runs.
+          Hover a step to see what happens there. Change the model or a header above and the whole
+          path re-runs.
         </p>
       )}
     </section>

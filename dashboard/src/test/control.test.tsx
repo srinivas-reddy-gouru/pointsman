@@ -5,7 +5,7 @@
  * the DB is truth — the org-limits five-field editor, pinned by round-trip here.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -234,6 +234,56 @@ describe("the four pages", () => {
     await userEvent.click(screen.getByTestId("sim-header-X-Priority"));
     expect(steps()).toMatch(/chat-smart/);
     expect(steps()).toMatch(/the request carries X-Priority: high/i);
+  });
+
+  it("Routing: the flow is a diagram, and hovering a step explains that step", async () => {
+    // The diagram IS the trace, not a picture beside it - so hovering step 2 must describe what
+    // happened to THIS request at step 2, not a generic caption.
+    flow();
+    await screen.findByTestId("route-flow");
+
+    // The only group in this fixture is conditional, so with no header nothing takes the request
+    // and there is nothing to choose between. The diagram must say both.
+    await userEvent.hover(screen.getByTestId("flow-node-2"));
+    expect(screen.getByTestId("flow-detail")).toHaveTextContent(/No group takes it/i);
+    await userEvent.hover(screen.getByTestId("flow-node-3"));
+    expect(screen.getByTestId("flow-detail")).toHaveTextContent(/Nothing to pick/i);
+
+    // Switch the header on and the SAME two nodes describe a different journey.
+    await userEvent.click(screen.getByTestId("sim-header-X-Priority"));
+    await userEvent.hover(screen.getByTestId("flow-node-2"));
+    expect(screen.getByTestId("flow-detail")).toHaveTextContent(/"chat-smart" group takes it/i);
+    await userEvent.hover(screen.getByTestId("flow-node-3"));
+    expect(screen.getByTestId("flow-detail")).toHaveTextContent(/weights decide how often/i);
+  });
+
+  it("Routing: a stage the request never reached says so, rather than just looking pale", async () => {
+    // An uncoloured box reads as "nothing to report". "We never got this far" is a different fact
+    // and the one that explains the rest of the diagram.
+    flow();
+    await screen.findByTestId("route-flow");
+    await userEvent.selectOptions(screen.getByTestId("sim-model"), "a-model-nobody-registered");
+
+    expect(screen.getByTestId("flow-node-1")).toHaveAttribute("data-status", "stop");
+    for (const n of [2, 3, 4]) {
+      expect(screen.getByTestId(`flow-node-${n}`)).toHaveAttribute("data-reached", "false");
+    }
+    await userEvent.hover(screen.getByTestId("flow-node-3"));
+    expect(screen.getByTestId("flow-detail-unreached"))
+      .toHaveTextContent(/turned away before it got here/i);
+  });
+
+  it("Routing: every diagram node is a real button, so the flow is keyboard-reachable", async () => {
+    flow();
+    await screen.findByTestId("route-flow");
+    for (const n of [1, 2, 3, 4]) {
+      const node = screen.getByTestId(`flow-node-${n}`);
+      expect(node.tagName).toBe("BUTTON");
+      expect(node).toHaveAttribute("aria-controls", "route-flow-detail");
+    }
+    // Focus alone must drive the panel - hover-only would strand a keyboard user.
+    await act(async () => { screen.getByTestId("flow-node-4").focus(); });
+    expect(screen.getByTestId("flow-detail")).toHaveTextContent(/Step 4/);
   });
 
   it("Routing: an unknown model name stops the walkthrough, and names the rule that stopped it", async () => {
