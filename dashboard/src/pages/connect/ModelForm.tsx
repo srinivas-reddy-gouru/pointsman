@@ -104,7 +104,7 @@ export function ModelForm({
       </div>
       {(draft.input_per1k || draft.output_per1k) && (
         <p className="text-xs text-ink-soft">
-          ~ <span className="font-data font-medium text-ink">${cost.toFixed(2)}/day</span> at 1k requests
+          ≈ <span className="font-data font-medium text-ink">${cost.toFixed(2)}/day</span> at 1k requests
           <span className="text-ink-faint"> (500 in / 500 out per call)</span>
         </p>
       )}

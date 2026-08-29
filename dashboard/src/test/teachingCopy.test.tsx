@@ -27,12 +27,26 @@ describe("the belief legend reads without a bandit paper", () => {
     render(<OverlayLegend arms={arms([["gpt-4o", 9, 3], ["haiku", 4, 4]])} />);
 
     expect(screen.getByText(betaMean(9, 3).toFixed(2))).toBeInTheDocument();
-    expect(screen.getByText(`+/-${betaBand(9, 3).toFixed(2)}`)).toBeInTheDocument();
+    expect(screen.getByText(`\u00b1${betaBand(9, 3).toFixed(2)}`)).toBeInTheDocument();
     expect(screen.getByText(`from ${observations(9, 3)} outcomes`)).toBeInTheDocument();
 
-    // The notation the legend used to lead with must not be back on screen.
-    expect(screen.queryByText(/β\(/)).toBeNull();      // beta(
-    expect(screen.queryByText(/μ/)).toBeNull();        // mu
+    // The notation is not banished - it moved. What must never come back is notation as the
+    // PRIMARY read, so the legend's own text stays plain and alpha/beta live in the tooltip.
+    expect(screen.queryByText(/β\(/)).toBeNull();      // no bare Beta(a,b) as the row's text
+    expect(screen.queryByText(/^μ /)).toBeNull();      // no bare "mu 0.86" as the row's text
+  });
+
+  it("keeps alpha, beta, mu and sigma reachable in the tooltips, for a reader who knows them", () => {
+    // Ruled after the first pass: these pages explain a bandit, so the notation has to be
+    // available - just not as the only thing on offer. Every figure maps back to the literature.
+    render(<OverlayLegend arms={arms([["gpt-4o", 9, 3]])} />);
+
+    expect(screen.getByText(betaMean(9, 3).toFixed(2)).getAttribute("title"))
+      .toMatch(/μ = α\/\(α\+β\).*Beta\(α=9, β=3\)/);
+    expect(screen.getByText(`±${betaBand(9, 3).toFixed(2)}`).getAttribute("title"))
+      .toMatch(/±2σ/);
+    expect(screen.getByText("from 10 outcomes").getAttribute("title"))
+      .toMatch(/α\+β-2/);
   });
 
   it("calls a cold-start arm cold, not a zero-scoring one", () => {

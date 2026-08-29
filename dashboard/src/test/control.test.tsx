@@ -413,7 +413,7 @@ describe("P5c - the tenant guardrail panel (RESTRICT-ONLY, no-lying-controls)", 
     const cards = await screen.findAllByTestId("tenant-rule");
     const user = userEvent.setup();
     const maxMsg = cards.find((c) => c.dataset.rule === "max-messages")!;   // floor 200
-    expect(maxMsg).toHaveTextContent("<= 200 (floor)");
+    expect(maxMsg).toHaveTextContent("\u2264 200 (floor)");   // the operator floor, as a comparison
     const input = within(maxMsg).getByLabelText(/max cap/i);
     await user.clear(input);
     await user.type(input, "9000");     // try to loosen above the operator ceiling

@@ -716,7 +716,7 @@ function CacheTab({ orgId, window }: { orgId: string; window: AnalyticsWindow })
         title={fullUsd(Number(d.saved_estimate_usd))}
         footnote={
           <p data-testid="cache-estimate-label" className="text-[11px] leading-snug text-ink-faint">
-            estimated at current prices - hit tokens x today's registry rates. Where a model has no
+            estimated at current prices - hit tokens × today's registry rates. Where a model has no
             declared prompt-cache rate, cached tokens are priced at its full input rate, so this
             figure is the generous end of the range, never the flattering one.
           </p>

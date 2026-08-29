@@ -17,10 +17,10 @@ export function betaSd(a: number, b: number): number {
 }
 
 /**
- * How many recorded outcomes stand behind a Beta(a,b) belief.
+ * How many recorded outcomes stand behind a Beta(α,β) belief.
  *
  * <p>The registry seeds every arm at Beta(1,1) — the flat prior that encodes "no information at
- * all" — so the evidence is `a + b - 2`, NOT `a + b`. Getting this wrong is the difference between
+ * all" — so the evidence is `α + β - 2`, NOT `α + β`. Getting this wrong is the difference between
  * telling an operator an arm has two outcomes and telling them it has none, and the second is the
  * one that should stop them trusting the number.
  */
@@ -29,7 +29,7 @@ export function observations(a: number, b: number): number {
 }
 
 /**
- * Half-width of the roughly-95% credible band around the posterior mean: two posterior SDs.
+ * Half-width of the roughly-95% credible band around the posterior mean: 2σ.
  *
  * <p>This is the number that decides whether a visible gap between two arms is real. Two means far
  * apart, both with bands wider than the gap, is not a preference — it is two arms nobody has

@@ -115,6 +115,12 @@ export default function Convergence() {
           of settled calls, so they are drawn dashed and will move. Reading a trend into the dashed
           section is reading noise.
         </Term>
+        <Term label="If you want the formula">
+          traffic spread is normalised Shannon entropy over the per-arm share:
+          <span className="font-data"> H = −Σ pᵢ log pᵢ / log k</span> for k arms, so it lands on
+          [0,1] whatever the arm count and two workloads with different numbers of arms stay
+          comparable. 1.0 is the uniform split; 0 is all traffic on one arm.
+        </Term>
         <Term label="Explore, exploit, cold start">
           in the mix chart are the three reasons a decision was made: exploit took the arm the router
           currently favors, explore deliberately sampled another to keep learning, and cold start had
@@ -238,7 +244,7 @@ function WorkloadCard({ w, granularity }: { w: Workload; granularity: "hour" | "
       <header className="mb-1 flex items-start justify-between gap-3">
         <span className="text-[14px] font-medium text-ink">{w.taskType}</span>
         <span className={cn("inline-flex flex-none items-center rounded-md px-2 py-0.5 text-[11.5px] font-medium", chip.cls)}
-          title={`share entropy ${w.entropyFirst.toFixed(2)} -> ${w.entropyLast.toFixed(2)} | converged below ${CONVERGED_BELOW}, narrowing on a fall >= ${NARROWING_DROP}`}>
+          title={`traffic spread ${w.entropyFirst.toFixed(2)} then ${w.entropyLast.toFixed(2)}; converged below ${CONVERGED_BELOW}, narrowing on a fall ≥ ${NARROWING_DROP}`}>
           {chip.label}
         </span>
       </header>

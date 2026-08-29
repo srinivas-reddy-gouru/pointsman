@@ -286,7 +286,7 @@ function CapInput({ label, value, ceiling, onCommit }: {
         onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()}
         className="h-7 w-24 font-data text-xs" aria-label={`${label} cap`} />
       {ceiling !== undefined && (
-        <span className="text-[10px] text-ink-faint">&lt;= {ceiling} (floor)</span>
+        <span className="text-[10px] text-ink-faint">≤ {ceiling} (floor)</span>
       )}
     </label>
   );

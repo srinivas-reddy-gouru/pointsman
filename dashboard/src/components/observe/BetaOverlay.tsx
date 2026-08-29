@@ -77,16 +77,23 @@ export function BetaOverlay({ arms, label }: { arms: ArmBelief[]; label: string 
 }
 
 /**
- * The legend, in words rather than notation.
+ * The legend: words first, notation underneath.
  *
- * <p>This used to read `beta(2,7)  mu 0.86`, which is exact and tells an operator nothing. Three
- * things a reader actually needs, in the order they need them: what the router believes the arm
- * scores, how much that belief could move, and how many outcomes it rests on.
+ * <p>This used to read `β(2,7)  μ 0.86` as the WHOLE row, which is exact and tells an operator
+ * nothing on its own. Three things a reader actually needs, in the order they need them: what the
+ * router believes the arm scores, how much that belief could move, and how many outcomes it
+ * rests on.
  *
- * <p>The band is not decoration. An arm at 0.86 +/- 0.30 and an arm at 0.71 +/- 0.28 are not
- * ranked - the bands overlap, so the visible gap is noise. Showing the mean alone invites exactly
- * that misreading, which is why the band is rendered at the same weight as the mean and not as a
+ * <p>The band is not decoration. An arm at 0.86 ± 0.30 and an arm at 0.71 ± 0.28 are not ranked -
+ * the bands overlap, so the visible gap is noise. Showing the mean alone invites exactly that
+ * misreading, which is why the band is rendered at the same weight as the mean and not as a
  * footnote.
+ *
+ * <p><b>Where the notation went.</b> α and β are not banished - they moved from the primary read to
+ * the tooltip and the reading guide, which is where they teach instead of gate. A reader who knows
+ * the literature can still map every figure here back to it: the score is the posterior mean
+ * μ = α/(α+β), the band is 2σ, and the outcome count is α+β-2. A reader who does not know it is no
+ * longer asked to decode a distribution to find out which model is doing well.
  */
 export function OverlayLegend({ arms }: { arms: ArmBelief[] }) {
   const ranked = [...arms].sort((p, q) => q.mean - p.mean);
@@ -104,13 +111,16 @@ export function OverlayLegend({ arms }: { arms: ArmBelief[] }) {
               style={{ height: isLeader ? 4 : 2, background: col }} />
             <span className={`font-data ${isLeader ? "text-ink" : "text-ink-soft"}`}>{a.arm}</span>
             <span className="font-data" style={{ color: isLeader ? col : "var(--color-ink-faint)" }}
-              title={`posterior mean ${a.mean.toFixed(4)} of Beta(${fmt(a.alpha)}, ${fmt(a.beta)})`}>
+              title={`Posterior mean μ = α/(α+β) = ${a.mean.toFixed(4)}, `
+                + `from Beta(α=${fmt(a.alpha)}, β=${fmt(a.beta)})`}>
               {a.mean.toFixed(2)}
             </span>
-            <span className="font-data text-ink-faint" title="roughly-95% credible band: two posterior standard deviations">
-              +/-{band.toFixed(2)}
+            <span className="font-data text-ink-faint"
+              title={"Roughly-95% credible band: ±2σ, where "
+                + "σ = √(αβ / ((α+β)²(α+β+1))) is the posterior standard deviation."}>
+              ±{band.toFixed(2)}
             </span>
-            <span className="text-ink-faint">
+            <span className="text-ink-faint" title={`α+β-2 = ${n}: the Beta(1,1) prior is not evidence.`}>
               {n === 0 ? "no outcomes yet" : `from ${n} outcome${n === 1 ? "" : "s"}`}
             </span>
             {n === 0 ? (

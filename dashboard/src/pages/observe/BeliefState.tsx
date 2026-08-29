@@ -90,6 +90,17 @@ export default function BeliefState() {
           is going, never a verdict that the arm is the best choice - the router cannot see how the
           arms it did not pick would have done.
         </Term>
+        <Term label="If you have read the bandit literature">
+          here is the mapping, so nothing on this page is a black box. Each arm carries a Beta
+          posterior over its reward rate, written Beta(α, β). The score is the posterior mean
+          <span className="font-data"> μ = α/(α+β)</span>; the band is
+          <span className="font-data"> ±2σ</span>, where
+          <span className="font-data"> σ = √(αβ / ((α+β)²(α+β+1)))</span>; and the outcome count is
+          <span className="font-data"> α+β-2</span>, since every arm is seeded at the flat Beta(1,1)
+          prior and a prior is not evidence. The router draws one sample per arm from these
+          posteriors and takes the highest, which is Thompson sampling. The raw α and β for any arm
+          are in its tooltip.
+        </Term>
       </ReadingGuide>
 
       {/* The three distinct truths, never collapsed into one "empty". */}
@@ -153,7 +164,8 @@ function WorkloadCard({ workload, showTenant }: { workload: Workload; showTenant
           title={conv.separation != null
             ? `The leader sits ${conv.separation.toFixed(1)} combined error bars clear of the runner-up. `
               + "Past 2 the gap is bigger than the uncertainty and reads as converged; past 1 it is "
-              + "narrowing; below that the two beliefs still overlap."
+              + "narrowing; below that the two beliefs still overlap. "
+              + "Formally: (μ₁ − μ₂) / √(σ₁² + σ₂²) ≥ 2 converged, ≥ 1 narrowing."
             : "a single arm - nothing to separate from"}>
           {chip.label}
         </span>
