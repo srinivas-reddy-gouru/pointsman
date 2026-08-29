@@ -4,7 +4,9 @@ import { BetaOverlay, OverlayLegend } from "@/components/observe/BetaOverlay";
 import { useAuth } from "@/auth/AuthContext";
 import { cn } from "@/lib/utils";
 import { convergence, type ConvergenceState } from "@/lib/beta";
-import { bandit, type Workload } from "@/lib/bandit";
+import { bandit, type ArmBelief, type Workload } from "@/lib/bandit";
+import { ReadingGuide, Term } from "@/components/observe/ReadingGuide";
+import { observations, THIN_EVIDENCE_BELOW } from "@/lib/beta";
 
 /**
  * Observe › Belief state (P6b) — what the router believes RIGHT NOW, per workload. Reads
@@ -45,12 +47,50 @@ export default function BeliefState() {
         <span className="font-data text-[12px] text-ink-faint">registry.current() | in-memory</span>
       </div>
       <p className="mb-4 max-w-[68ch] text-[13.5px] leading-relaxed text-ink-soft">
-        What the router believes about each model, per workload. Curves that have pulled apart are a
-        settled preference; curves that overlap are still being explored.
+        What the router believes about each model, per workload, learned from how past calls scored.
+        Curves that have pulled apart are a settled preference; curves that overlap are still being
+        explored - the router keeps sampling them because it cannot yet tell them apart.
         {isOperator ? " Cross-tenant for an operator." : " Scoped to your organization."}
       </p>
 
       {s && <LivenessStrip state={s} loading={q.isLoading} />}
+
+      <ReadingGuide summary="New to this page? What a curve, a score and a band actually tell you">
+        <Term label="The curve">
+          is how confident the router is, not how good the model is. A tall narrow curve means many
+          outcomes agreeing; a low wide one means the router has barely watched this arm. The curves
+          share one vertical scale, so a taller curve really is the more settled belief.
+        </Term>
+        <Term label="The score">
+          next to each arm is the reward the router currently expects from it, between 0 and 1. It
+          is a rolling average of how calls to that arm have scored - latency, cost and any quality
+          signal, combined by the reward weights. A 0.86 means recent calls to that arm mostly
+          scored well. It does not mean the model is 86% correct, and it is not comparable to a
+          score from a different workload, which may weigh those signals differently.
+        </Term>
+        <Term label="The +/- band">
+          is the part most worth reading. It is how far the score could move as more outcomes
+          arrive. Two arms whose bands overlap are not ranked, however far apart their scores look -
+          the gap is inside the noise. Only when the bands pull clear of each other has the router
+          actually distinguished them.
+        </Term>
+        <Term label="Cold start">
+          means zero outcomes: the curve on screen is the flat starting assumption every arm is
+          seeded with, not something learned. The router has to send traffic to an arm before it can
+          believe anything about it, so a new arm always begins here.
+        </Term>
+        <Term label="Thin evidence">
+          flags an arm under {THIN_EVIDENCE_BELOW} outcomes. An arm with nine outcomes has a band
+          wide enough to swallow the distance to most of the field, so its position in the ranking
+          is close to arbitrary. That is a fact about counting, not a fault in the router - and it
+          is the single most common way a page like this gets misread.
+        </Term>
+        <Term label="Most favored">
+          marks the arm with the highest score right now. It is an observation about where traffic
+          is going, never a verdict that the arm is the best choice - the router cannot see how the
+          arms it did not pick would have done.
+        </Term>
+      </ReadingGuide>
 
       {/* The three distinct truths, never collapsed into one "empty". */}
       {s && !s.enabled ? (
@@ -111,14 +151,46 @@ function WorkloadCard({ workload, showTenant }: { workload: Workload; showTenant
         </div>
         <span className={cn("inline-flex flex-none items-center rounded-md px-2 py-0.5 text-[11.5px] font-medium", chip.cls)}
           title={conv.separation != null
-            ? `leader vs. runner-up separation ${conv.separation.toFixed(1)}σ (>=2 converged, >=1 narrowing)`
+            ? `The leader sits ${conv.separation.toFixed(1)} combined error bars clear of the runner-up. `
+              + "Past 2 the gap is bigger than the uncertainty and reads as converged; past 1 it is "
+              + "narrowing; below that the two beliefs still overlap."
             : "a single arm - nothing to separate from"}>
           {chip.label}
         </span>
       </header>
       <BetaOverlay arms={workload.arms} label={workload.task_type} />
       <OverlayLegend arms={workload.arms} />
+      <EvidenceLine arms={workload.arms} state={conv.state} />
     </section>
+  );
+}
+
+/**
+ * The workload's evidence in one line, stated before a reader can misread the ranking above.
+ *
+ * <p>The chip on the card header says converged / narrowing / exploring, which is a claim about
+ * SEPARATION. This says what that claim rests on. A workload can read "converged" off two arms with
+ * eleven outcomes between them, and an operator who sees only the chip will act on a ranking that
+ * the next fifty calls could reverse. The separation measure is already uncertainty-aware, so it
+ * will not call that converged - but the honest thing is to show the count, not to rely on a reader
+ * trusting a measure they cannot see.
+ */
+function EvidenceLine({ arms, state }: { arms: ArmBelief[]; state: ConvergenceState }) {
+  const total = arms.reduce((sum, a) => sum + observations(a.alpha, a.beta), 0);
+  const cold = arms.filter((a) => observations(a.alpha, a.beta) === 0).length;
+  const thin = total < THIN_EVIDENCE_BELOW;
+  return (
+    <p className="mt-2 text-[11.5px] leading-relaxed text-ink-faint">
+      {total === 0
+        ? <>No outcomes recorded yet across {arms.length} arm{arms.length === 1 ? "" : "s"} - every curve
+            here is the starting assumption, not something learned.</>
+        : <>{total} outcome{total === 1 ? "" : "s"} across {arms.length} arm{arms.length === 1 ? "" : "s"}
+            {cold > 0 && <>, {cold} of which {cold === 1 ? "has" : "have"} never been tried</>}.
+            {thin && <span className="text-[#9a6516]"> That is thin enough that the ranking above can still
+              reorder; treat it as early, not settled.</span>}
+            {!thin && state === "exploring" && <> The router is still sampling these arms because their
+              bands overlap, not because anything is wrong.</>}</>}
+    </p>
   );
 }
 

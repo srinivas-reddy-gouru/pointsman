@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { Search } from "lucide-react";
+import { ChevronDown, ChevronUp, Search } from "lucide-react";
 import { control, type DryRunResponse, type GuardrailWrite, type ParamDescriptor } from "@/lib/control";
 import ParamEditor, { type ParamRejection } from "@/pages/control/ParamEditor";
 import { guardrailHealth, type GuardrailHealthResponse, type GuardrailRuleHealth } from "@/lib/guardrailHealth";
@@ -161,7 +161,8 @@ function CalmGuardrails() {
         <button type="button" data-testid="dry-run-toggle" onClick={() => setDryOpen((o) => !o)}
           aria-expanded={dryOpen}
           className="rounded-(--radius-control) border border-hairline bg-white px-3.5 py-1.5 text-[12.5px] text-ink-soft hover:bg-surface">
-          Dry run {dryOpen ? "▴" : "▾"}
+          Dry run {dryOpen ? <ChevronUp aria-hidden className="inline size-3.5" />
+                           : <ChevronDown aria-hidden className="inline size-3.5" />}
         </button>
       </div>
 
@@ -353,7 +354,7 @@ function Row({ rule: r, tone, open, onToggle, onSave, saved }: {
           <span aria-label="degraded in window" title="degraded in window"
             className="size-[7px] rounded-full bg-[#d98f2b]" />
         )}
-        <span aria-live="polite" className="text-[10px] font-medium text-[#0c8a67]">{saved ? "✓ saved" : ""}</span>
+        <span aria-live="polite" className="text-[10px] font-medium text-[#0c8a67]">{saved ? "saved" : ""}</span>
       </span>
       {fig && (
         <span className={cn("whitespace-nowrap text-[12.5px]",
@@ -517,7 +518,7 @@ function Detail({ rule: r, onSave, saved, health, rejection }: {
             </button>
           ))}
         </div>
-        <span aria-live="polite" className="text-[10px] font-medium text-[#0c8a67]">{saved ? "✓ saved" : ""}</span>
+        <span aria-live="polite" className="text-[10px] font-medium text-[#0c8a67]">{saved ? "saved" : ""}</span>
       </div>
     </div>
   );

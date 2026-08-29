@@ -18,6 +18,7 @@ import { orgs } from "@/lib/orgs";
 import { keys } from "@/lib/keys";
 import { models } from "@/lib/registry";
 import { cn } from "@/lib/utils";
+import { TrendingDown, TrendingUp } from "lucide-react";
 
 /**
  * Observe → Analytics — matched to the approved reference prototype
@@ -202,7 +203,8 @@ function DeltaChip({ current, prior, priorRequests, direction, windowLabel }: {
   return (
     <span data-testid="delta-chip" data-tone={tone}
       className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-data text-[11.5px] font-medium", tone)}>
-      {c.pct > 0 ? "▲" : "▼"} {Math.abs(c.pct) >= 100 ? Math.round(Math.abs(c.pct)) : Math.abs(c.pct).toFixed(1)}%
+      {c.pct > 0 ? <TrendingUp aria-hidden className="inline size-3" />
+                 : <TrendingDown aria-hidden className="inline size-3" />}{" "}{Math.abs(c.pct) >= 100 ? Math.round(Math.abs(c.pct)) : Math.abs(c.pct).toFixed(1)}%
       <span className="font-normal text-ink-faint">vs prior {windowLabel}</span>
     </span>
   );
@@ -230,7 +232,10 @@ function KpiCard({ label, value, unit, title, chip, sparkValues, sparkStroke, sp
       <div className="mt-auto pt-2.5">
         {sparkValues
           ? <HandSpark values={sparkValues} stroke={sparkStroke ?? BLUE} fill={sparkFill} h={30} />
-          : footnote ?? <div style={{ height: 30 }} />}
+          : !footnote && <div style={{ height: 30 }} />}
+        {/* A card may carry BOTH a spark and a footnote: the cache hit rate needs its trend and the
+            caveat that makes the trend legible, and dropping one for the other was the old bug. */}
+        {footnote && <div className={sparkValues ? "mt-1.5" : undefined}>{footnote}</div>}
       </div>
     </div>
   );
@@ -694,7 +699,13 @@ function CacheTab({ orgId, window }: { orgId: string; window: AnalyticsWindow })
   return (
     <div className="grid grid-cols-4 gap-4 lg:grid-cols-8 xl:grid-cols-12">
       <KpiCard label="Hit rate" value={d.hit_rate_pct == null ? "-" : `${d.hit_rate_pct.toFixed(1)}%`}
-        sparkValues={hitVals} span="col-span-2 lg:col-span-4 xl:col-span-3" />
+        sparkValues={hitVals} span="col-span-2 lg:col-span-4 xl:col-span-3"
+        footnote={
+          <p data-testid="cache-multiturn-caveat" className="text-[11px] leading-snug text-ink-faint">
+            a follow-up turn only hits after an identical prior conversation, so a low rate on chat
+            traffic is the cache working, not failing
+          </p>
+        } />
       <KpiCard label="Hits / misses"
         value={`${compactNumber(d.hits)} / ${compactNumber(d.misses)}`}
         title={`${fullNumber(d.hits)} hits, ${fullNumber(d.misses)} misses`} span="col-span-2 lg:col-span-4 xl:col-span-3" />
@@ -705,7 +716,9 @@ function CacheTab({ orgId, window }: { orgId: string; window: AnalyticsWindow })
         title={fullUsd(Number(d.saved_estimate_usd))}
         footnote={
           <p data-testid="cache-estimate-label" className="text-[11px] leading-snug text-ink-faint">
-            estimated at current prices - hit tokens x today's registry rates
+            estimated at current prices - hit tokens x today's registry rates. Where a model has no
+            declared prompt-cache rate, cached tokens are priced at its full input rate, so this
+            figure is the generous end of the range, never the flattering one.
           </p>
         } />
 

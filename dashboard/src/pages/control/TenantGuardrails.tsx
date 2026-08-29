@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { hierarchy } from "@/lib/hierarchy";
 import TeamGuardrails from "@/pages/control/TeamGuardrails";
+import { Lock } from "lucide-react";
 
 /**
  * Control › Guardrails, the TENANT view (P5c). A TENANT_ADMIN sees their org's guardrails as a
@@ -159,7 +160,7 @@ function TenantCard({ r, onSave, saved }: {
         {locked && (
           <span data-testid="locked-badge"
             className="rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px] font-medium text-ink-faint">
-            🔒 locked by operator
+            <Lock aria-hidden className="inline size-3" /> locked by operator
           </span>
         )}
         {relax && (
@@ -169,7 +170,7 @@ function TenantCard({ r, onSave, saved }: {
           </span>
         )}
         <span aria-live="polite" className="ml-auto text-[10px] font-medium text-[#0c8a67]">
-          {saved ? "✓ saved" : ""}
+          {saved ? "saved" : ""}
         </span>
       </div>
 

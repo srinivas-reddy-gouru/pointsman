@@ -3,6 +3,8 @@ import { BetaCurve } from "@/components/observe/BetaCurve";
 import { ProvenanceChip } from "@/components/observe/reward";
 import { cn } from "@/lib/utils";
 import { betaMean, type Decision } from "@/lib/decisions";
+import { observations } from "@/lib/beta";
+import { Check } from "lucide-react";
 
 /**
  * P6a — the decision detail panel: the row's two "why"s expanded one click deep.
@@ -59,22 +61,32 @@ function WhyModel({ decision }: { decision: Decision }) {
               return (
                 <div key={p.arm} className="flex items-center gap-2.5 py-1">
                   <div className="flex w-[150px] flex-none items-center gap-1.5">
-                    <span aria-hidden className={cn("text-[13px]", chosen ? "text-primary-deep" : "opacity-0")}>✓</span>
+                    <Check aria-hidden className={cn("size-3.5", chosen ? "text-primary-deep" : "opacity-0")} />
                     <span className={cn("truncate font-data text-[12px]", chosen ? "text-ink" : "text-ink-soft")}>{p.arm}</span>
                   </div>
                   {hasBelief
                     ? <BetaCurve a={p.a!} b={p.b!} chosen={chosen} />
                     : <span className="w-[132px] flex-none text-[11px] text-ink-faint">no belief</span>}
-                  <span className="w-[70px] flex-none font-data text-[11.5px] text-ink-faint">
-                    {hasBelief ? `β(${p.a},${p.b})` : ""}
+                  <span className="w-[70px] flex-none font-data text-[11.5px] text-ink-soft"
+                    title={hasBelief ? `posterior mean of Beta(${p.a}, ${p.b})` : undefined}>
+                    {hasBelief ? betaMean(p.a!, p.b!).toFixed(2) : ""}
                   </span>
-                  <span className="w-[48px] flex-none font-data text-[11.5px] text-ink-soft">
-                    {hasBelief ? `μ ${betaMean(p.a!, p.b!).toFixed(2)}` : ""}
+                  <span className="w-[92px] flex-none font-data text-[11.5px] text-ink-faint"
+                    title="how many recorded outcomes this belief rested on at decision time">
+                    {hasBelief ? (() => {
+                      const n = observations(p.a!, p.b!);
+                      return n === 0 ? "no outcomes" : `${n} outcome${n === 1 ? "" : "s"}`;
+                    })() : ""}
                   </span>
                 </div>
               );
             })}
           </div>
+          <p className="mt-1.5 text-[11px] leading-relaxed text-ink-faint">
+            The score is the reward the router expected from that arm at this moment, 0 to 1, and the
+            count is how many outcomes it rested on. A score from one or two outcomes carries almost
+            no information - the curve is nearly as wide as the axis.
+          </p>
           <p className="mt-2 text-[12px] leading-relaxed text-ink-soft">{narrate(decision)}</p>
         </>
       )}
@@ -85,7 +97,8 @@ function WhyModel({ decision }: { decision: Decision }) {
 function narrate(d: Decision): string {
   switch (d.provenance) {
     case "uniform_prior":
-      return "No belief yet for this workload - every arm sits at the flat β(1,1) prior, so the draw was effectively uniform.";
+      return "No belief yet for this workload - every arm sits at the flat starting assumption, "
+        + "so no arm was favored and the draw was effectively a coin toss.";
     case "exploration_floor":
       return `The exploration floor forced a non-greedy pick: the router chose ${d.action} to keep learning, even though it was not the highest-mean arm.`;
     case "posterior":

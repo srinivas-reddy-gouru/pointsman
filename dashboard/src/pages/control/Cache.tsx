@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { control } from "@/lib/control";
 import { ConfigCard, ConfigRow } from "@/components/control/ConfigEntry";
+import { ReadingGuide, Term } from "@/components/observe/ReadingGuide";
 
 /**
  * Control › Cache — the honest read surface (P5a). The page tells the pipeline's story
@@ -29,6 +30,24 @@ export default function ControlCache() {
           never pays twice.
         </p>
       </header>
+
+      <ReadingGuide summary="Why a chat workload's hit rate looks low, and why that is the cache working">
+        <Term label="A follow-up turn only hits after an identical prior conversation.">
+          The default context mode folds every earlier turn into the cache key byte-exactly, so turn
+          three matches only if turns one and two matched too. That is deliberate: it is what makes
+          it impossible to serve a follow-up an answer from someone else's thread.
+        </Term>
+        <Term label="So a low hit rate on conversational traffic is the correct result, not a broken cache.">
+          Multi-turn chat is the obvious workload for an LLM gateway, and it is the one this cache
+          can help least. Repeated single-turn questions - support macros, classification, retrieval
+          prompts, evaluation runs - are where the hit rate climbs.
+        </Term>
+        <Term label="The looser context modes trade that guarantee away.">
+          Modes that condense or drop prior turns hit more often and can collide across different
+          conversations. Read docs/semantic-cache.md section 3.5 before enabling one, and pair it
+          with lexical verification.
+        </Term>
+      </ReadingGuide>
 
       <ConfigCard title="The cache" entries={general} />
       <ConfigCard title="L1 - exact match, in process" entries={l1} />

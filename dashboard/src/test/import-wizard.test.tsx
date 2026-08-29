@@ -78,9 +78,9 @@ describe("the Import wizard", () => {
     await checkWith("providers: []");
 
     expect(await screen.findByTestId("plan-row-unchanged")).toHaveTextContent("= unchanged");
-    expect(screen.getByTestId("plan-row-create")).toHaveTextContent("✚ create");
-    expect(screen.getByTestId("plan-row-update")).toHaveTextContent("✎ update | 1 field");
-    expect(screen.getByTestId("plan-row-error")).toHaveTextContent("✖ error");
+    expect(screen.getByTestId("plan-row-create")).toHaveTextContent("create");
+    expect(screen.getByTestId("plan-row-update")).toHaveTextContent("update | 1 field");
+    expect(screen.getByTestId("plan-row-error")).toHaveTextContent("error");
   });
 
   it("M-APPLY-OPEN's target: Apply is DISABLED whenever the plan has errors", async () => {

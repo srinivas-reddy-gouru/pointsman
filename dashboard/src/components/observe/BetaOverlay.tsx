@@ -1,8 +1,8 @@
-import { betaDensity, betaMean } from "@/lib/beta";
+import { betaBand, betaDensity, betaMean, observations, THIN_EVIDENCE_BELOW } from "@/lib/beta";
 import type { ArmBelief } from "@/lib/bandit";
 
 /**
- * P6b — the per-workload belief overlay: every arm's Beta density drawn on ONE shared [0,1] axis, so
+ * P6b - the per-workload belief overlay: every arm's Beta density drawn on ONE shared [0,1] axis, so
  * the comparison is direct. Separation of the curves is convergence; overlap is ongoing exploration.
  * The leader (highest posterior mean) is emphasized and filled; each arm's mean is ticked on the axis.
  *
@@ -47,7 +47,7 @@ export function BetaOverlay({ arms, label }: { arms: ArmBelief[]; label: string 
         );
       })}
       <text x={padL + plotW / 2} y={H - 4} textAnchor="middle" fontSize={10} fill="var(--color-ink-faint)">
-        believed reward (success probability)
+        believed reward: 0 = every call scored badly, 1 = every call scored well
       </text>
 
       {densities.map(({ arm, d }, i) => {
@@ -76,7 +76,18 @@ export function BetaOverlay({ arms, label }: { arms: ArmBelief[]; label: string 
   );
 }
 
-/** The legend: every arm with its β(α,β), posterior mean, and the current favorite called out. */
+/**
+ * The legend, in words rather than notation.
+ *
+ * <p>This used to read `beta(2,7)  mu 0.86`, which is exact and tells an operator nothing. Three
+ * things a reader actually needs, in the order they need them: what the router believes the arm
+ * scores, how much that belief could move, and how many outcomes it rests on.
+ *
+ * <p>The band is not decoration. An arm at 0.86 +/- 0.30 and an arm at 0.71 +/- 0.28 are not
+ * ranked - the bands overlap, so the visible gap is noise. Showing the mean alone invites exactly
+ * that misreading, which is why the band is rendered at the same weight as the mean and not as a
+ * footnote.
+ */
 export function OverlayLegend({ arms }: { arms: ArmBelief[] }) {
   const ranked = [...arms].sort((p, q) => q.mean - p.mean);
   const leader = ranked[0]?.arm;
@@ -85,18 +96,35 @@ export function OverlayLegend({ arms }: { arms: ArmBelief[] }) {
       {ranked.map((a) => {
         const isLeader = a.arm === leader;
         const col = colorFor(arms, a.arm, arms.findIndex((x) => x.arm === a.arm));
+        const n = observations(a.alpha, a.beta);
+        const band = betaBand(a.alpha, a.beta);
         return (
           <span key={a.arm} className="inline-flex items-center gap-1.5 text-[11.5px]">
             <span aria-hidden className="inline-block w-3 rounded-full"
               style={{ height: isLeader ? 4 : 2, background: col }} />
             <span className={`font-data ${isLeader ? "text-ink" : "text-ink-soft"}`}>{a.arm}</span>
-            <span className="font-data text-ink-faint">β({fmt(a.alpha)},{fmt(a.beta)})</span>
-            <span className="font-data" style={{ color: isLeader ? col : "var(--color-ink-faint)" }}>
-              μ {a.mean.toFixed(2)}
+            <span className="font-data" style={{ color: isLeader ? col : "var(--color-ink-faint)" }}
+              title={`posterior mean ${a.mean.toFixed(4)} of Beta(${fmt(a.alpha)}, ${fmt(a.beta)})`}>
+              {a.mean.toFixed(2)}
             </span>
+            <span className="font-data text-ink-faint" title="roughly-95% credible band: two posterior standard deviations">
+              +/-{band.toFixed(2)}
+            </span>
+            <span className="text-ink-faint">
+              {n === 0 ? "no outcomes yet" : `from ${n} outcome${n === 1 ? "" : "s"}`}
+            </span>
+            {n === 0 ? (
+              <span className="rounded-full bg-surface px-1.5 py-0.5 text-[10px] font-medium text-ink-soft">
+                cold start
+              </span>
+            ) : n < THIN_EVIDENCE_BELOW ? (
+              <span className="rounded-full bg-warn/12 px-1.5 py-0.5 text-[10px] font-medium text-[#9a6516]">
+                thin evidence
+              </span>
+            ) : null}
             {isLeader && (
               <span className="rounded-full bg-primary-wash px-1.5 py-0.5 text-[10px] font-medium text-primary-deep">
-                current favorite
+                most favored
               </span>
             )}
           </span>
@@ -112,7 +140,7 @@ function colorFor(arms: ArmBelief[], arm: string, fallbackIndex: number): string
   return RAMP[((i < 0 ? fallbackIndex : i) + RAMP.length) % RAMP.length];
 }
 
-/** α/β arrive as doubles; render them as integers when they are whole (the common case). */
+/** alpha/beta arrive as doubles; render them as integers when whole (the common case). */
 function fmt(v: number): string {
   return Number.isInteger(v) ? String(v) : v.toFixed(1);
 }

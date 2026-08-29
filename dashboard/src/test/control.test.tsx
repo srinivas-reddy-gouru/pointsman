@@ -275,6 +275,14 @@ describe("the four pages", () => {
     expect(copy).toHaveTextContent("/actuator/refresh");
   });
 
+  it("Cache: the page explains why a chat workload's hit rate is low BY DESIGN", async () => {
+    renderPage(ControlCache);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /hit rate looks low/i }));
+    expect(screen.getByText(/identical prior conversation/i)).toBeInTheDocument();
+    expect(screen.getByText(/the correct result, not a broken cache/i)).toBeInTheDocument();
+  });
+
   it("Budgets: nulls render as uncapped, never as zero", async () => {
     renderPage(ControlBudgets);
     expect(await screen.findByText("Acme")).toBeInTheDocument();

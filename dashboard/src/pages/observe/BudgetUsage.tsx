@@ -7,7 +7,7 @@ import { UtilizationBar } from "@/components/hierarchy/UtilizationBar";
 import { useAuth } from "@/auth/AuthContext";
 import { cn } from "@/lib/utils";
 import { drillTo, ops, type OpsEntityType, type OpsFilter, type OpsSort, type OpsSpendRow } from "@/lib/ops";
-import { ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 
 /**
  * Observe › Budget usage (Slice 3b) — the flat ops view: spend against effective budget across the estate,
@@ -132,7 +132,7 @@ function SortHead({ active, onClick, children }: { active: boolean; onClick: () 
     <button onClick={onClick} data-active={active}
       className={cn("inline-flex items-center gap-1 uppercase tracking-[0.06em]",
         active ? "text-ink-soft" : "hover:text-ink-soft")}>
-      {children}{active && <span aria-hidden className="text-[10px]">▾</span>}
+      {children}{active && <ChevronDown aria-hidden className="inline size-3" />}
     </button>
   );
 }

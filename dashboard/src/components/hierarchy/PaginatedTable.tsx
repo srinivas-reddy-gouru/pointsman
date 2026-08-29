@@ -1,4 +1,4 @@
-import { Search } from "lucide-react";
+import { ChevronDown, ChevronUp, Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -134,7 +134,8 @@ export function PaginatedTable<T>({
                         onClick={c.sortKey ? () => toggleSort(c) : undefined}
                         aria-sort={d === "asc" ? "ascending" : d === "desc" ? "descending" : undefined}>
                         {c.label}
-                        {d && <span aria-hidden className="ml-1.5 text-[10px]">{d === "asc" ? "▲" : "▼"}</span>}
+                        {d && (d === "asc" ? <ChevronUp aria-hidden className="ml-1.5 inline size-3" />
+                          : <ChevronDown aria-hidden className="ml-1.5 inline size-3" />)}
                       </th>
                     );
                   })}

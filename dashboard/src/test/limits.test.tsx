@@ -87,18 +87,18 @@ describe("the editor reads caps from the effective-read (M-CAP-FROM-SERVER) + wi
   const eff = { rpm: view(100, 100, 1000, "global"), tpm: view(null, null, null, null),
     budget_usd: view(200, 200, 300, "org"), concurrency: view(null, null, null, null) } as EffectiveLimits;
 
-  it("shows the server ceiling per field; a null ceiling shows no cap (not <=0/<=∞); window is a read-only badge", async () => {
+  it("shows the server ceiling per field; a null ceiling shows no cap (not <=0/<=unlimited); window is a read-only badge", async () => {
     effMock.mockResolvedValue(eff);
     renderWithQC(<LimitsEditor level="app" id="a1" name="Billing" onClose={vi.fn()} />);
 
     // caps come from the server's ceiling + source
     expect(await screen.findByText("up to 1,000 (global)")).toBeInTheDocument();   // rpm
     expect(screen.getByText("up to $300 (org)")).toBeInTheDocument();              // budget
-    // a metric with a null ceiling shows NO cap — never "≤ 0" / "≤ ∞"
+    // a metric with a null ceiling shows NO cap - never "<= 0" / "<= unlimited"
     const caps = screen.getAllByText(/no cap/);
     expect(caps.length).toBeGreaterThanOrEqual(2);   // tpm + concurrency
     expect(screen.queryByText(/up to\s*\$?0\b/)).toBeNull();
-    expect(screen.queryByText(/∞/)).toBeNull();
+    expect(screen.queryByText(/\u221e/)).toBeNull();
 
     // M-WINDOW-READONLY: a provenance badge, not an editable control
     expect(screen.getByTestId("window-readonly")).toBeInTheDocument();

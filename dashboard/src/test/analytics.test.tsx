@@ -118,6 +118,24 @@ describe("the Analytics tabs", () => {
     expect(screen.queryByText("Success rate")).not.toBeInTheDocument();
   });
 
+  it("Cache: the hit rate carries the multi-turn caveat, so a low rate is not read as a fault", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: /cache/i }));
+    const caveat = await screen.findByTestId("cache-multiturn-caveat");
+    expect(caveat).toHaveTextContent(/identical prior conversation/i);
+    expect(caveat).toHaveTextContent(/working, not failing/i);
+  });
+
+  it("Cache: the spend estimate says which way it errs when cache rates are undeclared", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: /cache/i }));
+    // The fallback prices cached tokens at the full input rate, so the figure OVERSTATES.
+    // Saying "estimated" without saying which direction is the misreading this prevents.
+    expect(screen.getByTestId("cache-estimate-label")).toHaveTextContent(/generous end of the range/i);
+  });
+
   it("Cache: the dollar figure is NEVER unlabeled (Q3(a) - M-UNLABELED's target), the delta beside it", async () => {
     renderPage();
     const user = userEvent.setup();

@@ -4,6 +4,7 @@ import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { Quirks } from "@/lib/registry";
+import { ChevronDown, ChevronRight } from "lucide-react";
 
 /**
  * Ruling B: the quirks field as curated, explained toggles — never raw JSON
@@ -210,7 +211,8 @@ export function QuirksEditor({
           onClick={() => { setAdvancedOpen(!advancedOpen); setRawDraft(null); setRawError(null); }}
           aria-expanded={advancedOpen}
         >
-          {advancedOpen ? "▾" : "▸"} Advanced - edit raw quirks JSON
+          {advancedOpen ? <ChevronDown aria-hidden className="inline size-3.5" />
+                         : <ChevronRight aria-hidden className="inline size-3.5" />} Advanced - edit raw quirks JSON
         </button>
         {advancedOpen && (
           <div className="mt-2">

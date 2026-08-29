@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { cn } from "@/lib/utils";
+import { ChevronRight } from "lucide-react";
 
 /**
  * N-2b — the successor-narrowing annotation, bound to the `warnings` wire N-2a exposes (one
@@ -70,7 +71,7 @@ export function NarrowingChip({ warnings, open, onToggle, capped = true }: {
       <span className="font-medium">successor narrows: {shown.join(", ")}</span>
       {extra > 0 && <span className="opacity-80">+{extra} more</span>}
       {onToggle && (
-        <span aria-hidden className={cn("text-[10px] transition-transform", open && "rotate-90")}>▸</span>
+        <ChevronRight aria-hidden className={cn("size-3 transition-transform", open && "rotate-90")} />
       )}
     </>
   );

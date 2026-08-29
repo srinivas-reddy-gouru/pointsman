@@ -37,7 +37,7 @@ describe("compactUsd magnitudes", () => {
 });
 
 describe("deltaPct honesty", () => {
-  it("no prior -> null (never +∞%)", () => {
+  it("no prior -> null (never +inf%)", () => {
     expect(deltaPct(10, null)).toBeNull();
     expect(deltaPct(10, undefined)).toBeNull();
     expect(deltaPct(10, 0)).toBeNull();

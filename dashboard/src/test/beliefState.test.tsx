@@ -109,11 +109,11 @@ describe("the three states stay distinct", () => {
 // ── the populated view ─────────────────────────────────────────────────────────────
 
 describe("the populated belief view", () => {
-  it("renders a card per workload with the legend and the current favorite", async () => {
+  it("renders a card per workload with the legend and the most-favored arm", async () => {
     stateMock.mockResolvedValue(base({}));
     renderPage();
     expect(await screen.findByText("code")).toBeInTheDocument();
-    expect(screen.getByText("current favorite")).toBeInTheDocument();
+    expect(screen.getByText("most favored")).toBeInTheDocument();
     expect(screen.getByText("claude-sonnet-4-6")).toBeInTheDocument();
   });
 

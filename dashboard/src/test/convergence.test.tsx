@@ -60,7 +60,7 @@ beforeEach(() => {
 
 // ── the derived rules ──────────────────────────────────────────────────────────────
 
-describe("share entropy + convergence state - derived, thresholds visible", () => {
+describe("traffic spread + convergence state - derived, thresholds visible", () => {
   it("evenly split traffic has entropy 1.0 and reads 'exploring'", () => {
     expect(shareEntropy([0.25, 0.25, 0.25, 0.25])).toBeCloseTo(1.0, 9);
     expect(shareConvergence(1.0, 1.0)).toBe("exploring");
@@ -112,7 +112,7 @@ describe("Convergence page", () => {
     expect(await screen.findByText(/25% sample \| shares and counts are estimates/i)).toBeInTheDocument();
   });
 
-  it("renders a workload card with the legend, the entropy caption, and the derived chip", async () => {
+  it("renders a workload card with the legend, the traffic-spread caption, and the derived chip", async () => {
     getMock.mockResolvedValue(response([
       bucket({ arm: "claude-sonnet-4-6", decisions: 90 }),
       bucket({ arm: "gpt-4o", decisions: 10, mean_reward: 0.4 }),
@@ -120,7 +120,7 @@ describe("Convergence page", () => {
     renderPage();
     expect(await screen.findByText("code")).toBeInTheDocument();
     expect(screen.getByText("claude-sonnet-4-6")).toBeInTheDocument();
-    expect(screen.getByText(/share entropy/i)).toBeInTheDocument();
+    expect(screen.getByText(/traffic spread/i)).toBeInTheDocument();
     expect(screen.getByText("converged")).toBeInTheDocument();   // 90/10 split → low entropy
   });
 

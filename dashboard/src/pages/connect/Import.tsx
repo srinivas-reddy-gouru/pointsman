@@ -8,6 +8,7 @@ import {
 } from "@/lib/importer";
 import { cn } from "@/lib/utils";
 import { NarrowingChip } from "@/components/registry/NarrowingChip";
+import { AlertTriangle, Check, Pencil, Plus, X } from "lucide-react";
 
 /**
  * Connect › Import — the wizard over C1's proven pipeline (the approved reference:
@@ -202,7 +203,7 @@ function Rail({ step }: { step: Step }) {
                   ? { background: "linear-gradient(135deg, var(--color-primary), var(--color-aurora-violet))",
                       boxShadow: "0 4px 14px -4px rgb(53 101 240 / .55)" }
                   : undefined}>
-                {done ? "✓" : node.n}
+                {done ? <Check aria-hidden className="size-3.5" /> : node.n}
               </span>
               {node.label}
             </span>
@@ -317,7 +318,7 @@ function StepReview({ plan, source, busy, onChangeFile, onRecheck, onApply }: {
             when none do (silence is the all-clear, same rule as the row chip). */}
         {narrowing > 0 && (
           <span data-testid="narrowing-gate" className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8a5300]">
-            <span aria-hidden>⚠</span>
+            <AlertTriangle aria-hidden className="size-3.5" />
             {narrowing} {narrowing === 1 ? "entry narrows" : "entries narrow"} capability - review before applying
           </span>
         )}
@@ -424,14 +425,14 @@ function Chip({ action, fieldCount }: { action: PlanEntry["action"]; fieldCount:
   const shape = "inline-flex items-center gap-1 justify-self-end rounded-full px-3 py-1 text-[11.5px] font-semibold";
   switch (action) {
     case "CREATE":
-      return <span className={cn(shape, "bg-ok/10 text-[#0c8a67] shadow-[0_2px_10px_-4px_rgb(23_179_137/.5)]")}>✚ create</span>;
+      return <span className={cn(shape, "bg-ok/10 text-[#0c8a67] shadow-[0_2px_10px_-4px_rgb(23_179_137/.5)]")}><Plus aria-hidden className="inline size-3" /> create</span>;
     case "UPDATE":
       return <span className={cn(shape, "bg-primary-wash text-primary-deep shadow-[0_2px_10px_-4px_rgb(53_101_240/.5)]")}>
-        ✎ update{fieldCount > 0 && ` | ${fieldCount} field${fieldCount === 1 ? "" : "s"}`}</span>;
+        <Pencil aria-hidden className="inline size-3" /> update{fieldCount > 0 && ` | ${fieldCount} field${fieldCount === 1 ? "" : "s"}`}</span>;
     case "UNCHANGED":
       return <span className={cn(shape, "bg-surface font-medium text-ink-faint")}>= unchanged</span>;
     case "ERROR":
-      return <span className={cn(shape, "bg-danger/10 text-[#c4373d] shadow-[0_2px_10px_-4px_rgb(229_72_77/.5)]")}>✖ error</span>;
+      return <span className={cn(shape, "bg-danger/10 text-[#c4373d] shadow-[0_2px_10px_-4px_rgb(229_72_77/.5)]")}><X aria-hidden className="inline size-3" /> error</span>;
   }
 }
 
@@ -443,7 +444,7 @@ function StepDone({ res }: { res: ImportResponse }) {
       <div className="flex flex-col items-center px-8 py-14 text-center">
         <span className="inline-flex size-12 items-center justify-center rounded-full text-xl font-bold text-white"
           style={{ background: "linear-gradient(135deg, var(--color-aurora-mint), #3fd4ab)",
-            boxShadow: "0 8px 24px -8px rgb(23 179 137 / .6)" }}>✓</span>
+            boxShadow: "0 8px 24px -8px rgb(23 179 137 / .6)" }}><Check aria-hidden className="size-4" /></span>
         <h2 className="mt-4 text-xl font-semibold tracking-tight text-ink">Registry updated</h2>
         <p data-testid="apply-summary" className="mt-2 font-data text-sm text-ink-soft">
           {res.plan.creates} created | {res.plan.updates} updated | registry v{res.registry_version}

@@ -5,6 +5,7 @@ import {
 } from "recharts";
 import { AlertTriangle, CircleDot, CircleSlash, Hourglass, Info } from "lucide-react";
 import { Banner } from "@/components/observe/banners";
+import { ReadingGuide, Term } from "@/components/observe/ReadingGuide";
 import { ChartBoundary } from "@/components/ErrorBoundary";
 import { useAuth } from "@/auth/AuthContext";
 import { cn } from "@/lib/utils";
@@ -92,6 +93,35 @@ export default function Convergence() {
       {data && !empty && (
         <Disclosures sampleRate={data.disclosures.sample_rate} dropped={data.disclosures.dropped_total} />
       )}
+
+      <ReadingGuide summary="New to this page? What share, entropy and the shaded tail mean">
+        <Term label="Share of traffic">
+          is the top chart: what fraction of this workload's calls each arm served in each bucket. A
+          single band widening until it fills the chart is what learning looks like here. It is a
+          record of where traffic went, not a scorecard.
+        </Term>
+        <Term label="Share entropy">
+          compresses that chart to one number so two workloads can be compared. 1.0 means traffic
+          split evenly across the arms - the router has no preference yet. 0 means one arm is taking
+          everything. A number falling over time is the router making up its mind; a number sitting
+          still is a router that has not yet found a difference worth acting on.
+        </Term>
+        <Term label="Mean reward">
+          is the second chart: how the calls each arm served actually scored, between 0 and 1. Only
+          decisions whose outcome has landed are counted, which is why it can lag the share chart.
+        </Term>
+        <Term label="The shaded tail">
+          marks recent buckets where most rewards have not arrived yet. Those means rest on a handful
+          of settled calls, so they are drawn dashed and will move. Reading a trend into the dashed
+          section is reading noise.
+        </Term>
+        <Term label="Explore, exploit, cold start">
+          in the mix chart are the three reasons a decision was made: exploit took the arm the router
+          currently favors, explore deliberately sampled another to keep learning, and cold start had
+          no belief to act on yet. A healthy learner never drops explore to zero - that is how it
+          notices an arm that has quietly degraded.
+        </Term>
+      </ReadingGuide>
 
       {/* the no-regret framing — an observation, never a verdict (Ruling E) */}
       <div className="mb-3 flex items-start gap-2.5 rounded-(--radius-control) bg-surface px-3.5 py-3 text-[12.5px] leading-relaxed text-ink-soft">
@@ -241,7 +271,8 @@ function WorkloadCard({ w, granularity }: { w: Workload; granularity: "hour" | "
         ))}
       </div>
       <div className="mt-1 text-[11px] text-ink-faint">
-        share entropy {w.entropyFirst.toFixed(2)} -&gt; {w.entropyLast.toFixed(2)} (1.0 = evenly split, 0 = one arm)
+        traffic spread {w.entropyFirst.toFixed(2)} then {w.entropyLast.toFixed(2)}
+        {" "}(1.0 = split evenly across arms, 0 = one arm takes everything)
       </div>
 
       <div className="mt-3.5 mb-0.5 text-[11px] tracking-[0.02em] text-ink-faint">
