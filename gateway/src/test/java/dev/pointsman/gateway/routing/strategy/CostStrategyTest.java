@@ -34,10 +34,19 @@ class CostStrategyTest {
         assertThat(d.decisionId()).isNotBlank();
     }
 
+    /**
+     * MOVER, and the name it used to carry was the defect stated as intent: an unpriced model read
+     * as free and therefore won. Because this strategy is deterministic that was total capture -
+     * one unpriced row took 100 percent of a group's traffic - so it is now DROPPED from selection.
+     * A deliberately free local deployment declares 0 and still wins; the admin door already draws
+     * that line ("set explicit rates (0 for a deliberately free model)"). See
+     * CostStrategyUnpricedTest.
+     */
     @Test
-    void anUnpricedModelReadsAsFreeSoItWins() {
-        // ollama has no configured rate → cost 0 → cheapest (correct for a local deployment).
-        assertThat(strategy.select(CTX, List.of(GPT, CLAUDE, LLAMA)).candidate()).isEqualTo(LLAMA);
+    void anUnpricedModelIsDroppedRatherThanTreatedAsFree() {
+        // ollama has no configured rate → undeclared, not free → excluded, and the cheapest
+        // PRICED candidate wins instead.
+        assertThat(strategy.select(CTX, List.of(GPT, CLAUDE, LLAMA)).candidate()).isEqualTo(GPT);
     }
 
     @Test

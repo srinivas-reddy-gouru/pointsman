@@ -45,16 +45,30 @@ public class RoutingStrategyRegistry {
         this(strategies, defaultName, null);
     }
 
-    /** Throws when {@code name} is not in the closed vocabulary. A blank name is legal (it means
-     *  "use the default"), and a KNOWN name whose bean is absent is legal too. */
-    private static void refuseUnknown(String where, String name) {
-        if (name == null || name.isBlank() || RoutingStrategies.isKnown(name)) {
+    /**
+     * Throws when {@code name} names nothing. THREE things are legal, and each for its own reason:
+     * <ul>
+     *   <li>blank or absent - "use the default";</li>
+     *   <li>in the closed vocabulary, whether or not its bean is wired - the flag-gated case
+     *       ({@code bandit}, {@code lints}), a degradation rather than a mistake;</li>
+     *   <li><b>a REGISTERED bean, whether or not it is in the vocabulary</b> - the extension point.
+     *       This class's own contract is that "a new rung is added simply by creating a
+     *       {@code @Component}", and a hardcoded vocabulary alone would have broken exactly that:
+     *       a custom strategy would refuse boot for not being on a list it was never meant to be
+     *       on. Caught by the estate, where a test registers a deliberately rogue strategy bean.</li>
+     * </ul>
+     * A typo matches none of the three, which is what makes the refusal safe.
+     */
+    private void refuseUnknown(String where, String name) {
+        if (name == null || name.isBlank() || RoutingStrategies.isKnown(name)
+                || byName.containsKey(RoutingStrategies.canonical(name))) {
             return;
         }
         throw new IllegalStateException("Unknown routing strategy '" + name + "' configured for "
                 + where + ". Legal values: " + RoutingStrategies.menu()
-                + ". (A strategy whose feature flag is off is still legal and degrades to the "
-                + "default; this name is not a strategy at all.)");
+                + ", plus any strategy bean registered by this deployment. (A strategy whose "
+                + "feature flag is off is still legal and degrades to the default; this name is "
+                + "not a strategy at all.)");
     }
 
     @org.springframework.beans.factory.annotation.Autowired

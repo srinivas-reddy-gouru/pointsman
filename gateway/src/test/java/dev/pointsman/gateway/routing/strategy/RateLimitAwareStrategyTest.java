@@ -9,7 +9,9 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Unit tests for {@link RateLimitAwareStrategy} — picks the candidate with the lowest current TPM.
+ * Unit tests for {@link RateLimitAwareStrategy} - the {@code usage} strategy, which picks the
+ * candidate with the most remaining HEADROOM against its declared ceiling. It used to pick the
+ * lowest raw TPM, which is a different quantity and only agrees when the ceilings match.
  */
 class RateLimitAwareStrategyTest {
 
@@ -17,6 +19,16 @@ class RateLimitAwareStrategyTest {
 
     private static ProviderHealthRegistry registry() {
         return new ProviderHealthRegistry(new RoutingProperties(List.of(), "openai"));
+    }
+
+    /** Both providers on the SAME ceiling, so headroom order and raw-TPM order agree and the test
+     *  is about the preference rather than about which quantity is being ranked. */
+    private static ProviderHealthRegistry registryWithEqualLimits() {
+        return new ProviderHealthRegistry(new RoutingProperties(
+                List.of(), null, java.util.Map.of(), null, null, null, false,
+                java.util.Map.of(
+                        "openai",    new RoutingProperties.ProviderRateLimit(1_000_000, 0),
+                        "anthropic", new RoutingProperties.ProviderRateLimit(1_000_000, 0))));
     }
 
     @Test
@@ -29,14 +41,19 @@ class RateLimitAwareStrategyTest {
 
         RoutingDecision decision = strategy.select(CTX, candidates);
 
-        // Both have 0 TPM; the minimum comparator keeps the first (earlier in list).
+        // No declared limits at all: both have infinite headroom, so this ties and the documented
+        // tie-break keeps the earlier candidate - the strategy behaves like priority, which is the
+        // honest answer when the operator has declared no ceiling to rank against.
         assertThat(decision.candidate().providerName()).isEqualTo("openai");
     }
 
+    /** MOVER: this used to pass against a registry with NO declared limits, where raw TPM
+     *  separated the providers but headroom does not - which is exactly the defect. It now
+     *  declares equal ceilings, so there is real headroom to prefer. */
     @Test
-    void prefersProviderWithLowerTpm() {
-        ProviderHealthRegistry reg = registry();
-        reg.recordOutbound("openai", 10_000, 5_000);   // 15 000 tokens
+    void prefersProviderWithMoreHeadroom() {
+        ProviderHealthRegistry reg = registryWithEqualLimits();
+        reg.recordOutbound("openai", 10_000, 5_000);   // 15 000 tokens against a 1M ceiling
 
         RateLimitAwareStrategy strategy = new RateLimitAwareStrategy(reg);
         List<RouteCandidate> candidates = List.of(
@@ -45,7 +62,8 @@ class RateLimitAwareStrategyTest {
 
         RoutingDecision decision = strategy.select(CTX, candidates);
 
-        assertThat(decision.candidate().providerName()).isEqualTo("anthropic");   // 0 TPM < 15 000 TPM
+        // anthropic is untouched, so it has the full ceiling of headroom; openai has 15k less.
+        assertThat(decision.candidate().providerName()).isEqualTo("anthropic");
     }
 
     @Test

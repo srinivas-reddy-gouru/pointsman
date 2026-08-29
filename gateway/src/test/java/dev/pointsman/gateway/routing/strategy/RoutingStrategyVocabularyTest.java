@@ -102,6 +102,35 @@ class RoutingStrategyVocabularyTest {
     }
 
     /**
+     * M-A-REGISTERED-BEAN-IS-LEGAL-EVEN-IF-UNLISTED. This class's contract is that a new rung is
+     * added simply by creating a {@code @Component}, so a custom strategy must not have to appear
+     * on a hardcoded list to be configurable. A vocabulary-only check broke exactly that, and the
+     * estate caught it: a test registers a deliberately rogue strategy bean and its context
+     * stopped booting. The typo case still refuses, because a typo is neither listed nor wired.
+     */
+    @Test
+    void M_A_REGISTERED_BEAN_IS_LEGAL_EVEN_IF_UNLISTED() {
+        RoutingStrategy custom = new RoutingStrategy() {
+            @Override public String name() { return "house-special"; }
+            @Override public RoutingDecision select(RoutingContext c, List<RouteCandidate> cands) {
+                return RoutingDecision.of(cands.get(0), name());
+            }
+        };
+        List<RoutingStrategy> withCustom = new java.util.ArrayList<>(ALL_BUT_BANDIT);
+        withCustom.add(custom);
+
+        assertThat(RoutingStrategies.isKnown("house-special")).isFalse();   // not on the list
+        assertThatCode(() -> new RoutingStrategyRegistry(withCustom, "weighted-random",
+                routingWith(Map.of("g", "house-special")))).doesNotThrowAnyException();
+        assertThat(new RoutingStrategyRegistry(withCustom, "weighted-random", routingWith(Map.of()))
+                .get("house-special")).isSameAs(custom);
+
+        // ...and a typo is still neither listed nor wired, so it still refuses.
+        assertThatThrownBy(() -> new RoutingStrategyRegistry(withCustom, "weighted-random",
+                routingWith(Map.of("g", "house-speciall")))).isInstanceOf(IllegalStateException.class);
+    }
+
+    /**
      * M-LINUCB-IS-NOT-ALIASED. The implemented sampler is Linear Thompson Sampling. Aliasing the
      * yaml's {@code linucb} onto it would document a falsehood about which algorithm runs, so the
      * yaml was corrected instead and the wrong name stays illegal.
