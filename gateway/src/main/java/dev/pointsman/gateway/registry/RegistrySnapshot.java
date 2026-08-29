@@ -115,18 +115,40 @@ public record RegistrySnapshot(
      *                primary's, never a secret
      * @param present whether {@code ref} resolved when this snapshot was built
      * @param enabled whether the operator has this member switched on
+     * @param tpmLimit this KEY's own outbound tokens-per-minute ceiling (Arc G phase 4), or null
+     *                when the operator declared none - which is INFINITE headroom, not zero, the
+     *                same ruling {@code ProviderHealthRegistry.tpmHeadroom} makes for a provider
+     *                with no configured limit. Independent of {@code routing.provider-limits},
+     *                which is a provider TOTAL: two keys on two accounts have two ceilings and
+     *                neither is half of anything.
      */
     public record ProviderCredential(java.util.UUID id, String label, String ref,
-                                     boolean present, boolean enabled) {
+                                     boolean present, boolean enabled, Long tpmLimit) {
 
         /** The label the primary always carries, so a pool of one reads the same everywhere. */
         public static final String PRIMARY_LABEL = "primary";
+
+        /** The pre-phase-4 shape: a member with no declared ceiling. Kept so that every call site
+         *  written before the column existed still says exactly what it meant - no limit. */
+        public ProviderCredential(java.util.UUID id, String label, String ref,
+                                  boolean present, boolean enabled) {
+            this(id, label, ref, present, enabled, null);
+        }
 
         /** The member composed from {@code providers.credential_ref} - the key every provider
          *  already had before pools existed. */
         public static ProviderCredential primary(java.util.UUID providerId, String ref,
                                                  boolean present) {
-            return new ProviderCredential(providerId, PRIMARY_LABEL, ref, present, true);
+            return primary(providerId, ref, present, null);
+        }
+
+        /** The primary WITH its ceiling, from {@code providers.credential_tpm_limit}. The primary
+         *  has to be able to declare one or the pool is asymmetric in a way an operator cannot
+         *  see: a member that can never be full is a member that silently absorbs everything its
+         *  siblings refuse. */
+        public static ProviderCredential primary(java.util.UUID providerId, String ref,
+                                                 boolean present, Long tpmLimit) {
+            return new ProviderCredential(providerId, PRIMARY_LABEL, ref, present, true, tpmLimit);
         }
 
         /** True for the member that came from the providers row rather than its own. */

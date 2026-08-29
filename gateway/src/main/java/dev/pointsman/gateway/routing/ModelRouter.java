@@ -375,7 +375,12 @@ public class ModelRouter {
                     ChatCompletionResponse response = resilientComplete(provider, effective);
                     success = true;
                     if (response.usage() != null) {
+                        // Arc G phase 4: tallied under the provider AND under the key that served.
+                        // The provider total is what isAvailable and the usage strategy read; the
+                        // member tally is what that key's own ceiling is measured against, and
+                        // without this write the ceiling would never bind.
                         healthRegistry.recordOutbound(candidate.providerName(),
+                                ProviderCredentialPool.tallyKey(selectedCredential(candidate)),
                                 response.usage().promptTokens(), response.usage().completionTokens());
                     }
                     // Reward-attribution invariant: the reward lands on the arm that ACTUALLY served.

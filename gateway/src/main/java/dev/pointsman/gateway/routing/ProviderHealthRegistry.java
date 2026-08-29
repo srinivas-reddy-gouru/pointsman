@@ -53,13 +53,70 @@ public class ProviderHealthRegistry {
      * {@code providerName}. Called by {@link ModelRouter} after every successful provider response.
      */
     public void recordOutbound(String providerName, int promptTokens, int completionTokens) {
+        recordOutbound(providerName, null, promptTokens, completionTokens);
+    }
+
+    /**
+     * Arc G phase 4: the same call, tallied under BOTH keys.
+     *
+     * <p><b>Two tallies, because there are two facts and they are not the same one.</b> The
+     * provider-name tally is a TOTAL - everything this gateway sends to a vendor - and it is what
+     * {@link #isAvailable} and the {@code usage} strategy have always read. The member tally is one
+     * KEY's own consumption, which is what a per-member ceiling is measured against. Re-keying the
+     * single tally to the member instead of adding one would have zeroed every provider-name lookup
+     * silently: {@code getCurrentTpm("openai")} would answer 0 forever, the quota filter would stop
+     * excluding anything, and {@code usage} would rank every provider as infinitely roomy. That is
+     * the same shape as the defect this codebase just fixed one layer up, so it is refused here.
+     *
+     * <p><b>The member tally is keyed by the MEMBER ALONE, not by (deployment, member)</b> - which
+     * is deliberately UNLIKE the cooldown key. A 429 is a fact about one deployment's rate class,
+     * so the cooldown is per deployment and member. A key's TPM ceiling is one number on one row
+     * and every model sent through that key spends it, so the tally that number is measured
+     * against must span the key's whole traffic.
+     *
+     * @param memberKey the pool member's stable id, or null when the provider expresses no
+     *                  credentials - in which case only the provider total moves, exactly as before
+     */
+    public void recordOutbound(String providerName, String memberKey,
+                               int promptTokens, int completionTokens) {
         long bucket = epochSecond();
-        bucketsFor(tokenBuckets, providerName)
+        tally(providerName, bucket, promptTokens + completionTokens);
+        if (memberKey != null) {
+            tally(MEMBER_PREFIX + memberKey, bucket, promptTokens + completionTokens);
+        }
+    }
+
+    private void tally(String key, long bucket, long tokens) {
+        bucketsFor(tokenBuckets, key)
                 .computeIfAbsent(bucket, k -> new AtomicLong())
-                .addAndGet(promptTokens + completionTokens);
-        bucketsFor(requestBuckets, providerName)
+                .addAndGet(tokens);
+        bucketsFor(requestBuckets, key)
                 .computeIfAbsent(bucket, k -> new AtomicLong())
                 .incrementAndGet();
+    }
+
+    /** Keeps a member id (a UUID) out of the provider-name namespace in the same map. A provider
+     *  cannot be named this - the admin door's name regex forbids '@' - so the two cannot collide. */
+    private static final String MEMBER_PREFIX = "@";
+
+    /** Tokens this one outbound KEY has spent in the last 60 seconds. */
+    public long memberTpm(String memberKey) {
+        return sumWindow(bucketsFor(tokenBuckets, MEMBER_PREFIX + memberKey));
+    }
+
+    /**
+     * Remaining headroom in TOKENS for one pool member, against the ceiling declared on its row.
+     *
+     * <p>Absolute rather than a fraction, and a null ceiling meaning INFINITE rather than zero -
+     * both the same rulings {@link #tpmHeadroom} makes for a provider, for the same reasons, and
+     * against the same 90-percent threshold. Two ways of computing headroom in one class would be
+     * a second limits language by accident.
+     */
+    public double memberTpmHeadroom(String memberKey, Long declaredTpm) {
+        if (declaredTpm == null || declaredTpm <= 0) {
+            return Double.MAX_VALUE;
+        }
+        return Math.max(0.0, declaredTpm * CAPACITY_THRESHOLD - memberTpm(memberKey));
     }
 
     /**

@@ -279,7 +279,8 @@ public class ModelRegistry {
         java.util.List<RegistrySnapshot.ProviderCredential> pool = new java.util.ArrayList<>();
         if (p.getCredentialRef() != null && !p.getCredentialRef().isBlank()) {
             pool.add(RegistrySnapshot.ProviderCredential.primary(
-                    p.getId(), p.getCredentialRef(), credentialResolves(p.getCredentialRef())));
+                    p.getId(), p.getCredentialRef(), credentialResolves(p.getCredentialRef()),
+                    p.getCredentialTpmLimit()));
         }
         siblings.stream()
                 // Deterministic order: selection must not depend on how the database felt about
@@ -288,7 +289,7 @@ public class ModelRegistry {
                         dev.pointsman.gateway.registry.admin.RegistryProviderCredential::getLabel))
                 .forEach(c -> pool.add(new RegistrySnapshot.ProviderCredential(
                         c.getId(), c.getLabel(), c.getCredentialRef(),
-                        credentialResolves(c.getCredentialRef()), c.isEnabled())));
+                        credentialResolves(c.getCredentialRef()), c.isEnabled(), c.getTpmLimit())));
         return java.util.List.copyOf(pool);
     }
 

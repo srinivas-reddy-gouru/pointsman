@@ -52,6 +52,15 @@ public class RegistryProviderCredential {
     @Column(name = "enabled", nullable = false)
     private boolean enabled = true;
 
+    /**
+     * This key's own outbound tokens-per-minute ceiling, or null for none declared - which is
+     * infinite headroom, not zero. A NUMBER and deliberately not a vocabulary: no window, no
+     * condition, no per-model breakdown. The moment a limit wants one of those it is a RULE, and
+     * rules belong to the rules engine, which already has a vocabulary and an audit trail.
+     */
+    @Column(name = "tpm_limit")
+    private Long tpmLimit;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
@@ -62,10 +71,16 @@ public class RegistryProviderCredential {
 
     public RegistryProviderCredential(UUID providerId, String label, String credentialRef,
                                       boolean enabled) {
+        this(providerId, label, credentialRef, enabled, null);
+    }
+
+    public RegistryProviderCredential(UUID providerId, String label, String credentialRef,
+                                      boolean enabled, Long tpmLimit) {
         this.providerId = providerId;
         this.label = label;
         this.credentialRef = credentialRef;
         this.enabled = enabled;
+        this.tpmLimit = tpmLimit;
     }
 
     public UUID getId()               { return id; }
@@ -73,12 +88,14 @@ public class RegistryProviderCredential {
     public String getLabel()          { return label; }
     public String getCredentialRef()  { return credentialRef; }
     public boolean isEnabled()        { return enabled; }
+    public Long getTpmLimit()         { return tpmLimit; }
     public Instant getCreatedAt()     { return createdAt; }
     public Instant getUpdatedAt()     { return updatedAt; }
 
     public void setLabel(String label)                     { this.label = label; }
     public void setCredentialRef(String credentialRef)     { this.credentialRef = credentialRef; }
     public void setEnabled(boolean enabled)                { this.enabled = enabled; }
+    public void setTpmLimit(Long tpmLimit)                 { this.tpmLimit = tpmLimit; }
 
     public void touch() { this.updatedAt = Instant.now(); }
 }

@@ -41,9 +41,15 @@ import java.util.function.Supplier;
  * Round-robin is the tiebreak among members with headroom, and it is load-bearing rather than
  * decoration. With no per-member limit declared the headroom check returns true by design, so a
  * purely capacity-aware rule degenerates to "always the first member" and hammers one key while
- * the others idle. Today NO per-member limit can be declared - the limit belongs on the member row
- * and that column is phase 3's deferred half - so round-robin is the whole of the live behaviour
- * and {@link #hasHeadroom} is the named seam the limit plugs into.
+ * the others idle. Since phase 4 a member CAN declare a ceiling ({@code tpm_limit} on its row),
+ * and {@link #hasHeadroom} reads it against that member's own tally; a deployment where nobody
+ * has declared one is still pure round-robin, which is the same behaviour rather than a
+ * degradation of it.
+ *
+ * <p>When EVERY member is over its ceiling the pool still returns one. A provider limit redirects
+ * where a tenant limit refuses: the ceiling is the operator's estimate of what the vendor will
+ * take, and the vendor is the one that actually says no. Emptying the pool on an estimate would
+ * turn a conservative number into a self-inflicted 503.
  *
  * <h2>What this must never touch</h2>
  * The reward. A key's rate limit is capacity, and capacity is exempt from {@code penalizesArm}
@@ -162,15 +168,40 @@ public class ProviderCredentialPool {
     }
 
     /**
-     * The capacity seam. Per-member outbound limits live on the member ROW and that column is not
-     * built yet, so every member has room and selection is pure round-robin. Deliberately NOT
-     * wired to {@code ProviderHealthRegistry}'s provider-name tallies: those are a PROVIDER total,
+     * The capacity seam, live since phase 4: does this KEY have room for this request.
+     *
+     * <p>Read against the MEMBER tally, never the provider-name one. Those are a PROVIDER total,
      * and per-key limits are independent rather than a division of one - reading the provider
      * tally here would cool every member the moment the provider neared its aggregate ceiling,
-     * which is precisely the false coupling pools exist to remove.
+     * which is precisely the false coupling pools exist to remove. The seam was named in phase 3
+     * and left returning true for exactly this reason: there was no member-keyed quantity to read,
+     * and the provider-keyed one was the wrong answer rather than an approximate one.
+     *
+     * <p>A member with no declared ceiling always has room. That is what the operator said by
+     * leaving the column null, and it is what makes a deployment nobody has configured behave
+     * exactly as it did before this phase - the property every phase of this arc has held.
+     *
+     * <p>The comparison is {@code headroom >= estimatedTokens}, the same arithmetic
+     * {@code ProviderHealthRegistry.isAvailable} applies at the provider level against the same
+     * 90-percent threshold. One way of asking the question, two scopes.
      */
     private boolean hasHeadroom(RegistrySnapshot.ProviderCredential member, int estimatedTokens) {
-        return true;
+        if (health == null || member.tpmLimit() == null || member.id() == null) {
+            return true;
+        }
+        return health.memberTpmHeadroom(member.id().toString(), member.tpmLimit()) >= estimatedTokens;
+    }
+
+    /**
+     * The key one member's outbound spend is tallied under - the member's stable id, or null when
+     * the provider expresses no credentials and only the provider total moves.
+     *
+     * <p>Public and here rather than inlined at the router, for the same reason
+     * {@link #cooldownKey} is: the write and the read must derive the key the same way or the
+     * ceiling silently never binds. The one derivation, one more time.
+     */
+    public static String tallyKey(RegistrySnapshot.ProviderCredential member) {
+        return member == null || member.id() == null ? null : member.id().toString();
     }
 
     /**

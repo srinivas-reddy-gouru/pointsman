@@ -45,6 +45,13 @@ public class RegistryProvider {
 
     /** The CLOSED per-vendor flag set (design §9). Native JSONB. */
     @JdbcTypeCode(SqlTypes.JSON)
+    /** The PRIMARY credential's ceiling (Arc G phase 4). It sits here because
+     *  {@link #credentialRef} does: phase 1 composed the pool as primary-from-providers plus
+     *  siblings-from-provider_credentials rather than backfilling, so the primary's limit follows
+     *  its ref or the pool becomes asymmetric in a way an operator cannot see. */
+    @Column(name = "credential_tpm_limit")
+    private Long credentialTpmLimit;
+
     @Column(name = "quirks", nullable = false)
     private Map<String, Object> quirks = Map.of();
 
@@ -83,6 +90,7 @@ public class RegistryProvider {
     public String getAdapterType()               { return adapterType; }
     public String getBaseUrl()                   { return baseUrl; }
     public String getCredentialRef()             { return credentialRef; }
+    public Long getCredentialTpmLimit()          { return credentialTpmLimit; }
     public Map<String, Object> getQuirks()       { return quirks; }
     public Map<String, Object> getExtraHeaders() { return extraHeaders; }
     public Integer getTimeoutMs()                { return timeoutMs; }
@@ -96,6 +104,7 @@ public class RegistryProvider {
     public void setAdapterType(String adapterType)         { this.adapterType = adapterType; }
     public void setBaseUrl(String baseUrl)                 { this.baseUrl = baseUrl; }
     public void setCredentialRef(String credentialRef)     { this.credentialRef = credentialRef; }
+    public void setCredentialTpmLimit(Long limit)          { this.credentialTpmLimit = limit; }
     public void setQuirks(Map<String, Object> quirks) {
         this.quirks = quirks == null ? Map.of() : quirks;
     }
