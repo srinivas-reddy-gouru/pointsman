@@ -1095,7 +1095,7 @@ public class ModelRouter {
         }
         return strategyRegistry.get(group.strategyName())
                 .select(RoutingContext.of(request.model(), currentTenant(), request.messages(),
-                        MDC.get(TASK_TYPE)), candidates);
+                        MDC.get(TASK_TYPE), group.name()), candidates);
     }
 
     /** The label a pinned decision carries. Not a registered strategy and deliberately not in the

@@ -21,13 +21,30 @@ import java.util.Map;
  *                         hint and the bandit strategies fall back to the regex classifier. The
  *                         value is already vocabulary-checked at the door
  *                         ({@code TaskTypeClassifier.parseHint}) - a strategy never re-validates
+ * @param groupName        the RESOLVED group this request is routing within, which is not always
+ *                         {@link #requestedModel}: the semantic path resolves a group from a blank
+ *                         model, and the tier-downgrade path routes within a group the caller never
+ *                         named. A strategy that keeps per-group state must key on THIS. Defaults
+ *                         to {@code requestedModel} when null, so every pre-existing factory keeps
+ *                         meaning exactly what it meant
  */
 public record RoutingContext(
         String requestedModel,
         String tenantId,
         Map<String, String> requestHeaders,
         List<ChatMessage> messages,
-        String taskType) {
+        String taskType,
+        String groupName) {
+
+    public RoutingContext {
+        groupName = groupName == null ? requestedModel : groupName;
+    }
+
+    /** Pre-group shape: the group is the requested model, which is true on the ordinary path. */
+    public RoutingContext(String requestedModel, String tenantId, Map<String, String> requestHeaders,
+                          List<ChatMessage> messages, String taskType) {
+        this(requestedModel, tenantId, requestHeaders, messages, taskType, null);
+    }
 
     public static RoutingContext of(String requestedModel, String tenantId) {
         return new RoutingContext(
@@ -48,14 +65,22 @@ public record RoutingContext(
         return of(requestedModel, tenantId, messages, null);
     }
 
-    /** Factory used by {@link dev.pointsman.gateway.routing.ModelRouter} when routing a real request. */
     public static RoutingContext of(String requestedModel, String tenantId,
                                     List<ChatMessage> messages, String taskType) {
+        return of(requestedModel, tenantId, messages, taskType, null);
+    }
+
+    /** Factory used by {@link dev.pointsman.gateway.routing.ModelRouter} when routing a real
+     *  request: the RESOLVED group is passed explicitly, because it is not always the requested
+     *  model and a strategy holding per-group state needs the real one. */
+    public static RoutingContext of(String requestedModel, String tenantId,
+                                    List<ChatMessage> messages, String taskType, String groupName) {
         return new RoutingContext(
                 requestedModel,
                 tenantId == null ? "_anon" : tenantId,
                 Map.of(),
                 messages == null ? null : List.copyOf(messages),
-                taskType);
+                taskType,
+                groupName);
     }
 }
