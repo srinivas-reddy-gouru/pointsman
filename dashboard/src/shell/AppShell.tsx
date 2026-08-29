@@ -120,7 +120,7 @@ function AccountBadge({ me }: { me: Me }) {
           {roleLabel}
           {me.orgId && (
             <>
-              {" · "}
+              {" | "}
               <span className="font-data">{me.orgId.slice(0, 8)}</span>
             </>
           )}

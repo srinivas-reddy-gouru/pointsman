@@ -74,7 +74,7 @@ describe("M-EFFECTIVE-FROM-SERVER", () => {
 });
 
 describe("M-CAP-ONLY-WHEN-BITES: the three states", () => {
-  it("slack: cap ≥ tenant value → NO note", async () => {
+  it("slack: cap >= tenant value -> NO note", async () => {
     effectiveMock.mockResolvedValue(effective({
       routing_decisions: { days: 400, capped: false, cap_days: 900 } }));
     renderPage();
@@ -82,7 +82,7 @@ describe("M-CAP-ONLY-WHEN-BITES: the three states", () => {
     expect(screen.queryByTestId("cap-note")).toBeNull();
   });
 
-  it("uncapped: cap_days null → NO note, the tenant value governs", async () => {
+  it("uncapped: cap_days null -> NO note, the tenant value governs", async () => {
     effectiveMock.mockResolvedValue(effective({
       routing_decisions: { days: 400, capped: false, cap_days: null } }));
     renderPage();

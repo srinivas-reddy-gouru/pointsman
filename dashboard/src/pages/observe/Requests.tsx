@@ -109,7 +109,7 @@ export default function Requests() {
 
       {list.isSuccess && rows.length === 0 ? (
         <div className="mt-6 rounded-(--radius-card) border border-hairline bg-surface/50 p-10 text-center text-sm text-ink-soft">
-          No served requests match - send one via Connect → API keys, or widen the filters.
+          No served requests match - send one via Connect -&gt; API keys, or widen the filters.
         </div>
       ) : (
         <RegistryTable className="mt-4" head={
@@ -160,7 +160,7 @@ function RequestDetail({ r }: { r: LedgerRequest }) {
   const failed = (r.status ?? 200) >= 400;
   const fields: [string, React.ReactNode][] = [];
   fields.push(["Status", failed
-    ? <span className="font-data text-danger">{r.status} · {r.error_type ?? "error"}</span>
+    ? <span className="font-data text-danger">{r.status} | {r.error_type ?? "error"}</span>
     : <span className="font-data text-ok">{r.status ?? 200}</span>]);
   if (r.model) fields.push([failed ? "Requested model" : "Served model", <span className="font-data">{r.model}</span>]);
   if (!failed && r.provider) fields.push(["Provider", r.provider]);

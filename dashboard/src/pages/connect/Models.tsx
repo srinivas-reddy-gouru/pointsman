@@ -108,7 +108,7 @@ export default function Models() {
                     {m.successor_model && (
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-ink-soft">
                         <span className="inline-flex items-center gap-1">
-                          <span aria-hidden>→</span>
+                          <span aria-hidden>-&gt;</span>
                           <span className="font-data text-primary-deep">{m.successor_model}</span>
                         </span>
                         <NarrowingDisclosure warnings={m.warnings ?? []} successor={m.successor_model} />

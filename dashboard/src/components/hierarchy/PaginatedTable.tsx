@@ -102,7 +102,7 @@ export function PaginatedTable<T>({
         </div>
         <span className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-surface px-2.5 py-1 text-[10.5px] text-ink-faint">
           <span aria-hidden className="size-1.5 rounded-full bg-ok" />
-          server-paginated · index-backed
+          server-paginated | index-backed
         </span>
         <span className="ml-auto text-xs text-ink-faint" data-testid="page-count">
           {total === 0 ? "0" : `${from.toLocaleString()}-${to.toLocaleString()}`} of {total.toLocaleString()}
@@ -161,9 +161,9 @@ export function PaginatedTable<T>({
               <div className="flex items-center justify-between border-t border-hairline bg-ground px-4 py-2.5">
                 <span className="font-data text-xs text-ink-faint">{total.toLocaleString()} total</span>
                 <div className="flex items-center gap-3">
-                  <Button variant="outline" size="sm" disabled={page === 0} onClick={() => onPage(page - 1)}>← Prev</Button>
+                  <Button variant="outline" size="sm" disabled={page === 0} onClick={() => onPage(page - 1)}>Prev</Button>
                   <span className="font-data text-xs text-ink-soft">page {page + 1} / {totalPages}</span>
-                  <Button variant="outline" size="sm" disabled={page >= totalPages - 1} onClick={() => onPage(page + 1)}>Next →</Button>
+                  <Button variant="outline" size="sm" disabled={page >= totalPages - 1} onClick={() => onPage(page + 1)}>Next -&gt;</Button>
                 </div>
               </div>
             )}

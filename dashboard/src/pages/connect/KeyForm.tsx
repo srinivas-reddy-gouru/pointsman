@@ -109,7 +109,7 @@ export function KeyForm({
             );
           })}
           {modelOptions.length === 0 && (
-            <p className="text-xs text-ink-faint">No enabled models yet - add one under Connect → Models.</p>
+            <p className="text-xs text-ink-faint">No enabled models yet - add one under Connect -&gt; Models.</p>
           )}
         </div>
         <p className="text-xs text-ink-faint">
@@ -123,17 +123,17 @@ export function KeyForm({
         <div className="space-y-1.5">
           <Label htmlFor="kf-budget">Budget (USD)</Label>
           <Input id="kf-budget" className="font-data" inputMode="decimal" value={budget}
-            onChange={(e) => setBudget(e.target.value)} placeholder="∞" />
+            onChange={(e) => setBudget(e.target.value)} placeholder="unlimited" />
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="kf-rpm">RPM</Label>
           <Input id="kf-rpm" className="font-data" inputMode="numeric" value={rpm}
-            onChange={(e) => setRpm(e.target.value)} placeholder="∞" />
+            onChange={(e) => setRpm(e.target.value)} placeholder="unlimited" />
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="kf-tpm">TPM</Label>
           <Input id="kf-tpm" className="font-data" inputMode="numeric" value={tpm}
-            onChange={(e) => setTpm(e.target.value)} placeholder="∞" />
+            onChange={(e) => setTpm(e.target.value)} placeholder="unlimited" />
         </div>
       </div>
       <p className="-mt-3 text-xs text-ink-faint">

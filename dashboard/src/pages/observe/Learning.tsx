@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, CircleDot, Hourglass } from "lucide-react";
+import { AlertTriangle, CircleDot, CircleSlash, Hourglass } from "lucide-react";
 import { PaginatedTable, type Column } from "@/components/hierarchy/PaginatedTable";
 import { Banner } from "@/components/observe/banners";
 import { RewardCell, ProvenanceChip } from "@/components/observe/reward";
@@ -64,7 +64,7 @@ export default function Learning() {
   return (
     <div className="mx-auto max-w-[1080px]">
       <div className="mb-1 flex items-center gap-1.5 text-[12.5px] text-ink-faint">
-        Observe <span aria-hidden>›</span> <span className="font-medium text-ink">Learning</span>
+        Observe <span aria-hidden>/</span> <span className="font-medium text-ink">Learning</span>
       </div>
       <div className="mb-4">
         <h1 className="text-[23px] font-semibold tracking-tight text-ink">Learning</h1>
@@ -126,7 +126,7 @@ function Disclosures({ sampleRate, dropped }: { sampleRate: number; dropped: num
     <div className="mb-3 flex flex-wrap gap-2">
       {sampled && (
         <Banner tone="warn" icon={<CircleDot className="size-3.5" />}>
-          {Math.round(sampleRate * 100)}% sample · counts are estimates
+          {Math.round(sampleRate * 100)}% sample | counts are estimates
         </Banner>
       )}
       {dropped > 0 && (
@@ -147,7 +147,7 @@ function Disclosures({ sampleRate, dropped }: { sampleRate: number; dropped: num
 function EmptyState({ isOperator }: { isOperator: boolean }) {
   return (
     <div className="rounded-(--radius-card) border border-hairline bg-surface px-6 py-16 text-center">
-      <div aria-hidden className="text-[22px] text-ink-faint">∅</div>
+      <CircleSlash aria-hidden className="mx-auto size-5 text-ink-faint" />
       <h3 className="mt-2 text-lg font-semibold text-ink">Nothing to learn from yet</h3>
       <p className="mx-auto mt-1.5 max-w-md text-[13px] leading-relaxed text-ink-soft">
         {isOperator

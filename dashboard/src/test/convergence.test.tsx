@@ -109,7 +109,7 @@ describe("Convergence page", () => {
   it("M-DISCLOSE-WHEN-SAMPLED: sample_rate < 1 surfaces the shares-are-estimates banner", async () => {
     getMock.mockResolvedValue(response([bucket({})], 0.25));
     renderPage();
-    expect(await screen.findByText(/25% sample · shares and counts are estimates/i)).toBeInTheDocument();
+    expect(await screen.findByText(/25% sample \| shares and counts are estimates/i)).toBeInTheDocument();
   });
 
   it("renders a workload card with the legend, the entropy caption, and the derived chip", async () => {

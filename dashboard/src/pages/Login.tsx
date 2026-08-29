@@ -87,7 +87,7 @@ export default function Login() {
         </div>
 
         <p className="mt-6 text-center text-xs text-ink-faint">
-          Self-hosted · your keys and data stay yours
+          Self-hosted | your keys and data stay yours
         </p>
       </div>
     </AuroraWash>

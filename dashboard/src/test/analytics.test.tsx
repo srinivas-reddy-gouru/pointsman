@@ -143,7 +143,7 @@ describe("the Analytics tabs", () => {
     const user = userEvent.setup();
     await user.click(screen.getByLabelText(/group by/i));
     await user.click(await screen.findByRole("option", { name: /api key/i }));
-    expect(await screen.findByText(/checkout-bot · a5d6d9d5.../)).toBeInTheDocument();
+    expect(await screen.findByText(/checkout-bot \| a5d6d9d5.../)).toBeInTheDocument();
     expect(screen.queryByText("6527275f-8285-4696-b37e-5b0af36aecc9")).not.toBeInTheDocument();
   });
 

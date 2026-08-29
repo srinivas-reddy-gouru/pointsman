@@ -34,7 +34,7 @@ export function UtilizationBar({
 }) {
   if (!hasRollup) {
     return jobRan ? (
-      <span className="font-data text-[12px] text-ink-faint" data-testid="util-zero">${0} · no spend</span>
+      <span className="font-data text-[12px] text-ink-faint" data-testid="util-zero">${0} | no spend</span>
     ) : (
       <span className="text-ink-faint" data-testid="util-unknown">-</span>
     );
@@ -73,7 +73,7 @@ export function UtilizationBar({
       </div>
       <div className="whitespace-nowrap font-data text-[12px]">
         <span className="text-ink">{money(spend)}</span>{" "}
-        <span className="text-ink-faint">/ {money(effective)}</span>{" · "}
+        <span className="text-ink-faint">/ {money(effective)}</span>{" | "}
         <span className={cn("font-semibold",
           state === "under" && "text-ink-soft", state === "near" && "text-[#9a6516]", state === "over" && "text-danger")}>
           {pct}%

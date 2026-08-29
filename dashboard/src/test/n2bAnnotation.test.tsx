@@ -31,13 +31,13 @@ describe("formatNarrowing - the wire shapes, and the verbatim fallback", () => {
         .toEqual({ text: "tools", kind: "feature" });
     expect(formatNarrowing("streaming lost (successor declares no_streaming)"))
         .toEqual({ text: "streaming", kind: "feature" });
-    expect(formatNarrowing("max_input narrowed: 128000 → 32000"))
-        .toEqual({ text: "max input narrowed: 128000 → 32000", kind: "window" });
+    expect(formatNarrowing("max_input narrowed: 128000 -> 32000"))
+        .toEqual({ text: "max input narrowed: 128000 -> 32000", kind: "window" });
     expect(formatNarrowing("max_output guarantee dropped (was 8192)"))
         .toEqual({ text: "max output guarantee dropped (was 8192)", kind: "window" });
   });
 
-  it("feature underscores humanize (service_tiers → 'service tiers')", () => {
+  it("feature underscores humanize (service_tiers -> 'service tiers')", () => {
     expect(formatNarrowing("successor lacks feature 'service_tiers'").text).toBe("service tiers");
   });
 
@@ -59,7 +59,7 @@ describe("NarrowingChip", () => {
     render(<NarrowingChip warnings={[
       "successor lacks input modality 'image'", "successor lacks feature 'tools'",
       "successor lacks feature 'json_mode'", "successor lacks feature 'service_tiers'",
-      "max_input narrowed: 100 → 50",
+      "max_input narrowed: 100 -> 50",
     ]} />);
     expect(screen.getByText(/successor narrows: image \(input\), tools, json mode/)).toBeInTheDocument();
     expect(screen.getByText("+2 more")).toBeInTheDocument();
@@ -145,7 +145,7 @@ describe("Models rows - the read-surface annotation", () => {
     renderModels();
     expect(await screen.findByText("claude-sonnet-4-6")).toBeInTheDocument();
     expect(screen.queryByText(/successor narrows/)).toBeNull();
-    expect(screen.queryByText("→")).toBeNull();
+    expect(screen.queryByText("->")).toBeNull();
   });
 });
 
@@ -200,7 +200,7 @@ describe("Import plan - narrowing visible before apply", () => {
         .toHaveTextContent("1 entry narrows capability - review before applying");
   });
 
-  it("no narrowing ⇒ no chip and NO gate line (silence at the plan level too)", async () => {
+  it("no narrowing => no chip and NO gate line (silence at the plan level too)", async () => {
     await reviewPlan(false);
     expect(screen.queryByTestId("plan-narrowing")).toBeNull();
     expect(screen.queryByTestId("narrowing-gate")).toBeNull();

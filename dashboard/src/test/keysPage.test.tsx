@@ -109,7 +109,7 @@ describe("the list renders only key_prefix (the raw key does not exist here)", (
   });
 });
 
-describe("ONCE-ONLY (A3): create → reveal → gone", () => {
+describe("ONCE-ONLY (A3): create -> reveal -> gone", () => {
   it("the raw key appears exactly in the reveal, is never persisted, goes to no admin endpoint, and vanishes after 'I've stored it'", async () => {
     stubKeysWorld([]);
     renderKeys();
@@ -202,7 +202,7 @@ describe("the payoff (SendFirstRequest) fires the REAL /v1 call and renders only
     expect(screen.getByText(/first request through the gateway/i)).toBeInTheDocument();
   });
 
-  it("NULL usage → the flow renders WITHOUT any cost - no '$' anywhere, and the honest note shows", async () => {
+  it("NULL usage -> the flow renders WITHOUT any cost - no '$' anywhere, and the honest note shows", async () => {
     fetchMock.mockResolvedValueOnce(json(200,
       { model: "llama3.2", choices: [{ message: { content: "Hello." } }], usage: null },
       { "X-Requested-Model": "llama3.2", "X-Resolved-Model": "llama3.2", "X-Served-Provider": "ollama" }));

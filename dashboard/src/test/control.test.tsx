@@ -312,7 +312,7 @@ describe("the four pages", () => {
   });
 });
 
-describe("the nav gate (the §5 ruling + P5c amendment)", () => {
+describe("the nav gate (the section 5 ruling + P5c amendment)", () => {
   const base = { accountId: "a", username: "u", workspaces: [] };
   it("ADMIN sees the four Control pages; TENANT_ADMIN sees Guardrails + Data retention (P5c, amended by retention-b)", () => {
     const admin = visibleSections({ ...base, role: "ADMIN", orgId: null } as unknown as Me);
@@ -405,7 +405,7 @@ describe("P5c - the tenant guardrail panel (RESTRICT-ONLY, no-lying-controls)", 
     const cards = await screen.findAllByTestId("tenant-rule");
     const user = userEvent.setup();
     const maxMsg = cards.find((c) => c.dataset.rule === "max-messages")!;   // floor 200
-    expect(maxMsg).toHaveTextContent("≤ 200 (floor)");
+    expect(maxMsg).toHaveTextContent("<= 200 (floor)");
     const input = within(maxMsg).getByLabelText(/max cap/i);
     await user.clear(input);
     await user.type(input, "9000");     // try to loosen above the operator ceiling

@@ -65,7 +65,7 @@ function RetentionPage({ orgId }: { orgId: string }) {
     <div className="mx-auto max-w-[660px] pb-16">
       <h1 className="text-[20px] font-medium tracking-tight text-ink">Data retention</h1>
       <p className="mt-1 text-[13px] text-ink-soft">
-        Scope: your organization · what's kept, for how long, and who decides
+        Scope: your organization | what's kept, for how long, and who decides
       </p>
 
       {/* ── the one control ── */}

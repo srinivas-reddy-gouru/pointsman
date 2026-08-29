@@ -69,7 +69,7 @@ export function KeyReveal({
 
         <div className="mt-6 flex items-center justify-between">
           <Button variant="ghost" size="sm" onClick={onDone}>I've stored it</Button>
-          <Button onClick={() => onTest(issued.key)}>Send a test request →</Button>
+          <Button onClick={() => onTest(issued.key)}>Send a test request -&gt;</Button>
         </div>
       </div>
     </AuroraWash>

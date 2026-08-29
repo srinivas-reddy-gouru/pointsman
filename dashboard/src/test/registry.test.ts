@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 describe("providers client", () => {
-  it("list → GET /admin/registry/providers", async () => {
+  it("list -> GET /admin/registry/providers", async () => {
     respond(200, []);
     await providers.list();
     const { url, init } = lastCall();
@@ -46,7 +46,7 @@ describe("providers client", () => {
     expect((init.method ?? "GET").toUpperCase()).toBe("GET");
   });
 
-  it("create → POST, returns the 201 body", async () => {
+  it("create -> POST, returns the 201 body", async () => {
     respond(201, { id: "p1", name: "deepseek" });
     const p = await providers.create({ name: "deepseek", adapter_type: "openai_compatible", enabled: false });
     expect(lastCall().url).toBe("/admin/registry/providers");
@@ -54,20 +54,20 @@ describe("providers client", () => {
     expect(p.id).toBe("p1");
   });
 
-  it("update → PUT /{id}", async () => {
+  it("update -> PUT /{id}", async () => {
     respond(200, { id: "p1" });
     await providers.update("p1", { name: "deepseek", adapter_type: "openai_compatible", enabled: true });
     expect(lastCall().url).toBe("/admin/registry/providers/p1");
     expect(lastCall().init.method).toBe("PUT");
   });
 
-  it("remove → DELETE, 204 resolves to undefined", async () => {
+  it("remove -> DELETE, 204 resolves to undefined", async () => {
     respond(204);
     await expect(providers.remove("p1")).resolves.toBeUndefined();
     expect(lastCall().init.method).toBe("DELETE");
   });
 
-  it("probe → POST /{id}/probe with the model query param encoded", async () => {
+  it("probe -> POST /{id}/probe with the model query param encoded", async () => {
     respond(200, { id: "p1", probe_status: "ok" });
     await providers.probe("p1", "gpt-4o");
     expect(lastCall().url).toBe("/admin/registry/providers/p1/probe?model=gpt-4o");

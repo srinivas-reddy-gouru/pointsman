@@ -146,7 +146,7 @@ function CalmGuardrails() {
           <b className="font-medium">The guardrail chain is off.</b> Nothing below is running; the
           states and counts describe what would run when it's turned back on.
           <span className="rounded-full border border-[#e8c98f] bg-white px-2 py-0.5 text-[10px] text-[#8a5300]">
-            pointsman.guardrails.enabled · set in gateway config
+            pointsman.guardrails.enabled | set in gateway config
           </span>
         </div>
       )}
@@ -167,17 +167,17 @@ function CalmGuardrails() {
 
       {dryOpen && <DryRunPanel />}
 
-      <Section tone="enf" title="Enforcing" caption={`${enforcing.length} · acting on live traffic`}
+      <Section tone="enf" title="Enforcing" caption={`${enforcing.length} | acting on live traffic`}
         rules={enforcing} visible={3} expanded={!!expanded.enf || q !== ""}
         onMore={() => setExpanded((e) => ({ ...e, enf: true }))}
         openRule={openRule} setOpenRule={setOpenRule} onSave={onSave} savedRule={savedRule} health={health} rejection={rejection} />
 
-      <Section tone="mon" title="Monitoring" caption={`${monitoring.length} · gathering evidence, touching nothing`}
+      <Section tone="mon" title="Monitoring" caption={`${monitoring.length} | gathering evidence, touching nothing`}
         rules={monitoring} visible={3} expanded={!!expanded.mon || q !== ""}
         onMore={() => setExpanded((e) => ({ ...e, mon: true }))}
         openRule={openRule} setOpenRule={setOpenRule} onSave={onSave} savedRule={savedRule} health={health} rejection={rejection} />
 
-      <Section tone="off" title="Off" caption={`${off.length} · costing nothing, awaiting rollout`}
+      <Section tone="off" title="Off" caption={`${off.length} | costing nothing, awaiting rollout`}
         rules={off} visible={2} expanded={!!expanded.off || q !== ""}
         onMore={() => setExpanded((e) => ({ ...e, off: true }))}
         openRule={openRule} setOpenRule={setOpenRule} onSave={onSave} savedRule={savedRule} health={health} rejection={rejection} />
@@ -231,7 +231,7 @@ function DryRunPanel() {
         {/* org preview: designed-in per the ruling, wired later — disabled and says so */}
         <select disabled aria-label="Preview as organization" data-testid="org-preview"
           className="rounded-(--radius-control) border border-hairline bg-surface px-2 py-1.5 text-[11.5px] text-ink-faint">
-          <option>global config · org preview lands later</option>
+          <option>global config | org preview lands later</option>
         </select>
         <span data-testid="dry-run-fineprint" className="text-[11px] text-ink-faint">
           Leaves no trace. External checks not evaluated. Every verdict is a "would".
@@ -247,7 +247,7 @@ function DryRunPanel() {
                 <span className="text-ink">
                   {row.name}
                   <span className="ml-1.5 text-[10.5px] text-ink-faint">
-                    {row.stage}{row.effective_state !== "enforce" ? ` · ${row.effective_state === "off" ? "off (shadow)" : "monitoring"}` : ""}
+                    {row.stage}{row.effective_state !== "enforce" ? ` | ${row.effective_state === "off" ? "off (shadow)" : "monitoring"}` : ""}
                   </span>
                 </span>
                 <span data-testid="dry-run-saw" className="text-[11px] text-ink-faint">
@@ -358,14 +358,14 @@ function Row({ rule: r, tone, open, onToggle, onSave, saved }: {
       {fig && (
         <span className={cn("whitespace-nowrap text-[12.5px]",
           tone === "mon" ? "text-[#8a5300]" : "text-ink-soft")}>
-          <span className="font-data">{fig.n.toLocaleString()}</span> {fig.label} · 7d
+          <span className="font-data">{fig.n.toLocaleString()}</span> {fig.label} | 7d
         </span>
       )}
       {tone === "off" ? (
         <button type="button" data-testid="start-monitoring"
           onClick={(e) => { e.stopPropagation(); onSave(r.name, writeFor(r, { enabled: true, mode: "monitor" })); }}
           className="whitespace-nowrap text-[12.5px] text-primary-deep">
-          start monitoring →
+          start monitoring -&gt;
         </button>
       ) : (
         <StateControl rule={r} onSave={onSave} />
@@ -439,13 +439,13 @@ function Detail({ rule: r, onSave, saved, health, rejection }: {
       <h4 className="text-[13px] font-medium text-ink">{r.name}</h4>
       {/* the meta line — ruling A's phrasing: evidence-since, never state-age */}
       <div className="mt-0.5 text-[11.5px] text-ink-faint" data-testid="detail-meta">
-        {(r.v.stages ?? []).join(" + ")} stage · order {r.v.order} ·{" "}
-        {h?.external ? "external" : "in-process, no network"} ·{" "}
+        {(r.v.stages ?? []).join(" + ")} stage | order {r.v.order} |{" "}
+        {h?.external ? "external" : "in-process, no network"} |{" "}
         {h?.earliest_flag
           ? `evidence since ${new Date(h.earliest_flag).toLocaleDateString([], { month: "short", day: "numeric" })}`
           : "no flags yet in this window"}
         {(h?.degradations.failed_open ?? 0) + (h?.degradations.failed_closed ?? 0) > 0 && (
-          <> · <Link to="/observe/guardrail-health" className="text-[#8a5300] underline-offset-2 hover:underline">
+          <> | <Link to="/observe/guardrail-health" className="text-[#8a5300] underline-offset-2 hover:underline">
             degraded in window</Link></>
         )}
       </div>
@@ -453,7 +453,7 @@ function Detail({ rule: r, onSave, saved, health, rejection }: {
         <div className="mt-1 text-[11.5px] text-ink-faint">
           latency {latency.p50_ms == null
             ? "- no calls on this instance yet"
-            : <>p50 <span className="font-data">{Math.round(latency.p50_ms)}</span> · p99{" "}
+            : <>p50 <span className="font-data">{Math.round(latency.p50_ms)}</span> | p99{" "}
               <span className="font-data">{Math.round(latency.p99_ms!)}</span> vs{" "}
               <span className="font-data">timeout-ms {latency.timeout_ms}</span></>}
           {" "}<span className="rounded bg-surface-2 px-1.5 py-px text-[10px]">this instance</span>
@@ -525,7 +525,7 @@ function Detail({ rule: r, onSave, saved, health, rejection }: {
 
 function fmtParam(v: unknown): string {
   if (v == null) return "-";
-  if (Array.isArray(v)) return v.length === 0 ? "[] - empty" : v.join("·");
+  if (Array.isArray(v)) return v.length === 0 ? "[] - empty" : v.join("|");
   return String(v);
 }
 

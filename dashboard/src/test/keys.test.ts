@@ -43,14 +43,14 @@ afterEach(() => {
 });
 
 describe("keys client", () => {
-  it("list → GET /admin/organizations/{orgId}/keys", async () => {
+  it("list -> GET /admin/organizations/{orgId}/keys", async () => {
     respond(200, { items: [] });   // Slice 1a: the keys list is the paginated envelope
     await keys.list("org1");
     expect(lastCall().url).toBe("/admin/organizations/org1/keys?size=100");
     expect((lastCall().init.method ?? "GET").toUpperCase()).toBe("GET");
   });
 
-  it("create → POST with a snake_case body, returns the 201 IssuedKey (raw key present once)", async () => {
+  it("create -> POST with a snake_case body, returns the 201 IssuedKey (raw key present once)", async () => {
     respond(201, { id: "k1", key: "pointsman_test_RAW", key_prefix: "pointsman_test_ab12cd34" });
     const issued = await keys.create("org1", {
       kind: "service",
@@ -74,7 +74,7 @@ describe("keys client", () => {
     expect(issued.key).toBe("pointsman_test_RAW");
   });
 
-  it("rotate → POST /admin/keys/{id}/rotate, returns the fresh IssuedKey", async () => {
+  it("rotate -> POST /admin/keys/{id}/rotate, returns the fresh IssuedKey", async () => {
     respond(201, { id: "k1", key: "pointsman_test_NEW", key_prefix: "pointsman_test_cd34ef56" });
     const fresh = await keys.rotate("k1");
     expect(lastCall().url).toBe("/admin/keys/k1/rotate");
@@ -82,14 +82,14 @@ describe("keys client", () => {
     expect(fresh.key).toBe("pointsman_test_NEW");
   });
 
-  it("revoke → DELETE /admin/keys/{id}, 204 resolves empty", async () => {
+  it("revoke -> DELETE /admin/keys/{id}, 204 resolves empty", async () => {
     respond(204);
     await expect(keys.revoke("k1")).resolves.toBeUndefined();
     expect(lastCall().url).toBe("/admin/keys/k1");
     expect(lastCall().init.method).toBe("DELETE");
   });
 
-  it("updatePolicy → PUT /admin/keys/{id}/policy, snake_case", async () => {
+  it("updatePolicy -> PUT /admin/keys/{id}/policy, snake_case", async () => {
     respond(200, { id: "k1", key_prefix: "sk-pointsman-ab12" });
     await keys.updatePolicy("k1", { default_model: "gpt-4o-mini", on_denied: "block" });
     const { url, init, body } = lastCall();
@@ -105,7 +105,7 @@ describe("keys client", () => {
 });
 
 describe("orgs client (org resolution for key issuance)", () => {
-  it("list → GET /admin/organizations; create → POST with name", async () => {
+  it("list -> GET /admin/organizations; create -> POST with name", async () => {
     respond(200, { items: [] });   // Slice 1a: paginated roster envelope
     await orgs.list();
     expect(lastCall().url).toBe("/admin/organizations?size=100");

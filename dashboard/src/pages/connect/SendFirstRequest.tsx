@@ -121,8 +121,8 @@ export function SendFirstRequest({
               "rounded-(--radius-card) border p-4",
               result.ok ? "border-hairline bg-ground" : "border-danger/25 bg-danger/5")}>
               <div className="mb-1.5 font-data text-[11px] uppercase tracking-[0.05em] text-ink-faint">
-                {result.ok ? `${result.servedModel ?? "response"} · ${result.status}`
-                           : `${result.errorType ?? "error"} · ${result.status}`}
+                {result.ok ? `${result.servedModel ?? "response"} | ${result.status}`
+                           : `${result.errorType ?? "error"} | ${result.status}`}
               </div>
               <p className={cn("text-sm leading-relaxed", result.ok ? "text-ink" : "text-danger")}>
                 {result.content}

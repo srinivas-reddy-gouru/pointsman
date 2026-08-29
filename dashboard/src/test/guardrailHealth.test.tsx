@@ -81,7 +81,7 @@ beforeEach(() => getMock.mockReset());
 // ── the derived storm rule — unit, threshold visible ─────────────────────────────────
 
 describe("storm predictor - derived, threshold exported", () => {
-  it("headroom is the budget fraction above p99; null p99 → null, never a fabricated number", () => {
+  it("headroom is the budget fraction above p99; null p99 -> null, never a fabricated number", () => {
     expect(headroom(2950, 3000)).toBeCloseTo(1 - 2950 / 3000, 9);
     expect(headroom(null, 3000)).toBeNull();
   });
@@ -122,7 +122,7 @@ describe("M-NEVER-SUMMED-RENDER: open and closed are never one number", () => {
 // ── M-TWO-EMPTIES-DISTINCT ───────────────────────────────────────────────────────────
 
 describe("M-TWO-EMPTIES-DISTINCT: two silences, neither the EB fallback", () => {
-  it("watched-and-clean: externals configured, zero events → the good silence, headroom visible", async () => {
+  it("watched-and-clean: externals configured, zero events -> the good silence, headroom visible", async () => {
     getMock.mockResolvedValue(response({
       rules: [rule({})],
       latency: [latencyRow({})],
@@ -140,7 +140,7 @@ describe("M-TWO-EMPTIES-DISTINCT: two silences, neither the EB fallback", () => 
     expect(screen.queryByTestId("page-render-error")).toBeNull();
   });
 
-  it("nothing-to-watch: no externals, zero events → the other silence, distinct copy", async () => {
+  it("nothing-to-watch: no externals, zero events -> the other silence, distinct copy", async () => {
     getMock.mockResolvedValue(response({
       rules: [rule({ external: false, name: "blocked-pattern" })],
       summary: { rules_enabled: 1, enforce: 1, monitor: 0, external_rules: 0, events_open: 0, events_closed: 0 },

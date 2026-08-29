@@ -141,7 +141,7 @@ export function ProviderWizard({ onExit }: { onExit: () => void }) {
               </Button>
             </div>
             <button className="text-xs text-ink-faint hover:text-ink" onClick={() => enable.mutate()}>
-              Enable without a passing probe →
+              Enable without a passing probe -&gt;
             </button>
           </div>
         )}
@@ -178,7 +178,7 @@ function Steps({ step }: { step: Step }) {
           <span className={`text-xs font-medium ${i <= idx ? "text-primary-deep" : "text-ink-faint"}`}>
             {labels[s]}
           </span>
-          {i < order.length - 1 && <span className="text-ink-faint">·</span>}
+          {i < order.length - 1 && <span className="text-ink-faint">|</span>}
         </div>
       ))}
     </div>

@@ -86,7 +86,7 @@ describe("reconstructFlow - stages only from real values (B1)", () => {
     };
   }
 
-  it("full headers → resolve, cache, route, result - in pipeline order", () => {
+  it("full headers -> resolve, cache, route, result - in pipeline order", () => {
     const flow = reconstructFlow(result(FULL_HEADERS, null, "gpt-4o"));
     expect(flow.map((s) => s.key)).toEqual(["resolve", "cache", "route", "result"]);
     expect(flow.find((s) => s.key === "route")!.detail).toContain("openai");
@@ -104,13 +104,13 @@ describe("reconstructFlow - stages only from real values (B1)", () => {
     const laddered = reconstructFlow(result({
       ...FULL_HEADERS, "X-Attempted-Models": "gpt-4o, claude-sonnet-5",
     }, null, "claude-sonnet-5"));
-    expect(laddered.find((s) => s.key === "attempts")!.detail).toBe("gpt-4o → claude-sonnet-5");
+    expect(laddered.find((s) => s.key === "attempts")!.detail).toBe("gpt-4o -> claude-sonnet-5");
 
     const single = reconstructFlow(result({ ...FULL_HEADERS, "X-Attempted-Models": "gpt-4o" }));
     expect(single.find((s) => s.key === "attempts")).toBeUndefined();
   });
 
-  it("NULL usage → the result stage has no token/cost text, and no stage anywhere says '$'", () => {
+  it("NULL usage -> the result stage has no token/cost text, and no stage anywhere says '$'", () => {
     const flow = reconstructFlow(result(FULL_HEADERS, null, "gpt-4o"));
     const rendered = flow.map((s) => `${s.label} ${s.detail}`).join(" | ");
     expect(rendered).not.toContain("$");
@@ -118,7 +118,7 @@ describe("reconstructFlow - stages only from real values (B1)", () => {
     expect(flow.find((s) => s.key === "result")!.detail).toBe("gpt-4o");
   });
 
-  it("usage present → the result stage carries the real token counts (still no invented $)", () => {
+  it("usage present -> the result stage carries the real token counts (still no invented $)", () => {
     const flow = reconstructFlow(result(FULL_HEADERS,
       { prompt_tokens: 12, completion_tokens: 30, total_tokens: 42 }, "gpt-4o"));
     const detail = flow.find((s) => s.key === "result")!.detail;

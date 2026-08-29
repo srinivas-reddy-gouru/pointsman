@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
+import { ChevronRight, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ConfirmDialog } from "@/components/registry/ConfirmDialog";
@@ -112,7 +112,7 @@ export default function KeysLeaf() {
       <span className="text-[12.5px] text-ink-soft">
         {k.last_used_at ? new Date(k.last_used_at).toLocaleDateString() : "never used"}
       </span> },
-    { key: "drill", label: "", align: "right", render: () => <span className="text-ink-faint">›</span> },
+    { key: "drill", label: "", align: "right", render: () => <ChevronRight aria-hidden className="size-3.5 text-ink-faint" /> },
   ];
 
   const header = (

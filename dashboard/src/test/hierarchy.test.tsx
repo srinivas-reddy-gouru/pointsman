@@ -129,7 +129,7 @@ describe("PaginatedTable", () => {
     const user = userEvent.setup();
     const { onPage } = harness();
     expect(screen.getByText("page 2 / 3")).toBeInTheDocument();
-    await user.click(screen.getByText("Next →"));
+    await user.click(screen.getByText("Next ->"));
     expect(onPage).toHaveBeenCalledWith(2);
   });
 });
@@ -150,7 +150,7 @@ describe("Key models - bounded in the row, full in the detail (the 1000-model fi
     expect(screen.queryByText("model-999")).toBeNull();
   });
 
-  it("ModelsSummary: no allow-list → 'no key-level limit' (the census's picker finding: the row must not claim the runtime)", () => {
+  it("ModelsSummary: no allow-list -> 'no key-level limit' (the census's picker finding: the row must not claim the runtime)", () => {
     render(<MemoryRouter><ModelsSummary models={null} /></MemoryRouter>);
     expect(screen.getByText("no key-level limit")).toBeInTheDocument();
     expect(screen.queryByTestId("models-summary")).toBeNull();

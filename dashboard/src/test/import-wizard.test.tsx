@@ -77,9 +77,9 @@ describe("the Import wizard", () => {
     renderWizard();
     await checkWith("providers: []");
 
-    expect(await screen.findByTestId("plan-row-unchanged")).toHaveTextContent("＝ unchanged");
+    expect(await screen.findByTestId("plan-row-unchanged")).toHaveTextContent("= unchanged");
     expect(screen.getByTestId("plan-row-create")).toHaveTextContent("✚ create");
-    expect(screen.getByTestId("plan-row-update")).toHaveTextContent("✎ update · 1 field");
+    expect(screen.getByTestId("plan-row-update")).toHaveTextContent("✎ update | 1 field");
     expect(screen.getByTestId("plan-row-error")).toHaveTextContent("✖ error");
   });
 
@@ -140,7 +140,7 @@ describe("the Import wizard", () => {
     await checkWith("providers: []");
     const callout = await screen.findByTestId("error-callout");
     expect(callout).toHaveTextContent("unknown provider_name 'grok'");
-    expect(callout).toHaveTextContent("→ fix:");
+    expect(callout).toHaveTextContent("-> fix:");
     expect(callout).toHaveTextContent("add a provider entry to this file");
   });
 
@@ -151,7 +151,7 @@ describe("the Import wizard", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("malformed YAML surfaces the SERVER's unparseable message on step 1 (the §6 ruling)", async () => {
+  it("malformed YAML surfaces the SERVER's unparseable message on step 1 (the section 6 ruling)", async () => {
     fetchMock.mockResolvedValueOnce(json(400,
       { error: { message: "unparseable import document: mapping values are not allowed here", type: "invalid_request_error" } }));
     renderWizard();
@@ -183,7 +183,7 @@ describe("the Import wizard", () => {
     await user.click(await screen.findByTestId("apply-button"));
     expect(await screen.findByText("Registry updated")).toBeInTheDocument();
     expect(screen.getByTestId("apply-summary"))
-        .toHaveTextContent("1 created · 1 updated · registry v14");
+        .toHaveTextContent("1 created | 1 updated | registry v14");
     expect(screen.getByRole("link", { name: "Providers" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Models" })).toBeInTheDocument();
   });

@@ -134,20 +134,20 @@ export function reconstructFlow(r: CompletionResult): FlowStage[] {
   if (h.requestedModel || h.resolvedModel) {
     const from = h.requestedModel ?? "?";
     const to = h.resolvedModel ?? from;
-    const detail = from === to ? to : `${from} → ${to}`;
+    const detail = from === to ? to : `${from} -> ${to}`;
     stages.push({
       key: "resolve", label: "Resolve", hue: "sky",
-      detail: h.modelResolution && h.modelResolution !== "exact" ? `${detail} · ${h.modelResolution}` : detail,
+      detail: h.modelResolution && h.modelResolution !== "exact" ? `${detail} | ${h.modelResolution}` : detail,
     });
   }
 
   if (h.cache) {
-    const sim = h.cacheSimilarity ? ` · cosine ${h.cacheSimilarity}` : "";
+    const sim = h.cacheSimilarity ? ` | cosine ${h.cacheSimilarity}` : "";
     stages.push({ key: "cache", label: "Cache", hue: "aqua", detail: `${h.cache}${sim}` });
   }
 
   if (h.servedProvider || h.routeMode) {
-    const mode = h.routeMode ? ` · ${h.routeMode}` : "";
+    const mode = h.routeMode ? ` | ${h.routeMode}` : "";
     stages.push({
       key: "route", label: "Route", hue: "iris",
       detail: `${h.servedProvider ?? "provider"}${mode}`,
@@ -158,7 +158,7 @@ export function reconstructFlow(r: CompletionResult): FlowStage[] {
   if (h.attemptedModels && h.attemptedModels.length > 1) {
     stages.push({
       key: "attempts", label: "Fallback", hue: "violet",
-      detail: h.attemptedModels.join(" → "),
+      detail: h.attemptedModels.join(" -> "),
     });
   }
 
@@ -167,7 +167,7 @@ export function reconstructFlow(r: CompletionResult): FlowStage[] {
   if (r.servedModel || r.usage) {
     let detail = r.servedModel ?? "complete";
     if (r.usage) {
-      detail += ` · ${r.usage.total_tokens} tokens (${r.usage.prompt_tokens} in / ${r.usage.completion_tokens} out)`;
+      detail += ` | ${r.usage.total_tokens} tokens (${r.usage.prompt_tokens} in / ${r.usage.completion_tokens} out)`;
     }
     stages.push({ key: "result", label: "Result", hue: "mint", detail });
   }

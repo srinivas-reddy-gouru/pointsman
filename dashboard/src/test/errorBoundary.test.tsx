@@ -70,7 +70,7 @@ describe("the page-seam boundary", () => {
   it("REDACT-BY-DEFAULT: the thrown message never reaches the DOM - class name + ref only", () => {
     renderShellWith("/observe/requests");
     expect(screen.queryByText(/SENTINEL_SECRET/)).toBeNull();
-    expect(screen.getByText(/Error · ref [a-z0-9]+/)).toBeInTheDocument();
+    expect(screen.getByText(/Error \| ref [a-z0-9]+/)).toBeInTheDocument();
     // and it is NOT swallowed: the full error went to the console under the ref
     expect(consoleSpy).toHaveBeenCalled();
   });
@@ -92,7 +92,7 @@ describe("the chart-slot boundary", () => {
       <section>
         <div>share of traffic over time - the caption</div>
         <ChartBoundary height={170}><Bomb /></ChartBoundary>
-        <div>25% sample · shares and counts are estimates</div>
+        <div>25% sample | shares and counts are estimates</div>
         <div>a sibling chart placeholder that still renders</div>
       </section>,
     );

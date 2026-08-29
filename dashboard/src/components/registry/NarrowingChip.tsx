@@ -32,7 +32,7 @@ const INPUT_MODALITY = /^successor lacks input modality '(.+)'$/;
 const OUTPUT_MODALITY = /^successor lacks output modality '(.+)'$/;
 const FEATURE = /^successor lacks feature '(.+)'$/;
 const STREAMING_LOST = /^streaming lost \(successor declares no_streaming\)$/;
-const WINDOW_NARROWED = /^(max_input|max_output) narrowed: (\d+) → (\d+)$/;
+const WINDOW_NARROWED = /^(max_input|max_output) narrowed: (\d+) -> (\d+)$/;
 const WINDOW_DROPPED = /^(max_input|max_output) guarantee dropped \(was (\d+)\)$/;
 
 export function formatNarrowing(warning: string): FormattedNarrowing {
@@ -44,7 +44,7 @@ export function formatNarrowing(warning: string): FormattedNarrowing {
   if (m) return { text: m[1].replace(/_/g, " "), kind: "feature" };
   if (STREAMING_LOST.test(warning)) return { text: "streaming", kind: "feature" };
   m = warning.match(WINDOW_NARROWED);
-  if (m) return { text: `${m[1].replace("_", " ")} narrowed: ${m[2]} → ${m[3]}`, kind: "window" };
+  if (m) return { text: `${m[1].replace("_", " ")} narrowed: ${m[2]} -> ${m[3]}`, kind: "window" };
   m = warning.match(WINDOW_DROPPED);
   if (m) return { text: `${m[1].replace("_", " ")} guarantee dropped (was ${m[2]})`, kind: "window" };
   return { text: warning, kind: "other" };   // never drop information — verbatim fallback
@@ -97,7 +97,7 @@ export function NarrowingPanel({ warnings, successor }: { warnings: string[]; su
       <div>
         {rows.map((r, i) => (
           <div key={i} className="flex items-baseline gap-2 py-0.5 text-[12.5px] text-ink">
-            <span aria-hidden className="text-[#8a5300]">•</span>
+            <span aria-hidden className="text-[#8a5300]">-</span>
             <span>{r.text}</span>
             <span className="ml-auto whitespace-nowrap text-[10.5px] text-ink-faint">{r.kind}</span>
           </div>

@@ -7,13 +7,13 @@ import { describe, expect, it } from "vitest";
 import { chipFor, compactMs, compactNumber, compactUsd, deltaPct, ms } from "@/lib/format";
 
 describe("compactNumber boundaries", () => {
-  it("999 → '999' (no suffix below a thousand)", () => {
+  it("999 -> '999' (no suffix below a thousand)", () => {
     expect(compactNumber(999)).toBe("999");
   });
-  it("1000 → '1.0K' (the first suffix boundary)", () => {
+  it("1000 -> '1.0K' (the first suffix boundary)", () => {
     expect(compactNumber(1000)).toBe("1.0K");
   });
-  it("1234567 → '1.2M'", () => {
+  it("1234567 -> '1.2M'", () => {
     expect(compactNumber(1234567)).toBe("1.2M");
   });
   it("0 and small ints pass through", () => {
@@ -37,7 +37,7 @@ describe("compactUsd magnitudes", () => {
 });
 
 describe("deltaPct honesty", () => {
-  it("no prior → null (never +∞%)", () => {
+  it("no prior -> null (never +∞%)", () => {
     expect(deltaPct(10, null)).toBeNull();
     expect(deltaPct(10, undefined)).toBeNull();
     expect(deltaPct(10, 0)).toBeNull();
@@ -49,18 +49,18 @@ describe("deltaPct honesty", () => {
 });
 
 describe("compactMs axis spacing", () => {
-  it("1200 → '1.2K ms' - the space is load-bearing ('1.2Kms' is the bug)", () => {
+  it("1200 -> '1.2K ms' - the space is load-bearing ('1.2Kms' is the bug)", () => {
     expect(compactMs(1200)).toBe("1.2K ms");
     expect(compactMs(1200)).not.toMatch(/Kms/);
   });
-  it("912 → '912 ms'; null → '-'", () => {
+  it("912 -> '912 ms'; null -> '-'", () => {
     expect(compactMs(912)).toBe("912 ms");
     expect(compactMs(null)).toBe("-");
   });
 });
 
 describe("chipFor - the noise-suppression decision table", () => {
-  it("empty prior window → no chip at all", () => {
+  it("empty prior window -> no chip at all", () => {
     expect(chipFor(83, 0, 0)).toEqual({ kind: "none" });
     expect(chipFor(83, null, null)).toEqual({ kind: "none" });
   });
@@ -71,7 +71,7 @@ describe("chipFor - the noise-suppression decision table", () => {
   it("the gate keys on prior REQUESTS even for other metrics (spend over a 3-request prior)", () => {
     expect(chipFor(0.05, 0.002, 3)).toEqual({ kind: "new" });
   });
-  it("|delta| < 1% → steady", () => {
+  it("|delta| < 1% -> steady", () => {
     expect(chipFor(100.4, 100, 500)).toEqual({ kind: "steady" });
   });
   it("a meaningful prior yields the signed percentage", () => {

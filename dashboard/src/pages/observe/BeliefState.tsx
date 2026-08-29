@@ -38,11 +38,11 @@ export default function BeliefState() {
   return (
     <div className="mx-auto max-w-[1080px]">
       <div className="mb-1 flex items-center gap-1.5 text-[12.5px] text-ink-faint">
-        Observe <span aria-hidden>›</span> <span className="font-medium text-ink">Belief state</span>
+        Observe <span aria-hidden>/</span> <span className="font-medium text-ink">Belief state</span>
       </div>
       <div className="mb-4 flex items-baseline gap-2.5 flex-wrap">
         <h1 className="text-[23px] font-semibold tracking-tight text-ink">Belief state</h1>
-        <span className="font-data text-[12px] text-ink-faint">registry.current() · in-memory</span>
+        <span className="font-data text-[12px] text-ink-faint">registry.current() | in-memory</span>
       </div>
       <p className="mb-4 max-w-[68ch] text-[13.5px] leading-relaxed text-ink-soft">
         What the router believes about each model, per workload. Curves that have pulled apart are a
@@ -111,7 +111,7 @@ function WorkloadCard({ workload, showTenant }: { workload: Workload; showTenant
         </div>
         <span className={cn("inline-flex flex-none items-center rounded-md px-2 py-0.5 text-[11.5px] font-medium", chip.cls)}
           title={conv.separation != null
-            ? `leader vs. runner-up separation ${conv.separation.toFixed(1)}σ (≥2 converged, ≥1 narrowing)`
+            ? `leader vs. runner-up separation ${conv.separation.toFixed(1)}σ (>=2 converged, >=1 narrowing)`
             : "a single arm - nothing to separate from"}>
           {chip.label}
         </span>

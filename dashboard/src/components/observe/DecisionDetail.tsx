@@ -24,7 +24,7 @@ export function DecisionDetail({ decision, onClose }: { decision: Decision | nul
               </DialogTitle>
             </DialogHeader>
             <p className="-mt-1 font-data text-[12px] text-ink-faint">
-              {new Date(decision.ts).toLocaleString()} · {decision.task_type ?? "-"} · {decision.decision_id}
+              {new Date(decision.ts).toLocaleString()} | {decision.task_type ?? "-"} | {decision.decision_id}
             </p>
 
             <WhyModel decision={decision} />

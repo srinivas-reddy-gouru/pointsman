@@ -44,7 +44,7 @@ beforeEach(() => {
 
 // ── M-EFFECTIVE-FROM-SERVER ──────────────────────────────────────────────────────
 describe("LimitCell reads the server's effective (M-EFFECTIVE-FROM-SERVER)", () => {
-  it("parent-binds: shows set → effective with the neutral source, using the server's effective value", () => {
+  it("parent-binds: shows set -> effective with the neutral source, using the server's effective value", () => {
     const eff = { rpm: view(null, null, null, null), tpm: view(null, null, null, null),
       budget_usd: view(500, 300, 300, "org"), concurrency: view(null, null, null, null) } as EffectiveLimits;
     renderWithQC(<table><tbody><tr><td><LimitCell eff={eff} /></td></tr></tbody></table>);
@@ -54,7 +54,7 @@ describe("LimitCell reads the server's effective (M-EFFECTIVE-FROM-SERVER)", () 
     expect(cell).toHaveTextContent("org");    // the binding ancestor (neutral chip)
   });
 
-  it("inherit → shows the ancestor's effective; uncapped → an em dash, never 0", () => {
+  it("inherit -> shows the ancestor's effective; uncapped -> an em dash, never 0", () => {
     const inherit = { rpm: view(null, null, null, null), tpm: view(null, null, null, null),
       budget_usd: view(null, 300, 300, "org"), concurrency: view(null, null, null, null) } as EffectiveLimits;
     const { rerender } = renderWithQC(<table><tbody><tr><td><LimitCell eff={inherit} /></td></tr></tbody></table>);
@@ -87,7 +87,7 @@ describe("the editor reads caps from the effective-read (M-CAP-FROM-SERVER) + wi
   const eff = { rpm: view(100, 100, 1000, "global"), tpm: view(null, null, null, null),
     budget_usd: view(200, 200, 300, "org"), concurrency: view(null, null, null, null) } as EffectiveLimits;
 
-  it("shows the server ceiling per field; a null ceiling shows no cap (not ≤0/≤∞); window is a read-only badge", async () => {
+  it("shows the server ceiling per field; a null ceiling shows no cap (not <=0/<=∞); window is a read-only badge", async () => {
     effMock.mockResolvedValue(eff);
     renderWithQC(<LimitsEditor level="app" id="a1" name="Billing" onClose={vi.fn()} />);
 

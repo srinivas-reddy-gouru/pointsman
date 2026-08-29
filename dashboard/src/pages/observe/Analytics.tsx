@@ -256,7 +256,7 @@ function OverviewTab({ orgId, window }: { orgId: string; window: AnalyticsWindow
   });
   if (q.isLoading || !q.data) return <div className="h-40" aria-busy="true" />;
   const d = q.data;
-  if (d.totals.requests === 0) return <Empty text="No traffic in this window - send a request via Connect → API keys, or widen the window." />;
+  if (d.totals.requests === 0) return <Empty text="No traffic in this window - send a request via Connect -> API keys, or widen the window." />;
 
   const t = d.totals;
   const p = d.prior_totals;
@@ -329,8 +329,8 @@ function OverviewTab({ orgId, window }: { orgId: string; window: AnalyticsWindow
       <Panel className="col-span-4 lg:col-span-4 xl:col-span-6" head={
         <PanelHead label="Tokens" right={
           <div className="flex items-center gap-3.5 text-[11.5px] text-ink-soft">
-            <LegendSwatch color={BLUE_DEEP}>in · {compactNumber(series.reduce((a, b) => a + (b.prompt_tokens ?? 0), 0))}</LegendSwatch>
-            <LegendSwatch color={BLUE_SOFT}>out · {compactNumber(series.reduce((a, b) => a + (b.completion_tokens ?? 0), 0))}</LegendSwatch>
+            <LegendSwatch color={BLUE_DEEP}>in | {compactNumber(series.reduce((a, b) => a + (b.prompt_tokens ?? 0), 0))}</LegendSwatch>
+            <LegendSwatch color={BLUE_SOFT}>out | {compactNumber(series.reduce((a, b) => a + (b.completion_tokens ?? 0), 0))}</LegendSwatch>
           </div>
         } />
       }>
@@ -376,7 +376,7 @@ function DifferentiatorStrip({ totals, cache, modelCount }: {
       className="col-span-4 flex items-center gap-2.5 rounded-(--radius-card) border border-hairline px-[18px] py-[11px] text-[13px] text-ink-soft lg:col-span-8 xl:col-span-12"
       style={{ background: "linear-gradient(90deg,#f4f9ff,#f3fcf9 55%,#faf7ff)" }}>
       <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden />
-      <span>This window {cacheClause ?? tail}{cacheClause && <> · {tail}</>}.</span>
+      <span>This window {cacheClause ?? tail}{cacheClause && <> | {tail}</>}.</span>
     </div>
   );
 }
@@ -566,7 +566,7 @@ function GroupByTable({ orgId, window, fixedDimension }: {
   });
   const keyName = useMemo(() => {
     const m = new Map<string, string>();
-    for (const k of keyList.data ?? []) m.set(k.id, `${k.label ?? "unlabeled"} · ${k.key_prefix}...`);
+    for (const k of keyList.data ?? []) m.set(k.id, `${k.label ?? "unlabeled"} | ${k.key_prefix}...`);
     return m;
   }, [keyList.data]);
   // model → provider, joined client-side from the registry (same pattern as key label·prefix)
@@ -705,7 +705,7 @@ function CacheTab({ orgId, window }: { orgId: string; window: AnalyticsWindow })
         title={fullUsd(Number(d.saved_estimate_usd))}
         footnote={
           <p data-testid="cache-estimate-label" className="text-[11px] leading-snug text-ink-faint">
-            estimated at current prices - hit tokens × today's registry rates
+            estimated at current prices - hit tokens x today's registry rates
           </p>
         } />
 

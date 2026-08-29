@@ -39,7 +39,7 @@ export default function Overview() {
 
       {me?.role !== "ADMIN" ? (
         <NotConfigured title="Overview is the operator's view"
-          body="Global metrics carry no per-tenant labels, so this page is admin-only. Your organization's requests live under Observe → Requests." />
+          body="Global metrics carry no per-tenant labels, so this page is admin-only. Your organization's requests live under Observe -> Requests." />
       ) : overview.isLoading ? (
         <div className="mt-6 h-40" aria-busy="true" />
       ) : !overview.data || !overview.data.available ? (
@@ -125,8 +125,8 @@ function Instrument({ data }: { data: OverviewData }) {
             <span className="text-sm text-ink-soft">provider spend avoided</span>
           </div>
           <p className="mt-2 font-data text-xs text-ink-faint">
-            {cache ? `${cache.hits} hits · ${cache.misses} misses` : "no cache traffic yet"}
-            {data.spend ? ` · $${data.spend.window_usd.toFixed(4)} spent last ${data.window_minutes}m` : ""}
+            {cache ? `${cache.hits} hits | ${cache.misses} misses` : "no cache traffic yet"}
+            {data.spend ? ` | $${data.spend.window_usd.toFixed(4)} spent last ${data.window_minutes}m` : ""}
           </p>
         </div>
         <div className="animate-rise-in rounded-(--radius-card) border border-hairline bg-ground p-5 shadow-(--shadow-card)" style={{ animationDelay: "280ms" }}>
@@ -137,7 +137,7 @@ function Instrument({ data }: { data: OverviewData }) {
           </div>
           <p className="mt-2 font-data text-xs text-ink-faint">
             {data.bandit
-              ? `${data.bandit.rewards_delivered} rewards delivered${data.bandit.params_age_seconds != null ? ` · params ${Math.round(data.bandit.params_age_seconds)}s old` : ""}`
+              ? `${data.bandit.rewards_delivered} rewards delivered${data.bandit.params_age_seconds != null ? ` | params ${Math.round(data.bandit.params_age_seconds)}s old` : ""}`
               : "no learning traffic yet"}
           </p>
         </div>

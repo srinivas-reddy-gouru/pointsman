@@ -55,7 +55,7 @@ function SourceChip({ source, down }: { source: string | null; down?: boolean })
   if (!source) return null;
   return (
     <span className="rounded-full border border-hairline bg-surface px-1.5 py-px text-[10px] font-medium text-ink-faint">
-      {down ? "↓ " : ""}{source}
+      {down ? "from " : ""}{source}
     </span>
   );
 }
@@ -91,7 +91,7 @@ export function LimitCell({ eff, rollup, jobRan = false }:
   let ceilingShownOnLine1: boolean;
   if (!hasRollup) {
     line1 = jobRan
-      ? <span className="font-data text-[12px] text-ink-faint" data-testid="cell-zero">$0 · no spend</span>
+      ? <span className="font-data text-[12px] text-ink-faint" data-testid="cell-zero">$0 | no spend</span>
       : <span className="text-ink-faint" data-testid="cell-unknown">-</span>;
     ceilingShownOnLine1 = false;                              // no bar → line 2 must carry the limit value
   } else if (rollupEffective == null) {
@@ -136,13 +136,13 @@ function limitContext(set: number | null, effective: number | null, source: stri
   }
   if (set == null) {
     return <Line data-testid="cell-inherit">
-      <span className="text-ink-soft">{showValue ? `inherit → $${effective}` : "inherit"}</span>
+      <span className="text-ink-soft">{showValue ? `inherit -> $${effective}` : "inherit"}</span>
       <SourceChip source={source} />
     </Line>;
   }
   if (set !== effective) {
     return <Line data-testid="cell-clamped">
-      <span className="text-ink-soft">{showValue ? `set $${set} → $${effective}` : `set $${set}`}</span>
+      <span className="text-ink-soft">{showValue ? `set $${set} -> $${effective}` : `set $${set}`}</span>
       <SourceChip source={source} down />
     </Line>;
   }
@@ -164,7 +164,7 @@ export function RollupFreshness({ asOf, staleWindow }: { asOf?: string | null; s
   if (!asOf) return null;
   const time = new Date(asOf).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const win = staleWindow
-    ? ` · window of ${new Date(staleWindow).toLocaleDateString([], { month: "short", day: "numeric" })}`
+    ? ` | window of ${new Date(staleWindow).toLocaleDateString([], { month: "short", day: "numeric" })}`
     : "";
   return (
     <span data-testid="rollup-freshness"

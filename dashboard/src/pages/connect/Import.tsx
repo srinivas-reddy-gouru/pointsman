@@ -272,7 +272,7 @@ function StepReview({ plan, source, busy, onChangeFile, onRecheck, onApply }: {
     <>
       {/* source summary */}
       <div className="mb-5 flex items-center gap-2.5 rounded-xl border border-hairline bg-white/70 px-4 py-2.5 text-[13px] text-ink-soft shadow-(--shadow-card) backdrop-blur-lg">
-        <b className="font-medium text-ink">{source.name}</b> · {source.entries} entries · {source.format}
+        <b className="font-medium text-ink">{source.name}</b> | {source.entries} entries | {source.format}
         <button onClick={onChangeFile} className="ml-auto text-[12.5px] font-medium text-primary-deep">
           Change file
         </button>
@@ -309,7 +309,7 @@ function StepReview({ plan, source, busy, onChangeFile, onRecheck, onApply }: {
             <>Everything matches - nothing to apply.</>
           ) : (
             <><b className="font-medium text-ink">{changes} change{changes === 1 ? "" : "s"} ready</b>
-              {" "}- {plan.creates} create · {plan.updates} update</>
+              {" "}- {plan.creates} create | {plan.updates} update</>
           )}
         </span>
         <span className="flex-1" />
@@ -411,7 +411,7 @@ function PlanRow({ entry }: { entry: PlanEntry }) {
           <div className="bg-danger/10 px-3.5 py-2 font-medium text-[#c4373d]">{entry.message}</div>
           {entry.suggestion && (
             <div className="border-t border-[#f6e7cf] bg-[#fffdf7] px-3.5 py-2 text-ink-soft">
-              <span className="font-semibold text-[#b57717]">→ fix: </span>{entry.suggestion}
+              <span className="font-semibold text-[#b57717]">-&gt; fix: </span>{entry.suggestion}
             </div>
           )}
         </div>
@@ -427,9 +427,9 @@ function Chip({ action, fieldCount }: { action: PlanEntry["action"]; fieldCount:
       return <span className={cn(shape, "bg-ok/10 text-[#0c8a67] shadow-[0_2px_10px_-4px_rgb(23_179_137/.5)]")}>✚ create</span>;
     case "UPDATE":
       return <span className={cn(shape, "bg-primary-wash text-primary-deep shadow-[0_2px_10px_-4px_rgb(53_101_240/.5)]")}>
-        ✎ update{fieldCount > 0 && ` · ${fieldCount} field${fieldCount === 1 ? "" : "s"}`}</span>;
+        ✎ update{fieldCount > 0 && ` | ${fieldCount} field${fieldCount === 1 ? "" : "s"}`}</span>;
     case "UNCHANGED":
-      return <span className={cn(shape, "bg-surface font-medium text-ink-faint")}>＝ unchanged</span>;
+      return <span className={cn(shape, "bg-surface font-medium text-ink-faint")}>= unchanged</span>;
     case "ERROR":
       return <span className={cn(shape, "bg-danger/10 text-[#c4373d] shadow-[0_2px_10px_-4px_rgb(229_72_77/.5)]")}>✖ error</span>;
   }
@@ -446,11 +446,11 @@ function StepDone({ res }: { res: ImportResponse }) {
             boxShadow: "0 8px 24px -8px rgb(23 179 137 / .6)" }}>✓</span>
         <h2 className="mt-4 text-xl font-semibold tracking-tight text-ink">Registry updated</h2>
         <p data-testid="apply-summary" className="mt-2 font-data text-sm text-ink-soft">
-          {res.plan.creates} created · {res.plan.updates} updated · registry v{res.registry_version}
+          {res.plan.creates} created | {res.plan.updates} updated | registry v{res.registry_version}
         </p>
         <div className="mt-6 flex gap-3">
           <Link to="/connect/providers" className="text-sm font-medium text-primary-deep hover:underline">Providers</Link>
-          <span className="text-hairline">·</span>
+          <span className="text-hairline">|</span>
           <Link to="/connect/models" className="text-sm font-medium text-primary-deep hover:underline">Models</Link>
         </div>
       </div>

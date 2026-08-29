@@ -71,7 +71,7 @@ export function PageFallback({ caught, pathname }: { caught: CaughtRenderError; 
         unaffected - use the navigation to keep working; returning here retries the page.
       </p>
       <p className="mt-3 font-data text-[11px] text-ink-faint">
-        {caught.name} · ref {caught.id} - details in the browser console
+        {caught.name} | ref {caught.id} - details in the browser console
       </p>
     </div>
   );
@@ -104,7 +104,7 @@ export function ChartBoundary({ height = 150, children }: { height?: number; chi
           <AlertTriangle aria-hidden className="size-4" />
           <span>
             This chart couldn't be drawn - render error
-            <span className="ml-1.5 font-data text-[11px] opacity-80">({caught.name} · ref {caught.id})</span>
+            <span className="ml-1.5 font-data text-[11px] opacity-80">({caught.name} | ref {caught.id})</span>
           </span>
         </div>
       )}>

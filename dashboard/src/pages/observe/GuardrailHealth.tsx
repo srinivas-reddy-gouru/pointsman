@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Check, Info, Lock } from "lucide-react";
+import { AlertTriangle, Check, CircleSlash, Info, Lock } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   guardrailHealth, headroom, lowHeadroom, LOW_HEADROOM_BELOW,
@@ -40,12 +40,12 @@ export default function GuardrailHealth() {
   return (
     <div className="mx-auto max-w-[860px]">
       <div className="mb-1 flex items-center gap-1.5 text-[12.5px] text-ink-faint">
-        Observe <span aria-hidden>›</span> <span className="font-medium text-ink">Guardrail health</span>
+        Observe <span aria-hidden>/</span> <span className="font-medium text-ink">Guardrail health</span>
       </div>
       <div className="mb-1 flex items-baseline gap-2.5 flex-wrap">
         <h1 className="text-[23px] font-semibold tracking-tight text-ink">Guardrail health</h1>
         <span className="font-data text-[12px] text-ink-faint">
-          GET /admin/ops/guardrails/health · last {windowLabel(hours)}
+          GET /admin/ops/guardrails/health | last {windowLabel(hours)}
         </span>
       </div>
       <p className="mb-3 flex max-w-[72ch] items-start gap-1.5 text-[13.5px] leading-relaxed text-ink-soft">
@@ -100,11 +100,11 @@ function Strip({ data }: { data: GuardrailHealthResponse }) {
   return (
     <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-(--radius-control) bg-surface px-3.5 py-2.5 text-[12.5px] text-ink-soft">
       <span><b className="text-ink">{s.rules_enabled}</b> rules enabled{" "}
-        <span className="text-ink-faint">({s.enforce} enforce · {s.monitor} monitor)</span></span>
+        <span className="text-ink-faint">({s.enforce} enforce | {s.monitor} monitor)</span></span>
       <span><b className="text-ink">{s.external_rules}</b> external</span>
       {/* the window's events, ALWAYS as the split — never one number */}
       <span data-testid="gh-strip-split">
-        <b className="text-[#8a5300]">{s.events_open}</b> failed open ·{" "}
+        <b className="text-[#8a5300]">{s.events_open}</b> failed open |{" "}
         <b className="text-primary-deep">{s.events_closed}</b> failed closed in window
       </span>
       <span className="text-ink-faint">counts are exact (audit-backed), not sampled - cluster-wide</span>
@@ -130,7 +130,7 @@ function Body({ data }: { data: GuardrailHealthResponse }) {
       return (
         <div data-testid="gh-empty-nothing"
           className="rounded-(--radius-card) border border-hairline bg-surface px-6 py-14 text-center">
-          <div aria-hidden className="text-[22px] text-ink-faint">∅</div>
+          <CircleSlash aria-hidden className="mx-auto size-5 text-ink-faint" />
           <h3 className="mt-2 text-lg font-semibold text-ink">Nothing here can degrade yet</h3>
           <p className="mx-auto mt-1.5 max-w-md text-[13px] leading-relaxed text-ink-soft">
             No external checks are configured and no in-process rule threw in this window. There is
@@ -282,7 +282,7 @@ function LatencyBlock({ row }: { row: GuardrailLatencyRow }) {
     <div className="mt-2.5" data-testid={`gh-latency-${row.name}`}>
       <div className="flex flex-wrap justify-between gap-2 text-[11px] text-ink-faint">
         <span>
-          {row.name} · call latency vs timeout budget{" "}
+          {row.name} | call latency vs timeout budget{" "}
           (<span className="font-data">timeout-ms {row.timeout_ms}</span>)
           {/* the two-scopes honesty, rendered where the number is read */}
           <span className="ml-1.5 rounded bg-surface-2 px-1.5 py-px text-[10.5px]">this instance only</span>
@@ -290,7 +290,7 @@ function LatencyBlock({ row }: { row: GuardrailLatencyRow }) {
         <span className="font-data">
           {row.p50_ms == null
             ? "no calls on this instance yet"
-            : <>p50 {Math.round(row.p50_ms)} · p99 {Math.round(row.p99_ms!)}</>}
+            : <>p50 {Math.round(row.p50_ms)} | p99 {Math.round(row.p99_ms!)}</>}
         </span>
       </div>
       {row.p99_ms != null && (
@@ -380,7 +380,7 @@ function HealthyCard({ rules, latency }: { rules: GuardrailRuleHealth[]; latency
             {shown[0]}
             {names.length > 1 && (
               <span className="ml-1.5 text-[12px] font-normal text-ink-faint">
-                · {shown.slice(1).join(" · ")}{names.length > 4 ? ` · ${names.length - 4} more` : ""}
+                | {shown.slice(1).join(" | ")}{names.length > 4 ? ` | ${names.length - 4} more` : ""}
               </span>
             )}
           </span>

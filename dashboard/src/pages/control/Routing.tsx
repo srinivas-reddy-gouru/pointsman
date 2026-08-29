@@ -69,7 +69,7 @@ function GroupRow({ entry }: { entry: ConfigEntry }) {
         <div className="space-y-0.5">
           {g.candidates.map((c) => (
             <div key={`${c.provider}/${c.model}`} className="font-data text-xs text-ink-soft">
-              {c.provider} / {c.model}{c.weight != null && <span className="text-ink-faint"> · w{c.weight}</span>}
+              {c.provider} / {c.model}{c.weight != null && <span className="text-ink-faint"> | w{c.weight}</span>}
             </div>
           ))}
         </div>

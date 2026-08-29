@@ -3,7 +3,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   Area, AreaChart, CartesianGrid, Line, LineChart, ReferenceArea, ResponsiveContainer, XAxis, YAxis,
 } from "recharts";
-import { AlertTriangle, CircleDot, Hourglass, Info } from "lucide-react";
+import { AlertTriangle, CircleDot, CircleSlash, Hourglass, Info } from "lucide-react";
 import { Banner } from "@/components/observe/banners";
 import { ChartBoundary } from "@/components/ErrorBoundary";
 import { useAuth } from "@/auth/AuthContext";
@@ -57,7 +57,7 @@ export default function Convergence() {
   return (
     <div className="mx-auto max-w-[860px]">
       <div className="mb-1 flex items-center gap-1.5 text-[12.5px] text-ink-faint">
-        Observe <span aria-hidden>›</span> <span className="font-medium text-ink">Convergence</span>
+        Observe <span aria-hidden>/</span> <span className="font-medium text-ink">Convergence</span>
       </div>
       <div className="mb-1 flex items-baseline gap-2.5 flex-wrap">
         <h1 className="text-[23px] font-semibold tracking-tight text-ink">Convergence</h1>
@@ -208,7 +208,7 @@ function WorkloadCard({ w, granularity }: { w: Workload; granularity: "hour" | "
       <header className="mb-1 flex items-start justify-between gap-3">
         <span className="text-[14px] font-medium text-ink">{w.taskType}</span>
         <span className={cn("inline-flex flex-none items-center rounded-md px-2 py-0.5 text-[11.5px] font-medium", chip.cls)}
-          title={`share entropy ${w.entropyFirst.toFixed(2)} → ${w.entropyLast.toFixed(2)} · converged below ${CONVERGED_BELOW}, narrowing on a fall ≥ ${NARROWING_DROP}`}>
+          title={`share entropy ${w.entropyFirst.toFixed(2)} -> ${w.entropyLast.toFixed(2)} | converged below ${CONVERGED_BELOW}, narrowing on a fall >= ${NARROWING_DROP}`}>
           {chip.label}
         </span>
       </header>
@@ -241,7 +241,7 @@ function WorkloadCard({ w, granularity }: { w: Workload; granularity: "hour" | "
         ))}
       </div>
       <div className="mt-1 text-[11px] text-ink-faint">
-        share entropy {w.entropyFirst.toFixed(2)} → {w.entropyLast.toFixed(2)} (1.0 = evenly split, 0 = one arm)
+        share entropy {w.entropyFirst.toFixed(2)} -&gt; {w.entropyLast.toFixed(2)} (1.0 = evenly split, 0 = one arm)
       </div>
 
       <div className="mt-3.5 mb-0.5 text-[11px] tracking-[0.02em] text-ink-faint">
@@ -273,7 +273,7 @@ function WorkloadCard({ w, granularity }: { w: Workload; granularity: "hour" | "
       </ChartBoundary>
       {hasSettlingTail && (
         <div className="mt-1 flex items-start gap-1.5 text-[11px] leading-relaxed text-ink-faint">
-          <span aria-hidden>┊</span>
+          <span aria-hidden>|</span>
           <span>
             shaded tail = recent buckets still settling: more than {Math.round(SETTLING_ABOVE * 100)}%
             of rewards are pending (<span className="font-data">reward_at IS NULL</span>), so those
@@ -347,7 +347,7 @@ function Disclosures({ sampleRate, dropped }: { sampleRate: number; dropped: num
     <div className="mb-3 flex flex-wrap gap-2">
       {sampled && (
         <Banner tone="warn" icon={<CircleDot className="size-3.5" />}>
-          {Math.round(sampleRate * 100)}% sample · shares and counts are estimates
+          {Math.round(sampleRate * 100)}% sample | shares and counts are estimates
         </Banner>
       )}
       {dropped > 0 && (
@@ -366,7 +366,7 @@ function Disclosures({ sampleRate, dropped }: { sampleRate: number; dropped: num
 function EmptyState({ isOperator }: { isOperator: boolean }) {
   return (
     <div className="rounded-(--radius-card) border border-hairline bg-surface px-6 py-16 text-center">
-      <div aria-hidden className="text-[22px] text-ink-faint">∅</div>
+      <CircleSlash aria-hidden className="mx-auto size-5 text-ink-faint" />
       <h3 className="mt-2 text-lg font-semibold text-ink">Nothing to converge on yet</h3>
       <p className="mx-auto mt-1.5 max-w-md text-[13px] leading-relaxed text-ink-soft">
         {isOperator

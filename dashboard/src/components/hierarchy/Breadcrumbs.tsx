@@ -21,7 +21,7 @@ export function Breadcrumbs({ crumbs }: { crumbs: Crumb[] }) {
         const last = i === crumbs.length - 1;
         return (
           <span key={i} className="flex items-center gap-1.5">
-            {i > 0 && <span aria-hidden className="text-ink-faint/60">›</span>}
+            {i > 0 && <span aria-hidden className="text-ink-faint/60">/</span>}
             {c.to && !last ? (
               <Link to={c.to} className="rounded px-1 py-0.5 text-primary-deep hover:bg-primary-wash">{c.label}</Link>
             ) : (

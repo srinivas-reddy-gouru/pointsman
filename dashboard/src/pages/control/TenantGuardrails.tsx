@@ -181,9 +181,9 @@ function TenantCard({ r, onSave, saved }: {
       <div data-testid="floor" className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-data text-[11px] text-ink-faint">
         <span className="font-semibold uppercase tracking-[0.08em]">operator floor</span>
         <span>{r.global.enabled ? "on" : "off"}</span>
-        <span>· {r.global.mode}</span>
+        <span>| {r.global.mode}</span>
         {floorParams(r).map(([k, v]) => (
-          <span key={k}>· {k} {v}</span>
+          <span key={k}>| {k} {v}</span>
         ))}
       </div>
 
@@ -285,7 +285,7 @@ function CapInput({ label, value, ceiling, onCommit }: {
         onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()}
         className="h-7 w-24 font-data text-xs" aria-label={`${label} cap`} />
       {ceiling !== undefined && (
-        <span className="text-[10px] text-ink-faint">≤ {ceiling} (floor)</span>
+        <span className="text-[10px] text-ink-faint">&lt;= {ceiling} (floor)</span>
       )}
     </label>
   );
@@ -324,9 +324,9 @@ function floorParams(r: TenantRuleView): [string, string][] {
   const p = r.global.params;
   const out: [string, string][] = [];
   if (typeof p.max === "number") out.push(["max", String(p.max)]);
-  if (Array.isArray(p.models)) out.push(["models", p.models.length ? (p.models as string[]).join("·") : "all"]);
+  if (Array.isArray(p.models)) out.push(["models", p.models.length ? (p.models as string[]).join("|") : "all"]);
   if (typeof p.action === "string") out.push(["action", p.action]);
-  if (Array.isArray(p.types) && p.types.length) out.push(["pii", (p.types as string[]).join("·")]);
+  if (Array.isArray(p.types) && p.types.length) out.push(["pii", (p.types as string[]).join("|")]);
   return out;
 }
 

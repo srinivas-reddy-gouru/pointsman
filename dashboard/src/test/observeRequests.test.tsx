@@ -109,7 +109,7 @@ describe("the Requests page", () => {
     renderPage();
     const user = userEvent.setup();
     await user.click(await screen.findByText("mock-flaky"));
-    expect(await screen.findByText(/503 · all_allowed_models_unavailable/)).toBeInTheDocument();
+    expect(await screen.findByText(/503 \| all_allowed_models_unavailable/)).toBeInTheDocument();
     expect(screen.getByText("Requested model")).toBeInTheDocument();
     expect(screen.getByText("Latency", { selector: "dt" })).toBeInTheDocument();
     // no invented billed amounts on an error
