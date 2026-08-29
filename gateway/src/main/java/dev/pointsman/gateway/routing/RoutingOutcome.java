@@ -118,6 +118,21 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
          * captured and passed rather than looked up.
          */
         private volatile java.util.UUID servedProviderCredential;
+        /**
+         * The conversation this request belongs to, for session affinity - derived ONCE on the
+         * request thread at decision time and read back at the serve point.
+         *
+         * <p>Here rather than on the {@link RoutingOutcome} record for the reason the credential
+         * above is: that record travels to reward reporting, and a conversation key is not a fact
+         * about the arm's quality. And here rather than in MDC because the streaming serve point
+         * is a Reactor callback where the request-bound ThreadLocal is empty - re-deriving there
+         * would silently lose the caller's {@code X-Session-Id} and pin under a body-derived key
+         * instead, which is a bug that looks exactly like working.
+         *
+         * <p>One derivation per request, not one per call site: a writer and a reader deriving a
+         * key independently is how a pin quietly stops matching itself.
+         */
+        private volatile String conversationKey;
 
         /** Records the outcome of the (latest) routing decision for this request. */
         public void record(RoutingOutcome outcome) {
@@ -160,6 +175,16 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
         /** The member that served, or null. */
         public java.util.UUID servedProviderCredential() {
             return servedProviderCredential;
+        }
+
+        /** Records the conversation key for this request (null when unidentifiable). */
+        public void conversationKey(String key) {
+            this.conversationKey = key;
+        }
+
+        /** The conversation this request belongs to, or null. */
+        public String conversationKey() {
+            return conversationKey;
         }
     }
 }

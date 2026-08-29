@@ -98,7 +98,13 @@ public record RoutingProperties(
             /* R5: bandit-as-advisor — a weighted-random group opts into policy-derived weights
              * (posterior means) with a confidence gate and fail-static degradation to the
              * operator's static weights. Off (null/false) = exactly pre-R5 behavior. */
-            Boolean learnedWeights
+            Boolean learnedWeights,
+            /* Session affinity: keep a conversation on the provider it is already talking to, so
+             * the PROVIDER's prompt cache can hit. A WRAPPER around the strategy above, never a
+             * replacement for it - affinity answers "does this conversation already have a
+             * provider", the strategy answers "which one is best" - so it composes with every rung.
+             * Off (null/false) = exactly pre-affinity behaviour, byte for byte. */
+            Boolean sessionAffinity
     ) {
         /** Marks the canonical constructor for binding, since the convenience constructors below add more. */
         @ConstructorBinding
@@ -107,21 +113,31 @@ public record RoutingProperties(
 
         public ModelGroup(String strategy, List<Candidate> candidates, String downgradeTo,
                           String when, String description) {
-            this(strategy, candidates, downgradeTo, when, description, null);
+            this(strategy, candidates, downgradeTo, when, description, null, null);
+        }
+
+        /** Pre-affinity six-arg shape (R5 call sites): learned weights, no affinity. */
+        public ModelGroup(String strategy, List<Candidate> candidates, String downgradeTo,
+                          String when, String description, Boolean learnedWeights) {
+            this(strategy, candidates, downgradeTo, when, description, learnedWeights, null);
         }
 
         /** Convenience for tests / simple groups with no tier-downgrade chain or conditional/semantic fields. */
         public ModelGroup(String strategy, List<Candidate> candidates) {
-            this(strategy, candidates, null, null, null, null);
+            this(strategy, candidates, null, null, null, null, null);
         }
 
         /** Convenience for tests / configs with a downgrade-to chain but no when/description. */
         public ModelGroup(String strategy, List<Candidate> candidates, String downgradeTo) {
-            this(strategy, candidates, downgradeTo, null, null, null);
+            this(strategy, candidates, downgradeTo, null, null, null, null);
         }
 
         public boolean learnedWeightsEnabled() {
             return Boolean.TRUE.equals(learnedWeights);
+        }
+
+        public boolean sessionAffinityEnabled() {
+            return Boolean.TRUE.equals(sessionAffinity);
         }
     }
 

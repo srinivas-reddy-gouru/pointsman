@@ -83,6 +83,9 @@ public class ModelRouter {
      *  set by the controller on the request thread, read here at strategy-select time - which
      *  runs on the request thread for both serve paths - cleared by RequestCorrelationFilter). */
     public static final String TASK_TYPE = "pointsman-task-type";
+    /** The caller-declared {@code X-Session-Id}, riding MDC to strategy-select exactly as
+     *  TASK_TYPE and INCLUDE_REASONING do. Read on the REQUEST thread only. */
+    public static final String SESSION_ID = "pointsman-session-id";
 
     /**
      * Arc G: the OUTBOUND provider credential selected for the attempt in flight. It rides MDC for
@@ -109,6 +112,11 @@ public class ModelRouter {
      *  the same setter pattern as the other optional collaborators, so every pre-pool fixture that
      *  constructs this router keeps working and keeps cooling deployments. */
     private ProviderCredentialPool credentialPool = ProviderCredentialPool.deploymentOnly();
+
+    /** Conversation-to-provider memory. Advisory and fail-open: a unit fixture that never sets one
+     *  gets a live instance whose map simply stays empty, and every group defaults to affinity off,
+     *  so the absence is indistinguishable from the pre-affinity router. */
+    private SessionAffinity sessionAffinity = new SessionAffinity();
     private final SemanticGroupRouter     semanticGroupRouter;   // null when no groups have descriptions
     /** R2 propensity log (nullable in unit fixtures): non-bandit decisions log here; the bandit
      *  logs its own (it alone holds the exact posterior snapshot it sampled from). */
@@ -297,7 +305,7 @@ public class ModelRouter {
                 fallbackLadder.start(decision.candidate(), group.candidates().isEmpty()
                         ? group : new ResolvedGroup(group.name(), routed.candidates(),
                                 group.strategyName(), group.downgradeTo(), group.description(),
-                                group.learnedWeights()),
+                                group.learnedWeights(), group.sessionAffinity()),
                         pipeline, dirs);
         outcome.ladder(ladder);
         RouteCandidate candidate = decision.candidate();
@@ -382,6 +390,13 @@ public class ModelRouter {
                         healthRegistry.recordOutbound(candidate.providerName(),
                                 ProviderCredentialPool.tallyKey(selectedCredential(candidate)),
                                 response.usage().promptTokens(), response.usage().completionTokens());
+                    }
+                    // Session affinity: remember the provider that ACTUALLY served, never the one
+                    // decided. If the ladder fell over, the warm prefix is on the sibling - pinning
+                    // the arm that just failed would send the next turn to a cold cache behind a
+                    // fresh cooldown. Same rule as the reward's serving-arm attribution below.
+                    if (group.sessionAffinity()) {
+                        sessionAffinity.pin(outcome.conversationKey(), candidate.providerName());
                     }
                     // Reward-attribution invariant: the reward lands on the arm that ACTUALLY served.
                     // RT-3 (REQ-S7-04): re-base the reward cost-baseline to the SERVING rung's candidates.
@@ -682,6 +697,12 @@ public class ModelRouter {
                             outcome.record(decided.withArm(attempt.id(),           // RT-3 (REQ-S7-04)
                                     ladder.servingRungCandidateIds(attempt.id())));
                         }
+                        // Affinity's streaming half. The key is READ off the Capture, never
+                        // re-derived: this lambda runs on a Reactor thread where MDC is empty, so a
+                        // fresh derivation would silently lose the caller's session id and pin
+                        // under a body-derived key instead. Null (affinity off, or an
+                        // unidentifiable request) is a no-op inside pin().
+                        sessionAffinity.pin(outcome.conversationKey(), attempt.providerName());
                         budgetAttempt.markServingDeferred();
                     }
                 })
@@ -853,7 +874,7 @@ public class ModelRouter {
             Advised advised = advise(group, request, selectable);
             List<RouteCandidate> candidates = advised.candidates();
             RoutingDecision decision = withAdvisedProvenance(
-                    decide(request, group, candidates), advised);
+                    decide(request, group, candidates, outcome), advised);
             RoutingOutcome decided = RoutingOutcome.from(decision, System.currentTimeMillis(),
                     candidates.stream().map(RouteCandidate::id).toList());
             outcome.record(decided);
@@ -933,6 +954,11 @@ public class ModelRouter {
     @org.springframework.beans.factory.annotation.Autowired
     void setProviderCredentialPool(ProviderCredentialPool pool) {
         this.credentialPool = pool;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setSessionAffinity(SessionAffinity affinity) {
+        this.sessionAffinity = affinity;
     }
 
     /**
@@ -1022,7 +1048,8 @@ public class ModelRouter {
      * candidate from that family survived the filters, prefer it so the request stays in-family. Otherwise
      * the tier's configured strategy decides.
      */
-    private RoutingDecision decide(ChatCompletionRequest request, ResolvedGroup group, List<RouteCandidate> candidates) {
+    private RoutingDecision decide(ChatCompletionRequest request, ResolvedGroup group,
+                                   List<RouteCandidate> candidates, RoutingOutcome.Capture outcome) {
         String preferred = MDC.get(PREFERRED_PROVIDER);
         if (preferred != null && !preferred.isBlank()) {
             RouteCandidate match = candidates.stream()
@@ -1032,10 +1059,47 @@ public class ModelRouter {
                 return RoutingDecision.of(match, "family-preference");
             }
         }
+        // Session affinity, the WRAPPER: it does not choose between candidates, it decides whether
+        // the strategy runs at all. A conversation already talking to a provider stays there so the
+        // PROVIDER's prompt cache hits; anything else falls through to the configured rung, which
+        // is why affinity composes with every one of them rather than being another rung itself.
+        //
+        // The pin is consulted against `candidates`, which the filter chain has ALREADY narrowed.
+        // That is the whole safety argument: a pinned provider that is cooled, breaker-open,
+        // capability-filtered or over its model-keyed rule is simply not in this list, so affinity
+        // cannot resurrect it. Affinity never asks about availability because it never can.
+        if (group.sessionAffinity()) {
+            String key = sessionAffinity.keyFor(request, currentTenant(), MDC.get(SESSION_ID));
+            if (outcome != null) {
+                outcome.conversationKey(key);   // derived once, here, on the request thread
+            }
+            String pinned = sessionAffinity.pinnedProvider(key);
+            if (pinned != null) {
+                RouteCandidate kept = candidates.stream()
+                        .filter(c -> pinned.equals(c.providerName()))
+                        .findFirst().orElse(null);
+                if (kept != null) {
+                    meters.counter("pointsman.affinity.kept", "group", group.name()).increment();
+                    // Labelled like family-preference, and for the same reason: a decision the
+                    // strategy did not make must not masquerade as one it did. The label keeps it
+                    // out of the learning branch in logDecision, out of RoutingOutcome's
+                    // reward-correlatable set, and on the deterministic 1.0 propensity branch.
+                    return RoutingDecision.of(kept, AFFINITY_STRATEGY);
+                }
+                meters.counter("pointsman.affinity.yielded", "group", group.name()).increment();
+            }
+        }
         return strategyRegistry.get(group.strategyName())
                 .select(RoutingContext.of(request.model(), currentTenant(), request.messages(),
                         MDC.get(TASK_TYPE)), candidates);
     }
+
+    /** The label a pinned decision carries. Not a registered strategy and deliberately not in the
+     *  {@code RoutingStrategies} vocabulary: that set validates what an operator may CONFIGURE, and
+     *  affinity is a per-group boolean rather than a rung anyone can name. */
+    static final String AFFINITY_STRATEGY = "session-affinity";
+
+
 
     /**
      * Resolves any requested model to a routable candidate set.

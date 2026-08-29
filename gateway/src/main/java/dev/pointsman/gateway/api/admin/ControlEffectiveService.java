@@ -51,7 +51,8 @@ public class ControlEffectiveService {
                            @JsonProperty("downgrade_to") String downgradeTo,
                            String when,
                            String description,
-                           @JsonProperty("learned_weights") Boolean learnedWeights) { }
+                           @JsonProperty("learned_weights") Boolean learnedWeights,
+                           @JsonProperty("session_affinity") Boolean sessionAffinity) { }
 
     public record CandidateDto(String provider, String model, Integer weight) { }
 
@@ -147,7 +148,7 @@ public class ControlEffectiveService {
         List<CandidateDto> candidates = g.candidates() == null ? List.of()
                 : g.candidates().stream().map(c -> new CandidateDto(c.provider(), c.model(), c.weight())).toList();
         return new GroupDto(g.strategy(), candidates, g.downgradeTo(), g.when(), g.description(),
-                g.learnedWeights());
+                g.learnedWeights(), g.sessionAffinity());
     }
 
     // ── guardrails ─────────────────────────────────────────────────────────────

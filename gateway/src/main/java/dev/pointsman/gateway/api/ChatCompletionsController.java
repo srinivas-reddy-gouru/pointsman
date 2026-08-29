@@ -379,6 +379,14 @@ public class ChatCompletionsController {
             MDC.put(ModelRouter.INCLUDE_REASONING, "true");
         }
 
+        // X-Session-Id also rides MDC to strategy-select, for session affinity: a declared session
+        // IS the conversation, and it beats the body-derived identity because it stays stable
+        // across an edited or branched history. Absent is the common case (the OpenAI wire has no
+        // session concept), and affinity then identifies the conversation from the body instead.
+        if (sessionHeader != null && !sessionHeader.isBlank()) {
+            MDC.put(ModelRouter.SESSION_ID, sessionHeader);
+        }
+
         // X-Task-Type: validated at the door (unknown values 400 with the menu), then rides MDC
         // to strategy-select like INCLUDE_REASONING. Absent = the classifier decides, as today.
         String taskTypeHint = dev.pointsman.gateway.routing.bandit.TaskTypeClassifier.parseHint(taskTypeHeader);

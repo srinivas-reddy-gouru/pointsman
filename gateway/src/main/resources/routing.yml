@@ -154,9 +154,40 @@ pointsman:
     # default-tier: economy          # COST mode tier (also used for unknown model entry)
     # balanced-tier: chat-smart      # BALANCED mode tier
     # quality-tier: frontier         # QUALITY mode tier
+    # ── Session affinity (per group) ──────────────────────────────────────────
+    #
+    # session-affinity: true keeps a multi-turn conversation on the provider it is already talking
+    # to, so the PROVIDER's prompt cache can hit. Every major vendor bills a cached prefix at a
+    # fraction of input (the registry models this: cache-read-per-1k / cache-write-per-1k), but the
+    # cache only pays when consecutive turns reach the same provider. Without affinity a
+    # conversation re-rolls its provider every turn and the prefix is cold every time.
+    #
+    # It is a WRAPPER, not a strategy: it decides whether the strategy below runs at all, so it
+    # composes with every rung - affinity + bandit, affinity + latency, affinity + cost. It never
+    # appears in `strategy:`.
+    #
+    # What breaks a pin, in order of certainty:
+    #   - the pinned provider is not a candidate any more (cooled, breaker open, capability- or
+    #     window-filtered, over its model-keyed rule). Affinity YIELDS. Non-negotiable: affinity
+    #     reads the ALREADY-FILTERED candidate set and can never resurrect an excluded provider.
+    #   - the pin is older than 5 minutes of inactivity. That is the provider cache's own expiry;
+    #     past it the pin points at a cold prefix and buys nothing.
+    #   - nothing else. A pinned conversation does NOT move to an arm the strategy would now prefer.
+    #     Cost, stated plainly: a bandit that has learned a better arm will not use it for a pinned
+    #     conversation until the pin lapses. That is the trade this feature is.
+    #
+    # Identification, in order: X-Session-Id when the caller sends one, else the conversation's
+    # OPENING user turn plus its system prompt (both tenant-scoped). A single-turn request has
+    # neither a prior turn nor a pin, so it falls straight through to the strategy - the common
+    # case, deliberately not an error path.
+    #
+    # A pinned request does not teach the bandit: the sampler never ran, so there is no sampled arm
+    # and no reward to correlate. See docs/findings.md.
+    #
     # groups:
     #   chat-smart:                      # callers send model: "chat-smart"
-    #     strategy: weighted-random      # ← switch to "bandit" to opt into adaptive routing
+    #     strategy: weighted-random      # <- switch to "bandit" to opt into adaptive routing
+    #     session-affinity: true         # <- and keep each conversation on one provider
     #     candidates:
     #       - { provider: openai,    model: gpt-4o-mini,      weight: 7 }
     #       - { provider: anthropic, model: claude-haiku-4-5, weight: 3 }

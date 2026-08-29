@@ -52,11 +52,17 @@ public class CandidateResolver {
             String strategyName,
             String downgradeTo,
             String description,
-            boolean learnedWeights   // R5: bandit-as-advisor flag, rides from the group config
+            boolean learnedWeights,  // R5: bandit-as-advisor flag, rides from the group config
+            boolean sessionAffinity  // keep a conversation on its provider; rides the same way
     ) {
         public ResolvedGroup(String name, List<RouteCandidate> candidates, String strategyName,
                              String downgradeTo, String description) {
-            this(name, candidates, strategyName, downgradeTo, description, false);
+            this(name, candidates, strategyName, downgradeTo, description, false, false);
+        }
+
+        public ResolvedGroup(String name, List<RouteCandidate> candidates, String strategyName,
+                             String downgradeTo, String description, boolean learnedWeights) {
+            this(name, candidates, strategyName, downgradeTo, description, learnedWeights, false);
         }
     }
 
@@ -128,6 +134,7 @@ public class CandidateResolver {
                 .map(c -> RouteCandidate.of(c.provider(), c.model(), c.weight() == null ? 1 : c.weight()))
                 .toList();
         return Optional.of(new ResolvedGroup(requestedModel, candidates, group.strategy(),
-                group.downgradeTo(), group.description(), group.learnedWeightsEnabled()));
+                group.downgradeTo(), group.description(), group.learnedWeightsEnabled(),
+                group.sessionAffinityEnabled()));
     }
 }
