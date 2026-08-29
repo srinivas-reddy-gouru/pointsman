@@ -83,6 +83,21 @@ describe("the Import wizard", () => {
     expect(screen.getByTestId("plan-row-error")).toHaveTextContent("error");
   });
 
+  it("states its scope up front: registry only, never deletes, all-or-nothing", async () => {
+    // Validated against the backend contract rather than against the page's own history:
+    // RegistryImportService.ImportDocument is {providers, models} and nothing else, apply() is
+    // atomic, and no writer in it deletes. Operators arrive here expecting a general bulk-import
+    // door (users, keys), and finding out otherwise by writing a rejected file is a bad way to
+    // learn it.
+    renderWizard();
+    const scope = await screen.findByTestId("import-scope");
+    expect(scope).toHaveTextContent(/Covers providers and models/i);
+    expect(scope).toHaveTextContent(/Does not cover organizations, apps, users or API keys/i);
+    expect(scope).toHaveTextContent(/Never deletes/i);
+    expect(scope).toHaveTextContent(/All or nothing/i);
+    expect(scope).toHaveTextContent(/credential_ref: env:/);
+  });
+
   it("M-APPLY-OPEN's target: Apply is DISABLED whenever the plan has errors", async () => {
     fetchMock.mockResolvedValueOnce(json(200, LIVE_PLAN));
     renderWizard();

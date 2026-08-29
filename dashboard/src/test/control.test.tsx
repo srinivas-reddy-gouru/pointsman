@@ -184,17 +184,55 @@ describe("NO-LYING-CONTROLS (the phase's load-bearing pin)", () => {
 });
 
 describe("the four pages", () => {
-  it("Routing: the groups table renders strategy, weighted candidates, and the when expression", async () => {
+  it("Routing: a group renders its strategy, its condition, and each candidate's SHARE", async () => {
     renderPage(ControlRouting);
     expect(await screen.findByText("chat-smart")).toBeInTheDocument();
     expect(screen.getByText(/openai \/ gpt-4o-mini/)).toBeInTheDocument();
-    expect(screen.getByText(/w7/)).toBeInTheDocument();
     expect(screen.getByText("#headers['X-Priority'] == 'high'")).toBeInTheDocument();
+    // "w7" was the old render and it is not readable: a weight only means something against its
+    // siblings. 7 and 3 are 70% and 30%.
+    expect(screen.getByText("~70% of traffic")).toBeInTheDocument();
+    expect(screen.getByText("~30% of traffic")).toBeInTheDocument();
   });
 
-  it("Routing: the legacy entries carry the cold-boot honesty description", async () => {
+  it("Routing: the four stages are named in execution order", async () => {
+    // The page's whole premise: an operator arrives asking what happens to a request, not what a
+    // config key is set to. If the stages stop being the spine, this page is a config dump again.
     renderPage(ControlRouting);
     await screen.findByText("chat-smart");
+    for (const [n, title] of [[1, "Resolve the name"], [2, "Assemble the candidates"],
+                              [3, "Choose one"], [4, "Recover from a failure"]] as const) {
+      expect(within(screen.getByTestId(`routing-stage-${n}`)).getByText(title)).toBeInTheDocument();
+    }
+  });
+
+  it("Routing: the active strategy is explained, and the alternatives are reachable", async () => {
+    renderPage(ControlRouting);
+    await screen.findByText("chat-smart");
+    // The bare name was the whole disclosure before; now it comes with what it does.
+    expect(screen.getByText(/weight 7 takes about 7x the traffic/i)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /all 10 strategies/i }));
+    expect(screen.getByText("bandit")).toBeInTheDocument();
+    expect(screen.getByText(/Thompson sampling over per-arm Beta posteriors/i)).toBeInTheDocument();
+  });
+
+  it("Routing: the fallback ladder names its rungs, not just a retry count", async () => {
+    renderPage(ControlRouting);
+    await screen.findByText("chat-smart");
+    expect(screen.getByText("The declared fallback_model chain")).toBeInTheDocument();
+    expect(screen.getByText("One tier down")).toBeInTheDocument();
+  });
+
+  it("Routing: cold-boot seed patterns are separated from live config, and say so", async () => {
+    // The honesty fix: these two keys read exactly like live routing rules and are ignored on
+    // every request. Beside live values they were one more grey line; here they are labelled.
+    renderPage(ControlRouting);
+    await screen.findByText("chat-smart");
+    const fold = screen.getByTestId("routing-seed-only");
+    expect(within(fold).getByText(/not live routing/)).toBeInTheDocument();
+    expect(within(fold).getByText(/ignored on every request afterwards/i)).toBeInTheDocument();
+
+    await userEvent.click(within(fold).getByRole("button"));
     expect(screen.getByText(/cold-boot seed patterns - not live routing/)).toBeInTheDocument();
   });
 

@@ -108,8 +108,8 @@ export default function Import() {
         <div className="flex items-end justify-between pb-2 pt-9">
           <div>
             <h1 className="text-[26px] font-semibold tracking-[-0.02em] text-ink">Import</h1>
-            <p className="mt-1 text-[13.5px] text-ink-soft">
-              A whole registry from one file - reviewed line by line before anything applies.
+            <p className="mt-1 max-w-[62ch] text-[13.5px] text-ink-soft">
+              Providers and models from one file - reviewed line by line before anything applies.
             </p>
           </div>
           <div className="flex gap-2.5">
@@ -224,7 +224,7 @@ function StepProvide({ raw, setRaw, error, busy, onFile, onCheck, fileRef }: {
   return (
     <div className="rounded-[14px] border border-hairline bg-white/70 p-6 shadow-(--shadow-card) backdrop-blur-lg">
       <div className="flex items-center justify-between">
-        <p className="text-sm text-ink-soft">
+        <p className="max-w-[58ch] text-sm text-ink-soft">
           Upload a config file or paste it below - JSON or YAML, the API's own shapes.
         </p>
         <GlassButton onClick={() => fileRef.current?.click()}>Choose file...</GlassButton>
@@ -235,6 +235,34 @@ function StepProvide({ raw, setRaw, error, busy, onFile, onCheck, fileRef }: {
             if (f) onFile(f.name, await f.text());
           }} />
       </div>
+      <ul data-testid="import-scope" className="mt-3 space-y-1 text-[12px] leading-relaxed text-ink-soft">
+        <li>
+          <b className="font-medium text-ink">Covers providers and models</b> - the registry the
+          router picks from. Two top-level keys, <code className="font-data">providers</code> and{" "}
+          <code className="font-data">models</code>.
+        </li>
+        <li>
+          <b className="font-medium text-ink">Does not cover organizations, apps, users or API
+          keys.</b> Those are created under Admin and Connect, one at a time; there is no bulk
+          import for them.
+        </li>
+        <li>
+          <b className="font-medium text-ink">Never deletes.</b> An import creates and updates. A
+          row absent from your file is left exactly as it is, so this file is not a desired-state
+          declaration and pruning is always a deliberate act elsewhere.
+        </li>
+        <li>
+          <b className="font-medium text-ink">All or nothing.</b> One error entry and the whole
+          import applies nothing - you get the plan back to fix, with the registry untouched.
+        </li>
+        <li>
+          <b className="font-medium text-ink">Secrets are references, never values.</b>{" "}
+          <code className="font-data">credential_ref: env:YOUR_VAR</code>. An export redacts header
+          values for the same reason, so an exported file that carried one cannot be re-imported
+          without re-entering it.
+        </li>
+      </ul>
+
       <textarea
         value={raw}
         onChange={(e) => setRaw(e.target.value)}
