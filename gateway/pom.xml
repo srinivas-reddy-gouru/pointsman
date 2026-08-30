@@ -433,6 +433,18 @@
              anyone has observed. -->
         <profile>
             <id>cluster</id>
+            <properties>
+                <!-- THE CLUSTER TIER'S OWN EXPECTED COUNT, not a disabled guard.
+                     The skip-guard runs in the test phase on every invocation and compares against
+                     the FULL estate's baseline, so the first CI run of this profile refused with
+                     "2 tests ran, expected 2161" - a correct guard applied to the wrong tier.
+                     Disabling it here would have been the easy fix and the wrong one: this profile
+                     sets failIfNoTests=false, so a mistyped tag runs ZERO tests and passes
+                     silently, which is exactly the green-that-isn't the guard exists to catch.
+                     So the tier gets its own number instead. Update it when a cluster test is
+                     added, in the commit that adds it - same discipline as the estate baseline. -->
+                <estate.expected-tests>2</estate.expected-tests>
+            </properties>
             <build>
                 <plugins>
                     <plugin>
