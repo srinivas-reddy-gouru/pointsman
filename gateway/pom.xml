@@ -342,7 +342,7 @@
                          already at fifteen - and on macOS they cannot pass at all, because Redis
                          Cluster advertises container IPs that a host-run client cannot reach.
                          They belong at the push boundary on Linux, not in every local run. -->
-                    <excludedGroups>hardening,cluster</excludedGroups>
+                    <excludedGroups>hardening,cluster,measurement</excludedGroups>
                     <!-- Class-level parallelism seam (see the surefire.forkCount property for
                          the measurement that keeps the default at 1). N persistent JVMs,
                          classes distributed; context caches and Testcontainers are per-JVM.
@@ -431,6 +431,31 @@
              So this profile exists to be run in Linux CI. Until it does, the claim that this
              gateway can talk to a Redis Cluster is a design that compiles rather than a behaviour
              anyone has observed. -->
+        <!-- Measurements: not tests. They assert nothing and print numbers a ruling needs.
+             Excluded from the estate because a throughput assertion on shared hardware is a
+             flake, and because the answer is wanted for a decision rather than as a gate.
+             Usage: ./mvnw test -Pmeasurement -->
+        <profile>
+            <id>measurement</id>
+            <properties>
+                <estate.expected-tests>0</estate.expected-tests>
+            </properties>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <argLine>--add-opens java.base/java.lang=ALL-UNNAMED</argLine>
+                            <excludedGroups combine.self="override"></excludedGroups>
+                            <groups>measurement</groups>
+                            <failIfNoTests>false</failIfNoTests>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+
         <profile>
             <id>cluster</id>
             <properties>
