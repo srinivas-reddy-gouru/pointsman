@@ -30,8 +30,20 @@ public class RegistryChangedListener {
             @Qualifier("cacheConnectionFactory") LettuceConnectionFactory cacheConnectionFactory,
             ModelRegistry registry) {
 
-        RedisMessageListenerContainer container = new RedisMessageListenerContainer();
+        RedisMessageListenerContainer container = new RedisMessageListenerContainer() {
+            /** RedisMessageListenerContainer exposes no setAutoStartup, so the SmartLifecycle
+             *  default is overridden here. */
+            @Override
+            public boolean isAutoStartup() {
+                return false;
+            }
+        };
         container.setConnectionFactory(cacheConnectionFactory);
+        // NOT auto-started: RedisSubscriptionSupervisor owns starting this, in the background and
+        // with retries. Auto-start throws out of the Spring lifecycle when Redis is unreachable,
+        // which fails the whole context - so a Redis that was slow or restarting at boot stopped
+        // the gateway from coming up at all. A missing registry change channel is a
+        // staleness problem, not a reason to refuse to serve.
         container.addMessageListener(
                 (message, pattern) -> {
                     String version = new String(message.getBody(), StandardCharsets.UTF_8);
