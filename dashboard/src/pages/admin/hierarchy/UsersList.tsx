@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, KeyRound, Plus } from "lucide-react";
+import { ChevronRight, KeyRound, Plus, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -11,6 +11,7 @@ import { CountCell, EditLimitsButton, LimitCell, NameCell, RollupFreshness, Stat
 import { LimitsEditor } from "@/components/control/LimitsEditor";
 import { useAuth } from "@/auth/AuthContext";
 import { hierarchy, type UserRow } from "@/lib/hierarchy";
+import { AddTeamDialog } from "@/components/hierarchy/AddTeamDialog";
 
 /**
  * Admin › … › Users — the users under one app (drill level 3, the tier 1b adds). Same scale-ready
@@ -28,6 +29,7 @@ export default function UsersList() {
   const [sort, setSort] = useState("");
   const [page, setPage] = useState(0);
   const [creating, setCreating] = useState(false);
+  const [addingTeam, setAddingTeam] = useState(false);
   const [editing, setEditing] = useState<UserRow | null>(null);
 
   const isGlobalAdmin = me?.role === "ADMIN";
@@ -76,6 +78,9 @@ export default function UsersList() {
               <KeyRound aria-hidden /> Standalone keys
             </Link>
           </Button>
+          <Button variant="outline" onClick={() => setAddingTeam(true)}>
+            <Users aria-hidden /> Add a team
+          </Button>
           <Button onClick={() => setCreating(true)}><Plus aria-hidden /> New user</Button>
         </div>
       </div>
@@ -103,6 +108,10 @@ export default function UsersList() {
 
       <CreateUserDialog open={creating} onOpenChange={setCreating} appId={appId}
         onCreated={() => { qc.invalidateQueries({ queryKey: ["hier-users", appId] }); setCreating(false); }} />
+
+      <AddTeamDialog open={addingTeam} onOpenChange={setAddingTeam} appId={appId} appName={appName}
+        existing={q.data?.items ?? []}
+        onDone={() => qc.invalidateQueries({ queryKey: ["hier-users", appId] })} />
 
       {editing && (
         <LimitsEditor level="user" id={editing.id} name={editing.email ?? "(service account)"}
