@@ -234,21 +234,19 @@ pointsman:
       host: ${REDIS_CACHE_HOST:localhost}
       port: ${REDIS_CACHE_PORT:6379}
       password: ${REDIS_CACHE_PASSWORD:}
-      # UNRESOLVED, and deliberately left at Lettuce's default of 60 SECONDS for now.
+      # REINSTATED, once the thing that made it unsafe was fixed rather than worked around.
       #
-      # This endpoint does not only serve request-path reads. It also backs two long-lived
-      # pub/sub listener containers (identity invalidation, registry changes), and a
-      # subscription's startup is a different latency profile from a GET: TCP connect, auth
-      # and SUBSCRIBE against a Redis under load do not finish in single-digit milliseconds.
-      # A 250ms budget here made RedisMessageListenerContainer fail to START, which takes the
-      # whole application context down - turning a slow Redis at boot from a degraded start
-      # into no start at all. That is a worse failure than the one the budget was added to fix.
+      # The first attempt at this number took the gateway down at boot: this endpoint also
+      # backs two long-lived pub/sub listener containers, a subscription's startup is nothing
+      # like a request-path GET, and RedisMessageListenerContainer failing to start fails the
+      # whole Spring context. The budget did not create that - a Redis restart overlapping a
+      # gateway restart always would have - it just made it reproducible.
       #
-      # So the request-path hazard on this endpoint (the identity L2 lookup) is still open.
-      # Fixing it needs a decision this file cannot make: split the number, give the pub/sub
-      # containers their own factory, or make those containers tolerate a failed start and
-      # recover in the background. See docs/project/design/multi-instance-and-redis.md.
-      # command-timeout-ms: ${REDIS_CACHE_COMMAND_TIMEOUT_MS:250}
+      # RedisSubscriptionSupervisor now starts those subscriptions in the background and
+      # retries with jitter, so an unreachable Redis degrades the gateway (caches hold stale
+      # entries until TTL) instead of stopping it. M-BOOT-WITHOUT-REDIS pins that, and it runs
+      # with THIS number in force rather than by relaxing it.
+      command-timeout-ms: ${REDIS_CACHE_COMMAND_TIMEOUT_MS:250}
     counter:
       host: ${REDIS_COUNTER_HOST:localhost}
       port: ${REDIS_COUNTER_PORT:6379}

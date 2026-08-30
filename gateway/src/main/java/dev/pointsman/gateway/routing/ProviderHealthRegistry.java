@@ -43,6 +43,8 @@ public class ProviderHealthRegistry {
 
     private final Map<String, ProviderRateLimit> limits;
     private final org.springframework.data.redis.core.StringRedisTemplate redis;
+    /** Shared with every other counter-store consumer - the breaker is about the store. */
+    private final dev.pointsman.gateway.redis.RedisBreaker breaker;
 
     /** The shared-store script, loaded once. Null until first use, and null forever if Redis is absent. */
     private volatile org.springframework.data.redis.core.script.RedisScript<Long> tallyScript;
@@ -79,8 +81,16 @@ public class ProviderHealthRegistry {
     /** Test seam: an explicit template, so a test can hand two registries the same Redis. */
     public ProviderHealthRegistry(RoutingProperties props,
                                   java.util.Optional<org.springframework.data.redis.core.StringRedisTemplate> redis) {
+        this(props, redis, new dev.pointsman.gateway.redis.RedisBreaker());
+    }
+
+    /** Test seam with an explicit breaker, for tests that are about the circuit. */
+    public ProviderHealthRegistry(RoutingProperties props,
+                                  java.util.Optional<org.springframework.data.redis.core.StringRedisTemplate> redis,
+                                  dev.pointsman.gateway.redis.RedisBreaker breaker) {
         this.limits = props.providerLimits();
         this.redis = redis.orElse(null);
+        this.breaker = breaker;
     }
 
     /**
@@ -105,8 +115,10 @@ public class ProviderHealthRegistry {
             RoutingProperties props,
             @org.springframework.beans.factory.annotation.Qualifier("counterConnectionFactory")
             org.springframework.beans.factory.ObjectProvider<
-                    org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory> counterFactory) {
+                    org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory> counterFactory,
+            dev.pointsman.gateway.redis.RedisBreaker breaker) {
         this.limits = props.providerLimits();
+        this.breaker = breaker;
         org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory factory =
                 counterFactory.getIfAvailable();
         if (factory == null) {
@@ -183,10 +195,11 @@ public class ProviderHealthRegistry {
                 tallyScript = org.springframework.data.redis.core.script.RedisScript.of(
                         new org.springframework.core.io.ClassPathResource("lua/provider_tally.lua"), Long.class);
             }
-            redis.execute(tallyScript, List.of(tokKey(subject), reqKey(subject)),
+            breaker.call("tally-write", () -> redis.execute(tallyScript,
+                    List.of(tokKey(subject), reqKey(subject)),
                     Long.toString(bucket), Long.toString(tokens),
                     Long.toString((WINDOW_SECONDS + 5) * 1000L),
-                    Long.toString(bucket - WINDOW_SECONDS));
+                    Long.toString(bucket - WINDOW_SECONDS)));
             // Our own write is immediately visible to our own reads; other instances see it within
             // the cache TTL. Evicting here is what keeps read-after-write exact on this instance.
             readCache.remove(tokKey(subject));
@@ -323,7 +336,8 @@ public class ProviderHealthRegistry {
             return cached[0];
         }
         try {
-            Map<Object, Object> raw = redis.opsForHash().entries(redisKey);
+            Map<Object, Object> raw =
+                    breaker.call("tally-read", () -> redis.opsForHash().entries(redisKey));
             long cutoff = epochSecond() - WINDOW_SECONDS;
             long sum = 0;
             for (Map.Entry<Object, Object> e : raw.entrySet()) {

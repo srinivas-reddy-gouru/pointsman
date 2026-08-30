@@ -59,6 +59,9 @@ public class CooldownCache {
     private static final long DEFAULT_JITTER_MS = 2_000;
 
     private final StringRedisTemplate redis;
+    /** Shared with every other counter-store consumer: the breaker is about the STORE's
+     *  health, not about one caller's luck with it. */
+    private final dev.pointsman.gateway.redis.RedisBreaker breaker;
     private final int cooldownSeconds;
     private final long cooldownJitterMs;   // NEW-2 (b): spread the local-fallback re-probe window
     private final java.time.Clock clock;
@@ -81,6 +84,15 @@ public class CooldownCache {
      *  deliberately dead one, which is how the jitter's herd-spreading is proved. */
     public CooldownCache(Optional<StringRedisTemplate> redis, int cooldownSeconds,
                          long cooldownJitterMs, java.time.Clock clock) {
+        this(redis, cooldownSeconds, cooldownJitterMs, clock,
+                new dev.pointsman.gateway.redis.RedisBreaker());
+    }
+
+    /** Test seam with an explicit breaker, for tests that are about the circuit. */
+    public CooldownCache(Optional<StringRedisTemplate> redis, int cooldownSeconds,
+                         long cooldownJitterMs, java.time.Clock clock,
+                         dev.pointsman.gateway.redis.RedisBreaker breaker) {
+        this.breaker          = breaker;
         this.redis            = redis.orElse(null);
         this.cooldownSeconds  = cooldownSeconds;
         this.cooldownJitterMs = cooldownJitterMs;
@@ -112,10 +124,12 @@ public class CooldownCache {
                     org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory> counterFactory,
             @Value("${pointsman.routing.cooldown-seconds:5}") int cooldownSeconds,
             @Value("${pointsman.routing.cooldown-jitter-ms:2000}") long cooldownJitterMs,
-            java.time.Clock clock) {
+            java.time.Clock clock,
+            dev.pointsman.gateway.redis.RedisBreaker breaker) {
         this.cooldownSeconds  = cooldownSeconds;
         this.cooldownJitterMs = cooldownJitterMs;
         this.clock            = clock;
+        this.breaker          = breaker;
         var factory = counterFactory.getIfAvailable();
         if (factory == null) {
             this.redis = null;
@@ -142,8 +156,11 @@ public class CooldownCache {
     public void cooldown(String deploymentId) {
         if (redis != null) {
             try {
-                redis.opsForValue().set(
-                        KEY_PREFIX + deploymentId, "1", Duration.ofSeconds(cooldownSeconds));
+                breaker.call("cooldown-set", () -> {
+                    redis.opsForValue().set(
+                            KEY_PREFIX + deploymentId, "1", Duration.ofSeconds(cooldownSeconds));
+                    return null;
+                });
                 log.info("[cooldown] {} → cooling for {}s (Redis)", deploymentId, cooldownSeconds);
                 return;
             } catch (Exception ex) {
@@ -176,7 +193,8 @@ public class CooldownCache {
     public boolean isOnCooldown(String deploymentId) {
         if (redis != null) {
             try {
-                return Boolean.TRUE.equals(redis.hasKey(KEY_PREFIX + deploymentId));
+                return Boolean.TRUE.equals(
+                        breaker.call("cooldown-check", () -> redis.hasKey(KEY_PREFIX + deploymentId)));
             } catch (Exception ex) {
                 log.warn("[cooldown] Redis read failed for '{}', falling back to local: {}",
                         deploymentId, ex.getMessage());
