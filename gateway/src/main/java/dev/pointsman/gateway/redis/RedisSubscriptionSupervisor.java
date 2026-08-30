@@ -60,6 +60,9 @@ public class RedisSubscriptionSupervisor implements SmartLifecycle {
      *  that a recovery is picked up before a human notices the staleness. */
     static final long RETRY_BASE_MILLIS = 5_000L;
 
+    /** How often every subscription is re-checked, live or not. */
+    static final long RECHECK_MILLIS = 30_000L;
+
     private final Map<String, RedisMessageListenerContainer> containers;
     private final Set<String> live = ConcurrentHashMap.newKeySet();
     private final ScheduledExecutorService retries =
@@ -93,6 +96,44 @@ public class RedisSubscriptionSupervisor implements SmartLifecycle {
             return;
         }
         containers.keySet().forEach(this::attempt);
+        // EVERY container is re-checked on a schedule, not only the ones that failed to start.
+        //
+        // The first version of this class only rescheduled a container after a FAILED attempt, so
+        // once a subscription came up it was marked live and never looked at again. A subscription
+        // that died later - a node failover, a topology change, a connection dropped and not
+        // recovered - would have gone unnoticed forever while the supervisor kept reporting it as
+        // live. That is the same shape as the two wiring holes: a thing that is not working looking
+        // identical to a thing that is.
+        //
+        // It matters more under Redis Cluster, where the node holding a subscription can move
+        // beneath it, which is why this landed before the cluster clients rather than after.
+        retries.scheduleWithFixedDelay(this::recheckAll,
+                RECHECK_MILLIS, RECHECK_MILLIS, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * Re-attempts anything that is no longer running, and flips the announcement when one drops.
+     *
+     * <p>{@code isRunning()} is a coarse signal - the container reports its own view, and a
+     * connection that is broken in a way the container has not yet noticed will still read as
+     * running. It is the best signal available without reaching into Spring Data's internals, and a
+     * coarse re-check is strictly better than the write-once behaviour it replaces.
+     */
+    private void recheckAll() {
+        if (!running) {
+            return;
+        }
+        for (String name : containers.keySet()) {
+            RedisMessageListenerContainer container = containers.get(name);
+            if (!container.isRunning() && live.remove(name)) {
+                log.warn("Redis subscription '{}' has DROPPED - it was live and is not any more. The "
+                        + "cache this channel invalidates will hold stale entries until their TTL "
+                        + "expires while it is down. Re-attempting.", name);
+            }
+            if (!live.contains(name)) {
+                attempt(name);
+            }
+        }
     }
 
     private void attempt(String name) {
@@ -109,6 +150,7 @@ public class RedisSubscriptionSupervisor implements SmartLifecycle {
             }
         } catch (Exception e) {
             if (live.remove(name) || !live.contains(name)) {
+                // Transition to degraded, logged once per transition rather than per attempt.
                 // Transition to degraded, logged once. The consequence is named because "failed to
                 // subscribe" does not tell an operator what it costs them.
                 log.warn("Redis subscription '{}' is NOT connected ({}). The gateway is serving; the "
