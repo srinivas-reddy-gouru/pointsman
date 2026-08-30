@@ -49,11 +49,11 @@ export interface GraphNode {
   hasInput: boolean;
 }
 
-export const NODE_W = 164;
-export const NODE_H = 58;
+export const NODE_W = 186;
+export const NODE_H = 64;
 /** Vertical offset of the first output port from the node's top edge. */
-const PORT_1 = 21;
-const PORT_2 = 40;
+const PORT_1 = 24;
+const PORT_2 = 45;
 
 /**
  * Left-to-right, the way a pipeline canvas reads.
@@ -65,38 +65,38 @@ const PORT_2 = 40;
  * without shrinking the cards to the unreadable smudge the first render produced.
  */
 export const NODES: GraphNode[] = [
-  { id: "request", kind: "start", x: 14, y: 158, title: "A request arrives",
-    subtitle: "with a model name on it", outputs: [{ id: "out" }], hasInput: false },
+  { id: "request", kind: "start", x: 12, y: 138, title: "A request arrives",
+    subtitle: "naming a model", outputs: [{ id: "out" }], hasInput: false },
 
-  { id: "isGroup", kind: "decision", x: 198, y: 158, title: "Is that name a group?",
+  { id: "isGroup", kind: "decision", x: 210, y: 138, title: "Is that name a group?",
     subtitle: "a shortlist you named", stage: 1, hasInput: true,
     outputs: [{ id: "yes", label: "yes" }, { id: "no", label: "no" }] },
 
-  { id: "cond", kind: "decision", x: 382, y: 40, title: "Does its condition fit?",
-    subtitle: "checked against the request", stage: 2, hasInput: true,
+  { id: "cond", kind: "decision", x: 408, y: 26, title: "Does its condition fit?",
+    subtitle: "against this request", stage: 2, hasInput: true,
     outputs: [{ id: "yes", label: "yes" }, { id: "no", label: "no" }] },
 
-  { id: "shortlist", kind: "action", x: 566, y: 40, title: "A shortlist of models",
+  { id: "shortlist", kind: "action", x: 606, y: 26, title: "A shortlist of models",
     subtitle: "any of these will do", stage: 2, hasInput: true, outputs: [{ id: "out" }] },
 
-  { id: "pick", kind: "action", x: 750, y: 40, title: "One is picked by a rule",
+  { id: "pick", kind: "action", x: 804, y: 26, title: "One is picked by a rule",
     subtitle: "the group's strategy", stage: 3, hasInput: true, outputs: [{ id: "out" }] },
 
-  { id: "single", kind: "action", x: 566, y: 282, title: "Just that one model",
-    subtitle: "from the provider that has it", stage: 2, hasInput: true, outputs: [{ id: "out" }] },
+  { id: "single", kind: "action", x: 606, y: 240, title: "Just that one model",
+    subtitle: "the provider that has it", stage: 2, hasInput: true, outputs: [{ id: "out" }] },
 
-  { id: "ask", kind: "action", x: 934, y: 158, title: "Ask the model",
+  { id: "ask", kind: "action", x: 1002, y: 138, title: "Ask the model",
     subtitle: "the provider call", hasInput: true,
     outputs: [{ id: "answered", label: "answered" }, { id: "failed", label: "failed" }] },
 
-  { id: "answer", kind: "end", x: 1118, y: 44, title: "An answer comes back",
+  { id: "answer", kind: "end", x: 1200, y: 40, title: "An answer comes back",
     hasInput: true, outputs: [] },
 
-  { id: "fallback", kind: "recover", x: 1118, y: 272, title: "Try the next best thing",
+  { id: "fallback", kind: "recover", x: 1200, y: 236, title: "Try the next best thing",
     subtitle: "7 steps, nearest first", stage: 4, hasInput: true, outputs: [{ id: "out" }] },
 
-  { id: "rejected", kind: "end", x: 382, y: 282, title: "Turned away",
-    subtitle: "the name resolved to nothing", hasInput: true, outputs: [] },
+  { id: "rejected", kind: "end", x: 408, y: 240, title: "Turned away",
+    subtitle: "nothing matched the name", hasInput: true, outputs: [] },
 ];
 
 export const NODE_BY_ID = Object.fromEntries(NODES.map((n) => [n.id, n])) as Record<NodeId, GraphNode>;
@@ -145,11 +145,12 @@ export function inputPos(node: GraphNode): { x: number; y: number } {
  */
 export function cablePath(a: { x: number; y: number }, b: { x: number; y: number }, loop = false): string {
   if (loop) {
-    const dip = Math.max(a.y, b.y) + 118;
-    return `M${a.x},${a.y} C${a.x + 70},${a.y} ${a.x + 90},${dip} ${a.x - 40},${dip} `
-      + `L${b.x - 90},${dip} C${b.x - 150},${dip} ${b.x - 70},${b.y} ${b.x},${b.y}`;
+    const dip = Math.max(a.y, b.y) + 86;
+    return `M${a.x},${a.y} C${a.x + 54},${a.y} ${a.x + 62},${dip} ${a.x - 10},${dip} `
+      + `L${b.x + 30},${dip} C${b.x - 34},${dip} ${b.x - 46},${b.y} ${b.x},${b.y}`;
   }
-  const dx = Math.max(60, Math.abs(b.x - a.x) * 0.45);
+  const run = Math.abs(b.x - a.x);
+  const dx = Math.min(78, Math.max(26, run * 0.42));
   return `M${a.x},${a.y} C${a.x + dx},${a.y} ${b.x - dx},${b.y} ${b.x},${b.y}`;
 }
 

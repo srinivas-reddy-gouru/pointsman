@@ -76,7 +76,25 @@ describe("ports and cables", () => {
     // Horizontal control points are what make a cable leave and arrive sideways at any node
     // position - the thing that keeps it reading as a cable when a card is dragged.
     const d = cablePath({ x: 0, y: 0 }, { x: 200, y: 80 });
-    expect(d).toMatch(/^M0,0 C90,0 110,80 200,80$/);
+    expect(d).toMatch(/^M0,0 C[\d.]+,0 [\d.]+,80 200,80$/);
+  });
+
+  it("bounds the curve, so a long run does not swoop", () => {
+    // The first version used 45% of the run, which threw the control points so far out that every
+    // drop between rows became a giant lazy S - the thing that made the canvas look decorative
+    // rather than wired. The offset is now capped however long the run gets.
+    const cp1 = (d: string) => Number(/C([\d.]+),/.exec(d)![1]);
+    const near = cp1(cablePath({ x: 0, y: 0 }, { x: 120, y: 60 }));
+    const far = cp1(cablePath({ x: 0, y: 0 }, { x: 900, y: 60 }));
+    expect(near).toBeLessThanOrEqual(78);
+    expect(far).toBeLessThanOrEqual(78);   // a 900px run is capped, not 405px of overshoot
+    expect(far).toBeGreaterThan(0);
+  });
+
+  it("keeps a near-vertical cable's control points short, so it does not bulge sideways", () => {
+    const d = cablePath({ x: 100, y: 0 }, { x: 110, y: 200 });
+    const cx1 = Number(/C([\d.]+),0/.exec(d)![1]);
+    expect(cx1 - 100).toBeLessThanOrEqual(30);
   });
 
   it("routes a backward cable under the graph instead of straight back through it", () => {

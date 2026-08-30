@@ -34,14 +34,6 @@ import {
  * tested without a DOM. This file is interaction and paint.
  */
 
-const KIND_ACCENT: Record<GraphNode["kind"], string> = {
-  start: "bg-ink",
-  decision: "bg-primary",
-  action: "bg-primary",
-  end: "bg-ok",
-  recover: "bg-warn",
-};
-
 const MIN_Z = 0.4;
 const MAX_Z = 1.6;
 
@@ -134,7 +126,7 @@ export function RouteFlow({ steps, path, selected, onSelect }: {
           if ((e.target as HTMLElement).closest("[data-node]")) return;
           drag.current = { kind: "pan", sx: e.clientX, sy: e.clientY, ox: view.x, oy: view.y, moved: false };
         }}
-        className="relative h-[400px] cursor-grab overflow-hidden bg-surface/40 active:cursor-grabbing"
+        className="relative h-[366px] cursor-grab overflow-hidden bg-surface/40 active:cursor-grabbing"
         style={{
           backgroundImage: "radial-gradient(var(--color-hairline) 1px, transparent 1px)",
           backgroundSize: `${22 * view.z}px ${22 * view.z}px`,
@@ -159,12 +151,13 @@ export function RouteFlow({ steps, path, selected, onSelect }: {
               return (
                 <g key={c.id} data-cable={c.id} data-on={on}>
                   {/* a soft under-glow, so a lit cable reads even where it crosses a dim one */}
-                  {on && <path d={d} fill="none" stroke="var(--color-primary)" strokeWidth={7}
-                    strokeLinecap="round" opacity={0.13} />}
+                  {on && <path d={d} fill="none" stroke="var(--color-primary)" strokeWidth={8}
+                    strokeLinecap="round" opacity={0.11} />}
                   <path d={d} fill="none"
-                    stroke={on ? "var(--color-primary)" : "var(--color-hairline)"}
-                    strokeWidth={on ? 2 : 1.5}
-                    strokeDasharray={c.loop ? "5 4" : undefined}
+                    stroke={on ? "var(--color-primary)" : "#d3d7e0"}
+                    strokeWidth={on ? 2.4 : 1.4}
+                    strokeDasharray={c.loop ? "5 5" : undefined}
+                    opacity={!on && c.loop ? 0.5 : 1}
                     markerEnd={on ? "url(#rf-tip)" : undefined} />
                 </g>
               );
@@ -221,7 +214,17 @@ function IconBtn({ label, onClick, children }: {
   );
 }
 
-/** One node: a card with an input port, a title, and a labelled port per outgoing branch. */
+/**
+ * One node: an icon tile, a title, a subtitle, and a labelled port per outgoing branch.
+ *
+ * <p>The first pass drew these as text boxes with a hairline stripe, which is why the canvas read
+ * as a wireframe. A node needs a tile with real weight at its left edge - it is what the eye latches
+ * onto at a glance and what tells you the thing is a step and not a caption.
+ *
+ * <p>Off-path nodes are DESATURATED, not made translucent. Blanket opacity fades the border and the
+ * text at the same rate and the result looks unfinished rather than deliberate; a grey tile with
+ * full-strength ink stays crisp while still visibly not being part of the route.
+ */
 function NodeCard({ node, step, on, selected, onSelect, onDragStart, wasDragged }: {
   node: GraphNode; step?: SimStep; on: boolean; selected: boolean;
   onSelect: (stage: number) => void;
@@ -229,13 +232,27 @@ function NodeCard({ node, step, on, selected, onSelect, onDragStart, wasDragged 
   wasDragged: () => boolean;
 }) {
   const interactive = node.stage != null;
-  const tone = !on ? "off"
-    : step?.status === "stop" ? "stop"
-    : step?.status === "warn" ? "warn"
-    : step?.status === "unknown" ? "unknown" : "on";
+  const decisive = node.kind === "decision";
+  const tone: "off" | "stop" | "warn" | "unknown" | "on" = !on ? "off"
+    : decisive && step?.status === "stop" ? "stop"
+    : decisive && step?.status === "warn" ? "warn"
+    : decisive && step?.status === "unknown" ? "unknown" : "on";
 
   // A drag that moved the card must not also count as a click selecting it.
   const select = () => { if (interactive && !wasDragged()) onSelect(node.stage!); };
+
+  const skin = {
+    off:     { border: "border-hairline", ring: "", tile: "bg-surface text-ink-faint", title: "text-ink-soft" },
+    on:      { border: "border-primary/50", ring: "shadow-[0_1px_2px_rgb(20_24_60/0.05),0_8px_20px_-10px_rgb(53_101_240/0.35)]",
+               tile: "bg-primary text-white", title: "text-ink" },
+    warn:    { border: "border-warn/70", ring: "shadow-[0_1px_2px_rgb(20_24_60/0.05),0_8px_20px_-10px_rgb(232_161_60/0.45)]",
+               tile: "bg-warn text-white", title: "text-ink" },
+    stop:    { border: "border-danger/70", ring: "shadow-[0_1px_2px_rgb(20_24_60/0.05),0_8px_20px_-10px_rgb(229_72_77/0.45)]",
+               tile: "bg-danger text-white", title: "text-ink" },
+    unknown: { border: "border-hairline", ring: "shadow-(--shadow-card)", tile: "bg-ink-soft text-white", title: "text-ink" },
+  }[tone];
+
+  const end = node.kind === "end" && on;
 
   return (
     <div
@@ -260,43 +277,49 @@ function NodeCard({ node, step, on, selected, onSelect, onDragStart, wasDragged 
         }
       }}
       className={cn(
-        "absolute select-none rounded-[11px] border bg-ground",
+        "absolute flex select-none items-start gap-2 rounded-xl border bg-ground px-2.5 py-2.5",
+        "outline-none transition-[box-shadow,border-color]",
         interactive && "cursor-grab active:cursor-grabbing",
-        tone === "off" ? "border-hairline opacity-55"
-          : tone === "stop" ? "border-danger/55 shadow-(--shadow-card)"
-          : tone === "warn" ? "border-warn/60 shadow-(--shadow-card)"
-          : tone === "unknown" ? "border-hairline shadow-(--shadow-card)"
-          : "border-primary/45 shadow-(--shadow-card)",
-        selected && "ring-2 ring-primary/45",
+        end ? "border-ok/60 shadow-[0_1px_2px_rgb(20_24_60/0.05),0_8px_20px_-10px_rgb(23_179_137/0.4)]"
+            : cn(skin.border, skin.ring),
+        selected && "ring-2 ring-primary/40",
       )}
       style={{ left: node.x, top: node.y, width: NODE_W, minHeight: NODE_H }}
     >
-      {/* the accent rail down the left edge: what makes a card read as a node and not a box */}
-      <span aria-hidden className={cn("absolute left-0 top-0 h-full w-[3px] rounded-l-[10px]",
-        on ? KIND_ACCENT[node.kind] : "bg-hairline")} />
+      <span aria-hidden
+        className={cn("flex size-7 flex-none items-center justify-center self-start rounded-lg",
+          end ? "bg-ok text-white" : skin.tile)}>
+        <NodeGlyph kind={node.kind} />
+      </span>
+
+      <span className="min-w-0 flex-1">
+        <span className={cn("block text-[12.5px] font-semibold leading-[1.25]",
+          end ? "text-ink" : skin.title)}>
+          {node.title}
+        </span>
+        {node.subtitle && (
+          <span className={cn("mt-0.5 block text-[10.5px] leading-[1.3]",
+            on ? "text-ink-soft" : "text-ink-faint")}>
+            {node.subtitle}
+          </span>
+        )}
+      </span>
 
       {node.hasInput && (
         <span aria-hidden
-          className={cn("absolute -left-[5px] top-1/2 size-[9px] -translate-y-1/2 rounded-full border-2 border-ground",
-            on ? "bg-primary" : "bg-hairline")} />
+          className={cn("absolute -left-[5px] top-1/2 size-[10px] -translate-y-1/2 rounded-full border-2 border-ground",
+            on ? "bg-primary" : "bg-[#d3d7e0]")} />
       )}
-
-      <div className="py-2 pl-3.5 pr-3">
-        <div className="text-[12px] font-semibold leading-snug text-ink">{node.title}</div>
-        {node.subtitle && (
-          <div className="mt-0.5 text-[10.5px] leading-snug text-ink-faint">{node.subtitle}</div>
-        )}
-      </div>
 
       {node.outputs.map((p, i) => {
         const multi = node.outputs.length > 1;
-        const top = multi ? (i === 0 ? 21 : 40) : NODE_H / 2;
+        const top = multi ? (i === 0 ? 24 : 45) : NODE_H / 2;
         return (
-          <span key={p.id} aria-hidden className="absolute -right-[5px]" style={{ top: top - 4.5 }}>
-            <span className={cn("block size-[9px] rounded-full border-2 border-ground",
-              on ? "bg-primary" : "bg-hairline")} />
+          <span key={p.id} aria-hidden className="absolute -right-[5px]" style={{ top: top - 5 }}>
+            <span className={cn("block size-[10px] rounded-full border-2 border-ground",
+              on ? "bg-primary" : "bg-[#d3d7e0]")} />
             {p.label && (
-              <span className={cn("absolute left-[13px] top-1/2 -translate-y-1/2 font-data text-[9px] font-medium",
+              <span className={cn("absolute left-[15px] top-1/2 -translate-y-1/2 whitespace-nowrap font-data text-[9.5px] font-medium",
                 on ? "text-primary-deep" : "text-ink-faint")}>
                 {p.label}
               </span>
@@ -306,6 +329,24 @@ function NodeCard({ node, step, on, selected, onSelect, onDragStart, wasDragged 
       })}
     </div>
   );
+}
+
+/** A glyph per node kind - a canvas node is recognised by its tile before its label is read. */
+function NodeGlyph({ kind }: { kind: GraphNode["kind"] }) {
+  const p = { fill: "none", stroke: "currentColor", strokeWidth: 2,
+    strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
+  switch (kind) {
+    case "start":
+      return <svg width="14" height="14" viewBox="0 0 24 24" {...p}><path d="M5 12h14" /><path d="M13 6l6 6-6 6" /></svg>;
+    case "decision":
+      return <svg width="14" height="14" viewBox="0 0 24 24" {...p}><path d="M18 4v6a2 2 0 0 1-2 2H4" /><path d="M18 20v-6a2 2 0 0 0-2-2H4" /><path d="M8 8L4 12l4 4" /></svg>;
+    case "action":
+      return <svg width="14" height="14" viewBox="0 0 24 24" {...p}><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M8 10h8M8 14h5" /></svg>;
+    case "end":
+      return <svg width="14" height="14" viewBox="0 0 24 24" {...p}><path d="M20 6L9 17l-5-5" /></svg>;
+    case "recover":
+      return <svg width="14" height="14" viewBox="0 0 24 24" {...p}><path d="M3 12a9 9 0 1 0 3-6.7" /><path d="M3 4v5h5" /></svg>;
+  }
 }
 
 function StageDetail({ step }: { step: SimStep }) {
