@@ -36,6 +36,12 @@ public class AffordabilityFilter {
         this.imageMultiplier = imageMultiplier == null ? BigDecimal.ONE : imageMultiplier;
     }
 
+    /** The effective image multiplier - post-null-coalesce, so a projection reading this shows
+     *  the number the gate prices with rather than the one that was configured. */
+    public BigDecimal imageMultiplier() {
+        return imageMultiplier;
+    }
+
     /**
      * The affordable subset of {@code candidates}, cheapest-first. When {@code tightestRemaining} is empty
      * (no level is budget-capped) the candidate set is returned unchanged — no filtering.

@@ -114,6 +114,16 @@ public class FallbackLadder {
         return cooldownSeconds;
     }
 
+    /** The ladder's per-request walk bound, for projections that must not restate the default. */
+    public int maxAttempts() {
+        return maxAttempts;
+    }
+
+    /** Whether the ladder may escalate to a pricier tier, for the same reason. */
+    public boolean allowTierUp() {
+        return allowTierUp;
+    }
+
     // ── state ──────────────────────────────────────────────────────────────────
 
     /** One request's ladder walk. Mutable, request-scoped, never shared. */

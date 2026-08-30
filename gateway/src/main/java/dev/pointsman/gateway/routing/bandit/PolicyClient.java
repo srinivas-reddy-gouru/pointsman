@@ -47,12 +47,11 @@ public class PolicyClient {
 
     public PolicyClient(
             WebClient.Builder webClientBuilder,
-            // Falls back to the SHARED policy base-url: the compose stack sets only
-            // POLICY_SERVICE_URL (pointsman.policy.base-url), and a bandit-specific property that
-            // silently defaulted to localhost meant the shipped container dialed itself and
-            // weighted-random served every request - the differentiator off, and nothing said so.
-            @Value("${pointsman.bandit.policy-service-url:${pointsman.policy.base-url:http://localhost:8081}}") String baseUrl,
+            // The address resolves in ONE place now - see PolicyServiceEndpoint, which carries
+            // the reasoning about why the bandit override falls back to the shared base-url.
+            dev.pointsman.gateway.config.PolicyServiceEndpoint endpoint,
             @Value("${pointsman.bandit.timeout-ms:50}") long timeoutMs) {
+        String baseUrl = endpoint.banditUrl();
 
         this.webClient = webClientBuilder
                 .baseUrl(baseUrl)

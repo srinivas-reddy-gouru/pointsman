@@ -21,6 +21,12 @@ public class TokenEstimator {
         this.defaultOutputTokens = defaultOutputTokens;
     }
 
+    /** The assumed output size when max_tokens is absent, for projections that must not restate
+     *  the default. This is the number TPM admission actually reserves with. */
+    public int defaultOutputTokens() {
+        return defaultOutputTokens;
+    }
+
     public long estimate(ChatCompletionRequest request) {
         return promptEstimate(request) + outputEstimate(request);
     }

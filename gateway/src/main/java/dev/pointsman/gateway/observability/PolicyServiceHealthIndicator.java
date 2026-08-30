@@ -45,10 +45,14 @@ public class PolicyServiceHealthIndicator implements HealthIndicator {
 
     @Autowired
     public PolicyServiceHealthIndicator(
-            // The same fallback chain as PolicyClient: bandit-specific override, else the shared
-            // policy base-url the compose stack actually sets.
-            @Value("${pointsman.bandit.policy-service-url:${pointsman.policy.base-url:http://localhost:8081}}") String baseUrl,
+            // The same address PolicyClient dials, resolved in one place.
+            dev.pointsman.gateway.config.PolicyServiceEndpoint endpoint,
             @Value("${pointsman.health.policy-probe-timeout-ms:400}") long timeoutMs) {
+        this(endpoint.banditUrl(), timeoutMs);
+    }
+
+    /** Test seam: an explicit URL, bypassing the endpoint bean. */
+    public PolicyServiceHealthIndicator(String baseUrl, long timeoutMs) {
         this.healthUri = URI.create(baseUrl.replaceAll("/$", "") + "/health");
         this.timeout = Duration.ofMillis(timeoutMs);
         this.client = HttpClient.newBuilder().connectTimeout(timeout).build();

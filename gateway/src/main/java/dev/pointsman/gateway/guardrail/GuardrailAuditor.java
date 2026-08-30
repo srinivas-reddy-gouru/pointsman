@@ -43,6 +43,11 @@ public class GuardrailAuditor {
         this.random = random;
     }
 
+    /** The configured verdict sample rate, for projections that must not restate the default. */
+    public double sampleRate() {
+        return sampleRate;
+    }
+
     /** A never-recording instance for tests that construct {@code GuardrailService} directly. */
     public static GuardrailAuditor disabled() {
         return new GuardrailAuditor(0.0, null, () -> 1.0);

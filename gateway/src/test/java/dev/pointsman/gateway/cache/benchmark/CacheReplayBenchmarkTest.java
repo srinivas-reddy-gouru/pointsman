@@ -147,7 +147,7 @@ class CacheReplayBenchmarkTest {
                 new dev.pointsman.gateway.cache.TemperatureCachePolicy(new MockEnvironment(), props);
         dev.pointsman.gateway.cache.ContextResolver contextResolver = new dev.pointsman.gateway.cache.ContextResolver(
                 extractor, new dev.pointsman.gateway.cache.ContextCachePolicy(new MockEnvironment()),
-                new dev.pointsman.gateway.cache.CacheContextClient("http://localhost:0", 50), new SimpleMeterRegistry());
+                new dev.pointsman.gateway.cache.CacheContextClient(new dev.pointsman.gateway.config.PolicyServiceEndpoint("http://localhost:0"), 50), new SimpleMeterRegistry());
         return new CacheService(props, extractor, fps, l1, l2,
                 new dev.pointsman.gateway.cache.SingleFlight(60_000), tempPolicy, contextResolver,
                 new SimpleMeterRegistry(), dev.pointsman.gateway.cache.CacheHitSampler.disabled(),

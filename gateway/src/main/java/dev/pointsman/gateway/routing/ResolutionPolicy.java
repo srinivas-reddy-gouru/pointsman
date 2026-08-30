@@ -22,6 +22,19 @@ public record ResolutionPolicy(UnknownModel unknownModel, OnDenied onDenied, Str
         /** Only exact ids accepted; anything else ⇒ 400. */
         REJECT;
 
+        /**
+         * The shipped default, and the only place it is written. The {@code @Value} site that
+         * reads {@code pointsman.resolution.unknown-model} declares no literal of its own, so a
+         * blank or absent property parses to this and any projection of the setting reads the
+         * same constant. One value, one place.
+         */
+        public static final UnknownModel DEFAULT = FALLBACK_TO_ALLOWED;
+
+        /** The spelling an operator writes in configuration, for display and round-tripping. */
+        public String wireName() {
+            return name().toLowerCase(Locale.ROOT).replace('_', '-');
+        }
+
         public static UnknownModel parse(String value, UnknownModel fallback) {
             if (value == null || value.isBlank()) {
                 return fallback;
@@ -41,6 +54,14 @@ public record ResolutionPolicy(UnknownModel unknownModel, OnDenied onDenied, Str
         REJECT,
         /** Explicit opt-in: DENIED converts to the UNRESOLVABLE flow ({@code substituted}). */
         SUBSTITUTE;
+
+        /** The shipped default, written once - see {@link UnknownModel#DEFAULT}. */
+        public static final OnDenied DEFAULT = REJECT;
+
+        /** The spelling an operator writes in configuration. */
+        public String wireName() {
+            return name().toLowerCase(Locale.ROOT);
+        }
 
         public static OnDenied parse(String value, OnDenied fallback) {
             if (value == null || value.isBlank()) {

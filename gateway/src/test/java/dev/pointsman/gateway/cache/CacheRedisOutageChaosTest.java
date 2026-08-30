@@ -102,7 +102,7 @@ class CacheRedisOutageChaosTest {
                 index, store, new AcceptingHitVerifier(), thresholds, true, props);
         TemperatureCachePolicy tempPolicy = new TemperatureCachePolicy(new MockEnvironment(), props);
         ContextResolver contextResolver = new ContextResolver(extractor, new ContextCachePolicy(new MockEnvironment()),
-                new CacheContextClient("http://localhost:0", 50), new SimpleMeterRegistry());
+                new CacheContextClient(new dev.pointsman.gateway.config.PolicyServiceEndpoint("http://localhost:0"), 50), new SimpleMeterRegistry());
         return new CacheService(props, extractor, fps, l1, l2, new SingleFlight(60_000), tempPolicy,
                 contextResolver, new SimpleMeterRegistry(), CacheHitSampler.disabled(),
                 io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry.ofDefaults(),

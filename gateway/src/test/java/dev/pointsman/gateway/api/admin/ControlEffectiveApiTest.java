@@ -136,6 +136,113 @@ class ControlEffectiveApiTest {
 
     @Autowired List<dev.pointsman.gateway.guardrail.Guardrail> guardrailBeans;
 
+    @Autowired org.springframework.context.ApplicationContext context;
+
+    /**
+     * M-RECORD-REFRESHABLE: a key bound by a constructor-bound record can never truthfully carry
+     * the {@code refreshable} badge.
+     *
+     * <p>The mechanism, and why this is a structural fact rather than a judgement. Spring Cloud
+     * refreshes configuration two ways, and only two: it rebinds a mutable properties class
+     * IN PLACE, so every consumer holding the reference sees the new values; or it recreates a
+     * {@code @RefreshScope} bean behind a CGLIB proxy, so every call reaches the new instance.
+     * A record is final and immutable, so neither applies - refresh constructs a fresh instance
+     * and every constructor-injected consumer keeps the old one. Nineteen of this codebase's
+     * twenty-nine properties types are records. {@code CacheThresholds} works around it by
+     * reading the Environment on every call, which is the third shape and is badged {@code live}.
+     *
+     * <p>So the badge would be a lie, and the specific harm is that the operator gets a 200 from
+     * {@code POST /actuator/refresh} and no signal at all: a refresh that silently no-ops is
+     * worse than one that refuses. Every entry currently badged {@code refreshable} is legitimate,
+     * so this pin is green the day it is written. That is the point - it is what stops someone
+     * badging a record {@code refreshable} in six months because it read as right.
+     *
+     * <p>Keys with no properties type behind them are skipped, not assumed innocent: they are
+     * {@code @Value} injections, and the only legal refreshable shape for those is a
+     * {@code @RefreshScope} bean, which this cannot see from the wire.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("M-RECORD-REFRESHABLE: nothing bound by a record may claim `refreshable`")
+    void recordBoundKeysAreNeverBadgedRefreshable() {
+        Map<String, Class<?>> boundTypes = new java.util.HashMap<>();
+        for (Object bean : context.getBeansWithAnnotation(
+                org.springframework.boot.context.properties.ConfigurationProperties.class).values()) {
+            Class<?> type = org.springframework.util.ClassUtils.getUserClass(bean);
+            var ann = org.springframework.core.annotation.AnnotationUtils.findAnnotation(
+                    type, org.springframework.boot.context.properties.ConfigurationProperties.class);
+            if (ann != null && !ann.prefix().isBlank()) {
+                boundTypes.put(ann.prefix(), type);
+            }
+        }
+        assertThat(boundTypes).as("the context binds @ConfigurationProperties types").isNotEmpty();
+
+        Map<String, Object> body = get("/admin/control/effective");
+        int checked = 0;
+        for (String domain : List.of("routing", "guardrails", "budgets", "cache")) {
+            for (Map<String, Object> e : (List<Map<String, Object>>) body.get(domain)) {
+                if (!"refreshable".equals(e.get("mutability"))) {
+                    continue;
+                }
+                Class<?> owner = bindingTypeFor((String) e.get("key"), boundTypes);
+                if (owner == null) {
+                    continue;   // a @Value key; its holder's refresh shape is not visible here
+                }
+                checked++;
+                assertThat(owner.isRecord()).as(
+                        e.get("key") + " is bound by " + owner.getSimpleName() + ", a record. "
+                        + "Spring Cloud cannot rebind a constructor-bound record in place nor "
+                        + "CGLIB-proxy it, so an operator's refresh returns 200 and changes "
+                        + "nothing. Badge it boot, or move the read to the Environment and badge "
+                        + "it live").isFalse();
+            }
+        }
+        assertThat(checked)
+                .as("the pin must actually examine record-checkable refreshable keys, not pass vacuously")
+                .isPositive();
+    }
+
+    /** The properties type that binds {@code key}, or null when no bound type owns it. Matches the
+     *  longest declared prefix, then requires the next path segment to be a real component of that
+     *  type - a prefix match alone would wrongly claim every @Value key under pointsman.routing. */
+    private static Class<?> bindingTypeFor(String key, Map<String, Class<?>> boundTypes) {
+        String best = null;
+        for (String prefix : boundTypes.keySet()) {
+            if (key.startsWith(prefix + ".") && (best == null || prefix.length() > best.length())) {
+                best = prefix;
+            }
+        }
+        if (best == null) {
+            return null;
+        }
+        Class<?> type = boundTypes.get(best);
+        String head = camel(key.substring(best.length() + 1).split("\\.")[0]);
+        if (type.isRecord()) {
+            return java.util.Arrays.stream(type.getRecordComponents())
+                    .anyMatch(c -> c.getName().equals(head)) ? type : null;
+        }
+        String get = "get" + Character.toUpperCase(head.charAt(0)) + head.substring(1);
+        String is = "is" + Character.toUpperCase(head.charAt(0)) + head.substring(1);
+        return java.util.Arrays.stream(type.getMethods())
+                .anyMatch(m -> m.getParameterCount() == 0
+                        && (m.getName().equals(get) || m.getName().equals(is))) ? type : null;
+    }
+
+    /** Spring's relaxed binding, narrowed to the one form these keys use: kebab-case to camelCase. */
+    private static String camel(String kebab) {
+        StringBuilder out = new StringBuilder();
+        boolean up = false;
+        for (char c : kebab.toCharArray()) {
+            if (c == '-') {
+                up = true;
+            } else {
+                out.append(up ? Character.toUpperCase(c) : c);
+                up = false;
+            }
+        }
+        return out.toString();
+    }
+
     /**
      * UX-1: the HONEST stages projection — a both-stage rule's entry carries both values in the
      * additive {@code stages} list, while the legacy single {@code stage} stays untouched (it

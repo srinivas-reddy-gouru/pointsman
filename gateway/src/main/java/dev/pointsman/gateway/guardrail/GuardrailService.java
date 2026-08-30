@@ -73,6 +73,16 @@ public class GuardrailService {
                         g.name(), g.stages(), g.enabled(), g.mode(), g.order()));
     }
 
+    /** The chain's master switch, for projections that must not restate the default. */
+    public boolean globallyEnabled() {
+        return enabled;
+    }
+
+    /** Whether a request header may skip named rules, for the same reason. */
+    public boolean requestOverrideAllowed() {
+        return allowRequestOverride;
+    }
+
     /**
      * Gate a per-request {@code X-Guardrails} override against {@code allow-request-override}. When the
      * operator hasn't opted in, the override is ignored (and counted), so guardrails can't be bypassed

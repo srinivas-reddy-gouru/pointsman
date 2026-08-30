@@ -100,6 +100,16 @@ public class RoutingStrategyRegistry {
         log.info("RoutingStrategyRegistry loaded {}; default='{}'", byName.keySet(), defaultStrategy.name());
     }
 
+    /**
+     * The RESOLVED default strategy's name - the one routing actually uses when a group names
+     * none. Deliberately not the configured string: a legal-but-unregistered name degrades in
+     * the constructor above, and a projection of this value must show what runs, not what was
+     * asked for. This bean is {@code @RefreshScope}d, so the read is live.
+     */
+    public String defaultStrategyName() {
+        return defaultStrategy.name();
+    }
+
     /** The strategy for the given name, or the default for {@code null}/unknown names. */
     public RoutingStrategy get(String name) {
         if (name == null || name.isBlank()) {

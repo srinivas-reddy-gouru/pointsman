@@ -88,6 +88,11 @@ public class CooldownCache {
         this.clock            = clock;
     }
 
+    /** The configured bench time, for projections that must not restate the default. */
+    public int cooldownSeconds() {
+        return cooldownSeconds;
+    }
+
     /**
      * Marks {@code deploymentId} ({@code provider:model}) as rate-limited for the configured cooldown
      * window. Call this immediately after receiving an HTTP 429 from that deployment — only THIS

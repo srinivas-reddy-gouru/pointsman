@@ -36,8 +36,9 @@ public class CacheContextClient {
     private final Cache<String, String> memo;
 
     public CacheContextClient(
-            @Value("${pointsman.policy.base-url:http://localhost:8081}") String baseUrl,
+            dev.pointsman.gateway.config.PolicyServiceEndpoint endpoint,
             @Value("${pointsman.cache.context.timeout-ms:2000}") int timeoutMs) {
+        String baseUrl = endpoint.baseUrl();
         SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
         rf.setConnectTimeout(Duration.ofMillis(timeoutMs));
         rf.setReadTimeout(Duration.ofMillis(timeoutMs));

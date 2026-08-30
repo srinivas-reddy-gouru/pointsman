@@ -4,9 +4,19 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import dev.pointsman.gateway.cache.CacheProperties;
 import dev.pointsman.gateway.cache.CacheThresholds;
 import dev.pointsman.gateway.cache.Modality;
+import dev.pointsman.gateway.cache.ExactMatchCache;
+import dev.pointsman.gateway.config.PolicyServiceEndpoint;
 import dev.pointsman.gateway.config.RoutingProperties;
+import dev.pointsman.gateway.guardrail.GuardrailAuditor;
+import dev.pointsman.gateway.guardrail.GuardrailService;
+import dev.pointsman.gateway.ratelimit.AffordabilityFilter;
 import dev.pointsman.gateway.ratelimit.RateLimitProperties;
+import dev.pointsman.gateway.ratelimit.TokenEstimator;
+import dev.pointsman.gateway.routing.CooldownCache;
+import dev.pointsman.gateway.routing.FallbackLadder;
+import dev.pointsman.gateway.routing.ResolutionPolicy;
 import dev.pointsman.gateway.routing.bandit.ExplorationProperties;
+import dev.pointsman.gateway.routing.strategy.RoutingStrategyRegistry;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.PropertySource;
@@ -28,6 +38,16 @@ import java.util.Map;
  *
  * <p>{@code spring.*} is excluded wholesale; every key here is {@code pointsman.*} (the Phase-0 sweep
  * found nothing credential-adjacent in that namespace — pinned by test).
+ *
+ * <p><b>No entry declares a default of its own.</b> Every value here is read from the bean that
+ * the behaviour reads - {@code TokenEstimator.defaultOutputTokens()}, not
+ * {@code env.getProperty(key, Integer.class, 500)}. Those display fallbacks were a THIRD copy of
+ * each default, after the {@code @Value} literal and the shipped yaml line, and eight of the
+ * twelve had already drifted away from the real value. Seven were invisible only because a yaml
+ * line happened to set the key, which made deleting a redundant-looking yaml line a trap; one,
+ * {@code ratelimit.tpm.default-output-estimate}, was live wrong - the page said 500 while the
+ * gateway reserved 512. Reading the live holder makes the whole class impossible rather than
+ * currently correct, and {@code ControlEffectiveDefaultsTest} pins the mechanism's absence.
  *
  * <p><b>Source detection is best-effort.</b> The property-source walk classifies: spring-cloud's
  * writable {@code manager} source (what {@code POST /actuator/env} writes) → {@code env-override};
@@ -62,6 +82,17 @@ public class ControlEffectiveService {
     private final CacheThresholds thresholds;
     private final ExplorationProperties exploration;
     private final Environment env;
+    // The live holders. Each of these is read for exactly one reason: it owns a value this
+    // projection used to restate. Never call through them for behaviour.
+    private final RoutingStrategyRegistry strategies;
+    private final CooldownCache cooldown;
+    private final FallbackLadder ladder;
+    private final PolicyServiceEndpoint policyEndpoint;
+    private final GuardrailService guardrailService;
+    private final GuardrailAuditor guardrailAuditor;
+    private final TokenEstimator tokenEstimator;
+    private final AffordabilityFilter affordability;
+    private final ExactMatchCache exactCache;
     /** THE chain's beans — stage/order/enabled/mode come from here, so the flow page renders
      *  the sequence the pipeline actually walks (a rule added or reordered appears automatically). */
     private final List<dev.pointsman.gateway.guardrail.Guardrail> guardrailBeans;
@@ -77,6 +108,15 @@ public class ControlEffectiveService {
                                    CacheProperties cache, CacheThresholds thresholds,
                                    ExplorationProperties exploration,
                                    Environment env,
+                                   RoutingStrategyRegistry strategies,
+                                   CooldownCache cooldown,
+                                   FallbackLadder ladder,
+                                   PolicyServiceEndpoint policyEndpoint,
+                                   GuardrailService guardrailService,
+                                   GuardrailAuditor guardrailAuditor,
+                                   TokenEstimator tokenEstimator,
+                                   AffordabilityFilter affordability,
+                                   ExactMatchCache exactCache,
                                    List<dev.pointsman.gateway.guardrail.Guardrail> guardrailBeans,
                                    dev.pointsman.gateway.guardrail.settings.GuardrailSettings guardrailSettings,
                                    dev.pointsman.gateway.guardrail.settings.GuardrailTenantSettings guardrailTenant,
@@ -87,6 +127,15 @@ public class ControlEffectiveService {
         this.thresholds = thresholds;
         this.exploration = exploration;
         this.env = env;
+        this.strategies = strategies;
+        this.cooldown = cooldown;
+        this.ladder = ladder;
+        this.policyEndpoint = policyEndpoint;
+        this.guardrailService = guardrailService;
+        this.guardrailAuditor = guardrailAuditor;
+        this.tokenEstimator = tokenEstimator;
+        this.affordability = affordability;
+        this.exactCache = exactCache;
         this.guardrailBeans = guardrailBeans;
         this.guardrailSettings = guardrailSettings;
         this.guardrailTenant = guardrailTenant;
@@ -102,7 +151,7 @@ public class ControlEffectiveService {
     private List<Entry> routingBlock() {
         List<Entry> out = new ArrayList<>();
         out.add(entry("pointsman.routing.default-strategy",
-                env.getProperty("pointsman.routing.default-strategy", "weighted-random"), "refreshable",
+                strategies.defaultStrategyName(), "refreshable",
                 "strategy used when a group names none - rebinds on operator refresh"));
         Map<String, RoutingProperties.ModelGroup> groups = routing.groups();
         if (groups != null) {
@@ -117,20 +166,25 @@ public class ControlEffectiveService {
                 routing.providerLimits() == null ? Map.of() : routing.providerLimits(), "boot",
                 "outbound capacity thresholds per provider (ProviderHealthRegistry)"));
         out.add(entry("pointsman.routing.cooldown-seconds",
-                env.getProperty("pointsman.routing.cooldown-seconds", Long.class, 30L), "boot",
+                cooldown.cooldownSeconds(), "boot",
                 "provider bench time after repeated failures"));
         out.add(entry("pointsman.fallback.max-attempts",
-                env.getProperty("pointsman.fallback.max-attempts", Integer.class, 3), "boot",
+                ladder.maxAttempts(), "boot",
                 "fallback ladder walk bound per request"));
         out.add(entry("pointsman.fallback.allow-tier-up",
-                env.getProperty("pointsman.fallback.allow-tier-up", Boolean.class, false), "boot",
+                ladder.allowTierUp(), "boot",
                 "may the ladder escalate to a pricier tier"));
+        // The one key with no bean to read: the value is parsed into a field on the request
+        // controller, which an admin projection has no business holding. The default it parses
+        // against lives once, on the enum, and this reads the same constant through the same
+        // parse - so there is still exactly one literal, and it is not here.
         out.add(entry("pointsman.resolution.unknown-model",
-                env.getProperty("pointsman.resolution.unknown-model", "reject"), "boot",
+                ResolutionPolicy.UnknownModel.parse(
+                        env.getProperty("pointsman.resolution.unknown-model"),
+                        ResolutionPolicy.UnknownModel.DEFAULT).wireName(), "boot",
                 "what an unknown model name resolves to"));
         out.add(entry("pointsman.bandit.policy-service-url",
-                env.getProperty("pointsman.bandit.policy-service-url",
-                        env.getProperty("pointsman.policy.base-url", "http://localhost:8081")), "boot",
+                policyEndpoint.banditUrl(), "boot",
                 "the Thompson-sampling sidecar - 50ms budget, fail-static to yaml weights"));
         out.add(entry("pointsman.bandit.exploration.floor", exploration.floor(), "boot",
                 "ε floor - a drifted arm is never permanently abandoned"));
@@ -156,13 +210,13 @@ public class ControlEffectiveService {
     private List<Entry> guardrailsBlock() {
         List<Entry> out = new ArrayList<>();
         out.add(entry("pointsman.guardrails.enabled",
-                env.getProperty("pointsman.guardrails.enabled", Boolean.class, true), "boot",
+                guardrailService.globallyEnabled(), "boot",
                 "the whole chain's master switch"));
         out.add(entry("pointsman.guardrails.allow-request-override",
-                env.getProperty("pointsman.guardrails.allow-request-override", Boolean.class, false), "boot",
+                guardrailService.requestOverrideAllowed(), "boot",
                 "may a request header skip named rules (off = never)"));
         out.add(entry("pointsman.guardrails.audit-sample-rate",
-                env.getProperty("pointsman.guardrails.audit-sample-rate", Double.class, 1.0), "boot",
+                guardrailAuditor.sampleRate(), "boot",
                 "share of guardrail verdicts written to the audit log"));
         // the rules, FROM THE CHAIN'S BEANS in the chain's own sequence: INPUT stage first,
         // then OUTPUT, each ascending by order() — exactly GuardrailService.sortedFor's walk.
@@ -346,11 +400,14 @@ public class ControlEffectiveService {
                 "tenant-wide spend ceiling in micro-dollars - null means uncapped"));
         out.add(entry("pointsman.ratelimit.global-concurrency", rateLimit.getGlobalConcurrency(), "refreshable",
                 "tenant-wide in-flight ceiling - null means uncapped"));
+        // The number TPM admission actually reserves with. This entry displayed 500 for as long
+        // as it existed while the estimator reserved 512, because the key is in no shipped yaml
+        // and the display's own fallback was the only value it could find.
         out.add(entry("pointsman.ratelimit.tpm.default-output-estimate",
-                env.getProperty("pointsman.ratelimit.tpm.default-output-estimate", Integer.class, 500), "boot",
+                tokenEstimator.defaultOutputTokens(), "boot",
                 "assumed output tokens for TPM admission when max_tokens is absent"));
         out.add(entry("pointsman.budget.image-estimate-multiplier",
-                env.getProperty("pointsman.budget.image-estimate-multiplier", Double.class, 1.0), "boot",
+                affordability.imageMultiplier(), "boot",
                 "pre-admission cost multiplier for image inputs"));
         return out;
     }
@@ -382,7 +439,7 @@ public class ControlEffectiveService {
                 cache.modelTtlHours() == null ? Map.of() : cache.modelTtlHours(), "boot",
                 "per-model L2 lifetime overrides (volatile models cache briefly)"));
         out.add(entry("pointsman.cache.refresh-on-hit",
-                env.getProperty("pointsman.cache.refresh-on-hit", Boolean.class, false), "boot",
+                exactCache.refreshOnHit(), "boot",
                 "does a hit extend the entry's life"));
         return out;
     }

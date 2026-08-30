@@ -21,6 +21,7 @@ import java.time.Duration;
 public class ExactMatchCache {
 
     private final Cache<String, ChatCompletionResponse> cache;
+    private final boolean refreshOnHit;
 
     public ExactMatchCache(CacheProperties props,
                            @Value("${pointsman.cache.refresh-on-hit:true}") boolean refreshOnHit) {
@@ -28,8 +29,15 @@ public class ExactMatchCache {
         Caffeine<Object, Object> builder = Caffeine.newBuilder()
                 .maximumSize(props.l1().maxSize())
                 .recordStats();
+        this.refreshOnHit = refreshOnHit;
         this.cache = (refreshOnHit ? builder.expireAfterAccess(ttl) : builder.expireAfterWrite(ttl))
                 .build();
+    }
+
+    /** Whether a hit extends the entry's life, for projections that must not restate the
+     *  default. Held as a field only for that read - the Caffeine builder above consumes it. */
+    public boolean refreshOnHit() {
+        return refreshOnHit;
     }
 
     /** @return the cached response, or {@code null} on miss. */

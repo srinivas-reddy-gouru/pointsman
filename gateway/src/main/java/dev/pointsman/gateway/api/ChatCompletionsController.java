@@ -168,8 +168,11 @@ public class ChatCompletionsController {
                                      dev.pointsman.gateway.ratelimit.AffordabilityFilter affordabilityFilter,
                                      ObjectProvider<dev.pointsman.gateway.ratelimit.BudgetOracle> budgetOracle,
                                      ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> redisExecutor,
-                                     @Value("${pointsman.resolution.unknown-model:fallback-to-allowed}") String unknownModel,
-                                     @Value("${pointsman.resolution.on-denied:reject}") String onDenied,
+                                     // No literal default in these two placeholders on purpose:
+                                     // the shipped default lives once, on the enum, and a blank
+                                     // or absent property parses to it (Phase 1, one truth).
+                                     @Value("${pointsman.resolution.unknown-model:}") String unknownModel,
+                                     @Value("${pointsman.resolution.on-denied:}") String onDenied,
                                      @Value("${pointsman.ratelimit.budget.price-per-1k-tokens:0.0}") BigDecimal pricePer1kTokens,
                                      @Value("${pointsman.guardrails.expose-results-in-body:false}") boolean exposeGuardrailResultsInBody) {
         this.router                = router;
@@ -200,9 +203,9 @@ public class ChatCompletionsController {
         this.budgetOracle          = budgetOracle;
         this.redisExecutor         = redisExecutor;
         this.globalUnknownModel    = ResolutionPolicy.UnknownModel.parse(unknownModel,
-                ResolutionPolicy.UnknownModel.FALLBACK_TO_ALLOWED);
+                ResolutionPolicy.UnknownModel.DEFAULT);
         this.globalOnDenied        = ResolutionPolicy.OnDenied.parse(onDenied,
-                ResolutionPolicy.OnDenied.REJECT);
+                ResolutionPolicy.OnDenied.DEFAULT);
         this.pricePer1kTokens      = pricePer1kTokens;
     }
 

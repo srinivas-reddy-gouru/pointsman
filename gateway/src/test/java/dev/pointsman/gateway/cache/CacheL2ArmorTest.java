@@ -60,7 +60,7 @@ class CacheL2ArmorTest {
                 new ExactMatchCache(props, true), l2, new SingleFlight(60_000),
                 new TemperatureCachePolicy(env, props),
                 new ContextResolver(new ContentExtractor(), new ContextCachePolicy(env),
-                        new CacheContextClient("http://localhost:0", 50), metrics),
+                        new CacheContextClient(new dev.pointsman.gateway.config.PolicyServiceEndpoint("http://localhost:0"), 50), metrics),
                 metrics, CacheHitSampler.disabled(),
                 CircuitBreakerRegistry.ofDefaults(),
                 dev.pointsman.gateway.observability.GatewayTracing.disabled(), true, storeQueue);

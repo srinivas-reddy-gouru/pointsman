@@ -63,7 +63,7 @@ class CacheServiceTest {
         // nowhere — model-backed modes aren't exercised here (see ContextResolverTest for those).
         ContextResolver contextResolver = new ContextResolver(
                 extractor, new ContextCachePolicy(env),
-                new CacheContextClient("http://localhost:0", 50), new SimpleMeterRegistry());
+                new CacheContextClient(new dev.pointsman.gateway.config.PolicyServiceEndpoint("http://localhost:0"), 50), new SimpleMeterRegistry());
         this.registry = new SimpleMeterRegistry();
         return new CacheService(props, extractor, fps, l1, l2, new SingleFlight(60_000), tempPolicy,
                 contextResolver, registry, CacheHitSampler.disabled(),
@@ -92,7 +92,7 @@ class CacheServiceTest {
         SemanticCache l2 = new SemanticCache(List.of(embedder), index, store, new AcceptingHitVerifier(), thresholds, true, props);
         var env = new org.springframework.mock.env.MockEnvironment();
         ContextResolver ctx = new ContextResolver(extractor, new ContextCachePolicy(env),
-                new CacheContextClient("http://localhost:0", 50), new SimpleMeterRegistry());
+                new CacheContextClient(new dev.pointsman.gateway.config.PolicyServiceEndpoint("http://localhost:0"), 50), new SimpleMeterRegistry());
         return new CacheService(props, extractor, List.of(new TextFingerprinter()),
                 new ExactMatchCache(props, true), l2, new SingleFlight(60_000),
                 new TemperatureCachePolicy(env, props), ctx, meters, CacheHitSampler.disabled(),

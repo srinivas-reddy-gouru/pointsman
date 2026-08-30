@@ -1,3 +1,28 @@
+# ---------------------------------------------------------------------------
+# Reading this file
+#
+# Defaults live in Java: at the @Value site, or on the @ConfigurationProperties
+# type that binds the key. Lines here that restate a Java default are redundant
+# by design. This file is the operator-facing enumeration of what can be set,
+# and a key with no line here is a key nobody can discover.
+#
+# Two things worth knowing before tidying it.
+#
+# 1. Deleting a restatement is safe only while the two copies agree, and it did
+#    not used to be safe at all. The admin dashboard read each displayed value
+#    as env.getProperty(key, type, its-own-default), which was a THIRD copy;
+#    eight of the twelve had drifted, and seven of those displayed correctly
+#    only because a line in this file happened to set the key. Deleting one
+#    would have started the page lying, with no test to catch it. The display
+#    now reads the bean the behaviour reads and declares no default of its own,
+#    pinned by ControlEffectiveDefaultsTest, so that trap is gone.
+#
+# 2. Adding a line here that disagrees with the Java default silently wins, and
+#    that is not hypothetical: the cache verifier flip shipped switched off
+#    because a test pinned the new bean default while this file still carried
+#    the old value where nothing tested it. Change a default in Java and here,
+#    or in neither.
+# ---------------------------------------------------------------------------
 spring:
   application:
     name: pointsman
