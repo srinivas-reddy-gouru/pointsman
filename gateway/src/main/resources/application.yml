@@ -230,6 +230,29 @@ pointsman:
   # means no Redis is required for the fast suite.
   redis:
     enabled: true
+    # MODE IS DECLARED PER ENDPOINT, never auto-detected from the shape of the host list.
+    # Guessing would mean an operator who typos a seed list gets standalone behaviour against a
+    # cluster - which works perfectly until a key moves to another shard, then fails as sporadic
+    # MOVED errors that look like anything but a misconfiguration. A declared mode can be wrong
+    # loudly; a guessed one is wrong quietly, and this codebase has spent the week removing
+    # exactly that. An unrecognised value refuses at startup rather than defaulting.
+    #
+    # For cluster, list seeds in `nodes` - Lettuce discovers the rest of the topology from any
+    # reachable member, so two or three seeds are enough:
+    #   mode: cluster
+    #   nodes: "redis-1:6379,redis-2:6379,redis-3:6379"
+    #
+    # THE SHIPPED COMPOSE STACK CANNOT DEMONSTRATE THIS. It runs redis/redis-stack:latest, a
+    # single-node distribution that does not run cluster mode at all. An operator wanting cluster
+    # runs their own Redis 8, which bundles the query engine the L2 cache needs. That is a real
+    # constraint and it is stated here rather than left to be discovered.
+    #
+    # AND ON A PARTIAL CLUSTER: with a shard down, FT.SEARCH answers "Could not send query to
+    # cluster" rather than returning partial results - it refuses instead of lying, which is the
+    # good failure. But it means the L2 tier's fail-open wrapper is load-bearing on cluster and not
+    # only during a full outage. With cluster-require-full-coverage at its default of yes a lost
+    # shard takes the cluster down anyway, so this is consistent; set that to no and you get a
+    # cluster that serves some keys and an L2 tier that serves none.
     cache:
       host: ${REDIS_CACHE_HOST:localhost}
       port: ${REDIS_CACHE_PORT:6379}
@@ -247,6 +270,8 @@ pointsman:
       # entries until TTL) instead of stopping it. M-BOOT-WITHOUT-REDIS pins that, and it runs
       # with THIS number in force rather than by relaxing it.
       command-timeout-ms: ${REDIS_CACHE_COMMAND_TIMEOUT_MS:250}
+      mode: ${REDIS_CACHE_MODE:standalone}
+      nodes: ${REDIS_CACHE_NODES:}
     counter:
       host: ${REDIS_COUNTER_HOST:localhost}
       port: ${REDIS_COUNTER_PORT:6379}
@@ -254,6 +279,8 @@ pointsman:
       # The reserve script is single-digit milliseconds against a healthy Redis, so 250ms is
       # twenty to fifty times headroom.
       command-timeout-ms: ${REDIS_COUNTER_COMMAND_TIMEOUT_MS:250}
+      mode: ${REDIS_COUNTER_MODE:standalone}
+      nodes: ${REDIS_COUNTER_NODES:}
     pool:
       max-active: 16
       max-idle: 8

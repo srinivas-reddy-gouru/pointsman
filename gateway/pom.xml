@@ -325,7 +325,12 @@
                     <!-- Phase-1 hardening tier: the slow real-Redis/HTTP hardening tests
                          (JUnit @Tag("hardening")) are gated OUT of the inner loop and run with -Phardening.
                          No existing test carries the tag, so this is a no-op for the current suite. -->
-                    <excludedGroups>hardening</excludedGroups>
+                    <!-- 'cluster' joins 'hardening' as an out-of-estate tag. The cluster tests
+                         form a real three-node Redis Cluster, which is minutes against a suite
+                         already at fifteen - and on macOS they cannot pass at all, because Redis
+                         Cluster advertises container IPs that a host-run client cannot reach.
+                         They belong at the push boundary on Linux, not in every local run. -->
+                    <excludedGroups>hardening,cluster</excludedGroups>
                     <!-- Class-level parallelism seam (see the surefire.forkCount property for
                          the measurement that keeps the default at 1). N persistent JVMs,
                          classes distributed; context caches and Testcontainers are per-JVM.

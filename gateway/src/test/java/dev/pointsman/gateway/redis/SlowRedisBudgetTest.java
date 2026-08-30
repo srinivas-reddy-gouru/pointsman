@@ -80,8 +80,8 @@ class SlowRedisBudgetTest {
     private LettuceConnectionFactory factoryPointedAtTheBlackHole(long timeoutMs) {
         RedisProperties props = new RedisProperties(
                 true,
-                new RedisProperties.Node("localhost", blackHole.getLocalPort(), "", timeoutMs),
-                new RedisProperties.Node("localhost", blackHole.getLocalPort(), "", timeoutMs),
+                new RedisProperties.Node("localhost", blackHole.getLocalPort(), "", timeoutMs, "standalone", ""),
+                new RedisProperties.Node("localhost", blackHole.getLocalPort(), "", timeoutMs, "standalone", ""),
                 new RedisProperties.Pool(4, 2, 0, 100));
         LettuceConnectionFactory f = new RedisConfig().counterConnectionFactory(props);
         f.afterPropertiesSet();

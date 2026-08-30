@@ -49,6 +49,10 @@ import java.time.Duration;
 @ConditionalOnProperty(name = "pointsman.redis.enabled", havingValue = "true")
 public class RedisConfig {
 
+    /** Periodic topology refresh interval for cluster mode. A backstop; the adaptive triggers on
+     *  MOVED/ASK are what actually keep the slot map current. */
+    private static final long TOPOLOGY_REFRESH_SECONDS = 60;
+
     private static final Logger log = LoggerFactory.getLogger(RedisConfig.class);
 
     /** Connection factory for the auth L2 metadata cache instance. */
@@ -64,10 +68,6 @@ public class RedisConfig {
     }
 
     private LettuceConnectionFactory factory(String name, RedisProperties.Node node, RedisProperties.Pool pool) {
-        RedisStandaloneConfiguration standalone = new RedisStandaloneConfiguration(node.host(), node.port());
-        if (!node.password().isBlank()) {
-            standalone.setPassword(node.password());
-        }
 
         GenericObjectPoolConfig<StatefulConnection<?, ?>> poolConfig = new GenericObjectPoolConfig<>();
         poolConfig.setMaxTotal(pool.maxActive());
@@ -88,14 +88,54 @@ public class RedisConfig {
         // exhaustion stops being the thing that saves us and the timeout becomes the actual
         // control. Slice 2's breaker is what stops every request paying 250ms; this bounds the one
         // call.
-        LettuceClientConfiguration clientConfig = LettucePoolingClientConfiguration.builder()
-                .poolConfig(poolConfig)
-                .commandTimeout(Duration.ofMillis(node.commandTimeoutMs()))
-                .build();
+        LettucePoolingClientConfiguration.LettucePoolingClientConfigurationBuilder clientBuilder =
+                LettucePoolingClientConfiguration.builder()
+                        .poolConfig(poolConfig)
+                        .commandTimeout(Duration.ofMillis(node.commandTimeoutMs()));
+        if (node.isCluster()) {
+            // TOPOLOGY REFRESH. The adaptive triggers are the ones that matter: a MOVED or an ASK
+            // means the map this client is holding is already wrong, and refreshing on that is how
+            // a failover is followed within one request rather than within a poll interval. The
+            // periodic refresh is a backstop for a topology change that produces no redirect at all
+            // - a silent replica promotion, say - and 60s is chosen to be cheap rather than quick,
+            // because the adaptive path is what carries the load.
+            io.lettuce.core.cluster.ClusterTopologyRefreshOptions topology =
+                    io.lettuce.core.cluster.ClusterTopologyRefreshOptions.builder()
+                            .enablePeriodicRefresh(Duration.ofSeconds(TOPOLOGY_REFRESH_SECONDS))
+                            .enableAllAdaptiveRefreshTriggers()
+                            .build();
+            clientBuilder.clientOptions(io.lettuce.core.cluster.ClusterClientOptions.builder()
+                    .topologyRefreshOptions(topology)
+                    .build());
+        }
+        LettuceClientConfiguration clientConfig = clientBuilder.build();
 
-        LettuceConnectionFactory connectionFactory = new LettuceConnectionFactory(standalone, clientConfig);
-        log.info("Redis '{}' factory -> {}:{} (pooled: maxActive={}, maxWait={}ms, commandTimeout={}ms)",
-                name, node.host(), node.port(), pool.maxActive(), pool.maxWaitMs(), node.commandTimeoutMs());
+        LettuceConnectionFactory connectionFactory;
+        if (node.isCluster()) {
+            org.springframework.data.redis.connection.RedisClusterConfiguration cluster =
+                    new org.springframework.data.redis.connection.RedisClusterConfiguration(node.seeds());
+            if (!node.password().isBlank()) {
+                cluster.setPassword(node.password());
+            }
+            connectionFactory = new LettuceConnectionFactory(cluster, clientConfig);
+        } else {
+            RedisStandaloneConfiguration standalone =
+                    new RedisStandaloneConfiguration(node.host(), node.port());
+            if (!node.password().isBlank()) {
+                standalone.setPassword(node.password());
+            }
+            connectionFactory = new LettuceConnectionFactory(standalone, clientConfig);
+        }
+        // The mode is announced, like every other shared-or-local mode in this codebase. Two
+        // components ran in the wrong mode for weeks this month because nothing said which one they
+        // were in; a client talking to a cluster as though it were a single node is the same class
+        // of defect and would present as sporadic MOVED errors rather than as a misconfiguration.
+        log.info("Redis '{}' factory -> {} mode, {} (pooled: maxActive={}, maxWait={}ms, "
+                        + "commandTimeout={}ms{})",
+                name, node.mode(),
+                node.isCluster() ? node.seeds() : node.host() + ":" + node.port(),
+                pool.maxActive(), pool.maxWaitMs(), node.commandTimeoutMs(),
+                node.isCluster() ? ", topologyRefresh=" + TOPOLOGY_REFRESH_SECONDS + "s + adaptive" : "");
         return connectionFactory;
     }
 }

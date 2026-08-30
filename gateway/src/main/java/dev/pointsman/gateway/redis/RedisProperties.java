@@ -50,8 +50,27 @@ public record RedisProperties(boolean enabled, Node cache, Node counter, Pool po
      * than what it replaces. The semantic cache's own L2 budget (50ms, set separately on its
      * Lettuce client) is the precedent this follows rather than a new posture.
      */
-    public record Node(String host, int port, String password, long commandTimeoutMs) {
+    public record Node(String host, int port, String password, long commandTimeoutMs,
+                       String mode, String nodes) {
         public Node {
+            // EXPLICIT, never auto-detected. A comma-separated host list could be sniffed and the
+            // mode inferred, and that is exactly the silent-mode failure this codebase has spent
+            // the week removing: an operator who typos a host list would get standalone behaviour
+            // against a cluster, which works perfectly until a key moves to another shard. A mode
+            // that is declared can be wrong loudly; a mode that is guessed is wrong quietly.
+            if (mode == null || mode.isBlank()) {
+                mode = "standalone";
+            }
+            mode = mode.trim().toLowerCase(java.util.Locale.ROOT);
+            if (!mode.equals("standalone") && !mode.equals("cluster")) {
+                throw new IllegalArgumentException(
+                        "pointsman.redis.<endpoint>.mode must be 'standalone' or 'cluster', not '"
+                                + mode + "'. Refusing to guess: a wrong mode against a cluster works "
+                                + "until a key moves, and then fails as a MOVED nobody is handling.");
+            }
+            if (nodes == null) {
+                nodes = "";
+            }
             if (host == null || host.isBlank()) {
                 host = "localhost";
             }
@@ -67,7 +86,21 @@ public record RedisProperties(boolean enabled, Node cache, Node counter, Pool po
         }
 
         static Node defaults() {
-            return new Node("localhost", 6379, "", 250);
+            return new Node("localhost", 6379, "", 250, "standalone", "");
+        }
+
+        public boolean isCluster() {
+            return "cluster".equals(mode);
+        }
+
+        /** The cluster seed list: {@code nodes} when given, else the single host/port. Seeds only -
+         *  Lettuce discovers the rest of the topology from any reachable member. */
+        public java.util.List<String> seeds() {
+            if (nodes.isBlank()) {
+                return java.util.List.of(host + ":" + port);
+            }
+            return java.util.Arrays.stream(nodes.split(","))
+                    .map(String::trim).filter(n -> !n.isEmpty()).toList();
         }
     }
 
