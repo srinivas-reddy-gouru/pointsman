@@ -204,3 +204,25 @@ export function graphBounds() {
     maxX: Math.max(...xs) + NODE_W, maxY: Math.max(...ys) + NODE_H,
   };
 }
+
+/**
+ * The view transform that fits the whole graph into a viewport of the given size.
+ *
+ * <p>Pure, and here rather than in the component, because it was previously a {@code useCallback}
+ * the React Compiler could not preserve - and because the number it returns is worth checking. The
+ * first render of this canvas fitted to 0.46 and was an unreadable smudge; a test can now assert
+ * that a realistic viewport lands somewhere legible.
+ */
+export function fitView(width: number, height: number, pad = 56,
+                        min = 0.4, max = 1.6): { x: number; y: number; z: number } {
+  const b = graphBounds();
+  const gw = b.maxX - b.minX;
+  const gh = b.maxY - b.minY;
+  if (gw <= 0 || gh <= 0) return { x: 0, y: 0, z: 1 };
+  const z = Math.min(max, Math.max(min, Math.min((width - pad) / gw, (height - pad) / gh)));
+  return {
+    z,
+    x: (width - gw * z) / 2 - b.minX * z,
+    y: (height - gh * z) / 2 - b.minY * z,
+  };
+}

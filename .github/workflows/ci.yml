@@ -84,5 +84,13 @@ jobs:
       - name: Type check
         run: npm run type-check
 
+      # The suite existed and nothing ran it. When routing_patterns was retired from the backend,
+      # three test files still constructed the field; tsc -b type-checks them inside `npm run
+      # build`, so the dashboard image build broke and stayed broken for three days while the
+      # stack ran on a stale image. A type error in a test file should fail as a TEST, here,
+      # before it reaches an image build and presents as an unrelated packaging failure.
+      - name: Test
+        run: npm test
+
       - name: Build
         run: npm run build

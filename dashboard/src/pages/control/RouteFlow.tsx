@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CircleDashed, Maximize2, Minus, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { SimPath, SimStep } from "@/pages/control/routeSim";
 import {
-  CABLES, NODE_BY_ID, NODE_H, NODE_W, NODES, cablePath, graphBounds, inputPos, livePath, portPos,
+  CABLES, NODE_BY_ID, NODE_H, NODE_W, NODES, cablePath, fitView, inputPos, livePath, portPos,
   type GraphNode, type NodeId,
 } from "@/pages/control/routeGraph";
 
@@ -57,22 +57,19 @@ export function RouteFlow({ steps, path, selected, onSelect }: {
     kind: "pan" | "node"; id?: NodeId; sx: number; sy: number; ox: number; oy: number; moved: boolean;
   } | null>(null);
 
-  const fit = useCallback(() => {
+  // Plain function, not a useCallback: the maths lives in routeGraph.fitView (pure and tested),
+  // and the memoized version was one the React Compiler could not preserve.
+  const fit = () => {
     const el = viewportRef.current;
-    if (!el) return;
-    const b = graphBounds();
-    const w = el.clientWidth || 900;
-    const h = el.clientHeight || 420;
-    const gw = b.maxX - b.minX;
-    const gh = b.maxY - b.minY;
-    if (gw <= 0 || gh <= 0) return;
-    const z = Math.min(MAX_Z, Math.max(MIN_Z, Math.min((w - 56) / gw, (h - 56) / gh)));
-    setView({ z, x: (w - gw * z) / 2 - b.minX * z, y: (h - gh * z) / 2 - b.minY * z });
-  }, []);
+    if (el) setView(fitView(el.clientWidth || 900, el.clientHeight || 420, 56, MIN_Z, MAX_Z));
+  };
 
-  // Fit once the viewport has a width. The graph was compacted so this lands near 0.9
-  // rather than the 0.46 that made the first render an unreadable smudge.
-  useEffect(() => { fit(); }, [fit]);
+  // Fit once the viewport has a width. The graph was compacted so this lands near 0.9 rather than
+  // the 0.46 that made the first render an unreadable smudge.
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (el) setView(fitView(el.clientWidth || 900, el.clientHeight || 420, 56, MIN_Z, MAX_Z));
+  }, []);
 
   // One pointer drag: on the background it pans the canvas, on a card it moves that card.
   useEffect(() => {

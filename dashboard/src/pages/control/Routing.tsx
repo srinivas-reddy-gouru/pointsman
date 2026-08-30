@@ -11,7 +11,7 @@ import {
   WHAT_IS_ROUTING, type StrategyDoc,
 } from "@/pages/control/routingCopy";
 import {
-  parseGroups, probeableHeaders, simulate, type SimRequest, type SimStep,
+  parseGroups, probeableHeaders, simulate, type SimStep,
 } from "@/pages/control/routeSim";
 import { RouteFlow } from "@/pages/control/RouteFlow";
 
@@ -153,12 +153,18 @@ function Walkthrough({ entries }: { entries: ConfigEntry[] }) {
   const [ran, setRan] = useState(false);
   const [selected, setSelected] = useState(1);
 
-  const req: SimRequest = {
-    model,
-    headers: Object.fromEntries(probes.filter((p) => on[`${p.header}=${p.equals}`])
+  const headers = useMemo(
+    () => Object.fromEntries(probes.filter((p) => on[`${p.header}=${p.equals}`])
       .map((p) => [p.header, p.equals])),
-  };
-  const result = useMemo(() => simulate(entries, req), [entries, model, JSON.stringify(req.headers)]);
+    [probes, on]);
+  // The walkthrough re-runs on the request, not on the object identity: `headers` is rebuilt on
+  // every toggle, so it is keyed by its content. Hoisted out of the dependency array because an
+  // expression in there cannot be checked statically, and the array had also lost `req`.
+  const headerKey = JSON.stringify(headers);
+  const result = useMemo(
+    () => simulate(entries, { model, headers }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- headerKey stands in for headers
+    [entries, model, headerKey]);
 
   return (
     <section data-testid="routing-walkthrough"

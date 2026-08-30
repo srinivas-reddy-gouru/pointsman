@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { usePersistedState, ORG_KEY, WINDOW_KEY } from "@/lib/usePersistedState";
 import { useQuery } from "@tanstack/react-query";
 import { ChartBoundary } from "@/components/ErrorBoundary";
@@ -146,7 +146,10 @@ function sparkPath(vals: number[], w: number, h: number): string {
 function HandSpark({ values, w = 220, h = 30, stroke = BLUE, fill = false, className }: {
   values: number[]; w?: number; h?: number; stroke?: string; fill?: boolean; className?: string;
 }) {
-  const gid = useMemo(() => `hs-${Math.random().toString(36).slice(2, 8)}`, []);
+  // useId, not Math.random: this is React's own API for a unique DOM id, and it is stable across
+  // re-renders. The random version was an impure call during render - the id could change under a
+  // re-render and orphan the gradient the fill references. BetaCurve already does it this way.
+  const gid = useId();
   if (values.length < 2) return <div style={{ height: h }} />;   // one bucket isn't a trend
   const d = sparkPath(values, w, h);
   return (
