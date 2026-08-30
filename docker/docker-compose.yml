@@ -76,6 +76,26 @@ services:
       context: ..
       dockerfile: docker/gateway.Dockerfile
     restart: unless-stopped
+    # THE DOOR. Everything in docker/.env reaches the container, which is what
+    # makes docker/.env.example an actual configuration interface rather than a
+    # list of names. Before this line, compose read .env only to interpolate
+    # ${VAR} into the entries below, so setting any other key there did nothing
+    # at all - and there was no way for an operator to tell.
+    #
+    # required: false so a fresh checkout still runs `docker compose up` with no
+    # .env file. The two settings that genuinely cannot be defaulted (the pepper
+    # and the key environment) still refuse below, by name, with a message.
+    #
+    # The entries under `environment:` win over anything in .env: those are the
+    # in-network addresses this stack owns, not operator choices.
+    #
+    # NOT on policy-service, deliberately. WEB_CONCURRENCY=1 there is invariant
+    # #7 - the bandit's in-flight decision map is process-local, so a second
+    # worker silently drops the rewards the first worker's decisions are waiting
+    # for. That must not be overridable from a file.
+    env_file:
+      - path: .env
+        required: false
     environment:
       # The two the image must NEVER carry and compose must never invent:
       # - the pepper: required, stable across restarts, treat like the database password.

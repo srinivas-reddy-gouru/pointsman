@@ -42,6 +42,14 @@ export OPENAI_API_KEY=sk-...
 docker compose -f docker/docker-compose.yml up -d
 ```
 
+Exporting the two required values works, and for anything else there is a file.
+`docker/.env.example` lists every setting the gateway has, its shipped default, and one
+line saying what it does - copy it to `docker/.env` and edit. Compose passes the whole
+file into the container, so a setting is changed by editing text and restarting, never by
+rebuilding the image. The list is complete because a test fails the build when a setting
+is added without a line there: a setting nobody can find is not configurable, whatever
+the framework would technically permit.
+
 That brings up the gateway, Postgres, Redis, and the learner. Requests need a virtual
 key (that is the point of a gateway with budgets), so mint one - a key declares whether
 it is a `service` key owned by the team or a `personal` key bounded by your account,
