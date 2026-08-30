@@ -33,6 +33,42 @@ jobs:
           name: gateway-test-results
           path: gateway/target/surefire-reports/
 
+  # The Redis Cluster tier, and the ONLY place it can run.
+  #
+  # A single-node Redis accepts every cross-slot operation happily, so nothing in the main estate
+  # can see this class of failure. And these tests cannot run on a developer's macOS machine at
+  # all: Redis Cluster advertises container IPs, which Linux routes from the host and Docker
+  # Desktop / colima do not. That makes this job the only evidence that the gateway can actually
+  # talk to a cluster - everything else about clustering is a design that compiles.
+  #
+  # Separate job rather than a step in `gateway`, so a cluster failure names itself rather than
+  # being buried in a 2161-test run, and so the main estate stays at fifteen minutes.
+  gateway-cluster:
+    name: Gateway - Redis Cluster (Java 21, Linux only)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gateway
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Cluster suite
+        run: ./mvnw --no-transfer-progress test -Pcluster
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gateway-cluster-test-results
+          path: gateway/target/surefire-reports/
+
   policy-service:
     name: Policy Service (Python 3.12)
     runs-on: ubuntu-latest
@@ -83,6 +119,14 @@ jobs:
 
       - name: Type check
         run: npm run type-check
+
+      # The vitest suite had no CI home: package.json declares no `test` script, so these files
+      # were type-checked by `tsc -b` and never executed. That is how a broken dashboard build
+      # survived three days unnoticed earlier this week - the type check caught it eventually,
+      # but nothing ran the assertions. Invoked through npx rather than a script because
+      # package.json belongs to a parallel workstream.
+      - name: Test (vitest)
+        run: npx vitest run
 
       - name: Build
         run: npm run build
