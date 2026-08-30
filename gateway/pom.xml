@@ -44,6 +44,18 @@
              exists so a machine with a real Docker allocation can re-measure with
              -Dsurefire.forkCount=N without touching the pom. -->
         <surefire.forkCount>1</surefire.forkCount>
+
+        <!-- Extra JVM args for the test fork. EMPTY by default so a local run is unchanged; CI
+             sets it, because CI is where the heap runs out.
+
+             THE FAILURE THIS EXISTS FOR: a GitHub Actions run died with "Java heap space" after
+             354 test classes. Nothing leaked - this suite has 52 DISTINCT Spring contexts across
+             133 @SpringBootTest classes, Spring's TestContext cache holds up to 32 of them, and
+             forkCount=1 with reuseForks=true means all of that lives in one JVM. With no -Xmx the
+             JVM takes 25 percent of the machine's RAM, so the ceiling is set by whichever runner
+             picked up the job rather than by anything in this repository - which is why it passes
+             on a developer machine and fails in CI. -->
+        <surefire.extraJvmArgs></surefire.extraJvmArgs>
         <!-- THE ESTATE BASELINES DELIBERATELY DO NOT LIVE HERE. They are in
              scripts/estate-baseline.env, because pom.xml is a hazard location in
              docs/project/process/estate-gate.md section 3 - so keeping the numbers here made every
@@ -321,7 +333,7 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
-                    <argLine>--add-opens java.base/java.lang=ALL-UNNAMED</argLine>
+                    <argLine>--add-opens java.base/java.lang=ALL-UNNAMED ${surefire.extraJvmArgs}</argLine>
                     <!-- Phase-1 hardening tier: the slow real-Redis/HTTP hardening tests
                          (JUnit @Tag("hardening")) are gated OUT of the inner loop and run with -Phardening.
                          No existing test carries the tag, so this is a no-op for the current suite. -->

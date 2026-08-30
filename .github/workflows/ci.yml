@@ -23,8 +23,26 @@ jobs:
           distribution: 'temurin'
           cache: maven
 
+      # THE HEAP, and why it is set here rather than in the pom.
+      #
+      # A run died with "Java heap space" after 354 test classes. Not a leak: 52 distinct Spring
+      # contexts across 133 @SpringBootTest classes, a TestContext cache holding up to 32 of them,
+      # and forkCount=1 with reuseForks=true, so it all lives in one JVM. With no -Xmx the JVM
+      # takes 25 percent of the machine's RAM, which makes the ceiling depend on which runner
+      # picked up the job - and a developer machine with more headroom passes while CI does not.
+      #
+      # MaxRAMPercentage rather than a fixed -Xmx because the right number depends on the runner,
+      # and hard-coding one guesses at hardware that changes. 60 percent leaves room for the
+      # Testcontainers Postgres and Redis this suite starts, which are on the same machine and
+      # would be what the kernel killed if the JVM took everything.
+      #
+      # The cache cap is the other half: 52 contexts against a 32-slot cache is already thrashing,
+      # so the cache is buying little and holding a lot. Ten bounds the memory without changing
+      # what any test does.
       - name: Build and test
-        run: ./mvnw --no-transfer-progress verify
+        run: >
+          ./mvnw --no-transfer-progress verify
+          -Dsurefire.extraJvmArgs="-XX:MaxRAMPercentage=60 -Dspring.test.context.cache.maxSize=10"
 
       - name: Upload test results
         if: always()
