@@ -128,7 +128,10 @@ public class CacheBackendConfig {
         if (StringUtils.hasText(node.password())) {
             uri.withPassword(node.password().toCharArray());
         }
-        log.info("Cache Redis client (Lettuce/lettucemod) → {}:{}", node.host(), node.port());
+        // NOT lettucemod - that is not a dependency of this project and never has been. The
+        // RediSearch commands come from NATIVE Lettuce (io.lettuce.core.search, 6.8.1). The
+        // old wording cost an investigation an hour of reasoning about the wrong library.
+        log.info("Cache Redis client (native Lettuce search) -> {}:{}", node.host(), node.port());
         return RedisClient.create(uri.build());
     }
 
