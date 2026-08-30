@@ -4,6 +4,7 @@ import dev.pointsman.gateway.config.RoutingProperties;
 import dev.pointsman.gateway.config.RoutingProperties.ProviderRateLimit;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -34,18 +35,52 @@ import java.util.concurrent.atomic.AtomicLong;
 @Component
 public class ProviderHealthRegistry {
 
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(ProviderHealthRegistry.class);
+
     private static final int  WINDOW_SECONDS     = 60;
     private static final double CAPACITY_THRESHOLD = 0.90;
 
     private final Map<String, ProviderRateLimit> limits;
+    private final org.springframework.data.redis.core.StringRedisTemplate redis;
+
+    /** The shared-store script, loaded once. Null until first use, and null forever if Redis is absent. */
+    private volatile org.springframework.data.redis.core.script.RedisScript<Long> tallyScript;
+
+    /**
+     * A one-second read cache, because the READ is on the request path.
+     *
+     * <p>{@code QuotaFilter.isAvailable} runs per candidate, so an uncached implementation costs one
+     * Redis round trip per candidate per request. Measured on this stack a round trip is roughly
+     * half a millisecond to a millisecond; five candidates would therefore add two to five
+     * milliseconds to a control plane whose whole measured overhead is +2.43 ms p50. That is not a
+     * rounding error, it is a doubling, so the read is cached.
+     *
+     * <p>One second of staleness against a sixty-second window is a 1.7 percent error on the
+     * headroom figure, and the figure already carries a 90 percent safety threshold. Compare what
+     * it replaces: an instance-local tally is not one second stale, it is permanently wrong by the
+     * instance count. A write from THIS instance evicts its own entries, so read-after-write is
+     * always exact locally and only other instances' traffic can be a second late.
+     */
+    private final ConcurrentHashMap<String, long[]> readCache = new ConcurrentHashMap<>();
+
+    private static final long READ_CACHE_MILLIS = 1_000L;
 
     private final ConcurrentHashMap<String, ConcurrentHashMap<Long, AtomicLong>> tokenBuckets =
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ConcurrentHashMap<Long, AtomicLong>> requestBuckets =
             new ConcurrentHashMap<>();
 
+    /** Test/legacy convenience: no shared store, instance-local tallies only. */
     public ProviderHealthRegistry(RoutingProperties props) {
+        this(props, java.util.Optional.empty());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ProviderHealthRegistry(RoutingProperties props,
+                                  java.util.Optional<org.springframework.data.redis.core.StringRedisTemplate> redis) {
         this.limits = props.providerLimits();
+        this.redis = redis.orElse(null);
     }
 
     /**
@@ -87,6 +122,13 @@ public class ProviderHealthRegistry {
     }
 
     private void tally(String key, long bucket, long tokens) {
+        if (redis != null && tallyRedis(key, bucket, tokens)) {
+            return;
+        }
+        // FAIL-OPEN, the cooldown's posture: an unreachable store degrades the tally to what it was
+        // before it was shared - instance-local and under-counting - rather than refusing traffic.
+        // The tally is a routing input, never an authorisation, so a wrong number costs a worse
+        // routing choice and never a wrongly served or wrongly refused request.
         bucketsFor(tokenBuckets, key)
                 .computeIfAbsent(bucket, k -> new AtomicLong())
                 .addAndGet(tokens);
@@ -95,13 +137,61 @@ public class ProviderHealthRegistry {
                 .incrementAndGet();
     }
 
+    /** @return true when the shared store took the write; false to fall through to local tallies. */
+    private boolean tallyRedis(String subject, long bucket, long tokens) {
+        try {
+            if (tallyScript == null) {
+                tallyScript = org.springframework.data.redis.core.script.RedisScript.of(
+                        new org.springframework.core.io.ClassPathResource("lua/provider_tally.lua"), Long.class);
+            }
+            redis.execute(tallyScript, List.of(tokKey(subject), reqKey(subject)),
+                    Long.toString(bucket), Long.toString(tokens),
+                    Long.toString((WINDOW_SECONDS + 5) * 1000L),
+                    Long.toString(bucket - WINDOW_SECONDS));
+            // Our own write is immediately visible to our own reads; other instances see it within
+            // the cache TTL. Evicting here is what keeps read-after-write exact on this instance.
+            readCache.remove(tokKey(subject));
+            readCache.remove(reqKey(subject));
+            return true;
+        } catch (Exception ex) {
+            log.warn("[tally] Redis write failed for '{}', falling back to local: {}", subject, ex.toString());
+            return false;
+        }
+    }
+
+    /**
+     * The two key names for one subject, sharing one hash tag.
+     *
+     * <p><b>Tagged by the subject, not by a tenant</b>, and that is the ruling this slice makes. The
+     * rule-counter families elsewhere want a tenant tag because a tenant's counters are reserved
+     * together; these are not reserved with anything, and an outbound tally is a fact about a vendor
+     * account rather than about whose traffic produced it. Every tenant's traffic to one provider
+     * must land on one counter or the total stops being a total.
+     *
+     * <p><b>The provider key is therefore low cardinality, which is the hot-slot shape CounterKey's
+     * javadoc warns against - and it is accepted here rather than avoided.</b> The warning is about
+     * splitting a large keyspace onto few slots by tagging on something like a tier. This is not
+     * that: there is genuinely one counter per provider, so it would be one hot key on a single
+     * Redis too. It is two HINCRBYs, which Redis serves in microseconds, and the alternative
+     * (sharding a provider's total across slots) would mean the total could no longer be read
+     * atomically, which is the thing the counter exists to be. The member keys carry a UUID and
+     * spread freely.
+     */
+    private static String tokKey(String subject) {
+        return "{ptally:" + subject + "}:tok";
+    }
+
+    private static String reqKey(String subject) {
+        return "{ptally:" + subject + "}:req";
+    }
+
     /** Keeps a member id (a UUID) out of the provider-name namespace in the same map. A provider
      *  cannot be named this - the admin door's name regex forbids '@' - so the two cannot collide. */
     private static final String MEMBER_PREFIX = "@";
 
     /** Tokens this one outbound KEY has spent in the last 60 seconds. */
     public long memberTpm(String memberKey) {
-        return sumWindow(bucketsFor(tokenBuckets, MEMBER_PREFIX + memberKey));
+        return windowFor(tokenBuckets, MEMBER_PREFIX + memberKey, true);
     }
 
     /**
@@ -124,14 +214,14 @@ public class ProviderHealthRegistry {
      * {@code 0} if no outbound calls have been recorded.
      */
     public long getCurrentTpm(String providerName) {
-        return sumWindow(bucketsFor(tokenBuckets, providerName));
+        return windowFor(tokenBuckets, providerName, true);
     }
 
     /**
      * Current requests-per-minute for {@code providerName}: sum of requests in the last 60 seconds.
      */
     public long getCurrentRpm(String providerName) {
-        return sumWindow(bucketsFor(requestBuckets, providerName));
+        return windowFor(requestBuckets, providerName, false);
     }
 
     /**
@@ -185,6 +275,43 @@ public class ProviderHealthRegistry {
     }
 
     // ── Internal ─────────────────────────────────────────────────────────────────
+
+    /** Shared-store read for one subject and metric, with the one-second cache in front. */
+    private long sumRedis(String redisKey) {
+        long now = System.currentTimeMillis();
+        long[] cached = readCache.get(redisKey);
+        if (cached != null && now - cached[1] < READ_CACHE_MILLIS) {
+            return cached[0];
+        }
+        try {
+            Map<Object, Object> raw = redis.opsForHash().entries(redisKey);
+            long cutoff = epochSecond() - WINDOW_SECONDS;
+            long sum = 0;
+            for (Map.Entry<Object, Object> e : raw.entrySet()) {
+                long second = Long.parseLong(String.valueOf(e.getKey()));
+                if (second > cutoff) {
+                    sum += Long.parseLong(String.valueOf(e.getValue()));
+                }
+            }
+            readCache.put(redisKey, new long[] { sum, now });
+            return sum;
+        } catch (Exception ex) {
+            log.warn("[tally] Redis read failed for '{}', falling back to local: {}", redisKey, ex.toString());
+            return -1;
+        }
+    }
+
+    /** The shared sum when the store answers, else the instance-local one. */
+    private long windowFor(ConcurrentHashMap<String, ConcurrentHashMap<Long, AtomicLong>> outer,
+                           String subject, boolean tokens) {
+        if (redis != null) {
+            long shared = sumRedis(tokens ? tokKey(subject) : reqKey(subject));
+            if (shared >= 0) {
+                return shared;
+            }
+        }
+        return sumWindow(bucketsFor(outer, subject));
+    }
 
     private long sumWindow(ConcurrentHashMap<Long, AtomicLong> buckets) {
         long cutoff = epochSecond() - WINDOW_SECONDS;
