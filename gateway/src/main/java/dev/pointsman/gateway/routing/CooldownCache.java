@@ -30,7 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * gateway instance immediately pauses that deployment across <em>all</em> instances, preventing
  * the thundering-herd where every replica independently hammers a rate-limited deployment.
  *
- * <p>Redis is optional: when {@link StringRedisTemplate} is absent (test profile, Redis down)
+ * <p>Redis is optional: when the counter store is absent (test profile, Redis down)
  * the cache falls back to a local {@link ConcurrentHashMap} of {@link Instant} expiry marks.
  * In-memory state is instance-local and resets on restart, but it is always better than no
  * cooldown at all. Any Redis I/O error during normal operation also falls back to local state
@@ -77,15 +77,56 @@ public class CooldownCache {
         this(redis, cooldownSeconds, DEFAULT_JITTER_MS, clock);
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
-    public CooldownCache(Optional<StringRedisTemplate> redis,
-                         @Value("${pointsman.routing.cooldown-seconds:5}") int cooldownSeconds,
-                         @Value("${pointsman.routing.cooldown-jitter-ms:2000}") long cooldownJitterMs,
-                         java.time.Clock clock) {
+    /** Test seam: an explicit template, so a test can hand several replicas one Redis - or one
+     *  deliberately dead one, which is how the jitter's herd-spreading is proved. */
+    public CooldownCache(Optional<StringRedisTemplate> redis, int cooldownSeconds,
+                         long cooldownJitterMs, java.time.Clock clock) {
         this.redis            = redis.orElse(null);
         this.cooldownSeconds  = cooldownSeconds;
         this.cooldownJitterMs = cooldownJitterMs;
         this.clock            = clock;
+    }
+
+    /**
+     * THE WIRED CONSTRUCTOR, taking the connection FACTORY rather than a template.
+     *
+     * <p>This class asked Spring for {@code Optional<StringRedisTemplate>} from the day it was
+     * written, and there is no {@code StringRedisTemplate} bean in this application - RedisConfig
+     * says so in its own javadoc: consumers inject the factory they need by qualifier and build
+     * their own operations on top. So the Optional resolved to EMPTY in every real context, the
+     * Redis branch below never ran here, and every instance has been keeping private cooldowns.
+     *
+     * <p><b>Nothing looked wrong, which is why it lasted.</b> The local fallback is deliberate and
+     * jittered, so the behaviour was degraded rather than broken: cooldowns worked, they just did
+     * not cross instances. What was false was the claim in this class's own javadoc - that a 429
+     * from any instance pauses the deployment everywhere. The thundering herd it describes
+     * preventing is precisely what has been running.
+     *
+     * <p>Found by fixing the identical hole in {@code ProviderHealthRegistry}, which was found by
+     * looking for its keys in a rebuilt stack and seeing none.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public CooldownCache(
+            @org.springframework.beans.factory.annotation.Qualifier("counterConnectionFactory")
+            org.springframework.beans.factory.ObjectProvider<
+                    org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory> counterFactory,
+            @Value("${pointsman.routing.cooldown-seconds:5}") int cooldownSeconds,
+            @Value("${pointsman.routing.cooldown-jitter-ms:2000}") long cooldownJitterMs,
+            java.time.Clock clock) {
+        this.cooldownSeconds  = cooldownSeconds;
+        this.cooldownJitterMs = cooldownJitterMs;
+        this.clock            = clock;
+        var factory = counterFactory.getIfAvailable();
+        if (factory == null) {
+            this.redis = null;
+            log.info("CooldownCache: no counter store - cooldowns are instance-local, so a 429 seen "
+                    + "by one gateway does not pause that deployment on the others");
+            return;
+        }
+        StringRedisTemplate template = new StringRedisTemplate(factory);
+        template.afterPropertiesSet();
+        this.redis = template;
+        log.info("CooldownCache: cooldowns are SHARED through the counter store");
     }
 
     /** The configured bench time, for projections that must not restate the default. */
