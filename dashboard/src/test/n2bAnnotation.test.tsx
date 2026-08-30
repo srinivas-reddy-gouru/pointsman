@@ -92,7 +92,7 @@ function model(over: Partial<Model>): Model {
   return {
     id: crypto.randomUUID(), provider_name: "mockai", model_id: "m-x", aliases: null,
     input_per1k: 0.001, output_per1k: 0.002, context_window: null, max_output: null,
-    capabilities: null, fallback_model: null, routing_patterns: null, enabled: true,
+    capabilities: null, fallback_model: null, enabled: true,
     deprecated_at: null, tags: null, lifecycle: "ACTIVE" as Model["lifecycle"],
     retirement_date: null, successor_model: null, family: null,
     created_at: "2026-07-01T00:00:00Z", updated_at: "2026-07-01T00:00:00Z", ...over,

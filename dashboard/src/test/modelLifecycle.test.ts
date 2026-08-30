@@ -11,7 +11,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
-  validateLifecycle, draftToRequest, emptyModelDraft, fromModel, dailyCostEstimate,
+  validateLifecycle, draftToRequest, emptyModelDraft, dailyCostEstimate,
   type ModelDraft,
 } from "@/pages/connect/modelLifecycle";
 
