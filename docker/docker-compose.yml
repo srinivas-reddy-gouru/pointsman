@@ -17,6 +17,10 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+      # First run initialises the cluster on an empty volume, which every later run skips.
+      # 25s of retries was thin for that one boot and nothing else needed it. Not measured
+      # here - wiping a working data volume to time initdb is not worth the evidence.
+      start_period: 60s
 
   redis-stack:
     image: redis/redis-stack:latest
@@ -33,6 +37,9 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+      # Module load (RediSearch, RedisJSON, RedisGears) measured at about 1s. Generous
+      # because a start_period costs nothing when the probe passes early.
+      start_period: 30s
 
   policy-service:
     build:
@@ -70,6 +77,9 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+      # Measured: 13s from restart to healthy, of which about 10s is one probe interval -
+      # the process itself is up in roughly 3s. The margin is for a loaded host.
+      start_period: 60s
 
   gateway:
     build:
@@ -164,8 +174,20 @@ services:
       # where multi-instance correctness becomes testable.
       - "${POINTSMAN_GATEWAY_HOST_PORTS:-8080}:8080"
     volumes:
-      # The embedding model + tokenizer, fetched at first boot - pinned here so restarts and
-      # rebuilds do not re-download (and an air-gapped host can pre-seed it).
+      # DJL's native runtime (PyTorch engine + tokenizers, a few hundred MB of shared
+      # objects), which really is pinned here across restarts and rebuilds.
+      #
+      # It does NOT hold the embedding model. spring-ai-transformers caches model.onnx and
+      # tokenizer.json under ${java.io.tmpdir}/spring-ai-onnx-generative, which is inside
+      # the container, so every `up --build` re-fetches about 87MB from GitHub - measured
+      # at roughly 7s on a fast link, and a hard failure on an air-gapped host. This
+      # comment used to claim the volume prevented that; it never did.
+      #
+      # The remedy CacheBackendConfig documents is to bake both files into the image and
+      # point pointsman.cache.minilm.model-uri / .tokenizer-uri at file: resources, which
+      # skips the network entirely. TransformersEmbeddingModel also exposes
+      # setResourceCacheDirectory, which would let the cache live in this volume - a
+      # smaller change, and not one to make in a commit about healthcheck timings.
       - model_cache:/home/pointsman/.djl.ai
     depends_on:
       postgres:
@@ -183,6 +205,28 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+      # MEASURED on this host, four boots: 40s on an idle machine (embedding-model
+      # download included), and 152s, 162s and 195s while a docker build or the test
+      # estate was competing for CPU. Same image, same work, 5x apart.
+      #
+      # That spread IS the bug. The budget without a start_period was interval x retries
+      # = 100s, which the idle boot clears easily and the loaded boot does not - and the
+      # command that fails is `up -d --build`, where the image build has just saturated
+      # the machine seconds earlier. So the loaded number is the normal case for a new
+      # user, not the pathological one, and sizing to the idle number produces a failure
+      # that looks intermittent and unlucky rather than reproducible.
+      #
+      # What actually happened: compose marked the gateway unhealthy at 100s and exited
+      # non-zero while the container went on to finish booting and serve fine. Nothing
+      # was broken. The stack was healthy and compose was impatient. It is still the
+      # first thing a new user sees on a project they have spent five minutes on.
+      #
+      # 240s, and the retry budget stacks on top: 240 + 100 = 340s before unhealthy,
+      # 1.7x the slowest observation, with room for the 44 Flyway migrations a genuinely
+      # empty database adds. The headroom is free - Docker marks the container healthy
+      # the moment a probe passes, whenever that falls inside the window, so a fast host
+      # still goes green in 40s.
+      start_period: 240s
 
   # The Gateway UI: static bundle behind nginx, same-origin /admin/** proxy to
   # the gateway (the SameSite=Strict session cookie requires one origin).
