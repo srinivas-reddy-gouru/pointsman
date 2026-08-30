@@ -112,6 +112,38 @@ say so: `X-Attempted-Models` lists every arm the fallback ladder tried, and a li
 that degraded the request to a cheaper model must send `X-Degraded` naming it. A silent
 substitution is a lie about what served, so there aren't any.
 
+## What happens to a request
+
+Everything else in this README is a detail of one of these steps, so it is worth thirty
+seconds. The order is fixed and it is the order in the code, not a tidied version of it.
+
+```mermaid
+flowchart TD
+    A[Request arrives] --> B[Load shedding<br/>a bounded number in flight]
+    B --> C[Authenticate<br/>virtual key to org and scope]
+    C --> D[Allow-set intersection<br/>which models this key may use at all]
+    D --> E[Model resolution<br/>a name, alias, or nothing becomes one model]
+    E --> F[Reserve limits and budget<br/>one atomic multi-counter write]
+    F --> G[Budget gate<br/>drop candidates this key cannot afford]
+    G --> H[Input guardrails]
+    H --> I{Cache lookup}
+    I -->|hit| M[Output guardrails]
+    I -->|miss| J[Pick a model<br/>a strategy, or the bandit]
+    J --> K[Eligibility gate<br/>refuse rather than quietly re-route]
+    K --> L[Call the provider<br/>fallback ladder if it fails]
+    L --> M
+    M --> N[Usage ledger<br/>tokens and cost, per key]
+    N --> O[Response]
+```
+
+Two things to take from it. **The reservation happens before the cache is consulted**, so a
+cached answer still pays every counter write a normal request pays - it only skips the
+provider. That is why the cached path measures +2.43 ms against +7.10 ms for the full one:
+the saving is the network hop, not the bookkeeping. And **choosing a model is one step out
+of eleven**. The learning is the interesting part of this project, but most of what the
+gateway does on any given request is decide whether the request is allowed and what it
+costs.
+
 ## Watch it learn
 
 Prose about a bandit is not convincing. Run this instead:
