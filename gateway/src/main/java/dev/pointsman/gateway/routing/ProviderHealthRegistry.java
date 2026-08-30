@@ -76,11 +76,50 @@ public class ProviderHealthRegistry {
         this(props, java.util.Optional.empty());
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
+    /** Test seam: an explicit template, so a test can hand two registries the same Redis. */
     public ProviderHealthRegistry(RoutingProperties props,
                                   java.util.Optional<org.springframework.data.redis.core.StringRedisTemplate> redis) {
         this.limits = props.providerLimits();
         this.redis = redis.orElse(null);
+    }
+
+    /**
+     * THE WIRED CONSTRUCTOR, and it takes the FACTORY rather than a template on purpose.
+     *
+     * <p>There is no {@code StringRedisTemplate} bean in this application and there never has been -
+     * {@code RedisConfig}'s javadoc says so explicitly: consumers inject the factory they need by
+     * qualifier and build their own operations on top. An {@code Optional<StringRedisTemplate>}
+     * parameter therefore resolves to EMPTY in every real context, which means the first version of
+     * this class compiled, passed its tests against a hand-built template, and then silently tallied
+     * to an instance-local map in the deployed stack - the exact defect it was written to remove,
+     * reintroduced one layer down. It was caught by looking for the keys in Redis after a rebuild
+     * and finding none.
+     *
+     * <p>{@code ObjectProvider} rather than a hard dependency because the factory is
+     * {@code @ConditionalOnProperty(pointsman.redis.enabled)}: with the counter store off, this
+     * degrades to instance-local tallies, which is the documented posture rather than a boot
+     * failure.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public ProviderHealthRegistry(
+            RoutingProperties props,
+            @org.springframework.beans.factory.annotation.Qualifier("counterConnectionFactory")
+            org.springframework.beans.factory.ObjectProvider<
+                    org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory> counterFactory) {
+        this.limits = props.providerLimits();
+        org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory factory =
+                counterFactory.getIfAvailable();
+        if (factory == null) {
+            this.redis = null;
+            log.info("ProviderHealthRegistry: no counter store - outbound tallies are instance-local "
+                    + "and under-count by the number of gateway instances");
+            return;
+        }
+        org.springframework.data.redis.core.StringRedisTemplate template =
+                new org.springframework.data.redis.core.StringRedisTemplate(factory);
+        template.afterPropertiesSet();
+        this.redis = template;
+        log.info("ProviderHealthRegistry: outbound tallies are SHARED through the counter store");
     }
 
     /**
