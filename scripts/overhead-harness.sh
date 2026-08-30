@@ -5,7 +5,14 @@
 # rate (k6) against a ZERO-DELAY WireMock upstream, so what the percentiles
 # move with is auth, resolution, guardrails, limits, routing and cache - and,
 # once the shadow lands, the double composition whose delta this harness
-# exists to expose. A delta needs something to subtract from: run nights of
+# exists to expose.
+#
+# FOUR legs now, not one: direct (no gateway - the floor everything else is
+# subtracted from), no-cache, cache miss, cache hit. So DURATION is PER LEG and
+# a run takes 30s of warmup plus four times it. Each run appends one line
+# carrying all three overhead deltas plus the raw distributions, and a sanity
+# block; a line whose sanity rates are not ~1.0 measured something other than
+# what it labelled and must not be compared with anything. A delta needs something to subtract from: run nights of
 #   HARNESS_LABEL=no-shadow-baseline scripts/overhead-harness.sh
 # BEFORE the shadow flag ever defaults on, then the same command against the
 # shadowed build. Each run appends ONE line to the results file; the
@@ -21,7 +28,8 @@
 #
 # Requires: docker compose (or docker-compose), k6, jq.
 # Env: HARNESS_LABEL (required - name the condition being measured),
-#      RATE (default 50 rps), DURATION (default 300s), ITERATIONS (default 1),
+#      RATE (default 50 rps), DURATION (default 300s PER LEG), ITERATIONS (1),
+#      STUB_URL (default http://localhost:8089/overhead - the direct leg's target),
 #      RESULTS (default scripts/../overhead-results.txt ... see below).
 
 set -euo pipefail
@@ -88,9 +96,10 @@ HEAD=$(git rev-parse --short HEAD)
 mkdir -p "$(dirname "$RESULTS")" 2>/dev/null || true
 
 for ((i=1; i<=ITERATIONS; i++)); do
-  say "run $i/$ITERATIONS: rate=$RATE duration=$DURATION label=$LABEL"
+  say "run $i/$ITERATIONS: rate=$RATE duration=$DURATION/leg label=$LABEL"
   SUMMARY=$(mktemp)
   LINE=$(GATEWAY_URL="$GATEWAY_URL" API_KEY="$KEY" RATE="$RATE" DURATION="$DURATION" \
+         STUB_URL="${STUB_URL:-http://localhost:8089/overhead}" \
          SUMMARY_PATH="$SUMMARY" k6 run --quiet examples/load-test/overhead.js | tail -1)
   echo "$(date '+%F %T')  head=$HEAD  label=$LABEL  rate=$RATE  duration=$DURATION  $LINE" >> "$RESULTS"
   say "  $LINE"

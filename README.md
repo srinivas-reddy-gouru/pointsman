@@ -279,6 +279,8 @@ The first number is everything the gateway does before it knows what to do: auth
 
 Other gateways in this category advertise microseconds, and that is a fair thing to measure, because they are measuring a proxy. This is not a proxy. Every millisecond in the first row buys something: an allow-list that cannot be widened downstream, a budget that reserves atomically or not at all, a guardrail chain whose failure mode is a ruling rather than an accident. Against provider latency in the hundreds of milliseconds to seconds, that is one to three percent.
 
+Two caveats on those two numbers, both in [`docs/benchmarks.md`](docs/benchmarks.md). They were measured with the lexical hashing embedder, and the default is now MiniLM, so the miss figure understates today's path by the cost of one embedding. And a second harness, the k6 one intended to become the published launch figure, turned out to be measuring the cache rather than the full path - its probe prompts differed only in digits and matched each other at cosine 0.994 against a 0.92 threshold. It never fed a number into either document, and the numbers above are not affected, but the correction is written up rather than quietly patched because it is the kind of mistake a reader should be able to check for in their own harness.
+
 The harness is in `load-test/` with the reproduce-it command, and the full runs, including the cache-miss arm which is the expensive one, are in [`docs/benchmarks.md`](docs/benchmarks.md). It carries no competitor comparison tables on purpose: these are our numbers on our hardware, and the comparison is yours to run on yours.
 
 ## What it does not do yet
