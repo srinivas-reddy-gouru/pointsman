@@ -22,6 +22,17 @@ Pointsman puts the routing **decision** inside the gateway. The learner runs alo
 
 ## Quickstart
 
+Five minutes, and at the end you will have made a request through the gateway and seen it
+tell you what it did with it. You need Docker and nothing else; the stack brings its own
+Postgres, Redis and learner.
+
+One idea to have before you start, because everything below uses it. Your callers do not
+hold your OpenAI key. They hold a **virtual key** that the gateway issues, which belongs to
+an organisation, carries its own budget and limits, and can be revoked on its own without
+touching anything else. That indirection is most of why a gateway is worth running: it is
+what lets you answer "which team spent this money" and "cut off that one integration"
+without rotating a provider credential everyone shares.
+
 The gateway refuses to start without two values, on purpose. Keys are stored as keyed
 hashes, so the hash pepper has to exist before the first key does: a gateway that
 silently defaulted it would corrupt every key issued before you noticed. And every key
@@ -41,6 +52,12 @@ export OPENAI_API_KEY=sk-...
 
 docker compose -f docker/docker-compose.yml up -d
 ```
+
+**Give it a couple of minutes on the first run, and do not read a slow boot as a hang.**
+Measured on one laptop across four boots: 40 seconds on an idle machine, and 152, 162 and
+195 seconds while a build or a test run was competing for the same cores. The first boot
+also downloads an 87MB embedding model. The healthcheck allows for this, so
+`docker compose ps` showing `starting` for three minutes is expected rather than wrong.
 
 Exporting the two required values works, and for anything else there is a file.
 `docker/.env.example` lists every setting the gateway has, its shipped default, and one
@@ -79,19 +96,35 @@ from openai import OpenAI
 client = OpenAI(base_url="http://localhost:8080/v1", api_key=KEY)
 ```
 
-The response carries headers telling you what actually happened:
+The response tells you what actually happened, in headers. A plain request that names a
+model which exists gets these:
 
 ```
+X-Request-ID:       req-52aa5f5a
 X-Requested-Model:  gpt-4o-mini
-X-Resolved-Model:   gpt-4o-mini
+X-Provider-Model:   gpt-4o-mini
 X-Served-Provider:  openai
 X-Cache:            MISS
-X-Decision-Id:      d3f1c9a2-...
-X-RateLimit-Remaining-Requests: 4999
+X-Cache-Semantic:   consulted
+X-Cache-Threshold:  0.92
 ```
 
-`X-Decision-Id` is the one to keep. The learner only improves if it hears whether an answer
-was any good, and that arrives one way: you tell it:
+Three more appear only when there is something to say, which is the point of them:
+
+`X-Resolved-Model` appears when the model you asked for is not the model you got, and it
+says why rather than just what: `gpt-4o (alias from "fast")`, or
+`gpt-4o-mini (normalized from "GPT-4O-MINI")`. Ask for a model by its exact name and the
+header is absent, because nothing was resolved.
+
+`X-RateLimit-Remaining-Requests` and `-Tokens` appear when a limit rule actually applied to
+the request. A key with no rules against it gets no headers, rather than a reassuring
+number that means nothing.
+
+`X-Decision-Id` appears when the router made a choice worth learning from - a group with
+more than one candidate. A request that named one model had no decision to make.
+
+`X-Decision-Id` is the one to keep, when you get one. The learner only improves if it hears
+whether an answer was any good, and that arrives one way: you tell it.
 
 ```bash
 curl -s localhost:8080/v1/feedback \
@@ -335,15 +368,44 @@ Solo-maintained, pre-1.0. What is actually pinned is easier to judge from two ex
 
 ## Documentation
 
-* [Auth and tenancy](docs/auth-and-tenancy.md) - from one key to two teams with separate budgets, and the scope tree that decides admin access underneath
-* [Security posture](docs/security.md) - what happens when the gateway itself is the compromised dependency, and what this does *not* protect against
-* [Known issues](docs/known-issues.md) - what is broken or accepted right now, each with what was proven, what was eliminated, and what remains unknown
-* [Operating notes](docs/operating-notes.md) - the first-boot model download, offline artifact baking, and why the counter Redis wants AOF
-* [The request pipeline](docs/project/design/request-pipeline-design.md) - what happens to a request between the socket and the provider call, stage by stage and in order
-* [The routing bandit in depth](docs/project/research/bandit-routing-research.md) - the reward design, the algorithms, the known limits of single-decision reward, and the open research questions
-* [Routing strategies](docs/routing-strategies.md) - the seven fallback rungs, the static strategies, and how bandit mode sits on top of them
-* [Limits, budgets, and the other controls](docs/gateway-controls.md) - the one rule shape behind rate, token, and spend limits, and the five actions a rule can take
-* [Guardrails](docs/guardrails.md) - the input and output rule chain, what monitor and enforce mean, and what happens when a rule itself fails
-* [The semantic cache](docs/semantic-cache.md) - two tiers, tenant-scoped keys, the false-positive guard, and why tool requests use the exact tier only
-* [The provider registry](docs/project/design/dynamic-model-registry-design.md) - how a provider becomes a database row, and how the quirk vocabulary stays closed
-* [Observability](docs/project/design/observability-model.md) - the spans, metrics, and logs, and which of them the router itself learns from
+Start with whichever question you actually have.
+
+**Using it**
+
+* [Auth and tenancy](docs/auth-and-tenancy.md) - go from one key to two teams with separate
+  budgets. Written as a ramp: stop reading when your problem is solved.
+* [Limits, budgets, and the other controls](docs/gateway-controls.md) - read this before you
+  put a spending cap on anything, because one rule shape covers rate, tokens and spend, and
+  the five actions a rule can take are not obvious from the outside.
+* [Guardrails](docs/guardrails.md) - what monitor and enforce actually do differently, and
+  what happens when a rule itself fails. The answer to the second one decides whether you
+  can safely turn a rule on.
+* [Routing strategies](docs/routing-strategies.md) - the menu, what each strategy does badly,
+  and how to add your own. The "does badly" column is the useful one.
+* [The semantic cache](docs/semantic-cache.md) - how a paraphrase gets a cached answer, and
+  the guard that stops it doing that when it shouldn't.
+* [Operating notes](docs/operating-notes.md) - upgrades and one-time migrations. Check it
+  before a version bump rather than after.
+
+**Deciding whether to run it**
+
+* [Security posture](docs/security.md) - what a credential concentrator can and cannot
+  protect you from. Written to be read before you deploy, not after an incident.
+* [Known issues](docs/known-issues.md) - what is broken right now, each with what was proven
+  and what is still unknown. A project that hides these reads worse than one that lists them.
+* [Benchmarks](docs/benchmarks.md) - the overhead numbers, the methodology, and an honest
+  account of which of them are not trustworthy yet and why.
+* [Changelog](docs/CHANGELOG.md) - behaviour changes a caller would notice.
+* [Roadmap](docs/ROADMAP.md) - what is planned after v0.1.
+
+**Why it is like this**
+
+[`docs/project/`](docs/project/README.md) is the working record: the designs, the competitor
+audits, the build plans, the findings backlog. It is not documentation for using the gateway
+and it describes targets as often as it describes behaviour, so where it disagrees with the
+code, the code is right. It is kept anyway, because the reasoning behind a decision is worth
+more than the decision alone. The three most likely to be worth your time:
+[the request pipeline](docs/project/design/request-pipeline-design.md) stage by stage,
+[the routing bandit in depth](docs/project/research/bandit-routing-research.md) including
+the known limits of single-decision reward, and
+[the provider registry](docs/project/design/dynamic-model-registry-design.md).
