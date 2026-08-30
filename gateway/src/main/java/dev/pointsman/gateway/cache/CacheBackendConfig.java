@@ -99,6 +99,31 @@ public class CacheBackendConfig {
     @ConditionalOnProperty(name = "pointsman.cache.vector-backend", havingValue = "redis")
     RedisClient cacheRedisClient(dev.pointsman.gateway.redis.RedisProperties redisProps) {
         dev.pointsman.gateway.redis.RedisProperties.Node node = redisProps.cache();
+        // REFUSE RATHER THAN HALF-WORK. This client is a STANDALONE Lettuce client, and it is the
+        // one piece of the cache endpoint that cluster mode does not yet reach: the Spring Data
+        // factory built from the same node honours mode and nodes, but this reads host and port
+        // only, so declaring cluster here produces a silently wrong L2 tier rather than a broken
+        // one that says so.
+        //
+        // Two ways it goes wrong, both quiet. With `nodes` set and host/port left at their
+        // defaults, this dials localhost - a Redis that is not the cluster, or nothing at all.
+        // With host/port pointed at one cluster member, a standalone client MOVEDs on roughly two
+        // keys in three and the semantic tier serves a third of its data while reporting misses
+        // for the rest.
+        //
+        // A cache that looks configured and answers wrongly is worse than one that refuses, and
+        // this codebase has spent a week removing exactly that shape. So it refuses, names the
+        // combination, and gives the two ways out.
+        if (node.isCluster()) {
+            throw new IllegalStateException(
+                    "pointsman.redis.cache.mode=cluster with pointsman.cache.vector-backend=redis "
+                    + "is not supported yet. The L2 semantic tier uses a standalone Lettuce client "
+                    + "that ignores cluster topology, so it would dial one node and MOVED on most "
+                    + "keys - a cache that answers wrongly rather than one that fails. Either set "
+                    + "pointsman.cache.vector-backend=memory (the L1 exact tier is unaffected and "
+                    + "keeps working), or point the cache endpoint at a single Redis. The counter "
+                    + "endpoint can stay on cluster independently; it is a separate node.");
+        }
         RedisURI.Builder uri = RedisURI.builder().withHost(node.host()).withPort(node.port());
         if (StringUtils.hasText(node.password())) {
             uri.withPassword(node.password().toCharArray());
