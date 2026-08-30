@@ -75,13 +75,27 @@ public class RedisConfig {
         poolConfig.setMinIdle(pool.minIdle());
         poolConfig.setMaxWait(Duration.ofMillis(pool.maxWaitMs()));
 
+        // THE COMMAND BUDGET. Without this, Lettuce's default of 60 seconds applied to every
+        // consumer on this path, and a Redis that accepted connections without answering held a
+        // request for a minute. What partly masked it was an accident of pool arithmetic: with
+        // maxActive=16 and maxWait=100ms, sixteen requests hung for the full minute and the rest
+        // failed fast on pool exhaustion into the fail-open path. So the blast radius was bounded
+        // by the pool rather than by any deliberate budget, and the sixteen unlucky requests still
+        // waited a minute each.
+        //
+        // With a 250ms budget that arithmetic changes for the better: the pool now recycles about
+        // sixty-four times a second under a hanging Redis instead of once a minute, so pool
+        // exhaustion stops being the thing that saves us and the timeout becomes the actual
+        // control. Slice 2's breaker is what stops every request paying 250ms; this bounds the one
+        // call.
         LettuceClientConfiguration clientConfig = LettucePoolingClientConfiguration.builder()
                 .poolConfig(poolConfig)
+                .commandTimeout(Duration.ofMillis(node.commandTimeoutMs()))
                 .build();
 
         LettuceConnectionFactory connectionFactory = new LettuceConnectionFactory(standalone, clientConfig);
-        log.info("Redis '{}' factory → {}:{} (pooled: maxActive={}, maxWait={}ms)",
-                name, node.host(), node.port(), pool.maxActive(), pool.maxWaitMs());
+        log.info("Redis '{}' factory -> {}:{} (pooled: maxActive={}, maxWait={}ms, commandTimeout={}ms)",
+                name, node.host(), node.port(), pool.maxActive(), pool.maxWaitMs(), node.commandTimeoutMs());
         return connectionFactory;
     }
 }

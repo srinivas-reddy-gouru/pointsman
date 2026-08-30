@@ -28,8 +28,29 @@ public record RedisProperties(boolean enabled, Node cache, Node counter, Pool po
         }
     }
 
-    /** A single Redis endpoint. */
-    public record Node(String host, int port, String password) {
+    /**
+     * A single Redis endpoint, and how long any one command against it may take.
+     *
+     * <p><b>Why the timeout lives here rather than once for the whole client.</b> Lettuce's default
+     * command timeout is SIXTY SECONDS, and this configuration never overrode it, so every consumer
+     * on the Spring Data path inherited it: the limits engine's reserve, cooldowns, the outbound
+     * tallies, and the identity L2 lookup. All four are on the request path. A Redis that is alive
+     * but hanging - the dangerous failure, and the one a dead-Redis fail-open path does not
+     * address - therefore held a request for a minute.
+     *
+     * <p>The number is per endpoint rather than per consumer, deliberately. Per-consumer timeouts
+     * would be more precisely honest, and they would also mean every consumer building its own
+     * client configuration - which is the wiring surface that has already produced two components
+     * silently running in the wrong mode. An endpoint is the smallest unit an operator actually
+     * thinks about ("the counter store", "the cache store"), and both endpoints serve request-path
+     * consumers, so both want a short budget anyway.
+     *
+     * <p>250ms is the default because the reserve script is single-digit milliseconds against a
+     * healthy Redis, so this is twenty to fifty times headroom and still two hundred times faster
+     * than what it replaces. The semantic cache's own L2 budget (50ms, set separately on its
+     * Lettuce client) is the precedent this follows rather than a new posture.
+     */
+    public record Node(String host, int port, String password, long commandTimeoutMs) {
         public Node {
             if (host == null || host.isBlank()) {
                 host = "localhost";
@@ -40,10 +61,13 @@ public record RedisProperties(boolean enabled, Node cache, Node counter, Pool po
             if (password == null) {
                 password = "";
             }
+            if (commandTimeoutMs <= 0) {
+                commandTimeoutMs = 250;
+            }
         }
 
         static Node defaults() {
-            return new Node("localhost", 6379, "");
+            return new Node("localhost", 6379, "", 250);
         }
     }
 

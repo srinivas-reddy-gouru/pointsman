@@ -234,10 +234,20 @@ pointsman:
       host: ${REDIS_CACHE_HOST:localhost}
       port: ${REDIS_CACHE_PORT:6379}
       password: ${REDIS_CACHE_PASSWORD:}
+      # How long any one command may take before it is abandoned. Lettuce defaults to 60
+      # SECONDS and this file used to leave it there, so a Redis that accepted connections
+      # without answering held a request for a minute. Both endpoints serve request-path
+      # consumers, so both get a short budget. Raise it only if you have measured a Redis
+      # that legitimately needs longer, and note that raising it widens the window in which
+      # a hanging Redis holds connections.
+      command-timeout-ms: ${REDIS_CACHE_COMMAND_TIMEOUT_MS:250}
     counter:
       host: ${REDIS_COUNTER_HOST:localhost}
       port: ${REDIS_COUNTER_PORT:6379}
       password: ${REDIS_COUNTER_PASSWORD:}
+      # The reserve script is single-digit milliseconds against a healthy Redis, so 250ms is
+      # twenty to fifty times headroom.
+      command-timeout-ms: ${REDIS_COUNTER_COMMAND_TIMEOUT_MS:250}
     pool:
       max-active: 16
       max-idle: 8
