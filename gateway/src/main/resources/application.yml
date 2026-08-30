@@ -234,13 +234,21 @@ pointsman:
       host: ${REDIS_CACHE_HOST:localhost}
       port: ${REDIS_CACHE_PORT:6379}
       password: ${REDIS_CACHE_PASSWORD:}
-      # How long any one command may take before it is abandoned. Lettuce defaults to 60
-      # SECONDS and this file used to leave it there, so a Redis that accepted connections
-      # without answering held a request for a minute. Both endpoints serve request-path
-      # consumers, so both get a short budget. Raise it only if you have measured a Redis
-      # that legitimately needs longer, and note that raising it widens the window in which
-      # a hanging Redis holds connections.
-      command-timeout-ms: ${REDIS_CACHE_COMMAND_TIMEOUT_MS:250}
+      # UNRESOLVED, and deliberately left at Lettuce's default of 60 SECONDS for now.
+      #
+      # This endpoint does not only serve request-path reads. It also backs two long-lived
+      # pub/sub listener containers (identity invalidation, registry changes), and a
+      # subscription's startup is a different latency profile from a GET: TCP connect, auth
+      # and SUBSCRIBE against a Redis under load do not finish in single-digit milliseconds.
+      # A 250ms budget here made RedisMessageListenerContainer fail to START, which takes the
+      # whole application context down - turning a slow Redis at boot from a degraded start
+      # into no start at all. That is a worse failure than the one the budget was added to fix.
+      #
+      # So the request-path hazard on this endpoint (the identity L2 lookup) is still open.
+      # Fixing it needs a decision this file cannot make: split the number, give the pub/sub
+      # containers their own factory, or make those containers tolerate a failed start and
+      # recover in the background. See docs/project/design/multi-instance-and-redis.md.
+      # command-timeout-ms: ${REDIS_CACHE_COMMAND_TIMEOUT_MS:250}
     counter:
       host: ${REDIS_COUNTER_HOST:localhost}
       port: ${REDIS_COUNTER_PORT:6379}
