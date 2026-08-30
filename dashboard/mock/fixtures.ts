@@ -244,3 +244,135 @@ export const REQUESTS = {
   })),
   page: 0, size: 25, total_items: 8, total_pages: 1,
 };
+
+/* ── the scope tree ──────────────────────────────────────────────────────────
+ * Shapes taken from ScopeAdminController's records: TreeNode, GrantResponse, and the two
+ * preview shapes. Kind follows POSITION there (under the platform root it is a TENANT, under
+ * anything else a GROUP), so the fixture obeys that rather than labelling nodes freely.
+ */
+
+export const SCOPE_ROOT = {
+  id: "sc-root", parent_id: null, kind: "PLATFORM", name: "Platform", slug: "platform",
+  depth: 0, depth_below_tenant: null, status: "ACTIVE", warnings: null,
+};
+
+export const SCOPE_TREE = {
+  id: "sc-root", kind: "PLATFORM", name: "Platform", slug: "platform", depth: 0, status: "ACTIVE",
+  children: [
+    {
+      id: "sc-acme", kind: "TENANT", name: "Acme Corp", slug: "acme", depth: 1, status: "ACTIVE",
+      children: [
+        { id: "sc-acme-plat", kind: "GROUP", name: "Platform team", slug: "platform-team",
+          depth: 2, status: "ACTIVE", children: [
+            { id: "sc-acme-plat-ci", kind: "GROUP", name: "CI pipelines", slug: "ci",
+              depth: 3, status: "ACTIVE", children: [] },
+          ] },
+        { id: "sc-acme-support", kind: "GROUP", name: "Support tooling", slug: "support",
+          depth: 2, status: "ACTIVE", children: [] },
+      ],
+    },
+    {
+      id: "sc-globex", kind: "TENANT", name: "Globex", slug: "globex", depth: 1, status: "ACTIVE",
+      children: [
+        { id: "sc-globex-research", kind: "GROUP", name: "Research", slug: "research",
+          depth: 2, status: "ACTIVE", children: [] },
+      ],
+    },
+  ],
+};
+
+const GRANTS: Record<string, unknown[]> = {
+  "sc-root": [
+    { id: "g-1", principal_id: "acc-dev", scope_id: "sc-root", role: "OWNER",
+      expires_at: null, granted_by: null, created_at: ago(60 * 24 * 90) },
+  ],
+  "sc-acme": [
+    { id: "g-2", principal_id: "u-priya", scope_id: "sc-acme", role: "ADMIN",
+      expires_at: null, granted_by: "acc-dev", created_at: ago(60 * 24 * 30) },
+    { id: "g-3", principal_id: "u-sam", scope_id: "sc-acme", role: "VIEWER",
+      expires_at: ago(-60 * 24 * 14), granted_by: "acc-dev", created_at: ago(60 * 24 * 3) },
+  ],
+  "sc-acme-plat": [
+    { id: "g-4", principal_id: "u-jo", scope_id: "sc-acme-plat", role: "DEVELOPER",
+      expires_at: null, granted_by: "u-priya", created_at: ago(60 * 24 * 9) },
+  ],
+};
+export const grantsFor = (id: string) => GRANTS[id] ?? [];
+
+/**
+ * The limits preview: one level per scope on the path, root first, and the BINDING level per
+ * amount - which is the whole point of the surface (the tightest rule anywhere on the path wins,
+ * and this names where it came from).
+ */
+const PREVIEWS: Record<string, unknown> = {
+  "sc-acme-plat": {
+    levels: [
+      { scope_id: "sc-root", kind: "PLATFORM", name: "Platform", depth: 0, rules: [
+        { id: "r-1", amount: "REQUESTS", value: "600", window: "ROLLING 1 MINUTE",
+          action: "BLOCK", subject: "SCOPE" },
+      ] },
+      { scope_id: "sc-acme", kind: "TENANT", name: "Acme Corp", depth: 1, rules: [
+        { id: "r-2", amount: "REQUESTS", value: "240", window: "ROLLING 1 MINUTE",
+          action: "BLOCK", subject: "SCOPE" },
+        { id: "r-3", amount: "COST", value: "50", window: "CALENDAR 1 DAY",
+          action: "BLOCK", subject: "SCOPE" },
+      ] },
+      { scope_id: "sc-acme-plat", kind: "GROUP", name: "Platform team", depth: 2, rules: [
+        { id: "r-4", amount: "COST", value: "12", window: "CALENDAR 1 DAY",
+          action: "BLOCK", subject: "SCOPE" },
+        { id: "r-5", amount: "TOKENS", value: "40000", window: "ROLLING 1 MINUTE",
+          action: "THROTTLE", subject: "SCOPE" },
+      ] },
+    ],
+    binding: [
+      { amount: "REQUESTS", scope_id: "sc-acme", rule_id: "r-2", value: "240",
+        scope_name: "Acme Corp" },
+      { amount: "COST", scope_id: "sc-acme-plat", rule_id: "r-4", value: "12",
+        scope_name: "Platform team" },
+      { amount: "TOKENS", scope_id: "sc-acme-plat", rule_id: "r-5", value: "40000",
+        scope_name: "Platform team" },
+    ],
+  },
+};
+export const limitsPreviewFor = (id: string) =>
+  PREVIEWS[id] ?? { levels: [], binding: [] };
+
+const POLICIES: Record<string, unknown[]> = {
+  "sc-acme": [
+    { id: "p-1", scope_id: "sc-acme", subject_kind: "SCOPE", subject_id: null,
+      key: "allowed_models", value: ["gpt-4o", "gpt-4o-mini", "claude-sonnet-4-6",
+        "claude-haiku-4-5"], created_at: ago(60 * 24 * 20) },
+  ],
+  "sc-acme-plat": [
+    { id: "p-2", scope_id: "sc-acme-plat", subject_kind: "SCOPE", subject_id: null,
+      key: "allowed_models", value: ["gpt-4o-mini", "claude-haiku-4-5"],
+      created_at: ago(60 * 24 * 5) },
+  ],
+};
+export const policyFor = (id: string) => POLICIES[id] ?? [];
+
+/**
+ * The policy preview INTERSECTS down the path, so a child can only ever narrow. `removed` is what
+ * that level took away, and `enforced_on_request_path` is false until Arc D - the tree is authored
+ * here but the request path does not read it yet, and the page must never imply otherwise.
+ */
+const POLICY_PREVIEWS: Record<string, unknown> = {
+  "sc-acme-plat": {
+    key: "allowed_models", unrestricted: false,
+    value: ["claude-haiku-4-5", "gpt-4o-mini"], conflict_empty: false,
+    enforced_on_request_path: false,
+    levels: [
+      { scope_id: "sc-root", name: "Platform", kind: "PLATFORM", subject_kind: "SCOPE",
+        value: [], removed: [], binding: false },
+      { scope_id: "sc-acme", name: "Acme Corp", kind: "TENANT", subject_kind: "SCOPE",
+        value: ["gpt-4o", "gpt-4o-mini", "claude-sonnet-4-6", "claude-haiku-4-5"],
+        removed: [], binding: false },
+      { scope_id: "sc-acme-plat", name: "Platform team", kind: "GROUP", subject_kind: "SCOPE",
+        value: ["gpt-4o-mini", "claude-haiku-4-5"],
+        removed: ["gpt-4o", "claude-sonnet-4-6"], binding: true },
+    ],
+  },
+};
+export const policyPreviewFor = (id: string) =>
+  POLICY_PREVIEWS[id] ?? { key: "allowed_models", unrestricted: true, value: null,
+    conflict_empty: false, enforced_on_request_path: false, levels: [] };

@@ -23,6 +23,10 @@ export function mockApi(): Plugin {
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const url = (req.url ?? "").split("?")[0];
+        // /admin-area/** are the SPA's OWN routes (the hierarchy drill), not API. The real vite
+        // proxy carves them out with a bypass for the same reason; without this the mock answers
+        // a page navigation with JSON and the browser renders the envelope as text.
+        if (url === "/admin-area" || url.startsWith("/admin-area/")) return next();
         if (!url.startsWith("/admin") && !url.startsWith("/v1")) return next();
 
         const send = (body: unknown, status = 200) => {
@@ -47,6 +51,22 @@ export function mockApi(): Plugin {
         }
         if (url === "/admin/observe/metrics/overview") return send(F.METRICS_OVERVIEW);
         if (url === "/admin/observe/requests") return send(F.REQUESTS);
+
+        // ── the scope tree ──
+        if (url === "/admin/scopes/root") return send(F.SCOPE_ROOT);
+        if (/^\/admin\/scopes\/[^/]+\/tree$/.test(url)) return send(F.SCOPE_TREE);
+        if (/^\/admin\/scopes\/[^/]+\/grants$/.test(url)) {
+          return send(F.grantsFor(url.split("/")[3]));
+        }
+        if (/^\/admin\/scopes\/[^/]+\/limits\/preview$/.test(url)) {
+          return send(F.limitsPreviewFor(url.split("/")[3]));
+        }
+        if (/^\/admin\/scopes\/[^/]+\/policy$/.test(url)) {
+          return send(F.policyFor(url.split("/")[3]));
+        }
+        if (/^\/admin\/scopes\/[^/]+\/policy\/preview$/.test(url)) {
+          return send(F.policyPreviewFor(url.split("/")[3]));
+        }
 
         // The import dry-run: enough of a plan to exercise all four row states.
         if (url === "/admin/registry/import") {
