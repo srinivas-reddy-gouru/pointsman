@@ -48,7 +48,7 @@ export default function ControlRouting() {
   const entries = q.data.routing;
 
   return (
-    <div className="mx-auto max-w-[900px] space-y-5">
+    <div className="mx-auto max-w-[1180px] space-y-5">
       <header>
         <h1 className="text-2xl font-semibold tracking-tight text-ink">Routing</h1>
         <p className="mt-1 max-w-[70ch] text-sm text-ink-soft">{WHAT_IS_ROUTING.lead}</p>
