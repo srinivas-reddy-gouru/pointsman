@@ -43,7 +43,7 @@ class StoreAndPolicyIndicatorTest {
     @Test
     @DisplayName("disabled store: UP with enabled=false - configured-away is a posture, not an outage")
     void disabledStoreReadsUp() {
-        Health health = new CounterStoreHealthIndicator(null).health();
+        Health health = new CounterStoreHealthIndicator(null, new dev.pointsman.gateway.redis.RedisBreaker()).health();
         assertThat(health.getStatus()).isEqualTo(Status.UP);
         assertThat(health.getDetails().get("enabled")).isEqualTo(false);
     }
@@ -54,7 +54,7 @@ class StoreAndPolicyIndicatorTest {
         capture(CounterStoreHealthIndicator.class);
         LettuceConnectionFactory dead = mock(LettuceConnectionFactory.class);
         when(dead.getConnection()).thenThrow(new IllegalStateException("connection refused"));
-        CounterStoreHealthIndicator indicator = new CounterStoreHealthIndicator(dead);
+        CounterStoreHealthIndicator indicator = new CounterStoreHealthIndicator(dead, new dev.pointsman.gateway.redis.RedisBreaker());
 
         Health first = indicator.health();
         assertThat(first.getStatus().getCode())

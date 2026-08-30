@@ -30,11 +30,22 @@ public class RedisScriptExecutor {
 
     private final StringRedisTemplate redis;
 
+    private final RedisBreaker breaker;
+
+    /** Test convenience: its own breaker, so a test that is about scripts is not about circuits. */
     public RedisScriptExecutor(
             @Qualifier("counterConnectionFactory") LettuceConnectionFactory counterConnectionFactory) {
+        this(counterConnectionFactory, new RedisBreaker());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public RedisScriptExecutor(
+            @Qualifier("counterConnectionFactory") LettuceConnectionFactory counterConnectionFactory,
+            RedisBreaker breaker) {
         StringRedisTemplate template = new StringRedisTemplate(counterConnectionFactory);
         template.afterPropertiesSet();
         this.redis = template;
+        this.breaker = breaker;
     }
 
     /**
@@ -46,7 +57,7 @@ public class RedisScriptExecutor {
      * @param args   the ARGV[] passed to the script
      */
     public Long evalLong(RedisScript<Long> script, List<String> keys, String... args) {
-        return redis.execute(script, keys, (Object[]) args);
+        return breaker.call("evalLong", () -> redis.execute(script, keys, (Object[]) args));
     }
 
     /**
@@ -68,7 +79,12 @@ public class RedisScriptExecutor {
     @SuppressWarnings("unchecked")
     public java.util.List<Long> evalLongs(RedisScript<java.util.List> script, List<String> keys,
                                           String... args) {
-        return (java.util.List<Long>) redis.execute(script, keys, (Object[]) args);
+        // The breaker throws when open, which lands in LimitRuleEngine.attempt's catch - the same
+        // branch a timeout or a refused connection takes, so budgets still fall back to the ledger
+        // and rates still fail open. That asymmetry is preserved by construction here rather than
+        // re-implemented.
+        return (java.util.List<Long>) breaker.call("evalLongs",
+                () -> redis.execute(script, keys, (Object[]) args));
     }
 
     /** Loads a Lua script from the classpath as a list-returning {@link RedisScript}. */

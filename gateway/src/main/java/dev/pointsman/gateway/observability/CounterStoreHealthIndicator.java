@@ -46,11 +46,16 @@ public class CounterStoreHealthIndicator implements HealthIndicator {
 
     private final LettuceConnectionFactory counterFactory;   // null = store disabled by config
     private final AtomicBoolean lastUp = new AtomicBoolean(true);
+    /** Reported alongside reachability: a breaker that opens silently is the same defect class as
+     *  a feature wired to something absent, and this codebase has closed two of those this week. */
+    private final dev.pointsman.gateway.redis.RedisBreaker breaker;
 
     @Autowired
     public CounterStoreHealthIndicator(
-            @Nullable @Qualifier("counterConnectionFactory") LettuceConnectionFactory counterFactory) {
+            @Nullable @Qualifier("counterConnectionFactory") LettuceConnectionFactory counterFactory,
+            dev.pointsman.gateway.redis.RedisBreaker breaker) {
         this.counterFactory = counterFactory;
+        this.breaker = breaker;
     }
 
     @Override
@@ -67,7 +72,10 @@ public class CounterStoreHealthIndicator implements HealthIndicator {
             if (!lastUp.getAndSet(true)) {
                 log.warn("counter store is REACHABLE again - atomic limit admission resumes");
             }
-            return Health.up().withDetail("enabled", true).build();
+            return Health.up()
+                    .withDetail("enabled", true)
+                    .withDetail("breaker", breaker.state())
+                    .build();
         } catch (RuntimeException e) {
             if (lastUp.getAndSet(false)) {
                 log.warn("counter store UNREACHABLE - rate limits fail open; budget enforces "
@@ -81,6 +89,7 @@ public class CounterStoreHealthIndicator implements HealthIndicator {
                     .withDetail("consequence", "rate limits fail open; budget is estimate-only "
                             + "against the ledger with a check-then-act overshoot window "
                             + "(pointsman_budget_failclosed_active counts it)")
+                    .withDetail("breaker", breaker.state())
                     .withDetail("error", e.getClass().getSimpleName() + ": " + e.getMessage())
                     .build();
         }
