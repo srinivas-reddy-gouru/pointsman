@@ -28,6 +28,7 @@ import AppsList from "@/pages/admin/hierarchy/AppsList";
 import UsersList from "@/pages/admin/hierarchy/UsersList";
 import KeysLeaf from "@/pages/admin/hierarchy/KeysLeaf";
 import ScopeTree from "@/pages/admin/hierarchy/ScopeTree";
+import OnboardPeople from "@/pages/admin/OnboardPeople";
 
 /** Real pages by path. Exported for the M-NAV-NO-DEAD-ITEMS pin: every nav path must resolve here —
  *  a nav item without a page is a lying control, and the pin makes that structural (the Placeholder
@@ -54,6 +55,7 @@ export const PAGES: Record<string, React.ComponentType> = {
   // routes (below), outside the NAV loop, so breadcrumbs + deep-linking work.
   "/admin-area": AdminHierarchyHome,
   "/admin-area/scopes": ScopeTree,
+  "/admin-area/onboard": OnboardPeople,
 };
 
 /**

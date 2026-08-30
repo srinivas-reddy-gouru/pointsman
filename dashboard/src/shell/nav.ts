@@ -121,6 +121,11 @@ export const NAV_SECTIONS: NavSection[] = [
       // compatibility surface. ADMIN-visible like the roster (the server gate is real).
       { label: "Scope tree", path: "/admin-area/scopes",
         visible: (me) => me.role === "ADMIN" },
+      // Creating an account is OWNER-at-root on the server (AdminController.createUser), which
+      // today only a global ADMIN holds - so the nav gate matches rather than showing an entry
+      // that would 403 on its first write.
+      { label: "Onboard people", path: "/admin-area/onboard",
+        visible: (me) => me.role === "ADMIN" },
       // "Accounts" and "Audit log" return when their pages land (audit is captured on every mutation —
       // admin_audit_events — and awaits a reader). Dead nav items are lying controls (M-NAV-NO-DEAD-ITEMS).
     ],

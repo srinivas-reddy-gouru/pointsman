@@ -53,6 +53,20 @@ export function mockApi(): Plugin {
         if (url === "/admin/observe/requests") return send(F.REQUESTS);
 
         // ── the scope tree ──
+        if (url === "/admin/users") {
+          // POST creates; the mock echoes an account so the page can grant against its id.
+          if (req.method === "POST") {
+            return send({ id: `acc-${Math.random().toString(36).slice(2, 8)}`,
+              username: "created", role: "VIEWER", enabled: true }, 201);
+          }
+          return send(F.ACCOUNTS);
+        }
+        if (url === "/admin/organizations") return send(F.ORGANIZATIONS);
+        if (/^\/admin\/scopes\/[^/]+\/grants$/.test(url) && req.method === "POST") {
+          return send({ id: "g-new", principal_id: "acc-new", scope_id: "sc-acme",
+            role: "VIEWER", expires_at: null, granted_by: "acc-dev",
+            created_at: new Date().toISOString() }, 201);
+        }
         if (url === "/admin/scopes/root") return send(F.SCOPE_ROOT);
         if (/^\/admin\/scopes\/[^/]+\/tree$/.test(url)) return send(F.SCOPE_TREE);
         if (/^\/admin\/scopes\/[^/]+\/grants$/.test(url)) {

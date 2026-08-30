@@ -376,3 +376,19 @@ const POLICY_PREVIEWS: Record<string, unknown> = {
 export const policyPreviewFor = (id: string) =>
   POLICY_PREVIEWS[id] ?? { key: "allowed_models", unrestricted: true, value: null,
     conflict_empty: false, enforced_on_request_path: false, levels: [] };
+
+
+/** Control-plane logins (admin_accounts). The onboarding page reads these to spot name clashes. */
+export const ACCOUNTS = [
+  { id: "acc-dev", username: "admin", role: "ADMIN", enabled: true },
+  { id: "acc-priya", username: "priya", role: "TENANT_ADMIN", enabled: true },
+  { id: "acc-sam", username: "sam", role: "VIEWER", enabled: false },
+];
+
+export const ORGANIZATIONS = {
+  items: [
+    { id: "org-acme", name: "Acme Corp", created_at: ago(60 * 24 * 120) },
+    { id: "org-globex", name: "Globex", created_at: ago(60 * 24 * 60) },
+  ],
+  page: 0, size: 100, total_items: 2, total_pages: 1,
+};
