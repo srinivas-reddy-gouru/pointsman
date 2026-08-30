@@ -223,17 +223,42 @@ describe("the four pages", () => {
     expect(within(sim).getByTestId("sim-steps")).toHaveTextContent(/Step 1/);
   });
 
-  it("Routing: the walkthrough re-runs when the request changes, and explains WHY a group took it", async () => {
+  it("Routing: the walkthrough re-runs when the request changes, and says why the group applied", async () => {
+    // The picker opens on the group, because that is the branch with a choice in it.
     flow();
     await screen.findByTestId("routing-walkthrough");
     const steps = () => screen.getByTestId("sim-steps").textContent ?? "";
 
-    // With no header, the conditional group cannot match and the walkthrough must say so.
-    expect(steps()).toMatch(/does not match/i);
+    // chat-smart is conditional, so with no header it does not apply and falls back.
+    expect(steps()).toMatch(/carries no X-Priority header/i);
+    expect(steps()).toMatch(/falls back to the plain routing rules/i);
 
     await userEvent.click(screen.getByTestId("sim-header-X-Priority"));
-    expect(steps()).toMatch(/chat-smart/);
     expect(steps()).toMatch(/the request carries X-Priority: high/i);
+    expect(steps()).toMatch(/shortlist is 2 models/i);
+  });
+
+  it("Routing: asking for a plain model does NOT let a group intercept it", async () => {
+    // The reported confusion, and a real defect: the page told a reader who asked for
+    // claude-haiku-4-5 that a group would take it and might serve gpt-4o-mini. CandidateResolver
+    // resolves a group BY THE NAME ASKED FOR, so a plain model consults no group at all.
+    flow();
+    await screen.findByTestId("routing-walkthrough");
+    await userEvent.selectOptions(screen.getByTestId("sim-model"), "gpt-4o-mini");
+
+    const steps = screen.getByTestId("sim-steps").textContent ?? "";
+    expect(steps).toMatch(/Just the one: "gpt-4o-mini" itself/);
+    expect(steps).toMatch(/Groups are not consulted here/i);
+    expect(steps).toMatch(/Nothing can quietly substitute a different model/i);
+  });
+
+  it("Routing: the picker separates groups from models, because asking for each is a different act", async () => {
+    flow();
+    await screen.findByTestId("routing-walkthrough");
+    const select = screen.getByTestId("sim-model");
+    const labels = [...select.querySelectorAll("optgroup")].map((g) => g.getAttribute("label"));
+    expect(labels).toContain("Groups - a shortlist you named");
+    expect(labels).toContain("Individual models");
   });
 
   it("Routing: the flow is a diagram, and hovering a step explains that step", async () => {
@@ -242,18 +267,17 @@ describe("the four pages", () => {
     flow();
     await screen.findByTestId("route-flow");
 
-    // The only group in this fixture is conditional, so with no header nothing takes the request
-    // and there is nothing to choose between. The diagram must say both.
-    await userEvent.hover(screen.getByTestId("flow-node-2"));
-    expect(screen.getByTestId("flow-detail")).toHaveTextContent(/No group takes it/i);
-    await userEvent.hover(screen.getByTestId("flow-node-3"));
+    // The group in this fixture is conditional, so with no header it does not apply.
+    await userEvent.hover(screen.getByTestId("flow-node-cond"));
+    expect(screen.getByTestId("flow-detail")).toHaveTextContent(/falls back to the plain routing rules/i);
+    await userEvent.hover(screen.getByTestId("flow-node-pick"));
     expect(screen.getByTestId("flow-detail")).toHaveTextContent(/Nothing to pick/i);
 
     // Switch the header on and the SAME two nodes describe a different journey.
     await userEvent.click(screen.getByTestId("sim-header-X-Priority"));
-    await userEvent.hover(screen.getByTestId("flow-node-2"));
-    expect(screen.getByTestId("flow-detail")).toHaveTextContent(/"chat-smart" group takes it/i);
-    await userEvent.hover(screen.getByTestId("flow-node-3"));
+    await userEvent.hover(screen.getByTestId("flow-node-shortlist"));
+    expect(screen.getByTestId("flow-detail")).toHaveTextContent(/shortlist is 2 models/i);
+    await userEvent.hover(screen.getByTestId("flow-node-pick"));
     expect(screen.getByTestId("flow-detail")).toHaveTextContent(/weights decide how often/i);
   });
 
@@ -264,25 +288,49 @@ describe("the four pages", () => {
     await screen.findByTestId("route-flow");
     await userEvent.selectOptions(screen.getByTestId("sim-model"), "a-model-nobody-registered");
 
-    expect(screen.getByTestId("flow-node-1")).toHaveAttribute("data-status", "stop");
-    for (const n of [2, 3, 4]) {
-      expect(screen.getByTestId(`flow-node-${n}`)).toHaveAttribute("data-reached", "false");
+    expect(screen.getByTestId("flow-node-isGroup")).toHaveAttribute("data-status", "stop");
+    // Every node past the first fork is off the path and says so.
+    for (const id of ["cond", "shortlist", "pick", "single", "fallback"]) {
+      expect(screen.getByTestId(`flow-node-${id}`)).toHaveAttribute("data-on", "false");
     }
-    await userEvent.hover(screen.getByTestId("flow-node-3"));
+    await userEvent.hover(screen.getByTestId("flow-node-pick"));
     expect(screen.getByTestId("flow-detail-unreached"))
       .toHaveTextContent(/turned away before it got here/i);
+  });
+
+  it("Routing: the chart draws the plain-model path AROUND the group branch entirely", async () => {
+    // The regression, drawn rather than written: asking for a model must not light the condition
+    // check or the shortlist. If those ever light up for a plain model, the diagram is asserting
+    // that a group can intercept a named model - which CandidateResolver never does.
+    flow();
+    await screen.findByTestId("route-flow");
+    await userEvent.selectOptions(screen.getByTestId("sim-model"), "gpt-4o-mini");
+
+    expect(screen.getByTestId("flow-node-single")).toHaveAttribute("data-on", "true");
+    for (const id of ["cond", "shortlist", "pick"]) {
+      expect(screen.getByTestId(`flow-node-${id}`), id).toHaveAttribute("data-on", "false");
+    }
+
+    // And asking for the group by name lights the other side.
+    await userEvent.selectOptions(screen.getByTestId("sim-model"), "chat-smart");
+    await userEvent.click(screen.getByTestId("sim-header-X-Priority"));
+    expect(screen.getByTestId("flow-node-shortlist")).toHaveAttribute("data-on", "true");
+    expect(screen.getByTestId("flow-node-single")).toHaveAttribute("data-on", "false");
   });
 
   it("Routing: every diagram node is a real button, so the flow is keyboard-reachable", async () => {
     flow();
     await screen.findByTestId("route-flow");
-    for (const n of [1, 2, 3, 4]) {
-      const node = screen.getByTestId(`flow-node-${n}`);
-      expect(node.tagName).toBe("BUTTON");
-      expect(node).toHaveAttribute("aria-controls", "route-flow-detail");
+    for (const id of ["isGroup", "cond", "shortlist", "pick", "single", "fallback"]) {
+      const node = screen.getByTestId(`flow-node-${id}`);
+      // SVG groups, so role+tabindex rather than <button> - the obligation is the same.
+      expect(node, id).toHaveAttribute("role", "button");
+      expect(node, id).toHaveAttribute("tabindex", "0");
+      expect(node, id).toHaveAttribute("aria-controls", "route-flow-detail");
+      expect(node.getAttribute("aria-label"), id).toMatch(/^Step \d: /);
     }
     // Focus alone must drive the panel - hover-only would strand a keyboard user.
-    await act(async () => { screen.getByTestId("flow-node-4").focus(); });
+    await act(async () => { (screen.getByTestId("flow-node-fallback") as unknown as HTMLElement).focus(); });
     expect(screen.getByTestId("flow-detail")).toHaveTextContent(/Step 4/);
   });
 

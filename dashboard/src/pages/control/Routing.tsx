@@ -146,7 +146,9 @@ function Walkthrough({ entries }: { entries: ConfigEntry[] }) {
     return [...set].sort();
   }, [groups]);
 
-  const [model, setModel] = useState(models[0] ?? "gpt-4o");
+  // Open on a group: it is the branch with a choice in it, so the diagram has something
+  // to show on first paint rather than a straight line down the plain-model side.
+  const [model, setModel] = useState(groups[0]?.name ?? models[0] ?? "gpt-4o");
   const [on, setOn] = useState<Record<string, boolean>>({});
   const [ran, setRan] = useState(false);
   const [selected, setSelected] = useState(1);
@@ -167,8 +169,8 @@ function Walkthrough({ entries }: { entries: ConfigEntry[] }) {
           Try it: build a request and see where it goes
         </h2>
         <p className="mt-1 max-w-[70ch] text-[12.5px] leading-relaxed text-ink-soft">
-          Pick a model, switch on a header or two, then hover the steps to see what happens at each
-          one. The path lights up as far as the request gets.{" "}
+          Ask for a group or a single model, switch on a header, then hover any box to see what
+          happens there. The route your request takes is drawn on the chart.{" "}
           <b className="font-medium text-ink">Nothing is sent</b> - this reads the settings on this
           page and explains them. No request reaches a provider and nothing is charged.
         </p>
@@ -182,9 +184,21 @@ function Walkthrough({ entries }: { entries: ConfigEntry[] }) {
           <select value={model} onChange={(e) => { setModel(e.target.value); setRan(true); setSelected(1); }}
             data-testid="sim-model"
             className="rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 font-data text-[12.5px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
-            {models.map((m) => <option key={m} value={m}>{m}</option>)}
-            <option value="a-model-nobody-registered">a model nobody registered</option>
-            <option value="">(no model named at all)</option>
+            {/* Groups and models are listed apart because asking for one is not the same act as
+                asking for the other - which is the first fork in the diagram, and the thing the
+                old flat list hid. */}
+            {groups.length > 0 && (
+              <optgroup label="Groups - a shortlist you named">
+                {groups.map((g) => <option key={g.name} value={g.name}>{g.name}</option>)}
+              </optgroup>
+            )}
+            <optgroup label="Individual models">
+              {models.map((m) => <option key={m} value={m}>{m}</option>)}
+            </optgroup>
+            <optgroup label="Awkward cases">
+              <option value="a-model-nobody-registered">a name nobody registered</option>
+              <option value="">(no model named at all)</option>
+            </optgroup>
           </select>
         </label>
 
@@ -213,7 +227,7 @@ function Walkthrough({ entries }: { entries: ConfigEntry[] }) {
         )}
       </div>
 
-      <RouteFlow steps={result.steps} selected={selected} onSelect={setSelected} />
+      <RouteFlow steps={result.steps} path={result.path} selected={selected} onSelect={setSelected} />
 
       {/*
         The same trace as a linear list. Kept, not replaced: the diagram is faster to read but it

@@ -5,6 +5,11 @@ import { probeableHeaders, parseGroups, simulate } from "@/pages/control/routeSi
 /**
  * The routing walkthrough's engine.
  *
+ * <p><b>These fixtures ask for the GROUP BY NAME</b>, because that is how the gateway resolves one:
+ * {@code CandidateResolver} is {@code groups().get(requestedModel)}. An earlier version of these
+ * tests asked for a member model and expected the group to intercept it, which is not a thing the
+ * gateway does - the tests agreed with a wrong implementation and so could not catch it.
+ *
  * <p>What is pinned here is mostly what it REFUSES to say. A walkthrough that guesses is worse than
  * no walkthrough: a newcomer has no way to tell a confident wrong answer from a right one, and this
  * one is aimed squarely at newcomers. So the tests below care less about the happy path than about
@@ -43,16 +48,15 @@ describe("it declines rather than guesses", () => {
     // Real conditions are SpEL evaluated server-side against the request. Only the equality form
     // can be checked here; anything else has to be admitted, not silently treated as false.
     const entries = [...BASE, group("odd", { when: "#tokens > 4000 and #tenant.startsWith('acme')" })];
-    const result = simulate(entries, req("gpt-4o-mini"));
-    const stage2 = result.steps.find((s) => s.stage === 2)!;
-    expect(stage2.status).toBe("warn");
-    expect(stage2.detail?.[0].note).toMatch(/cannot be checked here/i);
-    expect(stage2.detail?.[0].note).toMatch(/the engine evaluates it against the real request/i);
+    const stage2 = simulate(entries, req("odd")).steps.find((s) => s.stage === 2)!;
+    expect(stage2.status).toBe("unknown");
+    expect(stage2.because).toMatch(/is not one this page can check/i);
+    expect(stage2.because).toMatch(/falls back to the plain routing rules/i);
   });
 
   it("names the rule but refuses to pick a winner for measurement-driven strategies", () => {
     for (const s of ["latency-based", "least-busy", "rate-limit-aware", "cost-based"]) {
-      const result = simulate([...BASE, group("g", { strategy: s })], req("gpt-4o-mini"));
+      const result = simulate([...BASE, group("g", { strategy: s })], req("g"));
       const stage3 = result.steps.find((st) => st.stage === 3)!;
       expect(stage3.status, s).toBe("unknown");
       expect(stage3.because, s).toMatch(/only exists inside the running gateway/i);
@@ -60,10 +64,10 @@ describe("it declines rather than guesses", () => {
   });
 
   it("flags a strategy name that does not exist, and says traffic still flows", () => {
-    const result = simulate([...BASE, group("g", { strategy: "shiniest" })], req("gpt-4o-mini"));
+    const result = simulate([...BASE, group("g", { strategy: "shiniest" })], req("g"));
     const stage3 = result.steps.find((s) => s.stage === 3)!;
     expect(stage3.status).toBe("warn");
-    expect(stage3.because).toMatch(/falls back to the default strategy rather than failing/i);
+    expect(stage3.because).toMatch(/falls back to the default rule rather than failing/i);
   });
 });
 
@@ -97,27 +101,52 @@ describe("stage 1: what was asked for", () => {
   });
 });
 
-describe("stage 2: which group takes it", () => {
-  it("matches an equality condition against the pretend headers, both ways", () => {
-    const entries = [...BASE, group("hot", { when: "#headers['X-Priority'] == 'high'" })];
-    expect(text(entries, req("gpt-4o-mini"))).toMatch(/carries no X-Priority header/);
-    expect(text(entries, req("gpt-4o-mini", { "X-Priority": "high" })))
-      .toMatch(/the request carries X-Priority: high/);
+describe("a group is a NAME YOU ASK FOR, not an interceptor", () => {
+  // The bug this describe block exists for: asking for claude-haiku-4-5 used to be answered with
+  // "the chat-balanced group takes it, shortlist: gpt-4o-mini, claude-haiku-4-5" - telling a reader
+  // their request for one model might be served by another. CandidateResolver never does that.
+  it("does not let a group intercept a request that named a plain model", () => {
+    const entries = [...BASE, group("chat", { when: null })];
+    const result = simulate(entries, req("gpt-4o-mini"));   // a MEMBER of the group, by name
+    expect(result.path.askedForGroup).toBe(false);
+    const stage2 = result.steps.find((s) => s.stage === 2)!;
+    expect(stage2.outcome).toMatch(/Just the one: "gpt-4o-mini" itself/);
+    expect(stage2.because).toMatch(/Groups are not consulted here/i);
+    expect(stage2.because).toMatch(/Nothing can quietly substitute a different model/i);
   });
 
-  it("gives the request to the FIRST match and says the later one was too late", () => {
-    // Order matters in the engine, so it has to matter visibly here - otherwise a reader with two
-    // overlapping groups cannot work out which of them is actually running.
-    const entries = [...BASE, group("first"), group("second")];
+  it("offers the groups as an alternative, so the reader learns what asking for one would do", () => {
+    const entries = [...BASE, group("chat", { when: null })];
     const stage2 = simulate(entries, req("gpt-4o-mini")).steps.find((s) => s.stage === 2)!;
-    expect(stage2.detail?.find((d) => d.label === "first")?.picked).toBe(true);
-    expect(stage2.detail?.find((d) => d.label === "second")?.note)
-      .toMatch(/an earlier group already took this request/i);
+    expect(stage2.detail?.[0].label).toBe("chat");
+    expect(stage2.detail?.[0].note).toMatch(/ask for "chat" instead and you get a choice of 2/);
+  });
+
+  it("resolves the group when the group's own name is asked for", () => {
+    const entries = [...BASE, group("chat", { when: null })];
+    const result = simulate(entries, req("chat"));
+    expect(result.path.askedForGroup).toBe(true);
+    expect(result.steps[0].outcome).toMatch(/is a GROUP, not a single model/);
+    expect(result.steps.find((s) => s.stage === 2)!.outcome).toMatch(/shortlist is 2 models/i);
+  });
+
+  it("falls back to the plain rules when the group's condition misses - it does not fail", () => {
+    const entries = [...BASE, group("hot", { when: "#headers['X-Priority'] == 'high'" })];
+    const miss = simulate(entries, req("hot"));
+    expect(miss.path.conditionFits).toBe(false);
+    expect(text(entries, req("hot"))).toMatch(/carries no X-Priority header/);
+    expect(miss.steps.find((s) => s.stage === 2)!.outcome)
+      .toMatch(/falls back to the plain routing rules/i);
+
+    const hit = simulate(entries, req("hot", { "X-Priority": "high" }));
+    expect(hit.path.conditionFits).toBe(true);
+    expect(text(entries, req("hot", { "X-Priority": "high" })))
+      .toMatch(/the request carries X-Priority: high/);
   });
 
   it("explains the no-groups case as a real outcome, not an empty list", () => {
     const stage2 = simulate(BASE, req("gpt-4o")).steps.find((s) => s.stage === 2)!;
-    expect(stage2.outcome).toMatch(/only ever one option/i);
+    expect(stage2.outcome).toMatch(/Just the one/i);
   });
 
   it("does NOT claim a name is unknown when it has no list to check against", () => {
@@ -133,20 +162,20 @@ describe("stage 2: which group takes it", () => {
 
 describe("stage 3: how the pick is explained", () => {
   it("turns weights into how often each one wins", () => {
-    const stage3 = simulate([...BASE, group("g")], req("gpt-4o-mini")).steps.find((s) => s.stage === 3)!;
+    const stage3 = simulate([...BASE, group("g")], req("g")).steps.find((s) => s.stage === 3)!;
     expect(stage3.detail?.map((d) => d.note)).toEqual(["about 70% of the time", "about 30% of the time"]);
   });
 
   it("says there is nothing to pick when a group has one candidate", () => {
     const one = group("g", { candidates: [{ provider: "openai", model: "gpt-4o-mini", weight: 1 }] });
-    const stage3 = simulate([...BASE, one], req("gpt-4o-mini")).steps.find((s) => s.stage === 3)!;
+    const stage3 = simulate([...BASE, one], req("g")).steps.find((s) => s.stage === 3)!;
     expect(stage3.outcome).toMatch(/nothing to pick/i);
   });
 
   it("describes the learning strategies as trying others on purpose, not as picking the best", () => {
     // The measurement/judgement rule the belief screens follow: the router has a favourite, it
     // does not have a verdict.
-    const stage3 = simulate([...BASE, group("g", { strategy: "bandit" })], req("gpt-4o-mini"))
+    const stage3 = simulate([...BASE, group("g", { strategy: "bandit" })], req("g"))
       .steps.find((s) => s.stage === 3)!;
     expect(stage3.because).toMatch(/tries another on purpose/i);
     expect(stage3.outcome).not.toMatch(/\bbest model\b/i);
@@ -155,13 +184,13 @@ describe("stage 3: how the pick is explained", () => {
 
 describe("stage 4: the recovery sentence reflects the settings", () => {
   it("reports the attempt cap and whether trading up is allowed", () => {
-    const off = simulate([...BASE, group("g")], req("gpt-4o-mini")).steps.find((s) => s.stage === 4)!;
+    const off = simulate([...BASE, group("g")], req("g")).steps.find((s) => s.stage === 4)!;
     expect(off.outcome).toMatch(/up to 3 times/);
     expect(off.because).toMatch(/will not reach for a pricier model/i);
 
     const entries = [...BASE.filter((e) => e.key !== "pointsman.fallback.allow-tier-up"),
       entry("pointsman.fallback.allow-tier-up", true), group("g")];
-    const on = simulate(entries, req("gpt-4o-mini")).steps.find((s) => s.stage === 4)!;
+    const on = simulate(entries, req("g")).steps.find((s) => s.stage === 4)!;
     expect(on.because).toMatch(/allowed to reach for a pricier model/i);
   });
 });
