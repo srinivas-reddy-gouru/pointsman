@@ -51,11 +51,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * host-reachable address breaks the node-to-node gossip, because each node would then try to reach
  * its peers at an address that resolves to itself from inside the container.
  *
- * <p>So this runs in Linux CI and is skipped locally. <b>What that costs is worth stating: the
- * claim that the client follows cluster redirects is currently unverified on the machine this was
- * written on.</b> {@code ClusterConfigTest} covers what can be checked without a cluster - that the
- * right Spring Data configuration is built and that an unknown mode refuses - but the behaviour
- * that only a cluster can demonstrate awaits a Linux run.
+ * <p>So this runs in Linux CI and is skipped locally. {@code ClusterConfigTest} covers what can be
+ * checked without a cluster - that the right Spring Data configuration is built and that an unknown
+ * mode refuses - but the behaviour only a cluster can demonstrate needs this.
+ *
+ * <p><b>Result of the first CI run, 2026-08-30:</b> {@code theClientFollowsRedirects} PASSED on
+ * ubuntu-latest in 53 seconds. That was the claim nobody had checked - the gateway can talk to a
+ * Redis Cluster, observed rather than inferred from the fact that it compiles.
  */
 @Tag("cluster")
 class ClusterClientTest {
@@ -140,9 +142,14 @@ class ClusterClientTest {
         // This is the reserve script's shape: several keys, no shared tag. Redis refuses it, which
         // is why the hash-tagging slice exists. Asserting it here means this test starts failing
         // the day tagging lands - which is exactly when someone should come back and change it.
+        // hasStackTraceContaining, not hasMessageContaining: Spring Data wraps the Lettuce error
+        // as RedisSystemException("Error in execution") and the CROSSSLOT text survives only on
+        // the cause. The first version of this assertion checked the top-level message and failed
+        // on a run where the refusal had happened exactly as intended - the assertion was wrong,
+        // not the behaviour.
         assertThatThrownBy(() -> t.execute(script, List.of(a, b)))
                 .as("until limit_rule_reserve.lua's keys share a hash tag, a cluster refuses it")
-                .hasMessageContaining("CROSSSLOT");
+                .hasStackTraceContaining("CROSSSLOT");
     }
 
     @org.junit.jupiter.api.AfterAll
