@@ -1,4 +1,4 @@
--- The key format breaks clean (docs/project/design/platform/design.md 4.4): every key issued before this
+-- The key format breaks clean (docs/platform/design.md 4.4): every key issued before this
 -- migration is VOID. The old format cut the display prefix from the secret itself, carried no
 -- environment marker, no checksum, and hashed without a server pepper - none of which can be
 -- fixed for an already-issued secret. There are no customer keys, so no coexistence machinery:

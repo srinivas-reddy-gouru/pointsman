@@ -1,5 +1,5 @@
 -- ----------------------------------------------------------------------------
--- V24 - CORE-1b: storage for the platform tenancy core (docs/project/design/platform/design.md
+-- V24 - CORE-1b: storage for the platform tenancy core (docs/platform/design.md
 -- Parts 1, 2, 5, 13). NOTHING READS THESE TABLES YET: no endpoint, no bean wired
 -- into request handling. They exist so the core.store layer can be proven against
 -- the real schema before anything depends on it.

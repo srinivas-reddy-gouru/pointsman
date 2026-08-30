@@ -1,5 +1,5 @@
 -- V11: Pipeline Spine ① — scope-chain allow policies (S2) + model lifecycle/capability record.
--- Spec: docs/project/record/pipeline-requirements.md (S2 + Model Record implementation bindings, re-bound from
+-- Spec: docs/pipeline-requirements.md (S2 + Model Record implementation bindings, re-bound from
 -- V10 → V11 on 2026-07-05; V10 is the OTel slice's usage_events trace_id).
 --
 -- Postgres-only SQL by estate convention: the H2 fast suite runs Hibernate create-drop with

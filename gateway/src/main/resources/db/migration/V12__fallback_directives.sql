@@ -1,4 +1,4 @@
--- Pipeline slice ② (S9): per-key fallback-ladder directives (docs/project/record/pipeline-requirements.md,
+-- Pipeline slice ② (S9): per-key fallback-ladder directives (docs/pipeline-requirements.md,
 -- Stage 9 Config). Both nullable = the global defaults apply; the request headers
 -- (X-Route-Mode / X-Route-Preference) override per request within the same closed vocabularies.
 
