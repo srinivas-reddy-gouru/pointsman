@@ -27,7 +27,7 @@ import java.util.HexFormat;
  * prefix. A fast KEYED hash (not bcrypt) is correct twice over: the secret is 128-bit random so
  * there is nothing to brute-force and slowness would tax every request - and the PEPPER, held in
  * configuration and never the database, means a database dump alone cannot verify guesses
- * offline (docs/platform/design.md 4.4).
+ * offline (docs/project/design/platform/design.md 4.4).
  *
  * <h2>The pepper's two hard edges</h2>
  * <b>Missing at startup: refuse to start</b> - the constructor throws, naming the property.

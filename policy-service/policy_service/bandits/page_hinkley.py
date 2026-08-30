@@ -1,4 +1,4 @@
-"""Page–Hinkley change-point detector (R4 Technique 4, docs/bandit-routing-research.md §R4).
+"""Page–Hinkley change-point detector (R4 Technique 4, docs/project/research/bandit-routing-research.md §R4).
 
 One-sided, DOWNWARD shifts only — a degrading arm is the actionable direction. Fed the RAW
 reward values (pre-binarization: less noise than the Bernoulli draws). Standard formulation:

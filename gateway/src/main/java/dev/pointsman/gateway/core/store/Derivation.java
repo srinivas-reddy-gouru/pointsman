@@ -48,7 +48,7 @@ public final class Derivation {
      * <p><b>{@code userId} is deliberately not consulted, and that is not an oversight.</b> A key
      * attributed to a user still resolves to its application or organisation scope, because a
      * principal is NOT IN THE TREE - membership is many-to-many and containment is not (the
-     * ruling recorded in {@code docs/platform/data-plane-scope.md} section 2). Per-principal
+     * ruling recorded in {@code docs/project/design/platform/data-plane-scope.md} section 2). Per-principal
      * policy arrives later as a SUBJECT on a policy value, not as a level of the hierarchy. A
      * later reader who "repairs" this by threading userId through would be rebuilding the exact
      * shape that ruling rejected.

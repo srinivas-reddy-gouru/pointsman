@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The R5 LinTS parity gate — a NEW sampler gets its OWN gate, never assumed covered by the
- * Thompson fixture (docs/bandit-routing-research.md §R5). The reference is
+ * Thompson fixture (docs/project/research/bandit-routing-research.md §R5). The reference is
  * {@code /bandit/lints_parity_10k.json}: seeded selection counts from the ACTUAL Python
  * {@code LinTSSampler} under fixed published state (θ̂ + chol(A⁻¹)) over RAW contexts.
  * The JVM draws its own seeded 10k with ITS OWN feature build — so the d=5 vector lockstep is

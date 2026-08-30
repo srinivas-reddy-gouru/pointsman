@@ -19,7 +19,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * THE ONE-ID-SPACE PIN, specified in docs/platform/identity-ruling.md and built here because
+ * THE ONE-ID-SPACE PIN, specified in docs/project/design/platform/identity-ruling.md and built here because
  * Arc B is the first slice that writes a principal id into a rules-shaped structure.
  *
  * <p>The assertion: every distinct id under {@code applies_when.principal} in

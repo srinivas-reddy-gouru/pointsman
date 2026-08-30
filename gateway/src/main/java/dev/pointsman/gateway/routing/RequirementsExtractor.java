@@ -65,7 +65,7 @@ public class RequirementsExtractor {
                 // dangerous outcome and the refusal is the safe one.
                 //
                 // The fix is to declare the capability on the model's row, not to revert this.
-                // docs/tools-t1-registry-audit.md carries the full corollary, including why a
+                // docs/project/record/tools-t1-registry-audit.md carries the full corollary, including why a
                 // yaml-seeded deployment could not declare TOOLS by any means available to it
                 // until CapabilityVector.parse learned to read the catalog's `params` list.
                 request.tools() != null && !request.tools().isEmpty(),

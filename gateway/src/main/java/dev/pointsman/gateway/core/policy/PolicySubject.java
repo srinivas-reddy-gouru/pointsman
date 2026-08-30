@@ -3,7 +3,7 @@ package dev.pointsman.gateway.core.policy;
 import java.util.Locale;
 
 /**
- * WHO a policy value applies to, as ruled in docs/platform/identity-ruling.md - so this is
+ * WHO a policy value applies to, as ruled in docs/project/design/platform/identity-ruling.md - so this is
  * execution, not decision:
  *
  * <ul>

@@ -33,7 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * standing hole this closes: somebody adds an endpoint next month, copies the shape of its
  * neighbours, and quietly skips authorization - under this rule, forgetting fails the build.
  * With this rule unscoped and zero {@code @PreAuthorize} remaining, items 1 and 5 of
- * docs/platform/migration-plan.md's definition of done are enforced by the build.
+ * docs/project/plans/migration-plan.md's definition of done are enforced by the build.
  *
  * <p>THE RULED SEAM DEFINITION: a call counts as the seam ONLY if it routes through
  * ShadowAuthz.decide. ControlPlaneAuthz.requireAtLeast* does; WorkspaceScope.require* does

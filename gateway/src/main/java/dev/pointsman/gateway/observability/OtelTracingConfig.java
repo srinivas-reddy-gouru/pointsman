@@ -19,7 +19,7 @@ import java.nio.charset.StandardCharsets;
 import reactor.core.publisher.Hooks;
 
 /**
- * The OTel trace layer's gateway-side configuration (docs/observability-model.md). Boot's tracing
+ * The OTel trace layer's gateway-side configuration (docs/project/design/observability-model.md). Boot's tracing
  * autoconfig owns the pipeline (BatchSpanProcessor, OTLP exporter, W3C propagation, sampler) — this
  * class only adds what Boot cannot know:
  *

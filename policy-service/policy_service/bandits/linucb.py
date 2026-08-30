@@ -20,7 +20,7 @@ starting point for d≈5 with rewards in [0,1]; higher widens the confidence bon
 schedules are an R5 topic. Numerics (R1.4): selection recomputes via ``np.linalg.solve`` per
 decision — LU factorisation, A⁻¹ never materialised; at d=5 the cost is trivial and
 Sherman–Morrison incremental inverses would add drift risk for no gain, so recompute is the
-deliberate verdict. See docs/bandit-routing-research.md §R1.4.
+deliberate verdict. See docs/project/research/bandit-routing-research.md §R1.4.
 """
 from __future__ import annotations
 

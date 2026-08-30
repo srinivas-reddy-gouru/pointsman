@@ -1,6 +1,6 @@
 -- decision_log — the R2 propensity log: one row per routing decision, the (context, action,
 -- propensity, reward) tuple that makes off-policy evaluation of future policies possible on
--- production data (docs/bandit-routing-research.md §R2). Append-only analytics data, NOT
+-- production data (docs/project/research/bandit-routing-research.md §R2). Append-only analytics data, NOT
 -- operational state: written async (bounded queue, drops counted), sampled unbiasedly when
 -- volume demands, pruned by retention. Rewards join by decision_id via the 1d correlation path.
 CREATE TABLE decision_log (

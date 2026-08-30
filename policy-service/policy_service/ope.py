@@ -11,7 +11,7 @@ Usage sketch (rows = decision_log rows with a delivered reward):
     value = snips(rows, lambda row: target[row["action"]])
 
 For Thompson rows the log carries the decision-time posteriors instead of a numeric propensity
-(cheap and exact-reconstructable, per docs/bandit-routing-research.md §R2): reconstruct with
+(cheap and exact-reconstructable, per docs/project/research/bandit-routing-research.md §R2): reconstruct with
 ``thompson_propensity(posteriors, chosen, ...)`` to any precision before feeding the estimator.
 """
 from __future__ import annotations
@@ -43,7 +43,7 @@ def ips(rows: Sequence[Row], target_prob: Callable[[Row], float]) -> float:
 
 def snips(rows: Sequence[Row], target_prob: Callable[[Row], float]) -> float:
     """Self-normalized IPS: IPS divided by the mean importance weight — lower variance,
-    the practical default estimator (docs/bandit-routing-research.md §R2)."""
+    the practical default estimator (docs/project/research/bandit-routing-research.md §R2)."""
     if not rows:
         raise ValueError("no logged rows")
     weighted_reward = 0.0

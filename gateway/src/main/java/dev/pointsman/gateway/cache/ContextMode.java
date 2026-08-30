@@ -12,7 +12,7 @@ import java.util.Locale;
  * <p>The first three modes are Java-native and add ~0 latency/memory. The last two mirror GPTCache's
  * {@code SummarizationContextProcess} / {@code SelectiveContextProcess}: they call the policy-service to
  * condense the whole conversation with a model, trading latency + memory for fuzzy multi-turn matching.
- * See {@code docs/semantic-cache.md} §3.5 and {@code docs/semantic-cache-audit.md} for the trade-offs.
+ * See {@code docs/semantic-cache.md} §3.5 and {@code docs/project/research/semantic-cache-audit.md} for the trade-offs.
  */
 public enum ContextMode {
 

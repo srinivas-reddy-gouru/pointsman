@@ -211,7 +211,7 @@ A failed request scores zero outright as an override, not as a weighted term, so
 
 Every decision is attributed. `posterior` when it sampled from real learned parameters, `uniform_prior` when the key is cold, `exploration_floor` when the exploration backstop fired. That attribution rides all the way through to the metrics, so degraded routing never masquerades as learned routing on any dashboard.
 
-Decisions are logged with their propensity, which means you can run off-policy evaluation offline and ask what a different policy would have earned on traffic you already served, without shipping it. The reward design, the algorithms, and the open questions: [bandit-routing-research.md](docs/bandit-routing-research.md).
+Decisions are logged with their propensity, which means you can run off-policy evaluation offline and ask what a different policy would have earned on traffic you already served, without shipping it. The reward design, the algorithms, and the open questions: [bandit-routing-research.md](docs/project/research/bandit-routing-research.md).
 
 ### What the router optimises, exactly
 
@@ -244,7 +244,7 @@ Worth stating precisely, because "learns which model actually works" is easy to 
 
 **Providers are configuration, not code.** Any OpenAI-compatible endpoint works as a database row: base URL, a credential reference, and a closed set of quirk flags for the small ways a vendor deviates from the OpenAI contract, such as which field carries max tokens, how it reports usage on a stream, whether the system role is called `system` or `developer`, and how it shapes errors. Adding a provider is normally a row and a restart, not a release, and not a pull request. That is structural, not aspirational: a test mechanically forbids any vendor name from appearing in the adapter's source, so there is no `if provider == "deepseek"` to grow, and a vendor that needs one gets a new quirk flag or a code adapter instead. The suite onboards DeepSeek, Grok, Groq and Gemini's OpenAI-compatible endpoint this way, with each vendor's real quirk profile, and serves traffic through the full pipeline; those runs are against stubs replaying each dialect, not against the live endpoints.
 
-OpenAI, Anthropic and Ollama have native adapters, for the cases where the differences run deeper than a flag can express. The quirk vocabulary is deliberately closed: an unknown flag refuses to load rather than silently doing nothing, because an operator who believes a quirk is active while the provider receives spec-violating requests is worse off than one whose config was rejected. The registry design: [dynamic-model-registry-design.md](docs/dynamic-model-registry-design.md).
+OpenAI, Anthropic and Ollama have native adapters, for the cases where the differences run deeper than a flag can express. The quirk vocabulary is deliberately closed: an unknown flag refuses to load rather than silently doing nothing, because an operator who believes a quirk is active while the provider receives spec-violating requests is worse off than one whose config was rejected. The registry design: [dynamic-model-registry-design.md](docs/project/design/dynamic-model-registry-design.md).
 
 **Images are forwarded, not fetched.** An `image_url` part reaches the provider exactly as you sent it - an `https://` link stays a link and a `data:` URI stays inline. The gateway never dereferences the URL server-side, which would make it an SSRF instrument on your network. Image requests route to a vision-capable model, and a model that does not declare vision is refused rather than being asked about a picture it cannot see. OpenAI's `detail` hint is currently dropped.
 
@@ -256,7 +256,7 @@ Tool requests are routed by capability: a model whose record does not declare to
 
 **There is a dashboard.** A React control plane at `http://localhost:3001`, up with the rest of the stack on `docker compose up`: providers, models, keys, limits, guardrails and the observe pages, including a per-arm posterior view, which is where the learning stops being an abstraction and becomes two curves separating.
 
-Plus: OpenTelemetry tracing with content off by default ([observability-model.md](docs/observability-model.md)), a durable usage ledger, retention policy per table, and load shedding at the front door.
+Plus: OpenTelemetry tracing with content off by default ([observability-model.md](docs/project/design/observability-model.md)), a durable usage ledger, retention policy per table, and load shedding at the front door.
 
 ## Cost and performance
 
@@ -307,11 +307,11 @@ Solo-maintained, pre-1.0. What is actually pinned is easier to judge from two ex
 * [Security posture](docs/security.md) - what happens when the gateway itself is the compromised dependency, and what this does *not* protect against
 * [Known issues](docs/known-issues.md) - what is broken or accepted right now, each with what was proven, what was eliminated, and what remains unknown
 * [Operating notes](docs/operating-notes.md) - the first-boot model download, offline artifact baking, and why the counter Redis wants AOF
-* [The request pipeline](docs/request-pipeline-design.md) - what happens to a request between the socket and the provider call, stage by stage and in order
-* [The routing bandit in depth](docs/bandit-routing-research.md) - the reward design, the algorithms, the known limits of single-decision reward, and the open research questions
+* [The request pipeline](docs/project/design/request-pipeline-design.md) - what happens to a request between the socket and the provider call, stage by stage and in order
+* [The routing bandit in depth](docs/project/research/bandit-routing-research.md) - the reward design, the algorithms, the known limits of single-decision reward, and the open research questions
 * [Routing strategies](docs/routing-strategies.md) - the seven fallback rungs, the static strategies, and how bandit mode sits on top of them
 * [Limits, budgets, and the other controls](docs/gateway-controls.md) - the one rule shape behind rate, token, and spend limits, and the five actions a rule can take
 * [Guardrails](docs/guardrails.md) - the input and output rule chain, what monitor and enforce mean, and what happens when a rule itself fails
 * [The semantic cache](docs/semantic-cache.md) - two tiers, tenant-scoped keys, the false-positive guard, and why tool requests use the exact tier only
-* [The provider registry](docs/dynamic-model-registry-design.md) - how a provider becomes a database row, and how the quirk vocabulary stays closed
-* [Observability](docs/observability-model.md) - the spans, metrics, and logs, and which of them the router itself learns from
+* [The provider registry](docs/project/design/dynamic-model-registry-design.md) - how a provider becomes a database row, and how the quirk vocabulary stays closed
+* [Observability](docs/project/design/observability-model.md) - the spans, metrics, and logs, and which of them the router itself learns from

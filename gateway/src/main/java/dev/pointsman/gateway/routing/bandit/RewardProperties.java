@@ -5,7 +5,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import java.util.Map;
 
 /**
- * The R3 per-tenant reward configuration surface (docs/bandit-routing-research.md §R3): component
+ * The R3 per-tenant reward configuration surface (docs/project/research/bandit-routing-research.md §R3): component
  * weights + the cost weight (the explicit quality/cost tradeoff), with per-tenant overrides.
  * Operator-set in yaml for v0.1; a DB-backed per-tenant surface rides the governance work later.
  *

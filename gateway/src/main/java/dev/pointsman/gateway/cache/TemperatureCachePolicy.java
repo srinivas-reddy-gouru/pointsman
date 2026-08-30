@@ -101,7 +101,7 @@ public class TemperatureCachePolicy {
      * GPTCache's temperature→skip probability. Derived from {@code softmax([0, 1] / t)} over the
      * choice {@code [skip, don't-skip]}: {@code P(skip) = 1 / (1 + e^(1/t))}. Monotonically increasing
      * in {@code t}: {@code 0} at {@code t <= 0}, ~0.22 at 0.8, ~0.27 at 1.0, forced to {@code 1.0} at
-     * {@code t >= 2}. See {@code docs/semantic-cache-audit.md}.
+     * {@code t >= 2}. See {@code docs/project/research/semantic-cache-audit.md}.
      */
     public static double skipProbability(double temperature) {
         if (temperature <= 0.0) {

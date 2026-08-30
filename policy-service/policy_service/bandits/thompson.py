@@ -23,7 +23,7 @@ class ThompsonSampler:
     exactly 1 per reward with an unbiased mean, but the fractional rule adds a DETERMINISTIC
     increment where the Bernoulli model assumes a random one — the posterior ends up tighter
     than the evidence warrants, and Thompson sampling explores through posterior width, so it
-    silently under-explores. See docs/bandit-routing-research.md §R1.1. The binarization draw
+    silently under-explores. See docs/project/research/bandit-routing-research.md §R1.1. The binarization draw
     uses this sampler's own seeded RNG (deterministic in tests; one draw per reward, on the
     learner, off the hot path).
     """
@@ -35,7 +35,7 @@ class ThompsonSampler:
         gamma: float = 1.0,
         cap: float | None = None,
     ) -> None:
-        # R4 non-stationarity knobs (docs/bandit-routing-research.md §R4). Sampler DEFAULTS are
+        # R4 non-stationarity knobs (docs/project/research/bandit-routing-research.md §R4). Sampler DEFAULTS are
         # γ=1.0 / no cap — pure R1 behavior, so the R1 integer-count discriminating proof stays
         # exactly true at this level; the registry passes the service defaults (γ=0.999, cap=1000)
         # when constructing per-key samplers.

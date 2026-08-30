@@ -10,7 +10,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * R3 acceptance 1–5 (docs/bandit-routing-research.md §R3): components compute independently in
+ * R3 acceptance 1–5 (docs/project/research/bandit-routing-research.md §R3): components compute independently in
  * range; composition normalizes over PRESENT components only (missing ≠ zero); the hard-failure
  * floor dominates; per-tenant weights change the reward; cost normalizes against the candidate
  * price range, never raw dollars.

@@ -94,7 +94,7 @@ race. That recurrence is the reproduction that earns a targeted fix.
 and `ResilienceStateIsolationTest` pins that invariant. Those are **convention-consistency + a real
 guarded invariant** — the class was a genuine omission from the idiom its peers follow, and intra-class
 breaker leakage IS reproducible (mutation → HTTP 503). Neither is the fix for KI-1: KI-1 is not
-breaker-caused. See `docs/hardening/five-axis-plan.md` — a load-dependent, non-deterministic failure is
+breaker-caused. See `docs/project/plans/five-axis-plan.md` — a load-dependent, non-deterministic failure is
 exactly the RESOURCE/TIME blind spot recorded there.
 
 ---

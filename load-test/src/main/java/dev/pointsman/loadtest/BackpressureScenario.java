@@ -167,7 +167,7 @@ public final class BackpressureScenario {
     static void appendBaseline(long total, long ok, long shed, long errors, double shedP99,
                                double admittedP99, double baseP99, long floorBefore, long floorAfter,
                                boolean pass) throws Exception {
-        java.nio.file.Path md = java.nio.file.Path.of(SoakScenario.env("BASELINE_MD", "../docs/perf-baseline.md"));
+        java.nio.file.Path md = java.nio.file.Path.of(SoakScenario.env("BASELINE_MD", "../docs/project/record/perf-baseline.md"));
         String sha = "";
         try {
             Process p = new ProcessBuilder("git", "rev-parse", "--short", "HEAD").start();

@@ -1,5 +1,5 @@
 /**
- * The clean room for the platform tenancy rebuild (docs/platform/design.md is the authority).
+ * The clean room for the platform tenancy rebuild (docs/project/design/platform/design.md is the authority).
  *
  * <p><b>The boundary rule.</b> This package is self-contained. Nothing in it may depend on
  * {@code dev.pointsman.gateway.identity}, {@code dev.pointsman.gateway.tenancy}, or

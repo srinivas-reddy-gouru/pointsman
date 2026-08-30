@@ -74,7 +74,7 @@ public class OpenAiProvider implements LlmProvider {
      * beyond this flag: a code-backed provider cannot be quirked (quirks parameterize the generic
      * row-backed adapter; this bean has no row and hardcodes DEFAULTS), and the general fixes -
      * threading row-read quirks into code beans, or migrating the code-backed vendors to rows -
-     * are both real arcs, filed in docs/findings.md, not smuggled in behind one flag. This
+     * are both real arcs, filed in docs/project/process/findings.md, not smuggled in behind one flag. This
      * adapter does not need either of them: a code adapter IS vendor knowledge written as code,
      * this vendor defines stream_options in its own API, and the gateway is the biller - usage on
      * streams is unconditionally wanted, never a per-deployment preference. Without it, every

@@ -11,7 +11,7 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 /**
  * CORE-0: the clean-room boundary for the platform tenancy rebuild, enforced as a test
  * instead of a convention (the PlaneBoundaryTest idiom, applied to the migration wall).
- * The authority for what is being built inside the wall is docs/platform/design.md.
+ * The authority for what is being built inside the wall is docs/project/design/platform/design.md.
  *
  * <p>The arrow points one way, and the asymmetry is deliberate: old packages (identity,
  * tenancy, api.admin) MAY depend on core, because that is how the strangler migration

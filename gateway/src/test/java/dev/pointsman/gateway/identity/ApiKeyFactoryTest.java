@@ -6,7 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The key format's pins (V35 - the clean break; docs/platform/design.md 4.4). Named mutations,
+ * The key format's pins (V35 - the clean break; docs/project/design/platform/design.md 4.4). Named mutations,
  * each proven RED then restored:
  *
  *  - M-PREFIX-FROM-SECRET - derive the credential id from the secret again

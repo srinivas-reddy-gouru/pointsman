@@ -29,7 +29,7 @@
         <!-- lettuce-core 6.8+ ships the native RediSearch commands the semantic cache's vector
              index uses (FT.CREATE/FT.SEARCH with HNSW vectors) — ONE Redis client family
              gateway-wide. This replaced Jedis, whose default pool (8 conns, INFINITE checkout
-             wait) wedged request virtual threads en masse under load (docs/perf-baseline.md). -->
+             wait) wedged request virtual threads en masse under load (docs/project/record/perf-baseline.md). -->
         <lettuce.version>6.8.1.RELEASE</lettuce.version>
         <!-- THE FORKING LEVER, MEASURED AND DECLINED ON THIS MACHINE (2026-08-03). The suite
              was fully serial (wall 13:54 = sum of class times, 856.5s). At forkCount=2 the wall
@@ -46,7 +46,7 @@
         <surefire.forkCount>1</surefire.forkCount>
         <!-- THE ESTATE BASELINES DELIBERATELY DO NOT LIVE HERE. They are in
              scripts/estate-baseline.env, because pom.xml is a hazard location in
-             docs/process/estate-gate.md section 3 - so keeping the numbers here made every
+             docs/project/process/estate-gate.md section 3 - so keeping the numbers here made every
              commit that added one test a tier-3 change, forcing a full estate the tiering
              document exists to avoid. Two commits paid that before it was noticed.
 
@@ -193,7 +193,7 @@
         </dependency>
 
         <!-- Tracing — Micrometer Observation → OTel spans + OTLP export (the P1 trace layer,
-             docs/observability-model.md). Spring AI already instruments every ChatModel call with
+             docs/project/design/observability-model.md). Spring AI already instruments every ChatModel call with
              gen_ai.* observations; this bridge is what turns them (and our gateway seam spans) into
              an exported trace. Boot's tracing autoconfig owns batching (BatchSpanProcessor),
              sampling, W3C propagation, and actuator integration — no hand-built TracerProvider.

@@ -14,7 +14,7 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * The R5 learned-weights override — bandit-as-advisor (docs/bandit-routing-research.md §R5).
+ * The R5 learned-weights override — bandit-as-advisor (docs/project/research/bandit-routing-research.md §R5).
  * A weighted-random group with {@code learned-weights: true} gets its static weights replaced by
  * weights derived from the published Thompson posteriors: weight_i ∝ posterior mean
  * α_i/(α_i+β_i), normalized and scaled to integers — still weighted-random (every arm keeps

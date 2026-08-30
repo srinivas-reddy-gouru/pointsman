@@ -121,7 +121,7 @@ client that treated blank-model 400 as a validation signal will now get a 200 co
 The served model is disclosed via the `X-Model-Resolution` / `X-Resolved-Model` response headers.
 
 - Rationale: availability by removing a special case (the LiteLLM #9663 gap). See
-  [`request-pipeline-design.md`](request-pipeline-design.md) §BLANK/UNRESOLVABLE and REQ-S3-06/07.
+  [`request-pipeline-design.md`](project/design/request-pipeline-design.md) §BLANK/UNRESOLVABLE and REQ-S3-06/07.
 - Opt back into strict behavior per-key or globally: `pointsman.resolution.unknown-model: resolve-only`
   (ladder runs, unresolvable ⇒ 400) or `reject` (only exact ids accepted).
 - Unchanged: a request naming a model **outside** the key's allow-set is still **403**

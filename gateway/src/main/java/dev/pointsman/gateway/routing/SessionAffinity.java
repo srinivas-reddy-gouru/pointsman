@@ -42,7 +42,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * queue it fed held 1000 (a0629cf5): a bound that is not derived from the thing it must cover is a
  * defect waiting for a burst. Here the thing to cover is the pessimal case - a fully saturated
  * instance serving nothing but SINGLE-TURN traffic, where every request writes a pin that is never
- * read. {@code docs/perf-baseline.md} measures saturation on the reference host at 100 RPS, and the
+ * read. {@code docs/project/record/perf-baseline.md} measures saturation on the reference host at 100 RPS, and the
  * TTL is 300 seconds, so 30 000 live pins is the worst case; {@value #MAX_ENTRIES} sits above it
  * with slack. At roughly 200 bytes per entry that is about 6 MB against the baseline's
  * {@code -Xmx512m}. Past the bound a write sweeps expired entries first (writes are already off the
@@ -61,7 +61,7 @@ public class SessionAffinity {
     /** Five minutes: the provider prompt cache's own idle lifetime. See the class javadoc. */
     static final long TTL_MILLIS = 300_000L;
 
-    /** 100 RPS saturation (docs/perf-baseline.md) times the 300s TTL, plus slack. See the javadoc. */
+    /** 100 RPS saturation (docs/project/record/perf-baseline.md) times the 300s TTL, plus slack. See the javadoc. */
     static final int MAX_ENTRIES = 32_768;
 
     private record Pin(String providerName, long expiresAt) { }

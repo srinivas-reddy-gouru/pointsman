@@ -10,7 +10,7 @@ import java.util.Locale;
  *
  * <p>Background: at {@code temperature > 0} the model samples a different answer each call, so reusing
  * a cached one trades that variety for cost/latency. Different gateways pick different points on this
- * trade-off — see {@code docs/semantic-cache-audit.md}. These three modes make the choice explicit.
+ * trade-off — see {@code docs/project/research/semantic-cache-audit.md}. These three modes make the choice explicit.
  */
 public enum TemperatureMode {
 

@@ -81,7 +81,7 @@ public class CacheBackendConfig {
      * ONE Lettuce connection for everything the L2 cache does — vector index (FT.*, native in
      * lettuce-core 6.8+) and response bodies. Thread-safe, multiplexed, NO pool and NO checkout: the retired Jedis
      * client's default pool (8 connections, INFINITE wait) parked request virtual threads en masse
-     * the moment Redis slowed, which is how the load-test soak melted the heap (docs/perf-baseline.md).
+     * the moment Redis slowed, which is how the load-test soak melted the heap (docs/project/record/perf-baseline.md).
      *
      * <p>The connection carries a hard command timeout ({@code pointsman.cache.l2.op-timeout-ms},
      * default 50ms): a slow Redis costs at most the budget and the caller's fail-open catch turns it

@@ -1,4 +1,4 @@
-"""Linear Thompson Sampling (R5 Deliverable 1, docs/bandit-routing-research.md §R5).
+"""Linear Thompson Sampling (R5 Deliverable 1, docs/project/research/bandit-routing-research.md §R5).
 
 Like LinUCB, each arm keeps ridge-regression state A (d×d, init I ⇒ λ=1) and b (d-vector),
 with θ̂ = A⁻¹b. Unlike LinUCB, selection SAMPLES: θ̃ ~ Normal(θ̂, v²·A⁻¹), pick argmax θ̃ᵀx —

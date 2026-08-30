@@ -67,7 +67,7 @@ public final class SoakScenario {
     static final String ADMIN_USER  = env("ADMIN_USER", "loadadmin");
     static final String ADMIN_PASS  = env("ADMIN_PASS", "loadpass123");
     static final Path   PIDS_FILE   = Path.of(env("PIDS_FILE", ".gateway-pids"));
-    static final Path   BASELINE_MD = Path.of(env("BASELINE_MD", "../docs/perf-baseline.md"));
+    static final Path   BASELINE_MD = Path.of(env("BASELINE_MD", "../docs/project/record/perf-baseline.md"));
     static final int    DRAIN_STABLE_SECONDS  = 10;
     static final int    DRAIN_TIMEOUT_SECONDS = 120;
 

@@ -21,7 +21,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * THE import pipeline (docs/config-import-design.md) — one mechanism, three doors (boot seed,
+ * THE import pipeline (docs/project/design/config-import-design.md) — one mechanism, three doors (boot seed,
  * UI upload, API/CI). Config is INPUT, the DB is TRUTH: this pipeline is the only place a file
  * becomes rows, and it never runs continuously (no sync, no drift — the LiteLLM #11623 class
  * is structurally absent).

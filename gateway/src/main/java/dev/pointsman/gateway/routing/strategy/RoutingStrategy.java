@@ -5,7 +5,7 @@ import java.util.List;
 /**
  * Chooses which {@link RouteCandidate} should serve a request, from the candidates of a model group.
  *
- * <p>This is the pluggable seam of the routing "strategy ladder" (see {@code docs/routing-model.md}).
+ * <p>This is the pluggable seam of the routing "strategy ladder" (see {@code docs/project/design/routing-model.md}).
  * Every rung — deterministic ({@code priority}, {@code round-robin}), stochastic
  * ({@code weighted-random}, {@code random}), health/metric-aware ({@code latency}, {@code cost},
  * {@code least-busy}), and learning ({@code thompson}, {@code linucb}) — implements this one interface,

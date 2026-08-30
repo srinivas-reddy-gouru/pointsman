@@ -11,7 +11,7 @@ import java.time.Instant;
 
 /**
  * One row of the R2 propensity log — the (context, action, propensity, reward) tuple OPE needs
- * (docs/bandit-routing-research.md §R2). Written asynchronously by {@link DecisionLogger} at
+ * (docs/project/research/bandit-routing-research.md §R2). Written asynchronously by {@link DecisionLogger} at
  * decision time; the reward columns are filled when the reward flows through the 1d correlation
  * path, joined by {@code decisionId}.
  */

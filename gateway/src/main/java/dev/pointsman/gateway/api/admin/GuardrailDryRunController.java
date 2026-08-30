@@ -44,7 +44,7 @@ public class GuardrailDryRunController {
         // only (the v1 ruling; the page's scope selector is wired to nothing). A tenant would
         // see a trace of the global rules, miss their own tightenings, and trust a result that
         // describes someone else's configuration - worse than no access. Tenant-scoped dry-run
-        // is scheduled work: docs/platform/migration-plan.md, immediately after the migration.
+        // is scheduled work: docs/project/plans/migration-plan.md, immediately after the migration.
         authz.requireAtLeast("guardrail.dry-run", TargetKind.ROOT, null,
                 dev.pointsman.gateway.core.grant.Role.ADMIN, authz.oldOperatorRule());
         if (body == null || body.messages() == null || body.messages().isEmpty()

@@ -1,4 +1,4 @@
-"""R4 acceptance 1, 2, 4, 7 (docs/bandit-routing-research.md §R4): decay bounds memory, the cap
+"""R4 acceptance 1, 2, 4, 7 (docs/project/research/bandit-routing-research.md §R4): decay bounds memory, the cap
 bounds confidence while preserving the mean, Page-Hinkley detects-and-resets without false
 triggers, and the knobs are per-tenant overridable with the research defaults."""
 from __future__ import annotations

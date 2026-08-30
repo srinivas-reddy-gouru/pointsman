@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * The R2 propensity log writer (docs/bandit-routing-research.md §R2): every routing decision
+ * The R2 propensity log writer (docs/project/research/bandit-routing-research.md §R2): every routing decision
  * becomes a (context, action, propensity, reward) row in {@code decision_log}, written OFF the
  * hot path through the 1d bounded-writer discipline — the decision path only ever {@code offer}s
  * (no JDBC, no blocking; acceptance (4) is structural), one virtual-thread consumer persists,

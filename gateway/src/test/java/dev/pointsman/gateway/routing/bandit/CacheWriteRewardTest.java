@@ -19,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p><b>The structural limit this exposes</b> — single-decision reward cannot value an amortised
  * cost — is the third instance of the bandit's decision scope not matching the thing being
- * optimised, and is written up in {@code docs/bandit-routing-research.md}.
+ * optimised, and is written up in {@code docs/project/research/bandit-routing-research.md}.
  */
 class CacheWriteRewardTest {
 

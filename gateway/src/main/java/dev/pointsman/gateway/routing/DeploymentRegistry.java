@@ -8,7 +8,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Live per-deployment routing signals — the shared foundation the health/metric-aware strategies read
- * (see {@code docs/routing-model.md} §R3). A "deployment" is one {@code (provider, model)} candidate,
+ * (see {@code docs/project/design/routing-model.md} §R3). A "deployment" is one {@code (provider, model)} candidate,
  * keyed by its {@code RouteCandidate.id()} (e.g. {@code "openai:gpt-4o-mini"}).
  *
  * <p>Two signals today, both fed by {@code ModelRouter} as it executes a candidate:

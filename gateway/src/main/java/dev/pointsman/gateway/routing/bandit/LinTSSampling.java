@@ -5,7 +5,7 @@ import java.util.Map;
 import java.util.random.RandomGenerator;
 
 /**
- * In-process Linear Thompson Sampling (R5, docs/bandit-routing-research.md §R5) — the JVM half
+ * In-process Linear Thompson Sampling (R5, docs/project/research/bandit-routing-research.md §R5) — the JVM half
  * of the gateway-side architecture: the learner publishes per-arm θ̂ and L = chol(A⁻¹)
  * PRECOMPUTED, so selection here is d gaussians and a lower-triangular matvec per arm:
  *

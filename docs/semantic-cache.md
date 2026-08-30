@@ -4,7 +4,7 @@
 > forward-compatible path to image / audio / document caching. Includes end-to-end flow,
 > every scenario, edge cases, best practices, and trade-offs.
 >
-> **Plan placement:** Week 1 (data plane) + Week 2 (hardening) in `docs/build-plan.md`.
+> **Plan placement:** Week 1 (data plane) + Week 2 (hardening) in `docs/project/plans/build-plan.md`.
 > **Invariant:** the cache is tenant-scoped on every modality (build-plan invariant #2).
 >
 > ⚙️ **As-built (M1):** sections 1–15 are the original design. For what actually shipped — the real
@@ -14,7 +14,7 @@
 >
 > 🔎 **Hardening audit:** a cross-check of this cache against ~15 real LiteLLM cache bugs (what we're
 > defended against + the open gaps with a fill-in timeline) lives in
-> [`semantic-cache-audit.md`](semantic-cache-audit.md).
+> [`semantic-cache-audit.md`](project/research/semantic-cache-audit.md).
 
 ---
 
@@ -240,7 +240,7 @@ sample and silently reduces output diversity. But always bypassing the cache thr
 on the (common) identical-retry case. How aggressively to cache `temperature > 0` is therefore a
 **selectable mode** (`pointsman.cache.temperature-mode`), resolved by `TemperatureCachePolicy` and
 implemented as `TemperatureMode`. The three points on the trade-off — and how LiteLLM and GPTCache
-each sit on it — are documented in `docs/semantic-cache-audit.md`.
+each sit on it — are documented in `docs/project/research/semantic-cache-audit.md`.
 
 > **Grounding note.** The DTO has no `seed` field today, so the gate can only read `temperature`.
 > When `seed` is added, treat "`seed` present" the same as `temperature == 0`.

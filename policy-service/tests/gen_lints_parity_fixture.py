@@ -1,7 +1,7 @@
 """Generates the LinTS parity fixture for the JVM sampler port (R5, §R5).
 
 A NEW sampler needs its OWN parity gate — never assumed covered by the Thompson fixture
-(docs/bandit-routing-research.md §R5). This draws N selections from the REAL Python
+(docs/project/research/bandit-routing-research.md §R5). This draws N selections from the REAL Python
 LinTSSampler under FIXED per-arm state over FIXED **RAW** contexts (task_type + raw
 ln-token-length): each side runs its OWN feature-vector build, so the d=5 contract's lockstep
 is tested implicitly by the distributional gate. Same provenance/drift discipline as the

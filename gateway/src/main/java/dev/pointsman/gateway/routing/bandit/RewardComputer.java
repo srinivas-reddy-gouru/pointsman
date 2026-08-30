@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The R3 LAYERED reward (docs/bandit-routing-research.md §R3) — a small set of independently
+ * The R3 LAYERED reward (docs/project/research/bandit-routing-research.md §R3) — a small set of independently
  * computed components, each normalized to [0,1], composed over the components ACTUALLY PRESENT:
  *
  * <pre>reward = Σ(weight_i × component_i) / Σ(weight_i)   over present components</pre>

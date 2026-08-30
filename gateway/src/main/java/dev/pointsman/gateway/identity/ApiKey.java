@@ -81,7 +81,7 @@ public class ApiKey {
     /**
      * V26 - this credential's place in the scope tree. NOTHING READS IT YET; it exists so a later
      * slice can hand the request a PATH instead of three loose identifiers
-     * (docs/platform/data-plane-scope.md).
+     * (docs/project/design/platform/data-plane-scope.md).
      *
      * <p>Set by {@link #deriveScope()} on insert, from the identifiers already on this row, using
      * the SAME method V26's SQL backfill mirrors. Nullable on purpose: a row written by a path

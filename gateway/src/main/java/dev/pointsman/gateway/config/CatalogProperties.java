@@ -8,7 +8,7 @@ import java.util.Map;
 
 /**
  * The operator-curated model catalog — per-model metadata that powers capability-correct routing at
- * scale (see {@code docs/routing-model.md} §R3.5). Instead of hand-listing models into groups, each
+ * scale (see {@code docs/project/design/routing-model.md} §R3.5). Instead of hand-listing models into groups, each
  * model is tagged once with its attributes; groups become selectors over these tags, the constraint
  * filter reads {@code modality}/{@code params}/{@code context}, and tier downgrade reads {@code tier}.
  *

@@ -26,7 +26,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * C1 — THE import pipeline (docs/config-import-design.md): plan → apply, three doors, DB stays
+ * C1 — THE import pipeline (docs/project/design/config-import-design.md): plan → apply, three doors, DB stays
  * the only truth. Named mutations:
  * <ul>
  *   <li><b>M-PARTIAL</b>: apply the valid rows despite an error entry → the all-or-nothing test

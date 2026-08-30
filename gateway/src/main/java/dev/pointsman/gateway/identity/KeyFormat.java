@@ -8,7 +8,7 @@ import java.util.regex.Pattern;
 import java.util.zip.CRC32;
 
 /**
- * The key format (docs/platform/design.md section 4.4), one place:
+ * The key format (docs/project/design/platform/design.md section 4.4), one place:
  *
  * <pre>
  * pointsman_live_a1b2c3d4_9f8e...5a69&lt;crc8&gt;

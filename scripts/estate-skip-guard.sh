@@ -4,7 +4,7 @@
 # Twice in one session an estate run reported "Tests run: 1839, Failures: 0, Errors: 0" while
 # SILENTLY SKIPPING 205 extra classes: a wedged Docker VM meant every @Testcontainers class
 # skipped and only four erred outright. Read the first two numbers and that is a passing build.
-# The signature was documented in docs/process/estate-gate.md §9 - which means catching it
+# The signature was documented in docs/project/process/estate-gate.md §9 - which means catching it
 # depended on a human remembering to look at a number that was not the number they were
 # looking for.
 #

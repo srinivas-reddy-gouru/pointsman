@@ -16,7 +16,7 @@
 > `none`, gated behind `allow-request-override`).
 >
 > **Companion docs:** [`gateway-controls.md`](gateway-controls.md) (control-plane overview),
-> [`build-plan.md`](build-plan.md) (Week 3), [`semantic-cache.md`](semantic-cache.md) (the seam pattern
+> [`build-plan.md`](project/plans/build-plan.md) (Week 3), [`semantic-cache.md`](semantic-cache.md) (the seam pattern
 > this reuses).
 
 ## Goal

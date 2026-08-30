@@ -2,7 +2,7 @@
 -- V26 - the first step of the data-plane scope model: a credential gains a
 -- pointer to its place in the scope tree.
 --
--- Design: docs/platform/data-plane-scope.md. Deliberately scoped to the SCOPE
+-- Design: docs/project/design/platform/data-plane-scope.md. Deliberately scoped to the SCOPE
 -- ALONE - the owner principal and per-principal policy come later, and they
 -- need an identity ruling this step does not.
 --

@@ -12,7 +12,7 @@
 -- operator lives in code, keyed by the policy key, so a new operator is a new
 -- enum constant and never a migration.
 --
--- The subject dimension, as ruled in docs/platform/identity-ruling.md:
+-- The subject dimension, as ruled in docs/project/design/platform/identity-ruling.md:
 --   SCOPE      subject_id NULL     applies to everyone at (and below) the scope
 --   PRINCIPAL  subject_id = principals.id
 --   CREDENTIAL subject_id = api_keys.id

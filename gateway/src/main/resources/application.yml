@@ -171,7 +171,7 @@ management:
         http.server.requests: true      # request latency (RED duration) — exemplar to the slow trace
         gateway.stream.ttft: true       # streaming first-token SLO — exemplar to the slow-start trace
 
-  # ── Tracing (the P1 trace layer — docs/observability-model.md) ─────────────
+  # ── Tracing (the P1 trace layer — docs/project/design/observability-model.md) ─────────────
   # Boot's tracing autoconfig owns the pipeline; we configure, never hand-build: async
   # BatchSpanProcessor (span creation stays in-memory on the hot path; durability happens on the
   # batch thread — never SimpleSpanProcessor in main code), W3C traceparent propagation (an inbound
@@ -202,7 +202,7 @@ management:
       # The GenAI semantic conventions are DEVELOPMENT status upstream — we pin and declare what
       # we emit instead of chasing latest: the gen_ai.* attribute set as implemented by Spring AI
       # 1.1.0, whose shape matches opentelemetry-semconv 1.32.0 (the classpath pin). When gen_ai
-      # stabilizes, migration is governed by OTEL_SEMCONV_STABILITY_OPT_IN (docs/observability-model.md).
+      # stabilizes, migration is governed by OTEL_SEMCONV_STABILITY_OPT_IN (docs/project/design/observability-model.md).
       pointsman.semconv.gen_ai: "spring-ai-1.1.0 (shape: opentelemetry-semconv 1.32.0, Development)"
 
 logging:
@@ -310,7 +310,7 @@ pointsman:
       username: ${POINTSMAN_ADMIN_USERNAME:}
       password: ${POINTSMAN_ADMIN_PASSWORD:}
 
-  # ── Resolution + lifecycle policy (Pipeline Spine ① — docs/request-pipeline-design.md §5) ──
+  # ── Resolution + lifecycle policy (Pipeline Spine ① — docs/project/design/request-pipeline-design.md §5) ──
   # Every knob has a stated failure mode it exists for. Per-key overrides of all three live on
   # the api_keys row (nullable = these globals apply).
   resolution:
@@ -328,7 +328,7 @@ pointsman:
     # the name). Strict-literal admins flip it off per key. Allow-list rows are NEVER mutated.
     successor-inherits-allowlist: true
 
-  # ── Fallback ladder (slice ② S9 — docs/pipeline-requirements.md Stage 9) ──
+  # ── Fallback ladder (slice ② S9 — docs/project/record/pipeline-requirements.md Stage 9) ──
   # Rungs, in order, every rung ⊂ E(r) ∩ healthy: same-deployment retry (rung 0 = the
   # resilience4j.retry instances BELOW — one retry mechanism, not two) → same model, other
   # deployment → same family → same tier → one tier UP → one tier DOWN → structured 503.
@@ -357,7 +357,7 @@ pointsman:
     # fallback ladder's boundary (fallback.stream-first-chunk-timeout-ms above), never this.
     stream-idle-timeout-ms: 45000     # 45 seconds
 
-  # ── Observability: OTel-GenAI tracing (docs/observability-model.md) ──
+  # ── Observability: OTel-GenAI tracing (docs/project/design/observability-model.md) ──
   observability:
     otel:
       # Master switch for the whole trace layer (mirrored into management.tracing.enabled above —
@@ -373,7 +373,7 @@ pointsman:
       capture-content: false
       capture-content-max-bytes: 2048
 
-  # ── Dynamic model registry (docs/dynamic-model-registry-design.md) ──
+  # ── Dynamic model registry (docs/project/design/dynamic-model-registry-design.md) ──
   # Models/pricing/aliases/routing-patterns are DB rows (V6) served from an in-memory snapshot and
   # propagated via the registry.changed channel. The yaml model config (pricing, catalog, aliases,
   # routing rules, provider fallbacks) is SEED-ONLY once the registry has rows.
@@ -449,7 +449,7 @@ pointsman:
 
     # How the cache treats temperature > 0 (non-deterministic sampling). Hot-reloadable via
     # POST /actuator/env (pointsman.cache.temperature-mode) and overridable per request with the
-    # X-Cache-Temperature-Mode header. See docs/semantic-cache.md §3.4 / docs/semantic-cache-audit.md.
+    # X-Cache-Temperature-Mode header. See docs/semantic-cache.md §3.4 / docs/project/research/semantic-cache-audit.md.
     #   exact-only    → default. Exact (L1) repeats still hit at any temperature; the semantic (L2)
     #                   paraphrase layer is skipped for temperature > 0 (conservative).
     #   full          → cache temperature > 0 in both tiers like temperature = 0 (LiteLLM-style).

@@ -50,7 +50,7 @@ pointsman:
   # ── Model catalog (metadata for capability-correct routing at scale) ────────
   # Tag each model once; the constraint filter reads modality/params/context, tier
   # downgrade reads tier, the cost strategy reads cost-per-1k. Absent modality =
-  # "unspecified" (never wrongly filtered). All fields optional. See docs/routing-model.md §R3.5.
+  # "unspecified" (never wrongly filtered). All fields optional. See docs/project/design/routing-model.md §R3.5.
   # catalog:
   #   models:
   #     gpt-4o-mini:
@@ -67,7 +67,7 @@ pointsman:
   #                               # requires Feature.TOOLS, and a model that does not declare it
   #                               # is excluded with no_capable_model_allowed. A DB row written
   #                               # through the admin API with capabilities {"features":["tools"]}
-  #                               # is the other way to declare it. See docs/tools-t1-registry-audit.md.
+  #                               # is the other way to declare it. See docs/project/record/tools-t1-registry-audit.md.
   #       tags: [fast]
   #     llama3.3:
   #       provider: ollama
@@ -182,7 +182,7 @@ pointsman:
     # case, deliberately not an error path.
     #
     # A pinned request does not teach the bandit: the sampler never ran, so there is no sampled arm
-    # and no reward to correlate. See docs/findings.md.
+    # and no reward to correlate. See docs/project/process/findings.md.
     #
     # groups:
     #   chat-smart:                      # callers send model: "chat-smart"
