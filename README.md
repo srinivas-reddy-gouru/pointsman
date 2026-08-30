@@ -12,7 +12,9 @@ There are a lot of these now, and the core problem is largely solved: one API, m
 
 This one exists because of a different problem.
 
-Every gateway in the category advertises "adaptive routing," and every one of them means the same thing by it: routing that reads current state. Provider health, response latency, error rates, remaining rate-limit headroom. That is a thermostat. It is genuinely useful and it will route around an outage, but it cannot tell you that Haiku answers your classification traffic as well as Sonnet does at a fifteenth of the cost, because it never looks at whether the answer was any good.
+Every gateway in the category advertises "adaptive routing," and every one of them means the same thing by it: routing that reads current state. Provider health, response latency, error rates, remaining rate-limit headroom. LiteLLM, Portkey, OpenRouter, Helicone and Kong all route on some combination of speed, price and health; not one of them routes on whether the answer was any good. That is a thermostat. It is genuinely useful and it will route around an outage, but no amount of it will tell you that Haiku answers your classification traffic as well as Sonnet does at a fifteenth of the cost.
+
+Pointsman is built to close that gap, and it is worth being exact about how far it closes on its own. Out of the box it learns from what it can measure without your help: latency, cost relative to the alternatives that were actually on the table, whether the answer came back truncated or malformed, and whether the call failed at all. That is **efficiency optimisation**, and it is adaptive rather than thermostatic, because it learns a policy from outcomes instead of reading a dial. But it is not yet quality. **Quality is an input you supply**, and [What the router optimises, exactly](#what-the-router-optimises-exactly) says what supplying it looks like.
 
 Routing that learns from outcomes does exist. It exists as a separate paid API that sits in front of your gateway and tells it which model to pick. That architecture has three costs. Your prompts leave your network to be scored. You pay per token routed. And the router is blind to everything your gateway knows: which guardrail fired, how much budget is left, which fallback rung actually served the request.
 
@@ -202,6 +204,19 @@ A failed request scores zero outright as an override, not as a weighted term, so
 Every decision is attributed. `posterior` when it sampled from real learned parameters, `uniform_prior` when the key is cold, `exploration_floor` when the exploration backstop fired. That attribution rides all the way through to the metrics, so degraded routing never masquerades as learned routing on any dashboard.
 
 Decisions are logged with their propensity, which means you can run off-policy evaluation offline and ask what a different policy would have earned on traffic you already served, without shipping it. The reward design, the algorithms, and the open questions: [bandit-routing-research.md](docs/bandit-routing-research.md).
+
+### What the router optimises, exactly
+
+Worth stating precisely, because "learns which model actually works" is easy to read as more than it is.
+
+**Without a quality signal, the router optimises efficiency.** Both reward compositions degrade to the same thing when nothing tells them whether an answer was good: latency, relative cost, length sanity. Those are real signals, and a policy learned from them beats a weight you typed once. But a fast, cheap, well-formed and confidently wrong answer scores well, and no gateway can get quality for free: the strongest implicit-feedback result in the literature reaches about 64 percent accuracy using webcam eye tracking, which is not a signal a gateway has.
+
+**With a quality signal, it optimises what you told it quality means.** Two ways to supply one, suiting different traffic:
+
+- **Machine-checkable outcomes.** Where your traffic has a ground truth the caller can compute - the extraction parsed, the SQL ran, the classification matched its label, the generated tests passed - `POST /v1/feedback` closes the loop with no judge and no guesswork. This is where outcome learning is strongest.
+- **A judge on a sampled subset.** For open-ended traffic, pay a model to score responses. **The bill is set by the number of arms and the gap you want to resolve, not by your traffic volume.** Separating two arms at two sigma takes roughly 75 judged observations per arm, and 75 observations costs 75 judgements whatever fraction of traffic you sample: about $5 to settle five arms at $0.014 a judgement. What the sample rate buys you is not a smaller bill but a longer wall clock, and the exploration floor sets the exchange rate - a losing arm held at 1 percent of traffic needs about 7,500 requests to accumulate its 75 observations, even judging every one of them.
+
+**The summary, without the marketing:** an efficiency-optimising router out of the box, and an outcome-learning router where you can define the outcome. What separates it from every gateway named above is that the second is possible at all - none of them has anywhere to put the signal, because none of them learns a policy.
 
 ## What else is in it
 
