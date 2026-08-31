@@ -13,6 +13,7 @@ import {
   type Probe, type StageId, type StageVerdict,
 } from "@/pages/control/canvasStages";
 import LimitGates from "@/pages/control/LimitGates";
+import LadderWhatIf from "@/pages/control/LadderWhatIf";
 
 /**
  * Control > Canvas - the configuration revamp's centerpiece (Phase 1).
@@ -276,6 +277,15 @@ export default function Canvas() {
                   </li>
                 ))}
               </ol>
+            </div>
+          )}
+
+          {selectedMeta.id === "provider" && providersQ.data && modelsQ.data && (
+            <div className="mt-3">
+              <div className="mb-1.5 text-[11px] text-ink-faint">
+                pull the plug before reality does
+              </div>
+              <LadderWhatIf providers={providersQ.data} models={modelsQ.data} />
             </div>
           )}
 
