@@ -284,6 +284,106 @@ class BudgetEndToEndTest {
                 HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
     }
 
+    /**
+     * M-LEDGER-REPRODUCES-COUNTER: measurement 2 from the multi-instance design, kept as an
+     * invariant rather than run once and discarded.
+     *
+     * <p><b>What decision this carries.</b> Section 7 of that design rules that the hash-tag
+     * migration re-seeds calendar cost counters from {@code usage_events} rather than dual-reading
+     * through a transition window, on the reasoning that the ledger is authoritative for spend and
+     * the same re-seed path that recovers a counter after an outage also migrates it. <b>That is
+     * only sound if the ledger actually reproduces the counter.</b> If they drift, re-keying wipes
+     * every tenant's month-to-date spend and rebuilds it wrong, which is billing-adjacent.
+     *
+     * <p>It stays in the estate rather than being a one-off measurement because the property has to
+     * keep holding. A migration plan that was true in August and false in October is worse than one
+     * that was never checked, since nobody would re-check it.
+     *
+     * <p><b>THE TOLERANCE, STATED BEFORE MEASURING</b> so the answer is not "close enough" decided
+     * by whoever reads the output. The counter holds integer MICRO-dollars; the ledger holds
+     * NUMERIC dollars. Converting the ledger sum to micros, they must agree to within ONE MICRO PER
+     * REQUEST - that is the most rounding can account for. A drift proportional to spend rather
+     * than to request count is a different finding entirely and means the re-seed is unsound.
+     *
+     * <p><b>The traffic deliberately includes failures</b>, because a reserve-then-reconcile design
+     * drifts most plausibly where a request reserved and then did not complete. The ledger records
+     * what was spent; the counter records what was reserved and then corrected. A provider error
+     * refunds the counter to zero (ChatCompletionsController line 649); if the ledger were to write
+     * a row for that request anyway, the two would part company on exactly the path nobody watches.
+     */
+    @Test
+    void theLedgerReproducesTheCostCounterWithinRounding() throws Exception {
+        UUID key = UUID.fromString("66666666-6666-6666-6666-666666666666");
+        IdentityBundle bundle = keyBudget(key, "50.00");
+        when(identityResolver.resolve(anyString())).thenReturn(Optional.of(bundle));
+        seedBudgetRule(key, "50.00");
+        stubModel("gpt-e2e-a");
+
+        int succeeded = 0;
+        for (int i = 0; i < 4; i++) {
+            if (chat("gpt-e2e-a", "ledger-ok-" + i, 50).getStatusCode() == HttpStatus.OK) {
+                succeeded++;
+            }
+        }
+        // A request that reserves and then fails at the provider: the drift case.
+        openAiMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(
+                        com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching("/v1/chat/completions"))
+                .willReturn(com.github.tomakehurst.wiremock.client.WireMock.aResponse().withStatus(500)));
+        chat("gpt-e2e-a", "ledger-fail-1", 50);
+        chat("gpt-e2e-a", "ledger-fail-2", 50);
+
+        // Deterministic: this test's models bill $1/1k in and out, and the stub answers 100 tokens,
+        // so each successful request is exactly $0.10. The two failed requests must contribute
+        // nothing - that is half of what this test is checking.
+        awaitApiKeySpend(key, new BigDecimal("0.40"));
+        BigDecimal ledgerDollars = usageEvents.sumCostByApiKeyIdSince(key, Instant.EPOCH);
+        long ledgerMicros = ledgerDollars.movePointRight(6).longValue();
+        // Scoped to THIS key's rule. The Redis container is shared by every test method in this
+        // class, so summing all limitrule:* keys picks up their counters too - which it did on the
+        // first run and read as a 75 percent drift until the numbers were traced back to the other
+        // tests' spend. A measurement that indicts a design needs checking before it is believed.
+        String ruleId = dev.pointsman.gateway.core.store.Derivation.limitRuleId("key", "budget", key)
+                .toString();
+        long counterMicros = sumCostCounters(ruleId);
+
+        System.out.printf("%n[measurement-2] ledger = %d micros, counter = %d micros, delta = %d "
+                + "(%d successful requests, 2 provider failures)%n",
+                ledgerMicros, counterMicros, counterMicros - ledgerMicros, succeeded);
+
+        assertThat(Math.abs(counterMicros - ledgerMicros))
+                .as("the ledger must reproduce the cost counter to within one micro per request, or "
+                        + "the hash-tag migration cannot re-seed counters from usage_events and "
+                        + "section 7 of the multi-instance design needs a dual-read instead. "
+                        + "ledger=%d counter=%d", ledgerMicros, counterMicros)
+                .isLessThanOrEqualTo(succeeded + 2L);
+    }
+
+    /** Every calendar cost counter in the store. They are plain string keys holding micros; the
+     *  rpm/tpm counters are hashes under a different prefix, so type alone separates them. */
+    private long sumCostCounters(String ruleId) {
+        org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory f =
+                new org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory(
+                        new org.springframework.data.redis.connection.RedisStandaloneConfiguration(
+                                REDIS.getHost(), REDIS.getMappedPort(6379)));
+        f.afterPropertiesSet();
+        org.springframework.data.redis.core.StringRedisTemplate t =
+                new org.springframework.data.redis.core.StringRedisTemplate(f);
+        t.afterPropertiesSet();
+        long total = 0;
+        for (String k : t.keys("limitrule:" + ruleId + "*")) {
+            String v = t.opsForValue().get(k);          // null for a hash-typed key
+            if (v != null) {
+                try {
+                    total += Long.parseLong(v.trim());
+                } catch (NumberFormatException notACounter) {
+                    // not a micros counter; skip
+                }
+            }
+        }
+        f.destroy();
+        return total;
+    }
+
     private ResponseEntity<String> chat(String model, String content, int maxTokens) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
