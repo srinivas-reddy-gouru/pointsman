@@ -100,6 +100,115 @@ class ReserveThroughputMeasurementTest {
                 """);
     }
 
+    /**
+     * MEASUREMENT 3: what splitting the reserve per scope costs.
+     *
+     * <p>The tagging ruling turned on this. {@code LimitResolver} walks the scope path and collects
+     * rules from every scope, so one reserve call spans scopes - and no single hash tag can both
+     * co-locate a call's keys and keep a shared counter from fragmenting. The proposed fix is one
+     * reserve call per scope, trading one call of N keys for S calls of N/S keys.
+     *
+     * <p>Redis is single-threaded per shard and these scripts are microseconds of work, so the cost
+     * should be dominated by round trips rather than by keys - three calls costing about three
+     * times one, whatever the key count. This measures whether that reasoning holds, because it
+     * decides whether cluster support taxes every request on every deployment, including the
+     * majority that will never run a cluster.
+     */
+    @Test
+    @DisplayName("MEASUREMENT: one reserve of 5 keys vs three reserves of 2 keys, the per-scope split")
+    void perScopeSplitCost() throws Exception {
+        LettuceConnectionFactory factory = new LettuceConnectionFactory(
+                new RedisStandaloneConfiguration(REDIS.getHost(), REDIS.getMappedPort(6379)));
+        factory.afterPropertiesSet();
+        StringRedisTemplate redis = new StringRedisTemplate(factory);
+        redis.afterPropertiesSet();
+        DefaultRedisScript<List> script = new DefaultRedisScript<>();
+        script.setLocation(new ClassPathResource("lua/limit_rule_reserve.lua"));
+        script.setResultType(List.class);
+
+        int threads = Math.max(2, Runtime.getRuntime().availableProcessors());
+        Result single = driveSplit(redis, script, threads, 1, 5);
+        Result split = driveSplit(redis, script, threads, 3, 2);
+
+        System.out.printf("%n[measurement-3] per-scope split cost, %d threads on %d cores%n"
+                + "   TODAY   1 call  x 5 keys : %,d decisions/sec, mean %.3f ms, p99 %.3f ms%n"
+                + "   SPLIT   3 calls x 2 keys : %,d decisions/sec, mean %.3f ms, p99 %.3f ms%n"
+                + "   ratio   %.2fx the latency, %.2fx the throughput%n"
+                + "   NOTE    a decision is one ADMISSION - for SPLIT that is all three calls, "
+                + "which is what a request actually pays%n",
+                threads, Runtime.getRuntime().availableProcessors(),
+                single.perSecond, single.meanMillis, single.p99Millis,
+                split.perSecond, split.meanMillis, split.p99Millis,
+                split.meanMillis / single.meanMillis,
+                (double) split.perSecond / single.perSecond);
+        factory.destroy();
+    }
+
+    /** One admission decision = {@code calls} reserves of {@code keysPerCall} keys each. */
+    private Result driveSplit(StringRedisTemplate redis, RedisScript<List> script, int threads,
+                              int calls, int keysPerCall) throws Exception {
+        List<List<String>> keySets = new ArrayList<>();
+        for (int c = 0; c < calls; c++) {
+            String tag = "{scope" + c + ":" + UUID.randomUUID() + "}";
+            List<String> ks = new ArrayList<>();
+            for (int i = 0; i < keysPerCall; i++) {
+                ks.add("rl:tb:" + tag + ":limitrule:r" + c + "_" + i + ":-:-");
+            }
+            keySets.add(ks);
+        }
+        runSplit(redis, script, keySets, keysPerCall, threads, WARMUP_SECONDS, null);
+        List<Long> lat = java.util.Collections.synchronizedList(new ArrayList<>());
+        long t0 = System.nanoTime();
+        long n = runSplit(redis, script, keySets, keysPerCall, threads, MEASURE_SECONDS, lat);
+        double sec = (System.nanoTime() - t0) / 1e9;
+        long[] sorted = lat.stream().mapToLong(Long::longValue).sorted().toArray();
+        double mean = Arrays.stream(sorted).average().orElse(0) / 1e6;
+        double p99 = sorted.length == 0 ? 0
+                : sorted[(int) Math.min(sorted.length - 1, Math.round(sorted.length * 0.99))] / 1e6;
+        return new Result(Math.round(n / sec), mean, p99, n);
+    }
+
+    private long runSplit(StringRedisTemplate redis, RedisScript<List> script,
+                          List<List<String>> keySets, int keysPerCall, int threads, int seconds,
+                          List<Long> latencies) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        AtomicLong done = new AtomicLong();
+        CountDownLatch start = new CountDownLatch(1);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+        for (int i = 0; i < threads; i++) {
+            pool.submit(() -> {
+                try {
+                    start.await();
+                    while (System.nanoTime() < deadline) {
+                        long began = System.nanoTime();
+                        for (List<String> ks : keySets) {          // ONE admission decision
+                            redis.execute(script, ks, argsFor(keysPerCall));
+                        }
+                        if (latencies != null) {
+                            latencies.add(System.nanoTime() - began);
+                        }
+                        done.incrementAndGet();
+                    }
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+        }
+        start.countDown();
+        pool.shutdown();
+        pool.awaitTermination(seconds + 30L, TimeUnit.SECONDS);
+        return done.get();
+    }
+
+    private Object[] argsFor(int counters) {
+        List<String> a = new ArrayList<>(1 + counters * 7);
+        a.add(Long.toString(System.currentTimeMillis()));
+        for (int i = 0; i < counters; i++) {
+            a.addAll(Arrays.asList("tb", "rpm", "1", "1000000000", "1000", "60000", "1"));
+        }
+        return a.toArray();
+    }
+
     private record Result(long perSecond, double meanMillis, double p99Millis, long samples) { }
 
     private Result drive(StringRedisTemplate redis, RedisScript<List> script, int threads)
