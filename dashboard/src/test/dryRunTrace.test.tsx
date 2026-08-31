@@ -15,16 +15,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Me } from "@/lib/api";
 import type { DryRunResponse } from "@/lib/control";
 
-const { mockAuth, effectiveMock, healthMock, dryRunMock } = vi.hoisted(() => ({
+const { mockAuth, effectiveMock, healthMock, dryRunMock, updateMock } = vi.hoisted(() => ({
   mockAuth: { me: null as Me | null },
   effectiveMock: vi.fn(),
   healthMock: vi.fn(),
   dryRunMock: vi.fn(),
+  updateMock: vi.fn(),
 }));
 vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ status: "authenticated", me: mockAuth.me }) }));
 vi.mock("@/lib/control", async (orig) => ({
   ...(await orig<typeof import("@/lib/control")>()),
-  control: { effective: effectiveMock, updateGuardrail: vi.fn(), dryRun: dryRunMock },
+  control: { effective: effectiveMock, updateGuardrail: updateMock, dryRun: dryRunMock },
 }));
 vi.mock("@/lib/guardrailHealth", async (orig) => ({
   ...(await orig<typeof import("@/lib/guardrailHealth")>()),
@@ -72,6 +73,7 @@ beforeEach(() => {
     audit_sample_rate: 1.0, exact: true,
   });
   dryRunMock.mockResolvedValue(TRACE);
+  updateMock.mockResolvedValue(undefined);
 });
 afterEach(() => { effectiveMock.mockReset(); healthMock.mockReset(); dryRunMock.mockReset(); });
 
@@ -120,5 +122,67 @@ describe("the dry-run trace", () => {
         expect(trace).toHaveTextContent(v);
       }
     });
+  });
+});
+
+describe("the save-recheck loop (Phase 2)", () => {
+  /*
+   * Rule saves are live, so after a save the panel re-checks its standing sample and marks what
+   * moved. Both readings are the server's answers against SAVED chains - the panel never
+   * simulates a draft. "Was" always means the first run of this sample; the summary says so.
+   */
+  it("re-runs the sample after a rule save and marks the verdict that moved", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByTestId("section-enf");
+    await user.click(screen.getByTestId("dry-run-toggle"));
+    await user.click(screen.getByRole("button", { name: "Run" }));
+    await screen.findByTestId("dry-run-trace");
+    expect(dryRunMock).toHaveBeenCalledTimes(1);
+
+    // the chain changes underneath: after the save, pii would block instead of redacting
+    dryRunMock.mockResolvedValue({
+      ...TRACE,
+      rows: TRACE.rows.map((r) => r.name === "pii" ? { ...r, verdict: "would block" } : r),
+    });
+
+    // a real save through the page's own control (pii is enforcing; Mon is a live write)
+    const pii = screen.getAllByTestId("rule-row").find((c) => c.dataset.rule === "pii")!;
+    await user.click(within(pii).getByRole("button", { name: "Mon" }));
+
+    expect(await screen.findByTestId("dry-run-recheck")).toHaveTextContent(/1\s+verdict moved/);
+    const was = screen.getByTestId("dry-run-was");
+    expect(was).toHaveTextContent("was would redact: 1");
+    expect(screen.getByTestId("dry-run-trace")).toHaveTextContent("would block");
+    expect(dryRunMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("says so when a save moved nothing - silence would read as a broken re-check", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByTestId("section-enf");
+    await user.click(screen.getByTestId("dry-run-toggle"));
+    await user.click(screen.getByRole("button", { name: "Run" }));
+    await screen.findByTestId("dry-run-trace");
+
+    const pii = screen.getAllByTestId("rule-row").find((c) => c.dataset.rule === "pii")!;
+    await user.click(within(pii).getByRole("button", { name: "Mon" }));
+
+    expect(await screen.findByTestId("dry-run-recheck"))
+      .toHaveTextContent(/no verdict moved/i);
+    expect(screen.queryByTestId("dry-run-was")).toBeNull();
+  });
+
+  it("a save before any run re-checks nothing - there is no sample to stand on", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByTestId("section-enf");
+    await user.click(screen.getByTestId("dry-run-toggle"));
+
+    const pii = screen.getAllByTestId("rule-row").find((c) => c.dataset.rule === "pii")!;
+    await user.click(within(pii).getByRole("button", { name: "Mon" }));
+
+    expect(screen.queryByTestId("dry-run-recheck")).toBeNull();
+    expect(dryRunMock).not.toHaveBeenCalled();
   });
 });
