@@ -77,7 +77,23 @@ public class RedisResponseStore implements ResponseStore {
         }
     }
 
-    /** Test/ops helper: remove every stored response (SCAN-based, safe on shared instances). */
+    /**
+     * Test/ops helper: remove every stored response (SCAN-based, safe on shared instances).
+     *
+     * <p><b>Not cluster-safe, and deliberately not guarded.</b> SCAN covers one node and the
+     * multi-key DEL below is cross-slot, so both would break on a Redis Cluster. There is no
+     * refusal here because this store CANNOT EXIST in a cluster deployment: it is conditional on
+     * {@code vector-backend=redis}, which requires {@link dev.pointsman.gateway.cache.CacheRedisConnection},
+     * which requires the {@code cacheRedisClient} bean - and that bean refuses at startup when
+     * {@code pointsman.redis.cache.mode=cluster}. A guard here would describe a state the container
+     * prevents, which reads as a real constraint and is not one.
+     *
+     * <p>Worth knowing that this IS operator-reachable, not only a test helper:
+     * {@code DELETE /internal/cache} reaches it through {@code SemanticCache.invalidateAll}. So
+     * without that startup refusal this would be a runtime break on a cluster rather than a
+     * cosmetic one. If the L2 tier ever learns to speak cluster, this method needs a per-node scan
+     * before that happens.
+     */
     public void clear() {
         KeyScanCursor<String> cursor = cmd().scan(ScanArgs.Builder.matches(PREFIX + "*").limit(500));
         while (true) {
