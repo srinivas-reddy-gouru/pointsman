@@ -49,6 +49,23 @@ export interface CompletionHeaders {
   routeMode: string | null;
   cache: string | null;             // "hit" | "miss"
   cacheSimilarity: string | null;
+  /** X-Cache-Semantic: the semantic tier answered rather than the exact one. */
+  cacheSemantic: string | null;
+  /** X-Cache-Threshold: the cosine floor this match had to clear. */
+  cacheThreshold: string | null;
+  /** X-Decision-Id: the routing decision - the join key into Observe > Learning. */
+  decisionId: string | null;
+  /** X-Degraded: a component failed open and the request was served anyway. */
+  degraded: string | null;
+  /** X-Guardrail-Result: what the guardrail chain decided. */
+  guardrailResult: string | null;
+  /** X-RateLimit-Scope / -Dimension: WHICH limit the remaining counts belong to. */
+  rateLimitScope: string | null;
+  rateLimitDimension: string | null;
+  /** X-Semantic-Group: a blank-model request routed by description embedding. */
+  semanticGroup: string | null;
+  /** X-Missing-Capability: why a capability filter refused. */
+  missingCapability: string | null;
   rateLimitRequests: string | null;
   rateLimitTokens: string | null;
   guardrails: string | null;
@@ -68,6 +85,15 @@ function parseHeaders(h: Headers): CompletionHeaders {
     routeMode: h.get("X-Route-Mode") ?? h.get("X-Routing-Mode"),
     cache: h.get("X-Cache"),
     cacheSimilarity: h.get("X-Cache-Similarity"),
+    cacheSemantic: h.get("X-Cache-Semantic"),
+    cacheThreshold: h.get("X-Cache-Threshold"),
+    decisionId: h.get("X-Decision-Id"),
+    degraded: h.get("X-Degraded"),
+    guardrailResult: h.get("X-Guardrail-Result"),
+    rateLimitScope: h.get("X-RateLimit-Scope"),
+    rateLimitDimension: h.get("X-RateLimit-Dimension"),
+    semanticGroup: h.get("X-Semantic-Group"),
+    missingCapability: h.get("X-Missing-Capability"),
     rateLimitRequests: h.get("X-RateLimit-Remaining-Requests"),
     rateLimitTokens: h.get("X-RateLimit-Remaining-Tokens"),
     guardrails: h.get("X-Guardrails"),
@@ -77,17 +103,53 @@ function parseHeaders(h: Headers): CompletionHeaders {
 }
 
 /** Fire the real request. The raw key is used here and NOWHERE else — never stored. */
+/**
+ * The caller-side levers the gateway actually reads, transcribed from
+ * {@code ChatCompletionsController.chatCompletions}'s header parameters and the enums behind them.
+ * Every value here is a real one - the closed vocabularies 400 on a typo, so an invented value
+ * would fail loudly rather than be ignored.
+ */
+export interface RequestLevers {
+  /** X-Task-Type. CLOSED: code|summarize|extract|chat|reasoning. Keys the bandit's posterior. */
+  taskType?: string;
+  /** X-Route-Mode: availability (default) | consistency. Binds the ladder. */
+  routeMode?: string;
+  /** X-Route-Preference: fastest | cheapest | balanced. An ordering, never an exclusion. */
+  routePreference?: string;
+  /** X-Routing-Mode: cost | balanced | quality. The blank-model tier. NOT X-Route-Mode. */
+  tier?: string;
+  /** X-Cache-Control: no-cache (recompute, still write) | no-store (bypass entirely). */
+  cacheControl?: string;
+  /** X-Session-Id. Groups calls for session limits; caller-declared, never a boundary. */
+  sessionId?: string;
+  /** X-Include-Reasoning. */
+  includeReasoning?: boolean;
+  stream?: boolean;
+}
+
 export async function sendCompletion(
   rawKey: string,
   model: string,
-  prompt: string
+  prompt: string,
+  levers: RequestLevers = {}
 ): Promise<CompletionResult> {
+  const requestHeaders: Record<string, string> = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${rawKey}`,
+  };
+  // Only send a header the caller actually set: an empty header is not the same as an absent one,
+  // and these vocabularies are closed - a blank value would be a 400 rather than a default.
+  if (levers.taskType) requestHeaders["X-Task-Type"] = levers.taskType;
+  if (levers.routeMode) requestHeaders["X-Route-Mode"] = levers.routeMode;
+  if (levers.routePreference) requestHeaders["X-Route-Preference"] = levers.routePreference;
+  if (levers.tier) requestHeaders["X-Routing-Mode"] = levers.tier;
+  if (levers.cacheControl) requestHeaders["X-Cache-Control"] = levers.cacheControl;
+  if (levers.sessionId) requestHeaders["X-Session-Id"] = levers.sessionId;
+  if (levers.includeReasoning) requestHeaders["X-Include-Reasoning"] = "true";
+
   const res = await fetch("/v1/chat/completions", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${rawKey}`,
-    },
+    headers: requestHeaders,
     body: JSON.stringify({
       model,
       messages: [{ role: "user", content: prompt }],

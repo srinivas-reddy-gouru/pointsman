@@ -16,6 +16,9 @@ import * as F from "./fixtures";
  * the client's error path down a route the reviewer did not come to look at; an empty page renders
  * the designed empty state, which is a thing worth seeing anyway.
  */
+/** Prompts seen this dev session, so a repeat can answer from "cache". Dev only, never persisted. */
+const mockSeen = new Set<string>();
+
 export function mockApi(): Plugin {
   return {
     name: "pointsman-mock-api",
@@ -60,12 +63,29 @@ export function mockApi(): Plugin {
         // that key's allowed set; the mock narrows a token ending in "-narrow" so the two readings
         // can both be seen without a running gateway.
         if (url === "/v1/chat/completions" && req.method === "POST") {
+          // A second identical prompt answers from cache, so the page's own cache demo works
+          // without a Redis. Keyed on the body, which is what the real cache keys on too.
+          const bypass = String(req.headers["x-cache-control"] ?? "");
           res.setHeader("X-Requested-Model", "chat-balanced");
           res.setHeader("X-Resolved-Model", "gpt-4o-mini");
           res.setHeader("X-Model-Resolution", "group chat-balanced");
           res.setHeader("X-Served-Provider", "openai");
           res.setHeader("X-Route-Mode", "weighted-random");
-          res.setHeader("X-Cache", "MISS");
+          const seenKey = JSON.stringify(req.headers["x-task-type"] ?? "") + (req.url ?? "");
+          const hit = !bypass && mockSeen.has(seenKey);
+          mockSeen.add(seenKey);
+          res.setHeader("X-Cache", hit ? "HIT" : "MISS");
+          if (hit) {
+            res.setHeader("X-Cache-Semantic", "true");
+            res.setHeader("X-Cache-Similarity", "0.964");
+            res.setHeader("X-Cache-Threshold", "0.920");
+          }
+          res.setHeader("X-Decision-Id", "d-" + Math.random().toString(36).slice(2, 10));
+          res.setHeader("X-Guardrail-Result", "passed - 3 rules ran");
+          res.setHeader("X-RateLimit-Remaining-Requests", "238");
+          res.setHeader("X-RateLimit-Remaining-Tokens", "39412");
+          res.setHeader("X-RateLimit-Scope", "organization");
+          res.setHeader("X-RateLimit-Dimension", "requests_per_minute");
           res.setHeader("X-Provider-Model", "gpt-4o-mini-2026-07-18");
           res.setHeader("X-Trace-Id", "trace-" + Math.random().toString(36).slice(2, 14));
           return send({

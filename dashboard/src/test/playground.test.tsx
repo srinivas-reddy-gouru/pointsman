@@ -22,7 +22,8 @@ const CATALOG = {
   ],
 };
 
-const COMPLETION_HEADERS: Record<string, string> = {
+let COMPLETION_HEADERS: Record<string, string> = {};
+const BASE_HEADERS: Record<string, string> = {
   "X-Requested-Model": "chat-balanced",
   "X-Resolved-Model": "gpt-4o-mini",
   "X-Model-Resolution": "group chat-balanced",
@@ -36,6 +37,7 @@ let calls: { url: string; init?: RequestInit }[] = [];
 
 beforeEach(() => {
   calls = [];
+  COMPLETION_HEADERS = { ...BASE_HEADERS };
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
     if (url === "/v1/models") {
@@ -136,5 +138,96 @@ describe("sending", () => {
     expect(within(flow).queryByText("Fallback")).toBeNull();
     expect(within(flow).getByText(/backed by a response header the gateway actually sent/i))
       .toBeInTheDocument();
+  });
+});
+
+describe("the levers are the gateway's own, and they reach the wire", () => {
+  const sendWith = async (testid: string, value: string) => {
+    await withKey();
+    await screen.findByRole("option", { name: /gpt-4o-mini/ });
+    await userEvent.selectOptions(screen.getByTestId(testid), value);
+    await userEvent.click(screen.getByRole("button", { name: /^Send$/ }));
+    await screen.findByTestId("playground-answer");
+    return (calls.find((c) => c.url === "/v1/chat/completions")!
+      .init!.headers as Record<string, string>);
+  };
+
+  it("sends the task type, which is what keys the bandit's belief", async () => {
+    expect(await sendWith("lever-taskType", "code")).toMatchObject({ "X-Task-Type": "code" });
+  });
+
+  it("sends consistency mode, the lever that stops the ladder substituting", async () => {
+    expect(await sendWith("lever-routeMode", "consistency"))
+      .toMatchObject({ "X-Route-Mode": "consistency" });
+  });
+
+  it("sends the cache bypass", async () => {
+    expect(await sendWith("lever-cacheControl", "no-store"))
+      .toMatchObject({ "X-Cache-Control": "no-store" });
+  });
+
+  it("omits a lever left unset, because these vocabularies are closed", async () => {
+    // A blank X-Task-Type is a 400, not a default - so an untouched control must send nothing.
+    await withKey();
+    await screen.findByRole("option", { name: /gpt-4o-mini/ });
+    await userEvent.click(screen.getByRole("button", { name: /^Send$/ }));
+    await screen.findByTestId("playground-answer");
+    const sent = calls.find((c) => c.url === "/v1/chat/completions")!
+      .init!.headers as Record<string, string>;
+    expect(sent).not.toHaveProperty("X-Task-Type");
+    expect(sent).not.toHaveProperty("X-Route-Mode");
+  });
+
+  it("keeps X-Route-Mode and X-Routing-Mode apart, which differ by one character by ruling", async () => {
+    const sent = await sendWith("lever-tier", "quality");
+    expect(sent["X-Routing-Mode"]).toBe("quality");
+    expect(sent["X-Route-Mode"]).toBeUndefined();
+  });
+});
+
+describe("it surfaces what the gateway disclosed, not just the answer", () => {
+  it("renders the decision id, guardrail verdict and remaining headroom", async () => {
+    Object.assign(COMPLETION_HEADERS, {
+      "X-Decision-Id": "d-abc123",
+      "X-Guardrail-Result": "passed - 3 rules ran",
+      "X-RateLimit-Remaining-Requests": "238",
+      "X-RateLimit-Scope": "organization",
+    });
+    await withKey();
+    await screen.findByRole("option", { name: /gpt-4o-mini/ });
+    await userEvent.click(screen.getByRole("button", { name: /^Send$/ }));
+
+    const panel = await screen.findByTestId("playground-disclosures");
+    expect(within(panel).getByText("d-abc123")).toBeInTheDocument();
+    expect(within(panel).getByText(/passed - 3 rules ran/)).toBeInTheDocument();
+    expect(within(panel).getByText(/238 requests/)).toBeInTheDocument();
+    expect(within(panel).getByText(/on the organization limit/i)).toBeInTheDocument();
+    // The decision id is only useful if you know where to take it.
+    expect(within(panel).getByText(/Observe > Learning/)).toBeInTheDocument();
+  });
+
+  it("says an exact cache match is exact, and a semantic one is semantic with its margin", async () => {
+    Object.assign(COMPLETION_HEADERS, {
+      "X-Cache": "HIT", "X-Cache-Semantic": "true",
+      "X-Cache-Similarity": "0.964", "X-Cache-Threshold": "0.920",
+    });
+    await withKey();
+    await screen.findByRole("option", { name: /gpt-4o-mini/ });
+    await userEvent.click(screen.getByRole("button", { name: /^Send$/ }));
+
+    const panel = await screen.findByTestId("playground-disclosures");
+    expect(within(panel).getByText(/answered from cache \(semantic match\)/i)).toBeInTheDocument();
+    expect(within(panel).getByText(/cosine 0.964, needed 0.920/)).toBeInTheDocument();
+  });
+
+  it("renders no disclosure row for a header the gateway did not send", async () => {
+    // Absence is missing evidence, never a zero - the same rule the route stages follow.
+    for (const k of Object.keys(COMPLETION_HEADERS)) delete COMPLETION_HEADERS[k];
+    COMPLETION_HEADERS["X-Resolved-Model"] = "gpt-4o-mini";
+    await withKey();
+    await screen.findByRole("option", { name: /gpt-4o-mini/ });
+    await userEvent.click(screen.getByRole("button", { name: /^Send$/ }));
+    await screen.findByTestId("playground-answer");
+    expect(screen.queryByTestId("playground-disclosures")).toBeNull();
   });
 });
