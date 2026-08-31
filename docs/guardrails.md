@@ -64,10 +64,10 @@ Cheap facets - enabled, mode, thresholds, word lists - change live through
 {"enabled": true, "mode": "monitor", "params": {"words": ["codename"], "operator": "any"}}
 ```
 
-Two traps, both hit while writing the how-to: **rule parameters nest under `params`** (a flat
-body gets a 204 and the parameters are silently ignored - read the effective surface back
-after writing), and rules that *validate* fire when their condition **holds** (`contains` is
-a blocklist by default; `not` inverts it). Regex-carrying parameters are the exception to
+Two traps: **rule parameters nest under `params`** (a flat body gets a 204 and the parameters
+are silently ignored - read the effective surface back after writing), and rules that
+*validate* fire when their condition **holds** (`contains` is a blocklist by default; `not`
+inverts it). Regex-carrying parameters are the exception to
 live editing: patterns are compiled and ReDoS-screened at boot, so `blocked-pattern` and
 `regex-replace` patterns change by config and restart.
 
