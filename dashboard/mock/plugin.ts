@@ -101,6 +101,11 @@ export function mockApi(): Plugin {
           const auth = req.headers.authorization ?? "";
           return send(auth.trim().endsWith("-narrow") ? F.CATALOG_NARROWED : F.CATALOG);
         }
+        // ── the control canvas ──
+        if (url === "/admin/guardrails/dry-run" && req.method === "POST") return send(F.DRY_RUN);
+        if (url.startsWith("/admin/organizations/") && url.includes("/keys")) return send(F.CANVAS_KEYS);
+        if (url.startsWith("/admin/keys/") && url.endsWith("/effective-limits")) return send(F.KEY_EFFECTIVE_LIMITS);
+
         if (url === "/admin/ops/spend") return send(F.OPS_SPEND);
         if (url === "/admin/ops/guardrails/health") return send(F.GUARDRAIL_HEALTH);
         if (url === "/admin/control/guardrails/tenant") return send(F.TENANT_GUARDRAILS);

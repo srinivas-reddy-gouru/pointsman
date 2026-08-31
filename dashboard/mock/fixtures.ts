@@ -610,3 +610,35 @@ export const CATALOG_NARROWED = {
     CATALOG.data.find((m) => m.id === "claude-haiku"),
   ].filter(Boolean),
 };
+
+/* ── the control canvas ──────────────────────────────────────────────────────
+   Guardrail dry-run rows use the server's CLOSED verdict vocabulary verbatim
+   (GuardrailDryRunService: would pass / would block / would flag / would redact). */
+export const DRY_RUN = {
+  rows: [
+    { name: "max-length", stage: "input", order: 1, effective_state: "enforce", saw: "original", verdict: "would pass" },
+    { name: "no-keys-in-prompts", stage: "input", order: 2, effective_state: "enforce", saw: "original", verdict: "would pass" },
+    { name: "pii-monitor", stage: "input", order: 3, effective_state: "monitor", saw: "original", verdict: "would flag" },
+    { name: "response-length", stage: "output", order: 1, effective_state: "enforce", saw: null, verdict: "no response provided" },
+  ],
+  transforms: [],
+};
+
+export const CANVAS_KEYS = {
+  items: [
+    { id: "key-acme-search", kind: "SERVICE", key_prefix: "sk-live-a3f2", label: "search-prod",
+      status: "ACTIVE", last_used_at: ago(12), owner_account_id: null, owner_username: null },
+    { id: "key-acme-ci", kind: "SERVICE", key_prefix: "sk-live-77b1", label: "search-ci",
+      status: "ACTIVE", last_used_at: ago(60 * 30), owner_account_id: null, owner_username: null },
+  ],
+};
+
+/* The key's four-metric effective picture, in the server's own MetricView shape:
+   budget binds at the key's own cap; rpm binds at the org ceiling; tpm/concurrency uncapped. */
+export const KEY_EFFECTIVE_LIMITS = {
+  rpm: { set: null, effective: 1200, ceiling: 1200, ceiling_source: "org" },
+  tpm: { set: null, effective: null, ceiling: null, ceiling_source: null },
+  budget_usd: { set: 250, effective: 250, ceiling: 5000, ceiling_source: "org" },
+  concurrency: { set: null, effective: null, ceiling: null, ceiling_source: null },
+  budget_window: "MONTHLY",
+};

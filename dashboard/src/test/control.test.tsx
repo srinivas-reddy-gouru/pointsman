@@ -513,7 +513,7 @@ describe("the nav gate (the section 5 ruling + P5c amendment)", () => {
     const admin = visibleSections({ ...base, role: "ADMIN", orgId: null } as unknown as Me);
     const controlSection = admin.find((s) => s.key === "control");
     expect(controlSection?.pages.map((p) => p.label)).toEqual(
-      ["Routing", "Guardrails", "Budgets & limits", "Cache"]);   // Data retention is org-voiced — ADMIN has no org
+      ["Canvas", "Routing", "Guardrails", "Budgets & limits", "Cache"]);   // Data retention is org-voiced — ADMIN has no org; Canvas leads (the revamp)
 
     // P5c gave the tenant exactly one Control page (Guardrails); retention-b DELIBERATELY adds
     // the second — the tenant's own data-retention page (conscious pin amendment, named).

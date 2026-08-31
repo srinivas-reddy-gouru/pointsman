@@ -72,6 +72,9 @@ export const NAV_SECTIONS: NavSection[] = [
       // ADMIN-only (D1 cosmetic; the server gate is real); the section auto-drops for others.
       // P7-polish note: a TENANT_ADMIN's own-org limits should eventually surface read-only
       // on a page they DO see.
+      // The configuration revamp's home: the pipeline, with the standing probe. Leads the
+      // section so the first thing an operator sees is the journey, not a menu.
+      { label: "Canvas", path: "/control/canvas", visible: isGlobalAdmin },
       { label: "Routing", path: "/control/routing", visible: isGlobalAdmin },
       // P5c: Guardrails is the one Control page a TENANT_ADMIN reaches — the RESTRICT-ONLY tenant
       // panel (own-org). ADMIN gets the global editor at the same path (the page branches by role).
