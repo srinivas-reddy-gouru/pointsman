@@ -252,4 +252,45 @@ class PlatformSlotReserveTest extends AbstractRedisStrategyTest {
                 .as("and exactly one key exists for it - no per-tenant copies")
                 .hasSize(1);
     }
+
+    @Test
+    @DisplayName("M-RESERVE-SPANS-AT-MOST-TWO-SLOTS: every key a reserve writes is tagged, onto two slots")
+    void everyKeyAReserveWritesIsTaggedAndLandsOnAtMostTwoSlots() {
+        props.setGlobalRpm(100L);
+        props.setGlobalTpm(100_000L);
+        props.setGlobalBudgetMicros(1_000_000L);
+        LimitWindow day = new LimitWindow(LimitWindow.Kind.CALENDAR, 1, LimitWindow.Unit.DAY,
+                new dev.pointsman.gateway.core.limit.CalendarAnchor(
+                        java.time.ZoneId.of("UTC"), java.time.LocalTime.MIDNIGHT, null));
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(
+                orgRule("rpm", LimitAmount.REQUESTS, "100"),
+                orgRule("tpm", LimitAmount.TOKENS, "100000"),
+                new LimitRule(Derivation.limitRuleId("org", "budget", orgId), orgScope,
+                        Map.of(), List.of(), LimitAmount.COST, new BigDecimal("50"), day,
+                        LimitAction.BLOCK,
+                        dev.pointsman.gateway.core.limit.LimitAttribute.SCOPE, null)));
+
+        assertThat(engine().attempt(bundle(), orgPath, 500, new BigDecimal("0.01"), null, null, null)
+                .wouldRefuse()).isNull();
+
+        java.util.Set<String> keys = raw.keys("*");
+        assertThat(keys).as("the reserve wrote something to look at").isNotEmpty();
+
+        // THE GUARD. An untagged key hashes by its whole name, so it lands on a slot of its own
+        // and this count climbs - which is what a new counter family added without a tag rule
+        // would look like, and the only symptom it would otherwise have is a CROSSSLOT in
+        // production against a real cluster.
+        for (String k : keys) {
+            assertThat(k).as("every counter key carries a hash tag: %s", k).contains("{").contains("}");
+        }
+        java.util.Set<Integer> slots = new java.util.HashSet<>();
+        for (String k : keys) {
+            slots.add(io.lettuce.core.cluster.SlotHash.getSlot(k));
+        }
+        assertThat(slots)
+                .as("a request's counters live on the tenant's slot and the platform slot, and "
+                        + "reserveOnce issues exactly one call per slot - a third slot is a call "
+                        + "that cannot be made, found here instead of as a CROSSSLOT in production")
+                .hasSizeLessThanOrEqualTo(2);
+    }
 }

@@ -56,14 +56,14 @@ situation from a flushed store and is described at `CounterStoreHealthIndicator`
 
 ## Running against Redis Cluster
 
-**Short version: everything clusters except the counter endpoint, and that is fine.**
-
-This gateway uses two logical Redis endpoints, and they can be configured independently:
+**Both endpoints cluster.** The counter endpoint refused to start under `mode=cluster` in an
+earlier release; that refusal is gone, and nothing replaces it.
 
 | endpoint | serves | cluster? |
 |---|---|---|
+| `pointsman.redis.counter` | rate limits, budgets, cooldowns, outbound provider tallies | **yes** |
 | `pointsman.redis.cache` | identity L2, the invalidation and registry pub/sub channels | **yes** |
-| `pointsman.redis.counter` | rate limits, budgets, cooldowns, outbound provider tallies | **no - refuses at boot** |
+| `pointsman.redis.cache` with `vector-backend=redis` | the L2 semantic cache | **no - refuses at boot** |
 
 Declare the mode explicitly per endpoint; it is never guessed from the shape of the host list,
 because a typo that silently produced standalone behaviour against a cluster would work perfectly
@@ -72,71 +72,64 @@ until a key moved to another shard.
 ```yaml
 pointsman:
   redis:
+    counter:
+      mode: cluster
+      nodes: "redis-1:6379,redis-2:6379,redis-3:6379"
     cache:
       mode: cluster
       nodes: "redis-1:6379,redis-2:6379,redis-3:6379"
-    counter:
-      mode: standalone          # required - see below
-      host: redis-counter
 ```
 
 Under the shipped compose stack the same settings arrive as environment variables, which is the
 door `docker/.env.example` documents:
 
 ```
+REDIS_COUNTER_MODE=cluster
+REDIS_COUNTER_NODES=redis-1:6379,redis-2:6379,redis-3:6379
 REDIS_CACHE_MODE=cluster
 REDIS_CACHE_NODES=redis-1:6379,redis-2:6379,redis-3:6379
-REDIS_COUNTER_MODE=standalone
-REDIS_COUNTER_HOST=redis-counter
 ```
 
 Note the compose stack itself runs `redis/redis-stack`, a single-node distribution that cannot run
 cluster mode. Cluster means your own Redis 8; the stack cannot demonstrate it.
 
-**A mixed deployment is the supported shape, not a compromise.** The two endpoints were always
-separable - pointing the counter at its own Redis is the memory-isolation posture this project has
-documented since before clustering was considered.
-
-### Why the counter endpoint refuses
+### What changed, and why the refusal existed
 
 Rate limiting reserves every counter a request touches in ONE atomic script. That is not a
-performance choice: the script checks every counter has room before it writes any of them, which is
-what stops a request half-spending a budget it was about to be refused for.
+performance choice: the script checks every counter has room before it writes any of them, which
+is what stops a request half-spending a budget it was about to be refused for. Under cluster mode
+every key in one such call must live on one hash slot.
 
-Those keys cannot be made to share a hash slot. Limit rules are collected from every scope on a
-request's path - your key's scope, your organisation's, the platform ceiling above both - and a
-platform ceiling is deliberately ONE counter shared by all tenants. Tag the keys by the requesting
-tenant and the call co-locates but the shared ceiling fragments into one ceiling per tenant, which
-is not a ceiling. Tag each key by its own scope and the ceiling stays whole but the call spans
-slots and Redis refuses it.
+The refusal existed because no single tag seemed to do that. Tag by the requesting tenant and any
+counter SHARED across tenants - a deployment-wide ceiling - splits into one per tenant, which is
+not a ceiling. Tag by each counter's own scope and the call spans slots.
 
-Splitting into one reserve per scope does work, and was measured at 2.38x the latency and 0.42x the
-throughput, because the cost is round trips rather than keys. On this gateway's control plane that
-is roughly a 45 percent increase in overhead on every request of every deployment - including the
-ones not running a cluster. That was judged the wrong trade.
+The tag now asks a different question: **is this COUNTER shared across tenants?** Counters that
+are not take the tenant's tag and co-locate. The few that are take a fixed `platform` tag and
+reserve in a second call, exactly rather than approximately. A request's keys therefore span at
+most two slots by construction, and the engine issues one call per slot.
 
-So the gateway refuses at startup rather than either taxing everyone or running a second, divergent
-admission path under cluster mode.
+**The second call costs one extra round trip and only where a deployment configures a
+deployment-wide ceiling** - `global-rpm`, `global-tpm` and `global-budget-micros` are unset by
+default, so most deployments pay nothing at all.
 
-### What you lose by running the counter endpoint on a single Redis
+### What an operator sees on deploy
 
-**Nothing you are likely to notice.** A single Redis serving the counter endpoint is what every
-deployment of this gateway runs today. Measured, it sustains roughly 10,800 reserve operations per
-second before the client and the CPU became the limit rather than Redis - and that figure is a
-floor, taken with the load generator sharing cores with the server.
+**Counter keys are renamed by this**, because the hash tag is part of the key. Two consequences,
+both bounded:
 
-Rate limiting is also the one subsystem where a Redis outage is already survivable: rates fail open
-and budgets fall back to the durable ledger, which is authoritative for spend. So the counter
-endpoint is both hard to saturate and safe to lose, which is why concentrating it on one instance
-is a reasonable place to spend your single point of failure.
+- **Rate counters reset.** They are all TTL'd within a minute, so the worst case is one window in
+  which rate limits are looser than configured. No action needed.
+- **Cost counters rebuild rather than reset.** Calendar budget counters re-seed from
+  `usage_events`, which is the durable ledger and remains authoritative for spend. Budgets are not
+  lost and no tenant gets a free day.
 
-### The L2 semantic cache is the other exception
+There is no migration to run and no downtime beyond the restart itself.
 
-`pointsman.redis.cache.mode=cluster` also refuses when `pointsman.cache.vector-backend=redis`. The
-L2 tier issues RediSearch queries through a client whose cluster interface does not expose them, so
-it would dial one node and miss most of its data rather than failing. Either run the cache endpoint
-on a single Redis too, or set `vector-backend=memory` - the L1 exact-match tier is unaffected and
-keeps working.
+### The one thing that still refuses
 
-**All three refusals name the way out in their message.** None of them is a partial mode you have to
-discover.
+`pointsman.redis.cache.mode=cluster` refuses when `pointsman.cache.vector-backend=redis`. The L2
+semantic tier issues RediSearch queries through a client whose cluster interface does not expose
+them, so it would dial one node and miss most of its data rather than failing. Either run the
+cache endpoint on a single Redis, or set `vector-backend=memory` - the L1 exact-match tier is
+unaffected and keeps working. The refusal names both ways out.

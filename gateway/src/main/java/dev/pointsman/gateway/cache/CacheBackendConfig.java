@@ -121,9 +121,9 @@ public class CacheBackendConfig {
                     + "that ignores cluster topology, so it would dial one node and MOVED on most "
                     + "keys - a cache that answers wrongly rather than one that fails. Either set "
                     + "pointsman.cache.vector-backend=memory (the L1 exact tier is unaffected and "
-                    + "keeps working), or point the cache endpoint at a single Redis. Note the "
-                    + "counter endpoint is a separate node with its own, stricter constraint: it "
-                    + "must be standalone in EVERY deployment. See pointsman.redis.counter.mode.");
+                    + "keeps working), or point the cache endpoint at a single Redis. The counter "
+                    + "endpoint is a separate node and clusters fine - this constraint is the L2 "
+                    + "semantic tier's alone.");
         }
         RedisURI.Builder uri = RedisURI.builder().withHost(node.host()).withPort(node.port());
         if (StringUtils.hasText(node.password())) {

@@ -1,5 +1,6 @@
 package dev.pointsman.gateway.redis;
 
+import dev.pointsman.gateway.ratelimit.CounterSlot;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
@@ -8,6 +9,7 @@ import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactor
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -27,13 +29,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * owns the slot, and reads come back from any client regardless of which node holds it. That is the
  * client's job and it is the whole of what this slice built.
  *
- * <p>It does NOT assert that the limits engine's reserve script works on a cluster, because
- * <b>today it cannot</b>: {@code limit_rule_reserve.lua} passes several keys whose leading
- * discriminator is the rule id, so they hash to different slots and Redis refuses the script with
- * CROSSSLOT. That is the expected state until the hash-tagging slice lands, not a regression and
- * not this client's fault. A test that asserted the reserve works would be red for a reason that
- * has nothing to do with what it is testing, so the cross-slot refusal is asserted as the CURRENT
- * behaviour instead - which makes this test the thing that will notice when tagging fixes it.
+ * <p>It ALSO asserts that the limits engine's real reserve script runs here. It could not, once:
+ * {@code limit_rule_reserve.lua} passes several keys whose leading discriminator is the rule id,
+ * so they hashed to different slots and Redis refused the script with CROSSSLOT. This test
+ * asserted that refusal on purpose, so that it would start failing the day tagging landed. It
+ * did. The old assertion was retired because it served its purpose, not because it broke - and
+ * what replaced it is the claim the whole arc exists to support, which can only be settled
+ * against a real cluster.
  *
  * <p>Tagged {@code cluster} and excluded from the main estate: forming a cluster is minutes against
  * a suite already at fifteen, so it belongs at the push boundary rather than in every run.
@@ -131,25 +133,44 @@ class ClusterClientTest {
     }
 
     @Test
-    @DisplayName("CURRENT STATE: a multi-key script across slots is refused, as expected until tagging")
-    void crossSlotScriptIsRefusedToday() {
+    @DisplayName("M-RESERVE-RUNS-ON-A-CLUSTER: the real reserve script, tagged keys, against three shards")
+    void theRealReserveScriptRunsOnACluster() {
         StringRedisTemplate t = clusterTemplate();
-        String a = "untagged:" + UUID.randomUUID();
-        String b = "untagged:" + UUID.randomUUID();
-        var script = new org.springframework.data.redis.core.script.DefaultRedisScript<Long>(
-                "redis.call('SET', KEYS[1], '1'); redis.call('SET', KEYS[2], '1'); return 1", Long.class);
+        var script = new org.springframework.data.redis.core.script.DefaultRedisScript<List>();
+        script.setLocation(new org.springframework.core.io.ClassPathResource("lua/limit_rule_reserve.lua"));
+        script.setResultType(List.class);
 
-        // This is the reserve script's shape: several keys, no shared tag. Redis refuses it, which
-        // is why the hash-tagging slice exists. Asserting it here means this test starts failing
-        // the day tagging lands - which is exactly when someone should come back and change it.
-        // hasStackTraceContaining, not hasMessageContaining: Spring Data wraps the Lettuce error
-        // as RedisSystemException("Error in execution") and the CROSSSLOT text survives only on
-        // the cause. The first version of this assertion checked the top-level message and failed
-        // on a run where the refusal had happened exactly as intended - the assertion was wrong,
-        // not the behaviour.
-        assertThatThrownBy(() -> t.execute(script, List.of(a, b)))
-                .as("until limit_rule_reserve.lua's keys share a hash tag, a cluster refuses it")
-                .hasStackTraceContaining("CROSSSLOT");
+        // The shape a real request produces: several counters belonging to different RULES, which
+        // is what used to scatter them across slots, sharing one tenant tag. The tag is built
+        // through CounterSlot rather than written by hand, so a change to the tag format that
+        // broke co-location would break this too.
+        String tag = CounterSlot.tagFor(UUID.randomUUID(), UUID.randomUUID());
+        List<String> keys = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            keys.add("rl:tb:" + CounterSlot.tagged(tag, "limitrule:rule" + i) + ":-:-");
+        }
+        List<String> args = new ArrayList<>();
+        args.add(Long.toString(System.currentTimeMillis()));
+        for (int i = 0; i < keys.size(); i++) {
+            args.addAll(List.of("tb", "rpm", "1", "1000", "1000", "60000", "1"));
+        }
+
+        // Before the tag this raised CROSSSLOT, and this test asserted that it did - deliberately,
+        // so it would start failing the day tagging landed. It did, which is what retired the old
+        // assertion: it served its purpose rather than broke.
+        List<Long> result = t.execute(script, keys, args.toArray());
+
+        assertThat(result).as("the script returned a verdict rather than a cross-slot refusal")
+                .isNotNull().hasSizeGreaterThanOrEqualTo(4);
+        assertThat(result.get(0)).as("nothing ran out: five counters of 1000, one request").isZero();
+        assertThat(result.get(1)).as("the tightest rpm remaining, computed on the cluster")
+                .isEqualTo(999);
+
+        // And the counters really moved, on whichever shard owns that one slot.
+        for (String k : keys) {
+            assertThat(t.opsForHash().get(k, "tokens"))
+                    .as("every counter in the call was written: %s", k).isNotNull();
+        }
     }
 
     @org.junit.jupiter.api.AfterAll

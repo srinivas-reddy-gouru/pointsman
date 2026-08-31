@@ -32,54 +32,35 @@ public class RedisScriptExecutor {
 
     private final RedisBreaker breaker;
 
-    /** Test convenience: its own breaker and a standalone counter node, so a test that is about
-     *  scripts is about neither circuits nor cluster mode. */
+    /** Test convenience: its own breaker, so a test that is about scripts is not about circuits. */
     public RedisScriptExecutor(
             @Qualifier("counterConnectionFactory") LettuceConnectionFactory counterConnectionFactory) {
-        this(counterConnectionFactory, new RedisBreaker(),
-                new RedisProperties(true, RedisProperties.Node.defaults(),
-                        RedisProperties.Node.defaults(), RedisProperties.Pool.defaults()));
+        this(counterConnectionFactory, new RedisBreaker());
     }
 
     @org.springframework.beans.factory.annotation.Autowired
     public RedisScriptExecutor(
             @Qualifier("counterConnectionFactory") LettuceConnectionFactory counterConnectionFactory,
-            RedisBreaker breaker,
-            dev.pointsman.gateway.redis.RedisProperties redisProps) {
-        // RATE LIMITING REQUIRES A SINGLE REDIS. Refused here rather than discovered in production.
+            RedisBreaker breaker) {
+        // THE COUNTER ENDPOINT CLUSTERS. It did not, and the refusal that stood here is the
+        // thing this arc replaced, so what follows is why it is gone rather than why it was right.
         //
-        // limit_rule_reserve.lua reserves every counter a request touches in ONE script, and that
-        // is not a performance choice: it is check-then-apply, so the decision is made against
-        // state that cannot move between the check and the apply. It is why a request never
-        // half-spends a budget it was about to be refused for.
+        // limit_rule_reserve.lua still reserves every counter a request touches in ONE script,
+        // and that is still not a performance choice: it is check-then-apply, so the decision is
+        // made against state that cannot move between the check and the apply. It is why a request
+        // never half-spends a budget it was about to be refused for. Nothing about that changed.
         //
-        // Those keys cannot share a hash slot. LimitResolver walks the scope path root-first and
-        // collects rules from EVERY scope on it, plus a platform ceiling that is deliberately the
-        // same counter for every tenant. So no single tag works: tagging by the request's scope
-        // co-locates the call but fragments the shared counters (a platform ceiling per tenant is
-        // not a ceiling), and tagging by each counter's own scope keeps them whole but leaves the
-        // call spanning slots. The two requirements are irreconcilable while rules span scopes,
-        // and a scope path STRUCTURALLY cannot be one level - ScopePath refuses a path that does
-        // not end at the platform root.
+        // What changed is the tag. The refusal read the choice as "tag by the request's scope"
+        // (co-locates, but fragments any shared counter) versus "tag by each counter's own scope"
+        // (keeps them whole, but the call spans slots) and found both fatal. Both readings are
+        // true. Neither is the question, which is whether the COUNTER is shared across tenants -
+        // and ScopePath makes that a comparison against three constants, because it refuses any
+        // path with more than one TENANT or a TENANT anywhere but directly below the root.
         //
-        // Splitting into one reserve per scope does work, and was measured: 2.38x the latency and
-        // 0.42x the throughput, because the cost is round trips rather than keys. That is +1.12ms
-        // on a control plane whose whole overhead is 2.43ms - a 45 percent tax on every request of
-        // every deployment, to buy cluster support most will never use. Rejected on that number.
-        //
-        // See docs/project/design/multi-instance-and-redis.md for the full finding, including why
-        // a cluster-only code path and a conditional refusal were both rejected.
-        if (redisProps.counter().isCluster()) {
-            throw new IllegalStateException(
-                    "pointsman.redis.counter.mode=cluster is not supported: rate limiting reserves "
-                    + "every counter a request touches in one atomic script, and those keys cannot "
-                    + "be made to share a hash slot because limit rules span scopes. Point the "
-                    + "COUNTER endpoint at a single Redis. Cluster mode is supported everywhere "
-                    + "else - the cache endpoint, identity, pub/sub, cooldowns and outbound "
-                    + "tallies are all single-key and cluster-safe. Set "
-                    + "pointsman.redis.counter.mode=standalone, or pointsman.redis.enabled=false "
-                    + "to run without the counter store at all (limits then fail open).");
-        }
+        // So counters that are not shared take the tenant's tag and co-locate, the supra-tenant
+        // ones take a fixed {platform} tag and reserve in a second call, and a request's keys span
+        // at most two slots by construction rather than however many scopes it walked. See
+        // CounterSlot for the tag and LimitRuleEngine#reserveOnce for the two calls.
         StringRedisTemplate template = new StringRedisTemplate(counterConnectionFactory);
         template.afterPropertiesSet();
         this.redis = template;
