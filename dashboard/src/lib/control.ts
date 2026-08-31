@@ -130,9 +130,27 @@ export interface DryRunRow {
   verdict: string;   // always would-tense, or: not reached · external — not evaluated · no response provided
 }
 
+// Phase 3 seam: a changed region in a transform's `text` (start inclusive, end exclusive).
+// The server derives these by DIFFING the flowing text before/after the mutator applied, so
+// the claim they carry is "this region changed" - never "this is what the rule matched"
+// (rules do not expose match offsets; the PII engine seam is deliberately not span-level).
+// Absent/null on gateways that predate the seam - the panel then renders the plain text it
+// always did, and never diffs client-side to fill the gap.
+export interface TransformSpan {
+  start: number;
+  end: number;
+}
+
+export interface DryRunTransform {
+  after: string;
+  stage: string;
+  text: string;
+  spans?: TransformSpan[] | null;
+}
+
 export interface DryRunResponse {
   rows: DryRunRow[];
-  transforms: { after: string; stage: string; text: string }[];
+  transforms: DryRunTransform[];
 }
 
 // Phase 3 FE - the cache pair-probe (POST /admin/cache/probe): two texts in, tier verdict +

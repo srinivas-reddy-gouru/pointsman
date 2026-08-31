@@ -1,8 +1,8 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { ChevronDown, ChevronUp, Search } from "lucide-react";
-import { control, type DryRunResponse, type GuardrailWrite, type ParamDescriptor } from "@/lib/control";
+import { control, type DryRunResponse, type GuardrailWrite, type ParamDescriptor, type TransformSpan } from "@/lib/control";
 import ParamEditor, { type ParamRejection } from "@/pages/control/ParamEditor";
 import { guardrailHealth, type GuardrailHealthResponse, type GuardrailRuleHealth } from "@/lib/guardrailHealth";
 import { Switch } from "@/components/ui/switch";
@@ -331,7 +331,7 @@ function DryRunPanel({ saveCount }: { saveCount: number }) {
               {trace.transforms.filter((t) => t.after === row.name && t.stage === row.stage).map((t) => (
                 <div key={`x-${t.after}-${t.stage}`} data-testid="dry-run-xline"
                   className="border-t border-hairline bg-surface px-3 py-1.5 font-data text-[11.5px] text-ink-soft">
-                  after {t.after}: {t.text}
+                  after {t.after}: <TransformText text={t.text} spans={t.spans} />
                 </div>
               ))}
             </span>
@@ -340,6 +340,36 @@ function DryRunPanel({ saveCount }: { saveCount: number }) {
       )}
     </div>
   );
+}
+
+/**
+ * Phase 3 FE - a transform's text with its server-derived changed regions marked. Spans are the
+ * SERVER's diff of the flowing text before/after the mutator ("this region changed" - never a
+ * claim about what a rule matched); the panel only slices where they point. Absent spans (a
+ * gateway predating the seam) render the plain text unchanged - the panel never diffs
+ * client-side to fill the gap. Malformed spans (out of bounds, unordered, overlapping) also
+ * render plain: a wire that cannot be trusted must not place highlights.
+ */
+function TransformText({ text, spans }: { text: string; spans?: TransformSpan[] | null }) {
+  const valid = Array.isArray(spans) && spans.length > 0
+    && spans.every((s, i) => Number.isInteger(s.start) && Number.isInteger(s.end)
+      && s.start >= 0 && s.start < s.end && s.end <= text.length
+      && (i === 0 || s.start >= spans[i - 1].end));
+  if (!valid) return <>{text}</>;
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  spans!.forEach((s, i) => {
+    if (s.start > cursor) parts.push(text.slice(cursor, s.start));
+    parts.push(
+      <mark key={i} data-testid="dry-run-span"
+        className="rounded-[3px] bg-warn/20 px-0.5 text-[#9a6516]">
+        {text.slice(s.start, s.end)}
+      </mark>,
+    );
+    cursor = s.end;
+  });
+  if (cursor < text.length) parts.push(text.slice(cursor));
+  return <>{parts}</>;
 }
 
 // ── a lifecycle section ─────────────────────────────────────────────────────────────

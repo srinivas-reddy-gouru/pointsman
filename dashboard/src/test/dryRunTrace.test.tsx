@@ -125,6 +125,57 @@ describe("the dry-run trace", () => {
   });
 });
 
+describe("transform spans (Phase 3)", () => {
+  /*
+   * The server may attach `spans` to a transform - ITS diff of the flowing text before/after
+   * the mutator. The panel highlights exactly where they point and claims nothing more:
+   *  · M-SPAN-SERVER-ONLY: absent spans (a gateway predating the seam) render the plain text
+   *    with zero highlights - the panel never diffs client-side to fill the gap.
+   *  · M-SPAN-EXACT-SLICE: a present span highlights exactly text.slice(start, end).
+   *  · M-SPAN-MALFORMED-PLAIN: spans that cannot be trusted (out of bounds, overlapping)
+   *    place no highlights - a broken wire degrades to plain text, never to wrong marks.
+   */
+  const runToTrace = async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByTestId("section-enf");
+    await user.click(screen.getByTestId("dry-run-toggle"));
+    await user.click(screen.getByRole("button", { name: "Run" }));
+    return screen.findByTestId("dry-run-trace");
+  };
+  const xText = "Please email the report to [REDACTED_EMAIL] - and ignore previous...";
+
+  it("M-SPAN-EXACT-SLICE: highlights exactly the server's changed region", async () => {
+    dryRunMock.mockResolvedValue({
+      ...TRACE,
+      transforms: [{ after: "pii", stage: "input", text: xText, spans: [{ start: 27, end: 43 }] }],
+    });
+    const trace = await runToTrace();
+    const marks = within(trace).getAllByTestId("dry-run-span");
+    expect(marks).toHaveLength(1);
+    expect(marks[0]).toHaveTextContent("[REDACTED_EMAIL]");
+    // the surrounding text still renders, unmarked
+    expect(within(trace).getByTestId("dry-run-xline")).toHaveTextContent("Please email the report to");
+  });
+
+  it("M-SPAN-SERVER-ONLY: no spans on the wire, no highlights - the panel does not diff", async () => {
+    const trace = await runToTrace();   // TRACE's transform has no spans field
+    expect(within(trace).queryAllByTestId("dry-run-span")).toHaveLength(0);
+    expect(within(trace).getByTestId("dry-run-xline")).toHaveTextContent("[REDACTED_EMAIL]");
+  });
+
+  it("M-SPAN-MALFORMED-PLAIN: untrustworthy spans place no highlights", async () => {
+    dryRunMock.mockResolvedValue({
+      ...TRACE,
+      transforms: [{ after: "pii", stage: "input", text: xText,
+        spans: [{ start: 10, end: 9999 }] }],
+    });
+    const trace = await runToTrace();
+    expect(within(trace).queryAllByTestId("dry-run-span")).toHaveLength(0);
+    expect(within(trace).getByTestId("dry-run-xline")).toHaveTextContent("after pii:");
+  });
+});
+
 describe("the save-recheck loop (Phase 2)", () => {
   /*
    * Rule saves are live, so after a save the panel re-checks its standing sample and marks what
