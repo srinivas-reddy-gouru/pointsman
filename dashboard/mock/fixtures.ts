@@ -392,3 +392,177 @@ export const ORGANIZATIONS = {
   ],
   page: 0, size: 100, total_items: 2, total_pages: 1,
 };
+
+/* ── analytics ───────────────────────────────────────────────────────────────
+ * Shapes from lib/observe.ts, which mirrors ObserveAnalyticsController. The absence of these was
+ * what made /observe/analytics throw: the plugin's old catch-all answered the request with a page
+ * envelope, so `d.totals.requests` read `requests` off undefined.
+ */
+
+const nowSec = Math.floor(now / 1000);
+const series = Array.from({ length: 24 }, (_, i) => {
+  const requests = 90 + Math.round(60 * Math.sin(i / 3)) + i * 3;
+  const failures = i % 7 === 0 ? 6 : 1;
+  return {
+    t: nowSec - (23 - i) * 3600,
+    requests, failures,
+    spend: Number((requests * 0.0031).toFixed(4)),
+    tokens: requests * 940,
+    prompt_tokens: requests * 700,
+    completion_tokens: requests * 240,
+    mean_latency_ms: 520 + (i % 5) * 40,
+    p50_latency_ms: 430 + (i % 5) * 30,
+    p95_latency_ms: 1180 + (i % 5) * 90,
+  };
+});
+
+const sum = (k: "requests" | "failures" | "spend" | "tokens") =>
+  series.reduce((a, b) => a + (b[k] as number), 0);
+
+const totals = {
+  requests: sum("requests"),
+  failures: sum("failures"),
+  success_rate_pct: Number((100 - (sum("failures") / sum("requests")) * 100).toFixed(1)),
+  spend: Number(sum("spend").toFixed(4)),
+  tokens: sum("tokens"),
+  mean_latency_ms: 548,
+  p95_latency_ms: 1240,
+};
+
+export const ANALYTICS_OVERVIEW = {
+  window_hours: 24, bucket_unit: "hour", series, totals,
+  prior_totals: {
+    ...totals,
+    requests: Math.round(totals.requests * 0.86),
+    failures: Math.round(totals.failures * 1.4),
+    spend: Number((totals.spend * 0.79).toFixed(4)),
+    success_rate_pct: 97.4,
+    mean_latency_ms: 610,
+  },
+};
+
+const spark = (n: number): [number, number][] =>
+  Array.from({ length: 12 }, (_, i) => [nowSec - (11 - i) * 3600, Math.round(n / 12 * (0.7 + (i % 4) * 0.2))]);
+
+export const ANALYTICS_GROUPBY = [
+  { value: "gpt-4o-mini", requests: 1840, failures: 9, success_rate_pct: 99.5,
+    prompt_tokens: 1_288_000, completion_tokens: 441_600, cost: 4.9312,
+    avg_tokens: 940, mean_latency_ms: 430, p95_latency_ms: 980,
+    last_seen: ago(2), spark: spark(1840) },
+  { value: "claude-sonnet-4-6", requests: 612, failures: 14, success_rate_pct: 97.7,
+    prompt_tokens: 428_400, completion_tokens: 146_880, cost: 6.1204,
+    avg_tokens: 940, mean_latency_ms: 910, p95_latency_ms: 2140,
+    last_seen: ago(5), spark: spark(612) },
+  { value: "gpt-4o", requests: 233, failures: 2, success_rate_pct: 99.1,
+    prompt_tokens: 163_100, completion_tokens: 55_920, cost: 3.0412,
+    avg_tokens: 940, mean_latency_ms: 760, p95_latency_ms: 1620,
+    last_seen: ago(11), spark: spark(233) },
+];
+
+export const ANALYTICS_CACHE = {
+  hits: 612, misses: 2073, hit_rate_pct: 22.8,
+  hit_mean_latency_ms: 41, miss_mean_latency_ms: 275,
+  saved_estimate_usd: 0.1234,
+  series: series.map((p, i) => ({
+    t: p.t, hits: Math.round(p.requests * 0.23), misses: p.requests - Math.round(p.requests * 0.23) - (i % 3),
+  })),
+};
+
+export const ANALYTICS_ERRORS = {
+  series,
+  by_type: [
+    { key: "rate_limit", count: 21 },
+    { key: "all_allowed_models_unavailable", count: 8 },
+    { key: "context_window_exceeded", count: 3 },
+  ],
+  by_status: [{ key: "429", count: 21 }, { key: "503", count: 8 }, { key: "400", count: 3 }],
+  by_model: [{ key: "claude-sonnet-4-6", count: 19 }, { key: "gpt-4o-mini", count: 13 }],
+};
+
+/* ── the three the named 404 immediately turned up ───────────────────────────
+ * Budget usage, Guardrail health and the tenant guardrail panel had no fixtures and were being
+ * answered by the old catch-all envelope. Shapes from lib/ops.ts, lib/guardrailHealth.ts and
+ * lib/control.ts, which mirror OpsSpendController, OpsGuardrailHealthController and
+ * ControlController.
+ */
+
+const spendRow = (entity_type: string, name: string, spend: number, cap: number | null,
+                  over: Record<string, unknown> = {}) => ({
+  entity_type, entity_id: `${entity_type.toLowerCase()}-${name.replace(/\W+/g, "-")}`,
+  name, org_id: "org-acme", org_name: "Acme Corp", app_id: null, user_id: null,
+  spend_usd: spend, effective_usd: cap,
+  utilization: cap ? Number((spend / cap).toFixed(3)) : null,
+  ...over,
+});
+
+export const OPS_SPEND = {
+  items: [
+    spendRow("ORG", "Acme Corp", 184.22, 500),
+    spendRow("ORG", "Globex", 41.08, 250, { org_id: "org-globex", org_name: "Globex" }),
+    spendRow("APP", "Checkout bot", 96.4, 120, { app_id: "app-1" }),
+    spendRow("APP", "Support triage", 22.9, null, { app_id: "app-2" }),
+  ],
+  page: 0, size: 25, total_items: 4, total_pages: 1,
+  rollup_as_of: ago(12),
+};
+
+const stage = (input: number, output: number) => ({ input, output });
+const rule = (name: string, mode: "enforce" | "monitor", over: Record<string, unknown> = {}) => ({
+  name, stages: ["input"], order: 10, enabled: true, mode, external: false,
+  fail_open_on_error: true,
+  degradations: { failed_open: 0, failed_closed: 0, open_via_monitor: 0, open_via_override: 0 },
+  buckets: Array.from({ length: 7 }, (_, i) => ({
+    start: ago((6 - i) * 60 * 24), failed_open: 0, failed_closed: 0,
+  })),
+  activity: { block: stage(0, 0), flag: stage(12, 0), redact: stage(0, 0) },
+  flag_attribution: [{ tenant_id: "org-acme", count: 12 }],
+  earliest_flag: ago(60 * 30),
+  ...over,
+});
+
+export const GUARDRAIL_HEALTH = {
+  window_hours: 168, bucket_hours: 24,
+  scopes: { counts: "all instances", latency: "this instance" },
+  rules: [
+    rule("secrets", "enforce", { order: 10, activity: { block: stage(3, 0), flag: stage(0, 0), redact: stage(0, 0) } }),
+    rule("pii", "monitor", { order: 20 }),
+    rule("max-messages", "enforce", {
+      order: 30,
+      degradations: { failed_open: 2, failed_closed: 0, open_via_monitor: 0, open_via_override: 0 },
+    }),
+  ],
+  latency: [
+    { name: "secrets", p50_ms: 1.2, p99_ms: 4.8, timeout_ms: 200, scope: "instance" },
+    { name: "pii", p50_ms: 8.4, p99_ms: 41.2, timeout_ms: 200, scope: "instance" },
+    { name: "max-messages", p50_ms: null, p99_ms: null, timeout_ms: 200, scope: "instance" },
+  ],
+  summary: {
+    rules_enabled: 3, enforce: 2, monitor: 1, external_rules: 0,
+    events_open: 2, events_closed: 0,
+  },
+  audit_sample_rate: 1, exact: true,
+};
+
+const facet = (enabled: boolean, mode: "enforce" | "monitor", params: Record<string, unknown> = {}) =>
+  ({ enabled, mode, params });
+
+export const TENANT_GUARDRAILS = [
+  {
+    rule: "secrets", stage: "input", order: 10, tenant_policy: "tighten_only",
+    global: facet(true, "enforce"), tenant: null, effective: facet(true, "enforce"),
+    patterns_source: "gateway config",
+  },
+  {
+    rule: "pii", stage: "input", order: 20, tenant_policy: "tighten_only",
+    global: facet(true, "monitor", { types: ["EMAIL", "PHONE"] }),
+    tenant: facet(true, "enforce", { types: ["EMAIL", "PHONE"] }),
+    effective: facet(true, "enforce", { types: ["EMAIL", "PHONE"] }),
+    patterns_source: null,
+  },
+  {
+    rule: "max-messages", stage: "input", order: 30, tenant_policy: "locked",
+    global: facet(true, "enforce", { max: 200 }), tenant: null,
+    effective: facet(true, "enforce", { max: 200 }),
+    patterns_source: null,
+  },
+];

@@ -51,6 +51,14 @@ export function mockApi(): Plugin {
         }
         if (url === "/admin/observe/metrics/overview") return send(F.METRICS_OVERVIEW);
         if (url === "/admin/observe/requests") return send(F.REQUESTS);
+        if (url === "/admin/observe/analytics/overview") return send(F.ANALYTICS_OVERVIEW);
+        if (url === "/admin/observe/analytics/groupby") return send(F.ANALYTICS_GROUPBY);
+        if (url === "/admin/observe/analytics/cache") return send(F.ANALYTICS_CACHE);
+        if (url === "/admin/observe/analytics/errors") return send(F.ANALYTICS_ERRORS);
+        if (url === "/admin/ops/spend") return send(F.OPS_SPEND);
+        if (url === "/admin/ops/guardrails/health") return send(F.GUARDRAIL_HEALTH);
+        if (url === "/admin/control/guardrails/tenant") return send(F.TENANT_GUARDRAILS);
+        if (url === "/admin/control/guardrails/workspace-effective") return send(F.TENANT_GUARDRAILS);
 
         // ── the scope tree ──
         if (url === "/admin/users") {
@@ -105,8 +113,22 @@ export function mockApi(): Plugin {
           });
         }
 
-        // Everything else: the shared empty page envelope, so a page renders its empty state.
-        return send({ items: [], page: 0, size: 25, total_items: 0, total_pages: 0 });
+        // An unmatched path 404s and NAMES ITSELF rather than returning a plausible-looking empty
+        // page envelope. That envelope was the wrong default: it is a valid shape for a list
+        // endpoint and a lie for every other one, so a missing mock reached the page as data and
+        // died there instead. /observe/analytics threw "Cannot read properties of undefined
+        // (reading 'requests')" for exactly this reason - the page asked for an overview and got a
+        // page of nothing. A named 404 puts the gap in the console and in the network tab, where
+        // it takes seconds rather than a debugging session.
+        res.statusCode = 404;
+        res.setHeader("Content-Type", "application/json");
+        return res.end(JSON.stringify({
+          error: {
+            type: "mock_not_implemented",
+            message: `No dev-mock fixture for ${req.method ?? "GET"} ${url}. `
+              + "Add one in dashboard/mock/plugin.ts (this is the mock, not the gateway).",
+          },
+        }));
       });
     },
   };
