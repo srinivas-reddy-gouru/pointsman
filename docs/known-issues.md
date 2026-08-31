@@ -267,7 +267,7 @@ this limitation rather than leaving it here alone.
 
 ---
 
-## KI-6 🔴 OPEN - a budget set through the rules API is NOT enforced during a Redis outage
+## KI-6 🔴 CLOSED (2026-08-31) - a budget set through the rules API was NOT enforced during a Redis outage
 
 **Severity is red because it is money, it is the documented door, and it fails in the permissive
 direction.** The stated posture is that rate limits fail open and budgets fail CLOSED against the
@@ -325,9 +325,26 @@ whose fixture declared no limits.
 alerts on it - so the window is visible even though the enforcement inside it is not. Keeping the
 counter store highly available, and running Redis with AOF, keeps the gateway off this path.
 
-### The fix, sized
+### FIXED, same day
 
-Resolve caps BY SCOPE the way the engine already does. `LimitRuleRepository.findByScopeIdIn`
-exists; the derived-id lookup is the only thing that needs to change. **No schema change and
-nothing added to the hot write path.** The pin must seed through the admin door's shape rather than
-the derived id, which is the fixture correction as much as the code one.
+`LedgerBudgetOracle` no longer resolves caps by a derived id. It walks the request's scope path and
+runs the same `LimitResolver` the engine uses, so **a rule the engine would enforce is a rule the
+oracle finds, by construction rather than by two functions being kept in step.** No schema change,
+nothing added to the hot write path.
+
+`M-KI6-RULES-DOOR-BUDGET-ENFORCED` pins it, seeded through the admin door's own shape. Proven red
+against the old lookup re-expressed in the new structure: both it and the tightest-remaining pin
+fail, and the under-cap case stays green.
+
+**The fixture was corrected too, and that was half the bug.** The helper had put EVERY level at the
+root scope with an `applies_when` naming CREDENTIAL - a shape `CoreProjector` produces for no level
+at all. It passed anyway, because the old oracle read neither the scope nor the applies_when. So
+the fixture was wrong in the same direction as the code, and the suite stayed green over a
+complete-looking set of cases. It now builds what the projector actually writes: org and app at
+their own scope with no applies_when, a key's pinning the credential.
+
+**The residual gap is unchanged and now has an instrument.** Cost rules counting by a dimension
+`usage_events` does not carry are still skipped, but each skip increments
+`pointsman.budget.oracle.unanswerable` - so a deployment that has them can see that it does,
+instead of the caps being silently absent. Closing that one needs a schema change and is a separate
+decision.

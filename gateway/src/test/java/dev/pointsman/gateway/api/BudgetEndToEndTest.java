@@ -171,7 +171,8 @@ class BudgetEndToEndTest {
         awaitApiKeySpend(DENY_KEY, new BigDecimal("0.20"));
 
         // The fail-closed ledger oracle, summing THOSE rows, makes the correct over/under call.
-        LedgerBudgetOracle oracle = new LedgerBudgetOracle(usageEvents, ruleRepo, java.time.Clock.systemUTC());
+        LedgerBudgetOracle oracle = new LedgerBudgetOracle(usageEvents, ruleRepo, java.time.Clock.systemUTC(),
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
         assertThat(oracle.withinBudget(bundle, "gpt-e2e-a", new BigDecimal("0.10"))).isFalse();  // 0.20+0.10 > 0.25
         assertThat(oracle.withinBudget(bundle, "gpt-e2e-a", new BigDecimal("0.01"))).isTrue();   // 0.20+0.01 < 0.25
     }
@@ -196,7 +197,8 @@ class BudgetEndToEndTest {
         // oracle also holds $0.20 TOTAL for the key — it denies the same next-$0.10 the counter just denied,
         // and admits a small spend the counter would also admit.
         awaitApiKeySpend(CROSS_MODEL_KEY, new BigDecimal("0.20"));
-        LedgerBudgetOracle oracle = new LedgerBudgetOracle(usageEvents, ruleRepo, java.time.Clock.systemUTC());
+        LedgerBudgetOracle oracle = new LedgerBudgetOracle(usageEvents, ruleRepo, java.time.Clock.systemUTC(),
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
         assertThat(oracle.withinBudget(bundle, "gpt-e2e-b", new BigDecimal("0.10"))).isFalse();
         assertThat(oracle.withinBudget(bundle, "gpt-e2e-b", new BigDecimal("0.01"))).isTrue();
         // …and the live counter agrees with that under-cap verdict: a small request still admits.

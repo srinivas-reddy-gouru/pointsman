@@ -5,6 +5,7 @@ import dev.pointsman.gateway.identity.IdentityBundle.Limits;
 import dev.pointsman.gateway.tenancy.UsageEvent;
 import dev.pointsman.gateway.tenancy.UsageEventRepository;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
@@ -61,17 +62,50 @@ class LedgerBudgetOracleTest {
 
     @BeforeEach
     void setUp() {
-        oracle = new LedgerBudgetOracle(usageEvents, limitRules, java.time.Clock.systemUTC());
+        oracle = new LedgerBudgetOracle(usageEvents, limitRules, java.time.Clock.systemUTC(),
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
     }
 
-    /** A level's budget cap AS A RULE ROW - monthly calendar window, the projection's default. */
+    /**
+     * A level's budget cap AS THE PROJECTOR ACTUALLY WRITES IT.
+     *
+     * <p>This helper used to put EVERY level at the root scope with an applies_when naming
+     * CREDENTIAL, which is not a shape {@code CoreProjector} produces for any level. It passed
+     * regardless, because the oracle looked rules up by a derived id and never read the scope or
+     * the applies_when at all. So the fixture could be wrong in the same direction as the code
+     * and the suite stayed green - which is how KI-6 survived a complete-looking test class.
+     *
+     * <p>The real shapes: org and app attach at their own scope with no applies_when; a user's
+     * attaches at their org's scope pinning the principal; a key's attaches at the credential
+     * scope pinning the credential.
+     */
     private void seedBudgetRule(String level, UUID rowId, String budget) {
+        UUID scope;
+        Map<dev.pointsman.gateway.core.limit.LimitAttribute, String> appliesWhen;
+        List<dev.pointsman.gateway.core.limit.LimitAttribute> countBy;
+        switch (level) {
+            case "org" -> {
+                scope = dev.pointsman.gateway.core.store.Derivation.orgScopeId(rowId);
+                appliesWhen = Map.of();
+                countBy = List.of();
+            }
+            case "app" -> {
+                scope = dev.pointsman.gateway.core.store.Derivation.appScopeId(rowId);
+                appliesWhen = Map.of();
+                countBy = List.of();
+            }
+            case "key" -> {
+                scope = dev.pointsman.gateway.core.store.Derivation.rootScopeId();
+                appliesWhen = Map.of(dev.pointsman.gateway.core.limit.LimitAttribute.CREDENTIAL,
+                        rowId.toString());
+                countBy = List.of(dev.pointsman.gateway.core.limit.LimitAttribute.CREDENTIAL);
+            }
+            default -> throw new IllegalArgumentException("unhandled level " + level);
+        }
         limitRules.save(dev.pointsman.gateway.core.store.LimitRuleEntity.fromDomain(
                 new dev.pointsman.gateway.core.limit.LimitRule(
                         dev.pointsman.gateway.core.store.Derivation.limitRuleId(level, "budget", rowId),
-                        dev.pointsman.gateway.core.store.Derivation.rootScopeId(),
-                        Map.of(dev.pointsman.gateway.core.limit.LimitAttribute.CREDENTIAL, rowId.toString()),
-                        List.of(dev.pointsman.gateway.core.limit.LimitAttribute.CREDENTIAL),
+                        scope, appliesWhen, countBy,
                         dev.pointsman.gateway.core.limit.LimitAmount.COST, new BigDecimal(budget),
                         new dev.pointsman.gateway.core.limit.LimitWindow(
                                 dev.pointsman.gateway.core.limit.LimitWindow.Kind.CALENDAR, 1,
@@ -146,5 +180,62 @@ class LedgerBudgetOracleTest {
     private static IdentityBundle keyAndOrgBundle(UUID keyId, UUID orgId) {
         return dev.pointsman.gateway.identity.TestBundles.bundle(keyId, true, orgId, null, null,
                 Limits.NONE, Limits.NONE, Limits.NONE, Limits.NONE, List.of());
+    }
+
+    /**
+     * The rules API's own shape: a random id, at the org's scope, with no applies_when. Before
+     * KI-6 was fixed this returned true - the oracle looked rules up by a DERIVED id that only
+     * CoreProjector writes, so a budget set through the documented door was invisible to it and a
+     * tenant spent without limit for the whole of a Redis outage.
+     */
+    private void seedRulesDoorBudget(UUID scopeId, String budget) {
+        limitRules.save(dev.pointsman.gateway.core.store.LimitRuleEntity.fromDomain(
+                new dev.pointsman.gateway.core.limit.LimitRule(
+                        UUID.randomUUID(),                    // NOT Derivation.limitRuleId(...)
+                        scopeId, Map.of(), List.of(),
+                        dev.pointsman.gateway.core.limit.LimitAmount.COST, new BigDecimal(budget),
+                        new dev.pointsman.gateway.core.limit.LimitWindow(
+                                dev.pointsman.gateway.core.limit.LimitWindow.Kind.CALENDAR, 1,
+                                dev.pointsman.gateway.core.limit.LimitWindow.Unit.MONTH,
+                                new dev.pointsman.gateway.core.limit.CalendarAnchor(
+                                        java.time.ZoneId.of("UTC"), java.time.LocalTime.MIDNIGHT, 1)),
+                        dev.pointsman.gateway.core.limit.LimitAction.BLOCK,
+                        dev.pointsman.gateway.core.limit.LimitAttribute.SCOPE, null)));
+    }
+
+    @Test
+    @DisplayName("M-KI6-RULES-DOOR-BUDGET-ENFORCED: an org budget from the rules API refuses over cap")
+    void aBudgetSetThroughTheRulesApiIsEnforcedDuringAnOutage() {
+        UUID orgId = UUID.randomUUID();
+        record(orgId, null, "500.00", Instant.now());
+        seedRulesDoorBudget(dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId), "100.00");
+
+        assertThat(oracle.withinBudget(orgBundle(orgId), "gpt-4", new BigDecimal("5.00")))
+                .as("500 already spent against a 100 cap: the ledger can answer for an org, so "
+                        + "there is no excuse for admitting - and admitting is what it did")
+                .isFalse();
+    }
+
+    @Test
+    @DisplayName("and the same budget still admits while under its cap")
+    void aBudgetSetThroughTheRulesApiStillAdmitsUnderCap() {
+        UUID orgId = UUID.randomUUID();
+        record(orgId, null, "50.00", Instant.now());
+        seedRulesDoorBudget(dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId), "100.00");
+
+        assertThat(oracle.withinBudget(orgBundle(orgId), "gpt-4", new BigDecimal("5.00")))
+                .as("the fix must not turn the oracle into a wall").isTrue();
+    }
+
+    @Test
+    @DisplayName("the tightest-remaining surface sees the rules-door budget too")
+    void tightestRemainingSeesTheRulesDoorBudget() {
+        UUID orgId = UUID.randomUUID();
+        record(orgId, null, "60.00", Instant.now());
+        seedRulesDoorBudget(dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId), "100.00");
+
+        assertThat(oracle.tightestRemaining(orgBundle(orgId)))
+                .as("both consumers went through the broken lookup, so both had to be fixed")
+                .hasValueSatisfying(v -> assertThat(v).isEqualByComparingTo("40.00"));
     }
 }
