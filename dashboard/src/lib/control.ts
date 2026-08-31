@@ -135,6 +135,31 @@ export interface DryRunResponse {
   transforms: { after: string; stage: string; text: string }[];
 }
 
+// Phase 3 FE - the cache pair-probe (POST /admin/cache/probe): two texts in, tier verdict +
+// similarity + threshold out, computed by the gateway's own embedder and verifier. The wire
+// shape is the backend seam's contract; a gateway that does not serve it yet answers 404 and
+// the panel says so - it never simulates a similarity client-side (routeSim's founding rule).
+// `outcome` uses the X-Cache-Semantic header's own tokens; every number after a fired gate is
+// null, never invented. `gated_text` names WHICH text fired a gate: "a" is the incoming
+// request (read gate), "b" the stored entry (write gate).
+export interface CacheProbeSemantic {
+  outcome: "consulted" | "skipped-short" | "skipped-window" | "unready";
+  gated_text: "a" | "b" | null;
+  similarity: number | null;
+  clears_threshold: boolean | null;
+  verifier_accepts: boolean | null;
+  would_hit: boolean | null;
+}
+
+export interface CacheProbeResponse {
+  cache_enabled: boolean;
+  identical: boolean;   // byte-identical -> L1 serves (under an identical contract)
+  threshold: number;
+  verification: string; // none | lexical | custom
+  embedder: string;     // the live embedder fingerprint (vector-space identity)
+  semantic: CacheProbeSemantic;
+}
+
 export const control = {
   effective: () => api<EffectiveConfig>("/admin/control/effective"),
   updateGuardrail: (ruleKey: string, body: GuardrailWriteWithPolicy) =>
@@ -142,6 +167,10 @@ export const control = {
   dryRun: (messages: { role: string; content: string }[], responseText?: string) =>
     api<DryRunResponse>("/admin/guardrails/dry-run", {
       method: "POST", body: { messages, response_text: responseText || undefined },
+    }),
+  cacheProbe: (textA: string, textB: string) =>
+    api<CacheProbeResponse>("/admin/cache/probe", {
+      method: "POST", body: { text_a: textA, text_b: textB },
     }),
 
   // P5c — the tenant surface (own-org for a TENANT_ADMIN; any org for ADMIN)

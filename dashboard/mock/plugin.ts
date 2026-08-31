@@ -103,6 +103,45 @@ export function mockApi(): Plugin {
         }
         // ── the control canvas ──
         if (url === "/admin/guardrails/dry-run" && req.method === "POST") return send(F.DRY_RUN);
+
+        // The cache pair-probe, COMPUTED from the posted texts (not a canned fixture) so the
+        // panel is actually drivable in dev: identical texts read 1.0, and word overlap maps
+        // into a plausible cosine range with the real endpoint's gates and wire shape. The
+        // arithmetic here imitates the hashing embedder's character, it does not claim to be it.
+        if (url === "/admin/cache/probe" && req.method === "POST") {
+          let raw = "";
+          req.on("data", (c) => { raw += c; });
+          req.on("end", () => {
+            let a = "", b = "";
+            try {
+              const body = JSON.parse(raw || "{}");
+              a = String(body.text_a ?? ""); b = String(body.text_b ?? "");
+            } catch { /* fall through to the short-gate */ }
+            const threshold = 0.92;
+            const gated = a.length < 20 ? "a" : b.length < 20 ? "b" : null;
+            let semantic;
+            if (gated) {
+              semantic = { outcome: "skipped-short", gated_text: gated, similarity: null,
+                clears_threshold: null, verifier_accepts: null, would_hit: null };
+            } else {
+              const tokens = (s: string) => new Set(s.toLowerCase().match(/[a-z0-9]+/g) ?? []);
+              const ta = tokens(a); const tb = tokens(b);
+              let shared = 0; ta.forEach((t) => { if (tb.has(t)) shared += 1; });
+              const union = ta.size + tb.size - shared;
+              const jaccard = union === 0 ? 1 : shared / union;
+              const similarity = a === b ? 1 : Math.round((0.55 + 0.45 * jaccard) * 1e4) / 1e4;
+              const clears = similarity >= threshold;
+              const accepts = jaccard >= 0.4;
+              semantic = { outcome: "consulted", gated_text: null, similarity,
+                clears_threshold: clears, verifier_accepts: accepts,
+                would_hit: clears && accepts };
+            }
+            send({ cache_enabled: true, identical: a === b, threshold,
+              verification: "lexical", embedder: "text:minilm-all-MiniLM-L6-v2:384:w256",
+              semantic });
+          });
+          return;
+        }
         if (url.startsWith("/admin/organizations/") && url.includes("/keys")) return send(F.CANVAS_KEYS);
         if (url.startsWith("/admin/keys/") && url.endsWith("/effective-limits")) return send(F.KEY_EFFECTIVE_LIMITS);
 
