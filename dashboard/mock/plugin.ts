@@ -104,6 +104,61 @@ export function mockApi(): Plugin {
         // ── the control canvas ──
         if (url === "/admin/guardrails/dry-run" && req.method === "POST") return send(F.DRY_RUN);
 
+        // The routing explain, COMPUTED from the registry fixtures (rungs 1/1.5/2 like the
+        // engine's walk; tier rungs empty - the mock has no tier groups) so the what-if drawer
+        // is drivable in dev. Breaker/cooldown read healthy here; the down hypothesis composes
+        // into standing exactly as the real endpoint's contract says.
+        if (url === "/admin/routing/explain") {
+          const params = new URLSearchParams((req.url ?? "").split("?")[1] ?? "");
+          const modelId = params.get("model") ?? "";
+          const down = new Set((params.get("down") ?? "").split(",").filter(Boolean));
+          const providerOk = new Map(F.PROVIDERS.map((p) => [p.name, p.enabled]));
+          const live = F.MODELS.filter((m) => m.enabled && (providerOk.get(m.provider_name) ?? false));
+          const rows = (id: string) => live.filter((m) => m.model_id === id);
+          if (rows(modelId).length === 0) {
+            return send({ error: { type: "invalid_request_error",
+              message: `Model '${modelId}' has no registry record - the ladder never walks for it` } }, 404);
+          }
+          const entry = (m: { provider_name: string; model_id: string }) => ({
+            provider: m.provider_name, model: m.model_id,
+            deployment: `${m.provider_name}:${m.model_id}`,
+            breaker: "CLOSED", on_cooldown: false,
+            hypothetically_down: down.has(m.provider_name),
+            standing: !down.has(m.provider_name),
+          });
+          const listed = new Set<string>();
+          const take = (ms: { provider_name: string; model_id: string }[]) =>
+            ms.filter((m) => {
+              const id = `${m.provider_name}:${m.model_id}`;
+              if (listed.has(id)) return false;
+              listed.add(id);
+              return true;
+            }).map(entry);
+
+          const chainIds: string[] = [];
+          const seen = new Set([modelId]);
+          let cursor = rows(modelId).map((m) => m.fallback_model).find((f) => f != null) ?? null;
+          while (cursor && !seen.has(cursor)) {
+            seen.add(cursor);
+            chainIds.push(cursor);
+            cursor = rows(cursor).map((m) => m.fallback_model).find((f) => f != null) ?? null;
+          }
+          const family = rows(modelId).find((m) => m.family != null)?.family ?? null;
+          const rungs = [
+            { label: "1", name: "the same model, elsewhere", allowed: true, entries: take(rows(modelId)) },
+            { label: "1.5", name: "the chain you declared", allowed: true,
+              entries: take(chainIds.flatMap(rows)) },
+            { label: "2", name: "the same family", allowed: true,
+              entries: family ? take(live.filter((m) => m.family === family && m.model_id !== modelId)) : [] },
+            { label: "3", name: "the same tier", allowed: true, entries: [] },
+            { label: "4", name: "one tier up", allowed: true, entries: [] },
+            { label: "5", name: "one tier down", allowed: true, entries: [] },
+          ];
+          const reaches = rungs.find((r) => r.allowed && r.entries.some((e) => e.standing));
+          return send({ model: modelId, view: "serviceable", down_hypothesis: [...down].sort(),
+            reaches_rung: reaches?.label ?? null, exhausted: !reaches, rungs });
+        }
+
         // The cache pair-probe, COMPUTED from the posted texts (not a canned fixture) so the
         // panel is actually drivable in dev: identical texts read 1.0, and word overlap maps
         // into a plausible cosine range with the real endpoint's gates and wire shape. The

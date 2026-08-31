@@ -169,6 +169,38 @@ export interface CacheProbeSemantic {
   would_hit: boolean | null;
 }
 
+// Phase 3 FE - the routing explain (GET /admin/routing/explain): the fallback ladder explained
+// by the ENGINE itself - the walk's own rung derivation, live breaker/cooldown reads per entry,
+// and a down-hypothesis composed server-side into each entry's `standing`. `view` discloses the
+// basis (serviceable = the anonymous allow set, the catalog page's own nuance). A gateway that
+// does not serve it answers 404 and the panel falls back to the labeled registry mirror - it
+// never blends the two or upgrades the mirror's claims.
+export interface ExplainEntry {
+  provider: string;
+  model: string;
+  deployment: string;
+  breaker: string;              // the live R4j state name, reported raw (CLOSED, OPEN, ...)
+  on_cooldown: boolean;
+  hypothetically_down: boolean;
+  standing: boolean;            // the server's composed verdict - never recomputed client-side
+}
+
+export interface ExplainRung {
+  label: string;                // "1" | "1.5" | "2" | "3" | "4" | "5" - the ladder's own numbering
+  name: string;
+  allowed: boolean;             // a config-forbidden tier rung rides the wire marked, never hidden
+  entries: ExplainEntry[];
+}
+
+export interface RoutingExplainResponse {
+  model: string;
+  view: string;                 // "serviceable"
+  down_hypothesis: string[];
+  reaches_rung: string | null;
+  exhausted: boolean;
+  rungs: ExplainRung[];
+}
+
 export interface CacheProbeResponse {
   cache_enabled: boolean;
   identical: boolean;   // byte-identical -> L1 serves (under an identical contract)
@@ -190,6 +222,9 @@ export const control = {
     api<CacheProbeResponse>("/admin/cache/probe", {
       method: "POST", body: { text_a: textA, text_b: textB },
     }),
+  routingExplain: (model: string, down: string[]) =>
+    api<RoutingExplainResponse>(`/admin/routing/explain?model=${encodeURIComponent(model)}`
+      + (down.length > 0 ? `&down=${down.map(encodeURIComponent).join(",")}` : "")),
 
   // P5c — the tenant surface (own-org for a TENANT_ADMIN; any org for ADMIN)
   tenantGuardrails: (orgId: string) =>

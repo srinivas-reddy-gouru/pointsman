@@ -1,9 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { mirrorLadder, mirrorableModels } from "@/pages/control/ladderMirror";
-import LadderWhatIf from "@/pages/control/LadderWhatIf";
 import type { Model, Provider } from "@/lib/registry";
+import { ApiError } from "@/lib/api";
+
+// The panel asks the engine first (Phase 3); THESE tests pin the fallback path - a gateway
+// without the explain endpoint (404) gets the registry mirror exactly as it shipped.
+const { explainMock } = vi.hoisted(() => ({ explainMock: vi.fn() }));
+vi.mock("@/lib/control", async (orig) => ({
+  ...(await orig<typeof import("@/lib/control")>()),
+  control: { routingExplain: explainMock },
+}));
+
+import LadderWhatIf from "@/pages/control/LadderWhatIf";
 
 /**
  * The ladder mirror - "if this provider dies, who could serve?"
@@ -95,32 +106,49 @@ describe("the rungs, as the ladder defines them", () => {
   });
 });
 
-describe("the panel", () => {
+describe("the panel, on a gateway without the explain endpoint (the labeled mirror fallback)", () => {
+  beforeEach(() => {
+    explainMock.mockReset();
+    explainMock.mockRejectedValue(new ApiError(404, "Not Found", null, null));
+  });
+
+  function renderPanel() {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <QueryClientProvider client={qc}>
+        <LadderWhatIf providers={PROVIDERS} models={MODELS} />
+      </QueryClientProvider>,
+    );
+  }
+
   it("pulls a plug and re-derives, with the reach chip moving", async () => {
-    render(<LadderWhatIf providers={PROVIDERS} models={MODELS} />);
+    renderPanel();
     await userEvent.selectOptions(screen.getByTestId("whatif-model"), "gpt-4o");
-    expect(within(screen.getByTestId("whatif-rung-1")).getByText("the ladder reaches here")).toBeInTheDocument();
+    expect(within(await screen.findByTestId("whatif-rung-1")).getByText("the ladder reaches here")).toBeInTheDocument();
 
     await userEvent.click(screen.getByTestId("whatif-provider-openai"));
     await userEvent.click(screen.getByTestId("whatif-provider-azure"));
-    expect(within(screen.getByTestId("whatif-rung-1.5")).getByText("the ladder reaches here")).toBeInTheDocument();
+    expect(within(await screen.findByTestId("whatif-rung-1.5")).getByText("the ladder reaches here")).toBeInTheDocument();
     expect(within(screen.getByTestId("whatif-rung-1")).queryByText("the ladder reaches here")).toBeNull();
   });
 
-  it("carries the honesty caveat on every rendering - allow set and live health are the engine's", () => {
-    render(<LadderWhatIf providers={PROVIDERS} models={MODELS} />);
-    const caveat = screen.getByTestId("whatif-honesty");
+  it("labels itself the mirror, and the caveat says the endpoint is not served here", async () => {
+    renderPanel();
+    expect(await screen.findByTestId("whatif-source-mirror")).toBeInTheDocument();
+    const caveat = await screen.findByTestId("whatif-honesty");
+    expect(caveat.textContent).toContain("does not serve the explain endpoint");
     expect(caveat.textContent).toContain("allow set");
     expect(caveat.textContent).toContain("live breaker state");
     expect(caveat.textContent).toMatch(/tier rungs \(3-5\) are not mirrored/);
+    expect(screen.queryByTestId("whatif-source-engine")).toBeNull();
   });
 
   it("exhaustion under the hypothesis is loud", async () => {
-    render(<LadderWhatIf providers={PROVIDERS} models={MODELS} />);
+    renderPanel();
     await userEvent.selectOptions(screen.getByTestId("whatif-model"), "gpt-4o");
     for (const p of ["openai", "azure", "anthropic"]) {
       await userEvent.click(screen.getByTestId(`whatif-provider-${p}`));
     }
-    expect(screen.getByTestId("whatif-exhausted")).toBeInTheDocument();
+    expect(await screen.findByTestId("whatif-exhausted")).toBeInTheDocument();
   });
 });

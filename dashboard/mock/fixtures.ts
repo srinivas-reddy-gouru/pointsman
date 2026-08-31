@@ -216,8 +216,9 @@ const model = (over: Record<string, unknown>) => ({
 
 export const MODELS = [
   // One declared, the rest undeclared - so the "undeclared" column reads at a glance.
-  model({ model_id: "gpt-4o", cache_read_per1k: 0.0005, cache_write_per1k: 0.00625 }),
-  model({ model_id: "gpt-4o-mini", input_per1k: 0.0006, output_per1k: 0.0024 }),
+  model({ model_id: "gpt-4o", cache_read_per1k: 0.0005, cache_write_per1k: 0.00625,
+    family: "gpt-4", fallback_model: "gpt-4o-mini" }),
+  model({ model_id: "gpt-4o-mini", input_per1k: 0.0006, output_per1k: 0.0024, family: "gpt-4" }),
   model({ provider_name: "anthropic", model_id: "claude-sonnet-4-6", input_per1k: 0.003,
     output_per1k: 0.015, family: "claude" }),
   model({ provider_name: "anthropic", model_id: "claude-haiku-4-5", input_per1k: 0.0008,
