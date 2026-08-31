@@ -179,6 +179,16 @@ public class LimitRuleEngine {
         private Count() {
         }
 
+        /**
+         * Has one slot's reservation already settled this request? Refused, degrading, holding,
+         * or the store gave no verdict at all - each means the second call must not run and, if
+         * the FIRST call reserved anything, that it has to be given back.
+         */
+        private boolean decided() {
+            return wouldRefuse != null || pendingDegradeTo != null
+                    || pendingHoldMillis > 0 || storeErrored;
+        }
+
         /** True when a degrade rule crossed: nothing is reserved, and the caller re-enters the
          *  decision as {@link #degradeTo()} - through the SAME resolution (the allow-set is
          *  enforced there) and the same admission, with {@link #degradeRuleId()} spent. */
@@ -304,6 +314,9 @@ public class LimitRuleEngine {
         String scopeToken;
         boolean sessionScoped;
         Acquisition acquisition;
+        /** Counted by more than one tenant's traffic, so it lives on the fixed {platform} slot
+         *  and reserves in its own call (see {@link CounterSlot} and {@link #reserveOnce}). */
+        boolean supraTenant;
 
         Tracked(CounterKey ruleKey, Limit limit, String metric, String level,
                 java.util.UUID ruleId, String gateFlag, String degradeTo, long haltMillis) {
@@ -334,6 +347,8 @@ public class LimitRuleEngine {
         boolean sessionScoped;
         long reservedMicros;
         boolean reserved;
+        /** The Tracked pair's mirror - see there. */
+        boolean supraTenant;
 
         TrackedCost(String ruleKey, dev.pointsman.gateway.core.limit.CalendarBucket bucket,
                     String level, long budgetMicros, java.util.UUID ruleId, String gateFlag,
@@ -635,8 +650,133 @@ public class LimitRuleEngine {
     /** ONE script over every counter the request touches: all reserved (with the tightest
      *  remaining per metric returned), or none - refused with the counter that ran out named,
      *  or WAITING with a throttle's derived time-to-room pending. */
+    /**
+     * THE RESERVE, IN AT MOST TWO CALLS - one per slot, because a multi-key EVAL cannot span
+     * slots under Redis Cluster.
+     *
+     * <h2>Why two, and only two</h2>
+     * {@link CounterSlot} tags a counter by whether it is shared across tenants, which puts every
+     * counter of a request on one of exactly two slots: the requesting tenant's, and the fixed
+     * platform slot. So the split is not per scope (measured at 2.38x the latency, and rejected)
+     * but per SLOT, and the second call exists only when a deployment configures a supra-tenant
+     * ceiling - which none does by default, since globalRpm, globalTpm and globalBudgetMicros are
+     * all null unless set. A deployment that configures none pays exactly what it paid before.
+     *
+     * <h2>The platform call goes FIRST, deliberately</h2>
+     * Ordering decides who absorbs the cost of losing atomicity ACROSS the two calls, and the
+     * answer is not symmetric. It buys nothing on the ceiling-refusal path: the single script was
+     * already all-or-nothing, so a ceiling refusal has never moved a tenant counter, and an
+     * operator sees exactly what they saw before. What ordering decides is where the NEW gap
+     * lands - the one call succeeding and the other refusing - and platform-first puts it on the
+     * ceiling, which is a deployment-wide safety net, refundable, and nobody's contract.
+     * Tenant-first would put it on the customer's contracted limit, which is the one number a
+     * tenant can see and dispute.
+     *
+     * <h2>What the ordering costs, and what is released</h2>
+     * The remaining gap is a platform reservation followed by a TENANT refusal. Left alone, the
+     * ceiling would count traffic that never proceeded - and since tenant refusals are the common
+     * refusal, a rate-limited tenant would burn the deployment's global ceiling with requests it
+     * never made. So the platform reservation is RELEASED on that path, through the same capped
+     * refund the strategies already expose. The release is best-effort by construction; a lost one
+     * leaves a rate ceiling counting high for at most its window (all TTL'd within a minute) and a
+     * cost ceiling high until its calendar period rolls, which is why the release runs inside the
+     * engine's own catch rather than on a caller.
+     *
+     * <p>The TIGHTEST-REMAINING fold moves out of the script for the same reason: each call
+     * reports the tightest of the counters IT saw, so the header's number is now the minimum
+     * across both calls rather than a single script's answer.
+     */
     private void reserveOnce(RedisScriptExecutor executor, Count count) {
         int n = count.requests.size() + count.tokens.size() + count.costs.size();
+        if (n == 0) {
+            return;
+        }
+        List<Tracked> platformReq = new ArrayList<>(2);
+        List<Tracked> platformTok = new ArrayList<>(2);
+        List<TrackedCost> platformCost = new ArrayList<>(2);
+        List<Tracked> tenantReq = new ArrayList<>(4);
+        List<Tracked> tenantTok = new ArrayList<>(4);
+        List<TrackedCost> tenantCost = new ArrayList<>(4);
+        for (Tracked t : count.requests) {
+            (t.supraTenant ? platformReq : tenantReq).add(t);
+        }
+        for (Tracked t : count.tokens) {
+            (t.supraTenant ? platformTok : tenantTok).add(t);
+        }
+        for (TrackedCost c : count.costs) {
+            (c.supraTenant ? platformCost : tenantCost).add(c);
+        }
+        boolean twoSlots = !(platformReq.isEmpty() && platformTok.isEmpty() && platformCost.isEmpty())
+                && !(tenantReq.isEmpty() && tenantTok.isEmpty() && tenantCost.isEmpty());
+        if (!twoSlots) {
+            // One slot: the shipped shape. Identical to the single call this always made.
+            reserveGroup(executor, count, count.requests, count.tokens, count.costs, false);
+            return;
+        }
+        // The ceiling decides first, on its own slot. A refusal here has moved no tenant counter.
+        reserveGroup(executor, count, platformReq, platformTok, platformCost, true);
+        if (count.decided()) {
+            return;
+        }
+        long[] ceiling = {count.rpmRemaining, count.tpmRemaining, count.budgetRemainingMicros};
+        reserveGroup(executor, count, tenantReq, tenantTok, tenantCost, false);
+        if (count.decided()) {
+            releaseReserved(executor, platformReq, platformTok, platformCost);
+            return;
+        }
+        // The fold the script used to do: the header reports the tightest counter of EITHER call.
+        count.rpmRemaining = Math.min(count.rpmRemaining, ceiling[0]);
+        count.tpmRemaining = Math.min(count.tpmRemaining, ceiling[1]);
+        count.budgetRemainingMicros = Math.min(count.budgetRemainingMicros, ceiling[2]);
+    }
+
+    /**
+     * Undo a reservation the OTHER call then refused. Requests give back through the token
+     * bucket's capped refund (never a bare DECR - the cap is what stops a refund inventing room),
+     * tokens reconcile to zero, and cost gives back exactly what it reserved.
+     */
+    private void releaseReserved(RedisScriptExecutor executor, List<Tracked> requests,
+                                 List<Tracked> tokens, List<TrackedCost> costs) {
+        try {
+            RateLimitStrategy tokenBucket = tokenBucket();
+            if (tokenBucket != null) {
+                for (Tracked t : requests) {
+                    if (t.acquisition != null) {
+                        tokenBucket.release(t.acquisition);
+                    }
+                }
+                for (Tracked t : tokens) {
+                    if (t.acquisition != null) {
+                        tokenBucket.adjust(t.acquisition, 0);
+                    }
+                }
+            }
+            for (TrackedCost c : costs) {
+                if (c.reserved && c.reservedMicros != 0) {
+                    touchCost(executor, c, -c.reservedMicros);
+                    c.reserved = false;
+                }
+            }
+        } catch (Throwable t) {
+            meters.counter(ERRORS, "stage", "release-ceiling").increment();
+        }
+    }
+
+    /**
+     * ONE slot's reservation - the whole verdict vocabulary, unchanged, over the counters handed
+     * to it. Called once for a single-slot request and twice when a ceiling is configured, so
+     * there is one implementation of admission rather than a cluster variant of it.
+     *
+     * @param keepRequestAcquisitions whether an admitted reservation should record the REQUEST
+     *                     acquisitions so they can be given back. Only the platform call needs
+     *                     them, because it is the only call something can refuse AFTER. The
+     *                     single-slot path does not record them, which is exactly what it did
+     *                     before this split existed.
+     */
+    private void reserveGroup(RedisScriptExecutor executor, Count count,
+                              List<Tracked> requestsIn, List<Tracked> tokensIn,
+                              List<TrackedCost> costsIn, boolean keepRequestAcquisitions) {
+        int n = requestsIn.size() + tokensIn.size() + costsIn.size();
         if (n == 0) {
             return;
         }
@@ -649,13 +789,13 @@ public class LimitRuleEngine {
         List<Object> entries = new ArrayList<>(n);   // key-ordered Tracked/TrackedCost, for warn reporting
         List<String> args = new ArrayList<>(1 + n * 7);
         args.add(Long.toString(now));
-        for (Tracked t : count.requests) {
+        for (Tracked t : requestsIn) {
             addTokenBucketEntry(keys, labels, entries, args, t, 1);
         }
-        for (Tracked t : count.tokens) {
+        for (Tracked t : tokensIn) {
             addTokenBucketEntry(keys, labels, entries, args, t, estimatedTokens);
         }
-        for (TrackedCost c : count.costs) {
+        for (TrackedCost c : costsIn) {
             keys.add(c.ruleKey);
             labels.add("budget:" + c.level);
             entries.add(c);
@@ -743,11 +883,20 @@ public class LimitRuleEngine {
             count.pendingHoldEntry = entries.get(result.get(5).intValue() - 1);
             return;
         }
-        for (Tracked t : count.tokens) {
+        for (Tracked t : tokensIn) {
             t.acquisition = Acquisition.acquired(
                     List.of(TokenBucketStrategy.bucketKey(t.ruleKey)), estimatedTokens, t.limit.count(), 0);
         }
-        for (TrackedCost c : count.costs) {
+        // The request acquisitions exist ONLY so a platform reservation can be given back when
+        // the tenant call then refuses. The tenant call never needs them - nothing runs after it
+        // that could refuse - so it does not pay for them.
+        if (keepRequestAcquisitions) {
+            for (Tracked t : requestsIn) {
+                t.acquisition = Acquisition.acquired(
+                        List.of(TokenBucketStrategy.bucketKey(t.ruleKey)), 1, t.limit.count(), 0);
+            }
+        }
+        for (TrackedCost c : costsIn) {
             c.reservedMicros = costMicros;
             c.reserved = true;
         }
@@ -837,6 +986,7 @@ public class LimitRuleEngine {
         tracked.scopeToken = counter.identity().countByResolved()
                 .get(dev.pointsman.gateway.core.limit.LimitAttribute.SCOPE);
         tracked.sessionScoped = identityMentionsSession(counter);
+        tracked.supraTenant = CounterSlot.isSupraTenant(counter.ruleScopeId());
         return tracked;
     }
 
@@ -935,6 +1085,7 @@ public class LimitRuleEngine {
         tracked.scopeToken = counter.identity().countByResolved()
                 .get(dev.pointsman.gateway.core.limit.LimitAttribute.SCOPE);
         tracked.sessionScoped = identityMentionsSession(counter);
+        tracked.supraTenant = CounterSlot.isSupraTenant(counter.ruleScopeId());
         return tracked;
     }
 
