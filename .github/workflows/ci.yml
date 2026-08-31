@@ -84,6 +84,13 @@ jobs:
       - name: Type check
         run: npm run type-check
 
+      # `lint` was declared in package.json and never run anywhere, so it drifted into failing:
+      # two files exported a constant beside a component, which breaks Fast Refresh for everything
+      # in them. Neither was noticed because nothing checked. A script that is declared but unrun
+      # is worse than one that does not exist - it reads as a guarantee while enforcing nothing.
+      - name: Lint
+        run: npm run lint
+
       # The suite existed and nothing ran it. When routing_patterns was retired from the backend,
       # three test files still constructed the field; tsc -b type-checks them inside `npm run
       # build`, so the dashboard image build broke and stayed broken for three days while the

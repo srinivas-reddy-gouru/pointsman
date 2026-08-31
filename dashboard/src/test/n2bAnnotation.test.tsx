@@ -11,12 +11,13 @@
  *    ("N entries narrow capability — review before applying"); the gate is ABSENT when nothing
  *    narrows. Mutation: drop the gate → red.
  */
+import { formatNarrowing } from "@/lib/narrowing";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { formatNarrowing, NarrowingChip } from "@/components/registry/NarrowingChip";
+import { NarrowingChip } from "@/components/registry/NarrowingChip";
 import type { Model } from "@/lib/registry";
 
 // ── the formatter (pure) ───────────────────────────────────────────────────────────
