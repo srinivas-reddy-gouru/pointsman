@@ -275,8 +275,18 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
     }
 
     private String costRuleKey(LimitWindow window) {
-        return LimitRuleEngine.KEY_PREFIX + Derivation.limitRuleId("org", "budget", orgId)
-                + ":" + dev.pointsman.gateway.core.limit.CalendarBucket.of(window, MID_MONTH).id();
+        return orgRuleKey(orgId, Derivation.limitRuleId("org", "budget", orgId)
+                + ":" + dev.pointsman.gateway.core.limit.CalendarBucket.of(window, MID_MONTH).id());
+    }
+
+    /**
+     * The production key of a rule attached at an ORG scope. The tag is the org itself, because an
+     * org is the TENANT node of every path through it - so every counter this test reads shares
+     * one slot, which is the property the cluster route rests on.
+     */
+    private static String orgRuleKey(UUID org, Object ruleIdOrSuffix) {
+        return CounterSlot.tagged(Derivation.orgScopeId(org).toString(),
+                LimitRuleEngine.KEY_PREFIX + ruleIdOrSuffix);
     }
 
     private long used(String bucketKeyScope, long capacity) {
@@ -313,9 +323,9 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
             count.reconcile(700, null);              // the truth is LARGER than the estimate
         }
 
-        assertThat(used(LimitRuleEngine.KEY_PREFIX + Derivation.limitRuleId("org", "rpm", orgId), 100))
+        assertThat(used(orgRuleKey(orgId, Derivation.limitRuleId("org", "rpm", orgId)), 100))
                 .as("requests: 3 attempts").isEqualTo(3);
-        assertThat(used(LimitRuleEngine.KEY_PREFIX + Derivation.limitRuleId("org", "tpm", orgId), 10_000))
+        assertThat(used(orgRuleKey(orgId, Derivation.limitRuleId("org", "tpm", orgId)), 10_000))
                 .as("tokens: 3 x 700 AFTER reconciliation - the reserved 500 replaced by the truth")
                 .isEqualTo(2_100);
     }
@@ -335,8 +345,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         assertThat(count.wouldRefuse())
                 .as("the operation says WHICH counter ran out")
                 .isEqualTo("tpm:org");
-        assertThat(usedOrAbsent(LimitRuleEngine.KEY_PREFIX
-                + Derivation.limitRuleId("org", "rpm", orgId), 100))
+        assertThat(usedOrAbsent(orgRuleKey(orgId, Derivation.limitRuleId("org", "rpm", orgId)), 100))
                 .as("the request counter was never touched - not even created")
                 .isEqualTo(-1);
         assertThat(plainValue(costRuleKey(calendarWindow(LimitWindow.Unit.DAY, null))))
@@ -373,11 +382,9 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
             });
 
             assertThat(reservedCount).as("round %d: exactly one reserves", round).isEqualTo(1);
-            assertThat(used(LimitRuleEngine.KEY_PREFIX
-                    + Derivation.limitRuleId("org", "tpm", org), 500))
+            assertThat(used(orgRuleKey(org, Derivation.limitRuleId("org", "tpm", org)), 500))
                     .as("round %d: the token counter holds ONE reservation", round).isEqualTo(400);
-            assertThat(used(LimitRuleEngine.KEY_PREFIX
-                    + Derivation.limitRuleId("org", "rpm", org), 100))
+            assertThat(used(orgRuleKey(org, Derivation.limitRuleId("org", "rpm", org)), 100))
                     .as("round %d: the loser burned NO request - all or nothing under the race", round)
                     .isEqualTo(1);
             assertThat(refused[0] == null ? refused[1] : refused[0])
@@ -528,11 +535,11 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
                 .isEqualTo("rpm:org");
 
         // BOTH counters counted the two admitted requests - the rules stacked, neither replaced
-        assertThat(used(LimitRuleEngine.KEY_PREFIX + Derivation.limitRuleId("org", "rpm", orgId), 100))
+        assertThat(used(orgRuleKey(orgId, Derivation.limitRuleId("org", "rpm", orgId)), 100))
                 .as("the general counter counted every attempt to the model too").isEqualTo(2);
         // and traffic to another model still draws the general cap only
         assertThat(engine.attempt(bundle, orgPath, 0, null, "m-cheap").wouldRefuse()).isNull();
-        assertThat(used(LimitRuleEngine.KEY_PREFIX + Derivation.limitRuleId("org", "rpm", orgId), 100))
+        assertThat(used(orgRuleKey(orgId, Derivation.limitRuleId("org", "rpm", orgId)), 100))
                 .isEqualTo(3);
     }
 
@@ -566,8 +573,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
                 .isEqualTo("rpm:user");
 
         // the partition is REAL in the store: one key per person under ONE rule id
-        String ruleKey = LimitRuleEngine.KEY_PREFIX
-                + UUID.nameUUIDFromBytes(("per-person-" + orgId).getBytes());
+        String ruleKey = orgRuleKey(orgId, UUID.nameUUIDFromBytes(("per-person-" + orgId).getBytes()));
         assertThat(usedQualified(ruleKey, "principal=" + personA, 2)).isEqualTo(2);
         assertThat(usedQualified(ruleKey, "principal=" + personB, 2)).isEqualTo(1);
         assertThat(usedQualified(ruleKey, "principal=" + latecomer, 2)).isEqualTo(2);
@@ -597,10 +603,8 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         // COMPOSED, not stacked: the person's spend lives on ONE counter - the tighter rule's -
         // and the wider rule's key was never created. The mutation adding scope to the count-by
         // makes the resolved values differ, stacks them, and must redden this.
-        String healthKey = LimitRuleEngine.KEY_PREFIX
-                + UUID.nameUUIDFromBytes(("health-per-person-" + orgId).getBytes());
-        String appleKey = LimitRuleEngine.KEY_PREFIX
-                + UUID.nameUUIDFromBytes(("apple-per-person-" + orgId).getBytes());
+        String healthKey = orgRuleKey(orgId, UUID.nameUUIDFromBytes(("health-per-person-" + orgId).getBytes()));
+        String appleKey = orgRuleKey(orgId, UUID.nameUUIDFromBytes(("apple-per-person-" + orgId).getBytes()));
         assertThat(usedQualified(healthKey, "principal=" + person, 2))
                 .as("one counter, the tighter rule's").isEqualTo(2);
         assertThat(usedQualified(appleKey, "principal=" + person, 5))
@@ -636,10 +640,9 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
                 .isEqualTo("rpm:org");
 
         // BOTH counted the four admitted requests - the warn counter past its number, truthfully
-        assertThat(used(LimitRuleEngine.KEY_PREFIX + Derivation.limitRuleId("org", "rpm", orgId), 4))
+        assertThat(used(orgRuleKey(orgId, Derivation.limitRuleId("org", "rpm", orgId)), 4))
                 .isEqualTo(4);
-        assertThat(used(LimitRuleEngine.KEY_PREFIX
-                + UUID.nameUUIDFromBytes(("warn-rule-" + orgId).getBytes()), 2))
+        assertThat(used(orgRuleKey(orgId, UUID.nameUUIDFromBytes(("warn-rule-" + orgId).getBytes())), 2))
                 .as("the warn counter kept counting past 2").isEqualTo(4);
     }
 
@@ -769,7 +772,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
 
         // ALL-OR-NOTHING ACROSS THE WAIT: the first (waiting) attempt applied nothing, so the
         // block counter holds exactly three reservations - a first-attempt reserve would show 40
-        assertThat(used(LimitRuleEngine.KEY_PREFIX + Derivation.limitRuleId("org", "tpm", orgId), 1_000))
+        assertThat(used(orgRuleKey(orgId, Derivation.limitRuleId("org", "tpm", orgId)), 1_000))
                 .isEqualTo(30);
     }
 
@@ -780,7 +783,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         when(snapshot.rulesAt(orgScope)).thenReturn(List.of(rule));
         LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
         IdentityBundle bundle = bundle(100, 10_000);
-        String key = LimitRuleEngine.KEY_PREFIX + rule.id();
+        String key = orgRuleKey(orgId, rule.id());
 
         assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
         assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();

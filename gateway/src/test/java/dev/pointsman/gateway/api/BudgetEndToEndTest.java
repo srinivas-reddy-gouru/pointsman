@@ -370,7 +370,10 @@ class BudgetEndToEndTest {
                 new org.springframework.data.redis.core.StringRedisTemplate(f);
         t.afterPropertiesSet();
         long total = 0;
-        for (String k : t.keys("limitrule:" + ruleId + "*")) {
+        // The leading "*" spans the hash tag. Counter keys carry a "{tag}:" prefix so one reserve
+        // call's keys share a Cluster slot, and the tag is not this assertion's business - what is
+        // asserted is that the ledger reproduces whatever counters exist, whatever they are named.
+        for (String k : t.keys("*limitrule:" + ruleId + "*")) {
             String v = t.opsForValue().get(k);          // null for a hash-typed key
             if (v != null) {
                 try {

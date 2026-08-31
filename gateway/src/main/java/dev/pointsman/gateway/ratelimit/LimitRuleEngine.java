@@ -414,15 +414,16 @@ public class LimitRuleEngine {
                     return count;
                 }
             }
+            java.util.UUID tagNode = CounterSlot.tenantTagNode(path);
             for (LimitCounter counter : resolveFor(bundle, path, resolvedModel, sessionId)) {
                 if (counter.identity().amount() == LimitAmount.COST) {
-                    TrackedCost cost = trackCost(counter, bundle, spentDegradeRule);
+                    TrackedCost cost = trackCost(counter, bundle, spentDegradeRule, tagNode);
                     if (cost != null && estimatedCost != null) {
                         count.costs.add(cost);
                     }
                     continue;
                 }
-                Tracked tracked = track(counter, bundle, spentDegradeRule);
+                Tracked tracked = track(counter, bundle, spentDegradeRule, tagNode);
                 if (tracked == null) {
                     continue;   // an unmappable slot
                 }
@@ -486,18 +487,19 @@ public class LimitRuleEngine {
             // or count_by session on a model-keyed rule, resolves in neither moment without it:
             // admission had the session but no model, this gate had the model but no session).
             // The session HALT check stays admission's alone - never redone here.
+            java.util.UUID tagNode = CounterSlot.tenantTagNode(path);
             for (LimitCounter counter : resolveFor(bundle, path, model, sessionId)) {
                 if (!touchesModel(counter)) {
                     continue;   // resolved and reserved at admission - never twice
                 }
                 if (counter.identity().amount() == LimitAmount.COST) {
-                    TrackedCost cost = trackCost(counter, bundle, null);
+                    TrackedCost cost = trackCost(counter, bundle, null, tagNode);
                     if (cost != null && estimatedCost != null) {
                         count.costs.add(cost);
                     }
                     continue;
                 }
-                Tracked tracked = track(counter, bundle, null);
+                Tracked tracked = track(counter, bundle, null, tagNode);
                 if (tracked == null) {
                     continue;
                 }
@@ -811,7 +813,8 @@ public class LimitRuleEngine {
                 snapshot::rulesAt, appended);
     }
 
-    private Tracked track(LimitCounter counter, IdentityBundle bundle, java.util.UUID spent) {
+    private Tracked track(LimitCounter counter, IdentityBundle bundle, java.util.UUID spent,
+                          java.util.UUID tagNode) {
         LimitAmount amount = counter.identity().amount();
         if (amount != LimitAmount.REQUESTS && amount != LimitAmount.TOKENS) {
             return null;
@@ -824,7 +827,9 @@ public class LimitRuleEngine {
         long windowMillis = "rpm".equals(metric)
                 ? props.getRpmWindowMillis() : props.getTpmWindowMillis();
         Tracked tracked = new Tracked(
-                new CounterKey(KEY_PREFIX + counter.ruleId(),
+                new CounterKey(CounterSlot.tagged(
+                                CounterSlot.tagFor(counter.ruleScopeId(), tagNode),
+                                KEY_PREFIX + counter.ruleId()),
                         qualifierOf(counter.identity().countByResolved()), CounterKey.UNQUALIFIED),
                 new Limit(counter.budget().longValue(), windowMillis),
                 metric, level, counter.ruleId(), gateFlagOf(counter, spent), counter.degradeTo(),
@@ -908,7 +913,8 @@ public class LimitRuleEngine {
     }
 
     /** A COST rule joins only with a CALENDAR window - the only kind projected or synthesized. */
-    private TrackedCost trackCost(LimitCounter counter, IdentityBundle bundle, java.util.UUID spent) {
+    private TrackedCost trackCost(LimitCounter counter, IdentityBundle bundle, java.util.UUID spent,
+                                  java.util.UUID tagNode) {
         dev.pointsman.gateway.core.limit.LimitWindow window = counter.identity().window();
         if (window.kind() != dev.pointsman.gateway.core.limit.LimitWindow.Kind.CALENDAR) {
             return null;
@@ -922,7 +928,8 @@ public class LimitRuleEngine {
         String qualifier = qualifierOf(counter.identity().countByResolved());
         String qualifierSegment = CounterKey.UNQUALIFIED.equals(qualifier) ? "" : ":" + qualifier;
         TrackedCost tracked = new TrackedCost(
-                KEY_PREFIX + counter.ruleId() + qualifierSegment + ":" + bucket.id(),
+                CounterSlot.tagged(CounterSlot.tagFor(counter.ruleScopeId(), tagNode),
+                        KEY_PREFIX + counter.ruleId() + qualifierSegment + ":" + bucket.id()),
                 bucket, level, toMicros(counter.budget()), counter.ruleId(),
                 gateFlagOf(counter, spent), counter.degradeTo(), haltMillisOf(counter));
         tracked.scopeToken = counter.identity().countByResolved()

@@ -25,6 +25,14 @@ import java.util.UUID;
  * @param degradeTo the winning DEGRADE rule's named target (null for every other action);
  *                  where identical-identity degrade rules compose, the tighter rule's target
  *                  rides with its budget - wholesale, one rule one decision
+ * @param ruleScopeId the winning rule's OWN scope - what decides whether this counter is shared
+ *                  across tenants, and therefore which Redis Cluster slot it may live on. It is
+ *                  the rule's scope rather than the request's: a rule attached above the tenant
+ *                  wall is counted by every tenant's traffic, and a key tagged by the requesting
+ *                  tenant would split it into one counter per tenant - a ceiling that silently
+ *                  multiplies by tenant count. Rides with the tighter budget on composition,
+ *                  exactly like {@code ruleId}, so the tag and the key that carries it always
+ *                  come from the same rule.
  */
 public record LimitCounter(CounterIdentity identity,
                            BigDecimal budget,
@@ -32,7 +40,8 @@ public record LimitCounter(CounterIdentity identity,
                            LimitAttribute actionAppliesTo,
                            Duration actionDuration,
                            UUID ruleId,
-                           String degradeTo) {
+                           String degradeTo,
+                           UUID ruleScopeId) {
 
     public LimitCounter {
         Objects.requireNonNull(identity, "identity");
@@ -40,5 +49,6 @@ public record LimitCounter(CounterIdentity identity,
         Objects.requireNonNull(action, "action");
         Objects.requireNonNull(actionAppliesTo, "actionAppliesTo");
         Objects.requireNonNull(ruleId, "ruleId");
+        Objects.requireNonNull(ruleScopeId, "ruleScopeId");
     }
 }

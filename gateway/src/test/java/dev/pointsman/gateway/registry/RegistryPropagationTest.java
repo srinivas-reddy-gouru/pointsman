@@ -150,6 +150,11 @@ class RegistryPropagationTest {
         });
 
         awaitPrice(registryB, "0.000999");                                 // pushed, not restarted/expired
+        // A hears the same publish on its OWN listener, and the version assertion below reads A.
+        // Waiting only on B left that read racing the reload: B could be current while A was still
+        // on version 1, which reddened this test roughly one run in four for reasons that had
+        // nothing to do with propagation.
+        awaitPrice(registryA, "0.000999");
         assertThat(published.get()).isEqualTo(1);
 
         // Version convergence is a dashboard fact: both instances on the SAME DB version, neither
