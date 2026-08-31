@@ -55,6 +55,8 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Providers", path: "/connect/providers", visible: isGlobalAdmin },
       { label: "Models", path: "/connect/models", visible: isGlobalAdmin },
       { label: "Model catalog", path: "/connect/catalog" },
+      // A real call needs a key the caller pastes, not a role - so this is not admin-gated either.
+      { label: "Playground", path: "/connect/playground" },
       { label: "API keys", path: "/connect/keys" },
       // C2: the import wizard — both endpoints are ADMIN-gated server-side (D1 cosmetic)
       { label: "Import", path: "/connect/import", visible: isGlobalAdmin },

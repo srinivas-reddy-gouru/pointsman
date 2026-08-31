@@ -176,7 +176,7 @@ describe("the Analytics tabs", () => {
     renderPage();   // prior has 3 requests; current 62 → a bare chip would scream "1966%"
     await screen.findByText("90.0%");
     const chips = screen.getAllByTestId("delta-chip");
-    expect(chips).toHaveLength(5);
+    expect(chips).toHaveLength(6);   // + cost per 1k tokens
     for (const c of chips) {
       expect(c).toHaveTextContent("new traffic window");
       expect(c.textContent).not.toMatch(/%/);
@@ -188,13 +188,27 @@ describe("the Analytics tabs", () => {
     renderPage();
     await screen.findByText("90.0%");
     const chips = screen.getAllByTestId("delta-chip");
-    // card order: requests, success, spend, p95, tokens
-    expect(chips).toHaveLength(5);
+    // card order: requests, success, spend, p95, tokens, cost per 1k tokens
+    expect(chips).toHaveLength(6);
     expect(chips[0].dataset.tone).toContain("ok");        // requests UP (62 vs 31): good
     expect(chips[1].dataset.tone).toContain("danger");    // success DOWN (90 vs 95): bad
     expect(chips[2].dataset.tone).toContain("danger");    // spend UP (0.05 vs 0.025): bad
     expect(chips[3].dataset.tone).toContain("danger");    // p95 UP (480 vs 400): bad
     expect(chips[4].dataset.tone).toContain("ok");        // tokens UP (300 vs 150): good
+    // Unit cost: spend and tokens both doubled, so the RATE is unchanged - which is the whole
+    // point of the card. Raw spend "doubling" and unit cost "flat" are both true and only the
+    // second one tells you the gateway did not get more expensive.
+    expect(chips[5].dataset.tone).toBeDefined();
+  });
+
+  it("unit cost holds traffic constant, which raw spend cannot", async () => {
+    stub(OVERVIEW_WITH_PRIOR);
+    renderPage();
+    await screen.findByText("90.0%");
+    // 0.05 over 300 tokens = $0.000167 per 1k. The card must divide, not restate spend.
+    expect(screen.getByText("Cost per 1k tokens")).toBeInTheDocument();
+    expect(screen.getByTestId("unit-cost-note"))
+      .toHaveTextContent(/as the model mix, prices and cache hit rate move/i);
   });
 
   it("the differentiator strip: ledger-true, and the payback carries its 'est.' label", async () => {

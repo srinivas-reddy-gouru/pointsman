@@ -59,6 +59,24 @@ export function mockApi(): Plugin {
         // The data-plane catalog. With an Authorization header the real gateway narrows this to
         // that key's allowed set; the mock narrows a token ending in "-narrow" so the two readings
         // can both be seen without a running gateway.
+        if (url === "/v1/chat/completions" && req.method === "POST") {
+          res.setHeader("X-Requested-Model", "chat-balanced");
+          res.setHeader("X-Resolved-Model", "gpt-4o-mini");
+          res.setHeader("X-Model-Resolution", "group chat-balanced");
+          res.setHeader("X-Served-Provider", "openai");
+          res.setHeader("X-Route-Mode", "weighted-random");
+          res.setHeader("X-Cache", "MISS");
+          res.setHeader("X-Provider-Model", "gpt-4o-mini-2026-07-18");
+          res.setHeader("X-Trace-Id", "trace-" + Math.random().toString(36).slice(2, 14));
+          return send({
+            id: "chatcmpl-mock", object: "chat.completion", model: "gpt-4o-mini",
+            choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant",
+              content: "A gateway sits between your code and the model providers, so routing, "
+                + "limits and logging live in one place instead of in every service." } }],
+            usage: { prompt_tokens: 18, completion_tokens: 27, total_tokens: 45 },
+          });
+        }
+
         if (url === "/v1/models") {
           const auth = req.headers.authorization ?? "";
           return send(auth.trim().endsWith("-narrow") ? F.CATALOG_NARROWED : F.CATALOG);

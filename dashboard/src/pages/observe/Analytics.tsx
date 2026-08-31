@@ -275,8 +275,10 @@ function OverviewTab({ orgId, window }: { orgId: string; window: AnalyticsWindow
 
   return (
     <div className="grid grid-cols-4 gap-4 lg:grid-cols-8 xl:grid-cols-12">
-      {/* ── the KPI strip: ONE anatomy × 5, requests as the wide hero ── */}
-      <KpiCard hero label="Requests" value={compactNumber(t.requests)} title={fullNumber(t.requests)}
+      {/* ── the KPI strip: ONE anatomy x 6, evenly divided across the 12-column row.
+           Requests lost its hero span when unit cost joined - five cards divided a
+           12-column row only because one was double-width. ── */}
+      <KpiCard label="Requests" value={compactNumber(t.requests)} title={fullNumber(t.requests)}
         chip={<DeltaChip current={t.requests} prior={p?.requests} priorRequests={pReq} direction="up-good" windowLabel={wl} />}
         sparkValues={vals((b) => b.requests)} sparkFill />
       <KpiCard label="Success"
@@ -295,6 +297,33 @@ function OverviewTab({ orgId, window }: { orgId: string; window: AnalyticsWindow
       <KpiCard label="Tokens" value={compactNumber(t.tokens)} title={fullNumber(t.tokens)}
         chip={<DeltaChip current={t.tokens} prior={p?.tokens} priorRequests={pReq} direction="up-good" windowLabel={wl} />}
         sparkValues={vals((b) => b.tokens)} />
+
+      {/*
+        UNIT COST - the one number spend cannot give you.
+        Spend rises with traffic, so a rising spend line says nothing about whether the gateway is
+        getting more or less expensive per unit of work. Cost per 1k tokens holds traffic constant
+        and moves only when the mix, the prices or the cache do - which is the thing a routing
+        change is supposed to affect.
+
+        Deliberately NOT "savings versus a baseline", which is the flashier KPI every competitor
+        markets. That requires knowing what the requests WOULD have cost on a model they never
+        touched, and Ruling E on Convergence already refuses exactly that counterfactual: the data
+        does not hold it. This is a measurement; that would be a claim.
+      */}
+      <KpiCard label="Cost per 1k tokens"
+        value={t.tokens === 0 ? "-" : fullUsd((Number(t.spend) / t.tokens) * 1000)}
+        title={t.tokens === 0 ? undefined
+          : `${fullUsd(Number(t.spend))} over ${fullNumber(t.tokens)} tokens`}
+        chip={p == null || p.tokens === 0 ? undefined : (
+          <DeltaChip current={(Number(t.spend) / Math.max(1, t.tokens)) * 1000}
+            prior={(Number(p.spend) / p.tokens) * 1000}
+            priorRequests={pReq} direction="up-bad" windowLabel={wl} />
+        )}
+        footnote={
+          <p data-testid="unit-cost-note" className="text-[11px] leading-snug text-ink-faint">
+            what the same work costs as the model mix, prices and cache hit rate move
+          </p>
+        } />
 
       {/* ── the signature: one quiet ledger-true sentence ── */}
       <DifferentiatorStrip totals={t} cache={cacheQ.data} modelCount={groupQ.data?.length ?? null} />
