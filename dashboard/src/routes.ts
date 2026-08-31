@@ -37,6 +37,7 @@ import GuardrailHealth from "@/pages/observe/GuardrailHealth";
 import AdminHierarchyHome from "@/pages/admin/hierarchy/AdminHierarchyHome";
 import ScopeTree from "@/pages/admin/hierarchy/ScopeTree";
 import OnboardPeople from "@/pages/admin/OnboardPeople";
+import OrgSetup from "@/pages/admin/OrgSetup";
 
 export const PAGES: Record<string, React.ComponentType> = {
   "/connect/providers": Providers,
@@ -63,4 +64,5 @@ export const PAGES: Record<string, React.ComponentType> = {
   "/admin-area": AdminHierarchyHome,
   "/admin-area/scopes": ScopeTree,
   "/admin-area/onboard": OnboardPeople,
+  "/admin-area/setup": OrgSetup,
 };

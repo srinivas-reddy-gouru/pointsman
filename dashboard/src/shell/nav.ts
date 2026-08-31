@@ -129,6 +129,10 @@ export const NAV_SECTIONS: NavSection[] = [
       // that would 403 on its first write.
       { label: "Onboard people", path: "/admin-area/onboard",
         visible: (me) => me.role === "ADMIN" },
+      // Same gate, same reason: POST /admin/organizations is ADMIN-at-root
+      // (AdminController.createOrganization), so anyone below it would 403 on the first node.
+      { label: "Set up an organization", path: "/admin-area/setup",
+        visible: (me) => me.role === "ADMIN" },
       // "Accounts" and "Audit log" return when their pages land (audit is captured on every mutation —
       // admin_audit_events — and awaits a reader). Dead nav items are lying controls (M-NAV-NO-DEAD-ITEMS).
     ],
