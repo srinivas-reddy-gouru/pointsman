@@ -4,6 +4,7 @@ import { LogOut } from "lucide-react";
 import { useAuth } from "@/auth/AuthContext";
 import { activeNavPath, visibleSections } from "@/shell/nav";
 import { Wordmark } from "@/shell/Wordmark";
+import { useTenantName } from "@/shell/useTenantName";
 import { AuroraHairline } from "@/components/AuroraWash";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -19,6 +20,8 @@ export default function AppShell() {
   const { me, logout } = useAuth();
   const { pathname } = useLocation();
   const navigate = useNavigate();
+  // Before the early return: hooks cannot be called conditionally, and the hook handles a null me.
+  const tenant = useTenantName();
 
   if (!me) return null; // router guards this; belt-and-braces
 
@@ -37,7 +40,7 @@ export default function AppShell() {
       {/* ── sidebar ── */}
       <aside className="flex w-60 shrink-0 flex-col border-r border-hairline bg-surface/60">
         <div className="px-5 pb-4 pt-5">
-          <Wordmark />
+          <Wordmark name={tenant.name} pending={tenant.pending} />
         </div>
 
         <nav aria-label="Primary" className="flex-1 space-y-6 overflow-y-auto px-3 pb-6">
