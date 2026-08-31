@@ -386,6 +386,9 @@ Start with whichever question you actually have.
   the guard that stops it doing that when it shouldn't.
 * [Operating notes](docs/operating-notes.md) - upgrades and one-time migrations. Check it
   before a version bump rather than after.
+* [Running more than one gateway](docs/multi-instance.md) - for every piece of state, whether
+  it is shared and correct across instances, per-instance by design, or single-instance by
+  invariant. Read before the second instance, not after two of them disagree.
 
 **Deciding whether to run it**
 

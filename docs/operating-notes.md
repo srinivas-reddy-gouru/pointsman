@@ -1,5 +1,9 @@
 # Operating notes
 
+> Running more than one gateway? Read [multi-instance.md](multi-instance.md) first - it states,
+> for every piece of state, whether it is shared and correct, per-instance by design, or
+> single-instance by invariant.
+
 ## Upgrading across the rename (one-time, breaking)
 
 **`docker compose down -v` before the first boot on this version.** The Postgres database, user
