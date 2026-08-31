@@ -566,3 +566,47 @@ export const TENANT_GUARDRAILS = [
     patterns_source: null,
   },
 ];
+
+/* ── the model catalog (GET /v1/models) ──────────────────────────────────────
+ * Shape from api/dto/ModelInfo: OpenAI's core fields plus the gateway's catalog extensions, with
+ * three object kinds - a concrete "model", a routed "model-group", and a deprecated alias carrying
+ * deprecated + alias_for.
+ */
+
+const modelEntry = (id: string, over: Record<string, unknown> = {}) => ({
+  id, object: "model", created: 1756000000, owned_by: "openai",
+  family: "gpt", tier: "balanced", cost_per_1k: 0.0006,
+  modality: ["TEXT"], context: 128000, params: ["TOOLS", "STREAMING"], tags: null,
+  aliases: null, ...over,
+});
+
+export const CATALOG = {
+  object: "list",
+  data: [
+    { id: "chat-balanced", object: "model-group", created: 1756000000 },
+    { id: "chat-quality", object: "model-group", created: 1756000000 },
+    modelEntry("gpt-4o", { cost_per_1k: 0.005, modality: ["TEXT", "IMAGE"],
+      params: ["TOOLS", "JSON_MODE", "STREAMING", "VISION"], tier: "quality" }),
+    modelEntry("gpt-4o-mini", { tier: "default" }),
+    modelEntry("claude-sonnet-4-6", { owned_by: "anthropic", family: "claude",
+      cost_per_1k: 0.003, context: 200000, tier: "quality",
+      params: ["TOOLS", "STREAMING", "REASONING"] }),
+    modelEntry("claude-haiku-4-5", { owned_by: "anthropic", family: "claude",
+      cost_per_1k: 0.0008, context: 200000, tier: "default",
+      aliases: ["claude-haiku"] }),
+    { id: "gpt4o", object: "model", created: 1756000000, deprecated: true, alias_for: "gpt-4o" },
+    { id: "claude-haiku", object: "model", created: 1756000000, deprecated: true,
+      alias_for: "claude-haiku-4-5" },
+  ],
+};
+
+/** What a restricted key sees: the allow-list has narrowed it, and the groups follow. */
+export const CATALOG_NARROWED = {
+  object: "list",
+  data: [
+    { id: "chat-balanced", object: "model-group", created: 1756000000 },
+    CATALOG.data.find((m) => m.id === "gpt-4o-mini"),
+    CATALOG.data.find((m) => m.id === "claude-haiku-4-5"),
+    CATALOG.data.find((m) => m.id === "claude-haiku"),
+  ].filter(Boolean),
+};

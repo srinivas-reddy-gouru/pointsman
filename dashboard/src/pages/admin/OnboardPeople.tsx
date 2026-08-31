@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle, BookOpen, Check, Copy, KeyRound, TriangleAlert, UserPlus, Wand2, X,
@@ -49,9 +49,7 @@ export default function OnboardPeople() {
   const [step, setStep] = useState<Step>("compose");
   const [text, setText] = useState("");
   const [role, setRole] = useState<AccountRole>("VIEWER");
-  const [orgId, setOrgIdRaw] = useState("");
-  const [orgTouched, setOrgTouched] = useState(false);
-  const setOrgId = (v: string) => { setOrgIdRaw(v); setOrgTouched(true); };
+  const [chosenOrg, setChosenOrg] = useState<string | null>(null);
   const [scopeId, setScopeId] = useState("");
   const [scopeRole, setScopeRole] = useState<GrantRole>("VIEWER");
   const [people, setPeople] = useState<DraftPerson[]>([]);
@@ -71,12 +69,11 @@ export default function OnboardPeople() {
     () => (orgsQ.data ?? []).map((o) => ({ id: o.id, name: o.name })),
     [orgsQ.data]);
 
-  // Preselect the first organisation. The old default - viewer with no organisation - is one of
-  // the shapes that derives NO access, so the page opened on a warning the reader had not caused
-  // and could not interpret. Only until they choose for themselves.
-  useEffect(() => {
-    if (!orgTouched && !orgId && orgList.length > 0) setOrgIdRaw(orgList[0].id);
-  }, [orgList, orgId, orgTouched]);
+  // The first organisation stands in until they choose. The old default - viewer with no
+  // organisation - is one of the shapes that derives NO access, so the page opened on a warning
+  // the reader had not caused and could not interpret. Derived rather than synced into state:
+  // null means "has not chosen", "" means "deliberately none".
+  const orgId = chosenOrg ?? orgList[0]?.id ?? "";
   const scopeList = useMemo(() => flattenScopes(treeQ.data), [treeQ.data]);
   const scopeName = (id: string) =>
     scopeList.find((s) => s.node.id === id)?.node.name ?? null;
@@ -149,7 +146,7 @@ export default function OnboardPeople() {
         <Compose
           text={text} setText={setText}
           role={role} setRole={setRole}
-          orgId={orgId} setOrgId={setOrgId}
+          orgId={orgId} setOrgId={setChosenOrg}
           scopeId={scopeId} setScopeId={setScopeId}
           scopeRole={scopeRole} setScopeRole={setScopeRole}
           orgList={orgList} scopeList={scopeList}

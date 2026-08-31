@@ -54,6 +54,7 @@ export const NAV_SECTIONS: NavSection[] = [
       // genuinely the caller's own.
       { label: "Providers", path: "/connect/providers", visible: isGlobalAdmin },
       { label: "Models", path: "/connect/models", visible: isGlobalAdmin },
+      { label: "Model catalog", path: "/connect/catalog" },
       { label: "API keys", path: "/connect/keys" },
       // C2: the import wizard — both endpoints are ADMIN-gated server-side (D1 cosmetic)
       { label: "Import", path: "/connect/import", visible: isGlobalAdmin },

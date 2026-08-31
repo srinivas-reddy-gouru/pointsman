@@ -55,6 +55,14 @@ export function mockApi(): Plugin {
         if (url === "/admin/observe/analytics/groupby") return send(F.ANALYTICS_GROUPBY);
         if (url === "/admin/observe/analytics/cache") return send(F.ANALYTICS_CACHE);
         if (url === "/admin/observe/analytics/errors") return send(F.ANALYTICS_ERRORS);
+
+        // The data-plane catalog. With an Authorization header the real gateway narrows this to
+        // that key's allowed set; the mock narrows a token ending in "-narrow" so the two readings
+        // can both be seen without a running gateway.
+        if (url === "/v1/models") {
+          const auth = req.headers.authorization ?? "";
+          return send(auth.trim().endsWith("-narrow") ? F.CATALOG_NARROWED : F.CATALOG);
+        }
         if (url === "/admin/ops/spend") return send(F.OPS_SPEND);
         if (url === "/admin/ops/guardrails/health") return send(F.GUARDRAIL_HEALTH);
         if (url === "/admin/control/guardrails/tenant") return send(F.TENANT_GUARDRAILS);

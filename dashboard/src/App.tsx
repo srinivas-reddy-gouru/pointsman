@@ -7,6 +7,7 @@ import PlaceholderPage from "@/shell/PlaceholderPage";
 import Login from "@/pages/Login";
 import Providers from "@/pages/connect/Providers";
 import Models from "@/pages/connect/Models";
+import ModelCatalog from "@/pages/connect/ModelCatalog";
 import Keys from "@/pages/connect/Keys";
 import Import from "@/pages/connect/Import";
 import ControlRouting from "@/pages/control/Routing";
@@ -36,6 +37,7 @@ import OnboardPeople from "@/pages/admin/OnboardPeople";
 export const PAGES: Record<string, React.ComponentType> = {
   "/connect/providers": Providers,
   "/connect/models": Models,
+  "/connect/catalog": ModelCatalog,
   "/connect/keys": Keys,
   "/connect/import": Import,
   "/control/routing": ControlRouting,
