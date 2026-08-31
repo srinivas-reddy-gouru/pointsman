@@ -1,0 +1,153 @@
+# Turn on outcome learning
+
+**What you get at the end:** a group name that starts as a fair contest between models and
+drifts, on its own, toward whichever one actually serves your traffic best - measured by
+latency, cost, and whatever your application reports back.
+
+Every command below was run against a live gateway while this page was written; the numbers
+shown are from that run.
+
+## What you are turning on
+
+With `weighted-random` you choose the split and the gateway obeys it forever. The bandit
+strategy inverts that: every response is scored, the scores update a per-model belief, and the
+next request is routed by sampling from those beliefs. Models that keep doing well get chosen
+more; models that keep timing out get chosen less; and a small exploration floor (5 percent by
+default) keeps every model in the game so a recovered model can win its way back.
+
+Three signals feed the score, and two of them cost you nothing: **latency** and **cost** are
+measured on every response automatically. The third - did the answer actually help - only your
+application knows, and there is an endpoint for telling the gateway. Learning works without it,
+on speed and price alone; it works better with it.
+
+## Prerequisites
+
+Two processes and one flag:
+
+```bash
+POINTSMAN_BANDIT_ENABLED=true
+```
+
+and the policy service (the learner) running - the compose stack starts it as
+`policy-service`. Run the learner **single-worker** (`WEB_CONCURRENCY=1`): its posteriors live
+in process memory, and two workers would each hold half the truth.
+
+## Define a bandit group
+
+Same mechanism as any [traffic split](split-traffic-between-models.md), different strategy:
+
+```bash
+SPRING_APPLICATION_JSON='{"pointsman":{"routing":{"groups":{
+  "chat-tier":{"strategy":"bandit","candidates":[
+    {"provider":"openai","model":"gpt-4o-mini"},
+    {"provider":"deepseek","model":"deepseek-chat"},
+    {"provider":"anthropic","model":"claude-sonnet-4-5"}]}}}}}' \
+  docker compose up -d gateway
+```
+
+No weights - the whole point is that the gateway finds them. Candidates start as equals
+(a uniform prior), which means **the first stretch of traffic is deliberately a coin flip**.
+Expect exploration, and do not point a latency-sensitive production path at a fresh bandit
+group; let it learn on traffic that can tolerate variety, or seed it (below).
+
+## Send traffic, keep the decision id
+
+```bash
+curl -si localhost:8080/v1/chat/completions \
+  -H "Authorization: Bearer $YOUR_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"chat-tier","messages":[{"role":"user","content":"say ok"}]}'
+```
+
+```
+X-Served-Provider: deepseek
+X-Decision-Id: 677b7c2d-af1b-4693-a255-d230d5b77fe9
+```
+
+`X-Decision-Id` appears **only** when the learning router made the choice - it is the receipt
+your application holds so it can report how the answer turned out. If you do not see it, the
+request did not go through a bandit group, and the place to look is the group's `strategy`.
+
+Latency and cost for this response are already on their way to the learner at this point. You
+have participated in learning by doing nothing.
+
+## Report how it went
+
+When your application knows the answer was good or bad - the user accepted the draft, the JSON
+parsed, the customer clicked retry - post the verdict with the receipt:
+
+```bash
+curl -s -X POST localhost:8080/v1/feedback \
+  -H "Authorization: Bearer $YOUR_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"decision_id":"677b7c2d-af1b-4693-a255-d230d5b77fe9","rating":1}'
+```
+
+```json
+{"accepted": true}
+```
+
+`rating` is exactly `1` or `-1`. There is no scale, deliberately: "on a scale of one to ten"
+answers are noise between integrations, thumbs are comparable.
+
+**Feedback is rate-limited to 5 per key per minute by default, and that is a security control,
+not a throughput bug.** Feedback moves beliefs harder than an ordinary response (one rating
+counts as several observations), so an unthrottled feedback endpoint would let any single key
+vote a model up or down at will. If a legitimate integration rates every answer - an agent
+loop, a batch evaluator - raise `POINTSMAN_BANDIT_FEEDBACK_RPM_LIMIT` for real, but know that
+you are raising the poisoning ceiling by the same factor.
+
+A `503` from this endpoint means the bandit is not enabled - the endpoint tells you about the
+misconfiguration rather than silently swallowing ratings.
+
+## Watch it learn
+
+The gateway's belief surface, live:
+
+```bash
+curl -s -u "$POINTSMAN_ADMIN_USERNAME:$POINTSMAN_ADMIN_PASSWORD" \
+  localhost:8080/admin/bandit/state | jq
+```
+
+From the gateway this page was written against, after a few hundred requests:
+
+```json
+{"arm": "deepseek:deepseek-chat",  "mean": 0.867, "live_observations": 470.7},
+{"arm": "openai:gpt-4o-mini",      "mean": 0.867, "live_observations": 445.5},
+{"arm": "anthropic:claude-sonnet-4-5", "mean": 0.670, "live_observations": 193.2},
+{"arm": "kimi:kimi-k2.6",          "mean": 0.119, "live_observations": 211.7}
+```
+
+Read `mean` as the learned score and `live_observations` as how much evidence it rests on. This
+snapshot shows the thing working: two models tied at the top and taking most of the traffic,
+one clearly losing and being visited just often enough to notice if it improves. Beliefs are
+kept **per tenant and per task type** (the `sampling_key`), so one tenant's code-heavy traffic
+does not teach the router the wrong lesson about another tenant's chat.
+
+## What "fast" means is yours to define
+
+The latency score is measured against `POINTSMAN_BANDIT_REWARD_LATENCY_TARGET_MS`, default
+2000. At that default, a 120ms model and a 500ms model both score essentially perfect - the
+learner will see no latency difference between them and decide on cost and feedback alone. If
+latency differences in that range matter to you, lower the target to the number above which you
+consider a response slow. This is the single most common reason a bandit "is not learning":
+it is learning, and the signals genuinely do not differ under your definition.
+
+## If the learner dies
+
+Nothing happens to your traffic. The gateway samples from beliefs it holds **in its own
+process**, refreshed from the learner in the background (every 10 seconds by default) - there
+is no learner call on the request path. With the learner down, routing continues from the last
+fetched beliefs (or from fair coin flips if it never fetched any), requests keep flowing, and
+learning resumes when the learner returns. `GET /admin/bandit/state` reports `fetched`,
+`version` and `age_seconds`, which is where staleness shows.
+
+## Starting warm instead of cold
+
+If you already know roughly which models are good - from an offline evaluation, or from another
+environment - the learner accepts seeded priors so the fair-coin-flip phase starts informed
+instead of ignorant. Seeded evidence is tracked separately from live evidence
+(`seeded_observations` vs `live_observations` above) so you can always see how much of a belief
+is inherited versus earned. The surface is the learner's own `POST /policy/seed` - deliberately
+an operator endpoint rather than a startup step, so seeding is a decision someone makes with
+data they chose, and `strength` states how many observations the prior should count for.
