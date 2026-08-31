@@ -183,6 +183,45 @@ describe("the levers are the gateway's own, and they reach the wire", () => {
     expect(sent["X-Routing-Mode"]).toBe("quality");
     expect(sent["X-Route-Mode"]).toBeUndefined();
   });
+
+  /*
+   * The last two levers were typed on RequestLevers and reachable by sendCompletion, and the page
+   * offered no control for either - so the client could send them and no user could. They are not
+   * closed vocabularies, which is why they were skipped when the rest were built as selects, and
+   * why they need their own shapes here: free text and a flag.
+   */
+  it("sends a caller-chosen session id, which is free text rather than a vocabulary", async () => {
+    await withKey();
+    await screen.findByRole("option", { name: /gpt-4o-mini/ });
+    await userEvent.type(screen.getByTestId("lever-sessionId"), "demo-thread-1");
+    await userEvent.click(screen.getByRole("button", { name: /^Send$/ }));
+    await screen.findByTestId("playground-answer");
+    const sent = calls.find((c) => c.url === "/v1/chat/completions")!
+      .init!.headers as Record<string, string>;
+    expect(sent["X-Session-Id"]).toBe("demo-thread-1");
+  });
+
+  it("sends the reasoning flag only when ticked, and as the literal the gateway reads", async () => {
+    await withKey();
+    await screen.findByRole("option", { name: /gpt-4o-mini/ });
+    await userEvent.click(screen.getByTestId("lever-includeReasoning"));
+    await userEvent.click(screen.getByRole("button", { name: /^Send$/ }));
+    await screen.findByTestId("playground-answer");
+    const sent = calls.find((c) => c.url === "/v1/chat/completions")!
+      .init!.headers as Record<string, string>;
+    expect(sent["X-Include-Reasoning"]).toBe("true");
+  });
+
+  it("omits both when untouched - an empty session id is not a session", async () => {
+    await withKey();
+    await screen.findByRole("option", { name: /gpt-4o-mini/ });
+    await userEvent.click(screen.getByRole("button", { name: /^Send$/ }));
+    await screen.findByTestId("playground-answer");
+    const sent = calls.find((c) => c.url === "/v1/chat/completions")!
+      .init!.headers as Record<string, string>;
+    expect(sent).not.toHaveProperty("X-Session-Id");
+    expect(sent).not.toHaveProperty("X-Include-Reasoning");
+  });
 });
 
 describe("it surfaces what the gateway disclosed, not just the answer", () => {

@@ -251,6 +251,50 @@ export default function Playground() {
                   <span className="mt-0.5 block text-[10.5px] leading-relaxed text-ink-faint">{lv.why}</span>
                 </label>
               ))}
+
+              {/*
+                The last two levers are not closed vocabularies, so they cannot be selects like the
+                rest. A session id is caller-chosen free text and reasoning is a flag, and pretending
+                either was a menu would misrepresent what the gateway accepts.
+              */}
+              <label className="block">
+                <span className="flex flex-wrap items-baseline gap-x-2">
+                  <span className="text-[11.5px] font-medium text-ink">Session</span>
+                  <span className="font-data text-[10px] text-ink-faint">X-Session-Id</span>
+                </span>
+                <input
+                  data-testid="lever-sessionId"
+                  value={levers.sessionId ?? ""}
+                  onChange={(e) => setLevers((l) => ({ ...l, sessionId: e.target.value || undefined }))}
+                  placeholder="any string you choose"
+                  className="mt-1 w-full rounded-(--radius-control) border border-hairline bg-ground px-2.5 py-1.5 font-data text-[12px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40" />
+                <span className="mt-0.5 block text-[10.5px] leading-relaxed text-ink-faint">
+                  Groups calls so a session limit can count them together. It is declared by the
+                  caller and never checked, so it is a label for counting - not a boundary, and not
+                  something to put a secret or a customer identifier in. Reuse the same string
+                  across sends to watch a session limit fill up.
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2">
+                <input
+                  type="checkbox"
+                  data-testid="lever-includeReasoning"
+                  checked={levers.includeReasoning ?? false}
+                  onChange={(e) => setLevers((l) => ({ ...l, includeReasoning: e.target.checked || undefined }))}
+                  className="mt-0.5 size-3.5 flex-none accent-[var(--color-primary)]" />
+                <span>
+                  <span className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="text-[11.5px] font-medium text-ink">Ask for the reasoning</span>
+                    <span className="font-data text-[10px] text-ink-faint">X-Include-Reasoning</span>
+                  </span>
+                  <span className="mt-0.5 block text-[10.5px] leading-relaxed text-ink-faint">
+                    Asks the provider to return its reasoning trace alongside the answer, on models
+                    that produce one. A model that does not simply answers as usual, so this is a
+                    request rather than a requirement - and reasoning tokens are billed.
+                  </span>
+                </span>
+              </label>
             </div>
           </details>
 
