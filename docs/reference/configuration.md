@@ -1,0 +1,415 @@
+# Configuration reference
+
+<!-- GENERATED FROM docker/.env.example - DO NOT EDIT BY HAND.
+     Regenerate: ./mvnw test -Dtest=ConfigReferenceTest -Dpointsman.docs.write=true
+     Guarded by ConfigReferenceTest, which fails the build when this page and
+     the file disagree. -->
+
+**Every setting the gateway reads, with its shipped default.** This page is
+generated from `docker/.env.example`, the file you actually edit, so the two
+cannot drift apart. If a setting is missing here it is missing there too, and
+`EnvExampleCoverageTest` fails the build for exactly that.
+
+**How to read a default.** A setting shown with a default is already set to that
+value, and you only need a line in your `.env` to change it. A setting marked
+required has no default on purpose: the gateway refuses to start rather than
+inventing one, because a quiet default for the key-hash pepper or the key
+environment would be worse than a startup error.
+
+**Where defaults actually live.** In Java, at the `@Value` site or on the
+`@ConfigurationProperties` type. This page and `.env.example` both restate them,
+which is why the restatement is generated and tested rather than typed.
+
+## REQUIRED. Compose refuses to start without these two.
+
+The key-hash pepper. The gateway refuses to start without one. STABLE ACROSS RESTARTS: a changed pepper voids every key ever issued (the stored fingerprint turns that into a named startup refusal rather than a silent mass 401). Treat like the database password.
+
+- `POINTSMAN_AUTH_PEPPER` - no default; you supply this.
+
+Declared, never defaulted. 'live' for production, 'test' otherwise. Keys carry this segment (pointsman_live_... / pointsman_test_...) and a gateway refuses keys minted for the other environment, by name.
+
+- `POINTSMAN_KEY_ENVIRONMENT` - no default; you supply this.
+
+## PROVIDER CREDENTIALS
+
+Absent -> the gateway refuses to start naming the missing key (Spring AI builds its clients at boot). For a control-plane-only trial with no /v1 traffic reaching providers, placeholders suffice - and the gateway ANNOUNCES a placeholder-shaped key at startup, because requests routed to that provider will fail at call time. A placeholder is a trial accommodation, never a production setting. `OPENAI_API_KEY=dummy-key` `ANTHROPIC_API_KEY=dummy-key`
+
+- `OPENAI_API_KEY` - no default; you supply this.
+- `ANTHROPIC_API_KEY` - no default; you supply this.
+
+Row-vendor keys, referenced BY NAME from registry provider rows (credential_ref "env:DEEPSEEK_API_KEY"; see scripts/onboard-providers.sh). Unlike the two above these are not required at boot: absent only fails requests routed to that vendor's row. Set the ones whose rows you onboard.
+
+- `DEEPSEEK_API_KEY` - no default; you supply this.
+- `XAI_API_KEY` - no default; you supply this.
+- `MOONSHOT_API_KEY` - no default; you supply this.
+- `GROQ_API_KEY` - no default; you supply this.
+- `GEMINI_API_KEY` - no default; you supply this.
+
+Provider endpoints. Override for a proxy, a gateway of your own, or a self-hosted compatible server.
+
+- `OPENAI_BASE_URL` - defaults to `https://api.openai.com`.
+- `OLLAMA_BASE_URL` - defaults to `http://host.docker.internal:11434`.
+
+First-boot admin. Seeds ONLY into an empty admin table; blank seeds no admin and warns at startup.
+
+- `POINTSMAN_ADMIN_USERNAME` - no default; you supply this.
+- `POINTSMAN_ADMIN_PASSWORD` - no default; you supply this.
+
+- `POSTGRES_HOST` - defaults to `postgres`.
+- `POSTGRES_PORT` - defaults to `5432`.
+- `POSTGRES_DB` - defaults to `pointsman`.
+- `POSTGRES_USER` - defaults to `pointsman`.
+- `POSTGRES_PASSWORD` - defaults to `pointsman`.
+
+Two Redis connections by design - the cache and the rate-limit counters, splittable to two hosts for memory isolation. Both point at one instance in this stack.
+
+- `REDIS_CACHE_HOST` - defaults to `redis-stack`.
+- `REDIS_CACHE_PORT` - defaults to `6379`.
+- `REDIS_CACHE_PASSWORD` - defaults to empty.
+- `REDIS_COUNTER_HOST` - defaults to `redis-stack`.
+- `REDIS_COUNTER_PORT` - defaults to `6379`.
+- `REDIS_COUNTER_PASSWORD` - defaults to empty.
+
+How long any one Redis command may take before it is abandoned. Lettuce's own default is 60 SECONDS, which meant a Redis that accepted connections without answering held a request for a minute; both of these endpoints are read on the request path, so both carry a short budget instead. Raising it widens the window in which a hanging Redis holds connections. Redis topology. Declared, never guessed: a mode inferred from the host list would give standalone behaviour against a cluster, which works until a key moves. Seeds are enough - Lettuce discovers the rest from any reachable member. NOTE the compose stack runs redis/redis-stack, a single-node distribution that cannot run cluster mode; cluster means your own Redis 8.
+
+- `REDIS_COUNTER_MODE` - defaults to `standalone`.
+- `REDIS_COUNTER_NODES` - defaults to `redis-1:6379,redis-2:6379,redis-3:6379`.
+- `REDIS_CACHE_MODE` - defaults to `standalone`.
+- `REDIS_CACHE_NODES` - defaults to empty.
+
+- `REDIS_COUNTER_COMMAND_TIMEOUT_MS` - defaults to `250`.
+- `REDIS_CACHE_COMMAND_TIMEOUT_MS` - defaults to `250`.
+
+Both endpoints are guarded by a circuit breaker as well: five consecutive health failures (connection refused, pool exhaustion, command timeout) stop the calls for ten seconds, then one probe. Its state is on /actuator/health under counterStore. The policy service (the bandit's learner). POLICY_SERVICE_URL is the shared address; POINTSMAN_BANDIT_POLICY_SERVICE_URL narrows it for the bandit alone, and falls back to the shared one when unset.
+
+- `POLICY_SERVICE_URL` - defaults to `http://policy-service:8081`.
+- `POINTSMAN_BANDIT_POLICY_SERVICE_URL` - defaults to empty.
+
+Where the dashboard's charts query metrics from.
+
+- `POINTSMAN_OBSERVABILITY_PROMETHEUS_URL` - defaults to `http://localhost:9090`.
+
+Tracing exports default OFF. Without the collector (the opt-in tracing profile) the exporter dials an absent localhost:4318 and fills the logs with export errors; a fresh install's first `docker logs` should not read as broken. Set true alongside --profile tracing.
+
+- `POINTSMAN_OTEL_ENABLED` - defaults to `false`.
+- `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` - defaults to `http://localhost:4318/v1/traces`.
+- `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` - defaults to `http://localhost:4318/v1/logs`.
+
+Host port remaps for compose itself. Defaults suit a clean host; override when a dev stack already holds them. The gateway publishes a RANGE so `--scale gateway=2` just works.
+
+- `POINTSMAN_PG_HOST_PORT` - defaults to `5432`.
+- `POINTSMAN_REDIS_HOST_PORT` - defaults to `6379`.
+- `POINTSMAN_REDISINSIGHT_HOST_PORT` - defaults to `8001`.
+- `POINTSMAN_POLICY_HOST_PORT` - defaults to `8081`.
+- `POINTSMAN_GATEWAY_HOST_PORTS` - defaults to `8080`.
+
+Ad-hoc boot config as a JSON blob (the learning demo injects its routing group this way). Boot-scoped: it leaves on the next re-up.
+
+- `SPRING_APPLICATION_JSON` - defaults to empty.
+
+## BEHAVIOUR. Everything below has a working default; change what you need.
+
+## ROUTING AND FALLBACK
+
+The strategy a model group uses when it names none. See docs/routing-strategies.md for the menu and what each does badly.
+
+- `POINTSMAN_ROUTING_DEFAULT_STRATEGY` - defaults to `weighted-random`.
+
+How long a deployment sits out after repeated failures, and the jitter that stops every instance re-probing it in the same second.
+
+- `POINTSMAN_ROUTING_COOLDOWN_SECONDS` - defaults to `5`.
+- `POINTSMAN_ROUTING_COOLDOWN_JITTER_MS` - defaults to `2000`.
+
+The fallback ladder: how many deployments one request may try, and whether it may leave the requested quality tier in each direction.
+
+- `POINTSMAN_FALLBACK_MAX_ATTEMPTS` - defaults to `5`.
+- `POINTSMAN_FALLBACK_ALLOW_TIER_UP` - defaults to `true`.
+- `POINTSMAN_FALLBACK_ALLOW_TIER_DOWN` - defaults to `true`.
+
+What an unresolvable model name becomes: fallback-to-allowed (collapse into the blank-model flow), resolve-only (400 model_unresolvable), or reject (only exact ids accepted). And what an evidently-intended but not-permitted model does: reject (403) or substitute.
+
+- `POINTSMAN_RESOLUTION_UNKNOWN_MODEL` - defaults to `fallback-to-allowed`.
+- `POINTSMAN_RESOLUTION_ON_DENIED` - defaults to `reject`.
+
+Route filters run before selection. Name filters here (comma-separated) to skip them; every RouteFilter bean is otherwise auto-discovered.
+
+- `POINTSMAN_ROUTING_DISABLED_FILTERS` - defaults to empty.
+
+Semantic routing: the cosine floor a prompt must clear against a group's description embedding before that group is chosen.
+
+- `POINTSMAN_ROUTING_SEMANTIC_THRESHOLD` - defaults to `0.75`.
+
+latency-based routing spreads traffic across everything within this multiple of the fastest arm. Raise to spread more, lower to be stricter.
+
+- `POINTSMAN_ROUTING_LATENCY_BUFFER_MULTIPLIER` - defaults to `1.5`.
+
+How much a deployment marked deprecated is down-weighted rather than excluded.
+
+- `POINTSMAN_ROUTING_DEPRECATED_WEIGHT_PENALTY` - defaults to `0.5`.
+
+## BANDIT (outcome-learning routing)
+
+The bandit is ON in this stack: the learner is right here in the compose. The bare-jar default is off, because a gateway without a learner beside it should not pretend to learn.
+
+- `POINTSMAN_BANDIT_ENABLED` - defaults to `true`.
+
+The exploration floor. At this share of traffic a losing arm is never permanently abandoned, so a provider that improves can be noticed. It also sets how long a judged comparison takes to resolve: separating two arms at two sigma needs roughly 75 observations of the losing arm, which at a 1 percent floor is about 7,500 requests.
+
+- `POINTSMAN_BANDIT_EXPLORATION_FLOOR` - defaults to `0.05`.
+
+How the reward is composed from latency, cost and quality.
+
+- `POINTSMAN_BANDIT_COMPOSITION_ACTIVE` - defaults to `additive`.
+- `POINTSMAN_BANDIT_REWARD_LATENCY_TARGET_MS` - defaults to `2000`.
+
+How often the gateway polls the learner for published posteriors, and the per-call budget on that dialogue. The gateway samples in-process, so a slow or dead learner costs freshness, never latency.
+
+- `POINTSMAN_BANDIT_PARAMS_POLL_MS` - defaults to `10000`.
+- `POINTSMAN_BANDIT_TIMEOUT_MS` - defaults to `50`.
+- `POINTSMAN_HEALTH_POLICY_PROBE_TIMEOUT_MS` - defaults to `400`.
+
+Minimum evidence per arm before learned weights override the configured ones. Below this gate every arm keeps its yaml weight.
+
+- `POINTSMAN_BANDIT_LEARNED_WEIGHTS_MIN_PULLS` - defaults to `30`.
+
+LinTS exploration scale. Larger explores more.
+
+- `POINTSMAN_BANDIT_LINTS_V` - defaults to `0.5`.
+
+The reward wire. Rewards arrive seconds to minutes after the decision, so they queue; these bound the queue, the retries and the shutdown drain.
+
+- `POINTSMAN_BANDIT_REWARD_QUEUE_SIZE` - defaults to `1000`.
+- `POINTSMAN_BANDIT_REWARD_RETRY_ATTEMPTS` - defaults to `3`.
+- `POINTSMAN_BANDIT_REWARD_RETRY_BACKOFF_MS` - defaults to `250`.
+- `POINTSMAN_BANDIT_REWARD_DRAIN_TIMEOUT_MS` - defaults to `5000`.
+
+How long a decision is remembered so a late reward can find it, and how many such decisions are held at once.
+
+- `POINTSMAN_BANDIT_DECISION_MEMORY_TTL_MIN` - defaults to `15`.
+- `POINTSMAN_BANDIT_DECISION_MEMORY_MAX` - defaults to `50000`.
+
+How much per-request feedback one caller may send.
+
+- `POINTSMAN_BANDIT_FEEDBACK_RPM_LIMIT` - defaults to `5`.
+
+## SEMANTIC CACHE
+
+Whether a hit extends the entry's life (sliding TTL), and the absolute cap on how long repeated hits may keep one entry warm.
+
+- `POINTSMAN_CACHE_REFRESH_ON_HIT` - defaults to `true`.
+- `POINTSMAN_CACHE_MAX_AGE_HOURS` - defaults to `168`.
+
+Streaming responses: served from cache at all, how the replay is chunked, and the inter-chunk pace that keeps a replay from arriving as one burst.
+
+- `POINTSMAN_CACHE_STREAMING_ENABLED` - defaults to `true`.
+- `POINTSMAN_CACHE_STREAMING_REPLAY` - defaults to `single`.
+- `POINTSMAN_CACHE_STREAMING_PACE_DELAY_MS` - defaults to `8`.
+
+The lexical verifier's overlap floor. This is the false-positive guard that sits behind the vector match, not the vector threshold itself - the threshold is runtime-tunable through the admin surface.
+
+- `POINTSMAN_CACHE_VERIFICATION_MIN_OVERLAP` - defaults to `0.4`.
+
+REFUSE TO START rather than serve a lexical cache. The embedder falls back to lexical hashing when the MiniLM model cannot load, which is announced loudly but still runs; set true where a false positive would be worse than an outage.
+
+- `POINTSMAN_CACHE_REQUIRE_SEMANTIC` - defaults to `false`.
+
+Local embedder artifacts. Blank downloads on first use.
+
+- `POINTSMAN_CACHE_MINILM_MODEL_URI` - defaults to empty.
+- `POINTSMAN_CACHE_MINILM_TOKENIZER_URI` - defaults to empty.
+
+A hosted embedder instead of the local one. All four are needed together; api-key-env names the variable holding the key, never the key itself.
+
+- `POINTSMAN_CACHE_HOSTED_BASE_URL` - defaults to empty.
+- `POINTSMAN_CACHE_HOSTED_MODEL` - defaults to empty.
+- `POINTSMAN_CACHE_HOSTED_API_KEY_ENV` - defaults to empty.
+- `POINTSMAN_CACHE_HOSTED_MAX_INPUT_TOKENS` - defaults to `0`.
+- `POINTSMAN_CACHE_HOSTED_TIMEOUT_MS` - defaults to `2000`.
+
+Redis limits for the cache instance. Blank leaves the server's own configuration alone.
+
+- `POINTSMAN_CACHE_REDIS_MAXMEMORY` - defaults to empty.
+- `POINTSMAN_CACHE_REDIS_MAXMEMORY_POLICY` - defaults to empty.
+- `POINTSMAN_CACHE_L2_OP_TIMEOUT_MS` - defaults to `50`.
+
+How long a request waits behind another that is already computing the same answer, before giving up and calling the provider itself.
+
+- `POINTSMAN_CACHE_SINGLE_FLIGHT_FOLLOWER_TIMEOUT_MS` - defaults to `60000`.
+
+Multi-turn conversation condensing, via the policy service.
+
+- `POINTSMAN_CACHE_CONTEXT_TIMEOUT_MS` - defaults to `2000`.
+
+Durable hit samples for tuning the threshold. debug-sample-content stores the PROMPT TEXT of sampled hits: off by default, and a startup warning says so when you turn it on.
+
+- `POINTSMAN_CACHE_DEBUG_SAMPLE_RATE` - defaults to `0.02`.
+- `POINTSMAN_CACHE_DEBUG_SAMPLE_CONTENT` - defaults to `false`.
+
+## GUARDRAILS
+
+The whole chain's master switch, and the share of verdicts written to the audit log.
+
+- `POINTSMAN_GUARDRAILS_ENABLED` - defaults to `true`.
+- `POINTSMAN_GUARDRAILS_AUDIT_SAMPLE_RATE` - defaults to `1.0`.
+
+Whether an X-Guardrails request header may skip named rules. Off means never, which is the right answer unless every caller is trusted.
+
+- `POINTSMAN_GUARDRAILS_ALLOW_REQUEST_OVERRIDE` - defaults to `false`.
+
+Whether guardrail verdicts are echoed in the response body.
+
+- `POINTSMAN_GUARDRAILS_EXPOSE_RESULTS_IN_BODY` - defaults to `false`.
+
+The four rules that ship enabled. Each takes enabled and mode (enforce | monitor); the two count rules also take a ceiling. Every other rule ships disabled and is configured through the admin API.
+
+- `POINTSMAN_GUARDRAILS_RULES_SECRETS_ENABLED` - defaults to `true`.
+- `POINTSMAN_GUARDRAILS_RULES_SECRETS_MODE` - defaults to `enforce`.
+- `POINTSMAN_GUARDRAILS_RULES_PROMPT_INJECTION_HEURISTIC_ENABLED` - defaults to `true`.
+- `POINTSMAN_GUARDRAILS_RULES_PROMPT_INJECTION_HEURISTIC_MODE` - defaults to `monitor`.
+- `POINTSMAN_GUARDRAILS_RULES_MAX_MESSAGES_ENABLED` - defaults to `true`.
+- `POINTSMAN_GUARDRAILS_RULES_MAX_MESSAGES_MODE` - defaults to `enforce`.
+- `POINTSMAN_GUARDRAILS_RULES_MAX_MESSAGES_MAX` - defaults to `200`.
+- `POINTSMAN_GUARDRAILS_RULES_MAX_RESPONSE_TOKENS_ENABLED` - defaults to `true`.
+- `POINTSMAN_GUARDRAILS_RULES_MAX_RESPONSE_TOKENS_MODE` - defaults to `enforce`.
+- `POINTSMAN_GUARDRAILS_RULES_MAX_RESPONSE_TOKENS_MAX` - defaults to `32768`.
+
+PII detection engine: the built-in regex, or a Presidio service you run. Presidio unreachable under enforce fails CLOSED.
+
+- `POINTSMAN_GUARDRAILS_PII_ENGINE` - defaults to `regex`.
+- `POINTSMAN_GUARDRAILS_PII_PRESIDIO_URL` - defaults to empty.
+- `POINTSMAN_GUARDRAILS_PII_PRESIDIO_API_KEY` - defaults to empty.
+- `POINTSMAN_GUARDRAILS_PII_PRESIDIO_API_KEY_HEADER` - defaults to `X-API-Key`.
+- `POINTSMAN_GUARDRAILS_PII_PRESIDIO_TIMEOUT_MS` - defaults to `3000`.
+
+## RATE LIMITS AND BUDGET
+
+The RPM/TPM window algorithm. Budget is always fixed-window.
+
+- `POINTSMAN_RATELIMIT_STRATEGY` - defaults to `token-bucket`.
+
+What TPM admission assumes for output size when the caller sends no max_tokens. Over-estimating is the safe direction for an admission gate.
+
+- `POINTSMAN_RATELIMIT_TPM_DEFAULT_OUTPUT_ESTIMATE` - defaults to `512`.
+
+Image inputs cost hard-to-predict tokens, so they price at this multiple before the call. Over-estimating is again the safe direction for a money gate.
+
+- `POINTSMAN_BUDGET_IMAGE_ESTIMATE_MULTIPLIER` - defaults to `1.5`.
+
+A flat fallback price used only where no per-model pricing is known.
+
+- `POINTSMAN_RATELIMIT_BUDGET_PRICE_PER_1K_TOKENS` - defaults to `0.0`.
+
+How long an in-flight concurrency slot may be held before it is reclaimed as leaked.
+
+- `POINTSMAN_RATELIMIT_CONCURRENCY_MAX_DURATION_MS` - defaults to `600000`.
+
+The counter store. Off runs the limiter in-process, which is correct for a single instance and wrong for several.
+
+- `POINTSMAN_REDIS_ENABLED` - defaults to `true`.
+
+The total /v1 requests in flight. Virtual threads removed the accidental brake a fixed thread pool used to provide, so this bound is explicit.
+
+- `POINTSMAN_INTAKE_MAX_IN_FLIGHT` - defaults to `256`.
+
+The billing ledger. Operator-owned: a tenant cannot shorten it.
+
+- `POINTSMAN_RETENTION_USAGE_EVENTS_DAYS` - defaults to `730`.
+
+The routing decision log, and the ceiling a tenant's own setting is capped at.
+
+- `POINTSMAN_DECISION_LOG_RETENTION_DAYS` - defaults to `30`.
+
+Guardrail events, by kind. Compliance events (a PII or secrets block) outlive the merely degraded and the flagged.
+
+- `POINTSMAN_RETENTION_GUARDRAIL_COMPLIANCE_DAYS` - defaults to `365`.
+- `POINTSMAN_RETENTION_GUARDRAIL_DEGRADED_DAYS` - defaults to `90`.
+- `POINTSMAN_RETENTION_GUARDRAIL_FLAG_DAYS` - defaults to `90`.
+
+Cache hit samples kept for threshold tuning.
+
+- `POINTSMAN_RETENTION_CACHE_SAMPLES_DAYS` - defaults to `30`.
+
+The per-tenant default and the ceiling a tenant may not exceed.
+
+- `POINTSMAN_RETENTION_TENANT_DEFAULT_DAYS` - defaults to `365`.
+- `POINTSMAN_RETENTION_TENANT_MAX_DAYS` - defaults to `3650`.
+
+Count what WOULD be deleted and delete nothing. Turn this on first when changing any number above.
+
+- `POINTSMAN_RETENTION_REPORT_ONLY` - defaults to `false`.
+
+Rows per delete batch.
+
+- `POINTSMAN_RETENTION_BATCH_SIZE` - defaults to `10000`.
+
+## AUTHENTICATION AND KEYS
+
+Whether /v1 requires a virtual key. Off is for local experiments only.
+
+- `POINTSMAN_AUTH_REQUIRE_VIRTUAL_KEY` - defaults to `true`.
+
+How long a rotated key's predecessor keeps working, so callers can migrate without an outage.
+
+- `POINTSMAN_AUTH_ROTATION_DEFAULT_GRACE_HOURS` - defaults to `24`.
+
+Whether a successor key inherits the retired key's model allow-list.
+
+- `POINTSMAN_LIFECYCLE_SUCCESSOR_INHERITS_ALLOWLIST` - defaults to `true`.
+
+Admin login throttling.
+
+- `POINTSMAN_AUTH_LOGIN_THROTTLE_MAX_ATTEMPTS` - defaults to `10`.
+- `POINTSMAN_AUTH_LOGIN_THROTTLE_WINDOW_MINUTES` - defaults to `15`.
+
+How coarsely a key's last-used timestamp is written. Longer means fewer writes and a staler figure.
+
+- `POINTSMAN_AUTH_LAST_USED_WINDOW` - defaults to `PT1H`.
+
+Maximum scope nesting below a tenant.
+
+- `POINTSMAN_SCOPES_MAX_DEPTH_BELOW_TENANT` - defaults to `2`.
+
+## OBSERVABILITY AND THE DECISION LOG
+
+Share of routing decisions written durably. Below 1.0 the dashboard's per-arm reward panels thin out proportionally.
+
+- `POINTSMAN_DECISION_LOG_SAMPLE_RATE` - defaults to `1.0`.
+- `POINTSMAN_DECISION_LOG_QUEUE_SIZE` - defaults to `2048`.
+- `POINTSMAN_DECISION_LOG_DRAIN_TIMEOUT_MS` - defaults to `5000`.
+
+Cap on prompt/response bytes attached to a trace span when content capture is on.
+
+- `POINTSMAN_OBSERVABILITY_OTEL_CAPTURE_CONTENT_MAX_BYTES` - defaults to `2048`.
+
+Allows POST /actuator/env, which is how the two runtime-tunable settings (the cache match threshold, the context and temperature modes) are changed without a restart. It is a write endpoint behind admin auth; the gateway warns at startup when it is on. It ships ON, because turning it off makes those two settings restart-only.
+
+- `MANAGEMENT_ENDPOINT_ENV_POST_ENABLED` - defaults to `true`.
+
+## STREAMING
+
+The overall SSE connection lifetime, and the idle gap after which a stalled stream is abandoned.
+
+- `POINTSMAN_STREAMING_SSE_TIMEOUT_MS` - defaults to `300000`.
+- `POINTSMAN_STREAMING_STREAM_IDLE_TIMEOUT_MS` - defaults to `45000`.
+
+- `POINTSMAN_IDENTITY_L1_MAX_SIZE` - defaults to `50000`.
+- `POINTSMAN_IDENTITY_L1_TTL_SECONDS` - defaults to `10`.
+- `POINTSMAN_IDENTITY_L1_NEGATIVE_TTL_SECONDS` - defaults to `3`.
+- `POINTSMAN_IDENTITY_L2_META_TTL_SECONDS` - defaults to `60`.
+- `POINTSMAN_IDENTITY_L2_INVALID_TTL_SECONDS` - defaults to `5`.
+- `POINTSMAN_IDENTITY_TTL_JITTER_PCT` - defaults to `0.2`.
+
+Whether the new authorization core decides, or only shadows the old gates.
+
+- `POINTSMAN_AUTHZ_CORE_DECIDES` - defaults to `true`.
+- `POINTSMAN_SHADOW_AUTHZ_ENABLED` - defaults to `true`.
+- `POINTSMAN_SHADOW_ALLOW_ENABLED` - defaults to `false`.
+
+Whether the scope tree decides the data path.
+
+- `POINTSMAN_DATAPATH_TREE_ENABLED` - defaults to `false`.
+
+A canonical registry document imported on first boot into empty registry tables. Blank means the registry starts empty.
+
+- `POINTSMAN_REGISTRY_SEED_FILE` - defaults to empty.
+

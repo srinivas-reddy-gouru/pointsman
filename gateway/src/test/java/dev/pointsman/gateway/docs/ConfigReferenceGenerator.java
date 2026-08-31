@@ -1,0 +1,169 @@
+package dev.pointsman.gateway.docs;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * TURNS {@code docker/.env.example} INTO {@code docs/reference/configuration.md}.
+ *
+ * <p>The reference is GENERATED because the alternative has already failed here. A hand-written
+ * settings page is a second enumeration of the same list, and two enumerations of one list
+ * diverge - the exact defect the configuration slice was built to remove, reintroduced one layer
+ * out. So the page has no independent content: every heading, every key and every word of prose
+ * is lifted from the file an operator actually edits.
+ *
+ * <p>{@code EnvExampleCoverageTest} already fails the build when a {@code @Value} key exists with
+ * no line in {@code .env.example}, and {@code ConfigReferenceTest} fails when the generated page
+ * and the file disagree. Between them a new setting cannot reach a release undocumented, and the
+ * page cannot drift from the file.
+ */
+public final class ConfigReferenceGenerator {
+
+    private ConfigReferenceGenerator() {
+    }
+
+    private record Setting(String name, String value, boolean required) { }
+
+    private record Block(List<String> prose, List<Setting> settings) { }
+
+    public static String generate(Path envExample) throws IOException {
+        List<String> lines = Files.readAllLines(envExample, StandardCharsets.UTF_8);
+        StringBuilder out = new StringBuilder(header());
+        List<String> prose = new ArrayList<>();
+        List<Setting> settings = new ArrayList<>();
+        List<Block> blocks = new ArrayList<>();
+
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i).trim();
+
+            if (isBanner(line)) {
+                flush(out, blocks, prose, settings);
+                prose.clear();
+                settings.clear();
+                if (i + 2 < lines.size() && isTitle(lines.get(i + 1))
+                        && isBanner(lines.get(i + 2).trim())) {
+                    out.append("## ").append(lines.get(i + 1).trim().substring(1).trim())
+                            .append("\n\n");
+                    i += 2;
+                }
+                continue;
+            }
+            if (line.isEmpty()) {
+                if (!settings.isEmpty()) {
+                    blocks.add(new Block(List.copyOf(prose), List.copyOf(settings)));
+                    prose.clear();
+                    settings.clear();
+                }
+                continue;
+            }
+            Setting setting = parseSetting(line);
+            if (setting != null) {
+                settings.add(setting);
+                continue;
+            }
+            if (line.startsWith("#")) {
+                if (!settings.isEmpty()) {
+                    blocks.add(new Block(List.copyOf(prose), List.copyOf(settings)));
+                    prose.clear();
+                    settings.clear();
+                }
+                String text = line.substring(1).trim();
+                if (!text.isEmpty()) {
+                    prose.add(text);
+                }
+            }
+        }
+        flush(out, blocks, prose, settings);
+        return out.toString();
+    }
+
+    private static boolean isBanner(String line) {
+        return line.startsWith("# ---") || line.startsWith("# ===");
+    }
+
+    private static boolean isTitle(String line) {
+        String t = line.trim();
+        return t.startsWith("# ") && !isBanner(t) && t.length() > 2
+                && Character.isUpperCase(t.charAt(2));
+    }
+
+    /**
+     * A setting line, or null for prose.
+     *
+     * <p>AT MOST ONE SPACE after the hash, deliberately. The file indents example settings inside
+     * explanatory prose ({@code #   OPENAI_API_KEY=dummy-key} sits inside the paragraph explaining
+     * placeholders), and a looser match reported those as real settings - which put OPENAI_API_KEY
+     * in the page twice, once with an invented default of "dummy-key".
+     */
+    private static Setting parseSetting(String line) {
+        if (!line.matches("^#?[A-Z][A-Z0-9_]*=.*") && !line.matches("^# [A-Z][A-Z0-9_]*=.*")) {
+            return null;
+        }
+        boolean commented = line.startsWith("#");
+        String body = commented ? line.substring(1).trim() : line;
+        int eq = body.indexOf('=');
+        String name = body.substring(0, eq);
+        return new Setting(name, body.substring(eq + 1), !commented);
+    }
+
+    private static void flush(StringBuilder out, List<Block> blocks,
+                              List<String> prose, List<Setting> settings) {
+        if (!settings.isEmpty()) {
+            blocks.add(new Block(List.copyOf(prose), List.copyOf(settings)));
+        }
+        for (Block block : blocks) {
+            if (!block.prose().isEmpty()) {
+                // An indented KEY=value inside a paragraph is an EXAMPLE, not a setting (see
+                // parseSetting). Joined bare it reads as stray text mid-sentence, so it keeps its
+                // shape as inline code.
+                List<String> prosed = new ArrayList<>(block.prose().size());
+                for (String line : block.prose()) {
+                    prosed.add(line.matches("[A-Z][A-Z0-9_]*=\\S*") ? "`" + line + "`" : line);
+                }
+                out.append(String.join(" ", prosed)).append("\n\n");
+            }
+            for (Setting s : block.settings()) {
+                out.append("- `").append(s.name()).append('`');
+                // "You supply this" is what an uncommented line MEANS in that file. Whether the
+                // gateway refuses to boot without it is a different property, stated by the prose
+                // above each block - so it is not asserted here, where it would be a guess.
+                if (s.required() && s.value().isEmpty()) {
+                    out.append(" - no default; you supply this.");
+                } else if (s.required()) {
+                    out.append(" - shipped as `").append(s.value()).append("`.");
+                } else if (s.value().isEmpty()) {
+                    out.append(" - defaults to empty.");
+                } else {
+                    out.append(" - defaults to `").append(s.value()).append("`.");
+                }
+                out.append('\n');
+            }
+            out.append('\n');
+        }
+        blocks.clear();
+    }
+
+    private static String header() {
+        return "# Configuration reference\n\n"
+                + "<!-- GENERATED FROM docker/.env.example - DO NOT EDIT BY HAND.\n"
+                + "     Regenerate: ./mvnw test -Dtest=ConfigReferenceTest -Dpointsman.docs.write=true\n"
+                + "     Guarded by ConfigReferenceTest, which fails the build when this page and\n"
+                + "     the file disagree. -->\n\n"
+                + "**Every setting the gateway reads, with its shipped default.** This page is\n"
+                + "generated from `docker/.env.example`, the file you actually edit, so the two\n"
+                + "cannot drift apart. If a setting is missing here it is missing there too, and\n"
+                + "`EnvExampleCoverageTest` fails the build for exactly that.\n\n"
+                + "**How to read a default.** A setting shown with a default is already set to that\n"
+                + "value, and you only need a line in your `.env` to change it. A setting marked\n"
+                + "required has no default on purpose: the gateway refuses to start rather than\n"
+                + "inventing one, because a quiet default for the key-hash pepper or the key\n"
+                + "environment would be worse than a startup error.\n\n"
+                + "**Where defaults actually live.** In Java, at the `@Value` site or on the\n"
+                + "`@ConfigurationProperties` type. This page and `.env.example` both restate them,\n"
+                + "which is why the restatement is generated and tested rather than typed.\n\n";
+    }
+}
