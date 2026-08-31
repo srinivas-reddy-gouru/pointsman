@@ -287,14 +287,14 @@ const GRANTS: Record<string, unknown[]> = {
       expires_at: null, granted_by: null, created_at: ago(60 * 24 * 90) },
   ],
   "sc-acme": [
-    { id: "g-2", principal_id: "u-priya", scope_id: "sc-acme", role: "ADMIN",
+    { id: "g-2", principal_id: "u-srinivas", scope_id: "sc-acme", role: "ADMIN",
       expires_at: null, granted_by: "acc-dev", created_at: ago(60 * 24 * 30) },
     { id: "g-3", principal_id: "u-sam", scope_id: "sc-acme", role: "VIEWER",
       expires_at: ago(-60 * 24 * 14), granted_by: "acc-dev", created_at: ago(60 * 24 * 3) },
   ],
   "sc-acme-plat": [
     { id: "g-4", principal_id: "u-jo", scope_id: "sc-acme-plat", role: "DEVELOPER",
-      expires_at: null, granted_by: "u-priya", created_at: ago(60 * 24 * 9) },
+      expires_at: null, granted_by: "u-srinivas", created_at: ago(60 * 24 * 9) },
   ],
 };
 export const grantsFor = (id: string) => GRANTS[id] ?? [];
@@ -381,7 +381,7 @@ export const policyPreviewFor = (id: string) =>
 /** Control-plane logins (admin_accounts). The onboarding page reads these to spot name clashes. */
 export const ACCOUNTS = [
   { id: "acc-dev", username: "admin", role: "ADMIN", enabled: true },
-  { id: "acc-priya", username: "priya", role: "TENANT_ADMIN", enabled: true },
+  { id: "acc-srinivas", username: "srinivas", role: "TENANT_ADMIN", enabled: true },
   { id: "acc-sam", username: "sam", role: "VIEWER", enabled: false },
 ];
 

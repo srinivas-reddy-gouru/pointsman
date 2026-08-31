@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  AlertTriangle, Check, Copy, KeyRound, TriangleAlert, UserPlus, X,
+  AlertTriangle, BookOpen, Check, Copy, KeyRound, TriangleAlert, UserPlus, Wand2, X,
 } from "lucide-react";
 import { ApiError } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -10,8 +10,9 @@ import { orgs as orgsApi } from "@/lib/orgs";
 import { scopes, type GrantRole } from "@/lib/scopes";
 import { ReadingGuide, Term } from "@/components/observe/ReadingGuide";
 import {
-  ACCOUNT_ROLES, derivesNothingReason, flattenScopes, generatePassword, onboarding,
-  parseRoster, planOnboarding, type AccountRole, type AppliedRow, type DraftPerson,
+  ACCOUNT_ROLES, derivesNothingReason, exampleRoster, flattenScopes, generatePassword,
+  onboarding, outcomeSentence, parseRoster, planOnboarding,
+  type AccountRole, type AppliedRow, type DraftPerson,
 } from "@/lib/onboarding";
 
 /**
@@ -48,7 +49,9 @@ export default function OnboardPeople() {
   const [step, setStep] = useState<Step>("compose");
   const [text, setText] = useState("");
   const [role, setRole] = useState<AccountRole>("VIEWER");
-  const [orgId, setOrgId] = useState("");
+  const [orgId, setOrgIdRaw] = useState("");
+  const [orgTouched, setOrgTouched] = useState(false);
+  const setOrgId = (v: string) => { setOrgIdRaw(v); setOrgTouched(true); };
   const [scopeId, setScopeId] = useState("");
   const [scopeRole, setScopeRole] = useState<GrantRole>("VIEWER");
   const [people, setPeople] = useState<DraftPerson[]>([]);
@@ -67,6 +70,13 @@ export default function OnboardPeople() {
   const orgList = useMemo(
     () => (orgsQ.data ?? []).map((o) => ({ id: o.id, name: o.name })),
     [orgsQ.data]);
+
+  // Preselect the first organisation. The old default - viewer with no organisation - is one of
+  // the shapes that derives NO access, so the page opened on a warning the reader had not caused
+  // and could not interpret. Only until they choose for themselves.
+  useEffect(() => {
+    if (!orgTouched && !orgId && orgList.length > 0) setOrgIdRaw(orgList[0].id);
+  }, [orgList, orgId, orgTouched]);
   const scopeList = useMemo(() => flattenScopes(treeQ.data), [treeQ.data]);
   const scopeName = (id: string) =>
     scopeList.find((s) => s.node.id === id)?.node.name ?? null;
@@ -144,6 +154,7 @@ export default function OnboardPeople() {
           scopeRole={scopeRole} setScopeRole={setScopeRole}
           orgList={orgList} scopeList={scopeList}
           onReview={review}
+          scopeName={scopeName}
           accountsUnavailable={accountsQ.isError}
         />
       )}
@@ -186,7 +197,8 @@ function Rail({ step }: { step: Step }) {
 /* ── step 1 ─────────────────────────────────────────────────────────────── */
 
 function Compose({ text, setText, role, setRole, orgId, setOrgId, scopeId, setScopeId,
-                   scopeRole, setScopeRole, orgList, scopeList, onReview, accountsUnavailable }: {
+                   scopeRole, setScopeRole, orgList, scopeList, onReview, scopeName,
+                   accountsUnavailable }: {
   text: string; setText: (v: string) => void;
   role: AccountRole; setRole: (v: AccountRole) => void;
   orgId: string; setOrgId: (v: string) => void;
@@ -195,21 +207,48 @@ function Compose({ text, setText, role, setRole, orgId, setOrgId, scopeId, setSc
   orgList: { id: string; name: string }[];
   scopeList: { node: { id: string; name: string; kind: string }; path: string }[];
   onReview: () => void;
+  scopeName: (id: string) => string | null;
   accountsUnavailable: boolean;
 }) {
   const nothingDerived = derivesNothingReason(role, !!orgId);
+  const orgName = orgList.find((o) => o.id === orgId)?.name ?? null;
+  const example = exampleRoster(orgList);
+  const firstName = (text.split("\n")[0] ?? "").split(",")[0].trim() || "Someone you add";
   return (
     <div className="space-y-4">
       <section className="rounded-(--radius-card) border border-hairline bg-ground p-4 shadow-(--shadow-card)">
-        <h2 className="text-[13px] font-semibold text-ink">Their names</h2>
-        <p className="mt-0.5 max-w-[68ch] text-[11.5px] leading-relaxed text-ink-soft">
-          One person per line. A name on its own uses the defaults below; to vary someone, add their
-          role and organisation after a comma.
-        </p>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="text-[13px] font-semibold text-ink">Who is joining</h2>
+            <p className="mt-0.5 max-w-[68ch] text-[11.5px] leading-relaxed text-ink-soft">
+              One sign-in name per line - whatever they will type to log in. A name on its own uses
+              the defaults below; to vary someone, add their role and organisation after commas.
+            </p>
+          </div>
+          <button type="button" data-testid="onboard-example"
+            onClick={() => setText(example)}
+            className="flex flex-none items-center gap-1.5 rounded-(--radius-control) border border-hairline px-2.5 py-1.5 text-[12px] font-medium text-primary-deep transition-colors hover:bg-primary-wash">
+            <Wand2 aria-hidden className="size-3.5" /> Fill in an example
+          </button>
+        </div>
+
+        {/* The format, shown as a worked line rather than described. */}
+        <div className="mt-2 rounded-(--radius-control) bg-surface px-3 py-2">
+          <p className="font-data text-[11.5px] text-ink">
+            {orgList[0]
+              ? `srinivas.lead,  TENANT_ADMIN,  ${orgList[0].name}`
+              : "srinivas.lead,  TENANT_ADMIN"}
+          </p>
+          <p className="mt-1 flex flex-wrap gap-x-4 text-[10.5px] text-ink-faint">
+            <span>the sign-in name</span>
+            <span>what they can do</span>
+            {orgList[0] && <span>which organisation</span>}
+          </p>
+        </div>
         <textarea
           value={text} onChange={(e) => setText(e.target.value)} spellCheck={false}
           aria-label="People to onboard"
-          placeholder={"priya\nsam, TENANT_ADMIN, Acme Corp\njo, VIEWER, Globex"}
+          placeholder={example}
           className="mt-2.5 h-40 w-full resize-y rounded-(--radius-control) border border-hairline bg-ground p-3 font-data text-[12.5px] leading-relaxed text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40" />
         {accountsUnavailable && (
           <p className="mt-2 flex items-start gap-1.5 text-[11.5px] leading-relaxed text-[#8a6417]">
@@ -241,6 +280,12 @@ function Compose({ text, setText, role, setRole, orgId, setOrgId, scopeId, setSc
             </select>
           </label>
         </div>
+
+        <p data-testid="onboard-outcome"
+          className="mt-2.5 rounded-(--radius-control) border border-hairline bg-surface px-3 py-2 text-[12.5px] leading-relaxed text-ink-soft">
+          <b className="font-data font-medium text-ink">{firstName}</b>{" "}
+          {outcomeSentence(role, orgName, scopeId ? scopeName(scopeId) : null, scopeRole)}.
+        </p>
 
         {/* The trap, caught while it is still a choice rather than after 40 accounts exist. */}
         {nothingDerived && (
@@ -281,7 +326,15 @@ function Compose({ text, setText, role, setRole, orgId, setOrgId, scopeId, setSc
         </div>
       </section>
 
-      <ReadingGuide summary="New to this? What onboarding someone actually creates">
+      <div className="flex items-center gap-2 text-[12px] text-ink-faint">
+        <BookOpen aria-hidden className="size-3.5" />
+        <span>
+          The full picture, including what this cannot do, is in{" "}
+          <span className="font-data text-ink-soft">docs/ui-onboarding.md</span>.
+        </span>
+      </div>
+
+      <ReadingGuide summary="What does onboarding someone actually create? Read this first">
         <Term label="A sign-in, not an API user.">
           This makes someone an account that can log into this dashboard and be given access in the
           scope tree. It does NOT create the email-only identities that hold API keys - those live

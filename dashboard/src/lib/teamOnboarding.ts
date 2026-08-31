@@ -64,7 +64,7 @@ export function parseEmails(text: string): TeamDraft[] {
   for (const raw of text.split(/[\n,;]/)) {
     const line = raw.trim();
     if (!line || line.startsWith("#")) continue;
-    // "Priya Rao <priya@acme.com>" is what a mail client gives you.
+    // "Srinivas Reddy <srinivas@acme.com>" is what a mail client gives you.
     const angled = /<([^>]+)>/.exec(line);
     const email = (angled ? angled[1] : line).trim();
     if (!email) continue;

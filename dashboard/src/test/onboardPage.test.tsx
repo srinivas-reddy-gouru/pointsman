@@ -37,7 +37,7 @@ import OnboardPeople from "@/pages/admin/OnboardPeople";
 beforeEach(() => {
   for (const m of Object.values(mocks)) m.mockReset();
   mocks.accountsList.mockResolvedValue([
-    { id: "1", username: "priya", role: "VIEWER", enabled: true },
+    { id: "1", username: "srinivas", role: "VIEWER", enabled: true },
   ]);
   mocks.orgsList.mockResolvedValue([{ id: "org-1", name: "Acme Corp" }]);
   mocks.scopeRoot.mockResolvedValue({ id: "sc-root" });
@@ -62,10 +62,10 @@ const toReview = async (roster: string) => {
 
 describe("the plan is shown before anything is created", () => {
   it("says nothing has been created yet, and separates creatable rows from problems", async () => {
-    await toReview("newcomer\npriya");
+    await toReview("newcomer\nsrinivas");
     expect(screen.getByText(/Nothing has been created yet/i)).toBeInTheDocument();
     expect(screen.getByText(/1 to create, 1 that cannot be/i)).toBeInTheDocument();
-    expect(within(screen.getByTestId("plan-row-priya")).getByText(/already exists/i))
+    expect(within(screen.getByTestId("plan-row-srinivas")).getByText(/already exists/i))
       .toBeInTheDocument();
   });
 

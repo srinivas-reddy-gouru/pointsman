@@ -154,3 +154,26 @@ export function homePath(me: Me): string {
   const first = visibleSections(me)[0];
   return first ? first.pages[0].path : "/observe/overview";
 }
+
+/**
+ * Which nav path is the active one for a given location: the LONGEST nav path that the location
+ * sits under, matched on segment boundaries.
+ *
+ * <p>Why not NavLink's own `isActive`. It matches by prefix, so "/admin-area" lit up for
+ * "/admin-area/scopes" and "/admin-area/onboard" too - two highlighted items at once. Passing
+ * `end` to every item would fix that and break the drill: Organizations lives at "/admin-area" and
+ * MUST stay lit while you are at "/admin-area/orgs/{id}/apps/{id}/users", which is its own subtree
+ * and has no nav entry of its own.
+ *
+ * <p>Longest-match satisfies both. A location under a deeper nav path belongs to that path; a
+ * location under only the shallow one still belongs to the shallow one.
+ */
+export function activeNavPath(pathname: string, paths: string[]): string | null {
+  let best: string | null = null;
+  for (const path of paths) {
+    const under = pathname === path
+      || pathname.startsWith(path.endsWith("/") ? path : path + "/");
+    if (under && (best === null || path.length > best.length)) best = path;
+  }
+  return best;
+}

@@ -239,3 +239,45 @@ export function flattenScopes(node: ScopeNode | undefined,
   for (const c of node.children ?? []) flattenScopes(c, depth + 1, out, path);
   return out;
 }
+
+
+/**
+ * A worked example built from the deployment's OWN organisations.
+ *
+ * <p>A greyed placeholder disappears the moment someone types and cannot be told apart from real
+ * input, so it teaches nothing. This fills the box with a line of each shape - a bare name, a name
+ * with a role, a name with a role and an organisation - against organisations that actually exist
+ * here, so the reader can edit a working example rather than compose one from a format description.
+ */
+export function exampleRoster(orgs: { name: string }[]): string {
+  const a = orgs[0]?.name;
+  const b = orgs[1]?.name ?? a;
+  if (!a) return "srinivas\nsrinivas.ops, ADMIN";
+  return [
+    "srinivas",
+    `srinivas.lead, TENANT_ADMIN, ${a}`,
+    `srinivas.audit, VIEWER, ${b}`,
+  ].join("\n");
+}
+
+/**
+ * What one person ends up with, in one sentence, from the settings as they stand.
+ *
+ * <p>Answers the question the compose step could not: "if I press this, what happens?" Every other
+ * signal on that step describes an input rather than an outcome.
+ */
+export function outcomeSentence(role: AccountRole, orgName: string | null,
+                                scopeName: string | null, scopeRole: GrantRole): string {
+  const derived = derivedGrant(role, !!orgName);
+  if (!derived && !scopeName) {
+    return "will be able to sign in, but will not be able to see anything";
+  }
+  const parts = ["will be able to sign in"];
+  if (derived === "owner of the whole platform") {
+    parts.push("as an owner of the whole platform");
+  } else if (derived && orgName) {
+    parts.push(`as ${derived.startsWith("admin") ? "an admin" : "a viewer"} of ${orgName}`);
+  }
+  if (scopeName) parts.push(`${derived ? "and " : ""}as ${scopeRole.toLowerCase()} of ${scopeName}`);
+  return parts.join(" ");
+}

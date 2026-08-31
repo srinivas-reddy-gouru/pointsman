@@ -47,7 +47,7 @@ describe("parsing what people actually paste", () => {
   });
 
   it("unwraps the display-name form a mail client produces", () => {
-    expect(parseEmails("Priya Rao <priya@acme.com>")[0].email).toBe("priya@acme.com");
+    expect(parseEmails("Srinivas Reddy <srinivas@acme.com>")[0].email).toBe("srinivas@acme.com");
   });
 
   it("skips blanks and comment lines", () => {
@@ -57,7 +57,7 @@ describe("parsing what people actually paste", () => {
 
 describe("planning", () => {
   it("skips someone already on the team, case-insensitively", () => {
-    const plan = planTeam(parseEmails("PRIYA@acme.com"), [user("priya@acme.com")]);
+    const plan = planTeam(parseEmails("SRINIVAS@acme.com"), [user("srinivas@acme.com")]);
     expect(plan.rows[0].status).toBe("duplicate");
     expect(plan.rows[0].problem).toBe("already on this team");
     expect(plan.creates).toBe(0);
@@ -77,7 +77,7 @@ describe("planning", () => {
   });
 
   it("rejects what is plainly not an address, without waiting for a round trip", () => {
-    for (const bad of ["Priya Rao", "priya@acme", "@acme.com", "priya"]) {
+    for (const bad of ["Srinivas Reddy", "srinivas@acme", "@acme.com", "srinivas"]) {
       expect(planTeam(parseEmails(bad), []).rows[0].status, bad).toBe("invalid");
     }
   });

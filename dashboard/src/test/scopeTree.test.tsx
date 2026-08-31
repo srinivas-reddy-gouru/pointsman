@@ -51,7 +51,7 @@ beforeEach(() => {
   mockScopes.root.mockResolvedValue({ id: "sc-root", kind: "PLATFORM", name: "Platform" });
   mockScopes.tree.mockResolvedValue(TREE);
   mockScopes.grants.mockResolvedValue([
-    { id: "g-1", principal_id: "u-priya", scope_id: "sc-team", role: "ADMIN",
+    { id: "g-1", principal_id: "u-srinivas", scope_id: "sc-team", role: "ADMIN",
       expires_at: null, granted_by: "acc-1", created_at: "2026-08-01T00:00:00Z" },
   ]);
   // The wire's own vocabulary: LimitAmount / LimitAction / LimitWindow, verbatim.

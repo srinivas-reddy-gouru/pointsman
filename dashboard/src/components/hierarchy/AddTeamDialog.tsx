@@ -83,13 +83,13 @@ export function AddTeamDialog({ open, onOpenChange, appId, appName, existing, on
           <div className="mt-2 space-y-3">
             <p className="text-[12.5px] leading-relaxed text-ink-soft">
               Paste their email addresses - one per line, or separated by commas. A line like
-              <span className="font-data"> Priya Rao &lt;priya@acme.com&gt;</span> works too, so you
+              <span className="font-data"> Srinivas Reddy &lt;srinivas@acme.com&gt;</span> works too, so you
               can paste straight out of a mail client.
             </p>
             <textarea
               value={text} onChange={(e) => setText(e.target.value)} spellCheck={false}
               disabled={phase === "running"} aria-label="Email addresses"
-              placeholder={"priya@acme.com\nsam@acme.com\njo@acme.com"}
+              placeholder={"srinivas@acme.com\nsrinivas.lead@acme.com\nsrinivas.audit@acme.com"}
               className="h-36 w-full resize-y rounded-(--radius-control) border border-hairline bg-ground p-3 font-data text-[12.5px] leading-relaxed text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-60" />
 
             <label className="flex items-start gap-2 text-[12.5px] text-ink-soft">
