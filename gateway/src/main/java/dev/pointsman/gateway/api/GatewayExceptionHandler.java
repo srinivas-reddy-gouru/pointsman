@@ -276,6 +276,75 @@ public class GatewayExceptionHandler {
         return errorResponse(HttpStatus.BAD_REQUEST, message, "invalid_request_error", param, null);
     }
 
+    // ── Spring MVC binding failures: the caller's mistake, never the provider's ──
+    //
+    // Without these, Spring's own binding exceptions fell through to the 502 catch-all and a
+    // client mistake wore a provider failure: GET /admin/observe/requests without its required
+    // `org` returned "502 provider_error: The upstream provider returned an error: Required
+    // request parameter 'org' ...", observed live 2026-08-31. Same consequence the unknown-path
+    // handler exists for - these were being counted into the provider error rate that alerting
+    // reads. The class was censused against the running gateway before being closed here: five
+    // members (missing parameter, type mismatch, unreadable body, wrong method, wrong media
+    // type), each reproduced as a 502 first. MissingRequestHeaderException and
+    // HandlerMethodValidationException are deliberately absent - no controller declares a
+    // required single header or @Validated parameters, so a handler for them would be
+    // speculative vocabulary. GatewayClientErrorMappingTest pins the DISPATCH, not the methods,
+    // because the failure mode is precisely "specific handler missing, catch-all wins".
+
+    /** A required query/form parameter is absent - 400, naming the parameter in {@code param}. */
+    @ExceptionHandler(org.springframework.web.bind.MissingServletRequestParameterException.class)
+    public ResponseEntity<Map<String, Object>> handleMissingParameter(
+            org.springframework.web.bind.MissingServletRequestParameterException ex) {
+        return errorResponse(HttpStatus.BAD_REQUEST,
+                "Required parameter '" + ex.getParameterName() + "' is missing",
+                "invalid_request_error", ex.getParameterName(), null);
+    }
+
+    /** A parameter failed to convert (a malformed UUID, a word where a number goes) - 400. */
+    @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<Map<String, Object>> handleTypeMismatch(
+            org.springframework.web.method.annotation.MethodArgumentTypeMismatchException ex) {
+        String wanted = ex.getRequiredType() != null ? ex.getRequiredType().getSimpleName() : "value";
+        return errorResponse(HttpStatus.BAD_REQUEST,
+                "Parameter '" + ex.getName() + "' is not a valid " + wanted,
+                "invalid_request_error", ex.getName(), null);
+    }
+
+    /**
+     * The body could not be read as JSON - 400 with a fixed message. Jackson's own text names
+     * parser classes and echoes body fragments, which is diagnostic noise at best and a probe's
+     * sonar at worst; the caller who sent the body can see the body.
+     */
+    @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
+    public ResponseEntity<Map<String, Object>> handleUnreadableBody(
+            org.springframework.http.converter.HttpMessageNotReadableException ex) {
+        return errorResponse(HttpStatus.BAD_REQUEST,
+                "Request body is not valid JSON for this endpoint",
+                "invalid_request_error", null, null);
+    }
+
+    /** Wrong HTTP method for a real path - 405, saying which methods the path does take. */
+    @ExceptionHandler(org.springframework.web.HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<Map<String, Object>> handleMethodNotSupported(
+            org.springframework.web.HttpRequestMethodNotSupportedException ex) {
+        String allowed = ex.getSupportedMethods() != null
+                ? String.join(", ", ex.getSupportedMethods()) : "";
+        return errorResponse(HttpStatus.METHOD_NOT_ALLOWED,
+                "Method " + ex.getMethod() + " is not allowed for this path"
+                        + (allowed.isEmpty() ? "" : " (allowed: " + allowed + ")"),
+                "invalid_request_error", null, null);
+    }
+
+    /** Wrong Content-Type - 415. Every JSON endpoint here wants application/json. */
+    @ExceptionHandler(org.springframework.web.HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<Map<String, Object>> handleMediaTypeNotSupported(
+            org.springframework.web.HttpMediaTypeNotSupportedException ex) {
+        return errorResponse(HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                "Content-Type " + (ex.getContentType() != null ? "'" + ex.getContentType() + "' " : "")
+                        + "is not supported here - send application/json",
+                "invalid_request_error", null, null);
+    }
+
     // ── HTTP status exceptions (e.g. 404 from controllers) ────────────────────
 
     /**
