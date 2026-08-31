@@ -112,7 +112,7 @@ describe("Convergence page", () => {
     expect(await screen.findByText(/25% sample \| shares and counts are estimates/i)).toBeInTheDocument();
   });
 
-  it("renders a workload card with the legend, the traffic-spread caption, and the derived chip", async () => {
+  it("renders a workload card with the legend, the spread caption, and the derived chip", async () => {
     getMock.mockResolvedValue(response([
       bucket({ arm: "claude-sonnet-4-6", decisions: 90 }),
       bucket({ arm: "gpt-4o", decisions: 10, mean_reward: 0.4 }),
@@ -120,8 +120,27 @@ describe("Convergence page", () => {
     renderPage();
     expect(await screen.findByText("code")).toBeInTheDocument();
     expect(screen.getByText("claude-sonnet-4-6")).toBeInTheDocument();
-    expect(screen.getByText(/traffic spread/i)).toBeInTheDocument();
     expect(screen.getByText("converged")).toBeInTheDocument();   // 90/10 split → low entropy
+
+    // The caption leads with the phrase and keeps the entropy beside it. "0.47" is a number a
+    // reader cannot anchor; "mostly going to one model" is the same fact, already anchored.
+    const spread = screen.getByTestId("spread-code");
+    expect(spread.textContent).toMatch(/now (mostly going to|almost entirely on) one model/);
+    expect(spread.textContent).toMatch(/\(\d\.\d{2} then \d\.\d{2}\)/);
+  });
+
+  it("leads each workload with a sentence, and it never claims the router chose correctly", async () => {
+    getMock.mockResolvedValue(response([
+      bucket({ arm: "claude-sonnet-4-6", decisions: 90 }),
+      bucket({ arm: "gpt-4o", decisions: 10, mean_reward: 0.4 }),
+    ]));
+    renderPage();
+    await screen.findByText("code");
+    const reading = screen.getByTestId("spread-reading-code");
+    expect(reading.textContent).toContain("claude-sonnet-4-6");
+    expect(reading.textContent).toMatch(/made up its mind/i);
+    // Ruling E in the generated copy, not only in the static banner beside it
+    expect(reading.textContent).not.toMatch(/\bbest\b|\bcorrect\b|\bright model\b/i);
   });
 
   it("M-NO-REGRET: the observation framing renders; no regret number does", async () => {
@@ -137,14 +156,16 @@ describe("Convergence page", () => {
       bucket({ bucket: "2026-07-10T00:00:00Z", pending: 30, settled: 10 }),
     ]));
     renderPage();
-    expect(await screen.findByText(/still settling/i)).toBeInTheDocument();
-    expect(screen.getByText(/never as if final/i)).toBeInTheDocument();
+    expect(await screen.findByText(/not settled yet/i)).toBeInTheDocument();
+    expect(screen.getByText(/they will move/i)).toBeInTheDocument();
   });
 
   it("the explore/exploit mix card renders with its provenance legend", async () => {
     getMock.mockResolvedValue(response([bucket({})]));
     renderPage();
     expect(await screen.findByText("Explore vs exploit")).toBeInTheDocument();
-    expect(screen.getByText(/exploit \(posterior\)/i)).toBeInTheDocument();
+    // the legend says what each word MEANS rather than restating it in the algorithm's terms
+    expect(screen.getByText(/exploit - took the model it currently favours/i)).toBeInTheDocument();
+    expect(screen.getByText(/explore - tried another one anyway/i)).toBeInTheDocument();
   });
 });

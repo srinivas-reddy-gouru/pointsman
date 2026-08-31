@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   Area, AreaChart, CartesianGrid, Line, LineChart, ReferenceArea, ResponsiveContainer, XAxis, YAxis,
@@ -9,6 +10,7 @@ import { ReadingGuide, Term } from "@/components/observe/ReadingGuide";
 import { ChartBoundary } from "@/components/ErrorBoundary";
 import { useAuth } from "@/auth/AuthContext";
 import { cn } from "@/lib/utils";
+import { plainSpread, spreadInWords, type PlainReading } from "@/lib/plainLearning";
 import {
   convergence, isSettling, shareConvergence, shareEntropy,
   CONVERGED_BELOW, NARROWING_DROP, SETTLING_ABOVE,
@@ -64,9 +66,16 @@ export default function Convergence() {
         <h1 className="text-[23px] font-semibold tracking-tight text-ink">Convergence</h1>
         <span className="font-data text-[12px] text-ink-faint">GET /admin/ops/convergence</span>
       </div>
-      <p className="mb-3 max-w-[68ch] text-[13.5px] leading-relaxed text-ink-soft">
-        How routing evolves per workload - which arm the router increasingly favors, and how the
-        outcomes score along the way.
+      <p className="mb-3 max-w-[68ch] text-[15px] font-medium leading-relaxed text-ink">
+        Whether the router is making up its mind, and how long that took.
+      </p>
+      <p className="mb-3 max-w-[68ch] text-[13px] leading-relaxed text-ink-soft">
+        <Link to="/observe/belief" className="text-primary underline-offset-2 hover:underline">Belief
+        state</Link> shows what the router thinks right now. This is the same story over time: at
+        the start it splits the work fairly evenly because it has no reason to prefer anything, and
+        as the scores separate it sends more and more to one model. That narrowing is what
+        "converging" means here - it is a description of where traffic went, not a claim that the
+        router picked the right model.
         {isOperator ? " Cross-tenant for an operator." : " Scoped to your organization."}
       </p>
 
@@ -94,38 +103,40 @@ export default function Convergence() {
         <Disclosures sampleRate={data.disclosures.sample_rate} dropped={data.disclosures.dropped_total} />
       )}
 
-      <ReadingGuide summary="New to this page? What share, entropy and the shaded tail mean">
+      <ReadingGuide summary="The words on this page, in plain terms">
         <Term label="Share of traffic">
-          is the top chart: what fraction of this workload's calls each arm served in each bucket. A
-          single band widening until it fills the chart is what learning looks like here. It is a
-          record of where traffic went, not a scorecard.
+          is the top chart: what fraction of this workload's calls each model served in each bucket.
+          One colour widening until it fills the chart is what learning looks like here. It is a
+          record of where the work went, not a scorecard.
         </Term>
-        <Term label="Share entropy">
-          compresses that chart to one number so two workloads can be compared. 1.0 means traffic
-          split evenly across the arms - the router has no preference yet. 0 means one arm is taking
-          everything. A number falling over time is the router making up its mind; a number sitting
-          still is a router that has not yet found a difference worth acting on.
+        <Term label="How spread out">
+          compresses that chart to one phrase so two workloads can be compared at a glance. Split
+          evenly means the router has no preference yet; almost entirely on one model means it has
+          settled. Watch the phrase change between the start of the window and the end - that
+          movement is the whole point of the page.
         </Term>
-        <Term label="Mean reward">
-          is the second chart: how the calls each arm served actually scored, between 0 and 1. Only
-          decisions whose outcome has landed are counted, which is why it can lag the share chart.
+        <Term label="Average score">
+          is the second chart: how the calls each model served actually scored, between 0 and 1.
+          Only calls whose outcome has come back are counted, which is why this chart can lag the
+          one above it.
         </Term>
         <Term label="The shaded tail">
-          marks recent buckets where most rewards have not arrived yet. Those means rest on a handful
-          of settled calls, so they are drawn dashed and will move. Reading a trend into the dashed
-          section is reading noise.
-        </Term>
-        <Term label="If you want the formula">
-          traffic spread is normalised Shannon entropy over the per-arm share:
-          <span className="font-data"> H = −Σ pᵢ log pᵢ / log k</span> for k arms, so it lands on
-          [0,1] whatever the arm count and two workloads with different numbers of arms stay
-          comparable. 1.0 is the uniform split; 0 is all traffic on one arm.
+          marks recent buckets where most of the outcomes have not come back yet. Those averages
+          rest on a handful of finished calls, so they are drawn dashed and they will move. Reading
+          a trend into the dashed part is reading noise.
         </Term>
         <Term label="Explore, exploit, cold start">
-          in the mix chart are the three reasons a decision was made: exploit took the arm the router
-          currently favors, explore deliberately sampled another to keep learning, and cold start had
-          no belief to act on yet. A healthy learner never drops explore to zero - that is how it
-          notices an arm that has quietly degraded.
+          in the last chart are the three reasons a call went where it did. Exploit took the model
+          the router currently favours. Explore deliberately tried another one anyway. Cold start
+          had nothing to go on yet. A healthy router never drops explore to zero - that trickle is
+          how it would notice a model that has quietly got worse.
+        </Term>
+        <Term label="If you want the number behind the phrase">
+          the spread is normalised Shannon entropy over the per-model share:
+          <span className="font-data"> H = −Σ pᵢ log pᵢ / log k</span> for k models, so it lands on
+          [0,1] whatever the model count and two workloads with different numbers of models stay
+          comparable. 1.0 is the even split; 0 is all traffic on one model. It is shown beside the
+          phrase on every card.
         </Term>
       </ReadingGuide>
 
@@ -165,6 +176,8 @@ interface Workload {
   entropyLast: number;
   finalShare: Record<string, number>;
   state: ShareConvergence;
+  /** The card's plain-language reading, derived from the same numbers the chip and charts use. */
+  reading: PlainReading;
 }
 
 function groupWorkloads(items: ConvergenceBucket[]): Workload[] {
@@ -223,10 +236,19 @@ function groupWorkloads(items: ConvergenceBucket[]): Workload[] {
     const lastShares = buckets.length ? sharesAt(buckets.length - 1) : [];
     const finalShare = Object.fromEntries(arms.map((a, i) => [a, lastShares[i] ?? 0]));
 
+    const state = shareConvergence(entropyFirst, entropyLast);
+    const topArm = arms.length
+      ? [...arms].sort((x, y) => (finalShare[y] ?? 0) - (finalShare[x] ?? 0))[0]
+      : null;
+
     return {
       taskType, arms, buckets, shareRows, rewardRows, settlingFrom,
-      entropyFirst, entropyLast, finalShare,
-      state: shareConvergence(entropyFirst, entropyLast),
+      entropyFirst, entropyLast, finalShare, state,
+      reading: plainSpread({
+        entropyFirst, entropyLast, state, topArm,
+        topShare: topArm ? (finalShare[topArm] ?? 0) : 0,
+        arms: arms.length,
+      }),
     };
   }).sort((a, b) => a.taskType.localeCompare(b.taskType));
 }
@@ -249,8 +271,21 @@ function WorkloadCard({ w, granularity }: { w: Workload; granularity: "hour" | "
         </span>
       </header>
 
+      {/*
+        Same argument as the belief card: the claim a reader can act on comes before the picture
+        they would otherwise have to decode, and it is derived from the same entropy the chip is,
+        so the two cannot disagree. Ruling E again - "favours" and "sends", never "chose correctly".
+      */}
+      <div className="mb-2.5" data-testid={`spread-reading-${w.taskType}`}>
+        <p className="text-[13.5px] font-medium leading-snug text-ink">{w.reading.headline}</p>
+        <p className="mt-0.5 max-w-[78ch] text-[12.5px] leading-relaxed text-ink-soft">{w.reading.because}</p>
+        {w.reading.caution && (
+          <p className="mt-1 max-w-[78ch] text-[12.5px] leading-relaxed text-ink-faint">{w.reading.caution}</p>
+        )}
+      </div>
+
       <div className="mb-0.5 text-[11px] tracking-[0.02em] text-ink-faint">
-        share of traffic over time - convergence reads as one band widening
+        share of traffic over time - one colour widening is the router making up its mind
       </div>
       <ChartBoundary height={170}>
       <ResponsiveContainer width="100%" height={170}>
@@ -276,13 +311,16 @@ function WorkloadCard({ w, granularity }: { w: Workload; granularity: "hour" | "
           </span>
         ))}
       </div>
-      <div className="mt-1 text-[11px] text-ink-faint">
-        traffic spread {w.entropyFirst.toFixed(2)} then {w.entropyLast.toFixed(2)}
-        {" "}(1.0 = split evenly across arms, 0 = one arm takes everything)
+      <div className="mt-1 text-[11px] text-ink-faint" data-testid={`spread-${w.taskType}`}>
+        started {spreadInWords(w.entropyFirst)}, now {spreadInWords(w.entropyLast)}
+        {" "}<span className="font-data" title={"Normalised share entropy: 1.0 is an even split across "
+          + "the models, 0 is all traffic on one. The phrase beside it is the same number in words."}>
+          ({w.entropyFirst.toFixed(2)} then {w.entropyLast.toFixed(2)})
+        </span>
       </div>
 
       <div className="mt-3.5 mb-0.5 text-[11px] tracking-[0.02em] text-ink-faint">
-        mean reward per arm - settled decisions only
+        average score per model - only calls whose outcome has come back
       </div>
       <ChartBoundary height={130}>
       <ResponsiveContainer width="100%" height={130}>
@@ -312,9 +350,10 @@ function WorkloadCard({ w, granularity }: { w: Workload; granularity: "hour" | "
         <div className="mt-1 flex items-start gap-1.5 text-[11px] leading-relaxed text-ink-faint">
           <span aria-hidden>|</span>
           <span>
-            shaded tail = recent buckets still settling: more than {Math.round(SETTLING_ABOVE * 100)}%
-            of rewards are pending (<span className="font-data">reward_at IS NULL</span>), so those
-            means sit on a small denominator and are drawn dashed, never as if final
+            The shaded part is not settled yet: more than {Math.round(SETTLING_ABOVE * 100)}% of
+            those calls have not been scored back (<span className="font-data">reward_at IS NULL</span>),
+            so the averages there rest on a small number of finished calls. They are drawn dashed
+            because they will move - never read a trend off them.
           </span>
         </div>
       )}
@@ -360,9 +399,9 @@ function MixCard({ items, granularity }: { items: ConvergenceBucket[]; granulari
       </ResponsiveContainer>
       </ChartBoundary>
       <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[12px]">
-        <LegendSwatch color={MIX_COLOR.exploit} label="exploit (posterior)" />
-        <LegendSwatch color={MIX_COLOR.explore} label="explore (exploration floor)" />
-        <LegendSwatch color={MIX_COLOR.cold_start} label="cold-start (uniform prior)" />
+        <LegendSwatch color={MIX_COLOR.exploit} label="exploit - took the model it currently favours" />
+        <LegendSwatch color={MIX_COLOR.explore} label="explore - tried another one anyway" />
+        <LegendSwatch color={MIX_COLOR.cold_start} label="cold start - nothing to go on yet" />
       </div>
     </section>
   );

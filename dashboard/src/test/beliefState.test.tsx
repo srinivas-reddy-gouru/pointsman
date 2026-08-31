@@ -9,7 +9,7 @@
  *    overlapping ones read "still exploring", one arm makes no convergence claim.
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Me } from "@/lib/api";
@@ -109,12 +109,49 @@ describe("the three states stay distinct", () => {
 // ── the populated view ─────────────────────────────────────────────────────────────
 
 describe("the populated belief view", () => {
-  it("renders a card per workload with the legend and the most-favored arm", async () => {
+  it("leads each workload with a sentence that names the favoured model, before any chart", async () => {
+    // The card used to open on a density overlay whose only statement of the leader was a "most
+    // favored" chip in the legend. It now opens on a sentence, which is the thing a reader can act
+    // on without decoding anything - and the sentence is derived from the same alpha and beta the
+    // chart is, so the two cannot disagree.
     stateMock.mockResolvedValue(base({}));
     renderPage();
     expect(await screen.findByText("code")).toBeInTheDocument();
+    const reading = screen.getByTestId("reading-code");
+    expect(reading.textContent).toContain("claude-sonnet-4-6");
+    expect(reading.textContent).toMatch(/settled on/i);
+    // and never the verdict Ruling E forbids
+    expect(reading.textContent).not.toMatch(/\bbest\b/i);
+  });
+
+  it("shows the scores with their margins by default, and the distributions only on request", async () => {
+    // Progressive disclosure, not simplification: an interval is the form a non-statistical reader
+    // has already been trained on by polls and trial results, so it leads; the Beta densities say
+    // something the interval cannot (the SHAPE of a belief) and stay one click away.
+    stateMock.mockResolvedValue(base({}));
+    renderPage();
+    expect(await screen.findByTestId("scoreline-row-claude-sonnet-4-6")).toBeInTheDocument();
+    expect(screen.queryByText("most favored")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("toggle-curves-code"));
     expect(screen.getByText("most favored")).toBeInTheDocument();
-    expect(screen.getByText("claude-sonnet-4-6")).toBeInTheDocument();
+    expect(screen.queryByTestId("scoreline-row-claude-sonnet-4-6")).not.toBeInTheDocument();
+  });
+
+  it("teaches where the numbers come from with a demonstration, marked as not the reader's data", async () => {
+    // "How is this graph generated" was the question asked of this page, and it is not answerable
+    // in prose: the answer is two counters going up. The panel is interactive so the reader can
+    // watch that happen, and labelled twice so a screenshot of it can never pass for live traffic.
+    stateMock.mockResolvedValue(base({}));
+    renderPage();
+    const demo = await screen.findByTestId("how-it-learns");
+    expect(demo.textContent).toContain("a demonstration, not your traffic");
+    expect(screen.getByTestId("demo-count").textContent).toContain("0 calls sent");
+
+    fireEvent.click(screen.getByTestId("demo-step-25"));
+    expect(screen.getByTestId("demo-count").textContent).toContain("25 calls sent");
+    // 25 calls is deliberately not enough to separate models 10 points apart - the demo's lesson
+    expect(screen.getByTestId("demo-narration").textContent).toMatch(/too early|cannot tell/i);
   });
 
   it("states the snapshot ceiling rather than inventing a trajectory chart", async () => {
