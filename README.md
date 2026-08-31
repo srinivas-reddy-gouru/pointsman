@@ -249,79 +249,25 @@ That is the whole feature, visible in about ninety seconds.
 
 ## How the learning works
 
-The design choice that matters: the gateway samples, the learner learns, and they are different processes.
+The design choice that matters: the gateway samples, the learner learns, and they are different processes. Nothing on the request path calls the learner - the gateway holds published posteriors locally, samples in-process, and reports rewards asynchronously. Kill the learner and routing keeps working on the last parameters it saw; only learning stalls. The JVM and Python samplers must agree statistically, and that agreement is a chi-squared gate in the build rather than an assumption.
 
-```
-   Gateway (Java)                              Learner (Python)
-   -------------                               ----------------
-   holds published posteriors locally
-   samples in-process, no network call
-                          <---- polls GET /policy/parameters every 10s
+Every decision carries provenance - `posterior`, `uniform_prior`, or `exploration_floor` - so degraded routing never masquerades as learned routing on a dashboard. And what is optimised is stated plainly: without a quality signal, efficiency (latency, relative cost, length sanity); with one - machine-checkable outcomes through `POST /v1/feedback`, or a judge on a sampled subset - whatever you told it quality means. What separates this from the gateways above is that the second is possible at all: none of them has anywhere to put the signal, because none of them learns a policy.
 
-   scores the response, reports the arm
-                          ----> POST /policy/reward  (self-describing)
-                                               updates the posterior
-                                               republishes
-```
-
-Nothing on the request path calls the learner. Kill the learner and routing keeps working exactly as it did, on the last parameters it saw; only learning stalls. There is no synchronous decision call to be a single point of failure.
-
-Because the JVM samples independently, its sampler has to agree with the Python one statistically or the gateway would explore differently from what the learner believes. That agreement is a test: 10,000 draws against fixed posteriors, compared to committed output from the actual Python sampler by two-sample chi-squared. A bandit that samples wrong explores wrong, and it does it invisibly, so this is gated rather than assumed.
-
-The reward composes only over signals that are actually present. Latency is always there. Length sanity is there when the provider reports token counts. Cost is scored relative to what the other candidates would have cost at this request's actual token counts, so "expensive" means expensive compared to what was on the table, not expensive in absolute dollars. A missing signal is absent from the numerator and the denominator both, never imputed as zero, because zero would punish every request that merely lacks a signal.
-
-Explicit feedback via `POST /v1/feedback` is the exception, and it is worth being precise about because the obvious design is wrong. A rating arrives seconds or minutes after the response, long after that request's reward was composed and sent, so it cannot join the composition. It travels as its own observation, carrying the weight it would have had inside it. Rate a provider's answer as bad and the learner records that as several observations, not one, which is what makes the rating outweigh the fact that the answer arrived quickly and looked well-formed. Without that, a provider which is fast, well-shaped and confidently wrong scores perfectly on everything measurable at request time and one contradicting rating merely cancels it out: the most dangerous failure mode in routing, and an invisible one.
-
-A failed request scores zero outright as an override, not as a weighted term, so a fast error can never score well on latency.
-
-Every decision is attributed. `posterior` when it sampled from real learned parameters, `uniform_prior` when the key is cold, `exploration_floor` when the exploration backstop fired. That attribution rides all the way through to the metrics, so degraded routing never masquerades as learned routing on any dashboard.
-
-Decisions are logged with their propensity, which means you can run off-policy evaluation offline and ask what a different policy would have earned on traffic you already served, without shipping it. The reward design, the algorithms, and the open questions: [bandit-routing-research.md](docs/project/research/bandit-routing-research.md).
-
-### What the router optimises, exactly
-
-Worth stating precisely, because "learns which model actually works" is easy to read as more than it is.
-
-**Without a quality signal, the router optimises efficiency.** Both reward compositions degrade to the same thing when nothing tells them whether an answer was good: latency, relative cost, length sanity. Those are real signals, and a policy learned from them beats a weight you typed once. But a fast, cheap, well-formed and confidently wrong answer scores well, and no gateway can get quality for free: the strongest implicit-feedback result in the literature reaches about 64 percent accuracy using webcam eye tracking, which is not a signal a gateway has.
-
-**With a quality signal, it optimises what you told it quality means.** Two ways to supply one, suiting different traffic:
-
-- **Machine-checkable outcomes.** Where your traffic has a ground truth the caller can compute - the extraction parsed, the SQL ran, the classification matched its label, the generated tests passed - `POST /v1/feedback` closes the loop with no judge and no guesswork. This is where outcome learning is strongest.
-- **A judge on a sampled subset.** For open-ended traffic, pay a model to score responses. **The bill is set by the number of arms and the gap you want to resolve, not by your traffic volume.** Separating two arms at two sigma takes roughly 75 judged observations per arm, and 75 observations costs 75 judgements whatever fraction of traffic you sample: about $5 to settle five arms at $0.014 a judgement. What the sample rate buys you is not a smaller bill but a longer wall clock, and the exploration floor sets the exchange rate - a losing arm held at 1 percent of traffic needs about 7,500 requests to accumulate its 75 observations, even judging every one of them.
-
-**The summary, without the marketing:** an efficiency-optimising router out of the box, and an outcome-learning router where you can define the outcome. What separates it from every gateway named above is that the second is possible at all - none of them has anywhere to put the signal, because none of them learns a policy.
+The full explanation - the reward composition, why explicit feedback travels as its own weighted observation, what a judge actually costs, and off-policy evaluation: [how the router learns](docs/explanation/how-the-router-learns.md). Turning it on: [the how-to](docs/how-to/turn-on-outcome-learning.md).
 
 ## What else is in it
 
-**Model access as a contract.** Exactly one function computes a key's effective model set, and the request path, `GET /v1/models`, and the admin preview all call it, so what serves, what is listed, and what the admin screen shows cannot drift apart. The check is re-asserted immediately before the upstream call, where a violation produces a refusal and an alert, never a silent re-route. How access composes from one key to a full hierarchy: [Auth and tenancy](docs/auth-and-tenancy.md).
+Stated as the property each piece keeps, with the one-line version here and the full tour in [the machinery](docs/explanation/the-machinery.md):
 
-**Tenancy is a tree, not a fixed set of levels.** Adding one is a row: the scope, the budget, the grants, and the effective-limits preview all work at arbitrary depth with no migration and no code change, and delegation is enforced where it is the only mechanism - an admin can grant at or below their own strength, never above it. The claim is checkable rather than asserted: `scripts/demo-tree.sh` builds a five-level tree against a running gateway and ends by running the `git diff` that shows zero code changed. Enforcement on the request path currently walks the fixed organization / app / user / key chain; moving it onto the tree is in progress, so a budget on a fifth-level scope binds in the preview but not yet on live traffic.
-
-**A limits engine, not a pile of counters.** One rule shape covering rate, tokens, and spend, over rolling or calendar windows, with five actions: warn, block, throttle, degrade to a cheaper model, or halt a session. Everything a request touches reserves in a single atomic operation, all or nothing, so a request never half-spends a budget it was about to be refused for. Refusals come back with the deciding counter's own numbers, and a throttle's wait is derived from the counter's refill rate rather than configured, because a configured delay is a second number that can drift from the first. The rule shape, the windows, and the five actions in full: [gateway-controls.md](docs/gateway-controls.md).
-
-**Guardrails with a mode that means something.** 26 rules across input and output: secrets, PII, prompt-injection heuristics, blocked patterns, JSON schema, plus OpenAI, Mistral, and Azure moderation and a generic webhook. A rule in `monitor` mode that errors fails open. A rule in `enforce` mode that errors fails closed with a distinct retryable code, because "the safety check could not run" is not the same as "content blocked." Per-scope overrides can only tighten, never loosen, and that is a property of the composition rather than a validation you have to trust. The chain, the modes, and the failure semantics: [guardrails.md](docs/guardrails.md).
-
-**A two-tier cache** that is exact-match then semantic, with swappable index, embedder, and store. It fails open on every path: a sick Redis degrades to a miss, never an error. Cache keys are derived after redaction, so two teams with different redaction rules cannot collide by construction. The full design, including the multimodal seams: [semantic-cache.md](docs/semantic-cache.md).
-
-> **Expect low hit rates on multi-turn chat, and that is correct rather than broken.** Under the default context mode a follow-up turn only hits after an *identical* prior conversation, because the prior turns are folded byte-exactly into the cache scope. That is what stops a follow-up being served a different conversation's answer. Single-turn traffic is where the cache pays. The other four context modes trade that pin for fuzzier matching, with the trade stated per mode: [semantic-cache.md section 3.5](docs/semantic-cache.md#35-context-mode-multi-turn-conversations).
-
-**Fallback that is one mechanism.** Seven rungs, re-derived per hop against live circuit-breaker and cooldown state: same deployment, same model elsewhere, your explicit fallback chain, same family, same tier, one tier up, one tier down. Every rung passes the same eligibility gate, so an operator's fallback pointer changes candidate order and never permissions. The rungs and the strategies above them: [routing-strategies.md](docs/routing-strategies.md).
-
-**Providers are configuration, not code.** Any OpenAI-compatible endpoint works as a database row: base URL, a credential reference, and a closed set of quirk flags for the small ways a vendor deviates from the OpenAI contract, such as which field carries max tokens, how it reports usage on a stream, whether the system role is called `system` or `developer`, and how it shapes errors. Adding a provider is normally a row and a restart, not a release, and not a pull request. That is structural, not aspirational: a test mechanically forbids any vendor name from appearing in the adapter's source, so there is no `if provider == "deepseek"` to grow, and a vendor that needs one gets a new quirk flag or a code adapter instead. The suite onboards DeepSeek, Grok, Groq and Gemini's OpenAI-compatible endpoint this way, with each vendor's real quirk profile, and serves traffic through the full pipeline; those runs are against stubs replaying each dialect, not against the live endpoints.
-
-OpenAI, Anthropic and Ollama have native adapters, for the cases where the differences run deeper than a flag can express. The quirk vocabulary is deliberately closed: an unknown flag refuses to load rather than silently doing nothing, because an operator who believes a quirk is active while the provider receives spec-violating requests is worse off than one whose config was rejected. The registry design: [dynamic-model-registry-design.md](docs/project/design/dynamic-model-registry-design.md).
-
-**Images are forwarded, not fetched.** An `image_url` part reaches the provider exactly as you sent it - an `https://` link stays a link and a `data:` URI stays inline. The gateway never dereferences the URL server-side, which would make it an SSRF instrument on your network. Image requests route to a vision-capable model, and a model that does not declare vision is refused rather than being asked about a picture it cannot see. OpenAI's `detail` hint is currently dropped.
-
-**Tool calling, forwarded and never executed.** Tool definitions, `tool_choice`, and `parallel_tool_calls` cross to the provider; the model's `tool_calls` come back; your `tool`-role results go upstream on the next turn. The gateway never runs a tool itself. That is set explicitly rather than left to a default, because the library default is internal execution, and a gateway that runs its callers' function specifications would be doing so with the gateway's network position and every provider credential it holds.
-
-Tool requests are routed by capability: a model whose record does not declare tool support is excluded rather than being handed a request it would answer without the tools. **Nothing declares it by default** - a fresh registry has empty capabilities, so a tools request is refused with `no_capable_model_allowed` until you say which models support it. Declare it either in the yaml catalog (`params: [tools]`) or on the model row through the admin API (`capabilities: {"features": ["tools"]}`). The refusal names the missing capability, so it tells you what to add. The tool set is part of the cache key, tool definitions are counted as the prompt tokens they are, and guardrails scan inside `function.arguments`, which is where a secret rides in an agent loop.
-
-**One limitation worth knowing before you build on it:** a *streamed* tool call has no progressive delivery. Spring AI assembles the fragments before the gateway sees them, so time-to-first-token tracks the provider's *completion* time rather than its first byte. A short call costs little; a call with a large arguments payload can cost seconds before your client sees anything, and no UI can render "calling get_weather with..." as it arrives. Non-streaming tool calls are unaffected. Cause, measurement, and why it is not being worked around: `docs/known-issues.md` KI-5.
-
-**There is a dashboard.** A React control plane at `http://localhost:3001`, up with the rest of the stack on `docker compose up`: providers, models, keys, limits, guardrails and the observe pages, including a per-arm posterior view, which is where the learning stops being an abstraction and becomes two curves separating.
-
-Plus: OpenTelemetry tracing with content off by default ([observability-model.md](docs/project/design/observability-model.md)), a durable usage ledger, retention policy per table, and load shedding at the front door.
+* **Model access as a contract** - one function computes a key's effective model set; serving, listing, and the admin preview cannot drift apart.
+* **Tenancy as a tree** - a new level is a row, not a migration; delegation can grant at or below its own strength, never above.
+* **A limits engine, not a pile of counters** - one rule shape, rolling or calendar windows, five actions; reservation is atomic, all or nothing.
+* **Guardrails with a mode that means something** - 26 rules; monitor fails open, enforce fails closed with a distinct code; per-scope overrides only tighten.
+* **A two-tier cache** - exact then semantic, tenant-scoped, fails open on every path; keys derived after redaction so redaction rules cannot collide.
+* **Fallback that is one mechanism** - seven rungs re-derived per hop against live breaker and cooldown state; a fallback pointer changes order, never permissions.
+* **Providers as configuration** - any OpenAI-compatible vendor is a database row with quirk flags; a test forbids vendor names in adapter source.
+* **Vision and tools, forwarded and never executed** - images are never fetched server-side; tool calls cross the wire but the gateway never runs one.
+* **A dashboard** - providers, keys, limits, guardrails, observe pages, and the per-arm posterior view where the learning becomes two curves separating.
 
 ## Cost and performance
 
@@ -348,23 +294,51 @@ Two caveats on those two numbers, both in [`docs/benchmarks.md`](docs/benchmarks
 
 The harness is in `load-test/` with the reproduce-it command, and the full runs, including the cache-miss arm which is the expensive one, are in [`docs/benchmarks.md`](docs/benchmarks.md). It carries no competitor comparison tables on purpose: these are our numbers on our hardware, and the comparison is yours to run on yours.
 
-## What it does not do yet
+## Known limits, and where each one stands
 
-Stated plainly, because you will find out anyway and it is better if you find out here.
+Stated plainly, because you will find out anyway and it is better if you find out here. Ordered by
+how likely they are to move, not by date: a solo project that publishes quarters and misses them is
+worse off than one that never published them, and several of these turn on things outside this
+project entirely.
 
-**No MCP gateway.** Tool-calling pass-through ships (see above), but tool *traffic* is not governed: the gateway forwards definitions and results, and does not police which tools a key may offer or what a tool returns. An MCP gateway is not built.
+**Chat completions only.** No embeddings, no Responses API, no audio, no rerank, no batch. This is
+the clearest boundary in the project and the one most likely to matter to you before any other.
 
-**Chat completions only.** No embeddings, no Responses API, no audio, no rerank, no batch.
+**No MCP gateway.** Tool-calling pass-through ships, but tool *traffic* is not governed: the
+gateway forwards definitions and results without policing which tools a key may offer or what a
+tool returns. That is a different product surface rather than a missing feature of this one.
 
-**No SSO.** Local admin accounts with bcrypt. OIDC and SAML are not built.
+**No SSO.** Local admin accounts with bcrypt. OIDC and SAML are not built. Next, if anyone asks -
+it is well-understood work rather than an open question.
 
-**The counter store is single-instance by design.** The atomic multi-counter reservation uses a multi-key Lua script, and under Redis Cluster all keys in one script must land in one hash slot. The counters a request touches belong to different rules, so different slots. The fix is an org-scoped hash tag on every counter key, and it is not written yet.
+**The semantic cache tier does not run on Redis Cluster.** Everything else does, including rate
+limits, budgets, cooldowns and the identity cache. The reason is worth stating precisely because it
+was recorded wrongly for a while: it is *not* that the Redis client lacks the search commands on
+its cluster interface. It has them, and has since before the version this project pins. What has
+not been done is proving how an unkeyed `FT.SEARCH` routes across shards, and writing the tier
+against a cluster connection. **So this one is buildable rather than blocked**, and it needs a real
+three-shard test before the refusal comes out, which is the same treatment the counter endpoint
+got.
 
-**Not yet deployed anywhere at scale.** Four things are consequently unverified: sustained-load overhead, memory stability over days, how the usage table's growth affects query latency, and multi-instance agreement under real concurrency. Local runs and load tests exist; production evidence does not. If you run it somewhere real, I would like to hear how it went.
+**Outcome-learning routing judges on latency, cost and explicit feedback - not on answer quality.**
+A judge model scoring responses is designed and not built, and it stays unbuilt until someone
+actually wants it: it adds a model call to the reward path, and paying that for a signal nobody is
+reading would be a poor trade.
+
+**Not yet deployed anywhere at scale.** Four things are consequently unverified: sustained-load
+overhead, memory stability over days, how the usage table's growth affects query latency, and
+multi-instance agreement under real concurrency. Local runs and load tests exist and are published
+in [benchmarks.md](docs/benchmarks.md) with their conditions; production evidence does not exist.
+If you run it somewhere real, I would like to hear how it went.
+
+**And one that closed this week, noted because a limit that quietly disappears is not reassuring.**
+A budget set through the rules API was not enforced during a Redis outage - the fallback validator
+looked rules up by an id only one of the two creation paths produces. It is fixed, pinned, and
+written up as KI-6 in [known-issues.md](docs/known-issues.md), including why no test caught it.
 
 ## Status
 
-Solo-maintained, pre-1.0. What is actually pinned is easier to judge from two examples than from a line count: the Thompson sampler has a **cross-language chi-squared parity gate**, meaning the Java and Python implementations must draw from statistically indistinguishable distributions or the build fails, and Gate 2 **refuses a request rather than silently re-routing it** if a candidate reaches dispatch in violation of the allow-set. (For texture: ~322 test classes, ~52,000 lines against ~46,000 of main code.) Issues and PRs welcome. Breaking changes are possible before 1.0 and will be noted.
+Solo-maintained, pre-1.0. What is actually pinned is easier to judge from two examples than from a line count: the Thompson sampler has a **cross-language chi-squared parity gate**, meaning the Java and Python implementations must draw from statistically indistinguishable distributions or the build fails, and Gate 2 **refuses a request rather than silently re-routing it** if a candidate reaches dispatch in violation of the allow-set. (For texture: 393 test classes and 2,182 tests, against ~46,000 lines of main code.) Issues and PRs welcome. Breaking changes are possible before 1.0 and will be noted.
 
 ## Documentation
 
@@ -372,6 +346,8 @@ Start with whichever question you actually have.
 
 **Using it**
 
+* [The tutorial](docs/tutorial/) - a guided quarter hour from nothing to a routed request,
+  with what you should see at every step. Start here if the quickstart above went too fast.
 * [Auth and tenancy](docs/auth-and-tenancy.md) - go from one key to two teams with separate
   budgets. Written as a ramp: stop reading when your problem is solved.
 * [Limits, budgets, and the other controls](docs/gateway-controls.md) - read this before you
@@ -386,6 +362,16 @@ Start with whichever question you actually have.
   the guard that stops it doing that when it shouldn't.
 * [Operating notes](docs/operating-notes.md) - upgrades and one-time migrations. Check it
   before a version bump rather than after.
+* [How-to guides](docs/how-to/) - task-shaped: add a provider, issue a key with a budget, split
+  traffic, turn on outcome learning, write a guardrail, tune the cache, work out what happened
+  to a request. Every command in them was run.
+* [Reference](docs/reference/) - every setting with its default (generated from the file you
+  actually edit), and every response header with the condition it appears under.
+* [Explanation](docs/explanation/) - how the router learns, how the cache decides, and the
+  properties the rest of the machinery keeps; the pages to read before trusting any of it.
+* [The component diagram](docs/architecture.svg) - the whole system in one look: the gateway's
+  pipeline, both stores, the learner as its own process, and what each connection carries. The
+  file itself names the source files it was derived from.
 * [Running more than one gateway](docs/multi-instance.md) - for every piece of state, whether
   it is shared and correct across instances, per-instance by design, or single-instance by
   invariant. Read before the second instance, not after two of them disagree.
