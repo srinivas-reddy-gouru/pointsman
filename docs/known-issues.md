@@ -264,3 +264,70 @@ count if it reddens.
 
 **Obligation.** When tool calling ships (the extractor flip), the README's tool section must name
 this limitation rather than leaving it here alone.
+
+---
+
+## KI-6 🔴 OPEN - a budget set through the rules API is NOT enforced during a Redis outage
+
+**Severity is red because it is money, it is the documented door, and it fails in the permissive
+direction.** The stated posture is that rate limits fail open and budgets fail CLOSED against the
+ledger. For budgets created through the rules API, budgets fail OPEN.
+
+**Symptom.** While `pointsman.redis` is unreachable, a tenant whose cost rule was created via
+`POST /admin/organizations/{orgId}/rules` (or the app and scope equivalents) is admitted without
+limit, no matter how far over the cap their recorded spend already is.
+
+**Proven, against a real Postgres rather than by reading.** A COST rule of 100.00 at an org scope,
+saved in the admin door's own shape, with 500.00 already recorded in `usage_events` for the period:
+`LedgerBudgetOracle.withinBudget` returned `true`.
+
+### The cause is a lookup mismatch, not a missing ledger query
+
+`LedgerBudgetOracle.capOf` resolves a cap by a DERIVED rule id:
+
+```java
+limitRules.findById(Derivation.limitRuleId(level, "budget", rowId))
+```
+
+Only `CoreProjector` writes ids of that shape, from the legacy `budget_usd` columns.
+`IdentityAdminService.createLimitRule` saves with `UUID.randomUUID()`. So there are two live ways
+to set the same budget and the oracle can only see one:
+
+| how the budget was set | enforced normally | enforced during a Redis outage |
+|---|---|---|
+| legacy limits surface (projected to a derived id) | yes | yes |
+| `POST /admin/.../rules` - the documented rules API | yes | **no, admits** |
+
+Note the middle column: **both shapes enforce correctly in normal operation**, because the rule
+engine resolves rules BY SCOPE (`snapshot.rulesAt`) rather than by derived id. Only the outage path
+disagrees, which is why nothing about day-to-day behaviour hints at it.
+
+### Why no test caught it
+
+**Every case in `LedgerBudgetOracleTest` seeds through a helper that builds the derived id.** The
+fixture only ever constructed the shape that works, so the suite could be complete over the
+oracle's logic and still never reach the failing input. This is the third instance of that exact
+shape in this codebase, after a replayer test whose fixture always carried usage and a routing test
+whose fixture declared no limits.
+
+### Scope of exposure
+
+- **Requires a Redis outage.** With the counter store healthy, both rule shapes enforce correctly.
+- **Affects org, app, key and user cost rules created through the rules API.** These are precisely
+  the levels the ledger CAN answer for - the queries exist and work.
+- **Separately, cost rules counting by a dimension `usage_events` does not carry** (an authored
+  tree scope below the tenant, the platform ceiling, model, session) cannot be answered by the
+  ledger at all. That is a real second gap, narrower, and is not this issue.
+
+### Mitigation until it is fixed
+
+`pointsman_budget_failclosed_active` counts requests taking the oracle path, and `alert-rules.yml`
+alerts on it - so the window is visible even though the enforcement inside it is not. Keeping the
+counter store highly available, and running Redis with AOF, keeps the gateway off this path.
+
+### The fix, sized
+
+Resolve caps BY SCOPE the way the engine already does. `LimitRuleRepository.findByScopeIdIn`
+exists; the derived-id lookup is the only thing that needs to change. **No schema change and
+nothing added to the hot write path.** The pin must seed through the admin door's shape rather than
+the derived id, which is the fixture correction as much as the code one.
