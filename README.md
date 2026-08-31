@@ -145,6 +145,13 @@ say so: `X-Attempted-Models` lists every arm the fallback ladder tried, and a li
 that degraded the request to a cheaper model must send `X-Degraded` naming it. A silent
 substitution is a lie about what served, so there aren't any.
 
+## The shape of the system
+
+![The Pointsman component diagram: the gateway's pipeline, Postgres and Redis with what each holds, the learner as a separate process, providers, and the dashboard](docs/architecture.svg)
+
+One process on the request path; everything else is a store, a vendor, or optional. The diagram
+is derived from code, and the SVG itself names the source files it came from.
+
 ## What happens to a request
 
 Everything else in this README is a detail of one of these steps, so it is worth thirty
