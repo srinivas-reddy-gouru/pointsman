@@ -49,10 +49,18 @@ governs this request, which is not the same as unlimited - a rule may exist at a
 match. The number is the tightest remaining across every rule that did apply, so it answers "how
 many more" rather than "how big is my limit".
 
-**`X-Decision-Id` - only when the router actually had a choice.** A request naming one model
-directly has nothing to decide, so there is no decision and no id. It appears when a group or a
-learning strategy picked among candidates, and it is the handle you quote when reporting how the
-answer turned out. Without it there is nothing to attach feedback to.
+**`X-Decision-Id` - only when the OUTCOME-LEARNING router made the choice.** This is narrower than
+it sounds and the narrowness is the point: it is the handle you quote when telling the gateway how
+an answer turned out, and feedback is only meaningful about a decision something can learn from.
+
+A request naming one model directly has nothing to decide, so there is no header. **But a group
+using a non-learning strategy has no header either, even though it plainly chose.** A
+`weighted-random` group picks between candidates, writes a decision id to the log, and still sends
+no `X-Decision-Id`, because a random draw has nothing to update. Only a bandit decision carries the
+header, which is the same condition the reward endpoint itself applies.
+
+So the rule for a client is: **if the header is absent, there is nothing to rate**, and that is a
+statement about the routing strategy rather than about whether routing happened.
 
 - `X-Degraded` - only when a limit rule substituted a cheaper model, formatted `<from>-><to>`.
 - `X-Guardrail-Result` - only when a guardrail rule acted.
