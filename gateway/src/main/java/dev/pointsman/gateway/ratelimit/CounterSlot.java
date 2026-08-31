@@ -44,9 +44,18 @@ public final class CounterSlot {
     /**
      * The fixed tag every supra-tenant counter shares. Fixed BECAUSE it is shared: these counters
      * are one counter for the whole deployment, so they belong on one slot, and a fixed tag puts
-     * them there. They are few (at most three ceilings plus the anonymous consumer's three), so
-     * the hot-slot worry that forbids low-cardinality tags elsewhere does not apply - this is not
-     * a partition of traffic, it is a handful of singleton counters.
+     * them there. The synthesized families are few - at most three ceilings plus the anonymous
+     * consumer's three - so for them the hot-slot worry that forbids low-cardinality tags
+     * elsewhere does not apply: that is not a partition of traffic, it is a handful of singletons.
+     *
+     * <p><b>The one shape that can make this slot hot is an operator rule at the platform root
+     * whose count_by is high-cardinality</b> - "100 rpm per credential, deployment-wide" is one
+     * counter per credential, and all of them land here. That is CORRECT (the counter is shared
+     * across tenants, so it cannot take a tenant tag and stay whole) and it is a real
+     * concentration. It is documented rather than refused, because refusing it would remove a
+     * working capability to prevent a performance shape, and the measured floor for a single slot
+     * is around 10,800 reserves per second. An operator who needs more than that from one rule
+     * should attach it per tenant instead.
      */
     public static final String PLATFORM_TAG = "platform";
 

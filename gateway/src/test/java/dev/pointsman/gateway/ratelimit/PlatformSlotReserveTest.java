@@ -219,4 +219,37 @@ class PlatformSlotReserveTest extends AbstractRedisStrategyTest {
         assertThat(used(ceilingKey("rpm"), 100))
                 .as("still one: the two-moment partition holds across the split").isEqualTo(1);
     }
+    @Test
+    @DisplayName("M-ROOT-SCOPE-RULE-STAYS-ONE-COUNTER: an operator rule at the root is not per-tenant")
+    void aRootScopeRuleIsOneCounterForEveryTenant() {
+        UUID rootScope = Derivation.rootScopeId();
+        LimitRule rootRule = new LimitRule(
+                UUID.nameUUIDFromBytes("root-rule".getBytes(StandardCharsets.UTF_8)), rootScope,
+                Map.of(), List.of(), LimitAmount.REQUESTS, new BigDecimal("100"),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.BLOCK, dev.pointsman.gateway.core.limit.LimitAttribute.SCOPE, null);
+        when(snapshot.rulesAt(rootScope)).thenReturn(List.of(rootRule));
+
+        UUID orgB = UUID.randomUUID();
+        ScopePath pathB = ScopePathShadow.derive(null, orgB).path();
+        IdentityBundle bundleB = TestBundles.bundle(UUID.randomUUID(), true, orgB, null, null,
+                Limits.NONE, Limits.NONE, Limits.NONE, new Limits(null), List.of());
+
+        LimitRuleEngine engine = engine();
+        assertThat(engine.attempt(bundle(), orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(bundleB, pathB, 0, null).wouldRefuse()).isNull();
+
+        // The root is the ONE scope above the tenant wall an operator can attach a rule to, so a
+        // rule there is counted by every tenant's traffic. Tagged by the REQUESTING tenant it
+        // would split into one counter per tenant and an operator's "100 rpm at the root" would
+        // enforce at 100 times the tenant count. CounterSlot tags by the COUNTER's tenancy
+        // instead, and the root is supra-tenant, so it stays whole.
+        assertThat(used(CounterSlot.tagged(CounterSlot.PLATFORM_TAG,
+                LimitRuleEngine.KEY_PREFIX + rootRule.id()), 100))
+                .as("two tenants, two requests, ONE counter").isEqualTo(2);
+
+        assertThat(raw.keys("*" + rootRule.id() + "*"))
+                .as("and exactly one key exists for it - no per-tenant copies")
+                .hasSize(1);
+    }
 }
