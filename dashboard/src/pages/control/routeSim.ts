@@ -73,6 +73,25 @@ export interface SimResult {
   /** True when the walkthrough could name a single served candidate. */
   settled: boolean;
   path: SimPath;
+  /**
+   * The structured resolution, for surfaces that COMPARE two walkthroughs (the rehearse tab's
+   * probe diff). Same reasoning as {@link SimPath}: a diff that string-matched the prose steps
+   * would drift the first time a sentence was reworded, so the facts ride separately.
+   */
+  resolution: SimResolution;
+}
+
+export interface SimResolution {
+  /** The models that could serve: a group's candidates, or the one model asked for by name.
+   *  Empty when the request is rejected before any shortlist forms. Provider is null for a
+   *  plain-model request - routing config does not say who deploys it; the registry does. */
+  shortlist: { provider: string | null; model: string }[];
+  /** The rule that picks, when a choice exists between more than one candidate. */
+  strategy: string | null;
+  /** ONLY when the pick is knowable from config alone: a priority strategy's first candidate, or
+   *  a shortlist of one. Weighted, random, measured and learning picks are null - the honest
+   *  answer, not a missing feature. */
+  deterministicPick: string | null;
 }
 
 /** A group entry flattened into something easier to reason about. */
@@ -147,9 +166,10 @@ export function simulate(entries: ConfigEntry[], req: SimRequest): SimResult {
   const path: SimPath = {
     askedForGroup: false, conditionFits: null, choiceMade: false, rejected: false, reached: 0,
   };
+  const resolution: SimResolution = { shortlist: [], strategy: null, deterministicPick: null };
   const done = (settled: boolean): SimResult => {
     path.reached = Math.max(...steps.map((s) => s.stage), 0);
-    return { steps, settled, path };
+    return { steps, settled, path, resolution };
   };
 
   const defaultStrategy = String(byKey.get("pointsman.routing.default-strategy")?.value ?? "weighted-random");
@@ -243,6 +263,7 @@ export function simulate(entries: ConfigEntry[], req: SimRequest): SimResult {
     path.conditionFits = verdict.matched;
     if (verdict.matched === true) {
       chosen = asked;
+      resolution.shortlist = asked.value.candidates.map((c) => ({ provider: c.provider, model: c.model }));
       steps.push({
         stage: 2, status: "ok",
         title: "Gather the models that could answer it",
@@ -265,6 +286,7 @@ export function simulate(entries: ConfigEntry[], req: SimRequest): SimResult {
       });
     }
   } else {
+    if (req.model.trim() !== "") resolution.shortlist = [{ provider: null, model: req.model }];
     steps.push({
       stage: 2, status: "ok",
       title: "Gather the models that could answer it",
@@ -287,6 +309,14 @@ export function simulate(entries: ConfigEntry[], req: SimRequest): SimResult {
   const strategy = chosen?.value.strategy ?? defaultStrategy;
   const candidates = chosen?.value.candidates ?? [];
   path.choiceMade = !!chosen && candidates.length > 1;
+  if (path.choiceMade) resolution.strategy = strategy;
+  if (chosen && candidates.length === 1) {
+    resolution.deterministicPick = `${candidates[0].provider} / ${candidates[0].model}`;
+  } else if (!chosen && req.model.trim() !== "" && resolution.shortlist.length === 1) {
+    resolution.deterministicPick = req.model;
+  } else if (path.choiceMade && strategy === "priority") {
+    resolution.deterministicPick = `${candidates[0].provider} / ${candidates[0].model}`;
+  }
 
   if (!chosen || candidates.length <= 1) {
     steps.push({

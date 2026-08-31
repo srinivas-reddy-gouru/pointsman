@@ -3,6 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle, Archive, BookOpen, ChevronDown, ChevronRight, CircleHelp, Play, TrainFront,
 } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
+import RehearseTab from "@/pages/control/RehearseTab";
 import { control, type ConfigEntry, type GroupValue } from "@/lib/control";
 import { ConfigCard, ConfigRow } from "@/components/control/ConfigEntry";
 import { cn } from "@/lib/utils";
@@ -42,7 +44,13 @@ import { RouteFlow } from "@/pages/control/RouteFlow";
  */
 export default function ControlRouting() {
   const q = useQuery({ queryKey: ["control-effective"], queryFn: control.effective });
-  const [tab, setTab] = useState<"flow" | "config">("flow");
+  // ?tab=rehearse deep-links a view, same philosophy as the canvas's shareable probe: state
+  // worth sending a colleague is state a URL can carry. Params seed only; clicking still rules.
+  const [params] = useSearchParams();
+  const [tab, setTab] = useState<"flow" | "config" | "rehearse">(() => {
+    const t = params.get("tab");
+    return t === "config" || t === "rehearse" ? t : "flow";
+  });
 
   if (q.isLoading || !q.data) return <div className="h-40" aria-busy="true" />;
   const entries = q.data.routing;
@@ -61,9 +69,14 @@ export default function ControlRouting() {
         <TabButton active={tab === "config"} onClick={() => setTab("config")} id="routing-tab-config">
           Current settings
         </TabButton>
+        <TabButton active={tab === "rehearse"} onClick={() => setTab("rehearse")} id="routing-tab-rehearse">
+          Try a change
+        </TabButton>
       </div>
 
-      {tab === "flow" ? <FlowTab entries={entries} /> : <ConfigTab entries={entries} />}
+      {tab === "flow" ? <FlowTab entries={entries} />
+        : tab === "config" ? <ConfigTab entries={entries} />
+        : <RehearseTab entries={entries} />}
     </div>
   );
 }

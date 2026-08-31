@@ -145,6 +145,7 @@ describe("route - routeSim's verdict, restated not reinterpreted", () => {
     steps: [{ stage: 1, title: "t", outcome: "The outcome.", because: "Because.", status: "ok" }],
     settled: true,
     path: { askedForGroup: false, conditionFits: null, choiceMade: false, rejected: false, reached: 1 },
+    resolution: { shortlist: [], strategy: null, deterministicPick: null },
     ...over,
   });
 
