@@ -3,6 +3,7 @@ import { Area, AreaChart, CartesianGrid, Line, LineChart, ResponsiveContainer, T
 import { Telescope } from "lucide-react";
 import { useAuth } from "@/auth/AuthContext";
 import { observeMetrics, type MetricPoint, type Overview as OverviewData } from "@/lib/observe";
+import { msParts } from "@/lib/format";
 
 /**
  * Observe → Overview (P4b): the operator's global-health instrument. ADMIN-only-global
@@ -78,7 +79,7 @@ function Instrument({ data }: { data: OverviewData }) {
       {/* golden signals — quiet, instrument-like */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Stat label="Request rate" value={rate == null ? "-" : rate.toFixed(1)} unit="req/min" delay={0} />
-        <Stat label="P95 latency" value={p95 == null ? "-" : Math.round(p95).toString()} unit="ms" delay={40} />
+        <Stat label="P95 latency" value={msParts(p95)?.value ?? "-"} unit={msParts(p95)?.unit ?? "ms"} delay={40} />
         <Stat label="Error rate" value={err == null ? "-" : err.toFixed(2)} unit="%" tone={err != null && err > 1 ? "danger" : undefined} delay={80} />
         <Stat label="Cache hit rate" value={cache?.hit_rate_pct == null ? "-" : cache.hit_rate_pct.toFixed(0)} unit="%" delay={120} />
       </div>

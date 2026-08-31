@@ -7,6 +7,7 @@ import ParamEditor, { type ParamRejection } from "@/pages/control/ParamEditor";
 import { guardrailHealth, type GuardrailHealthResponse, type GuardrailRuleHealth } from "@/lib/guardrailHealth";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
+import { ms } from "@/lib/format";
 import { useAuth } from "@/auth/AuthContext";
 import TenantGuardrails from "@/pages/control/TenantGuardrails";
 
@@ -454,9 +455,9 @@ function Detail({ rule: r, onSave, saved, health, rejection }: {
         <div className="mt-1 text-[11.5px] text-ink-faint">
           latency {latency.p50_ms == null
             ? "- no calls on this instance yet"
-            : <>p50 <span className="font-data">{Math.round(latency.p50_ms)}</span> | p99{" "}
-              <span className="font-data">{Math.round(latency.p99_ms!)}</span> vs{" "}
-              <span className="font-data">timeout-ms {latency.timeout_ms}</span></>}
+            : <>p50 <span className="font-data">{ms(latency.p50_ms)}</span> | p99{" "}
+              <span className="font-data">{ms(latency.p99_ms)}</span> vs{" "}
+              <span className="font-data">timeout {ms(latency.timeout_ms)}</span></>}
           {" "}<span className="rounded bg-surface-2 px-1.5 py-px text-[10px]">this instance</span>
         </div>
       )}

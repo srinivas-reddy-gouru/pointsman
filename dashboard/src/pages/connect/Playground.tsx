@@ -4,6 +4,7 @@ import { CornerDownLeft, Play, TriangleAlert } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ReadingGuide, Term } from "@/components/observe/ReadingGuide";
 import { fetchCatalog, isAlias, sortForDisplay } from "@/lib/catalog";
+import { ms } from "@/lib/format";
 import {
   reconstructFlow, sendCompletion,
   type CompletionResult, type FlowStage, type RequestLevers,
@@ -271,7 +272,7 @@ export default function Playground() {
                   <span key={i} className={cn("rounded-full px-2 py-0.5 font-data text-[10.5px]",
                     h.cache?.toUpperCase() === "HIT"
                       ? "bg-ok/12 text-[#0c7a5c]" : "bg-ground text-ink-soft")}>
-                    {h.cache?.toUpperCase() === "HIT" ? "cache hit" : "miss"} &middot; {h.ms}ms
+                    {h.cache?.toUpperCase() === "HIT" ? "cache hit" : "miss"} | {ms(h.ms)}
                   </span>
                 ))}
               </div>

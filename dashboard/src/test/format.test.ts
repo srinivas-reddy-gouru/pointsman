@@ -4,7 +4,7 @@
  * (not Infinity) when the prior is absent or zero.
  */
 import { describe, expect, it } from "vitest";
-import { chipFor, compactMs, compactNumber, compactUsd, deltaPct, ms } from "@/lib/format";
+import { chipFor, compactMs, compactNumber, compactUsd, deltaPct, ms, msParts } from "@/lib/format";
 
 describe("compactNumber boundaries", () => {
   it("999 -> '999' (no suffix below a thousand)", () => {
@@ -48,14 +48,34 @@ describe("deltaPct honesty", () => {
   });
 });
 
-describe("compactMs axis spacing", () => {
-  it("1200 -> '1.2K ms' - the space is load-bearing ('1.2Kms' is the bug)", () => {
-    expect(compactMs(1200)).toBe("1.2K ms");
-    expect(compactMs(1200)).not.toMatch(/Kms/);
+describe("a duration in the unit a reader can hold in their head", () => {
+  it("stays in milliseconds below a second, which is where most of these numbers live", () => {
+    expect(ms(141.4)).toBe("141 ms");
+    expect(ms(912)).toBe("912 ms");
+    expect(ms(999)).toBe("999 ms");
   });
-  it("912 -> '912 ms'; null -> '-'", () => {
-    expect(compactMs(912)).toBe("912 ms");
-    expect(compactMs(null)).toBe("-");
+
+  it("crosses to seconds at exactly 1000, rather than printing '1.2K ms'", () => {
+    // The bug this replaces: the p95 card ran its value through compactNumber and kept the unit,
+    // so 1240 ms rendered as "1.2K ms" - a duration spelled as a count, to be converted twice in
+    // the reader's head. compactMs was the axis spelling of the same mistake.
+    expect(ms(1000)).toBe("1.00 s");
+    expect(ms(1240)).toBe("1.24 s");
+    expect(compactMs(1200)).toBe("1.20 s");
+    expect(ms(1200)).not.toMatch(/K/);
+  });
+
+  it("drops precision as the magnitude rises, the way people read time", () => {
+    expect(ms(9999)).toBe("10.00 s");   // two decimals while a decimal still carries meaning
+    expect(ms(10_000)).toBe("10.0 s");  // one past ten seconds
+    expect(ms(45_300)).toBe("45.3 s");
+    expect(ms(60_000)).toBe("1.0 min"); // and minutes past a minute
+    expect(ms(150_000)).toBe("2.5 min");
+  });
+
+  it("splits value from unit, because KpiCard renders the two in different type", () => {
+    expect(msParts(1240)).toEqual({ value: "1.24", unit: "s" });
+    expect(msParts(912)).toEqual({ value: "912", unit: "ms" });
   });
 });
 
@@ -82,8 +102,11 @@ describe("chipFor - the noise-suppression decision table", () => {
 
 describe("ms absence", () => {
   it("null latency renders -, never 0 ms (the pre-V14 rule)", () => {
+    // Absent latency is a real state - a bucket with no measured calls, a guardrail never invoked
+    // on this instance - and a fabricated zero would read as "instant".
     expect(ms(null)).toBe("-");
     expect(ms(undefined)).toBe("-");
-    expect(ms(141.4)).toBe("141 ms");
+    expect(msParts(null)).toBeNull();
+    expect(msParts(Number.NaN)).toBeNull();
   });
 });

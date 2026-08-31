@@ -12,7 +12,7 @@ import { RegistryTable, Td, Th } from "@/components/registry/RegistryTable";
 import { useAuth } from "@/auth/AuthContext";
 import { analytics, type AnalyticsPoint, type AnalyticsWindow, type GroupRow } from "@/lib/observe";
 import {
-  chipFor, compactMs, compactNumber, compactUsd, fullNumber, fullUsd, ms,
+  chipFor, compactMs, compactNumber, compactUsd, fullNumber, fullUsd, ms, msParts,
 } from "@/lib/format";
 import { orgs } from "@/lib/orgs";
 import { keys } from "@/lib/keys";
@@ -290,8 +290,8 @@ function OverviewTab({ orgId, window }: { orgId: string; window: AnalyticsWindow
         chip={<DeltaChip current={Number(t.spend)} prior={p == null ? null : Number(p.spend)} priorRequests={pReq} direction="up-bad" windowLabel={wl} />}
         sparkValues={vals((b) => Number(b.spend))} />
       <KpiCard label="P95 latency"
-        value={t.p95_latency_ms == null ? "-" : compactNumber(Math.round(t.p95_latency_ms))}
-        unit={t.p95_latency_ms == null ? undefined : "ms"} title={t.p95_latency_ms == null ? undefined : fullNumber(t.p95_latency_ms)}
+        value={msParts(t.p95_latency_ms)?.value ?? "-"}
+        unit={msParts(t.p95_latency_ms)?.unit} title={t.p95_latency_ms == null ? undefined : `${fullNumber(t.p95_latency_ms)} ms`}
         chip={<DeltaChip current={t.p95_latency_ms ?? 0} prior={p?.p95_latency_ms} priorRequests={pReq} direction="up-bad" windowLabel={wl} />}
         sparkValues={vals((b) => b.p95_latency_ms ?? 0)} />
       <KpiCard label="Tokens" value={compactNumber(t.tokens)} title={fullNumber(t.tokens)}

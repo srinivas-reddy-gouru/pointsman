@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { RegistryTable, Td, Th } from "@/components/registry/RegistryTable";
 import { useAuth } from "@/auth/AuthContext";
+import { ms } from "@/lib/format";
 import { observe, type LedgerRequest, type RequestFilters } from "@/lib/observe";
 import { orgs } from "@/lib/orgs";
 
@@ -126,7 +127,7 @@ export default function Requests() {
                   : <Badge variant="ok"><span className="font-data">{r.status ?? 200}</span></Badge>}
               </Td>
               <Td><span className="font-data text-ink">{r.model ?? "-"}</span></Td>
-              <Td className="text-right font-data text-ink-soft">{r.latency_ms != null ? `${r.latency_ms} ms` : "-"}</Td>
+              <Td className="text-right font-data text-ink-soft">{ms(r.latency_ms)}</Td>
               <Td className="text-right font-data text-ink-soft">{failed ? "-" : r.total_tokens}</Td>
               <Td className="text-right font-data text-ink">{failed || r.cache_hit ? "-" : `$${Number(r.cost_usd).toFixed(6)}`}</Td>
               <Td>{failed ? <span className="text-ink-faint">-</span> : r.cache_hit ? <Badge variant="ok">hit</Badge> : <Badge variant="neutral">miss</Badge>}</Td>
@@ -165,7 +166,7 @@ function RequestDetail({ r }: { r: LedgerRequest }) {
   if (r.model) fields.push([failed ? "Requested model" : "Served model", <span className="font-data">{r.model}</span>]);
   if (!failed && r.provider) fields.push(["Provider", r.provider]);
   fields.push(["When", <span className="font-data">{new Date(r.created_at).toLocaleString()}</span>]);
-  if (r.latency_ms != null) fields.push(["Latency", <span className="font-data">{r.latency_ms} ms</span>]);
+  if (r.latency_ms != null) fields.push(["Latency", <span className="font-data">{ms(r.latency_ms)}</span>]);
   // tokens/cost: only on successes — a "0 tokens" line on an error is noise (P3 only-present rule)
   if (!failed) {
     fields.push(["Tokens", <span className="font-data">{r.total_tokens} ({r.prompt_tokens} in / {r.completion_tokens} out)</span>]);

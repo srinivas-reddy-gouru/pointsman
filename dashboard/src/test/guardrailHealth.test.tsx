@@ -221,7 +221,7 @@ describe("degraded cards", () => {
     expect(storm.textContent).toContain(`${Math.round(LOW_HEADROOM_BELOW * 100)}%`);
     expect(storm.textContent).toContain("storm predictor");
     expect(screen.getByTestId("gh-latency-pii").textContent).toContain("this instance only");
-    expect(screen.getByTestId("gh-latency-pii").textContent).toContain("timeout-ms 3000");
+    expect(screen.getByTestId("gh-latency-pii").textContent).toContain("timeout 3.00 s");
   });
 
   it("null percentiles render as 'no calls yet', never a fabricated 0", async () => {

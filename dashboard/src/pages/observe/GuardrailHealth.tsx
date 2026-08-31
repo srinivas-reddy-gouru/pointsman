@@ -2,6 +2,7 @@ import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, Check, CircleSlash, Info, Lock } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { ms } from "@/lib/format";
 import {
   guardrailHealth, headroom, lowHeadroom, LOW_HEADROOM_BELOW,
   type GuardrailHealthResponse, type GuardrailLatencyRow, type GuardrailRuleHealth,
@@ -283,14 +284,14 @@ function LatencyBlock({ row }: { row: GuardrailLatencyRow }) {
       <div className="flex flex-wrap justify-between gap-2 text-[11px] text-ink-faint">
         <span>
           {row.name} | call latency vs timeout budget{" "}
-          (<span className="font-data">timeout-ms {row.timeout_ms}</span>)
+          (<span className="font-data">timeout {ms(row.timeout_ms)}</span>)
           {/* the two-scopes honesty, rendered where the number is read */}
           <span className="ml-1.5 rounded bg-surface-2 px-1.5 py-px text-[10.5px]">this instance only</span>
         </span>
         <span className="font-data">
           {row.p50_ms == null
             ? "no calls on this instance yet"
-            : <>p50 {Math.round(row.p50_ms)} | p99 {Math.round(row.p99_ms!)}</>}
+            : <>p50 {ms(row.p50_ms)} | p99 {ms(row.p99_ms)}</>}
         </span>
       </div>
       {row.p99_ms != null && (
