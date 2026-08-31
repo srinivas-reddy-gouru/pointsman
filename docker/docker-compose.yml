@@ -160,6 +160,7 @@ services:
       POINTSMAN_BANDIT_EXPLORATION_FLOOR: ${POINTSMAN_BANDIT_EXPLORATION_FLOOR:-0.05}
       POLICY_SERVICE_URL: http://policy-service:8081
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      POINTSMAN_BANDIT_COMPOSITION_ACTIVE: ${POINTSMAN_BANDIT_COMPOSITION_ACTIVE:-additive}
     ports:
       # ONE PORT BY DEFAULT, a range on request. The default was 8080-8081, which let Docker
       # bind the gateway to 8081 whenever 8080 was taken - and 8081 is the port docs/security.md
