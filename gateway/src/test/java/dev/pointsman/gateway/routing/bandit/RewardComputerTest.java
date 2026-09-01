@@ -139,9 +139,9 @@ class RewardComputerTest {
 
     // -- the quality preference: one knob, per task type (the 2026-09-01 ruling) ----------
 
-    private static RewardComputer atPreference(double global, Map<String, Double> byTask) {
+    private static RewardComputer atPreference(double global, String byTaskSpec) {
         return new RewardComputer(new RewardProperties(2000L, 1.0, null, null, Map.of(),
-                global, byTask));
+                global, byTaskSpec));
     }
 
     /** Accurate, slow, expensive: perfect quality signal, latency past target, priciest arm. */
@@ -163,7 +163,7 @@ class RewardComputerTest {
      */
     @Test
     void atHighPreferenceTheAccurateArmOutranksTheCheapOne() {
-        RewardComputer c = atPreference(0.8, Map.of());
+        RewardComputer c = atPreference(0.8, "");
         double accurate = c.compute(accurateSlowExpensive(), null, null).reward();
         double cheap = c.compute(sloppyFastCheap(), null, null).reward();
         assertThat(accurate).isGreaterThan(cheap);
@@ -172,7 +172,7 @@ class RewardComputerTest {
     /** The default stays cost-leaning: the same pair ranks the other way at 0.3. */
     @Test
     void theSameRankingInvertsAtTheCostLeaningDefault() {
-        RewardComputer c = atPreference(0.3, Map.of());
+        RewardComputer c = atPreference(0.3, "");
         assertThat(c.compute(sloppyFastCheap(), null, null).reward())
                 .isGreaterThan(c.compute(accurateSlowExpensive(), null, null).reward());
     }
@@ -190,7 +190,7 @@ class RewardComputerTest {
         Boolean prevAWins = null;
         for (int i = 0; i <= 20; i++) {
             double pref = i / 20.0;
-            RewardComputer c = atPreference(pref, Map.of());
+            RewardComputer c = atPreference(pref, "");
             double a = c.compute(accurateSlowExpensive(), null, null).reward();
             double b = c.compute(sloppyFastCheap(), null, null).reward();
             assertThat(a).as("accurate arm at p=%s must not fall", pref)
@@ -207,7 +207,7 @@ class RewardComputerTest {
     /** knowledge: 0.9 beats the 0.2 global for knowledge traffic and ONLY knowledge traffic. */
     @Test
     void aPerTaskOverrideAppliesToItsTaskAlone() {
-        RewardComputer c = atPreference(0.2, Map.of("knowledge", 0.9));
+        RewardComputer c = atPreference(0.2, "knowledge=0.9");
         double accK = c.compute(accurateSlowExpensive(), null, "knowledge").reward();
         double cheapK = c.compute(sloppyFastCheap(), null, "knowledge").reward();
         double accChat = c.compute(accurateSlowExpensive(), null, "chat").reward();
@@ -234,11 +234,11 @@ class RewardComputerTest {
     @Test
     void thePreferenceIsInertWithoutAQualitySignal() {
         RewardSignals unratedSlowExpensive = signals(4000, "stop", 10, 20, 1.10, List.of(0.10, 1.10), null);
-        double reference = atPreference(0.0, Map.of()).compute(unratedSlowExpensive, null, null).reward();
+        double reference = atPreference(0.0, "").compute(unratedSlowExpensive, null, null).reward();
         assertThat(reference).as("a sanity anchor: this fixture is far from 1.0").isLessThan(0.5);
         for (int i = 0; i <= 20; i++) {
             double pref = i / 20.0;
-            assertThat(atPreference(pref, Map.of()).compute(unratedSlowExpensive, null, null).reward())
+            assertThat(atPreference(pref, "").compute(unratedSlowExpensive, null, null).reward())
                     .as("unrated traffic must be preference-blind at p=%s", pref)
                     .isEqualTo(reference);
         }
@@ -249,17 +249,17 @@ class RewardComputerTest {
      *  point on the new dial rather than a discarded behaviour. */
     @Test
     void theLateFeedbackWeightDerivesFromThePreference() {
-        assertThat(atPreference(0.75, Map.of()).lateExplicitWeight(null)).isEqualTo(3.0);
-        assertThat(atPreference(0.3, Map.of()).lateExplicitWeight(null)).isCloseTo(0.4286, within(1e-3));
-        assertThat(atPreference(0.2, Map.of("knowledge", 0.75)).lateExplicitWeight("knowledge"))
+        assertThat(atPreference(0.75, "").lateExplicitWeight(null)).isEqualTo(3.0);
+        assertThat(atPreference(0.3, "").lateExplicitWeight(null)).isCloseTo(0.4286, within(1e-3));
+        assertThat(atPreference(0.2, "knowledge=0.75").lateExplicitWeight("knowledge"))
                 .isEqualTo(3.0);
-        assertThat(atPreference(1.0, Map.of()).lateExplicitWeight(null)).isEqualTo(99.0);
+        assertThat(atPreference(1.0, "").lateExplicitWeight(null)).isEqualTo(99.0);
     }
 
     /** The hard-failure floor is not a weighted term and no preference moves it. */
     @Test
     void theFloorIsUntouchedByThePreference() {
-        assertThat(atPreference(0.9, Map.of())
+        assertThat(atPreference(0.9, "")
                 .compute(RewardSignals.failure(), null, "knowledge").reward()).isEqualTo(0.0);
     }
 }

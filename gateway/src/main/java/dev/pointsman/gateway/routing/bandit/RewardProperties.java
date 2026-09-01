@@ -30,10 +30,15 @@ public record RewardProperties(
          *  too-expensive one is a bill nobody can undo. */
         Double qualityPreference,
         /** Per task type overrides, composing over the global value: unset task types use
-         *  {@code qualityPreference}. The sampling key already splits beliefs by task type,
-         *  so preference-per-task rides machinery that exists - and knowledge-shaped traffic
-         *  is where the measured quality spread is widest. */
-        Map<String, Double> qualityPreferenceByTask
+         *  {@code qualityPreference}. ONE DELIMITED STRING - "knowledge=0.9,code=0.7" -
+         *  deliberately not a Map component: Spring's relaxed binding cannot address a
+         *  camelCase map key from an environment variable, so a Map here bound from yaml and
+         *  SILENTLY IGNORED the env spelling this stack actually uses - the fifth
+         *  documented-but-never-routed configuration this program has found, and the first
+         *  at the binding layer rather than compose (proven 2026-09-01: an out-of-range
+         *  BY_TASK value booted cleanly). A string binds identically from every source, and
+         *  the parse refuses bad entries by name at boot. */
+        String qualityPreferenceByTask
 ) {
     /** Pre-knob arity (15 existing constructions): both preference fields default. */
     public RewardProperties(Long latencyTargetMs, Double costWeight, Map<String, Double> weights,
@@ -106,9 +111,36 @@ public record RewardProperties(
         tenants = tenants == null ? Map.of() : tenants;
         qualityPreference = qualityPreference == null ? 0.3 : qualityPreference;
         requireUnit("pointsman.bandit.reward.quality-preference", qualityPreference);
-        qualityPreferenceByTask = qualityPreferenceByTask == null ? Map.of() : qualityPreferenceByTask;
-        qualityPreferenceByTask.forEach((task, v) ->
-                requireUnit("pointsman.bandit.reward.quality-preference-by-task." + task, v));
+        qualityPreferenceByTask = qualityPreferenceByTask == null ? "" : qualityPreferenceByTask.trim();
+        parseByTask(qualityPreferenceByTask);   // validates at boot; bad entries refuse by name
+    }
+
+    /** "knowledge=0.9,code=0.7" -> map; blank -> empty. Refuses malformed pairs and
+     *  out-of-range values naming the offending entry. */
+    private static Map<String, Double> parseByTask(String spec) {
+        if (spec == null || spec.isBlank()) {
+            return Map.of();
+        }
+        Map<String, Double> out = new java.util.LinkedHashMap<>();
+        for (String pair : spec.split(",")) {
+            String[] kv = pair.trim().split("=", 2);
+            if (kv.length != 2 || kv[0].isBlank()) {
+                throw new IllegalArgumentException(
+                        "pointsman.bandit.reward.quality-preference-by-task: malformed entry '"
+                        + pair.trim() + "' - expected task=value pairs like knowledge=0.9");
+            }
+            double v;
+            try {
+                v = Double.parseDouble(kv[1].trim());
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(
+                        "pointsman.bandit.reward.quality-preference-by-task." + kv[0].trim()
+                        + " is not a number: '" + kv[1].trim() + "'");
+            }
+            requireUnit("pointsman.bandit.reward.quality-preference-by-task." + kv[0].trim(), v);
+            out.put(kv[0].trim(), v);
+        }
+        return Map.copyOf(out);
     }
 
     /** Out-of-range preference refuses at boot, naming the key - never clamped, never ignored. */
@@ -120,7 +152,7 @@ public record RewardProperties(
 
     /** The effective preference for a task type: the per-task override, else the global. */
     public double qualityPreferenceFor(String taskType) {
-        Double byTask = taskType == null ? null : qualityPreferenceByTask.get(taskType);
+        Double byTask = taskType == null ? null : parseByTask(qualityPreferenceByTask).get(taskType);
         return byTask != null ? byTask : qualityPreference;
     }
 
