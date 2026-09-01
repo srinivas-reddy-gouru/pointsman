@@ -495,7 +495,11 @@ public class AdminController {
                                           @RequestParam(defaultValue = "0") int page,
                                           @RequestParam(defaultValue = "50") int size) {
         authz.requireAtLeast("admin.audit", TargetKind.ROOT, null, Role.ADMIN, authz.oldOperatorRule());
-        return audits.search(target, since, PageRequest.of(page, Math.min(size, 200)))
+        // EPOCH, not null: the repository's time bound is unconditional (see its javadoc -
+        // the null-Instant bind 502'd this door's own default shape on Postgres).
+        return audits.search(target,
+                        since != null ? since : AdminAuditEventRepository.NO_LOWER_BOUND,
+                        PageRequest.of(page, Math.min(size, 200)))
                 .map(AuditEventResponse::from).getContent();
     }
 
