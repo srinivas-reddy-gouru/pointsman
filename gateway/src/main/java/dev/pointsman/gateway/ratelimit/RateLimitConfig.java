@@ -28,6 +28,6 @@ public class RateLimitConfig {
     BudgetOracle failClosedBudgetOracle() {
         log.info("No durable-ledger BudgetOracle configured — budget fails CLOSED (denies) during a Redis "
                 + "outage until the ledger adapter binds at cutover");
-        return (bundle, model, additionalCost) -> false;
+        return (bundle, path, model, additionalCost) -> false;
     }
 }

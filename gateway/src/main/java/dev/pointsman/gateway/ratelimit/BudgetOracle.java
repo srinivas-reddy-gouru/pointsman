@@ -24,7 +24,8 @@ public interface BudgetOracle {
      * against the durable ledger. Implementations that cannot reach the ledger either must return
      * {@code false} (hard fail-closed — deny when neither Redis nor the ledger is available).
      */
-    boolean withinBudget(IdentityBundle bundle, String model, BigDecimal additionalCost);
+    boolean withinBudget(IdentityBundle bundle, dev.pointsman.gateway.core.scope.ScopePath path,
+                        String model, BigDecimal additionalCost);
 
     /**
      * The tightest remaining budget across the bundle's capped levels (key/user/app/org) for the current
@@ -32,7 +33,8 @@ public interface BudgetOracle {
      * (REQ-S4-01). {@link Optional#empty()} means NO level has a budget cap (unlimited — the filter is a
      * no-op). Floored at zero (a level already over cap reads as $0 remaining, never negative).
      */
-    default Optional<BigDecimal> tightestRemaining(IdentityBundle bundle) {
+    default Optional<BigDecimal> tightestRemaining(IdentityBundle bundle,
+                                                   dev.pointsman.gateway.core.scope.ScopePath path) {
         return Optional.empty();   // conservative default: unlimited (no filtering) for non-ledger impls
     }
 }

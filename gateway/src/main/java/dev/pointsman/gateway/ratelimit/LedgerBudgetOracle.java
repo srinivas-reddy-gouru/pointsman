@@ -60,9 +60,21 @@ public class LedgerBudgetOracle implements BudgetOracle {
      * {@link LimitResolver} the engine uses, so a rule the engine would enforce is a rule this
      * finds, by construction rather than by two functions being kept in step.
      */
-    private java.util.List<Cap> costCaps(IdentityBundle bundle, String model) {
-        dev.pointsman.gateway.core.scope.ScopePath path = bundle.resolvedPath() != null
-                ? bundle.resolvedPath()
+    private java.util.List<Cap> costCaps(IdentityBundle bundle,
+            dev.pointsman.gateway.core.scope.ScopePath enginePath, String model) {
+        // THE PATH IS THE CALLER'S, never re-derived here. This read used to prefer
+        // bundle.resolvedPath() - the credential's STORED path - while the engine walked the
+        // flag-resolved one, so the two legs of budget enforcement could read different
+        // tenancy models the moment a key was homed at an authored scope (the key-door
+        // slice). In practice the divergence was bounded: a deep-scope cap is unanswerable
+        // to the ledger and was skipped-and-counted, not enforced - but the unanswerable
+        // counter ticked for a model the engine was not reading, and the contract in this
+        // class's own javadoc ("resolved the way the engine resolves them") was broken by
+        // construction. Now the controller hands both legs the same path; the derivation
+        // below is only the null-fallback, mirroring resolveRequestPath's own degraded case.
+        // Corrected 2026-09-01; pinned by theMirrorPathNeverShowsTheOracleADeepCounter.
+        dev.pointsman.gateway.core.scope.ScopePath path = enginePath != null
+                ? enginePath
                 : dev.pointsman.gateway.core.shadow.ScopePathShadow
                         .derive(bundle.appId(), bundle.orgId()).path();
 
@@ -139,10 +151,11 @@ public class LedgerBudgetOracle implements BudgetOracle {
     }
 
     @Override
-    public boolean withinBudget(IdentityBundle bundle, String model, BigDecimal additionalCost) {
+    public boolean withinBudget(IdentityBundle bundle, dev.pointsman.gateway.core.scope.ScopePath path,
+            String model, BigDecimal additionalCost) {
         BigDecimal cost = additionalCost != null ? additionalCost : BigDecimal.ZERO;
         // Deny if ANY resolved cap would be exceeded over its own calendar period.
-        for (Cap cap : costCaps(bundle, model)) {
+        for (Cap cap : costCaps(bundle, path, model)) {
             if (cap.spent().get().add(cost).compareTo(cap.value()) > 0) {
                 return false;
             }
@@ -157,9 +170,10 @@ public class LedgerBudgetOracle implements BudgetOracle {
      * reserve is the gate). {@code empty} when no level is capped.
      */
     @Override
-    public java.util.Optional<BigDecimal> tightestRemaining(IdentityBundle bundle) {
+    public java.util.Optional<BigDecimal> tightestRemaining(IdentityBundle bundle,
+            dev.pointsman.gateway.core.scope.ScopePath path) {
         BigDecimal tightest = null;
-        for (Cap cap : costCaps(bundle, null)) {
+        for (Cap cap : costCaps(bundle, path, null)) {
             tightest = min(tightest, cap.value().subtract(cap.spent().get()));
         }
         // Floor at zero: an over-cap level reads $0 remaining, never a negative that would let cost through.

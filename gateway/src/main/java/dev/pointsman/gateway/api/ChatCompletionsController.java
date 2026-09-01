@@ -796,7 +796,7 @@ public class ChatCompletionsController {
         dev.pointsman.gateway.ratelimit.BudgetOracle oracle = budgetOracle.getIfAvailable();
         java.util.Optional<BigDecimal> tightest = ruleCount.budgetRemaining().isPresent()
                 ? ruleCount.budgetRemaining()
-                : (oracle != null ? oracle.tightestRemaining(bundle) : java.util.Optional.empty());
+                : (oracle != null ? oracle.tightestRemaining(bundle, scopePath) : java.util.Optional.empty());
         // The model-keyed recheck consults the engine for any arm whose model differs from what
         // admission already resolved: a group's EVERY arm (admission saw null), and a Target's
         // LADDER HOPS (admission saw only the original model - a fallback arm's model-keyed

@@ -173,8 +173,8 @@ class BudgetEndToEndTest {
         // The fail-closed ledger oracle, summing THOSE rows, makes the correct over/under call.
         LedgerBudgetOracle oracle = new LedgerBudgetOracle(usageEvents, ruleRepo, java.time.Clock.systemUTC(),
                 new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
-        assertThat(oracle.withinBudget(bundle, "gpt-e2e-a", new BigDecimal("0.10"))).isFalse();  // 0.20+0.10 > 0.25
-        assertThat(oracle.withinBudget(bundle, "gpt-e2e-a", new BigDecimal("0.01"))).isTrue();   // 0.20+0.01 < 0.25
+        assertThat(oracle.withinBudget(bundle, dev.pointsman.gateway.core.shadow.ScopePathShadow.derive(bundle.appId(), bundle.orgId()).path(), "gpt-e2e-a", new BigDecimal("0.10"))).isFalse();  // 0.20+0.10 > 0.25
+        assertThat(oracle.withinBudget(bundle, dev.pointsman.gateway.core.shadow.ScopePathShadow.derive(bundle.appId(), bundle.orgId()).path(), "gpt-e2e-a", new BigDecimal("0.01"))).isTrue();   // 0.20+0.01 < 0.25
     }
 
     @Test
@@ -199,8 +199,8 @@ class BudgetEndToEndTest {
         awaitApiKeySpend(CROSS_MODEL_KEY, new BigDecimal("0.20"));
         LedgerBudgetOracle oracle = new LedgerBudgetOracle(usageEvents, ruleRepo, java.time.Clock.systemUTC(),
                 new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
-        assertThat(oracle.withinBudget(bundle, "gpt-e2e-b", new BigDecimal("0.10"))).isFalse();
-        assertThat(oracle.withinBudget(bundle, "gpt-e2e-b", new BigDecimal("0.01"))).isTrue();
+        assertThat(oracle.withinBudget(bundle, dev.pointsman.gateway.core.shadow.ScopePathShadow.derive(bundle.appId(), bundle.orgId()).path(), "gpt-e2e-b", new BigDecimal("0.10"))).isFalse();
+        assertThat(oracle.withinBudget(bundle, dev.pointsman.gateway.core.shadow.ScopePathShadow.derive(bundle.appId(), bundle.orgId()).path(), "gpt-e2e-b", new BigDecimal("0.01"))).isTrue();
         // …and the live counter agrees with that under-cap verdict: a small request still admits.
         assertThat(chat("gpt-e2e-a", "cm-4", 5).getStatusCode()).isEqualTo(HttpStatus.OK);
     }

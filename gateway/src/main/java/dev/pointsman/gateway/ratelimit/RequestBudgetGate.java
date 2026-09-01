@@ -232,7 +232,7 @@ public final class RequestBudgetGate implements BudgetGate {
         log.warn("Budget in FAIL-CLOSED mode for model '{}' — counter store unavailable, enforcing on "
                 + "the ledger-oracle estimate only (no reconcile to actual). Spend is estimate-bounded "
                 + "for this request.", model);
-        return oracle != null && oracle.withinBudget(bundle, model, estCost);
+        return oracle != null && oracle.withinBudget(bundle, scopePath, model, estCost);
     }
 
     @Override

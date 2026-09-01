@@ -60,10 +60,17 @@ class LedgerBudgetOracleTest {
 
     private LedgerBudgetOracle oracle;
 
+    private io.micrometer.core.instrument.simple.SimpleMeterRegistry meters;
+
     @BeforeEach
     void setUp() {
-        oracle = new LedgerBudgetOracle(usageEvents, limitRules, java.time.Clock.systemUTC(),
-                new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+        meters = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        oracle = new LedgerBudgetOracle(usageEvents, limitRules, java.time.Clock.systemUTC(), meters);
+    }
+
+    private double unanswerable() {
+        var c = meters.find("pointsman.budget.oracle.unanswerable").counter();
+        return c == null ? 0.0 : c.count();
     }
 
     /**
@@ -123,7 +130,7 @@ class LedgerBudgetOracleTest {
 
         seedBudgetRule("org", orgId, "100.00");
         IdentityBundle bundle = orgBundle(orgId);
-        assertThat(oracle.withinBudget(bundle, "gpt-4", new BigDecimal("5.00"))).isTrue();   // 55 < 100
+        assertThat(oracle.withinBudget(bundle, mirrorPath(bundle), "gpt-4", new BigDecimal("5.00"))).isTrue();   // 55 < 100
     }
 
     @Test
@@ -133,7 +140,7 @@ class LedgerBudgetOracleTest {
 
         seedBudgetRule("org", orgId, "100.00");
         IdentityBundle bundle = orgBundle(orgId);
-        assertThat(oracle.withinBudget(bundle, "gpt-4", new BigDecimal("5.00"))).isFalse();   // 103 > 100
+        assertThat(oracle.withinBudget(bundle, mirrorPath(bundle), "gpt-4", new BigDecimal("5.00"))).isFalse();   // 103 > 100
     }
 
     @Test
@@ -146,7 +153,7 @@ class LedgerBudgetOracleTest {
         IdentityBundle bundle = orgBundle(orgId);
         // in-PERIOD 50 + cost 5 = 55 < 60 → admit (the rule's own calendar month bounds the
         // sum). Summing all history (150) would wrongly deny.
-        assertThat(oracle.withinBudget(bundle, "gpt-4", new BigDecimal("5.00"))).isTrue();
+        assertThat(oracle.withinBudget(bundle, mirrorPath(bundle), "gpt-4", new BigDecimal("5.00"))).isTrue();
     }
 
     @Test
@@ -159,7 +166,7 @@ class LedgerBudgetOracleTest {
         seedBudgetRule("key", keyId, "10.00");
         seedBudgetRule("org", orgId, "1000.00");
         IdentityBundle bundle = keyAndOrgBundle(keyId, orgId);
-        assertThat(oracle.withinBudget(bundle, "gpt-4", new BigDecimal("5.00"))).isFalse();
+        assertThat(oracle.withinBudget(bundle, mirrorPath(bundle), "gpt-4", new BigDecimal("5.00"))).isFalse();
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────
@@ -210,7 +217,7 @@ class LedgerBudgetOracleTest {
         record(orgId, null, "500.00", Instant.now());
         seedRulesDoorBudget(dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId), "100.00");
 
-        assertThat(oracle.withinBudget(orgBundle(orgId), "gpt-4", new BigDecimal("5.00")))
+        assertThat(oracle.withinBudget(orgBundle(orgId), mirrorPath(orgBundle(orgId)), "gpt-4", new BigDecimal("5.00")))
                 .as("500 already spent against a 100 cap: the ledger can answer for an org, so "
                         + "there is no excuse for admitting - and admitting is what it did")
                 .isFalse();
@@ -223,7 +230,7 @@ class LedgerBudgetOracleTest {
         record(orgId, null, "50.00", Instant.now());
         seedRulesDoorBudget(dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId), "100.00");
 
-        assertThat(oracle.withinBudget(orgBundle(orgId), "gpt-4", new BigDecimal("5.00")))
+        assertThat(oracle.withinBudget(orgBundle(orgId), mirrorPath(orgBundle(orgId)), "gpt-4", new BigDecimal("5.00")))
                 .as("the fix must not turn the oracle into a wall").isTrue();
     }
 
@@ -234,8 +241,97 @@ class LedgerBudgetOracleTest {
         record(orgId, null, "60.00", Instant.now());
         seedRulesDoorBudget(dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId), "100.00");
 
-        assertThat(oracle.tightestRemaining(orgBundle(orgId)))
+        assertThat(oracle.tightestRemaining(orgBundle(orgId), mirrorPath(orgBundle(orgId))))
                 .as("both consumers went through the broken lookup, so both had to be fixed")
                 .hasValueSatisfying(v -> assertThat(v).isEqualByComparingTo("40.00"));
+    }
+
+    /** The path the CONTROLLER hands the oracle flag-off: the chain-derived mirror. */
+    private static dev.pointsman.gateway.core.scope.ScopePath mirrorPath(IdentityBundle b) {
+        return dev.pointsman.gateway.core.shadow.ScopePathShadow.derive(b.appId(), b.orgId()).path();
+    }
+
+    // -- the seam pin: the oracle reads the path it is GIVEN, never the bundle's stored one --
+
+    /** A bundle homed at a deep authored scope, its resolvedPath carrying that home. */
+    private static IdentityBundle deepHomedBundle(UUID keyId, UUID orgId,
+            dev.pointsman.gateway.core.scope.ScopePath deep) {
+        return new IdentityBundle(keyId, true, orgId, null, null,
+                Limits.NONE, Limits.NONE, Limits.NONE, Limits.NONE,
+                null, null, null, null, null, null, null, null, null, null, null,
+                deep.target().id(), deep);
+    }
+
+    private record DeepWorld(IdentityBundle bundle,
+                             dev.pointsman.gateway.core.scope.ScopePath deepPath,
+                             dev.pointsman.gateway.core.scope.ScopePath mirror) { }
+
+    /** A deep GROUP under the org's tenant, a $1 cost cap AT that scope, $2 already spent. */
+    private DeepWorld deepWorldOverCap() {
+        UUID orgId = UUID.randomUUID();
+        UUID keyId = UUID.randomUUID();
+        UUID deepScope = UUID.randomUUID();
+        var root = new dev.pointsman.gateway.core.scope.ScopeRef(
+                dev.pointsman.gateway.core.store.Derivation.rootScopeId(),
+                dev.pointsman.gateway.core.scope.ScopeRef.Kind.PLATFORM);
+        var tenant = new dev.pointsman.gateway.core.scope.ScopeRef(
+                dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId),
+                dev.pointsman.gateway.core.scope.ScopeRef.Kind.TENANT);
+        var deep = new dev.pointsman.gateway.core.scope.ScopeRef(
+                deepScope, dev.pointsman.gateway.core.scope.ScopeRef.Kind.GROUP);
+        var deepPath = new dev.pointsman.gateway.core.scope.ScopePath(List.of(deep, tenant, root));
+        var mirror = new dev.pointsman.gateway.core.scope.ScopePath(List.of(tenant, root));
+
+        limitRules.save(dev.pointsman.gateway.core.store.LimitRuleEntity.fromDomain(
+                new dev.pointsman.gateway.core.limit.LimitRule(
+                        UUID.randomUUID(), deepScope, Map.of(), List.of(),
+                        dev.pointsman.gateway.core.limit.LimitAmount.COST, new BigDecimal("1.00"),
+                        new dev.pointsman.gateway.core.limit.LimitWindow(
+                                dev.pointsman.gateway.core.limit.LimitWindow.Kind.CALENDAR, 1,
+                                dev.pointsman.gateway.core.limit.LimitWindow.Unit.MONTH,
+                                new dev.pointsman.gateway.core.limit.CalendarAnchor(
+                                        java.time.ZoneId.of("UTC"), java.time.LocalTime.MIDNIGHT, 1)),
+                        dev.pointsman.gateway.core.limit.LimitAction.BLOCK,
+                        dev.pointsman.gateway.core.limit.LimitAttribute.SCOPE, null)));
+        record(orgId, keyId, "2.00", Instant.now());   // already over the deep cap
+        return new DeepWorld(deepHomedBundle(keyId, orgId, deepPath), deepPath, mirror);
+    }
+
+    /**
+     * THE SEAM PIN. The oracle must walk the path it is GIVEN - the one the controller
+     * resolved under the flag, the same one the engine walked - never the bundle's stored
+     * path. Establishing this pin corrected the finding that motivated it: a deep-scope cost
+     * cap is UNANSWERABLE to the ledger (usage_events carries the identity chain only), so
+     * the pre-fix oracle never half-enforced it - it walked the stored path, found the deep
+     * counter, failed to answer for it, and SKIPPED it while incrementing the unanswerable
+     * counter. So the observable is the counter: handed the mirror path, the oracle must not
+     * even SEE the deep counter, and unanswerable must stay untouched. Red against the
+     * pre-fix bundle-first read, which ticked it on every call for a deep-homed credential.
+     */
+    @Test
+    void theMirrorPathNeverShowsTheOracleADeepCounter() {
+        DeepWorld w = deepWorldOverCap();
+        assertThat(oracle.withinBudget(w.bundle(), w.mirror(), "gpt-4", new BigDecimal("0.10")))
+                .as("no cost cap on the mirror path - admit").isTrue();
+        assertThat(oracle.tightestRemaining(w.bundle(), w.mirror())).isEmpty();
+        assertThat(unanswerable())
+                .as("the deep counter must not have been seen at all - a tick here means the "
+                        + "oracle read the bundle's stored path, not the given one")
+                .isZero();
+    }
+
+    /**
+     * The counterpart, and the residual gap pinned as counted-not-silent: handed the deep
+     * path (the flag-on shape), the oracle SEES the deep cap, cannot answer for it from a
+     * ledger with no scope column, skips it, and says so on the unanswerable counter. The
+     * skip is KI-6's recorded residual; this pin keeps it a number rather than a silence.
+     */
+    @Test
+    void theDeepPathShowsTheCapAndCountsItUnanswerable() {
+        DeepWorld w = deepWorldOverCap();
+        assertThat(oracle.withinBudget(w.bundle(), w.deepPath(), "gpt-4", new BigDecimal("0.10")))
+                .as("unanswerable caps are skipped, not enforced - admit").isTrue();
+        assertThat(unanswerable())
+                .as("the skip must be counted").isEqualTo(1.0);
     }
 }
