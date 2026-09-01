@@ -10,6 +10,8 @@ alone and was wrong twice, and running it is what found both.
 
 - [Add a provider and a model](add-a-provider-and-a-model.md) - any OpenAI-compatible vendor as
   a database row: create disabled, probe, enable, prove a request landed there.
+- [Build a team hierarchy](build-a-team-hierarchy.md) - an authored team scope, a correctly
+  caged team admin, a key homed at the team, and a budget whose binding the server names.
 - [Issue a key and give it a budget](issue-keys-and-set-budgets.md) - the admin login dance, an
   organisation, a monthly cap, and a key that draws on it.
 - [Send some of your traffic to a different model](split-traffic-between-models.md) - canary
