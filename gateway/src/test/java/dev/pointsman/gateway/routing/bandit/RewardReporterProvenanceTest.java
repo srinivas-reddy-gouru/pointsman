@@ -78,8 +78,10 @@ class RewardReporterProvenanceTest {
                 .as("the request-time reward IS the composition - it carries no extra weight")
                 .isEqualTo(1.0);
         assertThat(feedback.weight())
-                .as("the late rating carries the configured explicit weight, or the knob is dead")
-                .isEqualTo(3.0);
+                .as("the late rating carries the preference-derived weight p/(1-p) - at the "
+                        + "0.3 default, 3/7 - or the knob is dead on the path where quality "
+                        + "actually arrives")
+                .isCloseTo(0.3 / 0.7, org.assertj.core.data.Offset.offset(1e-9));
     }
 
     @Test

@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 
 /**
  * R3 acceptance 1–5 (docs/project/research/bandit-routing-research.md §R3): components compute independently in
@@ -74,8 +75,12 @@ class RewardComputerTest {
         assertThat(withGoodExplicit.reward()).isEqualTo(1.0);
         RewardBreakdown withBadExplicit = computer.compute(
                 signals(2000, "stop", 10, 20, 0.001, null, 0.0), "t");
-        // explicit weight 3 vs latency 1 + length 0.5 → (1·1 + 0.5·1 + 3·0) / 4.5 = 1.5/4.5
-        assertThat(withBadExplicit.reward()).isCloseTo(1.5 / 4.5, org.assertj.core.data.Offset.offset(1e-9));
+        // Under the quality preference (default 0.3) the sides compose separately: the answer
+        // side is (0.5*1 + 3*0)/3.5 (length perfect, explicit awful) and the consumption side
+        // is latency alone at 1.0, so 0.3 * (0.5/3.5) + 0.7 * 1.0. The PROPERTY is unchanged -
+        // a bad explicit signal genuinely pulls the reward down from 1.0, never imputed away.
+        assertThat(withBadExplicit.reward()).isCloseTo(0.3 * (0.5 / 3.5) + 0.7,
+                org.assertj.core.data.Offset.offset(1e-9));
         assertThat(withBadExplicit.components()).containsKey("explicit");
     }
 
@@ -130,5 +135,114 @@ class RewardComputerTest {
         RewardBreakdown b = computer.compute(s, "t");
         assertThat(b.components()).containsKey(name);
         return b.components().get(name);
+    }
+
+    // -- the quality preference: one knob, per task type (the 2026-09-01 ruling) ----------
+
+    private static RewardComputer atPreference(double global, Map<String, Double> byTask) {
+        return new RewardComputer(new RewardProperties(2000L, 1.0, null, null, Map.of(),
+                global, byTask));
+    }
+
+    /** Accurate, slow, expensive: perfect quality signal, latency past target, priciest arm. */
+    private static RewardSignals accurateSlowExpensive() {
+        return signals(4000, "stop", 10, 20, 1.10, List.of(0.10, 1.10), 1.0);
+    }
+
+    /** Sloppier, fast, cheap: the arm efficiency loves. */
+    private static RewardSignals sloppyFastCheap() {
+        return signals(200, "stop", 10, 20, 0.10, List.of(0.10, 1.10), 0.55);
+    }
+
+    /**
+     * THE PIN THIS SLICE EXISTS FOR, red first: at a high quality preference the accurate
+     * slow expensive arm must OUTRANK the cheap fast sloppy one. Against the pre-knob
+     * composition this fails - the internal weights let two perfect efficiency scores
+     * outvote a 0.45 quality gap - which is exactly the behaviour the last run measured
+     * on the knowledge key and exactly what the knob exists to change.
+     */
+    @Test
+    void atHighPreferenceTheAccurateArmOutranksTheCheapOne() {
+        RewardComputer c = atPreference(0.8, Map.of());
+        double accurate = c.compute(accurateSlowExpensive(), null, null).reward();
+        double cheap = c.compute(sloppyFastCheap(), null, null).reward();
+        assertThat(accurate).isGreaterThan(cheap);
+    }
+
+    /** The default stays cost-leaning: the same pair ranks the other way at 0.3. */
+    @Test
+    void theSameRankingInvertsAtTheCostLeaningDefault() {
+        RewardComputer c = atPreference(0.3, Map.of());
+        assertThat(c.compute(sloppyFastCheap(), null, null).reward())
+                .isGreaterThan(c.compute(accurateSlowExpensive(), null, null).reward());
+    }
+
+    /**
+     * Monotonicity is the criticism this knob answers - a dial that reverses direction
+     * somewhere in its range is worse than the four weights it replaced. As preference
+     * rises: the accurate arm never falls, the cheap arm never rises, and the ranking
+     * crosses at most once.
+     */
+    @Test
+    void theKnobIsMonotoneAcrossItsRange() {
+        double prevA = -1, prevB = 2;
+        int crossings = 0;
+        Boolean prevAWins = null;
+        for (int i = 0; i <= 20; i++) {
+            double pref = i / 20.0;
+            RewardComputer c = atPreference(pref, Map.of());
+            double a = c.compute(accurateSlowExpensive(), null, null).reward();
+            double b = c.compute(sloppyFastCheap(), null, null).reward();
+            assertThat(a).as("accurate arm at p=%s must not fall", pref)
+                    .isGreaterThanOrEqualTo(prevA - 1e-9);
+            assertThat(b).as("cheap arm at p=%s must not rise", pref)
+                    .isLessThanOrEqualTo(prevB + 1e-9);
+            boolean aWins = a > b;
+            if (prevAWins != null && aWins != prevAWins) crossings++;
+            prevAWins = aWins; prevA = a; prevB = b;
+        }
+        assertThat(crossings).as("one dial, one crossover").isLessThanOrEqualTo(1);
+    }
+
+    /** knowledge: 0.9 beats the 0.2 global for knowledge traffic and ONLY knowledge traffic. */
+    @Test
+    void aPerTaskOverrideAppliesToItsTaskAlone() {
+        RewardComputer c = atPreference(0.2, Map.of("knowledge", 0.9));
+        double accK = c.compute(accurateSlowExpensive(), null, "knowledge").reward();
+        double cheapK = c.compute(sloppyFastCheap(), null, "knowledge").reward();
+        double accChat = c.compute(accurateSlowExpensive(), null, "chat").reward();
+        double cheapChat = c.compute(sloppyFastCheap(), null, "chat").reward();
+        assertThat(accK).isGreaterThan(cheapK);
+        assertThat(cheapChat).isGreaterThan(accChat);
+    }
+
+    /** No quality signal, no effect: the preference reweights sides, it never invents one.
+     *  The absent-component rule survives - efficiency-only requests compose identically at
+     *  every preference. */
+    @Test
+    void thePreferenceIsInertWithoutAQualitySignal() {
+        RewardSignals efficiencyOnly = signals(1000, "stop", 10, 20, 0.10, List.of(0.10, 1.10), null);
+        double atLow = atPreference(0.1, Map.of()).compute(efficiencyOnly, null, null).reward();
+        double atHigh = atPreference(0.9, Map.of()).compute(efficiencyOnly, null, null).reward();
+        assertThat(atLow).isEqualTo(atHigh);
+    }
+
+    /** The late feedback observation's weight derives from the preference as p/(1-p) - and at
+     *  p=0.75 that is exactly 3.0, the constant it replaces, so the pre-knob arithmetic is a
+     *  point on the new dial rather than a discarded behaviour. */
+    @Test
+    void theLateFeedbackWeightDerivesFromThePreference() {
+        assertThat(atPreference(0.75, Map.of()).lateExplicitWeight(null)).isEqualTo(3.0);
+        assertThat(atPreference(0.3, Map.of()).lateExplicitWeight(null)).isCloseTo(0.4286, within(1e-3));
+        assertThat(atPreference(0.2, Map.of("knowledge", 0.75)).lateExplicitWeight("knowledge"))
+                .isEqualTo(3.0);
+        assertThat(atPreference(1.0, Map.of()).lateExplicitWeight(null)).isEqualTo(99.0);
+    }
+
+    /** The hard-failure floor is not a weighted term and no preference moves it. */
+    @Test
+    void theFloorIsUntouchedByThePreference() {
+        assertThat(atPreference(0.9, Map.of())
+                .compute(RewardSignals.failure(), null, "knowledge").reward()).isEqualTo(0.0);
     }
 }

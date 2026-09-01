@@ -114,8 +114,26 @@ public class RewardComputer {
         return props.weightFor(tenant, component);
     }
 
-    /** Composes the reward for {@code tenant} from the present components. */
+    /** Pre-preference arity: no task type in hand, the global preference applies. */
     public RewardBreakdown compute(RewardSignals s, String tenant) {
+        return compute(s, tenant, null);
+    }
+
+    /**
+     * The weight a LATE explicit-feedback observation carries against the request-time
+     * observations (weight 1 each), derived from the task's quality preference as p/(1-p):
+     * on fully-rated traffic the posterior's quality share converges to p. At the pre-knob
+     * default (explicit weight 3.0) this is exactly p = 0.75 - the formula generalizes the
+     * constant it replaces. Clamped at 99 so p = 1.0 stays finite ("only quality matters"
+     * saturates rather than overflows).
+     */
+    public double lateExplicitWeight(String taskType) {
+        double p = props.qualityPreferenceFor(taskType);
+        return Math.min(99.0, p / Math.max(1e-9, 1.0 - p));
+    }
+
+    /** Composes the reward for {@code tenant} from the present components. */
+    public RewardBreakdown compute(RewardSignals s, String tenant, String taskType) {
         Map<String, Double> components = new LinkedHashMap<>();
 
         // ── the hard-failure floor: dominates everything, not a weighted term ──
@@ -177,22 +195,46 @@ public class RewardComputer {
         // ── composition over PRESENT components only ──
         return composition == RewardComposition.RATE
                 ? rate(components, s, tenant)
-                : additive(components, tenant);
+                : additive(components, tenant, taskType);
     }
 
     /**
-     * The shipped shape: one weighted mean in which every component votes. Byte-for-byte the
-     * arithmetic this class has always had - the switch added a branch above it, nothing else.
+     * The shipped shape, under the one operator knob (2026-09-01 ruling): the components
+     * partition into the ANSWER side and the CONSUMPTION side - the same total partition
+     * {@link RewardProperties#CONSUMPTION_COMPONENTS} that RATE uses, ruled once - and the
+     * task's quality preference p weights the sides: reward = p x answerMean + (1-p) x
+     * consumptionMean, each side an internally-weighted mean over its PRESENT components.
+     * The per-component weights survive as ratios WITHIN a side (implementation detail, no
+     * longer operator surface), and the absent-component rule survives by construction: a
+     * side with nothing present contributes neither numerator nor denominator, so an
+     * efficiency-only request composes identically at every preference and quality is never
+     * imputed. Linear in p, therefore monotone - the property the four raw weights could
+     * not offer and the pin holds.
      */
-    private RewardBreakdown additive(Map<String, Double> components, String tenant) {
-        double weightedSum = 0.0;
-        double weightSum = 0.0;
+    private RewardBreakdown additive(Map<String, Double> components, String tenant, String taskType) {
+        double answerWeighted = 0.0, answerWeight = 0.0;
+        double consWeighted = 0.0, consWeight = 0.0;
         for (Map.Entry<String, Double> c : components.entrySet()) {
             double weight = weightOf(c.getKey(), tenant);
-            weightedSum += weight * c.getValue();
-            weightSum += weight;
+            if (RewardProperties.CONSUMPTION_COMPONENTS.contains(c.getKey())) {
+                consWeighted += weight * c.getValue();
+                consWeight += weight;
+            } else {
+                answerWeighted += weight * c.getValue();
+                answerWeight += weight;
+            }
         }
-        double reward = weightSum > 0 ? weightedSum / weightSum : 0.5;
+        double reward;
+        if (answerWeight > 0 && consWeight > 0) {
+            double p = props.qualityPreferenceFor(taskType);
+            reward = p * (answerWeighted / answerWeight) + (1.0 - p) * (consWeighted / consWeight);
+        } else if (answerWeight > 0) {
+            reward = answerWeighted / answerWeight;
+        } else if (consWeight > 0) {
+            reward = consWeighted / consWeight;
+        } else {
+            reward = 0.5;
+        }
         return new RewardBreakdown(clamp01(reward), components);
     }
 

@@ -115,4 +115,15 @@ public enum RewardComposition {
     public static String label(String tag) {
         return tag == null || tag.isEmpty() ? "additive" : tag;
     }
+
+    /* THE QUALITY-PREFERENCE PARTITIONING RULING (2026-09-01). The preference does NOT join
+     * this tag. The tag partitions posteriors when the reward's MEANING changes shape
+     * (ADDITIVE vs RATE measure different quantities); the preference reweights the same
+     * measurements within one shape, which is the latency-target precedent - retuning
+     * POINTSMAN_BANDIT_REWARD_LATENCY_TARGET_MS re-scores without re-keying, and nobody has
+     * ever wanted a fresh posterior per target value. Partitioning per preference value would
+     * reset learning on every nudge of a dial whose entire purpose is to be nudged; the cost
+     * accepted in exchange is that a posterior blends observations scored under the old and
+     * new preference for one mixing period after a change, exactly as it does after a
+     * latency-target change. */
 }

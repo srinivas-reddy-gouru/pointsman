@@ -37,13 +37,15 @@ import java.util.concurrent.atomic.AtomicInteger;
  * separate Caffeine window — independent of the per-key request RPM configured on the virtual key
  * — to prevent reward poisoning via bulk feedback injection.
  *
- * <p><b>THIS LIMIT AND THE EXPLICIT REWARD WEIGHT ARE ONE CONTROL IN TWO PROPERTIES.</b> Each
- * accepted rating is delivered to the learner as {@code pointsman.bandit.reward.weights.explicit}
- * OBSERVATIONS, not one, so the real ceiling on how far a single key can move a posterior per
- * minute is {@code feedback-rpm-limit × weights.explicit} — today 5 × 3 = 15 observations. The
- * limit was sized when every event was worth one observation; raising EITHER property raises the
- * poisoning ceiling multiplicatively. Whoever changes one must price the other, which is why the
- * arithmetic is written here rather than left to be rediscovered.
+ * <p><b>THIS LIMIT AND THE QUALITY PREFERENCE ARE ONE CONTROL IN TWO PROPERTIES.</b> Each
+ * accepted rating is delivered to the learner as {@code p/(1-p)} OBSERVATIONS, where p is the
+ * task's {@code pointsman.bandit.reward.quality-preference} (the knob that replaced the raw
+ * explicit weight, 2026-09-01) - so the real per-key ceiling is
+ * {@code feedback-rpm-limit x p/(1-p)} observations a minute: at the 0.3 default, 5 x 0.43;
+ * at a knowledge preference of 0.9, 5 x 9. Raising EITHER property raises the poisoning
+ * ceiling multiplicatively, and a high per-task preference deserves a correspondingly
+ * suspicious look at that task's feedback volume. The arithmetic lives here so whoever
+ * changes one prices the other.
  */
 @RestController
 @RequestMapping("/v1")

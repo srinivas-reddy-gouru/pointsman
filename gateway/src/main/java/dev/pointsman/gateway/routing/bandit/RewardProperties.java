@@ -1,6 +1,7 @@
 package dev.pointsman.gateway.routing.bandit;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 import java.util.Map;
 
@@ -19,8 +20,27 @@ public record RewardProperties(
         Double costWeight,
         Map<String, Double> weights,
         Judge judge,
-        Map<String, TenantOverride> tenants
+        Map<String, TenantOverride> tenants,
+        /** THE ONE OPERATOR KNOB (2026-09-01 ruling): how much the answer's quality matters
+         *  against what the answer consumed, 0.0 (pure efficiency) to 1.0 (pure quality).
+         *  The answer-side components share this weight and the consumption side shares the
+         *  complement; the per-component weights above become internal ratios WITHIN a side,
+         *  implementation detail rather than operator surface. Default 0.3, cost-leaning by
+         *  the asymmetry argument: a too-cheap default is noticed and dialed up; a
+         *  too-expensive one is a bill nobody can undo. */
+        Double qualityPreference,
+        /** Per task type overrides, composing over the global value: unset task types use
+         *  {@code qualityPreference}. The sampling key already splits beliefs by task type,
+         *  so preference-per-task rides machinery that exists - and knowledge-shaped traffic
+         *  is where the measured quality spread is widest. */
+        Map<String, Double> qualityPreferenceByTask
 ) {
+    /** Pre-knob arity (15 existing constructions): both preference fields default. */
+    public RewardProperties(Long latencyTargetMs, Double costWeight, Map<String, Double> weights,
+                            Judge judge, Map<String, TenantOverride> tenants) {
+        this(latencyTargetMs, costWeight, weights, judge, tenants, null, null);
+    }
+
     public record Judge(Boolean enabled, Double sampleRate) {
         public Judge {
             enabled = enabled != null && enabled;             // off by default — it costs money
@@ -60,12 +80,31 @@ public record RewardProperties(
             LATENCY, 1.0, LENGTH, 0.5, FORMAT, 1.0, EXPLICIT, 3.0, JUDGE, 1.0,
             REGENERATION, 2.0, ACCEPTANCE, 1.5, ABANDONMENT, 0.5);
 
+    @ConstructorBinding
     public RewardProperties {
         latencyTargetMs = latencyTargetMs == null ? 2000L : latencyTargetMs;
         costWeight = costWeight == null ? 1.0 : costWeight;
         weights = weights == null ? DEFAULT_WEIGHTS : weights;
         judge = judge == null ? new Judge(null, null) : judge;
         tenants = tenants == null ? Map.of() : tenants;
+        qualityPreference = qualityPreference == null ? 0.3 : qualityPreference;
+        requireUnit("pointsman.bandit.reward.quality-preference", qualityPreference);
+        qualityPreferenceByTask = qualityPreferenceByTask == null ? Map.of() : qualityPreferenceByTask;
+        qualityPreferenceByTask.forEach((task, v) ->
+                requireUnit("pointsman.bandit.reward.quality-preference-by-task." + task, v));
+    }
+
+    /** Out-of-range preference refuses at boot, naming the key - never clamped, never ignored. */
+    private static void requireUnit(String key, Double v) {
+        if (v == null || v.isNaN() || v < 0.0 || v > 1.0) {
+            throw new IllegalArgumentException(key + " must be between 0.0 and 1.0, got " + v);
+        }
+    }
+
+    /** The effective preference for a task type: the per-task override, else the global. */
+    public double qualityPreferenceFor(String taskType) {
+        Double byTask = taskType == null ? null : qualityPreferenceByTask.get(taskType);
+        return byTask != null ? byTask : qualityPreference;
     }
 
     /** The effective weight of a component for a tenant (override → default → built-in). */

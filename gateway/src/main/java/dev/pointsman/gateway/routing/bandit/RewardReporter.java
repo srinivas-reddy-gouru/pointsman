@@ -338,12 +338,12 @@ public class RewardReporter implements SmartLifecycle {
             // posterior as well as moving it.)
             return new PolicyRewardRequest(p.decisionId(), p.feedbackScore(), 0L, 0.0,
                     p.feedbackScore(), p.tenant(), p.taskType(), p.arm(), p.provenance(),
-                    rewardComputer.weightFor(p.tenant(), RewardProperties.EXPLICIT), null,
+                    rewardComputer.lateExplicitWeight(p.taskType()), null,
                     p.composition());
         }
         if (p.failed()) {
             RewardComputer.RewardBreakdown floor = rewardComputer.compute(
-                    RewardComputer.RewardSignals.failure(), p.tenant());
+                    RewardComputer.RewardSignals.failure(), p.tenant(), p.taskType());
             if (decisionLogger != null) {
                 decisionLogger.recordReward(p.decisionId(), floor.reward(), 0L, 0.0,
                         floor.components(), p.arm());

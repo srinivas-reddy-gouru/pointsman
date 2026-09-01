@@ -98,10 +98,18 @@ class RewardCompositionTest {
      */
     @Test
     void M_RATE_BOTH_DIALS_discriminationAndCostSensitivityCoexistOnlyUnderRate() {
+        // Since the quality-preference ruling (2026-09-01), additive's quality dial IS the
+        // preference - internal weights no longer leak across the side partition - so the
+        // additive half of this pin drives the knob to its quality-heavy end. The RATE half
+        // keeps the raw quality-heavy weights it always used: preference governs ADDITIVE
+        // (the shipped default) and RATE keeps its own two dials, which is this pin's point.
         RewardProperties qualityHeavy = new RewardProperties(2000L, 1.0,
                 Map.of(RewardProperties.LATENCY, 1.0, RewardProperties.LENGTH, 0.5,
                         RewardProperties.EXPLICIT, 200.0), null, Map.of());
-        RewardComputer additiveHeavy = new RewardComputer(qualityHeavy, RewardComposition.ADDITIVE);
+        RewardProperties preferenceHeavy = new RewardProperties(2000L, 1.0,
+                Map.of(RewardProperties.LATENCY, 1.0, RewardProperties.LENGTH, 0.5,
+                        RewardProperties.EXPLICIT, 200.0), null, Map.of(), 0.99, null);
+        RewardComputer additiveHeavy = new RewardComputer(preferenceHeavy, RewardComposition.ADDITIVE);
         RewardComputer rateHeavy = new RewardComputer(qualityHeavy, RewardComposition.RATE);
 
         RewardSignals wrong = fastAndCheap(0.0);
