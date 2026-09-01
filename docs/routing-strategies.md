@@ -101,11 +101,65 @@ passes the same eligibility gate, so a fallback pointer changes candidate order 
 permissions. Substitutions are disclosed on the response (`X-Attempted-Models`,
 `X-Model-Resolution`).
 
-**Smart routing** (off by default) handles the caller who sends *no* model: the request is
-profiled, a mode is inferred (cost / balanced / quality - overridable per request with
-`X-Routing-Mode`), and it enters the tier you configured for that mode, cascading to cheaper
-tiers when one is absent. Unknown model names enter the cost tier the same way, disclosed via
-`X-Model-Resolution: fallback`.
+## When the caller sends no model
+
+A request that names no model still has to go somewhere, and the blank-model path is its own
+small ladder, tried in order: the key's configured default model, then **semantic routing**,
+then the mode tiers. Each rung only sees candidates the key is allowed to use - nothing on
+this path can escape the allow-set.
+
+### Semantic routing
+
+Think of a dispatcher who has read every team's one-paragraph job description and routes each
+incoming request to the team whose description it most resembles. You write the descriptions;
+the matching is automatic.
+
+Give a group a `description:` - a sentence saying what traffic belongs there, in the words
+that traffic actually uses - and the gateway embeds that sentence once at startup, exactly the
+way the semantic cache embeds prompts. When a blank-model request arrives, the **latest user
+turn** is embedded and compared against every group description by cosine similarity. The best
+match wins if it clears `pointsman.routing.semantic-threshold` (0.75 by default); the response
+then discloses the choice:
+
+```
+X-Resolved-Model: sql-helpers (semantic)
+X-Semantic-Group: sql-helpers
+```
+
+Below the threshold, or when no group has a description, or while the embedder is still
+warming after boot, the request simply falls through to the mode tiers - semantic routing
+degrades to absence, never to an error. A matched group is also intersected with what the key
+may use: a match whose members are all disallowed or incapable falls through the same way,
+because a description is a suggestion and the allow-set is a rule.
+
+*What it optimises:* getting unlabelled traffic to the group a human would have picked, using
+only words already in the request. *What it needs configured:* a `description:` on each group
+that should participate (a group without one is invisible to this rung; descriptions are
+embedded at startup, so changing one is a restart), and the real embedding model - the
+hashing embedder that dev and test profiles use scores near zero similarity, so semantic
+routing effectively does not fire outside production configuration. *Feedback:* none used
+and none needed - though the strategy *inside* the matched group can still be the bandit, and
+the two compose. *Determinism:* deterministic - the same latest turn against the same
+descriptions matches the same group every time. *Cost:* one extra embedding per request on
+this path, through the same embedder the cache uses; the vector is not shared with the cache
+lookup, because the cache embeds a different text (the redacted, context-scoped key), so a
+request that goes on to consult the semantic cache pays for two embeddings.
+
+*What it does badly:* **it is exactly as good as the descriptions someone wrote, and a bad
+description fails invisibly** - traffic just lands somewhere surprising, and the only tell is
+`X-Semantic-Group` on responses you did not expect. And **it matches each turn on that turn's
+words alone**: "make it shorter" says nothing about SQL, so a follow-up in a conversation
+that opened with a database question will usually miss the threshold and fall to the tiers -
+or, worse, match a different group - meaning a multi-turn conversation can change groups
+mid-flight. Point conversational traffic at a named group and reserve semantic routing for
+single-shot callers, which is where its guess has the most to work with.
+
+### The mode tiers
+
+After semantic routing, **smart routing** (off by default) profiles the request, infers a
+mode (cost / balanced / quality - overridable per request with `X-Routing-Mode`), and enters
+the tier you configured for that mode, cascading to cheaper tiers when one is absent. Unknown
+model *names* enter the cost tier the same way, disclosed via `X-Model-Resolution: fallback`.
 
 ## The extension point
 
