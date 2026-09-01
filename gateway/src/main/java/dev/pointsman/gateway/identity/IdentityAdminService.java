@@ -203,7 +203,16 @@ public class IdentityAdminService {
      */
     public record KeySpec(String label, UUID userId, UUID appId, UUID orgId, LimitSpec overrides,
                           List<String> allowedModels, Instant expiresAt, String defaultModel,
-                          KeyKind kind, UUID ownerAccountId) {
+                          KeyKind kind, UUID ownerAccountId, UUID scopeId) {
+
+        /** Back-compat arity (the IdentityBundle precedent): every pre-scope caller keeps its
+         *  shape, and an absent scope means the derived chain mirror, exactly as before. */
+        public KeySpec(String label, UUID userId, UUID appId, UUID orgId, LimitSpec overrides,
+                       List<String> allowedModels, Instant expiresAt, String defaultModel,
+                       KeyKind kind, UUID ownerAccountId) {
+            this(label, userId, appId, orgId, overrides, allowedModels, expiresAt, defaultModel,
+                    kind, ownerAccountId, null);
+        }
 
         /** V34: kind is REQUIRED with no default, so there is no convenience arity without it.
          *  {@code ownerAccountId} is the SESSION's account for PERSONAL keys (captured by the
@@ -625,12 +634,42 @@ public class IdentityAdminService {
                     "unclassified records that nobody was asked - it cannot be declared; " + KeyKind.DECLARE_MESSAGE);
         }
 
+        // The key door learns the tree: a declared home must exist, must not be the platform
+        // root, and must lie inside THIS org's subtree - an out-of-subtree id answers exactly
+        // like an unknown one, so the door confirms nothing about other tenants' trees. Absent
+        // means the derived chain mirror (@PrePersist), the pre-field behaviour, kept because
+        // the mirror is correct-by-construction and a refusal would break every existing
+        // caller for zero gain. AUTHORITY NOTE: the org-door gate (ADMIN at the org) dominates
+        // every path inside the org's subtree, so a separate Authz.allow check here is
+        // provably redundant today; it becomes load-bearing only if a door ever admits
+        // callers holding grants BELOW org level, and must be added in that slice.
+        if (spec.scopeId() != null) {
+            if (orgId == null) {
+                throw AdminException.badRequest(
+                        "a scope-homed key needs an organization - a standalone key has no tenant subtree to home in");
+            }
+            if (coreStore == null) {
+                throw AdminException.badRequest(
+                        "scope-homed issuance needs the core store, which is not available here");
+            }
+            var home = coreStore.loadPath(spec.scopeId())
+                    .orElseThrow(() -> AdminException.notFound("unknown scope " + spec.scopeId()));
+            if (home.target().kind() == dev.pointsman.gateway.core.scope.ScopeRef.Kind.PLATFORM) {
+                throw AdminException.badRequest(
+                        "a key cannot home at the platform root - keys live inside a tenant's subtree");
+            }
+            if (!home.contains(dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId))) {
+                throw AdminException.notFound("unknown scope " + spec.scopeId());
+            }
+        }
+
         ApiKeyFactory.GeneratedKey gen = keyFactory.newKey();
         ApiKey key = new ApiKey(gen.keyHash(), gen.keyPrefix(), spec.kind(), spec.ownerAccountId());
         key.setLabel(spec.label());
         key.setUserId(userId);
         key.setAppId(appId);
         key.setOrgId(orgId);
+        key.setScopeId(spec.scopeId());   // null keeps the @PrePersist derived mirror
         LimitSpec o = orNone(spec.overrides());
         limitWriteGuard.requireStoreToWrite(o);
         limitClamp.clamp("key", o, userId, appId, orgId);        // ceiling: user? → app? → org → global (chain resolved above)

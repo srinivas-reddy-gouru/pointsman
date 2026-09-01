@@ -114,7 +114,7 @@ class IdentityAdminServiceTest {
                 null /* PolicyValueSnapshot - reload is null-tolerant in manual slices */,
                 limitRules, adminAccounts,
                 dev.pointsman.gateway.identity.LimitWriteGuard.enforcerPresent(),
-                null /* CoreStore - the tree-scope door is not under test here */);
+                coreStore /* the key's tree home IS under test here (the key-door slice) */);
     }
 
     private IdentityResolver freshResolver() {
@@ -662,5 +662,96 @@ class IdentityAdminServiceTest {
         IdentityBundle bundle = resolverWithStore().resolve(issued.rawKey()).orElseThrow();
         assertThat(bundle.active()).isTrue();
         assertThat(bundle.resolvedPath()).isNull();
+    }
+
+    // -- the key's home in the scope tree (the key door learns the tree) --------------------
+
+    private dev.pointsman.gateway.core.scope.ScopeRef authoredScopeUnder(UUID orgId, String slug) {
+        // This slice has no entity-listener dual-write, so mirror the org into the tree the way
+        // the projector would have - same derived ids, so the world is indistinguishable.
+        var projector = new dev.pointsman.gateway.core.store.CoreProjector(
+                new org.springframework.jdbc.core.JdbcTemplate(dataSource));
+        java.time.Instant now = java.time.Instant.now();
+        projector.ensureRoot(now);
+        projector.projectOrganization(orgId, "org-" + slug, "ACTIVE", now);
+        return coreStore.createScope(
+                dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId),
+                dev.pointsman.gateway.core.scope.ScopeRef.Kind.GROUP,
+                slug, slug, null, now);
+    }
+
+    @Test
+    void scopeHomedKeyStoresItsDeclaredHome() {
+        Organization org = admin.createOrganization("tree-org", LimitSpec.NONE);
+        var deep = authoredScopeUnder(org.getId(), "ml-team");
+
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, org.getId(), null,
+                null, null, null, KeyKind.SERVICE, null, deep.id()));
+
+        assertThat(apiKeys.findById(issued.key().getId()).orElseThrow().getScopeId())
+                .isEqualTo(deep.id());
+    }
+
+    @Test
+    void absentScopeKeepsTheDerivedChainMirror() {
+        Organization org = admin.createOrganization("mirror-org", LimitSpec.NONE);
+
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, org.getId(), null,
+                null, null, KeyKind.SERVICE, null));
+
+        assertThat(apiKeys.findById(issued.key().getId()).orElseThrow().getScopeId())
+                .isEqualTo(dev.pointsman.gateway.core.store.Derivation.orgScopeId(org.getId()));
+    }
+
+    @Test
+    void unknownScopeIsRefused() {
+        Organization org = admin.createOrganization("unknown-scope-org", LimitSpec.NONE);
+        UUID nowhere = UUID.randomUUID();
+
+        assertThatThrownBy(() -> admin.issueKey(new KeySpec(null, null, null, org.getId(), null,
+                null, null, null, KeyKind.SERVICE, null, nowhere)))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("unknown scope");
+    }
+
+    @Test
+    void platformRootIsNotALegalHomeForAKey() {
+        Organization org = admin.createOrganization("root-refusal-org", LimitSpec.NONE);
+        // The root always exists in a real world (V25 / boot self-seed); mirror that here so
+        // the refusal under test is the KIND refusal, not an absent-row 404.
+        new dev.pointsman.gateway.core.store.CoreProjector(
+                new org.springframework.jdbc.core.JdbcTemplate(dataSource))
+                .ensureRoot(java.time.Instant.now());
+
+        assertThatThrownBy(() -> admin.issueKey(new KeySpec(null, null, null, org.getId(), null,
+                null, null, null, KeyKind.SERVICE, null,
+                dev.pointsman.gateway.core.store.Derivation.rootScopeId())))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("platform root");
+    }
+
+    /** The no-leak pin: a scope in ANOTHER tenant's subtree answers exactly like one that does
+     *  not exist, so the key door confirms nothing about other tenants' trees. */
+    @Test
+    void anotherTenantsScopeReadsAsUnknown() {
+        Organization mine = admin.createOrganization("mine-org", LimitSpec.NONE);
+        Organization theirs = admin.createOrganization("theirs-org", LimitSpec.NONE);
+        var theirDeep = authoredScopeUnder(theirs.getId(), "their-team");
+
+        assertThatThrownBy(() -> admin.issueKey(new KeySpec(null, null, null, mine.getId(), null,
+                null, null, null, KeyKind.SERVICE, null, theirDeep.id())))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("unknown scope");
+    }
+
+    @Test
+    void standaloneKeyCannotDeclareAScopeHome() {
+        Organization org = admin.createOrganization("anchor-org", LimitSpec.NONE);
+        var deep = authoredScopeUnder(org.getId(), "somewhere");
+
+        assertThatThrownBy(() -> admin.issueKey(new KeySpec(null, null, null, null, null,
+                null, null, null, KeyKind.SERVICE, null, deep.id())))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("organization");
     }
 }

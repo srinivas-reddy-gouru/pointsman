@@ -22,7 +22,10 @@ public record IssuedKeyResponse(
         @JsonProperty("budget_usd") BigDecimal budgetUsd,
         @JsonProperty("rate_limit_rpm") Integer rateLimitRpm,
         @JsonProperty("rate_limit_tpm") Integer rateLimitTpm,
-        @JsonProperty("expires_at") Instant expiresAt
+        @JsonProperty("expires_at") Instant expiresAt,
+        /** The key's home in the scope tree - declared at issuance, or the derived chain
+         *  mirror when nothing was declared. Disclosed so the home is never a guess. */
+        @JsonProperty("scope_id") UUID scopeId
 ) {
     public static IssuedKeyResponse from(ApiKey key, dev.pointsman.gateway.identity.LimitRuleReads.LimitValues own, String rawKey) {
         return new IssuedKeyResponse(
@@ -34,6 +37,7 @@ public record IssuedKeyResponse(
                 own.budget(),
                 own.rpm(),
                 own.tpm(),
-                key.getExpiresAt());
+                key.getExpiresAt(),
+                key.getScopeId());
     }
 }

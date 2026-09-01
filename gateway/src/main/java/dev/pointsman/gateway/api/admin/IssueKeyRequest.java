@@ -32,11 +32,18 @@ public record IssueKeyRequest(
         @JsonProperty("rate_limit_rpm") Integer rateLimitRpm,
         @JsonProperty("rate_limit_tpm") Integer rateLimitTpm,
         @JsonProperty("expires_at") Instant expiresAt,
-        @JsonProperty("default_model") String defaultModel
+        @JsonProperty("default_model") String defaultModel,
+        /** The key's home in the scope tree. Absent means the derived chain mirror (the org's
+         *  tenant scope, or the app's group scope) - the pre-field behaviour, kept because the
+         *  mirror is correct-by-construction and a refusal would break every existing caller
+         *  for zero gain. Present, it must name an existing scope inside THIS org's subtree;
+         *  the service refuses the platform root, and answers out-of-subtree ids exactly like
+         *  unknown ones so the door confirms nothing about other tenants' trees. */
+        @JsonProperty("scope_id") UUID scopeId
 ) {
     /** Used when the request has no body at all — which now refuses at the kind check like any other. */
     public static IssueKeyRequest empty() {
-        return new IssueKeyRequest(null, null, null, null, null, null, null, null);
+        return new IssueKeyRequest(null, null, null, null, null, null, null, null, null);
     }
 
     /**
@@ -67,7 +74,8 @@ public record IssueKeyRequest(
         KeyKind declared = declaredKind();
         return new IdentityAdminService.KeySpec(label, null, null, orgId,
                 new LimitSpec(rateLimitRpm, rateLimitTpm, budgetUsd, null, null),
-                allowedModels, expiresAt, defaultModel, declared, ownerFor(declared, sessionAccountId));
+                allowedModels, expiresAt, defaultModel, declared, ownerFor(declared, sessionAccountId),
+                scopeId);
     }
 
     /** The spec for a workspace-scoped key: hangs off the app AND its org (the full scope chain). */
@@ -75,7 +83,8 @@ public record IssueKeyRequest(
         KeyKind declared = declaredKind();
         return new IdentityAdminService.KeySpec(label, null, appId, orgId,
                 new LimitSpec(rateLimitRpm, rateLimitTpm, budgetUsd, null, null),
-                allowedModels, expiresAt, defaultModel, declared, ownerFor(declared, sessionAccountId));
+                allowedModels, expiresAt, defaultModel, declared, ownerFor(declared, sessionAccountId),
+                scopeId);
     }
 
     /**
@@ -87,6 +96,7 @@ public record IssueKeyRequest(
         KeyKind declared = declaredKind();
         return new IdentityAdminService.KeySpec(label, userId, null, null,
                 new LimitSpec(rateLimitRpm, rateLimitTpm, budgetUsd, null, null),
-                allowedModels, expiresAt, defaultModel, declared, ownerFor(declared, sessionAccountId));
+                allowedModels, expiresAt, defaultModel, declared, ownerFor(declared, sessionAccountId),
+                scopeId);
     }
 }

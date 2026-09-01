@@ -260,6 +260,10 @@ public class ApiKey {
     public void setAppId(UUID appId) { this.appId = appId; }
     public UUID getOrgId() { return orgId; }
     public UUID getScopeId() { return scopeId; }
+    /** The key-door slice: an explicitly declared tree home. Null keeps {@link #deriveScope}'s
+     *  chain mirror at persist - the setter never bypasses validation, which lives at the one
+     *  door that calls it ({@code IdentityAdminService.issueKey}). */
+    public void setScopeId(UUID scopeId) { this.scopeId = scopeId; }
     public void setOrgId(UUID orgId) { this.orgId = orgId; }
     public Integer getConcurrencyLimit() { return concurrencyLimit; }
     public void setConcurrencyLimit(Integer concurrencyLimit) { this.concurrencyLimit = concurrencyLimit; }
