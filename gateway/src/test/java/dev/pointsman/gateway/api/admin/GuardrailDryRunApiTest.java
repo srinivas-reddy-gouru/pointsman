@@ -180,6 +180,23 @@ class GuardrailDryRunApiTest {
                 .isEqualTo("no response provided");
     }
 
+    @Test
+    @DisplayName("Phase 3: a transform carries spans - slicing the text with them yields exactly the changed region")
+    void transformCarriesSpans() {
+        ResponseEntity<Map<String, Object>> res = dryRun("admin",
+                Map.of("messages", List.of(Map.of("role", "user", "content", "mail a@b.com please"))));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> transforms = (List<Map<String, Object>>) res.getBody().get("transforms");
+        assertThat(transforms).hasSize(1);
+        String text = (String) transforms.get(0).get("text");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> spans = (List<Map<String, Object>>) transforms.get(0).get("spans");
+        assertThat(spans).as("the diff-derived changed regions ride the wire").hasSize(1);
+        int start = (Integer) spans.get(0).get("start");
+        int end = (Integer) spans.get(0).get("end");
+        assertThat(text.substring(start, end)).contains("REDACTED_EMAIL");
+    }
+
     // ── the gate + the contract ──────────────────────────────────────────────────────
 
     @Test
