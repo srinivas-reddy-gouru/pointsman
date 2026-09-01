@@ -75,11 +75,11 @@ class RewardComputerTest {
         assertThat(withGoodExplicit.reward()).isEqualTo(1.0);
         RewardBreakdown withBadExplicit = computer.compute(
                 signals(2000, "stop", 10, 20, 0.001, null, 0.0), "t");
-        // Under the quality preference (default 0.3) the sides compose separately: the answer
-        // side is (0.5*1 + 3*0)/3.5 (length perfect, explicit awful) and the consumption side
-        // is latency alone at 1.0, so 0.3 * (0.5/3.5) + 0.7 * 1.0. The PROPERTY is unchanged -
-        // a bad explicit signal genuinely pulls the reward down from 1.0, never imputed away.
-        assertThat(withBadExplicit.reward()).isCloseTo(0.3 * (0.5 / 3.5) + 0.7,
+        // Since length-is-not-quality, the sides compose as: answer = explicit alone at 0.0,
+        // consumption = (1*latency + 0.5*length)/1.5 = 1.0 - so 0.3 * 0 + 0.7 * 1.0. The
+        // PROPERTY is unchanged: a bad explicit signal genuinely pulls the reward down from
+        // 1.0, never imputed away, and now it is the ONLY thing on the answer side.
+        assertThat(withBadExplicit.reward()).isCloseTo(0.7,
                 org.assertj.core.data.Offset.offset(1e-9));
         assertThat(withBadExplicit.components()).containsKey("explicit");
     }
@@ -216,15 +216,32 @@ class RewardComputerTest {
         assertThat(cheapChat).isGreaterThan(accChat);
     }
 
-    /** No quality signal, no effect: the preference reweights sides, it never invents one.
-     *  The absent-component rule survives - efficiency-only requests compose identically at
-     *  every preference. */
+    /**
+     * No quality signal, no effect: the preference reweights sides, it never invents one.
+     * Unrated traffic must compose identically at EVERY preference, or a high-preference
+     * task with no feedback drifts toward uniform routing with nothing saying so - the
+     * compression this pin exists to forbid.
+     *
+     * <p>STRENGTHENED after passing coincidentally: the first fixture had length 1.0 AND a
+     * consumption mean of 1.0, so p*1 + (1-p)*1 hid the preference at every value - the pin
+     * proved the property at the one point where it cannot fail. The third fixture this
+     * program has found agreeing with a bug rather than testing it (the budget oracle's
+     * seeded the wrong id; the stream replayer's carried usage it never checked): a fixture
+     * whose values coincide can prove a property only where the property cannot fail. This
+     * one now has a consumption mean far from 1.0 (slow AND priciest: latency 0.0, cost 0.0)
+     * while length reads 1.0, and sweeps the whole dial the way the monotonicity pin does.
+     */
     @Test
     void thePreferenceIsInertWithoutAQualitySignal() {
-        RewardSignals efficiencyOnly = signals(1000, "stop", 10, 20, 0.10, List.of(0.10, 1.10), null);
-        double atLow = atPreference(0.1, Map.of()).compute(efficiencyOnly, null, null).reward();
-        double atHigh = atPreference(0.9, Map.of()).compute(efficiencyOnly, null, null).reward();
-        assertThat(atLow).isEqualTo(atHigh);
+        RewardSignals unratedSlowExpensive = signals(4000, "stop", 10, 20, 1.10, List.of(0.10, 1.10), null);
+        double reference = atPreference(0.0, Map.of()).compute(unratedSlowExpensive, null, null).reward();
+        assertThat(reference).as("a sanity anchor: this fixture is far from 1.0").isLessThan(0.5);
+        for (int i = 0; i <= 20; i++) {
+            double pref = i / 20.0;
+            assertThat(atPreference(pref, Map.of()).compute(unratedSlowExpensive, null, null).reward())
+                    .as("unrated traffic must be preference-blind at p=%s", pref)
+                    .isEqualTo(reference);
+        }
     }
 
     /** The late feedback observation's weight derives from the preference as p/(1-p) - and at

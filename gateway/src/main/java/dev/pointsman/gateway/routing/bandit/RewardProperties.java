@@ -64,17 +64,34 @@ public record RewardProperties(
 
     /**
      * The components that measure what a call CONSUMED rather than how good its answer was.
-     * Under {@link RewardComposition#ADDITIVE} this set is unused - every component votes in one
-     * mean. Under {@link RewardComposition#RATE} it is the partition: these lengthen the service
-     * cycle in the denominator, everything else composes the quality numerator.
+     * Under {@link RewardComposition#ADDITIVE} this is the quality-preference partition: the
+     * answer side takes p, this side takes the complement. Under {@link RewardComposition#RATE}
+     * it is the same partition: these leave the quality numerator, everything else composes it.
      *
-     * <p>The partition is TOTAL over the closed vocabulary above by design, so a component added
-     * later cannot fall through it silently: {@code error_penalty} never reaches a composition
-     * (it is a floor override that returns first), and every remaining name - {@code length},
-     * {@code format}, {@code explicit}, {@code judge}, and the three reserved Layer-2 behaviour
-     * signals - is a statement about the ANSWER and belongs in the numerator.
+     * <p>THE RULING THAT DECIDES MEMBERSHIP (2026-09-01, the length-is-not-quality slice): the
+     * answer side is what a RATER would have an opinion about; the consumption side is what the
+     * request cost to produce, INCLUDING WHETHER IT ARRIVED WHOLE. {@code length} is a shape
+     * check, near constant at 1.0 on healthy traffic - before this ruling it occupied the
+     * answer side alone on every unrated request, so a high preference multiplied a constant
+     * and top-arm separation compressed 5x with nothing telling the operator (measured on the
+     * 2026-09-01 corpus recomposition: top-pair gap 0.021 at p=0 against 0.004 at p=0.9).
+     * Moving it here makes unrated traffic compose as pure efficiency at every preference -
+     * the empty-answer-side rule finally fires as designed - and it moves for BOTH shapes,
+     * because two definitions of quality inside one gateway is the drift shape this program
+     * exists to close.
+     *
+     * <p>Stated consequence for RATE: length leaves its numerator and RATE's denominator formula
+     * is unchanged (a truncation is not a resource), so under RATE a truncated response is
+     * scored by its true quality components alone. The additive shape keeps the truncation
+     * penalty in the efficiency mean, where its small weight still bites.
+     *
+     * <p>The partition stays TOTAL over the closed vocabulary above: {@code error_penalty}
+     * never reaches a composition (floor override, returns first); {@code format},
+     * {@code explicit}, {@code judge} and the three reserved Layer-2 behaviour signals are
+     * rater-opinion components and compose the answer side.
      */
-    public static final java.util.Set<String> CONSUMPTION_COMPONENTS = java.util.Set.of(LATENCY, COST);
+    public static final java.util.Set<String> CONSUMPTION_COMPONENTS =
+            java.util.Set.of(LATENCY, COST, LENGTH);
 
     private static final Map<String, Double> DEFAULT_WEIGHTS = Map.of(
             LATENCY, 1.0, LENGTH, 0.5, FORMAT, 1.0, EXPLICIT, 3.0, JUDGE, 1.0,

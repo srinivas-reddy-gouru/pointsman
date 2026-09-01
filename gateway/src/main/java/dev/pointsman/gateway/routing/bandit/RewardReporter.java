@@ -108,6 +108,87 @@ public class RewardReporter implements SmartLifecycle {
     private final Counter unauthorizedFeedback;   // NEW-1: feedback for a decision the submitter didn't make
     /** Requests the active composition could not score for want of ANY quality signal. */
     private final Counter noQualitySignal;
+    private final java.util.concurrent.ConcurrentHashMap<String, QualitySignalWatch> qualityWatch =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * The idle-knob watch (2026-09-01, the length-is-not-quality slice's companion): a HIGH
+     * quality preference with no feedback arriving means the knob is doing nothing yet - the
+     * routing is correct (unrated traffic composes as pure efficiency at every preference,
+     * by the partition ruling), but it is not what an operator who set 0.9 thinks they
+     * bought, and a condition that does not heal itself gets an operator-action log (the
+     * billing-exhaustion precedent: a rate limit resolves on its own; an operator sending no
+     * feedback keeps doing that until somebody tells them).
+     *
+     * <p>THE WINDOW IS COUNT-BASED, the last {@value #QUALITY_WINDOW} reward events per task,
+     * because a time window fires on quiet periods (three unrated requests in a quiet hour
+     * read as zero percent) while a count window is load-proportional: under real traffic an
+     * operator learns within minutes, and a task with no traffic never alarms about a knob
+     * that is not being consulted. Both constants are COMPILED-IN deliberately (the
+     * .env.example precedent): the fix for the underlying condition is sending feedback, not
+     * tuning the alarm.
+     *
+     * <p>State-change-loud: the WARN fires once per entry into the idle state (window full,
+     * zero rated, preference above {@value #QUALITY_WARN_PREFERENCE}) and re-arms when a
+     * rating arrives; the gauge and the transition counter carry the condition continuously
+     * for dashboards.
+     */
+    private final class QualitySignalWatch {
+        private final boolean[] rated = new boolean[QUALITY_WINDOW];
+        private int next = 0;
+        private int seen = 0;
+        private int ratedCount = 0;
+        private boolean warned = false;
+
+        synchronized void record(String taskType, boolean wasRated) {
+            if (seen >= QUALITY_WINDOW && rated[next]) {
+                ratedCount--;
+            }
+            rated[next] = wasRated;
+            if (wasRated) {
+                ratedCount++;
+            }
+            next = (next + 1) % QUALITY_WINDOW;
+            if (seen < QUALITY_WINDOW) {
+                seen++;
+            }
+            if (wasRated) {
+                warned = false;                       // re-arm: the condition healed
+                return;
+            }
+            double preference = rewardProps.qualityPreferenceFor(taskType);
+            if (!warned && seen >= QUALITY_WINDOW && ratedCount == 0
+                    && preference > QUALITY_WARN_PREFERENCE) {
+                warned = true;
+                idleKnob.increment();
+                log.warn("[bandit] quality preference is {} for task '{}' but 0 of the last {} "
+                        + "requests carried feedback - the preference has no effect until "
+                        + "ratings arrive at POST /v1/feedback (or the judge is enabled)",
+                        preference, taskType, QUALITY_WINDOW);
+            }
+        }
+
+        synchronized double fraction() {
+            return seen == 0 ? Double.NaN : (double) ratedCount / seen;
+        }
+    }
+
+    private static final int QUALITY_WINDOW = 200;
+    private static final double QUALITY_WARN_PREFERENCE = 0.5;
+    private final Counter idleKnob;
+
+    private void watchQualitySignal(String taskType, boolean wasRated) {
+        String task = taskType == null ? "unknown" : taskType;
+        qualityWatch.computeIfAbsent(task, t -> {
+            QualitySignalWatch w = new QualitySignalWatch();
+            io.micrometer.core.instrument.Gauge
+                    .builder("pointsman.bandit.quality_signal.rated_fraction", w,
+                            QualitySignalWatch::fraction)
+                    .tag("task", t)
+                    .register(meters);
+            return w;
+        }).record(task, wasRated);
+    }
     private final MeterRegistry meters;
 
     public RewardReporter(PolicyClient policyClient, RewardComputer rewardComputer,
@@ -150,6 +231,9 @@ public class RewardReporter implements SmartLifecycle {
                 .register(meters);
         this.unauthorizedFeedback = Counter.builder("gateway.bandit.feedback.unauthorized")
                 .description("NEW-1: feedback for a decision the submitting key did not make — dropped, counted")
+                .register(meters);
+        this.idleKnob = Counter.builder("pointsman.bandit.quality_signal.idle_knob")
+                .description("transitions into: high quality preference, zero rated traffic in the window")
                 .register(meters);
         this.noQualitySignal = Counter.builder("gateway.bandit.rewards.no_quality_signal")
                 .description("Requests the active reward composition could not score because no "
@@ -336,6 +420,7 @@ public class RewardReporter implements SmartLifecycle {
             // the most dangerous failure mode in model routing, and it was structurally
             // unlearnable. (Cost, stated at ThompsonSampler.update: a pseudocount narrows the
             // posterior as well as moving it.)
+            watchQualitySignal(p.taskType(), true);
             return new PolicyRewardRequest(p.decisionId(), p.feedbackScore(), 0L, 0.0,
                     p.feedbackScore(), p.tenant(), p.taskType(), p.arm(), p.provenance(),
                     rewardComputer.lateExplicitWeight(p.taskType()), null,
@@ -376,7 +461,8 @@ public class RewardReporter implements SmartLifecycle {
                         p.usage() != null ? p.usage().promptTokens() : null,
                         p.usage() != null ? p.usage().completionTokens() : null,
                         cost.doubleValue(), candidateCosts, null, judgeScore),
-                p.tenant());
+                p.tenant(), p.taskType());
+        watchQualitySignal(p.taskType(), judgeScore != null);
         if (!breakdown.present()) {
             // No quality component was observed at all, under a composition whose numerator IS
             // quality. There is no rate to report and both fillings are dishonest (see
