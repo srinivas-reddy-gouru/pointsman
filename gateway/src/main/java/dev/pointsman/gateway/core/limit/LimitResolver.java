@@ -12,8 +12,10 @@ import java.util.function.Function;
 /**
  * THE ENGINE READS WHAT WAS WRITTEN: walk the request's scope path root-first, collect the rules
  * at every level, resolve each against the request's attributes, and produce the set of counters
- * the request WOULD be checked against. NOTHING ENFORCES - nothing calls this yet, nothing
- * counts, nothing refuses.
+ * the request is checked against. This IS the live resolution: {@code LimitRuleEngine.attempt}
+ * calls {@link #resolve} on every request (resolveFor), and the counters it returns are the ones
+ * reserved against. (The "nothing calls this yet" note that stood here described the pre-wiring
+ * state and outlived it - the class resolves; the ENGINE enforces.)
  *
  * <p>Pure logic, no framework, no I/O: rules arrive through a function (the store's snapshot
  * supplies {@code snapshot::rulesAt} when a caller exists), so the whole composition space is

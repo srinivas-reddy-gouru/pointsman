@@ -12,6 +12,12 @@
                               RewardReporter (async POST /policy/reward); policy_service/main.py
       - stores:               Flyway migrations (postgres tables), cache/RedisVectorIndex (FT.SEARCH),
                               ratelimit lua reserve scripts, CounterSlot hash tags
+      - identity/tenancy:     the org/app/user/key chain is the live identity model, dual-written
+                              into the scope tree by core/store/CoreProjector (org->TENANT,
+                              app->GROUP); core/scope/ScopePath authors arbitrary depth below the
+                              tenant, and pointsman.datapath.tree.enabled (default false) decides
+                              whether the stored tree path or the chain-derived path binds on the
+                              request path (ChatCompletionsController.resolveRequestPath)
       - ports:                docker/docker-compose.yml (8080 gateway, 8081 learner, 3001 dashboard)
     The REQUEST-PATH sequence (what happens to one request, in order) is the Mermaid diagram in
     README.md - kept there because flows change more often than this component shape does.
@@ -61,8 +67,8 @@
   <g font-size="11">
     <rect x="350" y="152" width="250" height="56" rx="8" fill="#f0f9ff" stroke="#0284c7"/>
     <text x="475" y="172" font-size="12" font-weight="600" fill="#075985" text-anchor="middle">Identity and admission</text>
-    <text x="475" y="188" fill="#0369a1" text-anchor="middle">virtual keys (hashed), org/app/user/key,</text>
-    <text x="475" y="201" fill="#0369a1" text-anchor="middle">effective model set - one function</text>
+    <text x="475" y="188" fill="#0369a1" text-anchor="middle">virtual keys; org/app/user/key chain,</text>
+    <text x="475" y="201" fill="#0369a1" text-anchor="middle">mirrored into the scope tree; one allow-set</text>
 
     <rect x="350" y="218" width="250" height="56" rx="8" fill="#fef9c3" stroke="#ca8a04"/>
     <text x="475" y="238" font-size="12" font-weight="600" fill="#713f12" text-anchor="middle">Guardrails - input</text>
@@ -110,8 +116,8 @@
 
     <rect x="620" y="482" width="250" height="56" rx="8" fill="#fdf4ff" stroke="#c026d3"/>
     <text x="745" y="502" font-size="12" font-weight="600" fill="#86198f" text-anchor="middle">Admin API</text>
-    <text x="745" y="518" fill="#a21caf" text-anchor="middle">/admin/registry /admin/control /admin/observe</text>
-    <text x="745" y="531" fill="#a21caf" text-anchor="middle">/admin/ops /admin/bandit - session + CSRF or Basic</text>
+    <text x="745" y="518" fill="#a21caf" text-anchor="middle">orgs, keys, rules, scopes, registry, control,</text>
+    <text x="745" y="531" fill="#a21caf" text-anchor="middle">observe, ops, bandit - session + CSRF, or Basic</text>
   </g>
 
   <!-- streaming note inside gateway -->
@@ -159,7 +165,7 @@
   <text x="790" y="780" font-size="11" fill="#b91c1c" text-anchor="middle">provider cooldowns, shared outbound tallies</text>
   <text x="790" y="796" font-size="11" fill="#b91c1c" text-anchor="middle">identity invalidation pub/sub</text>
   <text x="790" y="820" font-size="11" font-weight="600" fill="#7f1d1d" text-anchor="middle">every path here fails open or degrades -</text>
-  <text x="790" y="836" font-size="11" fill="#b91c1c" text-anchor="middle">a sick Redis slows learning, never traffic</text>
+  <text x="790" y="836" font-size="11" fill="#b91c1c" text-anchor="middle">a sick Redis is slower traffic, never an outage</text>
 
   <!-- ===================== Arrows ===================== -->
   <!-- clients -> gateway -->
@@ -194,5 +200,5 @@
   <text x="742" y="678" font-size="10" fill="#b91c1c">Lettuce, 250ms command budget</text>
 
   <!-- learner -> its store -->
-  <text x="1100" y="540" font-size="10" fill="#7c3aed" text-anchor="middle">own store (sqlite dev / postgres prod) - beliefs survive restarts</text>
+  <text x="1100" y="540" font-size="10" fill="#7c3aed" text-anchor="middle">own SQLite store - beliefs survive restarts</text>
 </svg>
