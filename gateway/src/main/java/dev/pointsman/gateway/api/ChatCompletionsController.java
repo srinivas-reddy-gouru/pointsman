@@ -706,6 +706,13 @@ public class ChatCompletionsController {
                 String group = outcome.disclosure().resolved();
                 response.setHeader("X-Resolved-Model", group + " (semantic)");
                 response.setHeader("X-Semantic-Group", group);
+                // The score is the operator's only evidence for tuning the semantic threshold;
+                // it was computed and discarded here until 2026-09-01 while two documents
+                // promised it. Rounded to 4 places - a similarity, not a secret.
+                if (outcome instanceof ResolutionOutcome.RouteSet rs && rs.semanticScore() != null) {
+                    response.setHeader("X-Semantic-Score",
+                            String.format(java.util.Locale.ROOT, "%.4f", rs.semanticScore()));
+                }
             }
             case EXACT, TIER -> { }
         }

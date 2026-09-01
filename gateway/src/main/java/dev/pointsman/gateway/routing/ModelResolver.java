@@ -232,7 +232,8 @@ public class ModelResolver {
                     return new ResolutionOutcome.RouteSet(match.get().groupName(), members,
                             Reason.SEMANTIC,
                             new Disclosure(requested, match.get().groupName(),
-                                    chain(chainPrefix, Reason.SEMANTIC)));
+                                    chain(chainPrefix, Reason.SEMANTIC)),
+                            match.get().score());
                 }
             }
         }

@@ -30,7 +30,8 @@ import java.util.Optional;
  * <h2>Integration</h2>
  * <p>Called by {@link dev.pointsman.gateway.api.ChatCompletionsController} on the blank-model path
  * (smart routing enabled, no model specified). If this router returns a result, the controller
- * routes to that group and sets {@code X-Semantic-Group} / {@code X-Semantic-Score} response headers.
+ * routes to that group and sets the {@code X-Semantic-Group} and {@code X-Semantic-Score}
+ * response headers (the score was promised here and discarded at the controller until 2026-09-01).
  *
  * <h2>Embedder quality</h2>
  * <p>Uses the gateway's existing {@link ContentEmbedder} bean (shared with the semantic cache).

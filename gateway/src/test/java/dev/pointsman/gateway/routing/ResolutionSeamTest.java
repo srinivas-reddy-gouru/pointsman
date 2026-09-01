@@ -62,6 +62,17 @@ import static org.mockito.Mockito.when;
         "pointsman.routing.groups.grp-det.candidates[1].provider=openai",
         "pointsman.routing.groups.grp-det.candidates[1].model=m-tier-b",
         "pointsman.routing.groups.grp-det.candidates[1].weight=1",
+        // The semantic rung's group: under the test profile's HASHING embedder, similarity is
+        // near zero for different text and exactly 1.0 for IDENTICAL text - so a description
+        // that matches the test prompt byte-for-byte is the one honest way to fire the rung
+        // without the real model. (Fixture-coincidence check: the score asserted is 1.0000
+        // BECAUSE the texts are identical, and the test says so rather than hiding it.)
+        "pointsman.routing.groups.grp-sem.strategy=priority",
+        "pointsman.routing.groups.grp-sem.description=route sql questions to the query helpers",
+        "pointsman.routing.groups.grp-sem.candidates[0].provider=openai",
+        "pointsman.routing.groups.grp-sem.candidates[0].model=m-tier-a",
+        // Blank-model HTTP without minting a key: anonymous identity, controls still apply.
+        "pointsman.auth.require-virtual-key=false",
 })
 @ActiveProfiles("test")
 class ResolutionSeamTest {
@@ -154,5 +165,33 @@ class ResolutionSeamTest {
                 new HttpEntity<>(Map.of("model", model,
                         "messages", List.of(Map.of("role", "user",
                                 "content", "seam " + UUID.randomUUID()))), headers), String.class);
+    }
+
+    // ── the semantic rung, end to end: the score is DISCLOSED, not discarded ──────────────
+
+    /**
+     * The first test anywhere to drive the semantic rung over HTTP - which is how
+     * X-Semantic-Score stayed promised-but-unemitted from the day the rung shipped: the score
+     * was computed, dropped at the controller, and nothing asserted on the wire. A blank-model
+     * request whose text equals a group's description (cosine 1.0 under the hashing embedder)
+     * must come back naming the group AND the similarity that won, because the score is the
+     * only evidence an operator has for tuning the semantic threshold.
+     */
+    @org.junit.jupiter.api.Test
+    void theSemanticRungDisclosesGroupAndScoreOnTheWire() {
+        org.springframework.http.HttpHeaders headers = new org.springframework.http.HttpHeaders();
+        headers.setContentType(org.springframework.http.MediaType.APPLICATION_JSON);
+        var response = rest.postForEntity("/v1/chat/completions",
+                new org.springframework.http.HttpEntity<>("""
+                        {"messages":[{"role":"user","content":"route sql questions to the query helpers"}]}
+                        """, headers), String.class);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        assertThat(response.getHeaders().getFirst("X-Semantic-Group")).isEqualTo("grp-sem");
+        assertThat(response.getHeaders().getFirst("X-Semantic-Score"))
+                .as("identical text under the hashing embedder is exactly 1.0")
+                .isEqualTo("1.0000");
+        assertThat(response.getHeaders().getFirst("X-Resolved-Model"))
+                .isEqualTo("grp-sem (semantic)");
     }
 }

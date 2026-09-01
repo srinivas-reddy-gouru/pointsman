@@ -48,10 +48,20 @@ public sealed interface ResolutionOutcome
      * among {@code eligible} — already ∩ E(r), deterministically ordered (REQ-S3-09; strategy
      * randomness lives in stage 7, never here).
      */
-    record RouteSet(String tierOrGroup, List<String> eligible, Reason reason, Disclosure disclosure)
+    record RouteSet(String tierOrGroup, List<String> eligible, Reason reason, Disclosure disclosure,
+                    /** Cosine similarity when {@code reason == SEMANTIC}, else null. Threaded so
+                     *  the controller can DISCLOSE it (X-Semantic-Score) - the only evidence an
+                     *  operator has for tuning the semantic threshold, and it was computed and
+                     *  discarded at this seam until 2026-09-01. */
+                    Double semanticScore)
             implements ResolutionOutcome {
         public RouteSet {
             eligible = List.copyOf(eligible);
+        }
+
+        /** Pre-score arity: every non-semantic construction site. */
+        public RouteSet(String tierOrGroup, List<String> eligible, Reason reason, Disclosure disclosure) {
+            this(tierOrGroup, eligible, reason, disclosure, null);
         }
     }
 

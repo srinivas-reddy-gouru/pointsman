@@ -38,7 +38,13 @@ provider itself reported.
 - `X-Model-Resolution` - the same event in one word, absent under the same conditions. A request
   that laddered through a fallback overwrites it with `fallback(<primary> -> <served>)`.
 - `X-Routing-Mode` - only on a smart-routed request, naming the mode chosen.
-- `X-Semantic-Group` - only when a prompt was routed to a group by meaning.
+- `X-Semantic-Group` - only when a prompt was routed to a group by meaning: the caller sent
+  no model, no key default applied, and the best description match cleared the semantic
+  threshold.
+- `X-Semantic-Score` - beside `X-Semantic-Group`, the cosine similarity that won (four decimal
+  places). This is the number to read before touching
+  `pointsman.routing.semantic-threshold`: a fleet of scores hugging the threshold is a
+  threshold doing work, and scores far above it mean the dial has slack.
 - `X-Attempted-Models` - only when the request laddered, listing every model tried in order. Its
   absence means the first choice answered.
 
