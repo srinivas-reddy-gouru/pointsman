@@ -124,6 +124,8 @@
   <text x="750" y="694" font-size="13" fill="#64748b" text-anchor="middle">Streaming: SseEmitter under virtual threads (not WebFlux, not Spring Cloud Gateway).</text>
   <text x="750" y="716" font-size="13" fill="#64748b" text-anchor="middle">Learner down? Routing continues on last-held posteriors - nothing on this path calls another process.</text>
   <text x="750" y="738" font-size="13" fill="#64748b" text-anchor="middle">Redis down? Rate limits admit, budgets enforce from the ledger, cache misses. Fail postures are per subsystem.</text>
+  <text x="750" y="760" font-size="13" fill="#64748b" text-anchor="middle">Tenancy is two paths: the org/app/user/key chain ENFORCES (shipped default); the scope tree AUTHORS deeper,</text>
+  <text x="750" y="778" font-size="13" fill="#64748b" text-anchor="middle">and pointsman.datapath.tree.enabled (default false) decides which one binds on live traffic.</text>
 
   <!-- ===================== Providers ===================== -->
   <rect x="1180" y="130" width="372" height="240" rx="12" fill="#ecfeff" stroke="#0891b2" stroke-width="2"/>
