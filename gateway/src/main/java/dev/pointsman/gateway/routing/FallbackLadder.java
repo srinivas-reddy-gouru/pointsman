@@ -285,6 +285,59 @@ public class FallbackLadder {
                 });
     }
 
+    // ── explain (admin tooling — Phase 3 seam) ─────────────────────────────────
+
+    /** One rung of an explain walk: the engine's own candidate pool for that rung, in the
+     *  walk's own numbering ({@link #EXPLICIT} = the 1.5 chain). {@code allowed} is false for a
+     *  tier rung the configuration forbids — listed and marked, never hidden. */
+    public record ExplainRung(int rung, boolean allowed, List<RouteCandidate> candidates) { }
+
+    /**
+     * The ladder's rungs for {@code primary}, derived by the SAME private {@code rungCandidates}
+     * the live walk uses — the whole point: an explain that shares the walk's derivation cannot
+     * drift from it. Differences from a live walk, both deliberate:
+     * <ul>
+     *   <li><b>Nothing is attempted.</b> The live walk excludes already-tried deployments; an
+     *       explain answers "who could serve", so the attempted sets are cleared and the primary
+     *       itself is listed on rung 1.</li>
+     *   <li><b>Nothing is picked and nothing is dispatched.</b> Health (breaker/cooldown) is NOT
+     *       applied here — the caller reads it per entry via {@link #breakerState}/{@link #onCooldown}
+     *       and composes its own standing verdict, so a hypothesis ("provider X is down") can
+     *       overlay the live reads without touching anything real.</li>
+     * </ul>
+     * Each deployment appears at its FIRST rung only (the live walk's attempted-set gives the
+     * same property); rung order is the walk's own.
+     */
+    public List<ExplainRung> explainRungs(RouteCandidate primary, ResolvedGroup group,
+                                          PipelineContext pipeline) {
+        LadderState state = new LadderState(primary, group, pipeline, RouteDirectives.DEFAULTS);
+        state.attemptedDeployments.clear();
+        state.attemptedModels.clear();
+        List<ExplainRung> out = new ArrayList<>();
+        Set<String> listed = new LinkedHashSet<>();
+        for (int rung : WALK) {
+            boolean allowed = !(rung == 4 && !allowTierUp) && !(rung == 5 && !allowTierDown);
+            List<RouteCandidate> pool = new ArrayList<>();
+            for (RouteCandidate c : rungCandidates(state, rung)) {
+                if (listed.add(c.id())) {
+                    pool.add(c);
+                }
+            }
+            out.add(new ExplainRung(rung, allowed, List.copyOf(pool)));
+        }
+        return out;
+    }
+
+    /** The live breaker state for a provider — the same read {@link #healthy} makes. */
+    public CircuitBreaker.State breakerState(String providerName) {
+        return cbRegistry.circuitBreaker(providerName).getState();
+    }
+
+    /** The live cooldown state for a deployment — the same read {@link #healthy} makes. */
+    public boolean onCooldown(String deploymentId) {
+        return cooldownCache.isOnCooldown(deploymentId);
+    }
+
     // ── rung derivation (every rung ⊂ E(r); health applied at pick time) ───────
 
     private List<RouteCandidate> rungCandidates(LadderState state, int rung) {
