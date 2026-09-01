@@ -154,3 +154,5 @@ organisation - enable a rule that is off globally, or push monitor to enforce - 
 tenant loosening. Loosening below the global setting is refused by the resolver, not by
 convention. The workspace-level view of what is effective where is
 `GET /admin/control/guardrails/workspace-effective`.
+
+Full wire shapes and every refusal for these doors: [the admin API reference](../reference/admin-api.md).

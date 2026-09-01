@@ -210,3 +210,5 @@ answered by the cost tier's default, disclosed the same way. Both were run while
 traffic at all*, that is admission control, not registry state: restrict the key's allowed
 models, or put a limit rule in front of it. The registry decides where traffic goes; the
 control plane decides whether it goes.
+
+Full wire shapes and every refusal for these doors: [the admin API reference](../reference/admin-api.md).

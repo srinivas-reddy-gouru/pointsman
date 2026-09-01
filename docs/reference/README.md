@@ -8,6 +8,9 @@ trying to work out what you want, the explanation pages are the better door.
   Generated from `docker/.env.example` and tested against it, so the two cannot drift.
 - [Response headers](response-headers.md) - every header a completion carries, and the condition
   under which it appears. The conditions matter: several are absent on an ordinary request.
+- [Admin API](admin-api.md) - every administrative endpoint: auth per door, request and
+  response shapes, and what each door refuses and why. The refusal column is the one that
+  earns the page.
 
 Reference material that lives outside this directory because it predates it and is already
 complete:

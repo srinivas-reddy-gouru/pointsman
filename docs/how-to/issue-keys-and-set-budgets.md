@@ -80,7 +80,7 @@ The response contains the key **once**:
 
 ```json
 { "id": "...", "key": "pointsman_test_77658dca...", "key_prefix": "pointsman_test_77658dca",
-  "budget_usd": null, "rate_limit_rpm": null }
+  "budget_usd": null, "rate_limit_rpm": null, "scope_id": "..." }
 ```
 
 **`budget_usd: null` does not mean unlimited.** It means this key has no cap of its own, and draws
@@ -118,3 +118,5 @@ That asymmetry is deliberate: a rate limit exists to protect a provider from a b
 all traffic because the limiter is down is a worse outage than the burst. Money is different.
 
 See [multi-instance.md](../multi-instance.md) for the full failure posture.
+
+Full wire shapes for every door this guide touches: [the admin API reference](../reference/admin-api.md).
