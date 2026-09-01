@@ -161,6 +161,9 @@ services:
       POLICY_SERVICE_URL: http://policy-service:8081
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       POINTSMAN_BANDIT_COMPOSITION_ACTIVE: ${POINTSMAN_BANDIT_COMPOSITION_ACTIVE:-additive}
+      # The allow-set shadow (tree composition counted beside the four-level chain; counts only,
+      # never decides). Off by default per the Arc D overhead gate; a shadow WINDOW turns it on.
+      POINTSMAN_SHADOW_ALLOW_ENABLED: ${POINTSMAN_SHADOW_ALLOW_ENABLED:-false}
     ports:
       # ONE PORT BY DEFAULT, a range on request. The default was 8080-8081, which let Docker
       # bind the gateway to 8081 whenever 8080 was taken - and 8081 is the port docs/security.md
