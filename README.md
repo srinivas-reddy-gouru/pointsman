@@ -222,7 +222,7 @@ noted in the [changelog](docs/CHANGELOG.md).
 - [Reference](docs/reference/) - you know the setting: every configuration key with its
   default, every response header with the condition it appears under.
 - [Explanation](docs/explanation/) - you want to trust it before using it: how the router
-  learns, and the properties the rest of the machinery keeps.
+  learns, the bandit's math from zero, and the properties the rest of the machinery keeps.
 - [Auth and tenancy](docs/auth-and-tenancy.md) - from one key to teams with separate budgets,
   written as a ramp you can stop reading.
 - [Limits, budgets and the other controls](docs/gateway-controls.md) - what actually happens
@@ -245,6 +245,6 @@ noted in the [changelog](docs/CHANGELOG.md).
 - [Roadmap](docs/ROADMAP.md) - what is deliberately not built yet, ordered rather than
   dated.
 
-Deeper subsystem pages - the scope tree explained from zero, the provider registry's design,
-the bandit's math - are being written one at a time; the roadmap's documentation item tracks
-which are next.
+Deeper subsystem pages are being written one at a time; the scope tree and the bandit are
+done, the provider registry's design is next, and the roadmap's documentation item tracks the
+rest.

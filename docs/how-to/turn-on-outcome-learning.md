@@ -91,9 +91,9 @@ curl -s -X POST localhost:8080/v1/feedback \
 answers are noise between integrations, thumbs are comparable.
 
 **Feedback is rate-limited to 5 per key per minute by default, and that is a security control,
-not a throughput bug.** Feedback moves beliefs harder than an ordinary response (one rating
-counts as several observations), so an unthrottled feedback endpoint would let any single key
-vote a model up or down at will. If a legitimate integration rates every answer - an agent
+not a throughput bug.** A rating carries a weight of `p / (1 - p)` observations, where `p`
+is the quality preference (0.43 at the default of 0.3, three at 0.75), so an unthrottled
+feedback endpoint would let any single key vote a model up or down at will. If a legitimate integration rates every answer - an agent
 loop, a batch evaluator - raise `POINTSMAN_BANDIT_FEEDBACK_RPM_LIMIT` for real, but know that
 you are raising the poisoning ceiling by the same factor.
 
@@ -118,7 +118,9 @@ From the gateway this page was written against, after a few hundred requests:
 {"arm": "kimi:kimi-k2.6",          "mean": 0.119, "live_observations": 211.7}
 ```
 
-Read `mean` as the learned score and `live_observations` as how much evidence it rests on. This
+Read `mean` as the learned score and `live_observations` as how much evidence it rests on
+(what `alpha` and `beta` are, and why the sum matters as much as the ratio:
+[the bandit, explained](../explanation/the-bandit.md#arms-and-what-a-belief-about-one-looks-like)). This
 snapshot shows the thing working: two models tied at the top and taking most of the traffic,
 one clearly losing and being visited just often enough to notice if it improves. Beliefs are
 kept **per tenant and per task type** (the `sampling_key`), so one tenant's code-heavy traffic

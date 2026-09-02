@@ -150,7 +150,7 @@ refused at the door naming the legal set. Responses add `id` and `inherited`.
 | `GET /admin/ops/decisions?org=` | The routing decision log - arm chosen, provenance, propensity. *Run.* |
 | `GET /admin/ops/convergence` | Registry convergence: whether every instance serves the current version. *Run.* |
 | `GET /admin/ops/guardrails/health` | Per rule: enabled/mode, fail posture, and degradation counts (`failed_open` / `failed_closed`) in 3-hour buckets - counts are audit-backed and exact, latency is instance-local. *Run.* |
-| `GET /admin/bandit/state` | The belief surface: per sampling key (tenant + task type), every arm's posterior, mean, and seeded-vs-live observation split, plus fetch staleness (`fetched`, `version`, `age_seconds`). *Run.* |
+| `GET /admin/bandit/state` | The belief surface: per sampling key (tenant + task type), every arm's posterior, mean, and seeded-vs-live observation split, plus fetch staleness (`fetched`, `version`, `age_seconds`) and `lints_key_count`, the number of sampling keys routed by the contextual (LinTS) sampler, which are disclosed as a count rather than drawn as Beta rows. *Run.* |
 
 ## Internal and actuator
 
