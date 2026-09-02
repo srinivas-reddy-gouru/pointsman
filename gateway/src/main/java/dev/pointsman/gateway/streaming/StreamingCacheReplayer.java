@@ -44,7 +44,9 @@ import java.util.regex.Pattern;
 public class StreamingCacheReplayer {
 
     private static final Logger log = LoggerFactory.getLogger(StreamingCacheReplayer.class);
-    private static final long TIMEOUT_MS = 5 * 60 * 1_000L;
+    /** Replay emitters carry the same SSE timeout as live streams: {@code pointsman.streaming.sse-timeout-ms}.
+     *  Until 2026-09-02 this was its own five-minute literal that the setting could not reach. */
+    private final long sseTimeoutMs;
     /** Leading ws + word + trailing ws — concatenation reproduces the original content exactly. */
     private static final Pattern WORD = Pattern.compile("\\s*\\S+\\s*");
 
@@ -54,18 +56,26 @@ public class StreamingCacheReplayer {
     private final long paceDelayMs;
     private final ObjectMapper json;
 
+    public StreamingCacheReplayer(String replay, long paceDelayMs, ObjectMapper json) {
+        this(replay, paceDelayMs, json, StreamingDefaults.SSE_TIMEOUT_MS);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public StreamingCacheReplayer(@Value("${pointsman.cache.streaming.replay:single}") String replay,
                                   @Value("${pointsman.cache.streaming.pace-delay-ms:8}") long paceDelayMs,
-                                  ObjectMapper json) {
+                                  ObjectMapper json,
+                                  @Value("${pointsman.streaming.sse-timeout-ms:" + StreamingDefaults.SSE_TIMEOUT_MS + "}")
+                                  long sseTimeoutMs) {
         this.mode = "paced".equalsIgnoreCase(replay) ? Mode.PACED : Mode.SINGLE;
         this.paceDelayMs = paceDelayMs;
         this.json = json;
+        this.sseTimeoutMs = sseTimeoutMs;
         log.info("StreamingCacheReplayer replay-mode={} pace-delay-ms={}", mode, paceDelayMs);
     }
 
     /** An {@link SseEmitter} that replays {@code cached} as {@code chat.completion.chunk} events + [DONE]. */
     public SseEmitter replay(ChatCompletionResponse cached) {
-        SseEmitter emitter = new SseEmitter(TIMEOUT_MS);
+        SseEmitter emitter = new SseEmitter(sseTimeoutMs);
         List<ChatChunk> chunks = toChunks(cached);
         Map<String, String> mdc = MDC.getCopyOfContextMap(); // restored on the replay thread for correlated logs
 

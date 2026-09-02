@@ -71,6 +71,19 @@ public class DynamicChatModelCache {
     /** Providers are operator-controlled and few; past this, something is wrong — refuse loudly. */
     static final int MAX_ENTRIES = 64;
 
+    /** Shipped values of the two outbound timeouts; the wired constructor reads them from
+     *  {@code pointsman.providers.default-timeout-ms} / {@code connect-timeout-ms} (lifted from
+     *  literals on 2026-09-02, defaults unchanged). */
+    static final long DEFAULT_READ_TIMEOUT_MS = 60_000L;
+    static final long DEFAULT_CONNECT_TIMEOUT_MS = 10_000L;
+
+    /** The read timeout for a provider row that declares none. A row's own {@code timeout_ms}
+     *  always wins; this is only the fallback, and the same one for every provider. */
+    private final long defaultTimeoutMs;
+    /** TCP connect timeout for the sync (JDK) client. The streaming client's connect budget is
+     *  the intake's first-chunk timeout, a different setting. */
+    private final long connectTimeoutMs;
+
     private final ConcurrentHashMap<String, Entry> entries = new ConcurrentHashMap<>();
     private final Counter evictions;
     private final ThreadPoolExecutor closer = new ThreadPoolExecutor(1, 1,
@@ -88,7 +101,8 @@ public class DynamicChatModelCache {
 
     /** Test convenience: metrics only, no observations (NOOP) — prod uses the autowired ctor. */
     public DynamicChatModelCache(MeterRegistry metrics) {
-        this(metrics, io.micrometer.observation.ObservationRegistry.NOOP, java.util.Optional.empty(), 256);
+        this(metrics, io.micrometer.observation.ObservationRegistry.NOOP, java.util.Optional.empty(), 256,
+                DEFAULT_READ_TIMEOUT_MS, DEFAULT_CONNECT_TIMEOUT_MS);
     }
 
     /** Pre-derivation arity (existing constructions): the streaming pool sized as if the intake
@@ -97,7 +111,7 @@ public class DynamicChatModelCache {
             io.micrometer.observation.ObservationRegistry observations,
             java.util.Optional<org.springframework.ai.chat.observation.ChatModelObservationConvention>
                     observationConvention) {
-        this(metrics, observations, observationConvention, 256);
+        this(metrics, observations, observationConvention, 256, DEFAULT_READ_TIMEOUT_MS, DEFAULT_CONNECT_TIMEOUT_MS);
     }
 
     /**
@@ -129,14 +143,34 @@ public class DynamicChatModelCache {
      * the builder default is {@code NOOP}, which would have silently blinded every dashboard to
      * dynamic-provider traffic.
      */
+    /** Test seam: the pool derivation alone, outbound timeouts at their shipped values. */
+    public DynamicChatModelCache(MeterRegistry metrics,
+            io.micrometer.observation.ObservationRegistry observations,
+            java.util.Optional<org.springframework.ai.chat.observation.ChatModelObservationConvention>
+                    observationConvention,
+            int intakeMaxInFlight) {
+        this(metrics, observations, observationConvention, intakeMaxInFlight,
+                DEFAULT_READ_TIMEOUT_MS, DEFAULT_CONNECT_TIMEOUT_MS);
+    }
+
     @org.springframework.beans.factory.annotation.Autowired
     public DynamicChatModelCache(MeterRegistry metrics,
             io.micrometer.observation.ObservationRegistry observations,
             java.util.Optional<org.springframework.ai.chat.observation.ChatModelObservationConvention>
                     observationConvention,
             @org.springframework.beans.factory.annotation.Value("${pointsman.intake.max-in-flight:256}")
-            int intakeMaxInFlight) {
+            int intakeMaxInFlight,
+            @org.springframework.beans.factory.annotation.Value("${pointsman.providers.default-timeout-ms:60000}")
+            long defaultTimeoutMs,
+            @org.springframework.beans.factory.annotation.Value("${pointsman.providers.connect-timeout-ms:10000}")
+            long connectTimeoutMs) {
         this.streamingPoolSize = Math.max(1, intakeMaxInFlight);
+        if (defaultTimeoutMs < 1 || connectTimeoutMs < 1) {
+            throw new IllegalArgumentException("pointsman.providers.default-timeout-ms and "
+                    + "connect-timeout-ms must be positive, were " + defaultTimeoutMs + " / " + connectTimeoutMs);
+        }
+        this.defaultTimeoutMs = defaultTimeoutMs;
+        this.connectTimeoutMs = connectTimeoutMs;
         this.observations = observations;
         this.observationConvention = observationConvention;
         this.evictions = metrics.counter("gateway.dynamic.chatmodel.evictions");
@@ -292,7 +326,7 @@ public class DynamicChatModelCache {
         // infrastructure is built (closed-set contract — same failure surface as a bad credential).
         QuirkSet quirks = QuirkSet.parse(provider.quirks());
         String apiKey = resolveCredential(provider, credential);
-        Duration timeout = Duration.ofMillis(provider.timeoutMs() != null ? provider.timeoutMs() : 60_000);
+        Duration timeout = readTimeoutFor(provider);
 
         // Sync path: OUR JDK HttpClient (AutoCloseable — the assertable release handle).
         // Pinned to HTTP/1.1: the JDK default (HTTP_2 with h2c upgrade on plain http) dies with
@@ -301,7 +335,7 @@ public class DynamicChatModelCache {
         // ecosystem is HTTP/1.1-universal; negotiate-up is not worth a silent-fallback failure.
         HttpClient jdkClient = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
-                .connectTimeout(Duration.ofSeconds(10))
+                .connectTimeout(Duration.ofMillis(connectTimeoutMs))
                 .build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(jdkClient);
         requestFactory.setReadTimeout(timeout);
@@ -508,5 +542,19 @@ public class DynamicChatModelCache {
      *  hold the relationship. */
     public int streamingPoolSize() {
         return streamingPoolSize;
+    }
+
+    /** The read timeout {@link #build} applies to {@code provider}: its own row value, else the
+     *  configured default. Package-visible so the fallback is pinned rather than believed. */
+    java.time.Duration readTimeoutFor(RegistrySnapshot.ProviderEntry provider) {
+        return java.time.Duration.ofMillis(provider.timeoutMs() != null ? provider.timeoutMs() : defaultTimeoutMs);
+    }
+
+    public long defaultTimeoutMs() {
+        return defaultTimeoutMs;
+    }
+
+    public long connectTimeoutMs() {
+        return connectTimeoutMs;
     }
 }

@@ -39,7 +39,12 @@ public class ProviderHealthRegistry {
             org.slf4j.LoggerFactory.getLogger(ProviderHealthRegistry.class);
 
     private static final int  WINDOW_SECONDS     = 60;
-    private static final double CAPACITY_THRESHOLD = 0.90;
+    /** Shipped fraction of a declared limit the router fills before calling a provider (or a
+     *  pool member) at capacity. Wired from {@code pointsman.routing.capacity-threshold} since
+     *  2026-09-02; the control surface reports the live value. */
+    static final double DEFAULT_CAPACITY_THRESHOLD = 0.90;
+
+    private final double capacityThreshold;
 
     private final Map<String, ProviderRateLimit> limits;
     private final org.springframework.data.redis.core.StringRedisTemplate redis;
@@ -88,9 +93,30 @@ public class ProviderHealthRegistry {
     public ProviderHealthRegistry(RoutingProperties props,
                                   java.util.Optional<org.springframework.data.redis.core.StringRedisTemplate> redis,
                                   dev.pointsman.gateway.redis.RedisBreaker breaker) {
+        this(props, redis, breaker, DEFAULT_CAPACITY_THRESHOLD);
+    }
+
+    /** Test seam with an explicit capacity threshold as well. */
+    public ProviderHealthRegistry(RoutingProperties props,
+                                  java.util.Optional<org.springframework.data.redis.core.StringRedisTemplate> redis,
+                                  dev.pointsman.gateway.redis.RedisBreaker breaker,
+                                  double capacityThreshold) {
         this.limits = props.providerLimits();
         this.redis = redis.orElse(null);
         this.breaker = breaker;
+        this.capacityThreshold = checkedThreshold(capacityThreshold);
+    }
+
+    private static double checkedThreshold(double t) {
+        if (!(t > 0.0) || t > 1.0) {
+            throw new IllegalArgumentException("pointsman.routing.capacity-threshold must be in (0, 1], was " + t);
+        }
+        return t;
+    }
+
+    /** The fraction of a declared provider limit filled before the provider counts as at capacity. */
+    public double capacityThreshold() {
+        return capacityThreshold;
     }
 
     /**
@@ -116,9 +142,12 @@ public class ProviderHealthRegistry {
             @org.springframework.beans.factory.annotation.Qualifier("counterConnectionFactory")
             org.springframework.beans.factory.ObjectProvider<
                     org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory> counterFactory,
-            dev.pointsman.gateway.redis.RedisBreaker breaker) {
+            dev.pointsman.gateway.redis.RedisBreaker breaker,
+            @org.springframework.beans.factory.annotation.Value("${pointsman.routing.capacity-threshold:0.90}")
+            double capacityThreshold) {
         this.limits = props.providerLimits();
         this.breaker = breaker;
+        this.capacityThreshold = checkedThreshold(capacityThreshold);
         org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory factory =
                 counterFactory.getIfAvailable();
         if (factory == null) {
@@ -258,7 +287,7 @@ public class ProviderHealthRegistry {
         if (declaredTpm == null || declaredTpm <= 0) {
             return Double.MAX_VALUE;
         }
-        return Math.max(0.0, declaredTpm * CAPACITY_THRESHOLD - memberTpm(memberKey));
+        return Math.max(0.0, declaredTpm * capacityThreshold - memberTpm(memberKey));
     }
 
     /**
@@ -299,7 +328,7 @@ public class ProviderHealthRegistry {
         if (limit == null || limit.tpm() <= 0) {
             return Double.MAX_VALUE;
         }
-        return Math.max(0.0, limit.tpm() * CAPACITY_THRESHOLD - getCurrentTpm(providerName));
+        return Math.max(0.0, limit.tpm() * capacityThreshold - getCurrentTpm(providerName));
     }
 
     /**
@@ -312,13 +341,13 @@ public class ProviderHealthRegistry {
             return true;   // no limit configured → always available
         }
         if (limit.tpm() > 0) {
-            long headroom = (long) (limit.tpm() * CAPACITY_THRESHOLD) - getCurrentTpm(providerName);
+            long headroom = (long) (limit.tpm() * capacityThreshold) - getCurrentTpm(providerName);
             if (headroom < estimatedTokens) {
                 return false;
             }
         }
         if (limit.rpm() > 0) {
-            long headroom = (long) (limit.rpm() * CAPACITY_THRESHOLD) - getCurrentRpm(providerName);
+            long headroom = (long) (limit.rpm() * capacityThreshold) - getCurrentRpm(providerName);
             if (headroom < 1) {
                 return false;
             }

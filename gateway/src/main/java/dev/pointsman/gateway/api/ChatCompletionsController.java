@@ -97,7 +97,7 @@ public class ChatCompletionsController {
     private static final Logger log = LoggerFactory.getLogger(ChatCompletionsController.class);
 
     /** Default SSE timeout: 5 minutes; most LLM responses complete well under this. */
-    private static final long DEFAULT_SSE_TIMEOUT_MS = 5 * 60 * 1_000L;
+    private static final long DEFAULT_SSE_TIMEOUT_MS = dev.pointsman.gateway.streaming.StreamingDefaults.SSE_TIMEOUT_MS;
 
     /** Configurable ({@code pointsman.streaming.sse-timeout-ms}) — a timeout fires the emitter's
      *  onTimeout → subscription.dispose() → CANCEL, the same terminal path as a client abort. */

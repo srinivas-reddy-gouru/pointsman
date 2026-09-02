@@ -86,6 +86,7 @@ public class ControlEffectiveService {
     // projection used to restate. Never call through them for behaviour.
     private final RoutingStrategyRegistry strategies;
     private final CooldownCache cooldown;
+    private final dev.pointsman.gateway.routing.ProviderHealthRegistry providerHealth;
     private final FallbackLadder ladder;
     private final PolicyServiceEndpoint policyEndpoint;
     private final GuardrailService guardrailService;
@@ -110,6 +111,7 @@ public class ControlEffectiveService {
                                    Environment env,
                                    RoutingStrategyRegistry strategies,
                                    CooldownCache cooldown,
+                                   dev.pointsman.gateway.routing.ProviderHealthRegistry providerHealth,
                                    FallbackLadder ladder,
                                    PolicyServiceEndpoint policyEndpoint,
                                    GuardrailService guardrailService,
@@ -129,6 +131,7 @@ public class ControlEffectiveService {
         this.env = env;
         this.strategies = strategies;
         this.cooldown = cooldown;
+        this.providerHealth = providerHealth;
         this.ladder = ladder;
         this.policyEndpoint = policyEndpoint;
         this.guardrailService = guardrailService;
@@ -165,6 +168,9 @@ public class ControlEffectiveService {
         out.add(entry("pointsman.routing.provider-limits",
                 routing.providerLimits() == null ? Map.of() : routing.providerLimits(), "boot",
                 "outbound capacity thresholds per provider (ProviderHealthRegistry)"));
+        out.add(entry("pointsman.routing.capacity-threshold",
+                providerHealth.capacityThreshold(), "boot",
+                "fraction of a declared provider limit filled before the provider counts as at capacity"));
         out.add(entry("pointsman.routing.cooldown-seconds",
                 cooldown.cooldownSeconds(), "boot",
                 "provider bench time after repeated failures"));

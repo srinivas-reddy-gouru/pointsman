@@ -94,6 +94,18 @@ class ControlEffectiveApiTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    @DisplayName("the capacity threshold is REPORTED as a value, from the registry that applies it")
+    void capacityThresholdIsReportedNotDescribed() {
+        Map<String, Object> body = get("/admin/control/effective");
+        List<Map<String, Object>> routing = (List<Map<String, Object>>) body.get("routing");
+        Map<String, Object> e = routing.stream()
+                .filter(x -> "pointsman.routing.capacity-threshold".equals(x.get("key"))).findFirst().orElseThrow();
+        assertThat(((Number) e.get("value")).doubleValue()).isEqualTo(0.90);
+        assertThat(e.get("mutability")).isEqualTo("boot");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     @DisplayName("the four blocks arrive with provenance + mutability on every entry")
     void fourBlocksWithTags() {
         Map<String, Object> body = get("/admin/control/effective");

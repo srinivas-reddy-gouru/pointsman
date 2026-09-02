@@ -121,6 +121,10 @@ How long a rate-limited KEY sits out when the provider did not say, and the jitt
 - `POINTSMAN_ROUTING_COOLDOWN_JITTER_MS` - defaults to `2000`.
 - `POINTSMAN_ROUTING_COOLDOWN_MAX_SECONDS` - defaults to `300`.
 
+The fraction of a declared provider limit (POINTSMAN_ROUTING_PROVIDER_LIMITS_* in routing.yml, or a credential pool member's declared tpm) the router will fill before it treats that provider or member as at capacity and looks elsewhere. Headroom is limit x threshold minus the rolling one-minute tally. Raise toward 1.0 to run providers hotter (more upstream 429s); lower it to leave more slack. Was a compiled-in 0.90 the control surface could only describe until 2026-09-02. Reported live at GET /admin/control/effective.
+
+- `POINTSMAN_ROUTING_CAPACITY_THRESHOLD` - defaults to `0.90`.
+
 The fallback ladder: how many deployments one request may try, and whether it may leave the requested quality tier in each direction.
 
 - `POINTSMAN_FALLBACK_MAX_ATTEMPTS` - defaults to `5`.
@@ -414,6 +418,11 @@ Allows POST /actuator/env, which is how the two runtime-tunable settings (the ca
 The overall SSE connection lifetime, and the idle gap after which a stalled stream is abandoned.
 
 - `POINTSMAN_STREAMING_SSE_TIMEOUT_MS` - defaults to `300000`.
+
+The cache replayer's emitter reads the same value since 2026-09-02; before that its five minutes were a separate literal this setting could not reach. Outbound timeouts for every dynamically-built provider client. A provider row's own timeout_ms always wins; default-timeout-ms is the read timeout for a row that declares none (the sync client's socket read, and the streaming client's total). connect-timeout-ms is the sync client's TCP connect budget; the streaming client's first-byte budget is POINTSMAN_INTAKE_FIRST_CHUNK_TIMEOUT_MS, a different thing. Both were literals inside the client builder until 2026-09-02.
+
+- `POINTSMAN_PROVIDERS_DEFAULT_TIMEOUT_MS` - defaults to `60000`.
+- `POINTSMAN_PROVIDERS_CONNECT_TIMEOUT_MS` - defaults to `10000`.
 - `POINTSMAN_STREAMING_STREAM_IDLE_TIMEOUT_MS` - defaults to `45000`.
 
 - `POINTSMAN_IDENTITY_L1_MAX_SIZE` - defaults to `50000`.
