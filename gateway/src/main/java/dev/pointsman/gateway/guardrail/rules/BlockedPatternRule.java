@@ -27,9 +27,26 @@ public class BlockedPatternRule extends AbstractGuardrail {
 
     private final List<Pattern> patterns;
 
+    /** The shipped ReDoS budget. */
     public BlockedPatternRule(BlockedPatternProperties props) {
+        this(props, RegexScan.DEFAULT_BUDGET);
+    }
+
+    /** {@code pointsman.guardrails.regex-budget-chars}: char accesses one pattern may spend on one
+     *  message before it is declared a probable ReDoS and skipped for that message (fail-open for
+     *  that pattern, logged at WARN, NOT counted - see findings). Shared with the response rule. */
+    @org.springframework.beans.factory.annotation.Autowired
+    public BlockedPatternRule(BlockedPatternProperties props,
+                              @org.springframework.beans.factory.annotation.Value("${pointsman.guardrails.regex-budget-chars:5000000}") long regexBudgetChars) {
         super(props.enabled(), GuardrailMode.parse(props.mode()));
         this.patterns = RegexScan.compile(props.patterns(), "blocked-pattern");
+        this.regexBudgetChars = RegexScan.checkedBudget(regexBudgetChars);
+    }
+
+    private final long regexBudgetChars;
+
+    public long regexBudgetChars() {
+        return regexBudgetChars;
     }
 
     @Override public String name() { return "blocked-pattern"; }
@@ -49,7 +66,7 @@ public class BlockedPatternRule extends AbstractGuardrail {
             return GuardrailDecision.ALLOW;
         }
         for (ChatMessage m : ctx.request().messages()) {
-            int hit = RegexScan.firstMatch(patterns, GuardrailText.scannable(m), RegexScan.DEFAULT_BUDGET);
+            int hit = RegexScan.firstMatch(patterns, GuardrailText.scannable(m), regexBudgetChars);
             if (hit >= 0) {
                 return new GuardrailDecision.Block("guardrail_violation",
                         "prompt matched a blocked pattern (#" + hit + ")");

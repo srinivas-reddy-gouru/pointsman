@@ -29,9 +29,24 @@ public class ResponseBlockedPatternRule extends AbstractGuardrail {
 
     private final List<Pattern> patterns;
 
+    /** The shipped ReDoS budget. */
     public ResponseBlockedPatternRule(ResponseBlockedPatternProperties props) {
+        this(props, RegexScan.DEFAULT_BUDGET);
+    }
+
+    /** The same {@code pointsman.guardrails.regex-budget-chars} the input rule reads. */
+    @org.springframework.beans.factory.annotation.Autowired
+    public ResponseBlockedPatternRule(ResponseBlockedPatternProperties props,
+                                      @org.springframework.beans.factory.annotation.Value("${pointsman.guardrails.regex-budget-chars:5000000}") long regexBudgetChars) {
         super(props.enabled(), GuardrailMode.parse(props.mode()));
         this.patterns = RegexScan.compile(props.patterns(), "response-blocked-pattern");
+        this.regexBudgetChars = RegexScan.checkedBudget(regexBudgetChars);
+    }
+
+    private final long regexBudgetChars;
+
+    public long regexBudgetChars() {
+        return regexBudgetChars;
     }
 
     @Override public String name() { return "response-blocked-pattern"; }
@@ -56,7 +71,7 @@ public class ResponseBlockedPatternRule extends AbstractGuardrail {
         }
         for (ChatChoice choice : response.choices()) {
             String content = choice.message() == null ? null : choice.message().content();
-            int hit = RegexScan.firstMatch(patterns, content, RegexScan.DEFAULT_BUDGET);
+            int hit = RegexScan.firstMatch(patterns, content, regexBudgetChars);
             if (hit >= 0) {
                 return new GuardrailDecision.Block("guardrail_violation",
                         "response matched a blocked pattern (#" + hit + ")");

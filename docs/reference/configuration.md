@@ -284,7 +284,9 @@ Whether guardrail verdicts are echoed in the response body.
 
 - `POINTSMAN_GUARDRAILS_EXPOSE_RESULTS_IN_BODY` - defaults to `false`.
 
-The four rules that ship enabled. Each takes enabled and mode (enforce | monitor); the two count rules also take a ceiling. Every other rule ships disabled and is configured through the admin API.
+The four rules that ship enabled. Each takes enabled and mode (enforce | monitor); the two count rules also take a ceiling. Every other rule ships disabled and is configured through the admin API. The ReDoS budget both regex rules (blocked-pattern, response-blocked- pattern) apply: char accesses one pattern may spend on one message before it is declared a probable ReDoS and SKIPPED for that message. The skip is fail-open for that pattern, logged at WARN, and not counted anywhere (a filed finding). Raise it if a legitimate pattern on long messages is being skipped; lower it to bound worst-case scan time harder. Compiled in at five million until 2026-09-02.
+
+- `POINTSMAN_GUARDRAILS_REGEX_BUDGET_CHARS` - defaults to `5000000`.
 
 - `POINTSMAN_GUARDRAILS_RULES_SECRETS_ENABLED` - defaults to `true`.
 - `POINTSMAN_GUARDRAILS_RULES_SECRETS_MODE` - defaults to `enforce`.

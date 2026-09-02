@@ -17,8 +17,18 @@ public final class RegexScan {
 
     private static final Logger log = LoggerFactory.getLogger(RegexScan.class);
 
-    /** Max char accesses per match before declaring probable ReDoS (bounds runaway backtracking). */
+    /** Shipped max char accesses per match before declaring probable ReDoS (bounds runaway
+     *  backtracking). Configurable as {@code pointsman.guardrails.regex-budget-chars} since
+     *  2026-09-02; both regex rules read it. */
     public static final long DEFAULT_BUDGET = 5_000_000L;
+
+    /** A budget under one would skip every pattern on every message: refused at boot. */
+    public static long checkedBudget(long budget) {
+        if (budget < 1) {
+            throw new IllegalArgumentException("pointsman.guardrails.regex-budget-chars must be positive, was " + budget);
+        }
+        return budget;
+    }
 
     private RegexScan() { }
 
