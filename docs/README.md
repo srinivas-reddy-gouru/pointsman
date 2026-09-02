@@ -28,7 +28,7 @@ The subject pages, each written for a user of the gateway:
 | [known-issues.md](known-issues.md) | wondering what is broken right now |
 | [operating-notes.md](operating-notes.md) | before a version bump |
 | [CHANGELOG.md](CHANGELOG.md) | checking for caller-visible behaviour changes |
-| [ROADMAP.md](ROADMAP.md) | wondering what is deliberately not built yet |
+| [ROADMAP.md](ROADMAP.md) | wondering what is coming for the part you care about, and what is deliberately not planned |
 
 [architecture.svg](architecture.svg) is the whole system in one look, derived from code, with
 its sources named inside the file.

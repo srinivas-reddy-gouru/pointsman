@@ -172,42 +172,50 @@ measured a contaminated path in one harness and a drifting host floor in another
 number nobody should trust is worse than none. The harnesses now carry per-leg cache
 composition gates that fail a run measuring the wrong thing, and fresh numbers are being
 re-established on dedicated hardware. What is known, including the correction history and
-the reproduce-it commands: [benchmarks.md](docs/benchmarks.md).
+the reproduce-it commands: [benchmarks.md](docs/benchmarks.md). Not a roadmap item: a
+measurement waiting on hardware, not on code.
 
 **Chat completions only.** `/v1/chat/completions`, `/v1/models`, `/v1/feedback`. No
 embeddings endpoint, no Responses API, no audio, no rerank, no batch. The clearest boundary
-in the project and the one most likely to matter to you first.
+in the project and the one most likely to matter to you first. Embeddings is the one with a
+plan, v0.2 under the operational surface; the rest are deliberately unplanned until someone
+needs them ([roadmap](docs/ROADMAP.md#deliberately-not-planned)).
 
 **No MCP gateway.** Tool-calling pass-through ships - definitions, `tool_choice`, and
 `parallel_tool_calls` cross the wire and the gateway never executes a tool - but tool
 *traffic* is not governed: nothing polices which tools a key may offer or what a tool
-returns. That is a different product surface rather than a missing feature of this one.
+returns. That is a different product surface rather than a missing feature of this one, and
+it is on the roadmap's deliberately-not-planned list with that reason.
 
 **No SSO.** Local admin accounts with bcrypt. OIDC and SAML are not built. Next, if anyone
-asks - well-understood work rather than an open question.
+asks - well-understood work rather than an open question: v0.2, tenancy and auth.
 
 **The semantic cache tier does not run on Redis Cluster.** Everything else does, including
 the rate-limit counters, budgets, cooldowns and the identity cache. The reason is precise:
 it is not that the client lacks the commands - it has them - but that nobody has proven how
 an unkeyed `FT.SEARCH` routes across shards, and the half-configured state refuses at boot
-rather than dialing localhost. Buildable rather than blocked.
+rather than dialing localhost. Buildable rather than blocked: v0.2, the cache.
 
 **Outcome learning judges on latency, cost and explicit feedback - not on answer quality by
 itself.** A judge model scoring responses is designed and unbuilt, deliberately: it adds a
 model call to the reward path, and paying that for a signal nobody reads would be a poor
-trade. Machine-checkable feedback through `/v1/feedback` needs no judge at all.
+trade. Machine-checkable feedback through `/v1/feedback` needs no judge at all. The judge
+itself is v0.3, routing and the bandit, once there is a reader for the signal.
 
 **Tenancy is two mechanisms right now.** The fixed org/app/user/key chain enforces on live
 traffic; a scope tree of arbitrary depth authors alongside it - keys can be homed at
-authored scopes and a deep-scope budget has bound in a verified flag-on demo - but the flip
-that makes the tree the enforcing model is gated behind counters that must first read zero.
-The seam, both flags, and what still gates the flip:
-[auth-and-tenancy.md](docs/auth-and-tenancy.md).
+authored scopes, a key's own limits follow it in both states, and a deep-scope budget has
+bound in a verified flag-on demo - but the flip that makes the tree the enforcing model is
+gated behind counters that must first read zero. This one is not waiting on work: it is
+waiting on evidence accumulating, and the gates are public with their current values on
+[the tree page](docs/explanation/tenancy-and-the-scope-tree.md#what-is-true-today-the-seam-precisely).
+The seam and both flags: [auth-and-tenancy.md](docs/auth-and-tenancy.md).
 
 **Not yet deployed anywhere at scale.** Sustained-load overhead, memory stability over days,
 usage-table growth, and multi-instance agreement under real concurrency are all unverified
-outside local runs and load tests. If you run it somewhere real, I would like to hear how it
-went.
+outside local runs and load tests. A soak on a real host is in flight on the roadmap, and
+circuit-breaker state is still per instance (v0.2, the operational surface). If you run it
+somewhere real, I would like to hear how it went.
 
 ## Where to go next
 
@@ -242,8 +250,8 @@ noted in the [changelog](docs/CHANGELOG.md).
   harnesses to run on your own hardware.
 - [Operating notes](docs/operating-notes.md) - upgrades and one-time migrations, before a
   version bump.
-- [Roadmap](docs/ROADMAP.md) - what is deliberately not built yet, ordered rather than
-  dated.
+- [Roadmap](docs/ROADMAP.md) - what is in flight, what each version means for each
+  subsystem, and what is deliberately not planned, ordered rather than dated.
 
 Deeper subsystem pages are being written one at a time; the scope tree and the bandit are
 done, the provider registry's design is next, and the roadmap's documentation item tracks the
