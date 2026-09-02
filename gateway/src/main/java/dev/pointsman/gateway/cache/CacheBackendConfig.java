@@ -157,7 +157,15 @@ public class CacheBackendConfig {
     @Bean
     @ConditionalOnProperty(name = "pointsman.cache.vector-backend", havingValue = "memory", matchIfMissing = true)
     ResponseStore inMemoryResponseStore(CacheProperties props) {
-        int maxSize = Math.max(props.l1().maxSize(), 10_000);
+        // The configured value stands. This store floored its size at 10,000 regardless of a
+        // smaller configured L1 size, with nothing saying so - a setting accepted, confirmed on
+        // the control surface, and not honoured. The floor protected nothing: the in-memory
+        // vector index is bounded by TTL alone, so no size relationship between bodies and
+        // vectors was being kept, and a body evicted ahead of its vector degrades that hit to a
+        // miss whatever the floor. What remains, stated rather than hidden: the memory body
+        // store has no size of its own and follows the L1 setting, a cross-tier coupling that
+        // predates this change and is filed.
+        int maxSize = props.l1().maxSize();
         Duration ttl = Duration.ofHours(props.l2().ttlHours());
         return new CaffeineResponseStore(maxSize, ttl);
     }

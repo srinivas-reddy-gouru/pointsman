@@ -19,12 +19,20 @@ import java.util.Optional;
 public class CaffeineResponseStore implements ResponseStore {
 
     private final Cache<String, ChatCompletionResponse> cache;
+    private final int maxSize;
 
     public CaffeineResponseStore(int maxSize, Duration ttl) {
+        this.maxSize = maxSize;
         this.cache = Caffeine.newBuilder()
                 .maximumSize(maxSize)
                 .expireAfterWrite(ttl)
                 .build();
+    }
+
+    /** The bound this store was built with, so a configured size can be checked against what
+     *  was honoured rather than trusted. */
+    public int maxSize() {
+        return maxSize;
     }
 
     @Override
