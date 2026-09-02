@@ -223,8 +223,8 @@ noted in the [changelog](docs/CHANGELOG.md).
   default, every response header with the condition it appears under.
 - [Explanation](docs/explanation/) - you want to trust it before using it: how the router
   learns, the bandit's math from zero, and the properties the rest of the machinery keeps.
-- [Auth and tenancy](docs/auth-and-tenancy.md) - from one key to teams with separate budgets,
-  written as a ramp you can stop reading.
+- [Auth and tenancy](docs/auth-and-tenancy.md) - what a key is, which of the two tenancy
+  models decides today and how they fit, with the design of each one link away.
 - [Limits, budgets and the other controls](docs/gateway-controls.md) - what actually happens
   when a cap is reached, before you cap anything.
 - [Guardrails](docs/guardrails.md) - what monitor and enforce do differently, and what

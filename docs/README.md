@@ -17,7 +17,7 @@ The subject pages, each written for a user of the gateway:
 
 | Page | Read it when |
 |---|---|
-| [auth-and-tenancy.md](auth-and-tenancy.md) | going from one key to teams with separate budgets |
+| [auth-and-tenancy.md](auth-and-tenancy.md) | what a key is, which of the two tenancy models decides today, how they fit, and where each design lives |
 | [gateway-controls.md](gateway-controls.md) | putting a cap - money, tokens, requests - on real traffic |
 | [guardrails.md](guardrails.md) | deciding whether a rule is safe to turn on |
 | [routing-strategies.md](routing-strategies.md) | choosing a strategy for a model group |
