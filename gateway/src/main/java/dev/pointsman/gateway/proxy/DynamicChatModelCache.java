@@ -88,8 +88,39 @@ public class DynamicChatModelCache {
 
     /** Test convenience: metrics only, no observations (NOOP) — prod uses the autowired ctor. */
     public DynamicChatModelCache(MeterRegistry metrics) {
-        this(metrics, io.micrometer.observation.ObservationRegistry.NOOP, java.util.Optional.empty());
+        this(metrics, io.micrometer.observation.ObservationRegistry.NOOP, java.util.Optional.empty(), 256);
     }
+
+    /** Pre-derivation arity (existing constructions): the streaming pool sized as if the intake
+     *  ceiling were at its default. */
+    public DynamicChatModelCache(MeterRegistry metrics,
+            io.micrometer.observation.ObservationRegistry observations,
+            java.util.Optional<org.springframework.ai.chat.observation.ChatModelObservationConvention>
+                    observationConvention) {
+        this(metrics, observations, observationConvention, 256);
+    }
+
+    /**
+     * THE STREAMING POOL IS BOUNDED BY THE THING IT MUST COVER. Each entry's reactor-netty pool
+     * used to allow 64 connections, a number unrelated to anything: the intake filter admits
+     * {@code pointsman.intake.max-in-flight} requests (256 by default) and every one of them can
+     * be a stream to the same provider. Run live with a provider that answered after eight
+     * seconds: 64 of 70 concurrent streams were served, the rest waited for a slot and hit the
+     * ten-second first-chunk timeout, were classified as stalls, and failed through the ladder -
+     * an error the caller sees, not latency; at 200, the eight beyond the pool plus its pending
+     * queue failed immediately with a pool-acquire rejection. The bound-not-derived-from-what-
+     * it-covers shape the session-affinity sizing warns about, in the outbound client.
+     *
+     * <p>The relationship, ruled: the pool is the intake ceiling. It is an upper bound, not an
+     * expectation - a single provider rarely faces all of intake - but a pool is lazy (a
+     * connection costs nothing until it is opened) and the sync client beside it has no bound
+     * at all, so a streaming bound smaller than intake can only ever be the tighter limit for
+     * no reason. Pending acquires are sized the same, so a burst at the boundary queues rather
+     * than fails; the first-chunk timeout still caps how long anything waits. With credential
+     * pools an entry is one (provider, member) pair, so a two-key provider can hold twice
+     * intake open - over-provisioned in the idle direction, never under.
+     */
+    private final int streamingPoolSize;
 
     /**
      * The PARITY ctor (Spring uses this one): dynamic ChatModels observe through the same
@@ -102,7 +133,10 @@ public class DynamicChatModelCache {
     public DynamicChatModelCache(MeterRegistry metrics,
             io.micrometer.observation.ObservationRegistry observations,
             java.util.Optional<org.springframework.ai.chat.observation.ChatModelObservationConvention>
-                    observationConvention) {
+                    observationConvention,
+            @org.springframework.beans.factory.annotation.Value("${pointsman.intake.max-in-flight:256}")
+            int intakeMaxInFlight) {
+        this.streamingPoolSize = Math.max(1, intakeMaxInFlight);
         this.observations = observations;
         this.observationConvention = observationConvention;
         this.evictions = metrics.counter("gateway.dynamic.chatmodel.evictions");
@@ -273,8 +307,10 @@ public class DynamicChatModelCache {
         requestFactory.setReadTimeout(timeout);
 
         // Streaming path: OUR reactor-netty ConnectionProvider (disposable — the second handle).
+        // Bounded by the intake ceiling - the field's javadoc carries the ruling and the run.
         ConnectionProvider connectionProvider = ConnectionProvider.builder("pointsman-dyn-" + provider.name())
-                .maxConnections(64)
+                .maxConnections(streamingPoolSize)
+                .pendingAcquireMaxCount(streamingPoolSize)
                 .build();
         reactor.netty.http.client.HttpClient nettyClient =
                 reactor.netty.http.client.HttpClient.create(connectionProvider)
@@ -466,5 +502,11 @@ public class DynamicChatModelCache {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /** The per-entry streaming pool bound as built: the intake ceiling, exposed so the pin can
+     *  hold the relationship. */
+    public int streamingPoolSize() {
+        return streamingPoolSize;
     }
 }
