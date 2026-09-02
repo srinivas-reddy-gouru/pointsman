@@ -9,7 +9,7 @@ package dev.pointsman.gateway.ratelimit;
 public class RateLimitDeniedException extends RuntimeException {
 
     private final String dimension;   // "rpm" | "concurrency" | "tpm" | "budget"
-    private final String scope;       // "key" | "user" | "app" | "org" | "global" | null
+    private final String scope;       // the LEVEL that decided: "session" | "user" | "key" | "app" | "org" | "group" | "global" | null
     private final long rpmRemaining;
     private final long tpmRemaining;
     private final Long retryAfterSeconds;   // a DERIVED wait (a throttle's), or null for the jittered default

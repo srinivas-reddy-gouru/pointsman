@@ -1123,8 +1123,17 @@ public class LimitRuleEngine {
         // generic label. Returning null here made track() drop the counter silently: a budget
         // set at an authored scope was recorded and never applied - the lying-controls shape,
         // one layer down, and the census's named deep-path blocker.
+        //
+        // THE LABEL IS THE LEVEL, IN THE SAME VOCABULARY AS THE OTHER SIX. An authored scope on
+        // a path is a GROUP by construction (ScopePath admits PLATFORM only at the root and one
+        // TENANT directly below it, and both of those are already named above), so "group" is
+        // exact, not a guess. The previous label was the literal word "scope", which reached the
+        // caller as `X-RateLimit-Scope: scope` and the message "(scope scope)" - a level name
+        // interpolated where the template expected one of the chain's four, observed live on a
+        // deep-homed key and filed. The header's vocabulary is now the seven level names an
+        // operator can grep for: session, user, key, org, app, group, global.
         if (scope != null) {
-            return "scope";
+            return "group";
         }
         return null;
     }

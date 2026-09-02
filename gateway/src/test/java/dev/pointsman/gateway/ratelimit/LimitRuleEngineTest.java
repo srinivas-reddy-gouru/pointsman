@@ -239,8 +239,10 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         assertThat(engine.attempt(bundle, deepPath, 0, null).wouldRefuse()).isNull();
         assertThat(engine.attempt(bundle, deepPath, 0, null).wouldRefuse())
                 .as("the deep budget must refuse the third request - it was silently dropped "
-                        + "before the levelOf fix")
-                .isEqualTo("rpm:scope");
+                        + "before the levelOf fix - and name its level in the same vocabulary as "
+                        + "the chain's (an authored scope on a path is a GROUP); the label was "
+                        + "the literal word scope, which reached callers as \"(scope scope)\"")
+                .isEqualTo("rpm:group");
     }
 
     private LimitRule orgRule(String kind, LimitAmount amount, String budget) {
