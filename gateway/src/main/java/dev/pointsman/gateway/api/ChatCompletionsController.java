@@ -576,7 +576,7 @@ public class ChatCompletionsController {
                 auditLogger.logResponse(req, full, 0);
                 reportAttemptFailures(routing);       // hops that failed before the serving arm
                 reportReward(routing.get(), full, wasCacheHit(servletResponse), bundle);
-                decorateServe(servletResponse, routing, snapshot, full.model(), full);
+                decorateServe(servletResponse, routing, snapshot, full.model(), full, outcome);
                 // GR-2: buffered replay knows BOTH stages before the first byte — the header covers
                 // input AND output outcomes (the pin the live stream can't match).
                 emitGuardrailDisclosure(servletResponse, gOutcome);
@@ -625,7 +625,7 @@ public class ChatCompletionsController {
             auditLogger.logResponse(req, response, elapsed);
             reportAttemptFailures(routing);       // hops that failed before the serving arm
             reportReward(routing.get(), response, wasCacheHit(servletResponse), bundle);
-            decorateServe(servletResponse, routing, snapshot, response.model(), response);
+            decorateServe(servletResponse, routing, snapshot, response.model(), response, outcome);
             boolean hit = wasCacheHit(servletResponse);       // a cache hit drew no provider tokens/cost
             BigDecimal cost = hit ? BigDecimal.ZERO : costOf(response);   // computed ONCE — counter = ledger = trace
             tagServing(tracing.currentSpan(), hit ? null : routing.get(), cost);
@@ -847,13 +847,14 @@ public class ChatCompletionsController {
      */
     private void decorateServe(jakarta.servlet.http.HttpServletResponse resp,
                                RoutingOutcome.Capture routing, RegistrySnapshot snapshot,
-                               String servedModel) {
-        decorateServe(resp, routing, snapshot, servedModel, null);
+                               String servedModel, ResolutionOutcome outcome) {
+        decorateServe(resp, routing, snapshot, servedModel, null, outcome);
     }
 
     private void decorateServe(jakarta.servlet.http.HttpServletResponse resp,
                                RoutingOutcome.Capture routing, RegistrySnapshot snapshot,
-                               String servedModel, ChatCompletionResponse response) {
+                               String servedModel, ChatCompletionResponse response,
+                               ResolutionOutcome outcome) {
         // Aliasing disclosure (ruled header-not-body): the provider's OWN model claim, from ITS
         // response, on every provider-served sync response - ALWAYS present when known, even
         // when identical to the request, because absence is ambiguous (older gateway, cache
@@ -885,6 +886,27 @@ public class ChatCompletionsController {
             resp.setHeader("X-Model-Resolution", "fallback(" + ladder.primary().model() + " -> "
                     + servedModel + ", rung " + ladder.lastRung() + ", "
                     + ladder.lastErrorLabel() + ")");
+        } else {
+            // THE PRE-ATTEMPT SUBSTITUTION, disclosed. A concrete-model request whose only
+            // deployment the health filter dropped BEFORE any attempt (breaker open, every
+            // key cooling) is served by the next candidate in its route set - a provider
+            // fallback - with no ladder walk, so the fallback vocabulary above never fired and
+            // the caller saw a different provider answer with nothing on the response saying
+            // why. Observed live with an open breaker: the observability half of the finding
+            // the breaker-and-cooldown slice left open. The same vocabulary, one word for the
+            // rung ("pre-attempt") and one for the reason ("unavailable"). RULED at the
+            // information boundary: the caller learns that the model they asked for was
+            // excluded and what served instead - their own request's outcome - and NOT whether
+            // it was a breaker or a cooldown, because that is other callers' traffic (the
+            // tenant-subtree precedent: nothing on the wire describes what is not yours). A
+            // consistency-mode request never reaches here: the pinned model is exempt from
+            // health dropping and refuses instead of substituting.
+            String pinned = outcome instanceof ResolutionOutcome.Target(String modelId, var r, var d)
+                    ? modelId : null;
+            if (pinned != null && servedModel != null && !pinned.equals(servedModel)) {
+                resp.setHeader("X-Model-Resolution",
+                        "fallback(" + pinned + " -> " + servedModel + ", pre-attempt, unavailable)");
+            }
         }
         // REQ-S10-06: span-level fallback trail (deliberately NO new ledger columns this slice).
         if (ladder != null) {
@@ -1400,7 +1422,8 @@ public class ChatCompletionsController {
                                             ? servingNow.armId().substring(servingNow.armId().indexOf(':') + 1)
                                             : request.model();
                                     decorateServe(servletResponse, routing,
-                                            pipeline == null ? null : pipeline.snapshot(), servedModel);
+                                            pipeline == null ? null : pipeline.snapshot(), servedModel,
+                                            pipeline == null ? null : pipeline.outcome());
                                     // TTFT, measured at the first chunk EMITTED TO THE CLIENT (this seam,
                                     // not the provider's) — seconds, under the SemConv v1.37 name (O-2:
                                     // gen_ai.server.time_to_first_token; the old response.time_to_first_chunk

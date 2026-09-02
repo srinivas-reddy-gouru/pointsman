@@ -164,10 +164,14 @@ log says which account to top up. It is not a breaker failure either, for the sa
 **A provider outage is a health condition, and that is what the breaker is for.** Upstream
 5xx, timeouts and connection faults are recorded against the provider's breaker; at five
 recorded calls with half or more failed it opens for ten seconds, then admits three probes.
-While it is open the provider is excluded before any attempt, so the response carries no
-fallback disclosure (that gap is filed); what you observe is
+While it is open the provider is excluded before any attempt, and a concrete-model request is
+served by the provider fallback with
+`X-Model-Resolution: fallback(<model> -> <served>, pre-attempt, unavailable)` on the response
+(run while writing this); what you observe beside it is
 `resilience4j_circuitbreaker_state{name="<provider>",state="open"} 1.0` on the scrape, the
-ladder log naming the substitute, and `X-Served-Provider` on the response naming someone else.
+health filter's log line counting healthy candidates, and `X-Served-Provider` naming someone
+else. The reason word is deliberately `unavailable` and nothing more specific: which mechanism
+excluded the provider is a fact about other callers' traffic, and the wire describes only yours.
 The breaker is per provider, not per key: an outage takes every key down together, which is
 correct, and a rate limit on one key never reaches it, which is what keeps a sibling serving.
 

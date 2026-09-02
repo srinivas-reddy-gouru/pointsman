@@ -36,7 +36,14 @@ the first space, or read `X-Provider-Model` instead, which is always the bare id
 provider itself reported.
 
 - `X-Model-Resolution` - the same event in one word, absent under the same conditions. A request
-  that laddered through a fallback overwrites it with `fallback(<primary> -> <served>)`.
+  that laddered through a fallback overwrites it with
+  `fallback(<primary> -> <served>, rung <n>, <error>)`. A request whose model was excluded
+  before any attempt, because its provider's breaker was open or every key was cooling, and
+  was served by a provider fallback instead carries
+  `fallback(<requested> -> <served>, pre-attempt, unavailable)` and no `X-Attempted-Models`,
+  since nothing was attempted. The reason is always the one word `unavailable`: the caller
+  learns that a substitution happened and what served, which is their own request's outcome,
+  and not whether a breaker or a cooldown caused it, which is other callers' traffic.
 - `X-Routing-Mode` - only on a smart-routed request, naming the mode chosen.
 - `X-Semantic-Group` - only when a prompt was routed to a group by meaning: the caller sent
   no model, no key default applied, and the best description match cleared the semantic

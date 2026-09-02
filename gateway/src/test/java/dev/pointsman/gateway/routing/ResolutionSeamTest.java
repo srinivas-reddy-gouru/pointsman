@@ -1,5 +1,9 @@
 package dev.pointsman.gateway.routing;
 
+import dev.pointsman.gateway.registry.admin.RegistryModel;
+
+import dev.pointsman.gateway.registry.admin.RegistryProvider;
+
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import dev.pointsman.gateway.identity.EffectiveAllowSet;
 import dev.pointsman.gateway.identity.EffectiveAllowSetCalculator;
@@ -193,5 +197,75 @@ class ResolutionSeamTest {
                 .isEqualTo("1.0000");
         assertThat(response.getHeaders().getFirst("X-Resolved-Model"))
                 .isEqualTo("grp-sem (semantic)");
+    }
+
+    @Autowired io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry breakers;
+
+    /**
+     * M-A-PRE-ATTEMPT-EXCLUSION-IS-DISCLOSED. A concrete model whose only deployment the health
+     * filter drops before any attempt (breaker open) is served by the provider fallback with no
+     * ladder walk - and before this pin, with nothing on the response saying so: an operator saw
+     * traffic reach a different provider than they configured and had nothing to search for.
+     * The scene can fail: with the breaker closed the same request is served by the requested
+     * model and carries no disclosure, which the second half asserts.
+     */
+    @Test
+    void thePreAttemptExclusionIsDisclosedOnTheWire() {
+        // A row-backed provider at the mock, holding the requested model; openai's configured
+        // fallback (gpt-4o-mini, registered below so it is routable) is the healthy alternative.
+        RegistryProvider alt = providerRepo.findByName("alt-down").orElseGet(() -> {
+            RegistryProvider row = new RegistryProvider("alt-down", "openai_compatible");
+            row.setBaseUrl(providerMock.baseUrl());
+            row.setCredentialRef("env:PATH");
+            row.setEnabled(true);
+            return providerRepo.save(row);
+        });
+        RegistryFixture.registry()
+                .model("m-canon").alias("m-nick").price("3", "3")
+                .model("m-tier-a").price("2", "2")
+                .model("m-tier-b").price("1", "1")
+                .model("gpt-4o-mini").price("1", "1").done()
+                .install(providerRepo, modelRepo, modelRegistry);
+        RegistryModel onAlt = new RegistryModel(alt.getId(), "m-alt");
+        onAlt.setEnabled(true);
+        onAlt.setInputPer1k(java.math.BigDecimal.ONE);
+        onAlt.setOutputPer1k(java.math.BigDecimal.ONE);
+        modelRepo.save(onAlt);
+        modelRegistry.reload();
+
+        io.github.resilience4j.circuitbreaker.CircuitBreaker breaker =
+                ProviderBreakers.forProvider(breakers, "alt-down");
+        org.springframework.http.HttpHeaders headers = new org.springframework.http.HttpHeaders();
+        headers.setContentType(org.springframework.http.MediaType.APPLICATION_JSON);
+        String body = """
+                {"model":"m-alt","messages":[{"role":"user","content":"hello"}]}
+                """;
+        try {
+            breaker.transitionToOpenState();
+            var substituted = rest.postForEntity("/v1/chat/completions",
+                    new org.springframework.http.HttpEntity<>(body, headers), String.class);
+            assertThat(substituted.getStatusCode().value()).isEqualTo(200);
+            assertThat(substituted.getHeaders().getFirst("X-Served-Provider")).isEqualTo("openai");
+            assertThat(substituted.getHeaders().getFirst("X-Model-Resolution"))
+                    .as("a substitution the caller never asked for must say so")
+                    .isEqualTo("fallback(m-alt -> gpt-4o-mini, pre-attempt, unavailable)");
+            assertThat(substituted.getHeaders().getFirst("X-Attempted-Models"))
+                    .as("nothing was attempted on the excluded model, so nothing is listed")
+                    .isNull();
+
+            breaker.transitionToClosedState();
+            var direct = rest.postForEntity("/v1/chat/completions",
+                    new org.springframework.http.HttpEntity<>(body, headers), String.class);
+            assertThat(direct.getStatusCode().value()).isEqualTo(200);
+            assertThat(direct.getHeaders().getFirst("X-Served-Provider")).isEqualTo("alt-down");
+            assertThat(direct.getHeaders().getFirst("X-Model-Resolution"))
+                    .as("the requested model served: no disclosure, exactly as before")
+                    .isNull();
+        } finally {
+            breaker.transitionToClosedState();
+            modelRepo.delete(onAlt);
+            providerRepo.delete(alt);
+            modelRegistry.reload();
+        }
     }
 }
