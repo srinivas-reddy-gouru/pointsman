@@ -67,13 +67,31 @@ public class SemanticCache {
     @Value("${pointsman.cache.max-age-hours:168}")
     private long maxAgeHours;
 
+    /** Pre-derivation arity: the memo sized as if the async store queue were at its default. */
+    public SemanticCache(List<ContentEmbedder> embedderBeans,
+                         VectorIndex index,
+                         ResponseStore responseStore,
+                         HitVerifier verifier,
+                         CacheThresholds thresholds,
+                         boolean refreshOnHit,
+                         CacheProperties props) {
+        this(embedderBeans, index, responseStore, verifier, thresholds, refreshOnHit, props, 1000);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public SemanticCache(List<ContentEmbedder> embedderBeans,
                          VectorIndex index,
                          ResponseStore responseStore,
                          HitVerifier verifier,
                          CacheThresholds thresholds,
                          @Value("${pointsman.cache.refresh-on-hit:true}") boolean refreshOnHit,
-                         CacheProperties props) {
+                         CacheProperties props,
+                         @Value("${pointsman.cache.l2.async-store-queue:1000}") int asyncStoreQueue) {
+        this.queryVectorMemoCapacity = memoCapacityFor(asyncStoreQueue);
+        this.recentQueryVectors = com.github.benmanes.caffeine.cache.Caffeine.newBuilder()
+                .maximumSize(queryVectorMemoCapacity)
+                .expireAfterWrite(Duration.ofMinutes(2))
+                .build();
         for (ContentEmbedder e : embedderBeans) {
             this.embedders.putIfAbsent(e.modality(), e);
         }
@@ -168,16 +186,18 @@ public class SemanticCache {
      * thread runs the store; bounded and short-lived; an absent entry just embeds as before -
      * an optimisation, never a dependency.
      */
-    // Sized ABOVE CacheService's async store queue (default 1000): the store that consumes a
-    // memo entry drains from that queue, so under a miss burst up to queue-depth memos are
-    // pending at once - a memo smaller than the queue evicts entries before their stores run
-    // and the burst re-embeds, which is the exact concurrent-store scenario the memo exists
-    // for. Worst case on overflow is an extra embed, never a wrong answer.
-    private final com.github.benmanes.caffeine.cache.Cache<String, List<float[]>> recentQueryVectors =
-            com.github.benmanes.caffeine.cache.Caffeine.newBuilder()
-                    .maximumSize(1_536)
-                    .expireAfterWrite(Duration.ofMinutes(2))
-                    .build();
+    // Sized ABOVE CacheService's async store queue, and DERIVED from it rather than restated:
+    // the store that consumes a memo entry drains from that queue, so under a miss burst up to
+    // queue-depth memos are pending at once - a memo smaller than the queue evicts entries before
+    // their stores run and the burst re-embeds, which is the exact concurrent-store scenario the
+    // memo exists for. The coupling used to be a comment beside a constant (1536 against a
+    // default queue of 1000), so an operator raising pointsman.cache.l2.async-store-queue past
+    // the memo broke the stated invariant silently. Deriving is the one of the three fixes that
+    // cannot drift: the memo reads the same property the queue is built from and sits at one and
+    // a half times it, the same headroom the constant carried. Worst case on overflow is still an
+    // extra embed, never a wrong answer.
+    private final com.github.benmanes.caffeine.cache.Cache<String, List<float[]>> recentQueryVectors;
+    private final int queryVectorMemoCapacity;
 
     /** Content key for the vector memo; null when any part is non-text (no memoisation). */
     private static String memoKey(List<ContentPart> parts, String tenantId, String scope) {
@@ -415,5 +435,18 @@ public class SemanticCache {
      */
     static String namespace(String tenantId, Modality modality, String scope) {
         return tenantId + ":sem:" + modality.token() + ":" + scope;
+    }
+
+    /** One and a half times the async store queue, floored at the queue itself plus one so a
+     *  queue of 1 still gets a memo larger than it: the invariant is memo >= queue, always. */
+    static int memoCapacityFor(int asyncStoreQueue) {
+        int queue = Math.max(asyncStoreQueue, 1);
+        return Math.max(queue + 1, queue + queue / 2);
+    }
+
+    /** The memo's bound as built - derived from the queue it covers, exposed so the pin can
+     *  hold the relationship rather than the number. */
+    public int queryVectorMemoCapacity() {
+        return queryVectorMemoCapacity;
     }
 }

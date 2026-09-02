@@ -241,6 +241,10 @@ Redis limits for the cache instance. Blank leaves the server's own configuration
 - `POINTSMAN_CACHE_REDIS_MAXMEMORY_POLICY` - defaults to empty.
 - `POINTSMAN_CACHE_L2_OP_TIMEOUT_MS` - defaults to `50`.
 
+The bounded queue behind the L2 write-through: a miss's vector and body are stored off the request thread, and a full queue DROPS the write (a lost cache entry, never a slow response) and counts it. The query-vector memo that lets that store reuse the read path's embedding is DERIVED from this number (one and a half times it), so raising the queue can never outgrow the memo. This key was settable but undiscoverable until 2026-09-02.
+
+- `POINTSMAN_CACHE_L2_ASYNC_STORE_QUEUE` - defaults to `1000`.
+
 How long a request waits behind another that is already computing the same answer, before giving up and calling the provider itself.
 
 - `POINTSMAN_CACHE_SINGLE_FLIGHT_FOLLOWER_TIMEOUT_MS` - defaults to `60000`.
