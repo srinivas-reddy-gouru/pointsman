@@ -47,7 +47,9 @@ public class HostedTextEmbedder implements ContentEmbedder {
     /** Chars-per-token estimate - the same heuristic RequestProfile uses gateway-wide. */
     private static final int CHARS_PER_TOKEN = 4;
 
-    private static final long REPROBE_INTERVAL_MS = 30_000;
+    /** Shipped reprobe interval ({@code pointsman.cache.hosted.reprobe-ms}, lifted 2026-09-02). */
+    static final long REPROBE_INTERVAL_MS = 30_000;
+    private final long reprobeIntervalMs;
 
     private final RestClient client;
     private final String model;
@@ -60,6 +62,15 @@ public class HostedTextEmbedder implements ContentEmbedder {
 
     public HostedTextEmbedder(String baseUrl, String model, int maxInputTokens,
                               String apiKey, int timeoutMs) {
+        this(baseUrl, model, maxInputTokens, apiKey, timeoutMs, REPROBE_INTERVAL_MS);
+    }
+
+    public HostedTextEmbedder(String baseUrl, String model, int maxInputTokens,
+                              String apiKey, int timeoutMs, long reprobeIntervalMs) {
+        if (reprobeIntervalMs < 1) {
+            throw new IllegalStateException("pointsman.cache.hosted.reprobe-ms must be positive, was " + reprobeIntervalMs);
+        }
+        this.reprobeIntervalMs = reprobeIntervalMs;
         if (maxInputTokens <= 0) {
             throw new IllegalStateException("pointsman.cache.hosted.max-input-tokens is required "
                     + "and must be positive: no embeddings API discloses its window, so choosing "
@@ -76,6 +87,10 @@ public class HostedTextEmbedder implements ContentEmbedder {
     }
 
     /** The wire call. Throws on any transport/HTTP/shape error - the caller fails open. */
+    public long reprobeIntervalMs() {
+        return reprobeIntervalMs;
+    }
+
     private float[] embedRemote(String text) {
         var spec = client.post().uri("/v1/embeddings");
         if (apiKey != null && !apiKey.isBlank()) {
@@ -131,7 +146,7 @@ public class HostedTextEmbedder implements ContentEmbedder {
     /**
      * Ready after one PROVEN embed. A boot-time probe failure leaves the embedder not-ready
      * (L2 misses; never a boot failure - the network is expected to flake and the cache must
-     * never be load-bearing) and this re-probes lazily, at most every {@value #REPROBE_INTERVAL_MS}ms,
+     * never be load-bearing) and this re-probes lazily, at most every {@code pointsman.cache.hosted.reprobe-ms} (30s shipped),
      * so a service that comes up later heals without a restart - the wedged-breaker lesson.
      */
     @Override
@@ -141,12 +156,12 @@ public class HostedTextEmbedder implements ContentEmbedder {
         }
         long now = System.currentTimeMillis();
         long last = lastProbeAt.get();
-        if (now - last >= REPROBE_INTERVAL_MS && lastProbeAt.compareAndSet(last, now)) {
+        if (now - last >= reprobeIntervalMs && lastProbeAt.compareAndSet(last, now)) {
             try {
                 warmUp();
             } catch (RuntimeException e) {
                 log.warn("hosted embedder still not ready ({}): {} - semantic tier misses until "
-                        + "it answers; retrying in {}s", id(), e.getMessage(), REPROBE_INTERVAL_MS / 1000);
+                        + "it answers; retrying in {}s", id(), e.getMessage(), reprobeIntervalMs / 1000);
             }
         }
         return ready.get();

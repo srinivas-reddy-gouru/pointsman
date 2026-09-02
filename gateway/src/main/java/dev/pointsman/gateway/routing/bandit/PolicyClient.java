@@ -44,13 +44,16 @@ public class PolicyClient {
     private final WebClient      webClient;
     private final CircuitBreaker circuitBreaker;
     private final Duration       timeout;
+    private final CircuitBreakerConfig breakerConfig;
 
     public PolicyClient(
             WebClient.Builder webClientBuilder,
             // The address resolves in ONE place now - see PolicyServiceEndpoint, which carries
             // the reasoning about why the bandit override falls back to the shared base-url.
             dev.pointsman.gateway.config.PolicyServiceEndpoint endpoint,
-            @Value("${pointsman.bandit.timeout-ms:50}") long timeoutMs) {
+            @Value("${pointsman.bandit.timeout-ms:50}") long timeoutMs,
+            @Value("${pointsman.bandit.breaker.failure-rate-percent:50}") float breakerFailureRatePercent,
+            @Value("${pointsman.bandit.breaker.open-seconds:10}") long breakerOpenSeconds) {
         String baseUrl = endpoint.banditUrl();
 
         this.webClient = webClientBuilder
@@ -59,15 +62,25 @@ public class PolicyClient {
                 .build();
         this.timeout = Duration.ofMillis(timeoutMs);
 
+        // Window shape (5 calls, 3 half-open probes) stays compiled in: it is the breaker's
+        // statistics. The failure rate and the open window are what an operator tunes (lifted
+        // from literals 2026-09-02, defaults unchanged).
         CircuitBreakerConfig config = CircuitBreakerConfig.custom()
-                .failureRateThreshold(50f)
+                .failureRateThreshold(breakerFailureRatePercent)
                 .slidingWindowSize(5)
-                .waitDurationInOpenState(Duration.ofSeconds(10))
+                .waitDurationInOpenState(Duration.ofSeconds(breakerOpenSeconds))
                 .permittedNumberOfCallsInHalfOpenState(3)
                 .build();
         this.circuitBreaker = CircuitBreaker.of("policy-service", config);
+        this.breakerConfig = config;
 
-        log.info("PolicyClient configured: url={} timeout={}ms", baseUrl, timeoutMs);
+        log.info("PolicyClient configured: url={} timeout={}ms breaker={}%/{}s", baseUrl, timeoutMs,
+                breakerFailureRatePercent, breakerOpenSeconds);
+    }
+
+    /** The learner breaker's configuration as built, so the lifted parameters are pinned. */
+    public CircuitBreakerConfig breakerConfig() {
+        return breakerConfig;
     }
 
     /**

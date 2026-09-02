@@ -223,7 +223,8 @@ public class CacheBackendConfig {
             @Value("${pointsman.cache.hosted.model:}") String model,
             @Value("${pointsman.cache.hosted.max-input-tokens:0}") int maxInputTokens,
             @Value("${pointsman.cache.hosted.api-key-env:}") String apiKeyEnv,
-            @Value("${pointsman.cache.hosted.timeout-ms:2000}") int timeoutMs) {
+            @Value("${pointsman.cache.hosted.timeout-ms:2000}") int timeoutMs,
+            @Value("${pointsman.cache.hosted.reprobe-ms:30000}") long reprobeMs) {
         if (!StringUtils.hasText(baseUrl) || !StringUtils.hasText(model)) {
             throw new IllegalStateException("pointsman.cache.embedder=hosted requires "
                     + "pointsman.cache.hosted.base-url and pointsman.cache.hosted.model");
@@ -235,13 +236,13 @@ public class CacheBackendConfig {
         }
         dev.pointsman.gateway.cache.embed.HostedTextEmbedder embedder =
                 new dev.pointsman.gateway.cache.embed.HostedTextEmbedder(
-                        baseUrl.trim(), model.trim(), maxInputTokens, apiKey, timeoutMs);
+                        baseUrl.trim(), model.trim(), maxInputTokens, apiKey, timeoutMs, reprobeMs);
         try {
             embedder.warmUp();
         } catch (RuntimeException e) {
             log.warn("hosted embedder probe failed at boot ({}): {} - starting NOT READY; the "
-                    + "semantic tier misses (gauge 0) and the embedder re-probes every 30s",
-                    embedder.id(), e.getMessage());
+                    + "semantic tier misses (gauge 0) and the embedder re-probes every {}s",
+                    embedder.id(), e.getMessage(), reprobeMs / 1000);
         }
         registerSemanticGauge(metrics, embedder);
         return embedder;

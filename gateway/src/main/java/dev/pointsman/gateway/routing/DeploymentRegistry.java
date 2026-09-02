@@ -31,8 +31,28 @@ import java.util.concurrent.atomic.AtomicInteger;
 @Component
 public class DeploymentRegistry {
 
-    /** EWMA smoothing factor: a new sample contributes 30%, recent history 70%. */
-    private static final double ALPHA = 0.3;
+    /** Shipped EWMA smoothing factor: a new sample contributes 30%, recent history 70%.
+     *  Wired from {@code pointsman.routing.latency-ewma-alpha} since 2026-09-02. */
+    static final double DEFAULT_ALPHA = 0.3;
+
+    private final double alpha;
+
+    /** The shipped smoothing. */
+    public DeploymentRegistry() {
+        this(DEFAULT_ALPHA);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public DeploymentRegistry(@org.springframework.beans.factory.annotation.Value("${pointsman.routing.latency-ewma-alpha:0.3}") double alpha) {
+        if (!(alpha > 0.0) || alpha > 1.0) {
+            throw new IllegalArgumentException("pointsman.routing.latency-ewma-alpha must be in (0, 1], was " + alpha);
+        }
+        this.alpha = alpha;
+    }
+
+    public double alpha() {
+        return alpha;
+    }
 
     private final ConcurrentHashMap<String, Deployment> deployments = new ConcurrentHashMap<>();
 
@@ -51,7 +71,7 @@ public class DeploymentRegistry {
         // must never drive the count negative — that would make least-busy prefer this deployment forever.
         d.inFlight.updateAndGet(n -> n > 0 ? n - 1 : 0);
         if (success) {
-            d.recordLatency(latencyMillis);
+            d.recordLatency(latencyMillis, alpha);
         }
     }
 
@@ -77,8 +97,8 @@ public class DeploymentRegistry {
         private double ewmaMillis = Double.NaN;   // NaN = no successful sample yet
         private long samples = 0;
 
-        synchronized void recordLatency(long millis) {
-            ewmaMillis = Double.isNaN(ewmaMillis) ? millis : ALPHA * millis + (1 - ALPHA) * ewmaMillis;
+        synchronized void recordLatency(long millis, double alpha) {
+            ewmaMillis = Double.isNaN(ewmaMillis) ? millis : alpha * millis + (1 - alpha) * ewmaMillis;
             samples++;
         }
 

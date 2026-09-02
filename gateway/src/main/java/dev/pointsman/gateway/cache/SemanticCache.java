@@ -48,7 +48,9 @@ import java.util.UUID;
 public class SemanticCache {
 
     private static final Logger log = LoggerFactory.getLogger(SemanticCache.class);
-    private static final int QUERY_TOP_K = 10;
+    /** Shipped candidates asked of the vector index per lookup ({@code pointsman.cache.l2.query-top-k}). */
+    static final int QUERY_TOP_K = 10;
+    private final int queryTopK;
 
     private final Map<Modality, ContentEmbedder> embedders = new EnumMap<>(Modality.class);
     private final VectorIndex index;
@@ -78,6 +80,18 @@ public class SemanticCache {
         this(embedderBeans, index, responseStore, verifier, thresholds, refreshOnHit, props, 1000);
     }
 
+    /** Pre-top-k arity: the shipped ten candidates per lookup. */
+    public SemanticCache(List<ContentEmbedder> embedderBeans,
+                         VectorIndex index,
+                         ResponseStore responseStore,
+                         HitVerifier verifier,
+                         CacheThresholds thresholds,
+                         boolean refreshOnHit,
+                         CacheProperties props,
+                         int asyncStoreQueue) {
+        this(embedderBeans, index, responseStore, verifier, thresholds, refreshOnHit, props, asyncStoreQueue, QUERY_TOP_K);
+    }
+
     @org.springframework.beans.factory.annotation.Autowired
     public SemanticCache(List<ContentEmbedder> embedderBeans,
                          VectorIndex index,
@@ -86,7 +100,12 @@ public class SemanticCache {
                          CacheThresholds thresholds,
                          @Value("${pointsman.cache.refresh-on-hit:true}") boolean refreshOnHit,
                          CacheProperties props,
-                         @Value("${pointsman.cache.l2.async-store-queue:1000}") int asyncStoreQueue) {
+                         @Value("${pointsman.cache.l2.async-store-queue:1000}") int asyncStoreQueue,
+                         @Value("${pointsman.cache.l2.query-top-k:10}") int queryTopK) {
+        if (queryTopK < 1) {
+            throw new IllegalArgumentException("pointsman.cache.l2.query-top-k must be positive, was " + queryTopK);
+        }
+        this.queryTopK = queryTopK;
         this.queryVectorMemoCapacity = memoCapacityFor(asyncStoreQueue);
         this.recentQueryVectors = com.github.benmanes.caffeine.cache.Caffeine.newBuilder()
                 .maximumSize(queryVectorMemoCapacity)
@@ -252,7 +271,7 @@ public class SemanticCache {
             Modality m = part.modality();
             float[] vector = vectors[i];
             String ns = namespace(tenantId, m, scope);
-            var hits = index.query(ns, vector, QUERY_TOP_K, thresholds.thresholdFor(m));
+            var hits = index.query(ns, vector, queryTopK, thresholds.thresholdFor(m));
             Map<String, Double> byId = new HashMap<>();
             for (var h : hits) {
                 if (!verifier.accept(part, h)) {
@@ -446,6 +465,11 @@ public class SemanticCache {
 
     /** The memo's bound as built - derived from the queue it covers, exposed so the pin can
      *  hold the relationship rather than the number. */
+    /** Candidates asked of the vector index per lookup. */
+    public int queryTopK() {
+        return queryTopK;
+    }
+
     public int queryVectorMemoCapacity() {
         return queryVectorMemoCapacity;
     }

@@ -68,6 +68,36 @@ public class CacheService {
                                 "${pointsman.cache.single-flight.enabled:true}") boolean singleFlightEnabled,
                         @org.springframework.beans.factory.annotation.Value(
                                 "${pointsman.cache.l2.async-store-queue:1000}") int asyncStoreQueue) {
+        this(props, extractor, fingerprinterBeans, l1, l2, singleFlight, temperaturePolicy, contextResolver,
+                metrics, hitSampler, breakers, tracing, singleFlightEnabled, asyncStoreQueue,
+                L2_BREAKER_FAILURE_RATE_PERCENT, L2_BREAKER_OPEN_SECONDS);
+    }
+
+    /** Shipped L2 breaker: opens at a 50% failure rate over its window, stays open 5s. The window
+     *  shape (20 calls, 10 minimum) is the breaker's statistics, not an operator decision, and stays
+     *  compiled in; the two numbers an operator reasons about are lifted (2026-09-02). */
+    static final float L2_BREAKER_FAILURE_RATE_PERCENT = 50f;
+    static final long L2_BREAKER_OPEN_SECONDS = 5L;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public CacheService(CacheProperties props,
+                        ContentExtractor extractor,
+                        List<Fingerprinter> fingerprinterBeans,
+                        ExactMatchCache l1,
+                        SemanticCache l2,
+                        SingleFlight singleFlight,
+                        TemperatureCachePolicy temperaturePolicy,
+                        ContextResolver contextResolver,
+                        MeterRegistry metrics,
+                        CacheHitSampler hitSampler,
+                        io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry breakers,
+                        dev.pointsman.gateway.observability.GatewayTracing tracing,
+                        @org.springframework.beans.factory.annotation.Value(
+                                "${pointsman.cache.single-flight.enabled:true}") boolean singleFlightEnabled,
+                        @org.springframework.beans.factory.annotation.Value(
+                                "${pointsman.cache.l2.async-store-queue:1000}") int asyncStoreQueue,
+                        @org.springframework.beans.factory.annotation.Value("${pointsman.cache.l2.breaker.failure-rate-percent:50}") float l2BreakerFailureRatePercent,
+                        @org.springframework.beans.factory.annotation.Value("${pointsman.cache.l2.breaker.open-seconds:5}") long l2BreakerOpenSeconds) {
         this.props = props;
         this.extractor = extractor;
         for (Fingerprinter f : fingerprinterBeans) {
@@ -89,8 +119,8 @@ public class CacheService {
                 io.github.resilience4j.circuitbreaker.CircuitBreakerConfig.custom()
                         .slidingWindowSize(20)
                         .minimumNumberOfCalls(10)
-                        .failureRateThreshold(50)
-                        .waitDurationInOpenState(java.time.Duration.ofSeconds(5))
+                        .failureRateThreshold(l2BreakerFailureRatePercent)
+                        .waitDurationInOpenState(java.time.Duration.ofSeconds(l2BreakerOpenSeconds))
                         .build());
         // L2 armor #2 — the async writer: the response path never pays for the L2 store. One writer
         // thread + a bounded queue; overflow DROPS the write (a lost cache entry, never a slow or

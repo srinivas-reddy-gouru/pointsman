@@ -48,11 +48,39 @@ public class RedisBreaker {
 
     private static final Logger log = LoggerFactory.getLogger(RedisBreaker.class);
 
-    /** Consecutive health failures before the circuit opens. */
+    /** Shipped consecutive health failures before the circuit opens
+     *  ({@code pointsman.redis.breaker.failure-threshold}, lifted 2026-09-02). */
     static final int FAILURE_THRESHOLD = 5;
 
-    /** How long it stays open before admitting one probe. */
+    /** Shipped open window before one probe is admitted ({@code pointsman.redis.breaker.open-ms}). */
     static final long OPEN_MILLIS = 10_000L;
+
+    private final int failureThreshold;
+    private final long openMillis;
+
+    /** The shipped breaker: five failures, ten seconds. */
+    public RedisBreaker() {
+        this(FAILURE_THRESHOLD, OPEN_MILLIS);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public RedisBreaker(@org.springframework.beans.factory.annotation.Value("${pointsman.redis.breaker.failure-threshold:5}") int failureThreshold,
+                        @org.springframework.beans.factory.annotation.Value("${pointsman.redis.breaker.open-ms:10000}") long openMillis) {
+        if (failureThreshold < 1 || openMillis < 1) {
+            throw new IllegalArgumentException("pointsman.redis.breaker.failure-threshold and open-ms must be "
+                    + "positive, were " + failureThreshold + " / " + openMillis);
+        }
+        this.failureThreshold = failureThreshold;
+        this.openMillis = openMillis;
+    }
+
+    public int failureThreshold() {
+        return failureThreshold;
+    }
+
+    public long openMillis() {
+        return openMillis;
+    }
 
     private final AtomicInteger consecutiveFailures = new AtomicInteger();
     private final AtomicLong openedAt = new AtomicLong(0);
@@ -66,7 +94,7 @@ public class RedisBreaker {
         if (opened == 0) {
             return "closed";
         }
-        return System.currentTimeMillis() - opened >= OPEN_MILLIS ? "half-open" : "open";
+        return System.currentTimeMillis() - opened >= openMillis ? "half-open" : "open";
     }
 
     public boolean isClosed() {
@@ -82,7 +110,7 @@ public class RedisBreaker {
     public <T> T call(String operation, Supplier<T> body) {
         long opened = openedAt.get();
         if (opened != 0) {
-            boolean elapsed = System.currentTimeMillis() - opened >= OPEN_MILLIS;
+            boolean elapsed = System.currentTimeMillis() - opened >= openMillis;
             // Half-open admits exactly one probe. Every other request keeps fast-failing, so a
             // recovering Redis sees one connection per breaker rather than the full arrival rate.
             if (!elapsed || !probing.compareAndSet(false, true)) {
@@ -112,11 +140,11 @@ public class RedisBreaker {
 
     private void onHealthFailure(RuntimeException e) {
         int failures = consecutiveFailures.incrementAndGet();
-        if (failures >= FAILURE_THRESHOLD && openedAt.compareAndSet(0, System.currentTimeMillis())) {
+        if (failures >= failureThreshold && openedAt.compareAndSet(0, System.currentTimeMillis())) {
             log.warn("Redis counter-store breaker OPEN after {} consecutive health failures ({}). "
                     + "Calls fast-fail for {}ms. Rate limits fail OPEN and budgets fail CLOSED "
                     + "through the durable ledger, so serving continues and spend stays bounded.",
-                    failures, e.toString(), OPEN_MILLIS);
+                    failures, e.toString(), openMillis);
         } else if (openedAt.get() != 0) {
             // A half-open probe failed. Re-open the window rather than letting probes stream.
             openedAt.set(System.currentTimeMillis());

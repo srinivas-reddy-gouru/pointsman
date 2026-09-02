@@ -63,13 +63,23 @@ public class FeedbackController {
      *  {@link RewardReporter}'s: one queue for request rewards and feedback, one drain discipline. */
     private final RewardReporter rewardReporter;
 
-    private final Cache<UUID, AtomicInteger> feedbackWindows = Caffeine.newBuilder()
-            .expireAfterWrite(Duration.ofMinutes(1))
-            .maximumSize(100_000)
-            .build();
+    /** The window the per-key limit counts over, and the Retry-After a refused caller is told.
+     *  One number for both (a literal minute and a literal "60" until 2026-09-02). */
+    private final int feedbackWindowSeconds;
+
+    private final Cache<UUID, AtomicInteger> feedbackWindows;
 
     public FeedbackController(Optional<RewardReporter> rewardReporter,
-                              @org.springframework.beans.factory.annotation.Value("${pointsman.bandit.feedback-rpm-limit:5}") int feedbackRpmLimit) {
+                              @org.springframework.beans.factory.annotation.Value("${pointsman.bandit.feedback-rpm-limit:5}") int feedbackRpmLimit,
+                              @org.springframework.beans.factory.annotation.Value("${pointsman.bandit.feedback-window-seconds:60}") int feedbackWindowSeconds) {
+        if (feedbackWindowSeconds < 1) {
+            throw new IllegalArgumentException("pointsman.bandit.feedback-window-seconds must be positive, was " + feedbackWindowSeconds);
+        }
+        this.feedbackWindowSeconds = feedbackWindowSeconds;
+        this.feedbackWindows = Caffeine.newBuilder()
+                .expireAfterWrite(Duration.ofSeconds(feedbackWindowSeconds))
+                .maximumSize(100_000)
+                .build();
         this.rewardReporter = rewardReporter.orElse(null);
         this.feedbackRpmLimit = feedbackRpmLimit;
     }
@@ -89,11 +99,11 @@ public class FeedbackController {
         UUID keyId = resolveKeyId();
         if (!tryAcquire(keyId)) {
             HttpHeaders headers = new HttpHeaders();
-            headers.set(HttpHeaders.RETRY_AFTER, "60");
+            headers.set(HttpHeaders.RETRY_AFTER, retryAfterHeaderValue());
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                     .headers(headers)
                     .body(Map.of("error", Map.of(
-                            "message", "feedback rate limit exceeded: max " + feedbackRpmLimit + " per minute",
+                            "message", "feedback rate limit exceeded: max " + feedbackRpmLimit + " per " + feedbackWindowSeconds + "s",
                             "type", "rate_limit_error")));
         }
 
@@ -131,6 +141,16 @@ public class FeedbackController {
     private static UUID submitterKeyId() {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         return auth instanceof ApiKeyAuthentication aka ? aka.identity().keyId() : null;
+    }
+
+    /** The window the per-key limit counts over, in seconds. */
+    public int feedbackWindowSeconds() {
+        return feedbackWindowSeconds;
+    }
+
+    /** What a refused caller is told to wait: the whole window, the same number the cache expires on. */
+    public String retryAfterHeaderValue() {
+        return String.valueOf(feedbackWindowSeconds);
     }
 
     private boolean tryAcquire(UUID keyId) {

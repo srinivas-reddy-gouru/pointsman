@@ -125,6 +125,10 @@ The fraction of a declared provider limit (POINTSMAN_ROUTING_PROVIDER_LIMITS_* i
 
 - `POINTSMAN_ROUTING_CAPACITY_THRESHOLD` - defaults to `0.90`.
 
+The latency EWMA behind latency-based routing and the fallback ladder's health view: a new sample contributes alpha, history 1 - alpha. Closer to 1.0 reacts faster and forgets faster; closer to 0 smooths harder. In (0, 1]. Compiled in at 0.3 until 2026-09-02.
+
+- `POINTSMAN_ROUTING_LATENCY_EWMA_ALPHA` - defaults to `0.3`.
+
 The fallback ladder: how many deployments one request may try, and whether it may leave the requested quality tier in each direction.
 
 - `POINTSMAN_FALLBACK_MAX_ATTEMPTS` - defaults to `5`.
@@ -186,6 +190,11 @@ How often the gateway polls the learner for published posteriors, and the per-ca
 
 - `POINTSMAN_BANDIT_PARAMS_POLL_MS` - defaults to `10000`.
 - `POINTSMAN_BANDIT_TIMEOUT_MS` - defaults to `50`.
+
+The learner client's breaker: the failure rate over its five-call window that opens it, and how long it stays open before probing. While open, the gateway keeps routing from held posteriors (invariant 1); this only decides how quickly parameter polls and reward posts stop being attempted against a sick learner, and how soon they are tried again. Compiled in until 2026-09-02.
+
+- `POINTSMAN_BANDIT_BREAKER_FAILURE_RATE_PERCENT` - defaults to `50`.
+- `POINTSMAN_BANDIT_BREAKER_OPEN_SECONDS` - defaults to `10`.
 - `POINTSMAN_HEALTH_POLICY_PROBE_TIMEOUT_MS` - defaults to `400`.
 
 Minimum evidence per arm before learned weights override the configured ones. Below this gate every arm keeps its yaml weight.
@@ -211,6 +220,10 @@ How long a decision is remembered so a late reward can find it, and how many suc
 How much per-request feedback one caller may send.
 
 - `POINTSMAN_BANDIT_FEEDBACK_RPM_LIMIT` - defaults to `5`.
+
+The window that limit counts over, and the Retry-After a refused caller is told: one number (a literal minute and a literal "60" until 2026-09-02).
+
+- `POINTSMAN_BANDIT_FEEDBACK_WINDOW_SECONDS` - defaults to `60`.
 
 ## SEMANTIC CACHE
 
@@ -246,6 +259,10 @@ A hosted embedder instead of the local one. All four are needed together; api-ke
 - `POINTSMAN_CACHE_HOSTED_MAX_INPUT_TOKENS` - defaults to `0`.
 - `POINTSMAN_CACHE_HOSTED_TIMEOUT_MS` - defaults to `2000`.
 
+How often a hosted embedder that failed its probe tries again (it starts NOT READY and the semantic tier misses until it answers). Compiled in at 30s until 2026-09-02.
+
+- `POINTSMAN_CACHE_HOSTED_REPROBE_MS` - defaults to `30000`.
+
 Redis limits for the cache instance. Blank leaves the server's own configuration alone.
 
 - `POINTSMAN_CACHE_REDIS_MAXMEMORY` - defaults to empty.
@@ -255,6 +272,15 @@ Redis limits for the cache instance. Blank leaves the server's own configuration
 The bounded queue behind the L2 write-through: a miss's vector and body are stored off the request thread, and a full queue DROPS the write (a lost cache entry, never a slow response) and counts it. The query-vector memo that lets that store reuse the read path's embedding is DERIVED from this number (one and a half times it), so raising the queue can never outgrow the memo. This key was settable but undiscoverable until 2026-09-02.
 
 - `POINTSMAN_CACHE_L2_ASYNC_STORE_QUEUE` - defaults to `1000`.
+
+Candidates asked of the vector index per semantic lookup, before the threshold and the verifier narrow them. More costs index time per miss and gives the verifier more to choose from; fewer is cheaper and blinder. Compiled in at 10 until 2026-09-02.
+
+- `POINTSMAN_CACHE_L2_QUERY_TOP_K` - defaults to `10`.
+
+The L2 breaker: the failure rate over its window (20 calls, 10 minimum; the window shape stays compiled in as the breaker's statistics) that opens it, and how long it stays open. Open means L2 is skipped entirely (lookup misses, store drops) so a sick Redis costs nothing per request. Compiled in until 2026-09-02.
+
+- `POINTSMAN_CACHE_L2_BREAKER_FAILURE_RATE_PERCENT` - defaults to `50`.
+- `POINTSMAN_CACHE_L2_BREAKER_OPEN_SECONDS` - defaults to `5`.
 
 How long a request waits behind another that is already computing the same answer, before giving up and calling the provider itself.
 
@@ -336,6 +362,11 @@ How long an in-flight concurrency slot may be held before it is reclaimed as lea
 The counter store. Off runs the limiter in-process, which is correct for a single instance and wrong for several.
 
 - `POINTSMAN_REDIS_ENABLED` - defaults to `true`.
+
+The counter-store breaker in front of every Redis counter call: consecutive health failures (timeouts, connection loss) that open it, and how long it fast-fails before admitting one probe. Open means rate limits fail open and budgets fail closed through the ledger; this decides how fast a sick Redis stops costing every request its command timeout. Compiled in at 5 / 10s until 2026-09-02.
+
+- `POINTSMAN_REDIS_BREAKER_FAILURE_THRESHOLD` - defaults to `5`.
+- `POINTSMAN_REDIS_BREAKER_OPEN_MS` - defaults to `10000`.
 
 The total /v1 requests in flight. Virtual threads removed the accidental brake a fixed thread pool used to provide, so this bound is explicit.
 
