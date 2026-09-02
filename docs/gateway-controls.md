@@ -145,8 +145,10 @@ key or per provider: it is capacity, and it resolves on its own.
 
 What you observe: the request that met the 429 carries `X-Model-Resolution:
 fallback(... rate_limited)` when the ladder found another deployment, and a terminal error
-when it did not; the gateway log has `[cooldown] <deployment>@<key id> -> cooling for Ns
-(provider asked Ns)` or `(default)`; `pointsman_provider_credential_cooled_total` increments
+when it did not; the gateway log has `[cooldown] <deployment>@<key id> -> cooling for 20s (provider asked
+20s, Redis)`, or `(default, ...)` when nothing was signalled, or `(provider asked 21600s,
+clamped to the 300s ceiling (pointsman.routing.cooldown-max-seconds), ...)` - all three run
+while writing this; `pointsman_provider_credential_cooled_total` increments
 for that key and `pointsman_provider_credential_live` drops by one for the deployment; the
 breaker state stays closed. Nothing about the model's quality is learned from it.
 
