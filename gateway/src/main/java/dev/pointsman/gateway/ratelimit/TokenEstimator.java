@@ -17,7 +17,17 @@ public class TokenEstimator {
 
     private final int defaultOutputTokens;
 
-    public TokenEstimator(@Value("${pointsman.ratelimit.tpm.default-output-estimate:512}") int defaultOutputTokens) {
+    /**
+     * The default output size, reserved when {@code max_tokens} is absent AND sent to the one
+     * provider that requires a cap (Anthropic) in that case, so what is reserved is what is
+     * allowed. The shipped default moved from 512 to 4096 when that agreement was made: 512 was
+     * the number Anthropic answers were allowed to exceed eightfold, and the recorded rationale
+     * for this knob ("over-estimating is the safe direction for an admission gate") points the
+     * other way. A request that omits max_tokens now reserves 4096 up front and is reconciled to
+     * its true usage at the exit, exactly as before; a caller who wants a smaller reservation
+     * sends max_tokens.
+     */
+    public TokenEstimator(@Value("${pointsman.ratelimit.tpm.default-output-estimate:4096}") int defaultOutputTokens) {
         this.defaultOutputTokens = defaultOutputTokens;
     }
 

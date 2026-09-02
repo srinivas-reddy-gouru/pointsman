@@ -296,9 +296,9 @@ The RPM/TPM window algorithm. Budget is always fixed-window.
 
 - `POINTSMAN_RATELIMIT_STRATEGY` - defaults to `token-bucket`.
 
-What TPM admission assumes for output size when the caller sends no max_tokens. Over-estimating is the safe direction for an admission gate.
+What TPM admission reserves for output size when the caller sends no max_tokens - AND the max_tokens the gateway sends to Anthropic in that case, because Anthropic requires one and what is allowed must be what was reserved (it was 4096 sent against 512 reserved, an eightfold over-admission, until 2026-09-02). Over-estimating is the safe direction for an admission gate: the reservation is corrected to true usage at the exit. Callers who want a smaller reservation send max_tokens.
 
-- `POINTSMAN_RATELIMIT_TPM_DEFAULT_OUTPUT_ESTIMATE` - defaults to `512`.
+- `POINTSMAN_RATELIMIT_TPM_DEFAULT_OUTPUT_ESTIMATE` - defaults to `4096`.
 
 Image inputs cost hard-to-predict tokens, so they price at this multiple before the call. Over-estimating is again the safe direction for a money gate.
 

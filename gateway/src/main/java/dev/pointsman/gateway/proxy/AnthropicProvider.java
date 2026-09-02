@@ -39,20 +39,42 @@ import java.util.UUID;
  * substitutes a default Claude model so the request is well-formed.
  *
  * <p>Anthropic's API <em>requires</em> {@code max_tokens}; if the caller omits it
- * we default to {@value #DEFAULT_MAX_TOKENS}.
+ * we default to the admission estimator's default output size (one number, both sides).
  */
 @Service
 public class AnthropicProvider implements LlmProvider {
 
     private static final Logger log    = LoggerFactory.getLogger(AnthropicProvider.class);
-    private static final int DEFAULT_MAX_TOKENS = 4_096;
+    /**
+     * THE OUTPUT CAP THE GATEWAY SENDS WHEN THE CALLER SENT NONE IS THE NUMBER ADMISSION RESERVED.
+     * Anthropic requires {@code max_tokens}; this adapter used to fill it with its own constant
+     * (4096) while {@code TokenEstimator} reserved its own default (512) for the identical request,
+     * so a tenant near its token ceiling was admitted on 512 and allowed to consume 4096 - an
+     * eightfold disagreement in the direction that over-admits, and the reservation is the thing
+     * that decides admission. One number now, the estimator's, and this class reads it rather
+     * than restating it, so the two cannot drift again. RULED toward the reservation side: the
+     * gateway sends what it reserved rather than reserving what a smaller default would allow,
+     * because the recorded rationale for the estimator ("over-estimating is the safe direction
+     * for an admission gate") is a statement about admission, and shrinking what Anthropic may
+     * answer would change what callers GET rather than what is reserved. The other adapters send
+     * no cap when the caller sends none and the provider's own maximum applies; the reservation
+     * is an under-estimate there too, corrected by the post-call reconcile, as it always was.
+     */
+    private final int defaultOutputTokens;
 
     private final AnthropicChatModel chatModel;
     private final ProviderExceptionMapper exceptionMapper;
 
-    public AnthropicProvider(AnthropicChatModel chatModel, ProviderExceptionMapper exceptionMapper) {
+    public AnthropicProvider(AnthropicChatModel chatModel, ProviderExceptionMapper exceptionMapper,
+                             dev.pointsman.gateway.ratelimit.TokenEstimator estimator) {
         this.chatModel = chatModel;
         this.exceptionMapper = exceptionMapper;
+        this.defaultOutputTokens = estimator.defaultOutputTokens();
+    }
+
+    /** The cap sent when the caller omits {@code max_tokens}: exactly what admission reserved. */
+    public int defaultMaxTokens() {
+        return defaultOutputTokens;
     }
 
     // ── LlmProvider contract ───────────────────────────────────────────────────
@@ -103,8 +125,9 @@ public class AnthropicProvider implements LlmProvider {
 
         AnthropicChatOptions.Builder opts = AnthropicChatOptions.builder()
                 .model(req.model())
-                // Anthropic requires max_tokens; use caller's value or our safe default
-                .maxTokens(req.maxTokens() != null ? req.maxTokens() : DEFAULT_MAX_TOKENS);
+                // Anthropic requires max_tokens; the caller's value, else the number admission
+                // reserved for this request (one source, see the field's javadoc)
+                .maxTokens(req.maxTokens() != null ? req.maxTokens() : defaultOutputTokens);
 
         if (req.temperature() != null) {
             opts.temperature(req.temperature());
