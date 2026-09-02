@@ -87,7 +87,9 @@ public class TokenEstimator {
         if (request.toolChoice() != null) {
             chars += request.toolChoice().toString().length();
         }
-        return Math.max(1L, chars / 4L);   // never zero once a tool was offered
+        // The SAME divisor RequestProfile uses (pointsman.estimate.chars-per-token): the ruling above
+        // needs the two counts wrong in the same direction, so there is one number, not two.
+        return Math.max(1L, chars / (long) RequestProfile.charsPerToken());   // never zero once a tool was offered
     }
 
     /** The output half of {@link #estimate}: the caller's {@code max_tokens} cap, or the configured default. */

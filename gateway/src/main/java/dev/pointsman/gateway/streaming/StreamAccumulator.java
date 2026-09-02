@@ -138,11 +138,12 @@ public class StreamAccumulator {
     /**
      * B-3: a local completion-token tally for the budget reconcile when the provider reported NO stream
      * usage (an abort before a usage-bearing chunk, or an adapter that doesn't map stream usage). The same
-     * 4-chars/token heuristic {@code TokenEstimator}/{@code RequestProfile} use, so a truncated stream still
+     * chars/token heuristic {@code TokenEstimator}/{@code RequestProfile} use (one divisor,
+     * {@code pointsman.estimate.chars-per-token}), so a truncated stream still
      * charges its partial output — never free. Only consulted when {@code usage == null}.
      */
     public long estimatedCompletionTokens() {
-        return content.length() / 4L;
+        return content.length() / (long) dev.pointsman.gateway.routing.RequestProfile.charsPerToken();
     }
 
     /**

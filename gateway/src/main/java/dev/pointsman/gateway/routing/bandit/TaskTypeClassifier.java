@@ -121,7 +121,8 @@ public final class TaskTypeClassifier {
     }
 
     /**
-     * Estimates the total token count of a message list using the 4-chars-per-token heuristic.
+     * Estimates the total token count of a message list using the shared chars-per-token
+     * heuristic ({@code pointsman.estimate.chars-per-token}, the divisor {@code RequestProfile} reads).
      * Returns at least 1 to keep {@code Math.log} well-defined.
      */
     public static int estimateTokens(List<ChatMessage> messages) {
@@ -130,6 +131,6 @@ public final class TaskTypeClassifier {
         for (ChatMessage m : messages) {
             if (m.content() != null) chars += m.content().length();
         }
-        return Math.max(1, chars / 4);
+        return Math.max(1, chars / dev.pointsman.gateway.routing.RequestProfile.charsPerToken());
     }
 }

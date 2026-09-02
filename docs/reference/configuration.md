@@ -140,6 +140,13 @@ Semantic routing: the cosine floor a prompt must clear against a group's descrip
 
 - `POINTSMAN_ROUTING_SEMANTIC_THRESHOLD` - defaults to `0.75`.
 
+Smart routing's two lines, for blank-model requests when smart routing is on. Each line is a token coordinate OR a message coordinate: at or above either, the request routes to that tier. Quality outranks balanced, images always route quality, and a system prompt alone reaches balanced. Below both lines is the cost tier. Tokens here are the chars-per-token estimate (POINTSMAN_ESTIMATE_CHARS_PER_TOKEN), not provider counts. The balanced line must not sit above the quality line; the boot refuses that. These were compiled-in constants with a rationale but no measurement behind them until 2026-09-02; the defaults are unchanged.
+
+- `POINTSMAN_ROUTING_SMART_QUALITY_TOKEN_THRESHOLD` - defaults to `2000`.
+- `POINTSMAN_ROUTING_SMART_QUALITY_MESSAGE_THRESHOLD` - defaults to `6`.
+- `POINTSMAN_ROUTING_SMART_BALANCED_TOKEN_THRESHOLD` - defaults to `500`.
+- `POINTSMAN_ROUTING_SMART_BALANCED_MESSAGE_THRESHOLD` - defaults to `3`.
+
 latency-based routing spreads traffic across everything within this multiple of the fastest arm. Raise to spread more, lower to be stricter.
 
 - `POINTSMAN_ROUTING_LATENCY_BUFFER_MULTIPLIER` - defaults to `1.5`.
@@ -299,6 +306,10 @@ PII detection engine: the built-in regex, or a Presidio service you run. Presidi
 The RPM/TPM window algorithm. Budget is always fixed-window.
 
 - `POINTSMAN_RATELIMIT_STRATEGY` - defaults to `token-bucket`.
+
+The chars-per-token divisor behind every character-based token estimate: the routing profile, TPM admission's prompt count and its tool-definition twin, the bandit's prompt-length feature, and the charge for a stream that ended without usage. ONE number on purpose: the admission ruling needs the message count and the tool count wrong in the same direction. Raising it shrinks every estimate (fewer up-front refusals, more over-admission); lowering it inflates them. Reservations reconcile against the provider's real usage at the exit, so this decides admission, never billing. The hosted embedder's window guard keeps its own divisor: that bounds the embedding provider's tokenizer, a different thing. Was a literal / 4 in four places until 2026-09-02.
+
+- `POINTSMAN_ESTIMATE_CHARS_PER_TOKEN` - defaults to `4`.
 
 What TPM admission reserves for output size when the caller sends no max_tokens - AND the max_tokens the gateway sends to Anthropic in that case, because Anthropic requires one and what is allowed must be what was reserved (it was 4096 sent against 512 reserved, an eightfold over-admission, until 2026-09-02). Over-estimating is the safe direction for an admission gate: the reservation is corrected to true usage at the exit. Callers who want a smaller reservation send max_tokens.
 
