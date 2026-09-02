@@ -171,10 +171,10 @@ public class IdentityAdminService {
         java.math.BigDecimal budget = limitRules
                 .findById(dev.pointsman.gateway.core.store.Derivation.limitRuleId("key", "budget", old.getId()))
                 .map(e -> e.toDomain().budget()).orElse(null);
-        ruleWriter.projectKeyLimits(fresh.getId(), fresh.getScopeId(), fresh.getAppId(),
+        ruleWriter.projectKeyLimits(fresh.getId(), fresh.getAppId(),
                 fresh.getOrgId(), rpm, tpm, budget);
         // the rotated key inherits the old key's allow-list; its policy row follows it
-        ruleWriter.projectKeyAllow(fresh.getId(), fresh.getScopeId(), fresh.getAppId(),
+        ruleWriter.projectKeyAllow(fresh.getId(), fresh.getAppId(),
                 fresh.getOrgId(), fresh.getAllowedModels());
         reloadPolicyAfterCommit();
     }
@@ -661,6 +661,19 @@ public class IdentityAdminService {
             if (!home.contains(dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId))) {
                 throw AdminException.notFound("unknown scope " + spec.scopeId());
             }
+            // A key issued under an app homes INSIDE that app's group. Its chain position says
+            // app X; a tree home under group Y would contradict it, and it would put the app
+            // mirror - where the key's OWN limits attach (CoreProjector.projectKeyLimits) - off
+            // the stored path, so a flag-on request would never meet them. The org check above
+            // answers 404 to confirm nothing about other tenants; this one is inside the caller's
+            // own tenant, so it says why.
+            if (appId != null
+                    && !home.contains(dev.pointsman.gateway.core.store.Derivation.appScopeId(appId))) {
+                throw AdminException.badRequest("a key issued under an app homes inside that app's "
+                        + "group: scope " + spec.scopeId() + " is not under the app's scope, so the "
+                        + "key's chain position and its tree home would contradict each other - home "
+                        + "it under the app, or issue it through the organization door");
+            }
         }
 
         ApiKeyFactory.GeneratedKey gen = keyFactory.newKey();
@@ -682,9 +695,9 @@ public class IdentityAdminService {
         key.setDefaultModel(spec.defaultModel());
         key.setExpiresAt(spec.expiresAt());
         apiKeys.save(key);
-        ruleWriter.projectKeyLimits(key.getId(), key.getScopeId(), key.getAppId(), key.getOrgId(),
+        ruleWriter.projectKeyLimits(key.getId(), key.getAppId(), key.getOrgId(),
                 o.rpm(), o.tpm(), o.budget());
-        ruleWriter.projectKeyAllow(key.getId(), key.getScopeId(), key.getAppId(), key.getOrgId(),
+        ruleWriter.projectKeyAllow(key.getId(), key.getAppId(), key.getOrgId(),
                 key.getAllowedModels());
         reloadPolicyAfterCommit();
         reloadRulesAfterCommit();
@@ -867,7 +880,7 @@ public class IdentityAdminService {
         limitWriteGuard.requireStoreToWrite(l);
         limitClamp.clamp("key", l, key.getUserId(), key.getAppId(), key.getOrgId());   // ceiling: user? -> app? -> org -> global
         key.setConcurrencyLimit(l.concurrency());
-        ruleWriter.projectKeyLimits(keyId, key.getScopeId(), key.getAppId(), key.getOrgId(),
+        ruleWriter.projectKeyLimits(keyId, key.getAppId(), key.getOrgId(),
                 l.rpm(), l.tpm(), l.budget());
         reloadRulesAfterCommit();
         apiKeys.save(key);
@@ -953,7 +966,7 @@ public class IdentityAdminService {
                 key.setAllowPolicy(kind);
                 key.setAllowedModels(stored);
                 apiKeys.save(key);
-                ruleWriter.projectKeyAllow(key.getId(), key.getScopeId(), key.getAppId(),
+                ruleWriter.projectKeyAllow(key.getId(), key.getAppId(),
                         key.getOrgId(), stored);
                 reloadPolicyAfterCommit();
                 invalidateAfterCommit(List.of(key.getKeyHash()));

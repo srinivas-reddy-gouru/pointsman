@@ -129,10 +129,13 @@ class FlywayValidateBootTest {
                 "43",   // V43 per-member TPM ceiling (Arc G phase 4: provider_credentials.tpm_limit
                         //     plus providers.credential_tpm_limit for the composed primary - a
                         //     number, not a vocabulary; null means infinite headroom)
-                "44"    // V44 usage_events.provider_credential_id (Arc G phase 4: which OUTBOUND
+                "44",   // V44 usage_events.provider_credential_id (Arc G phase 4: which OUTBOUND
                         //     key paid. Named in full - api_key_id on this same row is the INBOUND
                         //     one. Nullable, never backfilled, not an FK: a ledger row keeps
                         //     naming the key that paid after that key is deleted)
+                "45"    // V45 a key's own rows follow the key: limit rules and the allow-list row
+                        //     re-homed from an authored deep home to the chain mirror, which is on
+                        //     both walked paths by construction (the key door's admission rule)
         );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.

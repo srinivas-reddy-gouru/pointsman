@@ -245,6 +245,54 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
                 .isEqualTo("rpm:group");
     }
 
+    /**
+     * THE TWO CATEGORIES, PINNED APART. A key OWNS its limit: attached at its chain mirror, it
+     * is found on the derived path (flag off) and on the stored deep path (flag on) alike. A key
+     * INHERITS a rule authored at its home: found on the deep path only - that difference is the
+     * flag's actual job, and moving the owned rule must not quietly change it.
+     */
+    @Test
+    @DisplayName("OWNED FOLLOWS THE KEY, INHERITED FOLLOWS THE HOME: the mirror rule binds on both paths, the team rule on the stored one")
+    void ownedLimitsFollowTheKeyAndInheritedRulesFollowTheHome() {
+        UUID deepScope = UUID.randomUUID();
+        ScopePath derivedPath = new ScopePath(List.of(
+                new dev.pointsman.gateway.core.scope.ScopeRef(orgScope,
+                        dev.pointsman.gateway.core.scope.ScopeRef.Kind.TENANT),
+                new dev.pointsman.gateway.core.scope.ScopeRef(Derivation.rootScopeId(),
+                        dev.pointsman.gateway.core.scope.ScopeRef.Kind.PLATFORM)));
+        ScopePath storedPath = new ScopePath(List.of(
+                new dev.pointsman.gateway.core.scope.ScopeRef(deepScope,
+                        dev.pointsman.gateway.core.scope.ScopeRef.Kind.GROUP),
+                new dev.pointsman.gateway.core.scope.ScopeRef(orgScope,
+                        dev.pointsman.gateway.core.scope.ScopeRef.Kind.TENANT),
+                new dev.pointsman.gateway.core.scope.ScopeRef(Derivation.rootScopeId(),
+                        dev.pointsman.gateway.core.scope.ScopeRef.Kind.PLATFORM)));
+        LimitRule ownedAtMirror = new LimitRule(Derivation.limitRuleId("key", "rpm", keyId), orgScope,
+                Map.of(LimitAttribute.CREDENTIAL, keyId.toString()), List.of(LimitAttribute.CREDENTIAL),
+                LimitAmount.REQUESTS, new BigDecimal("2"),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.BLOCK, LimitAttribute.CREDENTIAL, null);
+        LimitRule inheritedAtHome = new LimitRule(UUID.randomUUID(), deepScope, Map.of(), List.of(),
+                LimitAmount.REQUESTS, new BigDecimal("50"),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.BLOCK, LimitAttribute.SCOPE, null);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(ownedAtMirror));
+        when(snapshot.rulesAt(deepScope)).thenReturn(List.of(inheritedAtHome));
+        Map<LimitAttribute, String> attrs = Map.of(LimitAttribute.CREDENTIAL, keyId.toString());
+
+        List<dev.pointsman.gateway.core.limit.LimitCounter> onDerived =
+                dev.pointsman.gateway.core.limit.LimitResolver.resolve(derivedPath, attrs, snapshot::rulesAt);
+        List<dev.pointsman.gateway.core.limit.LimitCounter> onStored =
+                dev.pointsman.gateway.core.limit.LimitResolver.resolve(storedPath, attrs, snapshot::rulesAt);
+
+        assertThat(onDerived).extracting(c -> c.ruleScopeId())
+                .as("flag off: the key's own limit is on the walk; the team's rule is not")
+                .containsExactly(orgScope);
+        assertThat(onStored).extracting(c -> c.ruleScopeId())
+                .as("flag on: both - the owned limit still, and the inherited rule now")
+                .containsExactlyInAnyOrder(orgScope, deepScope);
+    }
+
     private LimitRule orgRule(String kind, LimitAmount amount, String budget) {
         return new LimitRule(Derivation.limitRuleId("org", kind, orgId), orgScope,
                 Map.of(), List.of(), amount, new BigDecimal(budget),

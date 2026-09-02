@@ -692,6 +692,57 @@ class IdentityAdminServiceTest {
                 .isEqualTo(deep.id());
     }
 
+    /**
+     * M-A-KEYS-OWN-LIMIT-FOLLOWS-THE-KEY. A key's own limits are facts about the key, not about
+     * a place. They attached at the key's STORED HOME, and under the shipped default the walked
+     * path derives from the chain and never visits an authored home - so a deep-homed key's own
+     * rate limit enforced NOWHERE while both read surfaces said it applied (four readings on
+     * file). The rule attaches at the DERIVED chain mirror instead, which is an ancestor of any
+     * home the key door admits and therefore on both paths by construction. RED before the fix:
+     * the rule sat at the deep scope.
+     */
+    @Test
+    void aDeepHomedKeysOwnLimitAttachesAtItsChainMirror() {
+        Organization org = admin.createOrganization("own-limit-org", LimitSpec.NONE);
+        var deep = authoredScopeUnder(org.getId(), "deep-team");
+
+        IssuedKey issued = admin.issueKey(new KeySpec(null, null, null, org.getId(),
+                new LimitSpec(2, null, null, null, null), List.of("m-a"), null, null,
+                KeyKind.SERVICE, null, deep.id()));
+
+        UUID mirror = dev.pointsman.gateway.core.store.Derivation.credentialScopeId(null, org.getId());
+        assertThat(apiKeys.findById(issued.key().getId()).orElseThrow().getScopeId())
+                .as("the key still HOMES at the deep scope - what it inherits is unchanged")
+                .isEqualTo(deep.id());
+        assertThat(limitRules.findById(dev.pointsman.gateway.core.store.Derivation
+                        .limitRuleId("key", "rpm", issued.key().getId())).orElseThrow().toDomain().scopeId())
+                .as("its OWN limit sits at the chain mirror, on the derived path and the stored path both")
+                .isEqualTo(mirror);
+        assertThat(policyValues.findById(dev.pointsman.gateway.core.store.Derivation
+                        .allowPolicyCredentialRowId(issued.key().getId())).orElseThrow().toDomain().scopeId())
+                .as("its OWN allow-list row follows it for the same reason")
+                .isEqualTo(mirror);
+    }
+
+    /**
+     * M-AN-APP-KEY-HOMES-INSIDE-ITS-APP. The reason the mirror is an ancestor of every admitted
+     * home has to be true of what the door admits, not of what happens to be in the tree today.
+     * The org door already requires the home inside the org's subtree; an app-door key whose
+     * home lies under a DIFFERENT group would have an app mirror off its stored path - and would
+     * also be a key whose chain position and tree home contradict each other. Refused by name.
+     */
+    @Test
+    void anAppDoorKeyCannotHomeOutsideItsAppsGroup() {
+        Organization org = admin.createOrganization("app-home-org", LimitSpec.NONE);
+        App app = admin.createApp(org.getId(), "web", LimitSpec.NONE);
+        var elsewhere = authoredScopeUnder(org.getId(), "other-team");
+
+        assertThatThrownBy(() -> admin.issueKey(new KeySpec(null, null, app.getId(), org.getId(),
+                null, null, null, null, KeyKind.SERVICE, null, elsewhere.id())))
+                .isInstanceOf(dev.pointsman.gateway.tenancy.AdminException.class)
+                .hasMessageContaining("homes inside");
+    }
+
     @Test
     void absentScopeKeepsTheDerivedChainMirror() {
         Organization org = admin.createOrganization("mirror-org", LimitSpec.NONE);

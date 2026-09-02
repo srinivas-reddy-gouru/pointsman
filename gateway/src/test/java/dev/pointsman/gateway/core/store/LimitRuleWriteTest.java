@@ -114,7 +114,7 @@ class LimitRuleWriteTest {
                 .isEqualTo(Map.of(LimitAttribute.PRINCIPAL, USER.toString()));
         assertThat(userRule.countBy()).containsExactly(LimitAttribute.PRINCIPAL);
 
-        writer.projectKeyLimits(KEY, Derivation.appScopeId(APP), APP, ORG,
+        writer.projectKeyLimits(KEY, APP, ORG,
                 5, null, new BigDecimal("10"));
         List<LimitRule> keyRules = rulesAt(Derivation.appScopeId(APP)).stream()
                 .filter(r -> !r.appliesWhen().isEmpty()).toList();

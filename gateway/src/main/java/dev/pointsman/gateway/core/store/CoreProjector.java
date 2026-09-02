@@ -196,12 +196,32 @@ public class CoreProjector {
                 rpm, tpm, budget, budgetWindow);
     }
 
-    /** A key's rules attach at the key's own scope (V26; recomputed where the column is null),
-     *  pinning and counting the credential. Keys carry no budget_window column - MONTHLY. */
-    public void projectKeyLimits(UUID keyId, UUID scopeId, UUID appId, UUID orgId,
+    /**
+     * A KEY'S OWN LIMITS FOLLOW THE KEY, NOT ITS HOME. They attach at the key's DERIVED chain
+     * mirror ({@link Derivation#credentialScopeId}: the app's group, else the org's tenant, else
+     * the root), pinning and counting the credential. Keys carry no budget_window column - MONTHLY.
+     *
+     * <p>WHY THE MIRROR AND NOT THE STORED HOME. Where a key is homed decides which INHERITED
+     * rules reach it; its own limit is a fact about the key and must reach it wherever the walk
+     * comes from. Under the shipped default the walked path derives from the chain and never
+     * visits an authored home, so a rule attached at a deep home was resolved by nothing: a
+     * deep-homed key's own rate limit enforced NOWHERE while both read surfaces said it applied
+     * (the four readings are in the findings file). The mirror is on the derived path by
+     * definition, and it is on the STORED path because of what the key door ADMITS, not because
+     * both paths happen to include it today: the org door requires a home inside the org's
+     * subtree (so the tenant scope is an ancestor), and the app door requires a home inside the
+     * app's group (so the app scope is). That admission rule is the reason this is a fix and not
+     * a coincidence, and it is pinned beside this method's own pin.
+     *
+     * <p>V31 wrote pre-existing rows at {@code COALESCE(scope_id, derived)}; V26 had backfilled
+     * scope_id AS the derivation, so every pre-existing row already sits where this writes. The
+     * rows that did not - keys issued through the key door with an explicit deep home - are
+     * re-homed by V45, one derivation in SQL, and there was exactly one in the development
+     * database when this landed.
+     */
+    public void projectKeyLimits(UUID keyId, UUID appId, UUID orgId,
                                  Integer rpm, Integer tpm, java.math.BigDecimal budget) {
-        UUID scope = scopeId != null ? scopeId
-                : Derivation.credentialScopeId(appId, orgId);
+        UUID scope = Derivation.credentialScopeId(appId, orgId);
         projectLimitLevel("key", keyId, scope,
                 "{\"credential\":\"" + keyId + "\"}", "[\"credential\"]", "CREDENTIAL",
                 rpm, tpm, budget, null);
@@ -234,13 +254,14 @@ public class CoreProjector {
                 id, scopeId, PolicyValueEntity.writeValue(new java.util.TreeSet<>(allowedModels)));
     }
 
-    /** A key's allow-list becomes a CREDENTIAL row at the key's own scope (V26; recomputed
-     *  where the column is null - the projectKeyLimits fallback). */
-    public void projectKeyAllow(UUID keyId, UUID scopeId, UUID appId, UUID orgId,
+    /** A key's allow-list becomes a CREDENTIAL row at the key's DERIVED chain mirror - the same
+     *  ruling as {@link #projectKeyLimits}, for the same reason: the row is about the key, and
+     *  the shadow and the tree-side composition look for it along whichever path is walked. */
+    public void projectKeyAllow(UUID keyId, UUID appId, UUID orgId,
                                 java.util.List<String> allowedModels) {
         UUID id = Derivation.allowPolicyCredentialRowId(keyId);
         jdbc.update("delete from policy_value where id = ?", id);
-        UUID scope = scopeId != null ? scopeId : Derivation.credentialScopeId(appId, orgId);
+        UUID scope = Derivation.credentialScopeId(appId, orgId);
         if (allowedModels == null || allowedModels.isEmpty() || !scopeExists(scope)) {
             return;
         }
