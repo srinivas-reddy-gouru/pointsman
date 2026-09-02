@@ -110,7 +110,9 @@ public class HealthFilter implements RouteFilter {
 
     /** True when the provider's breaker is OPEN / FORCED_OPEN; HALF_OPEN passes so recovery can be tried. */
     private boolean isBreakerOpen(String providerName) {
-        CircuitBreaker.State state = cbRegistry.circuitBreaker(providerName).getState();
+        // Through the one derivation: this filter looks FIRST on every request, and a by-name
+        // lookup created a row-backed breaker without the recording rule (ProviderBreakers).
+        CircuitBreaker.State state = ProviderBreakers.forProvider(cbRegistry, providerName).getState();
         return state == CircuitBreaker.State.OPEN || state == CircuitBreaker.State.FORCED_OPEN;
     }
 }

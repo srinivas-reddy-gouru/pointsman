@@ -1206,9 +1206,7 @@ public class ModelRouter {
      * billing exhaustion toward opening (see BreakerRecordingConfig.retryableOnly).
      */
     private CircuitBreaker breakerFor(String providerName) {
-        return cbRegistry.circuitBreaker(providerName, () ->
-                dev.pointsman.gateway.routing.BreakerRecordingConfig.retryableOnly(
-                        cbRegistry.getDefaultConfig()));
+        return ProviderBreakers.forProvider(cbRegistry, providerName);
     }
 
     private ChatCompletionResponse resilientComplete(LlmProvider provider,

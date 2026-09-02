@@ -147,6 +147,32 @@ class ProviderCredentialCooldownTest {
                 .containsExactly(OPENAI);
     }
 
+    /**
+     * M-THE-FILTERS-FIRST-LOOK-MUST-NOT-CREATE-A-BREAKER-WITHOUT-THE-RULE. The fourth instance of
+     * the configs.default shape, found live the day after the recording fix shipped: the health
+     * filter and the ladder look a provider's breaker up BY NAME, and a by-name lookup on a
+     * registry CREATES the breaker with the registry default when none exists. For a row-backed
+     * provider that lookup runs before the router's first call, so the router's creation-with-
+     * predicate found an existing breaker and was ignored - the predicate never attached, and a
+     * pool of one that always answered 429 opened its breaker on the fifth recorded call exactly
+     * as before the fix. Whoever looks first must create with the rule.
+     */
+    @Test
+    void M_THE_FILTERS_FIRST_LOOK_MUST_NOT_CREATE_A_BREAKER_WITHOUT_THE_RULE() {
+        RegistrySnapshot snapshot = twoKeySnapshot();
+        io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry fresh =
+                io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry.ofDefaults();
+
+        // The filter looks first, as it does on every request.
+        new HealthFilter(fresh, cooldown, pool(snapshot)).apply(List.of(DEEPSEEK, OPENAI), context());
+
+        io.github.resilience4j.circuitbreaker.CircuitBreaker created = fresh.circuitBreaker("deepseek");
+        assertThat(created.getCircuitBreakerConfig().getRecordExceptionPredicate()
+                .test(new RateLimitException("deepseek", "deepseek-chat", null)))
+                .as("the breaker the filter's look created must already carry the recording rule")
+                .isFalse();
+    }
+
     private static io.github.resilience4j.circuitbreaker.CircuitBreakerConfig smallWindow() {
         return io.github.resilience4j.circuitbreaker.CircuitBreakerConfig.custom()
                 .slidingWindowSize(5).minimumNumberOfCalls(5).failureRateThreshold(50f).build();

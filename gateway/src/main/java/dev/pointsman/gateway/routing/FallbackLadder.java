@@ -451,7 +451,9 @@ public class FallbackLadder {
     // ── health (strict per hop — the ladder IS the availability mechanism) ─────
 
     private boolean healthy(RouteCandidate candidate) {
-        CircuitBreaker.State s = cbRegistry.circuitBreaker(candidate.providerName()).getState();
+        // Through the one derivation: a by-name lookup here CREATED the breaker without the
+        // recording rule whenever the ladder looked before the router (ProviderBreakers).
+        CircuitBreaker.State s = ProviderBreakers.forProvider(cbRegistry, candidate.providerName()).getState();
         if (s == CircuitBreaker.State.OPEN || s == CircuitBreaker.State.FORCED_OPEN) {
             return false;   // breaker stays per-PROVIDER (5xx)
         }
