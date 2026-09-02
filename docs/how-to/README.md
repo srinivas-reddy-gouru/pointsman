@@ -10,6 +10,9 @@ alone and was wrong twice, and running it is what found both.
 
 - [Add a provider and a model](add-a-provider-and-a-model.md) - any OpenAI-compatible vendor as
   a database row: create disabled, probe, enable, prove a request landed there.
+- [Add a second key to a provider, and rotate one](add-a-second-provider-key.md) - a sibling
+  credential, the ledger proof of which key paid, a rotation with a stream in flight, a per-key
+  ceiling, and every refusal the door makes.
 - [Build a team hierarchy](build-a-team-hierarchy.md) - an authored team scope, a correctly
   caged team admin, a key homed at the team, and a budget whose binding the server names.
 - [Issue a key and give it a budget](issue-keys-and-set-budgets.md) - the admin login dance, an

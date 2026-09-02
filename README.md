@@ -216,9 +216,9 @@ noted in the [changelog](docs/CHANGELOG.md).
 
 - [The tutorial](docs/tutorial/) - a guided quarter hour from nothing to a routed request,
   when the five minutes above went too fast.
-- [How-to guides](docs/how-to/) - you know the task: add a provider, issue a key with a
-  budget, split traffic, turn on the learning, write a guardrail, tune the cache, diagnose a
-  request. Every command in them was run.
+- [How-to guides](docs/how-to/) - you know the task: add a provider, give it a second key,
+  issue a key with a budget, split traffic, turn on the learning, write a guardrail, tune the
+  cache, diagnose a request. Every command in them was run.
 - [Reference](docs/reference/) - you know the setting: every configuration key with its
   default, every response header with the condition it appears under.
 - [Explanation](docs/explanation/) - you want to trust it before using it: how the router

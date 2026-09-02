@@ -4,9 +4,9 @@ Four kinds of page, split by the question you arrived with:
 
 - **[Tutorial](tutorial/)** - "show me": a guided quarter hour from nothing to a routed
   request, with what you should see at every step.
-- **[How-to guides](how-to/)** - "I know what I want": add a provider, issue a key with a
-  budget, split traffic, turn on outcome learning, write a guardrail, tune the cache,
-  diagnose a request. Every command in them was run against a live gateway.
+- **[How-to guides](how-to/)** - "I know what I want": add a provider, give it a second key,
+  issue a key with a budget, split traffic, turn on outcome learning, write a guardrail, tune
+  the cache, diagnose a request. Every command in them was run against a live gateway.
 - **[Reference](reference/)** - "what is the setting and its default": the configuration
   reference (generated from the file you actually edit, guarded by a test) and every response
   header with the condition it appears under.
