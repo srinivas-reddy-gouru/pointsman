@@ -62,7 +62,14 @@ public class CooldownCache {
     /** Shared with every other counter-store consumer: the breaker is about the STORE's
      *  health, not about one caller's luck with it. */
     private final dev.pointsman.gateway.redis.RedisBreaker breaker;
+    /** The shipped ceiling on an honoured Retry-After: five minutes. OpenAI's own reset headers
+     *  say things like {@code 6m0s}; past that a key is effectively down for the window and a
+     *  probe every five minutes costs one request. */
+    static final long DEFAULT_MAX_SECONDS = 300;
     private final int cooldownSeconds;
+    /** The longest wait a provider's own Retry-After is honoured for; above it the ceiling
+     *  applies and the log says so. A provider asking for six hours is not getting six hours. */
+    private final long cooldownMaxSeconds;
     private final long cooldownJitterMs;   // NEW-2 (b): spread the local-fallback re-probe window
     private final java.time.Clock clock;
 
@@ -92,11 +99,19 @@ public class CooldownCache {
     public CooldownCache(Optional<StringRedisTemplate> redis, int cooldownSeconds,
                          long cooldownJitterMs, java.time.Clock clock,
                          dev.pointsman.gateway.redis.RedisBreaker breaker) {
-        this.breaker          = breaker;
-        this.redis            = redis.orElse(null);
-        this.cooldownSeconds  = cooldownSeconds;
-        this.cooldownJitterMs = cooldownJitterMs;
-        this.clock            = clock;
+        this(redis, cooldownSeconds, DEFAULT_MAX_SECONDS, cooldownJitterMs, clock, breaker);
+    }
+
+    /** Test seam with an explicit ceiling, for tests that are about honouring Retry-After. */
+    public CooldownCache(Optional<StringRedisTemplate> redis, int cooldownSeconds,
+                         long cooldownMaxSeconds, long cooldownJitterMs, java.time.Clock clock,
+                         dev.pointsman.gateway.redis.RedisBreaker breaker) {
+        this.breaker           = breaker;
+        this.redis             = redis.orElse(null);
+        this.cooldownSeconds   = cooldownSeconds;
+        this.cooldownMaxSeconds = cooldownMaxSeconds;
+        this.cooldownJitterMs  = cooldownJitterMs;
+        this.clock             = clock;
     }
 
     /**
@@ -124,9 +139,11 @@ public class CooldownCache {
                     org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory> counterFactory,
             @Value("${pointsman.routing.cooldown-seconds:5}") int cooldownSeconds,
             @Value("${pointsman.routing.cooldown-jitter-ms:2000}") long cooldownJitterMs,
+            @Value("${pointsman.routing.cooldown-max-seconds:300}") long cooldownMaxSeconds,
             java.time.Clock clock,
             dev.pointsman.gateway.redis.RedisBreaker breaker) {
         this.cooldownSeconds  = cooldownSeconds;
+        this.cooldownMaxSeconds = cooldownMaxSeconds;
         this.cooldownJitterMs = cooldownJitterMs;
         this.clock            = clock;
         this.breaker          = breaker;
@@ -154,14 +171,42 @@ public class CooldownCache {
      * deployment cools, never its provider siblings (REQ-S7-03).
      */
     public void cooldown(String deploymentId) {
+        cooldown(deploymentId, null);
+    }
+
+    /**
+     * The same write, waiting THE AMOUNT THE PROVIDER ASKED FOR when it said one.
+     *
+     * <p>{@code providerAsked} is the parsed Retry-After (or reset) hint from the 429, verbatim.
+     * Null - the provider said nothing usable - applies the configured default, exactly as
+     * before: this adds information where information exists and never replaces the fallback.
+     * A hint above {@code pointsman.routing.cooldown-max-seconds} is clamped to the ceiling and
+     * the log says both numbers, so a persistent 429 loop is never a mystery about why the
+     * gateway probed sooner than the provider asked. A hint under one second rounds up to one:
+     * a sub-second cooldown is a probe on the next request, which is what "no cooldown" means.
+     */
+    public void cooldown(String deploymentId, Duration providerAsked) {
+        long seconds = cooldownSeconds;
+        String basis = "default";
+        if (providerAsked != null && !providerAsked.isNegative() && !providerAsked.isZero()) {
+            long asked = Math.max(1L, (providerAsked.toMillis() + 999) / 1000);   // ceil to seconds
+            if (asked > cooldownMaxSeconds) {
+                seconds = cooldownMaxSeconds;
+                basis = "provider asked " + asked + "s, clamped to the " + cooldownMaxSeconds
+                        + "s ceiling (pointsman.routing.cooldown-max-seconds)";
+            } else {
+                seconds = asked;
+                basis = "provider asked " + asked + "s";
+            }
+        }
         if (redis != null) {
             try {
+                final long ttl = seconds;
                 breaker.call("cooldown-set", () -> {
-                    redis.opsForValue().set(
-                            KEY_PREFIX + deploymentId, "1", Duration.ofSeconds(cooldownSeconds));
+                    redis.opsForValue().set(KEY_PREFIX + deploymentId, "1", Duration.ofSeconds(ttl));
                     return null;
                 });
-                log.info("[cooldown] {} → cooling for {}s (Redis)", deploymentId, cooldownSeconds);
+                log.info("[cooldown] {} -> cooling for {}s ({}, Redis)", deploymentId, seconds, basis);
                 return;
             } catch (Exception ex) {
                 log.warn("[cooldown] Redis write failed for '{}', falling back to local: {}",
@@ -173,11 +218,11 @@ public class CooldownCache {
         // when Redis is already stressed. Jitter is local-only; the Redis path is the shared coordinator.
         // Cap the jitter at the cooldown window itself: a 0s cooldown stays instant, and the spread never
         // pushes recovery beyond one extra base window.
-        long jitterCeil = Math.min(cooldownJitterMs, cooldownSeconds * 1000L);
+        long jitterCeil = Math.min(cooldownJitterMs, seconds * 1000L);
         long jitterMs = jitterCeil <= 0 ? 0
                 : java.util.concurrent.ThreadLocalRandom.current().nextLong(jitterCeil + 1);
-        localExpiry.put(deploymentId, clock.instant().plusSeconds(cooldownSeconds).plusMillis(jitterMs));
-        log.info("[cooldown] {} → cooling for {}s (+{}ms jitter, local)", deploymentId, cooldownSeconds, jitterMs);
+        localExpiry.put(deploymentId, clock.instant().plusSeconds(seconds).plusMillis(jitterMs));
+        log.info("[cooldown] {} -> cooling for {}s ({}, +{}ms jitter, local)", deploymentId, seconds, basis, jitterMs);
     }
 
     /** Test seam: clears all LOCAL cooldowns (tests run Redis-off, so this is total there).

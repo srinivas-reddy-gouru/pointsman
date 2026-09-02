@@ -483,4 +483,44 @@ class GenericExceptionStrategyTest {
                 status, status.getReasonPhrase(),
                 HttpHeaders.EMPTY, body.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
     }
+
+    // -- the provider's ask rides the 429 -------------------------------------------------------
+
+    /** Through the HttpStatusCodeException path (what UpstreamRateLimitCapture produces), the
+     *  Retry-After header becomes the exception's wait hint. */
+    @Test
+    void a429WithRetryAfterCarriesTheProvidersAsk() {
+        org.springframework.http.HttpHeaders headers = new org.springframework.http.HttpHeaders();
+        headers.add("Retry-After", "20");
+        HttpClientErrorException limited = HttpClientErrorException.create(
+                org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "Too Many Requests", headers,
+                "{\"error\":{\"message\":\"Rate limit reached for gpt-4o-mini\"}}"
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(strategy.map(PROVIDER, MODEL, limited))
+                .isInstanceOfSatisfying(dev.pointsman.gateway.exception.RateLimitException.class,
+                        ex -> assertThat(ex.retryAfter()).isEqualTo(java.time.Duration.ofSeconds(20)));
+    }
+
+    /** From the message path (no headers survived) the hint is null: the default applies. */
+    @Test
+    void a429FromTheMessagePathHasNoAsk() {
+        RuntimeException fromMessage = new RuntimeException(
+                "429 - {\"error\":{\"message\":\"Rate limit reached\"}}");
+        assertThat(strategy.map(PROVIDER, MODEL, fromMessage))
+                .isInstanceOfSatisfying(dev.pointsman.gateway.exception.RateLimitException.class,
+                        ex -> assertThat(ex.retryAfter()).isNull());
+    }
+
+    /** Two more 429 bodies that are ACCOUNT conditions, not contention: Kimi's quota type and
+     *  Anthropic's monthly spend cap (which sends no retry-after by design). */
+    @Test
+    void quotaShaped429sAreBillingNotRateLimits() {
+        assertThat(strategy.map(PROVIDER, MODEL, new RuntimeException(
+                "429 - {\"error\":{\"type\":\"exceeded_current_quota_error\",\"message\":\"insufficient\"}}")))
+                .isInstanceOf(dev.pointsman.gateway.exception.ProviderBillingException.class);
+        assertThat(strategy.map(PROVIDER, MODEL, new RuntimeException(
+                "429 - {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"You have reached your API usage limits\",\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}}")))
+                .isInstanceOf(dev.pointsman.gateway.exception.ProviderBillingException.class);
+    }
 }

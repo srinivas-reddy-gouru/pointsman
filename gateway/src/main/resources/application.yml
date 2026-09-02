@@ -633,6 +633,22 @@ resilience4j:
         sliding-window-size: 10
         automatic-transition-from-open-to-half-open-enabled: true
   retry:
+    # THE DEFAULT CONFIG EXISTS FOR THE ROW-BACKED PROVIDERS, exactly as the breaker's does above.
+    # Only the three code-backed vendors are named below; a provider onboarded as a registry row
+    # gets a dynamically created Retry, which inherits THIS config - and used to inherit the
+    # library default: three attempts at EVERY exception, so a 429 was retried twice more on the
+    # same key before the cooldown was written, and a caller's own 400 was retried too. Observed
+    # live: three consecutive 429s per request on one member. The named vendors retry only
+    # connection faults; the default now says the same thing.
+    configs:
+      default:
+        max-attempts: 2
+        wait-duration: 500ms
+        exponential-backoff-multiplier: 2
+        retry-exceptions:
+          - java.io.IOException
+          - java.util.concurrent.TimeoutException
+          - org.springframework.web.reactive.function.client.WebClientRequestException
     instances:
       openai:
         max-attempts: 2

@@ -1,5 +1,7 @@
 package dev.pointsman.gateway.routing;
 
+import dev.pointsman.gateway.exception.RateLimitException;
+
 import dev.pointsman.gateway.api.dto.ChatCompletionRequest;
 import dev.pointsman.gateway.api.dto.ChatMessage;
 import dev.pointsman.gateway.registry.RegistrySnapshot;
@@ -88,6 +90,75 @@ class ProviderCredentialCooldownTest {
         // ...and the deployment is still a candidate.
         assertThat(filterOver(snapshot).apply(List.of(DEEPSEEK, OPENAI), context()))
                 .contains(DEEPSEEK);
+    }
+
+    /**
+     * M-A-429-ON-ONE-CREDENTIAL-MUST-NOT-EXCLUDE-A-SIBLING. The founding claim of pools, checked
+     * at the door nobody checked: the PROVIDER breaker. Arc G re-keyed the cooldown to the member
+     * and changed both its readers, but the breaker still recorded a 429 as a failure, so one
+     * always-429 key opened the whole provider on its fifth recorded call and the healthy sibling
+     * sat idle for ten seconds - observed live, the exact failure the arc was built to remove.
+     *
+     * <p>The breaker here is built exactly as {@code ModelRouter.breakerFor} builds a row-backed
+     * one (the default config through {@code retryableOnly}), so the test fails before the fix.
+     */
+    @Test
+    void M_A_429_ON_ONE_CREDENTIAL_MUST_NOT_EXCLUDE_A_SIBLING() {
+        RegistrySnapshot snapshot = twoKeySnapshot();
+        ProviderCredentialPool pool = pool(snapshot);
+        io.github.resilience4j.circuitbreaker.CircuitBreaker breaker = breakers.circuitBreaker(
+                "deepseek", BreakerRecordingConfig.retryableOnly(smallWindow()));
+
+        // Five 429s on the PRIMARY key, each cooling that member, as the router would.
+        for (int i = 0; i < 5; i++) {
+            recordFailure(breaker, new RateLimitException("deepseek", "deepseek-chat", null));
+        }
+        pool.cooldown(DEEPSEEK.id(), memberOf(snapshot, "deepseek", PRIMARY));
+
+        assertThat(breaker.getState())
+                .as("a rate limit is the key's condition, never the provider's health")
+                .isEqualTo(io.github.resilience4j.circuitbreaker.CircuitBreaker.State.CLOSED);
+        assertThat(pool.select(DEEPSEEK, 1))
+                .hasValueSatisfying(m -> assertThat(m.id()).isEqualTo(SECOND));
+        assertThat(filterOver(snapshot).apply(List.of(DEEPSEEK, OPENAI), context()))
+                .contains(DEEPSEEK);
+    }
+
+    /**
+     * M-A-GENUINE-OUTAGE-STILL-OPENS-THE-BREAKER. The inverse, and where the fix above would most
+     * easily go wrong: it would be easy to keep the sibling by weakening the breaker generally.
+     * Five upstream 5xx on a provider with two perfectly live keys must still open its breaker
+     * and remove the deployment - the breaker exists for down, and both keys are down together.
+     */
+    @Test
+    void M_A_GENUINE_OUTAGE_STILL_OPENS_THE_BREAKER() {
+        RegistrySnapshot snapshot = twoKeySnapshot();
+        io.github.resilience4j.circuitbreaker.CircuitBreaker breaker = breakers.circuitBreaker(
+                "deepseek", BreakerRecordingConfig.retryableOnly(smallWindow()));
+
+        for (int i = 0; i < 5; i++) {
+            recordFailure(breaker, new dev.pointsman.gateway.exception.BadGatewayException(
+                    "deepseek", "deepseek-chat", null));
+        }
+
+        assertThat(breaker.getState())
+                .isEqualTo(io.github.resilience4j.circuitbreaker.CircuitBreaker.State.OPEN);
+        assertThat(filterOver(snapshot).apply(List.of(DEEPSEEK, OPENAI), context()))
+                .containsExactly(OPENAI);
+    }
+
+    private static io.github.resilience4j.circuitbreaker.CircuitBreakerConfig smallWindow() {
+        return io.github.resilience4j.circuitbreaker.CircuitBreakerConfig.custom()
+                .slidingWindowSize(5).minimumNumberOfCalls(5).failureRateThreshold(50f).build();
+    }
+
+    private static void recordFailure(io.github.resilience4j.circuitbreaker.CircuitBreaker breaker,
+                                      RuntimeException toThrow) {
+        try {
+            breaker.executeSupplier(() -> { throw toThrow; });
+        } catch (RuntimeException expected) {
+            // the call failed; only the breaker's bookkeeping is under test
+        }
     }
 
     /**

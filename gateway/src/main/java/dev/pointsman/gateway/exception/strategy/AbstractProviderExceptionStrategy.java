@@ -138,7 +138,7 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
             int status = httpEx.getStatusCode().value();
             String body = httpEx.getResponseBodyAsString();
             log.debug("[{}] HTTP {} → mapping by status. body={}", provider, status, abbreviate(body));
-            return mapByStatus(status, body, provider, model, raw);
+            return mapByStatus(status, body, httpEx.getResponseHeaders(), provider, model, raw);
         }
 
         // Step 6 — HTTP status parsed from the message string
@@ -146,7 +146,7 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
         int statusFromMsg = parseStatusFromMessage(msg);
         if (statusFromMsg > 0) {
             log.debug("[{}] HTTP {} (from message) → mapping by status", provider, statusFromMsg);
-            return mapByStatus(statusFromMsg, msg, provider, model, raw);
+            return mapByStatus(statusFromMsg, msg, null, provider, model, raw);
         }
 
         // Step 7 — Keyword matching on the full cause-chain text
@@ -176,7 +176,8 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
     // ── Generic status-code dispatch (shared by all providers) ────────────────
 
     private GatewayException mapByStatus(
-            int status, String body, String provider, String model, Throwable raw) {
+            int status, String body, org.springframework.http.HttpHeaders headers,
+            String provider, String model, Throwable raw) {
         return switch (status) {
             case 401, 403 -> upstreamAuthRejected(provider, model, raw, Integer.toString(status), body);
             case 404      -> new ModelNotFoundException(provider, model, raw);
@@ -187,9 +188,13 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
             // A 429 is usually contention - but OpenAI ships EXHAUSTED QUOTA on this status too
             // (code insufficient_quota), and the two need opposite operator stories: a rate
             // limit resolves itself, an empty account does not. Body-sniff before defaulting.
+            // A genuine rate limit carries the provider's own wait when it says one (headers
+            // survive only through the HttpStatusCodeException path - UpstreamRateLimitCapture
+            // is what puts a 429 on that path); absent, the cooldown applies its default.
             case 429      -> looksLikeBillingExhaustion(body)
                     ? providerBillingExhausted(provider, model, raw, body)
-                    : new RateLimitException(provider, model, raw);
+                    : new RateLimitException(provider, model, raw,
+                            RetryAfterHint.from(headers, java.time.Instant.now()).orElse(null));
             case 500, 502 -> new BadGatewayException(provider, model, raw);
             case 503, 529 -> new ProviderUnavailableException(provider, model, raw);
             case 400      -> map400ByBody(body, provider, model, raw);
@@ -287,7 +292,13 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
         return lower.contains("insufficient balance")
                 || lower.contains("insufficient_quota")
                 || lower.contains("credit balance is too low")
-                || lower.contains("insufficient credits");
+                || lower.contains("insufficient credits")
+                // Kimi: 429 exceeded_current_quota_error = insufficient balance / overdue account
+                || lower.contains("exceeded_current_quota")
+                // Anthropic: the monthly spend cap answers 429 rate_limit_error with NO
+                // retry-after and error_code enforced_spend_limit_reached - an account
+                // condition until the first of the month or a higher tier, not contention
+                || lower.contains("enforced_spend_limit_reached");
     }
 
     /**

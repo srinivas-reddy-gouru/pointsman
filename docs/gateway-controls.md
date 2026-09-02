@@ -111,8 +111,8 @@ Health is tracked per provider and consumed by routing automatically:
 - **Circuit breakers** - repeated *retryable* failures open a breaker and take the provider
   out of candidacy until it half-opens. Caller mistakes (4xx-class errors) never open one:
   one malformed request must not take a provider away from everybody.
-- **Cooldowns** - a 429 puts the specific provider on a cooldown clock rather than tripping
-  the breaker: rate pressure heals by waiting, and probing again on the clock is the fastest
+- **Cooldowns** - a 429 puts the specific key on a cooldown clock rather than tripping the
+  breaker: rate pressure heals by waiting, and probing again on the clock is the fastest
   honest recovery. Billing exhaustion (an empty account) is treated the same way - cooldown,
   not breaker - plus an operator-facing ERROR log, because a rate limit resolves itself and
   an empty account does not.
@@ -120,6 +120,54 @@ Health is tracked per provider and consumed by routing automatically:
 None of this needs configuration to be safe: the fallback ladder re-derives its candidates
 against live breaker and cooldown state on every hop. The strategy layer above it -
 including what each strategy does badly - is [routing-strategies.md](routing-strategies.md).
+
+### "My requests stopped reaching a provider" - three conditions, three answers
+
+Traffic stops reaching a provider for one of three reasons, and they need different fixes, so
+the gateway responds to each differently and discloses each differently. This is the section
+to read with a log and a metrics scrape open.
+
+**A rate limit is the provider's condition, about one key.** They will serve again shortly
+and, most of the time, they say when. The gateway cools the key that saw the 429 (and only
+that key: a sibling in the same pool keeps serving), waits the amount the provider asked for,
+and probes again. It reads the ask from the response headers in this order: `Retry-After` as
+seconds or as an HTTP date, `retry-after-ms`, then the earliest of any reset headers present
+(OpenAI's `x-ratelimit-reset-*` as durations like `6m0s`, Anthropic's
+`anthropic-ratelimit-*-reset` as RFC 3339 instants). Earliest, not latest, because a probe
+that comes too early costs one 429 and re-learns the wait, while a probe that comes too late
+idles a key for nothing. A provider that says nothing, which xAI and DeepSeek document and
+Kimi promises only for overload, gets the configured default
+(`POINTSMAN_ROUTING_COOLDOWN_SECONDS`, five seconds). **There is a ceiling**: an ask above
+`POINTSMAN_ROUTING_COOLDOWN_MAX_SECONDS` (five minutes) is clamped to it, and the cooldown
+log line says both numbers, so a persistent 429 loop is never a mystery about why the gateway
+probed sooner than the provider wanted. A rate limit never opens the circuit breaker, per
+key or per provider: it is capacity, and it resolves on its own.
+
+What you observe: the request that met the 429 carries `X-Model-Resolution:
+fallback(... rate_limited)` when the ladder found another deployment, and a terminal error
+when it did not; the gateway log has `[cooldown] <deployment>@<key id> -> cooling for Ns
+(provider asked Ns)` or `(default)`; `pointsman_provider_credential_cooled_total` increments
+for that key and `pointsman_provider_credential_live` drops by one for the deployment; the
+breaker state stays closed. Nothing about the model's quality is learned from it.
+
+**A budget is your own condition.** You set a cap and hit it. Waiting for the window to roll
+could be days, so the gateway does not wait: a request refused on budget serves elsewhere
+immediately, and nothing is cooled and nothing penalised, because there is nothing to wait
+for. A tenant budget refuses outright (`429` with `X-RateLimit-Dimension: budget` and the
+scope that decided); a provider-side budget - the vendor saying your account is empty or
+capped, which OpenAI, Kimi and Anthropic all send as a 429 with a body that names it - is
+treated as billing exhaustion: the key cools like a rate limit and an operator-facing ERROR
+log says which account to top up. It is not a breaker failure either, for the same reason.
+
+**A provider outage is a health condition, and that is what the breaker is for.** Upstream
+5xx, timeouts and connection faults are recorded against the provider's breaker; at five
+recorded calls with half or more failed it opens for ten seconds, then admits three probes.
+While it is open the provider is excluded before any attempt, so the response carries no
+fallback disclosure (that gap is filed); what you observe is
+`resilience4j_circuitbreaker_state{name="<provider>",state="open"} 1.0` on the scrape, the
+ladder log naming the substitute, and `X-Served-Provider` on the response naming someone else.
+The breaker is per provider, not per key: an outage takes every key down together, which is
+correct, and a rate limit on one key never reaches it, which is what keeps a sibling serving.
 
 ## Reading what is in force
 

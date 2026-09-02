@@ -283,9 +283,14 @@ public class DynamicChatModelCache {
         MultiValueMap<String, String> headers = new LinkedMultiValueMap<>();
         provider.extraHeaders().forEach((k, v) -> headers.add(k, String.valueOf(v)));
 
-        RestClient.Builder restBuilder = RestClient.builder().requestFactory(requestFactory);
+        RestClient.Builder restBuilder = RestClient.builder().requestFactory(requestFactory)
+                // A 429 keeps its headers on the way to the strategy (the provider's Retry-After
+                // is read there); installed here BY NAME rather than inherited from the Boot
+                // builders, which these hand-built clients never see.
+                .requestInterceptor(UpstreamRateLimitCapture.restInterceptor());
         WebClient.Builder webBuilder = WebClient.builder()
-                .clientConnector(new ReactorClientHttpConnector(nettyClient));
+                .clientConnector(new ReactorClientHttpConnector(nettyClient))
+                .filter(UpstreamRateLimitCapture.webFilter());
         if (quirks.reasoningField() == QuirkSet.ReasoningField.REASONING_CONTENT) {
             // Sync-path reasoning lives only on the wire (Spring AI 1.1.0 attaches it to metadata
             // for streaming only) — buffer + lift it; the adapter decides drop vs pass-through.

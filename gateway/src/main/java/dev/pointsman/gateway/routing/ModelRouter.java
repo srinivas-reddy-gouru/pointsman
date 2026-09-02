@@ -10,6 +10,7 @@ import dev.pointsman.gateway.api.dto.ChatCompletionRequest;
 import dev.pointsman.gateway.api.dto.ChatCompletionResponse;
 import dev.pointsman.gateway.api.dto.ChatMessage;
 import dev.pointsman.gateway.exception.ModelCapabilityException;
+import dev.pointsman.gateway.exception.GatewayException;
 import dev.pointsman.gateway.exception.RateLimitException;
 import dev.pointsman.gateway.observability.RequestCorrelationFilter;
 import dev.pointsman.gateway.proxy.ProviderCallOutcome;
@@ -500,7 +501,12 @@ public class ModelRouter {
             // are facts about an ACCOUNT - one key's limit says nothing about another key's, and a
             // drained account says nothing about a funded one. A provider expressing no
             // credentials cools the deployment exactly as before (null member).
-            credentialPool.cooldown(candidate.id(), selectedCredential(candidate));
+            // ...for as long as the provider asked, when it said (RetryAfterHint at the mapping
+            // site); a provider that said nothing gets the configured default, exactly as before.
+            credentialPool.cooldown(candidate.id(), selectedCredential(candidate),
+                    callOutcome instanceof ProviderCallOutcome.RateLimited(GatewayException cause)
+                            && cause instanceof RateLimitException limited
+                            ? limited.retryAfter() : null);
         }
         if (callOutcome.emitsDriftEvent()) {
             meters.counter("gateway.registry.drift_suspect", "kind", callOutcome.label()).increment();

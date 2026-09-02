@@ -37,10 +37,29 @@ class BreakerRecordingConfigTest {
     @Test
     void predicateRecordsRetryableAndInfraFaultsButNotNonRetryable() {
         assertThat(BreakerRecordingConfig.isRetryableFault(
-                new RateLimitException("openai", "gpt-4o-mini", null))).isTrue();
+                new dev.pointsman.gateway.exception.BadGatewayException("openai", "gpt-4o-mini", null))).isTrue();
         assertThat(BreakerRecordingConfig.isRetryableFault(
                 new ContextWindowExceededException("openai", "gpt-4o-mini", null))).isFalse();
         assertThat(BreakerRecordingConfig.isRetryableFault(new IOException("socket"))).isTrue();
+    }
+
+    /**
+     * A rate limit follows the billing precedent below, and for the same reason: it resolves on
+     * its own and the cooldown clock already handles it, so an open circuit would only keep the
+     * provider excluded after the limit had cleared. Since credential pools the breaker is also the
+     * wrong grain - per provider, where a 429 is a fact about one key. It stays RETRYABLE (the
+     * ladder advances past it); it is excluded from the recording predicate by name.
+     */
+    @Test
+    void rateLimitsFollowTheBillingPrecedent() {
+        assertThat(new RateLimitException("openai", "gpt-4o-mini", null).isRetryable()).isTrue();
+        assertThat(BreakerRecordingConfig.isRetryableFault(
+                new RateLimitException("openai", "gpt-4o-mini", null))).isFalse();
+        CircuitBreaker cb = CircuitBreaker.of("limited", config());
+        for (int i = 0; i < 4; i++) {
+            fail(cb, new RateLimitException("openai", "gpt-4o-mini", null));
+        }
+        assertThat(cb.getState()).isEqualTo(CircuitBreaker.State.CLOSED);
     }
 
     @Test
@@ -89,9 +108,12 @@ class BreakerRecordingConfigTest {
 
     @Test
     void retryableFaultsOpenTheBreaker() {
+        // A 5xx is the deployment's own fault - the fixture used to be a 429, which is now
+        // excluded by name (rateLimitsFollowTheBillingPrecedent); the property under test here
+        // is that a GENUINE fault still opens the breaker, so the fixture is one.
         CircuitBreaker cb = CircuitBreaker.of("retryable", config());
         for (int i = 0; i < 4; i++) {
-            fail(cb, new RateLimitException("openai", "gpt-4o-mini", null));
+            fail(cb, new dev.pointsman.gateway.exception.BadGatewayException("openai", "gpt-4o-mini", null));
         }
         assertThat(cb.getState()).isEqualTo(CircuitBreaker.State.OPEN);     // real deployment faults do
     }

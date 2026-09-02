@@ -244,7 +244,16 @@ public class ProviderCredentialPool {
      * provider expressing no credentials has always done.
      */
     public void cooldown(String deploymentId, RegistrySnapshot.ProviderCredential member) {
-        cooldowns.cooldown(cooldownKey(deploymentId, member));
+        cooldown(deploymentId, member, null);
+    }
+
+    /**
+     * The same write with the provider's own wait, when it said one: the cooldown honours it
+     * (under the configured ceiling) instead of the flat default. Null = nothing signalled.
+     */
+    public void cooldown(String deploymentId, RegistrySnapshot.ProviderCredential member,
+                         java.time.Duration providerAsked) {
+        cooldowns.cooldown(cooldownKey(deploymentId, member), providerAsked);
         if (member != null && meters != null) {
             Counter.builder("pointsman.provider_credential.cooled")
                     .tag("deployment", deploymentId)

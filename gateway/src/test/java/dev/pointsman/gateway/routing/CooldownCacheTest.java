@@ -33,6 +33,55 @@ class CooldownCacheTest {
         assertThat(c.isOnCooldown("openai")).isTrue();
     }
 
+    // -- waiting the amount the provider asked for ------------------------------------------
+
+    /** A provider that said Retry-After: 20 is probed after 20 seconds, not the flat default. */
+    @Test
+    void honoursTheProvidersRetryAfter() {
+        dev.pointsman.gateway.testkit.TestClock clock = dev.pointsman.gateway.testkit.TestClock.atEpochMillis(1_000_000);
+        CooldownCache c = new CooldownCache(Optional.empty(), 5, 0L, clock);
+        c.cooldown("deepseek:deepseek-chat@k1", java.time.Duration.ofSeconds(20));
+        clock.advanceMillis(19_500);
+        assertThat(c.isOnCooldown("deepseek:deepseek-chat@k1")).as("still inside the provider's ask").isTrue();
+        clock.advanceMillis(1_000);
+        assertThat(c.isOnCooldown("deepseek:deepseek-chat@k1")).as("just past it").isFalse();
+    }
+
+    /** A provider that said Retry-After: 1 is probed after one second - not idled for four more. */
+    @Test
+    void aShortAskIsHonouredDownwardToo() {
+        dev.pointsman.gateway.testkit.TestClock clock = dev.pointsman.gateway.testkit.TestClock.atEpochMillis(1_000_000);
+        CooldownCache c = new CooldownCache(Optional.empty(), 5, 0L, clock);
+        c.cooldown("k", java.time.Duration.ofSeconds(1));
+        clock.advanceMillis(1_500);
+        assertThat(c.isOnCooldown("k")).isFalse();
+    }
+
+    /** An absurd ask is clamped to the ceiling - six hours becomes the configured maximum. */
+    @Test
+    void clampsAnAbsurdRetryAfterToTheCeiling() {
+        dev.pointsman.gateway.testkit.TestClock clock = dev.pointsman.gateway.testkit.TestClock.atEpochMillis(1_000_000);
+        CooldownCache c = new CooldownCache(Optional.empty(), 5, 300L, 0L, clock,
+                new dev.pointsman.gateway.redis.RedisBreaker());
+        c.cooldown("k", java.time.Duration.ofHours(6));
+        clock.advanceMillis(299_500);
+        assertThat(c.isOnCooldown("k")).as("held for the whole ceiling").isTrue();
+        clock.advanceMillis(1_000);
+        assertThat(c.isOnCooldown("k")).as("released at the ceiling, not at six hours").isFalse();
+    }
+
+    /** What must not change: a provider that said nothing gets the configured default. */
+    @Test
+    void fallsBackToTheDefaultWhenNothingWasSignalled() {
+        dev.pointsman.gateway.testkit.TestClock clock = dev.pointsman.gateway.testkit.TestClock.atEpochMillis(1_000_000);
+        CooldownCache c = new CooldownCache(Optional.empty(), 5, 0L, clock);
+        c.cooldown("k", null);
+        clock.advanceMillis(4_500);
+        assertThat(c.isOnCooldown("k")).isTrue();
+        clock.advanceMillis(1_000);
+        assertThat(c.isOnCooldown("k")).isFalse();
+    }
+
     // ── 2b-tail: the TIME-axis boundary tests (TestClock — no sleeps, ever) ──────
     //
     // These SUPERSEDE the old cooldownExpiresAfterWindow (a 0-second window plus Thread.sleep(10)):

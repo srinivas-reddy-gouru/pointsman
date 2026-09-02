@@ -247,10 +247,13 @@ the column is not a foreign key, on purpose.
 ## What a 429 on one key does now
 
 You do not have to do anything for this part; it is what the pool is for. A 429 or a 402 from
-the vendor cools the key that served for five seconds, and the next requests go to the other
-key. The request that met the 429 is not retried on the sibling; it takes the fallback ladder
-as any rate-limited request always has, disclosed on `X-Model-Resolution`. And the provider's
-circuit breaker still counts every 429, key or no key: a key that fails persistently will open
-the breaker for the whole provider for ten seconds. Both are explained, with the run that showed
-them, in
-[the explanation page](../explanation/provider-credential-pools.md#a-429-cools-the-key-not-the-provider).
+the vendor cools the key that served, for as long as the provider asked (its `Retry-After`,
+capped at five minutes) or for five seconds when it did not say, and the next requests go to
+the other key. The request that met the 429 is not retried on the sibling; it takes the
+fallback ladder as any rate-limited request always has, disclosed on `X-Model-Resolution`. The
+provider's circuit breaker does not count it: a key that fails persistently keeps cooling on
+the provider's own clock while its sibling serves, and only a genuine outage (5xx, timeouts)
+opens the breaker. The run that showed the earlier breaker behaviour, and the fix, are in
+[the explanation page](../explanation/provider-credential-pools.md#a-429-cools-the-key-not-the-provider);
+the three ways traffic stops reaching a provider, told apart, are in
+[gateway-controls.md](../gateway-controls.md#my-requests-stopped-reaching-a-provider---three-conditions-three-answers).

@@ -115,10 +115,11 @@ The strategy a model group uses when it names none. See docs/routing-strategies.
 
 - `POINTSMAN_ROUTING_DEFAULT_STRATEGY` - defaults to `weighted-random`.
 
-How long a deployment sits out after repeated failures, and the jitter that stops every instance re-probing it in the same second.
+How long a rate-limited KEY sits out when the provider did not say, and the jitter that stops every instance re-probing it in the same second. When the 429 carries a wait (Retry-After in seconds or as a date, retry-after-ms, or the earliest OpenAI x-ratelimit-reset-* / Anthropic *-reset header), the gateway waits THAT long instead of the default - up to the ceiling below, past which it clamps and says so in the cooldown log line. A provider asking for six hours is not getting six hours: one probe every five minutes is the cost of learning it has recovered sooner. Neither number reaches the circuit breaker, which a rate limit never opens (it is the key's condition, not the provider's health; 5xx, timeouts and connection faults are the breaker's).
 
 - `POINTSMAN_ROUTING_COOLDOWN_SECONDS` - defaults to `5`.
 - `POINTSMAN_ROUTING_COOLDOWN_JITTER_MS` - defaults to `2000`.
+- `POINTSMAN_ROUTING_COOLDOWN_MAX_SECONDS` - defaults to `300`.
 
 The fallback ladder: how many deployments one request may try, and whether it may leave the requested quality tier in each direction.
 
