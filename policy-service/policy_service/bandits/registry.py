@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import logging
-import os
 import time
 
 import numpy as np
 from numpy.typing import NDArray
 
+from ..settings import LearnerSettings
 from .linucb import FEATURE_SCHEMA_VERSION, D, LinUCBSampler, build_feature_vector
 from .store import BanditStore
 
@@ -29,20 +29,17 @@ class BanditRegistry:
         self,
         db_path: str | None = None,
         pending_ttl_secs: float | None = None,
+        settings: LearnerSettings | None = None,
     ) -> None:
-        # Annotated and chained rather than a two-arg get(): mypy resolves the overload to
-        # `str | None` here and BanditStore requires `str`. The chain is also the more
-        # correct form - BANDIT_DB_PATH set to an EMPTY string previously survived `or` as
-        # a falsy value only for db_path, leaving BanditStore("") and a broken path.
-        path: str = db_path or os.environ.get("BANDIT_DB_PATH") or "bandit_state.db"
+        s = settings if settings is not None else LearnerSettings()
+        path: str = db_path or s.bandit_db_path
         self._store = BanditStore(path)
-        self._alpha = float(os.environ.get("LINUCB_ALPHA", "0.5"))
+        # DORMANT knob: this registry serves only the retired /policy/decide path.
+        self._alpha = s.linucb_alpha
         self._d = D
         # How long to keep a pending decision before treating the reward as lost.
         # Rewards that never arrive (gateway crash) would otherwise accumulate forever.
-        self._pending_ttl_secs = pending_ttl_secs or float(
-            os.environ.get("BANDIT_PENDING_TTL_SECS", "30")
-        )
+        self._pending_ttl_secs = pending_ttl_secs or s.bandit_pending_ttl_secs
         self._samplers: dict[str, LinUCBSampler] = {}
         # decision_id → (arm_key, chosen_model, feature_vector, created_at_monotonic)
         self._pending: dict[str, tuple[str, str, NDArray[np.float64], float]] = {}

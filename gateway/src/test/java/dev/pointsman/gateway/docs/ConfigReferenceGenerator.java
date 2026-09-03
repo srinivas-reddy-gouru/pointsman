@@ -31,8 +31,26 @@ public final class ConfigReferenceGenerator {
     private record Block(List<String> prose, List<Setting> settings) { }
 
     public static String generate(Path envExample) throws IOException {
-        List<String> lines = Files.readAllLines(envExample, StandardCharsets.UTF_8);
         StringBuilder out = new StringBuilder(header());
+        appendBody(out, envExample);
+        return out.toString();
+    }
+
+    /**
+     * The whole page: the gateway's file, then the learner's. Two files on purpose - the learner
+     * is unauthenticated and must never hold the gateway's secrets, so it has its own env file -
+     * and one page on purpose, so an operator has one place to read every setting the stack has.
+     */
+    public static String generate(Path envExample, Path learnerEnvExample) throws IOException {
+        StringBuilder out = new StringBuilder(header());
+        appendBody(out, envExample);
+        out.append(learnerHeader());
+        appendBody(out, learnerEnvExample);
+        return out.toString();
+    }
+
+    private static void appendBody(StringBuilder out, Path file) throws IOException {
+        List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
         List<String> prose = new ArrayList<>();
         List<Setting> settings = new ArrayList<>();
         List<Block> blocks = new ArrayList<>();
@@ -78,7 +96,16 @@ public final class ConfigReferenceGenerator {
             }
         }
         flush(out, blocks, prose, settings);
-        return out.toString();
+    }
+
+    private static String learnerHeader() {
+        return "\n---\n\n# The learner (policy-service)\n\n"
+                + "<!-- GENERATED FROM docker/learner.env.example - the same discipline as above. -->\n\n"
+                + "**Every setting the bandit learner reads, with its shipped default.** Generated from\n"
+                + "`docker/learner.env.example`, a SEPARATE file from the gateway's: the learner has no\n"
+                + "authentication and must never hold the gateway's provider keys, so its environment\n"
+                + "comes from its own file (`docker/learner.env`). Typed and validated at startup; a\n"
+                + "value outside its range refuses the boot with the field named.\n\n";
     }
 
     private static boolean isBanner(String line) {
@@ -153,7 +180,8 @@ public final class ConfigReferenceGenerator {
                 + "     Regenerate: ./mvnw test -Dtest=ConfigReferenceTest -Dpointsman.docs.write=true\n"
                 + "     Guarded by ConfigReferenceTest, which fails the build when this page and\n"
                 + "     the file disagree. -->\n\n"
-                + "**Every setting the gateway reads, with its shipped default.** This page is\n"
+                + "**Every setting the gateway reads, with its shipped default** (the learner's follow,\n"
+                + "from its own file, at the end of the page). This page is\n"
                 + "generated from `docker/.env.example`, the file you actually edit, so the two\n"
                 + "cannot drift apart. If a setting is missing here it is missing there too, and\n"
                 + "`EnvExampleCoverageTest` fails the build for exactly that.\n\n"

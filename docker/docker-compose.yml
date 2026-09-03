@@ -50,9 +50,19 @@ services:
       context: ..
       dockerfile: docker/policy-service.Dockerfile
     restart: unless-stopped
+    # The learner's operator knobs (BANDIT_*) come from ITS OWN file, learner.env, which
+    # learner.env.example documents. Not .env: the learner is unauthenticated and network
+    # placement is its whole boundary, so it must not hold the gateway's provider keys and
+    # admin credentials (a shared file was tried on 2026-09-02 and handed it every one).
+    # Two things are deliberately not in that file: the state path, tied to the volume this
+    # stack mounts, and the worker count, which is not a knob: the Dockerfile pins
+    # --workers 1 and the service REFUSES to start with WEB_CONCURRENCY above one
+    # (invariant 7). DATABASE_URL used to be set here; the learner never read it (the store
+    # is SQLite at BANDIT_DB_PATH), removed 2026-09-02.
+    env_file:
+      - path: learner.env
+        required: false
     environment:
-      DATABASE_URL: postgresql://pointsman:pointsman@postgres:5432/pointsman
-      WEB_CONCURRENCY: 1   # invariant #7: bandit state is process-local; >1 silently drops rewards
       BANDIT_DB_PATH: /data/bandit_state.db
     volumes:
       - policy_data:/data
@@ -103,10 +113,13 @@ services:
     # The entries under `environment:` win over anything in .env: those are the
     # in-network addresses this stack owns, not operator choices.
     #
-    # NOT on policy-service, deliberately. WEB_CONCURRENCY=1 there is invariant
-    # #7 - the bandit's in-flight decision map is process-local, so a second
-    # worker silently drops the rewards the first worker's decisions are waiting
-    # for. That must not be overridable from a file.
+    # policy-service has its OWN env_file (learner.env) since 2026-09-02, never
+    # this one: this file carries the provider keys. An env file was withheld
+    # from the learner deliberately before that, to keep WEB_CONCURRENCY=1
+    # (invariant 7) out of reach of a file - which cost its other ten knobs
+    # their operator surface. The refusal in the learner's startup now protects
+    # the invariant better than the omission did, so the omission was reversed
+    # as a decision.
     env_file:
       - path: .env
         required: false

@@ -20,12 +20,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ConfigReferenceTest {
 
     private static final Path ENV = Path.of("..", "docker", ".env.example");
+    private static final Path LEARNER_ENV = Path.of("..", "docker", "learner.env.example");
     private static final Path PAGE = Path.of("..", "docs", "reference", "configuration.md");
 
     @Test
     @DisplayName("M-CONFIG-REFERENCE-GENERATED: the page matches what .env.example generates")
     void thePageMatchesTheFileItIsGeneratedFrom() throws Exception {
-        String generated = ConfigReferenceGenerator.generate(ENV);
+        String generated = ConfigReferenceGenerator.generate(ENV, LEARNER_ENV);
 
         if (Boolean.getBoolean("pointsman.docs.write")) {
             Files.createDirectories(PAGE.getParent());
@@ -37,7 +38,7 @@ class ConfigReferenceTest {
                 .exists();
         assertThat(Files.readString(PAGE, StandardCharsets.UTF_8))
                 .as("docs/reference/configuration.md is stale. It is GENERATED from "
-                        + "docker/.env.example - do not edit it by hand. Regenerate with: "
+                        + "docker/.env.example and docker/learner.env.example - do not edit it by hand. Regenerate with: "
                         + "./mvnw test -Dtest=ConfigReferenceTest -Dpointsman.docs.write=true")
                 .isEqualTo(generated);
     }
@@ -60,5 +61,18 @@ class ConfigReferenceTest {
         // does not have.
         assertThat(generated.lines().filter(l -> l.startsWith("- `OPENAI_API_KEY`")).count())
                 .as("each setting appears exactly once").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("the learner's file renders on the same page, and carries none of the gateway's secrets")
+    void theLearnerSectionIsRenderedAndSeparate() throws Exception {
+        String page = ConfigReferenceGenerator.generate(ENV, LEARNER_ENV);
+        int learnerAt = page.indexOf("# The learner (policy-service)");
+        assertThat(learnerAt).isPositive();
+        String learner = page.substring(learnerAt);
+        assertThat(learner).contains("- `BANDIT_DECAY_GAMMA`", "- `BANDIT_SEED_STRENGTH`", "- `LINUCB_ALPHA`");
+        assertThat(learner).doesNotContain("OPENAI_API_KEY", "POINTSMAN_AUTH_PEPPER", "POINTSMAN_ADMIN_PASSWORD");
+        // and the gateway's file no longer carries the learner's keys at all
+        assertThat(ConfigReferenceGenerator.generate(ENV)).doesNotContain("- `BANDIT_DECAY_GAMMA`");
     }
 }

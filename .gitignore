@@ -27,6 +27,7 @@ dashboard/.vite/
 
 # Environment / secrets — NEVER commit these
 .env
+docker/learner.env
 .env.local
 .env.*.local
 *.pem

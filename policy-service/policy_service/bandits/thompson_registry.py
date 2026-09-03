@@ -18,11 +18,10 @@ harmless (pseudo-counts either way). The 1c ``uniform_pulls`` receipts are untou
 """
 from __future__ import annotations
 
-import json
 import logging
-import os
 import threading
 
+from ..settings import LearnerSettings
 from .lints import LinTSSampler
 from .linucb import build_feature_vector
 from .page_hinkley import PageHinkley
@@ -32,25 +31,11 @@ from .thompson import ThompsonSampler
 logger = logging.getLogger(__name__)
 
 
-def _tenant_config() -> dict[str, dict[str, object]]:
-    """R4 per-tenant overrides: a JSON env map (the learner has no yaml surface; a DB/API-backed
-    surface rides the governance work). Example:
-    ``BANDIT_TENANT_CONFIG='{"tenant-x": {"gamma": 0.99, "cap": 500, "changepoint": true}}'``"""
-    raw = os.environ.get("BANDIT_TENANT_CONFIG", "")
-    if not raw:
-        return {}
-    try:
-        parsed = json.loads(raw)
-        return parsed if isinstance(parsed, dict) else {}
-    except json.JSONDecodeError:
-        logger.warning("BANDIT_TENANT_CONFIG is not valid JSON — ignoring per-tenant overrides")
-        return {}
-
-
 class ThompsonRegistry:
     """Keyed Thompson posteriors + a monotonic version, thread-safe, store-backed."""
 
-    def __init__(self, store: BanditStore) -> None:
+    def __init__(self, store: BanditStore, settings: LearnerSettings | None = None) -> None:
+        s = settings if settings is not None else LearnerSettings()
         self._store = store
         self._lock = threading.Lock()
         self._samplers: dict[str, ThompsonSampler] = {}
@@ -60,18 +45,24 @@ class ThompsonRegistry:
         self._seeded: dict[tuple[str, str], float] = {}
         self._version = 0
         # ── R4 non-stationarity config (research defaults; per-tenant JSON overrides) ──
-        self._gamma_default = float(os.environ.get("BANDIT_DECAY_GAMMA", "0.999"))
-        self._cap_default = float(os.environ.get("BANDIT_POSTERIOR_CAP", "1000"))
-        self._changepoint_default = os.environ.get("BANDIT_CHANGEPOINT_ENABLED", "false").lower() == "true"
-        self._ph_delta = float(os.environ.get("BANDIT_CHANGEPOINT_DELTA", "0.02"))
-        self._ph_lambda = float(os.environ.get("BANDIT_CHANGEPOINT_LAMBDA", "5.0"))
-        self._tenants = _tenant_config()
+        self._gamma_default = s.bandit_decay_gamma
+        self._cap_default = s.bandit_posterior_cap
+        self._changepoint_default = s.bandit_changepoint_enabled
+        self._ph_delta = s.bandit_changepoint_delta
+        self._ph_lambda = s.bandit_changepoint_lambda
+        self._tenants = s.tenant_overrides()
+        # R7: the seed strength used when /policy/seed names none. Read here, per process, like
+        # every other knob; until 2026-09-02 it was captured at import, which was harmless on
+        # every launch path and inconsistent with its siblings.
+        self._seed_strength = s.bandit_seed_strength
         self._detectors: dict[tuple[str, str], PageHinkley] = {}
         self._change_points = 0
         # R5: LinTS state per key, learned from self-describing rewards that carry
         # log_prompt_length (x is buildable); published as lints_keys for gateway-side sampling.
+        # The width the live path samples with is the GATEWAY's pointsman.bandit.lints.v: the
+        # learner publishes LinTS state and never samples it. (BANDIT_LINTS_V was read here into
+        # a field nothing used until 2026-09-02.)
         self._lints: dict[str, LinTSSampler] = {}
-        self._lints_v = float(os.environ.get("BANDIT_LINTS_V", "0.5"))
         self._load_persisted()
         self._load_lints_persisted()
 
@@ -93,11 +84,11 @@ class ThompsonRegistry:
 
     def _gamma_for(self, key: str) -> float:
         override = self._tenants.get(self._tenant_of(key), {}).get("gamma")
-        return float(override) if override is not None else self._gamma_default  # type: ignore[arg-type]
+        return float(override) if override is not None else self._gamma_default
 
     def _cap_for(self, key: str) -> float:
         override = self._tenants.get(self._tenant_of(key), {}).get("cap")
-        return float(override) if override is not None else self._cap_default  # type: ignore[arg-type]
+        return float(override) if override is not None else self._cap_default
 
     def _changepoint_for(self, key: str) -> bool:
         override = self._tenants.get(self._tenant_of(key), {}).get("changepoint")
@@ -199,8 +190,13 @@ class ThompsonRegistry:
                 self._seeded.get((key, arm), 0.0),
             )
 
-    #: R7: how many live observations an offline prior is WORTH. See seed() for the ruling.
-    DEFAULT_SEED_STRENGTH = float(os.environ.get("BANDIT_SEED_STRENGTH", "10"))
+    #: R7: the RULED shipped default for how many live observations an offline prior is WORTH.
+    #: See seed() for the four reasons. The per-process value is BANDIT_SEED_STRENGTH.
+    DEFAULT_SEED_STRENGTH = 10.0
+
+    @property
+    def seed_strength(self) -> float:
+        return self._seed_strength
 
     def seed(
         self,
@@ -247,7 +243,7 @@ class ThompsonRegistry:
         from a file on startup is a gateway whose routing cannot be explained: the operator did
         not choose it, cannot see when it happened, and cannot tell it from learning.
         """
-        n = self.DEFAULT_SEED_STRENGTH if strength is None else float(strength)
+        n = self._seed_strength if strength is None else float(strength)
         if n <= 0:
             raise ValueError("seed strength must be positive")
 

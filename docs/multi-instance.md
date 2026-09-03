@@ -88,10 +88,12 @@ outage rather than disappearing.
 
 ## Single-instance by invariant
 
-**The policy service (the bandit learner).** Run **one**, with `WEB_CONCURRENCY=1`. The in-flight
-decision map and the sampler state are process-local, so a second worker silently drops the
-rewards the first worker's decisions are waiting for and the bandit never learns. The service
-warns at startup if `WEB_CONCURRENCY` is above one.
+**The policy service (the bandit learner).** Run **one** worker. The posteriors and the
+`/policy/parameters` version counter are per-process, so two workers would hold divergent
+beliefs and serve the gateways inconsistent parameter versions. The shipped image pins
+`--workers 1`, and the service refuses to start if `WEB_CONCURRENCY` is set above one, on every
+launch path, rather than warning and running split. (Until 2026-09-02 it warned, and in the
+container it warned about a concurrency it was not even running.)
 
 **The supported topology is many gateways per learner, not many learners.** Gateways are
 stateless with respect to learning: they ask for a decision and report a reward.

@@ -5,7 +5,8 @@
      Guarded by ConfigReferenceTest, which fails the build when this page and
      the file disagree. -->
 
-**Every setting the gateway reads, with its shipped default.** This page is
+**Every setting the gateway reads, with its shipped default** (the learner's follow,
+from its own file, at the end of the page). This page is
 generated from `docker/.env.example`, the file you actually edit, so the two
 cannot drift apart. If a setting is missing here it is missing there too, and
 `EnvExampleCoverageTest` fails the build for exactly that.
@@ -478,4 +479,46 @@ Whether the scope tree decides the data path.
 A canonical registry document imported on first boot into empty registry tables. Blank means the registry starts empty.
 
 - `POINTSMAN_REGISTRY_SEED_FILE` - defaults to empty.
+
+
+---
+
+# The learner (policy-service)
+
+<!-- GENERATED FROM docker/learner.env.example - the same discipline as above. -->
+
+**Every setting the bandit learner reads, with its shipped default.** Generated from
+`docker/learner.env.example`, a SEPARATE file from the gateway's: the learner has no
+authentication and must never hold the gateway's provider keys, so its environment
+comes from its own file (`docker/learner.env`). Typed and validated at startup; a
+value outside its range refuses the boot with the field named.
+
+## LEARNING
+
+Non-stationarity (R4): the per-observation discount on every arm's posterior. 0.999 is an effective memory of about a thousand observations; lower it to forget faster, raise toward 1.0 to remember longer. In (0, 1].
+
+- `BANDIT_DECAY_GAMMA` - defaults to `0.999`.
+
+The ceiling on alpha+beta per arm after discounting, so a long-lived arm cannot become immovable. Positive.
+
+- `BANDIT_POSTERIOR_CAP` - defaults to `1000`.
+
+Page-Hinkley change-point detection: on a detected shift the arm's posterior is reset so the learner relearns rather than averaging two regimes. Off by default. delta is the tolerated drift per observation, lambda the alarm threshold; smaller lambda alarms sooner and more often.
+
+- `BANDIT_CHANGEPOINT_ENABLED` - defaults to `false`.
+- `BANDIT_CHANGEPOINT_DELTA` - defaults to `0.02`.
+- `BANDIT_CHANGEPOINT_LAMBDA` - defaults to `5.0`.
+
+Warm start (R7): how many live observations an offline prior is WORTH when POST /policy/seed is called without an explicit strength. Ten is a ruled judgement (it moves the cold start, washes out, crosses over fast when wrong, and stays under the confidence gate); the reasons are in ThompsonRegistry.seed. Read when the service starts.
+
+- `BANDIT_SEED_STRENGTH` - defaults to `10`.
+
+Per-tenant overrides of gamma, cap and changepoint, as a JSON map. This is the one map that CAN be set from the environment (the learner parses it itself), unlike the gateway's Spring-bound maps. Invalid JSON is ignored with a warning, never a partial apply. Empty by default; the shape is {"tenant-x": {"gamma": 0.99, "cap": 500, "changepoint": true}} with the keys gamma, cap and changepoint, each optional.
+
+- `BANDIT_TENANT_CONFIG` - defaults to empty.
+
+DORMANT: these two govern only the retired /policy/decide path (LinUCB), which no gateway code calls. They reach the process and change nothing live. Listed so nobody tunes them expecting an effect.
+
+- `LINUCB_ALPHA` - defaults to `0.5`.
+- `BANDIT_PENDING_TTL_SECS` - defaults to `30`.
 

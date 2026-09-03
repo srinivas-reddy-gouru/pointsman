@@ -157,7 +157,8 @@ value sat under it — which is why the implementation stays as it is.)
 two controls above are **GATEWAY controls, not learner controls** — and that distinction is the
 whole point, because a reader would otherwise assume the protection travels with the data. It does
 not. The learner has no authentication of any kind: no API key, no bearer token, no dependency
-guard. Anyone who can reach it can `POST /policy/reward` with an arbitrary
+guard. For the same reason its configuration is a separate file (`docker/learner.env`,
+never the gateway's `.env`), so the provider keys and admin credentials never sit in its environment. Anyone who can reach it can `POST /policy/reward` with an arbitrary
 `(tenant, task_type, arm, reward)` and move any tenant's posterior directly, bypassing the
 ownership check entirely — that check lives one process away, in the gateway.
 

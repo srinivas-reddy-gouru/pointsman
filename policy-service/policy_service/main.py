@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import os
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -25,8 +24,17 @@ from .schemas import (
     SeedRequest,
     SeedResponse,
 )
+from .settings import LearnerSettings
 
 logger = logging.getLogger(__name__)
+
+# uvicorn configures only its own loggers; the root logger has no handler, so every INFO line
+# this service writes (the settings it started with, the registry coming up) was invisible in
+# the container log until 2026-09-02. WARNING and above showed because Python's last-resort
+# handler prints those. One stream handler on the root, only if nothing configured one first,
+# so an embedding process (tests, an OTel distro) keeps its own.
+if not logging.getLogger().handlers:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s - %(message)s")
 
 bandit_registry: BanditRegistry | None = None
 thompson_registry: ThompsonRegistry | None = None
@@ -34,28 +42,31 @@ thompson_registry: ThompsonRegistry | None = None
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    global bandit_registry
-    bandit_registry = BanditRegistry()
-    global thompson_registry
-    thompson_registry = ThompsonRegistry(bandit_registry._store)
+    settings = LearnerSettings()
 
-    # Warn immediately if running multi-worker. The live reason (post-WP3 1b):
-    # ThompsonRegistry._samplers (the posteriors) and the monotonic version
-    # counter are per-process - store-backed by sqlite but not shared between
-    # workers - so multiple workers would hold divergent posteriors and serve
-    # inconsistent /policy/parameters versions. (The old reason, _pending
-    # dropping rewards routed to the wrong worker, belongs to the dormant
-    # legacy /policy/decide path; the live self-describing reward path has no
-    # pending lookup. The requirement survived the path that created it.)
-    workers = int(os.environ.get("WEB_CONCURRENCY", "1"))
-    if workers > 1:
-        logger.warning(
-            "THOMPSON REGISTRY: policy service started with WEB_CONCURRENCY=%d. "
-            "The posteriors and their version counter are per-process, so "
-            "workers would hold divergent posteriors and serve inconsistent "
-            "/policy/parameters versions. Set WEB_CONCURRENCY=1.",
-            workers,
+    # REFUSE more than one worker (invariant 7). The live reason (post-WP3 1b):
+    # ThompsonRegistry._samplers (the posteriors) and the monotonic version counter are
+    # per-process - store-backed by sqlite but not shared between workers - so multiple
+    # workers would hold divergent posteriors and serve inconsistent /policy/parameters
+    # versions. Until 2026-09-02 this warned and carried on; on a bare `uvicorn` launch the
+    # variable is what spawns the workers, so the service ran split and merely said so, and
+    # in the shipped image (--workers 1) it warned about a concurrency it was not running.
+    # (The old reason, _pending dropping rewards routed to the wrong worker, belongs to the
+    # dormant legacy /policy/decide path.)
+    if settings.web_concurrency > 1:
+        raise RuntimeError(
+            f"THOMPSON REGISTRY: refusing to start with WEB_CONCURRENCY={settings.web_concurrency}. "
+            "The posteriors and their version counter are per-process, so workers would hold "
+            "divergent posteriors and serve inconsistent /policy/parameters versions. Run ONE "
+            "worker: `uvicorn policy_service.main:app --workers 1` (the shipped image does) and "
+            "unset WEB_CONCURRENCY."
         )
+
+    global bandit_registry
+    bandit_registry = BanditRegistry(settings=settings)
+    global thompson_registry
+    thompson_registry = ThompsonRegistry(bandit_registry._store, settings=settings)
+    logger.info("Learner settings: %s", settings.describe())
 
     # Background task: sweep pending decisions that never received a reward.
     # Orphaned entries accumulate when the gateway restarts between decide and reward.
