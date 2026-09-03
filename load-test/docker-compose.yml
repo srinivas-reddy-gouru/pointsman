@@ -12,8 +12,15 @@ services:
 
   redis:
     # Redis STACK, not plain redis: the semantic cache's vector index needs RediSearch (the same
-    # posture as the dev stack). Plain redis:7 made every FT.* call fail — and worse, wedge.
-    image: redis/redis-stack-server:latest
+    # posture as the dev stack). Plain redis:7 made every FT.* call fail - and worse, wedge.
+    # The SERVER-ONLY variant on purpose: it is redis-stack without the RedisInsight UI, and a
+    # benchmark host running two gateway JVMs has no use for a UI on 8001. PINNED to the same
+    # release the gateway ships (docker/docker-compose.yml: 7.4.0-v8 = Redis 7.4.7, RediSearch
+    # 2.10.20), by this image's OWN digest - the two images share a release, not a digest. A
+    # benchmark against an unpinned RediSearch measures the dependency and reads as the gateway;
+    # this harness has retracted one contaminated figure already. Bump = tag AND digest together,
+    # in step with the gateway's.
+    image: redis/redis-stack-server:7.4.0-v8@sha256:798ab84d9f266936b034ab11c4d04a2b8e4b441884c5aa7d17ac951eefdf742a
     ports: ["6380:6379"]           # 6380: the dev stack owns 6379
 
   wiremock:

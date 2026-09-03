@@ -4,7 +4,7 @@
 #   pointsman.models.aliases   requested model id -> canonical id, applied before routing.
 #   pointsman.routing.groups   MODEL GROUPS: a logical model name that resolves to several
 #                              candidate deployments ({ provider, model, weight }). Per group:
-#                              `strategy` (the closed set on the strategy-names: lines below,
+#                              `strategy` (the closed set on the marker lines below,
 #                              default-strategy when omitted), an optional `when:` SpEL
 #                              condition evaluated per request (no match = the group is skipped),
 #                              an optional `description` that semantic routing embeds to pick a
