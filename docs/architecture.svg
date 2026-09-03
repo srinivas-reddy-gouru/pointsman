@@ -1,204 +1,271 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1130" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1150" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
   <!--
     Pointsman component diagram.
 
-    DERIVED FROM CODE AT COMMIT 802ef2d1 (2026-08-31), not from design documents.
-    Sources, so you can check this rather than trust it:
+    DERIVED FROM CODE AT COMMIT 802ef2d1 (2026-08-31), labels re-audited against HEAD on 2026-09-02;
+    not from design documents. Sources, so you can check this rather than trust it:
       - /v1 endpoints:        gateway/.../api/ChatCompletionsController.java, FeedbackController.java
       - admin endpoints:      gateway/.../api/admin/*Controller.java, registry/admin/*Controller.java
       - request pipeline:     guardrail/GuardrailService, ratelimit/LimitRuleEngine, cache/CacheService,
                               routing/strategy/* (RoutingStrategies closed vocabulary), proxy adapters
-      - learner IPC:          routing/bandit/BanditParametersRegistry (GET /policy/parameters poll),
+      - learner IPC:          routing/bandit/BanditParametersRegistry (GET /policy/parameters, polled on
+                              pointsman.bandit.params-poll-ms, default 10000; fail-static),
                               RewardReporter (async POST /policy/reward); policy_service/main.py
+      - response headers:     docs/reference/response-headers.md (X-Decision-Id only on bandit decisions)
       - stores:               Flyway migrations (postgres tables), cache/RedisVectorIndex (FT.SEARCH),
-                              ratelimit lua reserve scripts, CounterSlot hash tags
+                              ratelimit lua reserve scripts, CounterSlot hash tags; the 250ms Redis
+                              command budget is application.yml redis.*.command-timeout-ms
       - identity/tenancy:     the org/app/user/key chain is the live identity model, dual-written
                               into the scope tree by core/store/CoreProjector (org->TENANT,
                               app->GROUP); core/scope/ScopePath authors arbitrary depth below the
                               tenant, and pointsman.datapath.tree.enabled (default false) decides
                               whether the stored tree path or the chain-derived path binds on the
                               request path (ChatCompletionsController.resolveRequestPath)
+      - streaming:            streaming/* (SseEmitter under virtual threads; CLAUDE.md invariant 3)
       - ports:                docker/docker-compose.yml (8080 gateway, 8081 learner, 3001 dashboard)
     The REQUEST-PATH sequence (what happens to one request, in order) is the Mermaid diagram in
     README.md - kept there because flows change more often than this component shape does.
+
+    Layout, so an edit keeps the grid: the gateway's two inner columns share rows at y = 230 + 74*i
+    (box height 62); the callers, the learner, the providers and Prometheus are aligned to the row
+    they connect to; stores sit below the gateway. Every label is a plain <text> element - edit it
+    here, and re-audit it against code before committing the change.
   -->
-  <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
-      <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/>
-    </marker>
-    <marker id="arrowBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
-      <path d="M 0 0 L 10 5 L 0 10 z" fill="#2563eb"/>
-    </marker>
-    <marker id="arrowGreen" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
-      <path d="M 0 0 L 10 5 L 0 10 z" fill="#059669"/>
-    </marker>
-  </defs>
-
-  <rect x="0" y="0" width="1600" height="1130" fill="#f8fafc"/>
-  <text x="48" y="54" font-size="28" font-weight="700" fill="#0f172a">Pointsman - the shape of the system</text>
-  <text x="48" y="80" font-size="15" fill="#64748b">One gateway process on the request path; everything else is a store, a vendor, or optional.</text>
-
-  <!-- ===================== Clients ===================== -->
-  <rect x="48" y="130" width="260" height="122" rx="12" fill="#eef2ff" stroke="#6366f1" stroke-width="2"/>
-  <text x="178" y="162" font-size="17" font-weight="600" fill="#312e81" text-anchor="middle">Your applications</text>
-  <text x="178" y="187" font-size="13" fill="#4338ca" text-anchor="middle">any OpenAI SDK or client,</text>
-  <text x="178" y="206" font-size="13" fill="#4338ca" text-anchor="middle">base_url swapped to the gateway,</text>
-  <text x="178" y="225" font-size="13" fill="#4338ca" text-anchor="middle">Authorization: a virtual key</text>
-
-  <!-- ===================== Dashboard ===================== -->
-  <rect x="48" y="420" width="260" height="112" rx="12" fill="#fdf4ff" stroke="#c026d3" stroke-width="2"/>
-  <text x="178" y="452" font-size="17" font-weight="600" fill="#86198f" text-anchor="middle">Dashboard</text>
-  <text x="178" y="475" font-size="13" fill="#a21caf" text-anchor="middle">React, :3001</text>
-  <text x="178" y="494" font-size="13" fill="#a21caf" text-anchor="middle">providers, keys, limits, guardrails,</text>
-  <text x="178" y="513" font-size="13" fill="#a21caf" text-anchor="middle">observe, per-arm posteriors</text>
-
-  <!-- ===================== Grafana / Prometheus ===================== -->
-  <rect x="48" y="590" width="260" height="96" rx="12" fill="#fff7ed" stroke="#ea580c" stroke-width="2"/>
-  <text x="178" y="622" font-size="16" font-weight="600" fill="#9a3412" text-anchor="middle">Prometheus + Grafana</text>
-  <text x="178" y="645" font-size="13" fill="#c2410c" text-anchor="middle">scrapes /actuator/prometheus</text>
-  <text x="178" y="664" font-size="13" fill="#c2410c" text-anchor="middle">optional - metrics, not truth</text>
-
-  <!-- ===================== Gateway ===================== -->
-  <rect x="400" y="118" width="700" height="672" rx="16" fill="#ffffff" stroke="#0f172a" stroke-width="2.5"/>
-  <text x="750" y="152" font-size="20" font-weight="700" fill="#0f172a" text-anchor="middle">Pointsman gateway</text>
-  <text x="750" y="174" font-size="13" fill="#64748b" text-anchor="middle">Spring Boot 3.5, Java 21 virtual threads, :8080 - the only process on the request path</text>
-
-  <!-- pipeline column -->
-  <g font-size="13">
-    <rect x="424" y="192" width="320" height="68" rx="10" fill="#f0f9ff" stroke="#0284c7" stroke-width="1.5"/>
-    <text x="584" y="216" font-size="15" font-weight="600" fill="#075985" text-anchor="middle">Identity and admission</text>
-    <text x="584" y="235" fill="#0369a1" text-anchor="middle">virtual keys; org/app/user/key chain,</text>
-    <text x="584" y="252" fill="#0369a1" text-anchor="middle">mirrored into the scope tree; one allow-set</text>
-
-    <rect x="424" y="272" width="320" height="68" rx="10" fill="#fef9c3" stroke="#ca8a04" stroke-width="1.5"/>
-    <text x="584" y="296" font-size="15" font-weight="600" fill="#713f12" text-anchor="middle">Guardrails - input</text>
-    <text x="584" y="315" fill="#854d0e" text-anchor="middle">26 rules, monitor / enforce,</text>
-    <text x="584" y="332" fill="#854d0e" text-anchor="middle">fail-open is per rule and deliberate</text>
-
-    <rect x="424" y="352" width="320" height="68" rx="10" fill="#fee2e2" stroke="#dc2626" stroke-width="1.5"/>
-    <text x="584" y="376" font-size="15" font-weight="600" fill="#7f1d1d" text-anchor="middle">Limits and budgets</text>
-    <text x="584" y="395" fill="#991b1b" text-anchor="middle">one rule shape, atomic reserve (Lua),</text>
-    <text x="584" y="412" fill="#991b1b" text-anchor="middle">warn / block / throttle / degrade / halt</text>
-
-    <rect x="424" y="432" width="320" height="68" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
-    <text x="584" y="456" font-size="15" font-weight="600" fill="#14532d" text-anchor="middle">Semantic cache</text>
-    <text x="584" y="475" fill="#166534" text-anchor="middle">L1 exact (Caffeine, in-process)</text>
-    <text x="584" y="492" fill="#166534" text-anchor="middle">L2 vector (Redis FT.SEARCH), tenant-scoped</text>
-
-    <rect x="424" y="512" width="320" height="68" rx="10" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
-    <text x="584" y="536" font-size="15" font-weight="600" fill="#4c1d95" text-anchor="middle">Router</text>
-    <text x="584" y="555" fill="#5b21b6" text-anchor="middle">groups + strategies; Thompson sampling</text>
-    <text x="584" y="572" fill="#5b21b6" text-anchor="middle">in-process; 7-rung fallback ladder</text>
-
-    <rect x="424" y="592" width="320" height="68" rx="10" fill="#e0f2fe" stroke="#0891b2" stroke-width="1.5"/>
-    <text x="584" y="616" font-size="15" font-weight="600" fill="#155e75" text-anchor="middle">Provider adapters</text>
-    <text x="584" y="635" fill="#0e7490" text-anchor="middle">native: openai, anthropic, ollama;</text>
-    <text x="584" y="652" fill="#0e7490" text-anchor="middle">openai_compatible rows + quirk flags</text>
-
-    <!-- response side column -->
-    <rect x="760" y="272" width="316" height="60" rx="10" fill="#fef9c3" stroke="#ca8a04" stroke-width="1.5"/>
-    <text x="918" y="296" font-size="15" font-weight="600" fill="#713f12" text-anchor="middle">Guardrails - output</text>
-    <text x="918" y="317" fill="#854d0e" text-anchor="middle">PII, blocked patterns, shape checks</text>
-
-    <rect x="760" y="352" width="316" height="68" rx="10" fill="#f1f5f9" stroke="#475569" stroke-width="1.5"/>
-    <text x="918" y="376" font-size="15" font-weight="600" fill="#1e293b" text-anchor="middle">Usage ledger + pricing</text>
-    <text x="918" y="395" fill="#334155" text-anchor="middle">prompt-cache-aware token bands,</text>
-    <text x="918" y="412" fill="#334155" text-anchor="middle">one pricing chokepoint</text>
-
-    <rect x="760" y="432" width="316" height="68" rx="10" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
-    <text x="918" y="456" font-size="15" font-weight="600" fill="#4c1d95" text-anchor="middle">Reward composer</text>
-    <text x="918" y="475" fill="#5b21b6" text-anchor="middle">latency, relative cost, length sanity;</text>
-    <text x="918" y="492" fill="#5b21b6" text-anchor="middle">feedback rides as its own observation</text>
-
-    <rect x="760" y="512" width="316" height="60" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"/>
-    <text x="918" y="536" font-size="15" font-weight="600" fill="#9a3412" text-anchor="middle">Observability</text>
-    <text x="918" y="557" fill="#c2410c" text-anchor="middle">Micrometer, OTel traces (content off)</text>
-
-    <rect x="760" y="592" width="316" height="68" rx="10" fill="#fdf4ff" stroke="#c026d3" stroke-width="1.5"/>
-    <text x="918" y="616" font-size="15" font-weight="600" fill="#86198f" text-anchor="middle">Admin API</text>
-    <text x="918" y="635" fill="#a21caf" text-anchor="middle">orgs, keys, rules, scopes, registry, control,</text>
-    <text x="918" y="652" fill="#a21caf" text-anchor="middle">observe, ops, bandit - session + CSRF, or Basic</text>
-  </g>
-
-  <!-- streaming note inside gateway -->
-  <text x="750" y="694" font-size="13" fill="#64748b" text-anchor="middle">Streaming: SseEmitter under virtual threads (not WebFlux, not Spring Cloud Gateway).</text>
-  <text x="750" y="716" font-size="13" fill="#64748b" text-anchor="middle">Learner down? Routing continues on last-held posteriors - nothing on this path calls another process.</text>
-  <text x="750" y="738" font-size="13" fill="#64748b" text-anchor="middle">Redis down? Rate limits admit, budgets enforce from the ledger, cache misses. Fail postures are per subsystem.</text>
-  <text x="750" y="760" font-size="13" fill="#64748b" text-anchor="middle">Tenancy is two paths: the org/app/user/key chain ENFORCES (shipped default); the scope tree AUTHORS deeper,</text>
-  <text x="750" y="778" font-size="13" fill="#64748b" text-anchor="middle">and pointsman.datapath.tree.enabled (default false) decides which one binds on live traffic.</text>
-
-  <!-- ===================== Providers ===================== -->
-  <rect x="1180" y="130" width="372" height="240" rx="12" fill="#ecfeff" stroke="#0891b2" stroke-width="2"/>
-  <text x="1366" y="162" font-size="17" font-weight="600" fill="#155e75" text-anchor="middle">Model providers</text>
-  <text x="1366" y="187" font-size="13" fill="#0e7490" text-anchor="middle">OpenAI, Anthropic, Ollama (native)</text>
-  <text x="1366" y="206" font-size="13" fill="#0e7490" text-anchor="middle">DeepSeek, Grok, Groq, Gemini, Moonshot ...</text>
-  <text x="1366" y="225" font-size="13" fill="#0e7490" text-anchor="middle">(any OpenAI-compatible endpoint,</text>
-  <text x="1366" y="244" font-size="13" fill="#0e7490" text-anchor="middle">onboarded as a database row)</text>
-  <text x="1366" y="273" font-size="13" font-weight="600" fill="#155e75" text-anchor="middle">credentials: env references only -</text>
-  <text x="1366" y="292" font-size="13" fill="#0e7490" text-anchor="middle">the secret never enters the database</text>
-  <text x="1366" y="321" font-size="13" fill="#0e7490" text-anchor="middle">per-provider timeouts, breakers, cooldowns</text>
-
-  <!-- ===================== Learner ===================== -->
-  <rect x="1180" y="450" width="372" height="228" rx="12" fill="#f5f3ff" stroke="#7c3aed" stroke-width="2.5"/>
-  <text x="1366" y="482" font-size="17" font-weight="600" fill="#4c1d95" text-anchor="middle">Policy service - the learner</text>
-  <text x="1366" y="505" font-size="13" fill="#5b21b6" text-anchor="middle">Python 3.12, FastAPI, :8081, single worker</text>
-  <text x="1366" y="529" font-size="13" fill="#5b21b6" text-anchor="middle">Thompson posteriors per tenant + task type</text>
-  <text x="1366" y="551" font-size="13" fill="#5b21b6" text-anchor="middle">GET /policy/parameters - published beliefs</text>
-  <text x="1366" y="570" font-size="13" fill="#5b21b6" text-anchor="middle">POST /policy/reward - self-describing updates</text>
-  <text x="1366" y="589" font-size="13" fill="#5b21b6" text-anchor="middle">POST /policy/seed - operator warm start</text>
-  <text x="1366" y="618" font-size="13" font-weight="600" fill="#4c1d95" text-anchor="middle">a separate process, off the request path -</text>
-  <text x="1366" y="637" font-size="13" fill="#5b21b6" text-anchor="middle">kill it and routing continues; learning stalls</text>
-  <text x="1366" y="663" font-size="12" fill="#7c3aed" text-anchor="middle">own SQLite store - beliefs survive restarts</text>
-
-  <!-- ===================== Postgres ===================== -->
-  <rect x="400" y="850" width="340" height="216" rx="12" fill="#eff6ff" stroke="#2563eb" stroke-width="2.5"/>
-  <text x="570" y="882" font-size="17" font-weight="600" fill="#1e3a8a" text-anchor="middle">Postgres - durable truth</text>
-  <text x="570" y="908" font-size="13" fill="#1d4ed8" text-anchor="middle">tenants, keys, scopes, limit rules, grants</text>
-  <text x="570" y="927" font-size="13" fill="#1d4ed8" text-anchor="middle">provider + model registry (rows, quirks, prices)</text>
-  <text x="570" y="946" font-size="13" fill="#1d4ed8" text-anchor="middle">usage_events - the spend ledger</text>
-  <text x="570" y="965" font-size="13" fill="#1d4ed8" text-anchor="middle">decision_log (with propensity), guardrail_events</text>
-  <text x="570" y="984" font-size="13" fill="#1d4ed8" text-anchor="middle">guardrail settings, cache_hit_samples</text>
-  <text x="570" y="1014" font-size="13" font-weight="600" fill="#1e3a8a" text-anchor="middle">budgets enforce from HERE when Redis is down</text>
-
-  <!-- ===================== Redis ===================== -->
-  <rect x="790" y="850" width="340" height="216" rx="12" fill="#fef2f2" stroke="#dc2626" stroke-width="2.5"/>
-  <text x="960" y="882" font-size="17" font-weight="600" fill="#7f1d1d" text-anchor="middle">Redis Stack - fast state</text>
-  <text x="960" y="908" font-size="13" fill="#b91c1c" text-anchor="middle">L2 semantic cache - vector index, FT.SEARCH</text>
-  <text x="960" y="927" font-size="13" fill="#b91c1c" text-anchor="middle">limit counters - atomic multi-key Lua reserve</text>
-  <text x="960" y="946" font-size="13" fill="#b91c1c" text-anchor="middle">provider cooldowns, shared outbound tallies</text>
-  <text x="960" y="965" font-size="13" fill="#b91c1c" text-anchor="middle">identity invalidation pub/sub</text>
-  <text x="960" y="995" font-size="13" font-weight="600" fill="#7f1d1d" text-anchor="middle">every path here fails open or degrades -</text>
-  <text x="960" y="1014" font-size="13" fill="#b91c1c" text-anchor="middle">a sick Redis is slower traffic, never an outage</text>
-
-  <!-- ===================== Arrows ===================== -->
-  <!-- clients -> gateway -->
-  <line x1="308" y1="185" x2="395" y2="215" stroke="#2563eb" stroke-width="2.5" marker-end="url(#arrowBlue)"/>
-  <text x="315" y="172" font-size="13" fill="#2563eb">POST /v1/chat/completions</text>
-  <text x="315" y="190" font-size="13" fill="#2563eb" opacity="0.85">/v1/feedback, /v1/models</text>
-
-  <!-- dashboard -> gateway -->
-  <line x1="308" y1="470" x2="395" y2="505" stroke="#c026d3" stroke-width="2" marker-end="url(#arrow)"/>
-  <text x="322" y="462" font-size="12" fill="#a21caf">/admin/*</text>
-
-  <!-- prometheus -> gateway (scrape) -->
-  <line x1="308" y1="630" x2="395" y2="610" stroke="#ea580c" stroke-width="2" stroke-dasharray="6,5" marker-end="url(#arrow)"/>
-  <text x="314" y="656" font-size="12" fill="#c2410c">scrape (pull)</text>
-
-  <!-- gateway -> providers -->
-  <line x1="1100" y1="235" x2="1176" y2="235" stroke="#0891b2" stroke-width="2.5" marker-end="url(#arrowBlue)"/>
-  <text x="1102" y="222" font-size="12" fill="#0e7490">HTTPS, SSE streams back</text>
-
-  <!-- gateway <-> learner -->
-  <line x1="1100" y1="505" x2="1176" y2="520" stroke="#7c3aed" stroke-width="2.2" stroke-dasharray="7,5" marker-start="url(#arrow)"/>
-  <text x="1103" y="492" font-size="12" fill="#5b21b6">polls parameters, 10s</text>
-  <line x1="1100" y1="560" x2="1176" y2="565" stroke="#059669" stroke-width="2.2" marker-end="url(#arrowGreen)"/>
-  <text x="1103" y="588" font-size="12" fill="#047857">rewards, async queue</text>
-
-  <!-- gateway -> postgres -->
-  <line x1="620" y1="790" x2="590" y2="846" stroke="#2563eb" stroke-width="2.5" marker-end="url(#arrowBlue)"/>
-  <text x="468" y="822" font-size="12" fill="#1d4ed8">JDBC, virtual threads</text>
-
-  <!-- gateway -> redis -->
-  <line x1="880" y1="790" x2="940" y2="846" stroke="#dc2626" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="912" y="822" font-size="12" fill="#b91c1c">Lettuce, 250ms command budget</text>
+<defs>
+<marker id="mIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#4f46e5"/></marker>
+<marker id="mViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#7c3aed"/></marker>
+<marker id="mTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#0d9488"/></marker>
+<marker id="mBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#2563eb"/></marker>
+<marker id="mRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#dc2626"/></marker>
+<marker id="mAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#d97706"/></marker>
+<marker id="mPink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#db2777"/></marker>
+<filter id="shadow" x="-5%" y="-5%" width="110%" height="115%"><feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.08"/></filter>
+<filter id="shadowLg" x="-5%" y="-5%" width="110%" height="112%"><feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#0f172a" flood-opacity="0.10"/></filter>
+<pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1" fill="#e2e8f0"/></pattern>
+</defs>
+<rect width="1600" height="1150" fill="#f8fafc"/>
+<rect width="1600" height="1150" fill="url(#dots)"/>
+<text x="48" y="60" font-size="28" fill="#0f172a" font-weight="700">Pointsman: the shape of the system</text>
+<text x="48" y="86" font-size="15" fill="#64748b">One gateway process on the request path; everything else is a store, a vendor, or optional.</text>
+<text x="48" y="108" font-size="12.5" fill="#94a3b8">Derived from code, not from design documents. The sources are named in a comment at the top of this file.</text>
+<line x1="1200" y1="52" x2="1240" y2="52" stroke="#4f46e5" stroke-width="2.2" stroke-linecap="round"/>
+<text x="1250" y="56" font-size="12.5" fill="#475569">on the request path, synchronous</text>
+<line x1="1200" y1="74" x2="1240" y2="74" stroke="#7c3aed" stroke-width="2.2" stroke-dasharray="6,5" stroke-linecap="round"/>
+<text x="1250" y="78" font-size="12.5" fill="#475569">background: polled or async, never on the path</text>
+<line x1="1200" y1="96" x2="1240" y2="96" stroke="#d97706" stroke-width="2.2" stroke-dasharray="2,4" stroke-linecap="round"/>
+<text x="1250" y="100" font-size="12.5" fill="#475569">pull: a scrape</text>
+<text x="48" y="188" font-size="11" fill="#64748b" font-weight="600" letter-spacing="1.6">CALLERS</text>
+<text x="1200" y="188" font-size="11" fill="#64748b" font-weight="600" letter-spacing="1.6">OUTSIDE THE PROCESS</text>
+<text x="380" y="918" font-size="11" fill="#64748b" font-weight="600" letter-spacing="1.6">STORES</text>
+<rect x="380" y="130" width="700" height="736" rx="16" fill="#ffffff" stroke="#0f172a" stroke-width="1.5" filter="url(#shadowLg)"/>
+<text x="404" y="168" font-size="20" fill="#0f172a" font-weight="700">Pointsman gateway</text>
+<text x="404" y="190" font-size="13" fill="#64748b">the only process on the request path</text>
+<rect x="1004" y="150" width="52" height="22" rx="11" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+<text x="1030.0" y="165" font-size="12" fill="#334155" font-weight="600" text-anchor="middle">:8080</text>
+<rect x="829" y="150" width="167" height="22" rx="11" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+<text x="912.5" y="165" font-size="12" fill="#334155" font-weight="600" text-anchor="middle">Java 21 virtual threads</text>
+<rect x="705" y="150" width="116" height="22" rx="11" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+<text x="763.0" y="165" font-size="12" fill="#334155" font-weight="600" text-anchor="middle">Spring Boot 3.5</text>
+<text x="424" y="218" font-size="11" fill="#64748b" font-weight="600" letter-spacing="1.6">REQUEST PATH, IN ORDER</text>
+<text x="742" y="218" font-size="11" fill="#64748b" font-weight="600" letter-spacing="1.6">ALONGSIDE THE PATH</text>
+<line x1="412" y1="261.0" x2="412" y2="705.0" stroke="#4f46e5" stroke-width="2.2"/>
+<rect x="424" y="230" width="294" height="62" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<clipPath id="ic_424_230"><rect x="424" y="230" width="294" height="62" rx="8"/></clipPath>
+<rect x="424" y="230" width="4" height="62" fill="#4f46e5" clip-path="url(#ic_424_230)"/>
+<circle cx="412" cy="261.0" r="11" fill="#4f46e5" stroke="#ffffff" stroke-width="2"/>
+<text x="412" y="265.0" font-size="12" fill="#ffffff" font-weight="700" text-anchor="middle">1</text>
+<text x="440" y="252" font-size="15" fill="#0f172a" font-weight="600">Identity and admission</text>
+<text x="440" y="271" font-size="13" fill="#475569">virtual keys; the org/app/user/key chain,</text>
+<text x="440" y="286" font-size="13" fill="#475569">mirrored into the scope tree; one allow-set</text>
+<rect x="424" y="304" width="294" height="62" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<clipPath id="ic_424_304"><rect x="424" y="304" width="294" height="62" rx="8"/></clipPath>
+<rect x="424" y="304" width="4" height="62" fill="#4f46e5" clip-path="url(#ic_424_304)"/>
+<circle cx="412" cy="335.0" r="11" fill="#4f46e5" stroke="#ffffff" stroke-width="2"/>
+<text x="412" y="339.0" font-size="12" fill="#ffffff" font-weight="700" text-anchor="middle">2</text>
+<text x="440" y="326" font-size="15" fill="#0f172a" font-weight="600">Guardrails, input</text>
+<text x="440" y="345" font-size="13" fill="#475569">26 rules, monitor / enforce,</text>
+<text x="440" y="360" font-size="13" fill="#475569">fail-open is per rule and deliberate</text>
+<rect x="424" y="378" width="294" height="62" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<clipPath id="ic_424_378"><rect x="424" y="378" width="294" height="62" rx="8"/></clipPath>
+<rect x="424" y="378" width="4" height="62" fill="#4f46e5" clip-path="url(#ic_424_378)"/>
+<circle cx="412" cy="409.0" r="11" fill="#4f46e5" stroke="#ffffff" stroke-width="2"/>
+<text x="412" y="413.0" font-size="12" fill="#ffffff" font-weight="700" text-anchor="middle">3</text>
+<text x="440" y="400" font-size="15" fill="#0f172a" font-weight="600">Limits and budgets</text>
+<text x="440" y="419" font-size="13" fill="#475569">one rule shape, atomic reserve (Lua),</text>
+<text x="440" y="434" font-size="13" fill="#475569">warn / block / throttle / degrade / halt</text>
+<rect x="424" y="452" width="294" height="62" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<clipPath id="ic_424_452"><rect x="424" y="452" width="294" height="62" rx="8"/></clipPath>
+<rect x="424" y="452" width="4" height="62" fill="#4f46e5" clip-path="url(#ic_424_452)"/>
+<circle cx="412" cy="483.0" r="11" fill="#4f46e5" stroke="#ffffff" stroke-width="2"/>
+<text x="412" y="487.0" font-size="12" fill="#ffffff" font-weight="700" text-anchor="middle">4</text>
+<text x="440" y="474" font-size="15" fill="#0f172a" font-weight="600">Semantic cache</text>
+<text x="440" y="493" font-size="13" fill="#475569">L1 exact (Caffeine, in-process);</text>
+<text x="440" y="508" font-size="13" fill="#475569">L2 vector (Redis FT.SEARCH), tenant-scoped</text>
+<rect x="424" y="526" width="294" height="62" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<clipPath id="ic_424_526"><rect x="424" y="526" width="294" height="62" rx="8"/></clipPath>
+<rect x="424" y="526" width="4" height="62" fill="#4f46e5" clip-path="url(#ic_424_526)"/>
+<circle cx="412" cy="557.0" r="11" fill="#4f46e5" stroke="#ffffff" stroke-width="2"/>
+<text x="412" y="561.0" font-size="12" fill="#ffffff" font-weight="700" text-anchor="middle">5</text>
+<text x="440" y="548" font-size="15" fill="#0f172a" font-weight="600">Router</text>
+<text x="440" y="567" font-size="13" fill="#475569">groups + strategies; Thompson sampling</text>
+<text x="440" y="582" font-size="13" fill="#475569">in-process; 7-rung fallback ladder</text>
+<rect x="424" y="600" width="294" height="62" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<clipPath id="ic_424_600"><rect x="424" y="600" width="294" height="62" rx="8"/></clipPath>
+<rect x="424" y="600" width="4" height="62" fill="#4f46e5" clip-path="url(#ic_424_600)"/>
+<circle cx="412" cy="631.0" r="11" fill="#4f46e5" stroke="#ffffff" stroke-width="2"/>
+<text x="412" y="635.0" font-size="12" fill="#ffffff" font-weight="700" text-anchor="middle">6</text>
+<text x="440" y="622" font-size="15" fill="#0f172a" font-weight="600">Provider adapters</text>
+<text x="440" y="641" font-size="13" fill="#475569">native: openai, anthropic, ollama;</text>
+<text x="440" y="656" font-size="13" fill="#475569">openai_compatible rows + quirk flags</text>
+<rect x="424" y="674" width="294" height="62" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<clipPath id="ic_424_674"><rect x="424" y="674" width="294" height="62" rx="8"/></clipPath>
+<rect x="424" y="674" width="4" height="62" fill="#4f46e5" clip-path="url(#ic_424_674)"/>
+<circle cx="412" cy="705.0" r="11" fill="#4f46e5" stroke="#ffffff" stroke-width="2"/>
+<text x="412" y="709.0" font-size="12" fill="#ffffff" font-weight="700" text-anchor="middle">7</text>
+<text x="440" y="696" font-size="15" fill="#0f172a" font-weight="600">Guardrails, output</text>
+<text x="440" y="715" font-size="13" fill="#475569">PII, blocked patterns, shape checks</text>
+<rect x="742" y="230" width="314" height="62" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<clipPath id="ic_742_230"><rect x="742" y="230" width="314" height="62" rx="8"/></clipPath>
+<rect x="742" y="230" width="4" height="62" fill="#7c3aed" clip-path="url(#ic_742_230)"/>
+<text x="758" y="252" font-size="15" fill="#0f172a" font-weight="600">Bandit parameters registry</text>
+<text x="758" y="271" font-size="13" fill="#475569">posteriors polled from the learner, held</text>
+<text x="758" y="286" font-size="13" fill="#475569">in-process; a failed poll keeps the last set</text>
+<rect x="742" y="304" width="314" height="62" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<clipPath id="ic_742_304"><rect x="742" y="304" width="314" height="62" rx="8"/></clipPath>
+<rect x="742" y="304" width="4" height="62" fill="#7c3aed" clip-path="url(#ic_742_304)"/>
+<text x="758" y="326" font-size="15" fill="#0f172a" font-weight="600">Reward composer</text>
+<text x="758" y="345" font-size="13" fill="#475569">latency, relative cost, length sanity;</text>
+<text x="758" y="360" font-size="13" fill="#475569">feedback rides as its own observation</text>
+<rect x="742" y="378" width="314" height="62" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<clipPath id="ic_742_378"><rect x="742" y="378" width="314" height="62" rx="8"/></clipPath>
+<rect x="742" y="378" width="4" height="62" fill="#2563eb" clip-path="url(#ic_742_378)"/>
+<text x="758" y="400" font-size="15" fill="#0f172a" font-weight="600">Usage ledger + pricing</text>
+<text x="758" y="419" font-size="13" fill="#475569">prompt-cache-aware token bands,</text>
+<text x="758" y="434" font-size="13" fill="#475569">one pricing chokepoint</text>
+<rect x="742" y="452" width="314" height="62" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<clipPath id="ic_742_452"><rect x="742" y="452" width="314" height="62" rx="8"/></clipPath>
+<rect x="742" y="452" width="4" height="62" fill="#64748b" clip-path="url(#ic_742_452)"/>
+<text x="758" y="474" font-size="15" fill="#0f172a" font-weight="600">Response headers</text>
+<text x="758" y="493" font-size="13" fill="#475569">X-Request-ID, X-Cache, X-Provider-Model,</text>
+<text x="758" y="508" font-size="13" fill="#475569">X-Decision-Id: the response says what was done</text>
+<rect x="742" y="674" width="314" height="62" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<clipPath id="ic_742_674"><rect x="742" y="674" width="314" height="62" rx="8"/></clipPath>
+<rect x="742" y="674" width="4" height="62" fill="#4f46e5" clip-path="url(#ic_742_674)"/>
+<text x="758" y="696" font-size="15" fill="#0f172a" font-weight="600">Streaming to the caller</text>
+<text x="758" y="715" font-size="13" fill="#475569">SseEmitter under virtual threads;</text>
+<text x="758" y="730" font-size="13" fill="#475569">not WebFlux, not Spring Cloud Gateway</text>
+<rect x="424" y="762" width="294" height="80" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<clipPath id="ic_424_762"><rect x="424" y="762" width="294" height="80" rx="8"/></clipPath>
+<rect x="424" y="762" width="4" height="80" fill="#db2777" clip-path="url(#ic_424_762)"/>
+<text x="440" y="784" font-size="15" fill="#0f172a" font-weight="600">Admin API</text>
+<text x="440" y="803" font-size="13" fill="#475569">orgs, keys, rules, scopes, registry,</text>
+<text x="440" y="818" font-size="13" fill="#475569">control, observe, ops, bandit;</text>
+<text x="440" y="833" font-size="13" fill="#475569">session + CSRF, or Basic</text>
+<rect x="742" y="762" width="314" height="80" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+<clipPath id="ic_742_762"><rect x="742" y="762" width="314" height="80" rx="8"/></clipPath>
+<rect x="742" y="762" width="4" height="80" fill="#d97706" clip-path="url(#ic_742_762)"/>
+<text x="758" y="784" font-size="15" fill="#0f172a" font-weight="600">Observability</text>
+<text x="758" y="803" font-size="13" fill="#475569">Micrometer to /actuator/prometheus;</text>
+<text x="758" y="818" font-size="13" fill="#475569">OTel traces; prompt content is never logged</text>
+<rect x="48" y="205" width="260" height="155" rx="12" fill="#ffffff" stroke="#475569" stroke-width="1.5" filter="url(#shadow)"/>
+<rect x="48" y="205" width="260" height="6" fill="#475569" clip-path="url(#clip_48_205)"/>
+<clipPath id="clip_48_205"><rect x="48" y="205" width="260" height="155" rx="12"/></clipPath>
+<text x="178.0" y="239" font-size="17" fill="#0f172a" font-weight="700" text-anchor="middle">Your applications</text>
+<text x="178.0" y="264" font-size="13" fill="#475569" text-anchor="middle">any OpenAI SDK or client,</text>
+<text x="178.0" y="283" font-size="13" fill="#475569" text-anchor="middle">base_url swapped to the gateway,</text>
+<text x="178.0" y="302" font-size="13" fill="#475569" text-anchor="middle">Authorization: a virtual key</text>
+<text x="178.0" y="328" font-size="12" fill="#64748b" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace">POST /v1/chat/completions</text>
+<text x="178.0" y="346" font-size="12" fill="#64748b" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace">POST /v1/feedback, GET /v1/models</text>
+<line x1="308" y1="261.0" x2="396" y2="261.0" stroke="#4f46e5" stroke-width="2.4" marker-end="url(#mIndigo)" stroke-linecap="round"/>
+<rect x="48" y="395" width="260" height="340" rx="12" fill="#f1f5f9" stroke="#e2e8f0" stroke-width="1"/>
+<text x="66" y="423" font-size="15" fill="#0f172a" font-weight="600">Invariants on the request path</text>
+<text x="66" y="455" font-size="13" fill="#0f172a" font-weight="600">Learner down</text>
+<text x="66" y="473" font-size="13" fill="#475569">routing continues on the last-held</text>
+<text x="66" y="491" font-size="13" fill="#475569">posteriors; nothing on the request</text>
+<text x="66" y="509" font-size="13" fill="#475569">path calls another process</text>
+<text x="66" y="537" font-size="13" fill="#0f172a" font-weight="600">Redis down</text>
+<text x="66" y="555" font-size="13" fill="#475569">limits admit, budgets enforce from</text>
+<text x="66" y="573" font-size="13" fill="#475569">the ledger, the cache misses: slower</text>
+<text x="66" y="591" font-size="13" fill="#475569">traffic, never an outage</text>
+<text x="66" y="619" font-size="13" fill="#0f172a" font-weight="600">Tenancy binds by one flag</text>
+<text x="66" y="637" font-size="13" fill="#475569">the org/app/user/key chain enforces</text>
+<text x="66" y="655" font-size="13" fill="#475569">(shipped default); the scope tree</text>
+<text x="66" y="673" font-size="13" fill="#475569">authors deeper; the flag</text>
+<text x="66" y="691" font-size="12" fill="#475569" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace">pointsman.datapath.tree.enabled</text>
+<text x="66" y="709" font-size="13" fill="#475569">(default false) picks which binds</text>
+<rect x="48" y="762" width="260" height="104" rx="12" fill="#ffffff" stroke="#db2777" stroke-width="1.5" filter="url(#shadow)"/>
+<rect x="48" y="762" width="260" height="6" fill="#db2777" clip-path="url(#clip_48_762)"/>
+<clipPath id="clip_48_762"><rect x="48" y="762" width="260" height="104" rx="12"/></clipPath>
+<text x="178.0" y="796" font-size="17" fill="#831843" font-weight="700" text-anchor="middle">Dashboard</text>
+<text x="178.0" y="817" font-size="13" fill="#475569" text-anchor="middle">React, :3001</text>
+<text x="178.0" y="835" font-size="13" fill="#475569" text-anchor="middle">providers, keys, limits, guardrails,</text>
+<text x="178.0" y="853" font-size="13" fill="#475569" text-anchor="middle">observe, per-arm posteriors</text>
+<line x1="308" y1="802" x2="420" y2="802" stroke="#db2777" stroke-width="2" marker-end="url(#mPink)" stroke-linecap="round"/>
+<text x="342" y="792" font-size="12" fill="#db2777" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">/admin/*</text>
+<rect x="1200" y="205" width="352" height="215" rx="12" fill="#ffffff" stroke="#7c3aed" stroke-width="1.5" filter="url(#shadow)"/>
+<rect x="1200" y="205" width="352" height="6" fill="#7c3aed" clip-path="url(#clip_1200_205)"/>
+<clipPath id="clip_1200_205"><rect x="1200" y="205" width="352" height="215" rx="12"/></clipPath>
+<text x="1376.0" y="239" font-size="17" fill="#4c1d95" font-weight="700" text-anchor="middle">Policy service: the learner</text>
+<text x="1376.0" y="264" font-size="13" fill="#475569" text-anchor="middle">Python 3.12, FastAPI, :8081, single worker</text>
+<text x="1376.0" y="283" font-size="13" fill="#475569" text-anchor="middle">Thompson posteriors per tenant + task type</text>
+<text x="1376.0" y="302" font-size="13" fill="#475569" text-anchor="middle"><tspan font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="12">GET /policy/parameters</tspan>: published beliefs</text>
+<text x="1376.0" y="321" font-size="13" fill="#475569" text-anchor="middle"><tspan font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="12">POST /policy/reward</tspan>: self-describing updates</text>
+<text x="1376.0" y="340" font-size="13" fill="#475569" text-anchor="middle"><tspan font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="12">POST /policy/seed</tspan>: operator warm start</text>
+<text x="1376.0" y="366" font-size="13" fill="#4c1d95" font-weight="600" text-anchor="middle">a separate process, off the request path:</text>
+<text x="1376.0" y="385" font-size="13" fill="#475569" text-anchor="middle">kill it and routing continues; learning stalls</text>
+<text x="1376.0" y="404" font-size="13" fill="#475569" text-anchor="middle">own SQLite store; beliefs survive restarts</text>
+<line x1="1196" y1="261.0" x2="1060" y2="261.0" stroke="#7c3aed" stroke-width="2.2" marker-end="url(#mViolet)" stroke-dasharray="6,5" stroke-linecap="round"/>
+<text x="1140" y="239.0" font-size="12" fill="#7c3aed" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">GET /policy/parameters</text>
+<text x="1140" y="253.0" font-size="12" fill="#7c3aed" text-anchor="middle" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">polled every 10s</text>
+<line x1="1056" y1="335.0" x2="1196" y2="335.0" stroke="#7c3aed" stroke-width="2.2" marker-end="url(#mViolet)" stroke-dasharray="6,5" stroke-linecap="round"/>
+<text x="1140" y="353.0" font-size="12" fill="#7c3aed" text-anchor="middle" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">POST /policy/reward</text>
+<text x="1140" y="367.0" font-size="12" fill="#7c3aed" text-anchor="middle" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">async queue</text>
+<rect x="1200" y="540" width="352" height="200" rx="12" fill="#ffffff" stroke="#0d9488" stroke-width="1.5" filter="url(#shadow)"/>
+<rect x="1200" y="540" width="352" height="6" fill="#0d9488" clip-path="url(#clip_1200_540)"/>
+<clipPath id="clip_1200_540"><rect x="1200" y="540" width="352" height="200" rx="12"/></clipPath>
+<text x="1376.0" y="574" font-size="17" fill="#134e4a" font-weight="700" text-anchor="middle">Model providers</text>
+<text x="1376.0" y="599" font-size="13" fill="#475569" text-anchor="middle">OpenAI, Anthropic, Ollama (native adapters)</text>
+<text x="1376.0" y="618" font-size="13" fill="#475569" text-anchor="middle">DeepSeek, Grok, Groq, Gemini, Moonshot ...</text>
+<text x="1376.0" y="637" font-size="13" fill="#475569" text-anchor="middle">any OpenAI-compatible endpoint, onboarded</text>
+<text x="1376.0" y="656" font-size="13" fill="#475569" text-anchor="middle">as a database row with quirk flags</text>
+<text x="1376.0" y="682" font-size="13" fill="#134e4a" font-weight="600" text-anchor="middle">credentials are env references only:</text>
+<text x="1376.0" y="701" font-size="13" fill="#475569" text-anchor="middle">the secret never enters the database</text>
+<text x="1376.0" y="720" font-size="13" fill="#475569" text-anchor="middle">per-provider timeouts, breakers, cooldowns</text>
+<line x1="718" y1="631.0" x2="1196" y2="631.0" stroke="#0d9488" stroke-width="2.4" marker-end="url(#mTeal)" marker-start="url(#mTeal)" stroke-linecap="round"/>
+<text x="742" y="619.0" font-size="12" fill="#0d9488" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">HTTPS out; the SSE stream comes back the same way</text>
+<rect x="1200" y="762" width="352" height="104" rx="12" fill="#ffffff" stroke="#d97706" stroke-width="1.5" filter="url(#shadow)"/>
+<rect x="1200" y="762" width="352" height="6" fill="#d97706" clip-path="url(#clip_1200_762)"/>
+<clipPath id="clip_1200_762"><rect x="1200" y="762" width="352" height="104" rx="12"/></clipPath>
+<text x="1376.0" y="796" font-size="17" fill="#78350f" font-weight="700" text-anchor="middle">Prometheus + Grafana</text>
+<text x="1376.0" y="817" font-size="13" fill="#475569" text-anchor="middle">scrapes /actuator/prometheus</text>
+<text x="1376.0" y="835" font-size="13" fill="#475569" text-anchor="middle">provisioned dashboards and alert rules</text>
+<text x="1376.0" y="853" font-size="13" fill="#475569" text-anchor="middle">optional: metrics, not truth</text>
+<line x1="1196" y1="802" x2="1060" y2="802" stroke="#d97706" stroke-width="2" marker-end="url(#mAmber)" stroke-dasharray="2,4" stroke-linecap="round"/>
+<text x="1140" y="792" font-size="12" fill="#d97706" text-anchor="middle" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">scrape, pull</text>
+<rect x="380" y="935" width="335" height="180" rx="12" fill="#ffffff" stroke="#2563eb" stroke-width="1.5" filter="url(#shadow)"/>
+<rect x="380" y="935" width="335" height="6" fill="#2563eb" clip-path="url(#clip_380_935)"/>
+<clipPath id="clip_380_935"><rect x="380" y="935" width="335" height="180" rx="12"/></clipPath>
+<g stroke="#2563eb" stroke-width="1.5" fill="#eff6ff"><path d="M 395 958 v 16 a 11 4 0 0 0 22 0 v -16"/><ellipse cx="406" cy="958" rx="11" ry="4"/></g>
+<text x="547.5" y="969" font-size="17" fill="#1e3a8a" font-weight="700" text-anchor="middle">Postgres: durable truth</text>
+<text x="547.5" y="995" font-size="13" fill="#475569" text-anchor="middle">tenants, keys, scopes, limit rules, grants</text>
+<text x="547.5" y="1014" font-size="13" fill="#475569" text-anchor="middle">provider + model registry (rows, quirks, prices)</text>
+<text x="547.5" y="1033" font-size="13" fill="#475569" text-anchor="middle">usage_events: the spend ledger</text>
+<text x="547.5" y="1052" font-size="13" fill="#475569" text-anchor="middle">decision_log (with propensity), guardrail_events</text>
+<text x="547.5" y="1071" font-size="13" fill="#475569" text-anchor="middle">guardrail settings, cache_hit_samples</text>
+<text x="547.5" y="1097" font-size="13" fill="#1e3a8a" font-weight="600" text-anchor="middle">budgets enforce from HERE when Redis is down</text>
+<rect x="745" y="935" width="335" height="180" rx="12" fill="#ffffff" stroke="#dc2626" stroke-width="1.5" filter="url(#shadow)"/>
+<rect x="745" y="935" width="335" height="6" fill="#dc2626" clip-path="url(#clip_745_935)"/>
+<clipPath id="clip_745_935"><rect x="745" y="935" width="335" height="180" rx="12"/></clipPath>
+<g stroke="#dc2626" stroke-width="1.5" fill="#fef2f2"><path d="M 760 958 v 16 a 11 4 0 0 0 22 0 v -16"/><ellipse cx="771" cy="958" rx="11" ry="4"/></g>
+<text x="912.5" y="969" font-size="17" fill="#7f1d1d" font-weight="700" text-anchor="middle">Redis Stack: fast state</text>
+<text x="912.5" y="995" font-size="13" fill="#475569" text-anchor="middle">L2 semantic cache: vector index, FT.SEARCH</text>
+<text x="912.5" y="1014" font-size="13" fill="#475569" text-anchor="middle">limit counters: atomic multi-key Lua reserve</text>
+<text x="912.5" y="1033" font-size="13" fill="#475569" text-anchor="middle">provider cooldowns, shared outbound tallies</text>
+<text x="912.5" y="1052" font-size="13" fill="#475569" text-anchor="middle">identity invalidation pub/sub</text>
+<text x="912.5" y="1078" font-size="13" fill="#7f1d1d" font-weight="600" text-anchor="middle">every path here fails open or degrades:</text>
+<text x="912.5" y="1097" font-size="13" fill="#475569" text-anchor="middle">a sick Redis is slower traffic, never an outage</text>
+<line x1="547" y1="866" x2="547" y2="931" stroke="#2563eb" stroke-width="2.4" marker-end="url(#mBlue)" stroke-linecap="round"/>
+<text x="558" y="906" font-size="12" fill="#2563eb" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">JDBC, virtual threads</text>
+<line x1="912" y1="866" x2="912" y2="931" stroke="#dc2626" stroke-width="2.4" marker-end="url(#mRed)" stroke-linecap="round"/>
+<text x="923" y="906" font-size="12" fill="#dc2626" paint-order="stroke" stroke="#ffffff" stroke-width="5" stroke-linejoin="round">Lettuce, 250ms command budget</text>
 </svg>
