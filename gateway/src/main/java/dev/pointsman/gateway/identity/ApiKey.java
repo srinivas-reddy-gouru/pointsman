@@ -22,7 +22,8 @@ import java.util.UUID;
 
 /**
  * An <b>API key</b> authenticates a data-plane ({@code /v1/**}) request and anchors it to the identity
- * chain. Only {@code SHA-256(rawKey)} is stored (see {@link ApiKeyFactory}); the raw value is shown once.
+ * chain. Only hex {@code HMAC-SHA256(pepper, rawKey)} is stored (see {@link ApiKeyFactory#hash}); the
+ * raw value is shown once.
  *
  * <h2>Nullable parents = the four key shapes</h2>
  * {@code user_id}/{@code app_id}/{@code org_id} are plain nullable UUID columns (not JPA associations,
@@ -35,8 +36,10 @@ import java.util.UUID;
  * </ul>
  *
  * <h2>Optional per-key overrides</h2>
- * {@code rpm_limit}/{@code tpm_limit}/{@code max_budget}/{@code concurrency_limit} are {@code null} =
- * inherit from parents. {@link #allowedModels} (the {@code allowed_models} TEXT[]) is an optional
+ * {@code concurrency_limit} is {@code null} = inherit from parents; it is the one surviving limit
+ * column (a gauge of the present, no rule form). The old {@code rpm_limit}/{@code tpm_limit}/
+ * {@code max_budget} columns were dropped in V32 - a configured limit is a {@code limit_rules} row,
+ * written by the admin path, and the rules decide admission. {@link #allowedModels} (the {@code allowed_models} TEXT[]) is an optional
  * allow-list (null/empty = all models). (The old {@code model_limits} JSONB was dead schema — never read
  * at enforcement, no write surface — and was dropped in V21; per-model caps return as a designed,
  * clamp-composing feature if wanted.)
@@ -79,9 +82,11 @@ public class ApiKey {
     private UUID orgId;
 
     /**
-     * V26 - this credential's place in the scope tree. NOTHING READS IT YET; it exists so a later
-     * slice can hand the request a PATH instead of three loose identifiers
-     * (docs/project/design/platform/data-plane-scope.md).
+     * V26 - this credential's place in the scope tree. Read on every bundle build:
+     * {@code IdentityResolver} carries it on the bundle and resolves the PATH from it
+     * ({@code CoreStore.loadCredentialPath}) instead of three loose identifiers
+     * (docs/project/design/platform/data-plane-scope.md). (Written as "NOTHING READS IT YET"
+     * until Arc D2 made the resolver read it; corrected 2026-09-03.)
      *
      * <p>Set by {@link #deriveScope()} on insert, from the identifiers already on this row, using
      * the SAME method V26's SQL backfill mirrors. Nullable on purpose: a row written by a path
@@ -138,8 +143,10 @@ public class ApiKey {
     /**
      * V34 - whose this credential is (never WHERE it acts; that is the scope chain above).
      * {@code owner_account_id} is set iff {@code kind == PERSONAL}: the {@code admin_accounts}
-     * row this credential's authority is bounded by. Nothing enforces it yet - the next slice
-     * makes the owner a fourth fail-closed parent at resolution.
+     * row this credential's authority is bounded by. Enforced at resolution: the owner is the
+     * fourth fail-closed parent ({@code IdentityResolver.ownerOk}) - a PERSONAL key whose account
+     * is missing or disabled resolves inactive. (Written as "Nothing enforces it yet" before that
+     * slice landed; corrected 2026-09-03.)
      */
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)

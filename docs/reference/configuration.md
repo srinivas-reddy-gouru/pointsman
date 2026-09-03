@@ -187,7 +187,7 @@ Per-task overrides as ONE delimited string - "knowledge=0.9,code=0.7" - because 
 
 - `POINTSMAN_BANDIT_REWARD_QUALITY_PREFERENCE_BY_TASK` - defaults to empty.
 
-How often the gateway polls the learner for published posteriors, and the per-call budget on that dialogue. The gateway samples in-process, so a slow or dead learner costs freshness, never latency.
+How often the gateway polls the learner for published posteriors (the poll itself has a fixed 2 s fetch timeout), and the budget for a reward POST, multiplied by four inside the learner client's breaker. The gateway samples in-process, so a slow or dead learner costs freshness, never latency.
 
 - `POINTSMAN_BANDIT_PARAMS_POLL_MS` - defaults to `10000`.
 - `POINTSMAN_BANDIT_TIMEOUT_MS` - defaults to `50`.

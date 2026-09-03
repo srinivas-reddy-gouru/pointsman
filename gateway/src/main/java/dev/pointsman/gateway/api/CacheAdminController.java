@@ -12,10 +12,10 @@ import java.util.Map;
 /**
  * Cache invalidation admin endpoint.
  *
- * <p>Mounted under {@code /internal/**}, which {@code SecurityConfig} currently leaves open — it can
- * flush a tenant or the whole cache, so <strong>restrict it to a private network / add auth before
- * production</strong> (Week 7 virtual-key auth). Pairs with the {@code pointsman.cache.version} salt,
- * which invalidates logically by bumping the key namespace without freeing memory.
+ * <p>Mounted under {@code /internal/**}, which {@code SecurityConfig} restricts to
+ * {@code hasRole("ADMIN")} over HTTP Basic - it can flush a tenant or the whole cache, so it sits in
+ * the same trust domain as the actuator's writable env. Pairs with the {@code pointsman.cache.version}
+ * salt, which invalidates logically by bumping the key namespace without freeing memory.
  */
 @RestController
 @RequestMapping("/internal/cache")

@@ -444,13 +444,16 @@ public class SemanticCache {
 
     /**
      * {@code "{tenantId}:sem:{modality}:{scope}"} — tenant- and modality-scoped (invariant #2),
-     * plus a per-request <em>contract scope</em> (a hash of model + system prompt + generation
-     * params, computed in {@code CacheService}). The scope partitions the semantic space so a
+     * plus a per-request <em>contract scope</em> (a hash of version salt + model + temperature +
+     * system prompt + prior-context scope key + embedder fingerprint, computed by
+     * {@code CacheService.contractScope}). The scope partitions the semantic space so a
      * paraphrased question only ever matches an entry produced under the <strong>identical</strong>
-     * answer contract: changing the system prompt, model, or {@code max_tokens} lands in a different
+     * answer contract: changing the system prompt, model, or temperature lands in a different
      * namespace and is structurally a miss (the L2 false-positive guard; see
-     * {@code docs/semantic-cache.md}). A tenant flush via {@code deleteByPrefix("{tenantId}:sem:")}
-     * still spans every scope.
+     * {@code docs/semantic-cache.md}). {@code max_tokens} is deliberately NOT part of the scope:
+     * it is enforced at serve time by {@code CacheService.servableForMaxTokens} (finish-reason
+     * aware), so a larger-cap request can reuse a complete short answer. A tenant flush via
+     * {@code deleteByPrefix("{tenantId}:sem:")} still spans every scope.
      */
     static String namespace(String tenantId, Modality modality, String scope) {
         return tenantId + ":sem:" + modality.token() + ":" + scope;

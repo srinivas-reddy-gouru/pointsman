@@ -53,9 +53,12 @@ import java.util.function.Supplier;
  *
  * <h2>What this must never touch</h2>
  * The reward. A key's rate limit is capacity, and capacity is exempt from {@code penalizesArm}
- * ({@code RateLimited}, {@code ProviderBillingExhausted} among them). Nothing here reaches the
- * bandit, and the belief surface stays a statement about answer quality - credential health is
- * reported on the capacity meters below instead.
+ * ({@code RateLimited} and {@code ProviderBillingExhausted} carry no penalty). Nothing this pool
+ * does reaches the bandit. One qualification, ruled in {@code ProviderCallOutcome#penalizesArm}:
+ * {@code ContextLengthExceeded} KEEPS its penalty, because a too-small window is a durable fact
+ * about the model against the workload, not about a key - it is not capacity and not this
+ * pool's concern. The belief surface stays a statement about answer quality - credential health
+ * is reported on the capacity meters below instead.
  */
 @Component
 public class ProviderCredentialPool {

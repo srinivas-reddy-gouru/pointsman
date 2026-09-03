@@ -117,6 +117,12 @@ spend is checked against the durable ledger in Postgres rather than the fast cou
 That asymmetry is deliberate: a rate limit exists to protect a provider from a burst, and refusing
 all traffic because the limiter is down is a worse outage than the burst. Money is different.
 
+One qualification. The ledger records the identity chain only, so a cost rule it cannot answer
+from that chain - one counted by an authored tree scope, a platform ceiling, a model or a session
+rule - is skipped rather than enforced during the outage, and each skip increments
+`pointsman.budget.oracle.unanswerable`. Budgets set on an organization, app, user or key are
+answered. See [KI-6](../known-issues.md) for the history and the residual gap.
+
 See [multi-instance.md](../multi-instance.md) for the full failure posture.
 
 Full wire shapes for every door this guide touches: [the admin API reference](../reference/admin-api.md).

@@ -94,12 +94,15 @@ does not move to an arm the bandit now prefers until the pin lapses.
 configured penalty, default 0.5), never excluded - un-deprecating reverses it instantly
 because it is a selection weight, not a reward term the learner would have to unlearn.
 
-**The fallback ladder** catches the failure after any strategy's pick: seven rungs re-derived
-per hop against live breaker and cooldown state - same deployment, same model elsewhere, your
-explicit fallback chain, same family, same tier, one tier up, one tier down. Every rung
-passes the same eligibility gate, so a fallback pointer changes candidate order and never
-permissions. Substitutions are disclosed on the response (`X-Attempted-Models`,
-`X-Model-Resolution`).
+**The fallback ladder** catches the failure after any strategy's pick. The same-deployment
+retry comes first, but it is not a rung of the ladder: it is the Resilience4j retry inside one
+attempt (`pointsman.fallback.same-retries`). The ladder proper then walks six rungs, each
+re-derived per hop against live breaker and cooldown state - same model elsewhere, your
+explicit fallback chain, same family, same tier, one tier up, one tier down. A context-window
+overflow leaves that order and follows the window-ascending chain instead: the next candidate
+with a strictly larger declared window. Every rung passes the same eligibility gate, so a
+fallback pointer changes candidate order and never permissions. Substitutions are disclosed on
+the response (`X-Attempted-Models`, `X-Model-Resolution`).
 
 ## When the caller sends no model
 

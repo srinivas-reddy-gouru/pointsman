@@ -14,6 +14,11 @@ class ThompsonSampler:
       - Sample θ_i ~ Beta(α_i, β_i) for each candidate arm
       - Choose arm with highest θ_i (exploration emerges from posterior uncertainty)
 
+    In THIS service only ``update()`` runs: the gateway polls the posteriors and does the
+    pull in-process (its ThompsonSampling class; see the /policy/parameters note in main.py),
+    and no service code calls ``sample()``. ``sample()`` is kept as the reference/parity
+    implementation the tests exercise (regret and parity-fixture tests).
+
     Update rule (R1.1 — Agrawal–Goyal binarization): for a continuous reward r ∈ [0,1],
     draw a Bernoulli pseudo-reward b ~ Bernoulli(r) and update α += 1 (b=1) or β += 1 (b=0).
     The posterior is then an EXACT Bayesian update under the Bernoulli likelihood, with

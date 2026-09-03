@@ -3,6 +3,8 @@
 R2's deliverable is that the logged (context, action, propensity, reward) tuple is SUFFICIENT
 for standard OPE estimators; this module is the skeleton that proves it with one estimator
 (SNIPS) plus the Thompson propensity reconstruction. numpy-only, offline, never on any hot path.
+It is not wired to any endpoint and nothing in the service imports it: a library reachable
+from tests only (``tests/test_ope_snips.py``).
 
 Usage sketch (rows = decision_log rows with a delivered reward):
 

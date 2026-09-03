@@ -36,8 +36,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * CHECK-THEN-APPLY: requests cost one (attempts burn only when the whole reservation fits -
  * all-or-nothing), tokens and cost reserve their estimates, and the script returns the verdict
  * plus the TIGHTEST remaining per metric (the headers' numbers). Reconciliation is PER-COUNTER,
- * a decision: it only ever reduces a reservation toward the truth, so a partial reconcile cannot
- * over-admit. Adjusts go through token-bucket EXPLICITLY - the shape the atomic reserve writes.
+ * a decision: each reserved counter moves to the truth - down as a capped refund when the estimate
+ * ran high, up as an extra consume when the actual ran past it ({@code TokenBucketStrategy#adjust},
+ * {@code touchCost}); a counter the reconcile never reached keeps its estimate. Adjusts go through
+ * token-bucket EXPLICITLY - the shape the atomic reserve writes.
  *
  * <h2>The engine reads the action</h2>
  * Each counter carries its rule's action, collapsed here to a per-counter GATE flag the script
@@ -49,8 +51,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * substitute (single hop; the spent rule then counts on but fires never). Precedence, stated:
  * REFUSED &gt; DEGRADE &gt; WAIT &gt; RESERVED - a crossed block refuses whatever else crossed,
  * and a crossed degrade outranks a short throttle (the substitute's re-entry evaluates the wait
- * afresh). HALT_SESSION never reaches this class - the write path and the snapshot load refuse
- * it by name until its ruling lands.
+ * afresh). HALT_SESSION rides the script as a BLOCK ({@code gateFlagOf}); what it adds is the
+ * marker the next section describes, written by {@code reserveGroup} when the refusing counter
+ * carries a halt duration ({@code haltMillisOf}).
  *
  * <h2>Halt-session persists a refusal</h2>
  * A crossing HALT_SESSION counter refuses like a block AND writes a marker against
@@ -78,9 +81,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <h2>Key distribution, reported</h2>
  * A multi-key EVAL requires all keys in one hash slot under Redis Cluster, and the counters a
- * request touches belong to DIFFERENT rules - different slots. This store is single-instance BY
- * v0.1 DESIGN. If clustering ever lands, the grouping is an org-scoped hash tag on every rule
- * counter key; the platform ceiling is the one counter that wouldn't fit that grouping.
+ * request touches belong to DIFFERENT rules. {@link CounterSlot} groups them: every rule counter
+ * key carries a hash tag - a tenant-derived one for a rule inside a single tenant's subtree,
+ * {@code CounterSlot#PLATFORM_TAG} for a supra-tenant rule ({@code CounterSlot#isSupraTenant}) -
+ * so a request touches at most two slots, and {@code reserveOnce} reserves them as two calls,
+ * the platform ceiling first and the tenant's counters second, releasing the ceiling's
+ * reservation when the tenant call refuses.
  *
  * <h2>Each calendar period is its own key, and it expires</h2>
  * Cost buckets bake the period id into the key; every touch (re)sets a TTL of the period's
@@ -144,8 +150,8 @@ public class LimitRuleEngine {
         return refusalMemory;
     }
 
-    /** Money → micros (millionths), rounded to the nearest micro. (BudgetDimension's arithmetic,
-     *  inherited when the column dimension retired.) */
+    /** Money -> micros (millionths), rounded to the nearest micro. (The arithmetic of the retired
+     *  {@code BudgetDimension}, inherited here when the column dimension went.) */
     public static long toMicros(BigDecimal cost) {
         return cost.multiply(MICROS).setScale(0, RoundingMode.HALF_UP).longValueExact();
     }

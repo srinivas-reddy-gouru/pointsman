@@ -45,8 +45,10 @@ rather than stored and ignored:
   window; "no more than X in any 10 minutes" is a rolling one.
 
 Rules attach to the tenancy tree - `POST /admin/organizations/{org}/rules` is the common door -
-and compose downward: a child scope's rules can only tighten what a parent allows, which is a
-property of the resolver, not a validation to trust.
+and compose downward: a parent's rule counts a child's traffic too, so a child cannot escape
+what a parent caps - but the resolver does not enforce "only tighten": rules with identical
+identities compose tightest-wins, and everything else stacks as independent counters, each
+able to refuse on its own.
 
 ## The five actions, and what each is for
 
@@ -69,9 +71,12 @@ The ladder is complete: every action you can store is honoured.
 
 ## What enforcement actually is
 
-Everything a request will consume is reserved in **one atomic operation** before the provider
-is called - all the counters or none of them, so a request never half-spends a budget it was
-about to be refused for. A refusal costs the provider nothing and the counters nothing.
+Everything a request will consume is reserved **atomically** before the provider is called -
+all the counters in a slot group or none of them, so a request never half-spends a budget it
+was about to be refused for. When a platform-wide ceiling and a tenant's own rules both apply,
+that is two atomic calls, ceiling first: a tenant refusal releases the ceiling's reservation
+best-effort, and a lost release counts high only until the window rolls. A refusal costs the
+provider nothing and the counters nothing.
 
 You can see enforcement working from the outside: when a rule applied to your request, the
 response carries its headroom (`X-RateLimit-Remaining-Requests`, `-Tokens`). **An absent
@@ -155,11 +160,13 @@ breaker state stays closed. Nothing about the model's quality is learned from it
 **A budget is your own condition.** You set a cap and hit it. Waiting for the window to roll
 could be days, so the gateway does not wait: a request refused on budget serves elsewhere
 immediately, and nothing is cooled and nothing penalised, because there is nothing to wait
-for. A tenant budget refuses outright (`429` with `X-RateLimit-Dimension: budget` and the
-scope that decided); a provider-side budget - the vendor saying your account is empty or
+for. A tenant budget refuses outright (`402 budget_exhausted`, once no affordable model is
+left, carrying the cheapest estimate and the remaining balance); a provider-side budget - the vendor saying your account is empty or
 capped, which OpenAI, Kimi and Anthropic all send as a 429 with a body that names it - is
-treated as billing exhaustion: the key cools like a rate limit and an operator-facing ERROR
-log says which account to top up. It is not a breaker failure either, for the same reason.
+treated as billing exhaustion: the key cools like a rate limit, and the only signal today is the
+cooldown's own INFO line naming the deployment and the basis; there is no operator-facing
+ERROR log that says which account to top up. It is not a breaker failure either, for the same
+reason.
 
 **A provider outage is a health condition, and that is what the breaker is for.** Upstream
 5xx, timeouts and connection faults are recorded against the provider's breaker; at five

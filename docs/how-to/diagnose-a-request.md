@@ -75,7 +75,9 @@ The full list, with the condition each one appears under:
 curl -s localhost:8080/actuator/health
 ```
 
-The components to read are `db`, `redis`, `counterStore` and `policyService`. **A degraded
+The components to read are `db`, `counterStore` and `policyService`. There is no `redis`
+component: the Redis auto-configuration and its indicator are excluded, and `counterStore` is the
+checked health of the Redis-backed counters. **A degraded
 `counterStore` is the one that changes behaviour without failing anything**: rate limits stop being
 enforced and requests are admitted, while budgets keep being enforced against the durable ledger.
 So "everything got faster and nothing is being limited" is a symptom with a specific cause.

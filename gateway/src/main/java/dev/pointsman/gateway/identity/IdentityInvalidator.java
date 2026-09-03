@@ -46,9 +46,9 @@ public class IdentityInvalidator {
     }
 
     /**
-     * Invalidate the cached identity for the key with the given SHA-256 hash, everywhere.
+     * Invalidate the cached identity for the key with the given HMAC-SHA256 hash, everywhere.
      *
-     * @param keyHash the {@code key_hash} (SHA-256) of the affected key
+     * @param keyHash the {@code key_hash} (hex HMAC-SHA256 under the pepper) of the affected key
      */
     public void invalidate(String keyHash) {
         // 1. Drop L2 so no instance can serve a stale bundle / negative marker from Redis.

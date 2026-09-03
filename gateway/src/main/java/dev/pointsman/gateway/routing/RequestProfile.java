@@ -9,8 +9,9 @@ import java.util.List;
  * Lightweight request signals extracted from a {@link ChatCompletionRequest}, used by the
  * smart-routing path to infer a {@link RoutingMode} when the caller provides no model.
  *
- * <p>All analysis is O(message-count) with no external calls. The bandit (Step 6) will
- * consume the same fields as the contextual feature vector for LinUCB.
+ * <p>All analysis is O(message-count) with no external calls. The shipped contextual sampler
+ * ({@code LinTSStrategy}, Linear Thompson Sampling - LinUCB was never implemented here) builds
+ * its own feature vector from the same kind of signals (task type, log prompt tokens).
  *
  * <h3>Token estimation</h3>
  * Uses the well-established 4-chars-per-token heuristic ({@code pointsman.estimate.chars-per-token},

@@ -23,9 +23,11 @@ import java.util.regex.Pattern;
  * with no change to {@code SemanticCache}. Keeping the dimension at 384 means swapping the bean
  * doesn't touch any index wiring. See {@code docs/semantic-cache.md} §5.
  *
- * <p>Instantiated as the default text {@link ContentEmbedder} bean by
+ * <p>Instantiated as the text {@link ContentEmbedder} bean by
  * {@link dev.pointsman.gateway.cache.CacheBackendConfig} when {@code pointsman.cache.embedder} is
- * {@code hashing} (or unset). Set it to {@code minilm} to switch to {@link MiniLmTextEmbedder}.
+ * {@code hashing}. When the property is unset the default is {@code auto}: MiniLM is loaded and
+ * this embedder is only the loud fallback if that load fails. Set {@code minilm} to require
+ * {@link MiniLmTextEmbedder} outright.
  */
 public class HashingTextEmbedder implements ContentEmbedder {
 

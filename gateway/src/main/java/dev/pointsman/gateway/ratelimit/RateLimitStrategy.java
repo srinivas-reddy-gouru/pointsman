@@ -3,7 +3,8 @@ package dev.pointsman.gateway.ratelimit;
 /**
  * A pluggable rate-limiting algorithm. Every implementation runs its read-decide-write as a single
  * atomic Lua script (via {@code RedisScriptExecutor}), so two concurrent requests can never both pass on
- * a stale read. Config selects the active strategy; the {@code RateLimiter} orchestrator calls these.
+ * a stale read. Config selects the active strategy (via {@link RateLimitStrategyRegistry}); the
+ * {@link LimitRuleEngine} orchestrator calls these (the {@code RateLimiter} it replaced is retired).
  *
  * <h2>{@link #tryAcquire} returns a receipt</h2>
  * It returns an {@link Acquisition} carrying the exact key(s) it used, so {@link #release} targets the

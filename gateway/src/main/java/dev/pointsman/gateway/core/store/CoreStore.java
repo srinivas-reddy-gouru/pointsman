@@ -20,8 +20,11 @@ import java.util.stream.Collectors;
 
 /**
  * The tenancy core's storage facade (CORE-1b): entities in, domain records out, mapping
- * EXPLICIT and nowhere else. Nothing outside {@code core} references this yet - no endpoint,
- * nothing on any request path.
+ * EXPLICIT and nowhere else. It is on the request path and behind endpoints now:
+ * {@code IdentityResolver} loads a credential's path through it on every bundle build,
+ * {@code IdentityAdminService} walks door scopes through it, and {@code ScopeAdminController}
+ * is the scope/grant/policy API over it. (The CORE-1b text said nothing outside {@code core}
+ * referenced it; corrected 2026-09-03.)
  *
  * <p><b>Path maintenance lives here and only here.</b> {@link #createScope} computes the
  * child's materialized path from the parent's (id-based, root-first, including self), so no
@@ -162,7 +165,9 @@ public class CoreStore {
 
     /**
      * A credential's {@link ScopePath} together with the SOURCE identifier each scope on that
-     * path was derived from. NOTHING CALLS THIS YET.
+     * path was derived from. Called by {@code IdentityResolver.resolvePath} on every identity
+     * cache miss (Arc D2), so the bundle rides with the real path. (Written as "NOTHING CALLS
+     * THIS YET" before that; corrected 2026-09-03.)
      *
      * <p><b>Why the map exists, stated so it survives the day it stops being needed.</b> A scope
      * identifier is a ONE-WAY hash of the identifier it came from ({@link Derivation}), so the

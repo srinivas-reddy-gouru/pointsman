@@ -9,14 +9,18 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Classifies a conversation into one of four task types used as the bandit arm-key suffix.
+ * Classifies a conversation into one of the four regex task types below, used as the bandit
+ * arm-key suffix. The CLOSED vocabulary the {@code X-Task-Type} hint accepts
+ * ({@link #HINT_VOCABULARY}) is six: these four plus the hint-only {@code reasoning} and
+ * {@code knowledge}, which no regex produces.
  *
  * <p>Classification is purely regex-based on the last user message — fast, zero-cost, and
  * good enough for Week 8 Thompson Sampling where task segregation prevents a coding-heavy
  * tenant from biasing the sampler for chat-heavy use cases.
  *
- * <p>Week 9 (LinUCB) will replace or supplement this with an embedding-based classifier
- * using the pre-loaded MiniLM model already in the gateway.
+ * <p>The shipped contextual sampler ({@code LinTSStrategy}, Linear Thompson Sampling - not
+ * LinUCB) still keys on this classification; an embedding-based classifier over the MiniLM
+ * model already in the gateway remains an option, not a shipped thing.
  *
  * <h2>Task types</h2>
  * <ul>
@@ -24,6 +28,8 @@ import java.util.regex.Pattern;
  *   <li>{@code summarize} — summarisation, TL;DR, overviews</li>
  *   <li>{@code extract}   — structured extraction, listing facts</li>
  *   <li>{@code chat}      — everything else (the safe default)</li>
+ *   <li>{@code reasoning}, {@code knowledge} - hint-only: legal {@code X-Task-Type} values that
+ *       {@link #classify} never returns (see {@link #HINT_VOCABULARY})</li>
  * </ul>
  */
 public final class TaskTypeClassifier {

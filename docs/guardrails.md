@@ -25,13 +25,17 @@ The mode distinction carries into failure, and this is the part to read twice: *
 distinct, retryable error code - because "the safety check could not run" is not the same
 claim as "content blocked", and a caller must be able to tell them apart. Each rule can opt
 into failing open under error individually (`fail_open_on_error`, default false), and every
-degradation is counted per rule on `GET /admin/ops/guardrails/health` (`failed_open` /
-`failed_closed`), so a silently failing rule is a number, not a mystery.
+degradation that reaches the chain as an error is counted per rule on
+`GET /admin/ops/guardrails/health` (`failed_open` / `failed_closed`), so a rule that fails
+that way is a number, not a mystery. Two regex paths never reach it: a pattern that trips
+the ReDoS budget is skipped as no-match (allow) with a warning log and no metric, and an
+invalid pattern is dropped at boot with a warning log - both are silent to the health page.
 
 ## The rules
 
-Twenty-six ship, all rule-based (no ML in v0.1 - that boundary is deliberate and documented
-in the roadmap). Grouped by what they are for:
+Twenty-six ship: twenty-one rule-based, and five that call an external service - three of
+them vendor ML moderation (OpenAI, Mistral, Azure), a generic webhook and a log shipper.
+Grouped by what they are for:
 
 **Content safety, input** - `secrets` (credential shapes in prompts), `pii` (redact or block:
 email, SSN, credit card, phone - regex engine by default, Presidio pluggable),
@@ -68,8 +72,10 @@ Two traps: **rule parameters nest under `params`** (a flat body gets a 204 and t
 are silently ignored - read the effective surface back after writing), and rules that
 *validate* fire when their condition **holds** (`contains` is a blocklist by default; `not`
 inverts it). Regex-carrying parameters are the exception to
-live editing: patterns are compiled and ReDoS-screened at boot, so `blocked-pattern` and
-`regex-replace` patterns change by config and restart.
+live editing: patterns are compiled and ReDoS-screened at boot, so `blocked-pattern`,
+`response-blocked-pattern` and `regex-replace` patterns change by config and restart - the
+first two are named as refused by the settings service, the third by its own boot-declared
+parameter shape, and the write path refuses a stored change to any of them.
 
 Secrets set on external rules (API keys for moderation vendors, webhook auth) are
 write-only: the surface reports `present: true/false`, never the value, and an update that
@@ -88,10 +94,12 @@ movement, and external services are never called with your test text (their rows
 
 The chain above is the global configuration. A tenant admin can tighten rules for their own
 organisation - enable something globally off, push monitor to enforce - through
-`PUT /admin/control/guardrails/{rule}/tenant?org=...`, and the operator can lock any rule
-against tenant changes. Loosening below the global setting is refused by the resolver
-itself: enabled composes by OR, enforce wins over monitor, caps take the minimum, allow-sets
-intersect. That direction is a property of the composition, not a validation that could be
+`PUT /admin/control/guardrails/{rule}/tenant?org=...`, and the operator sets a per-rule
+`tenant_policy`: `locked` (the tenant row is ignored), `tighten_only` (the default), or
+`tenant_may_relax` (the clamp lifts for that rule at the tenant level only, and the tenant
+value wins). Under `tighten_only`, loosening below the global setting is refused by the
+resolver itself: enabled composes by OR, enforce wins over monitor, caps take the minimum.
+That direction is a property of the composition, not a validation that could be
 forgotten. The workspace-wide view of what is effective where:
 `GET /admin/control/guardrails/workspace-effective`.
 

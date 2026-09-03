@@ -1,9 +1,12 @@
 """SQLite persistence for bandit state.
 
-Thompson Sampling: stores scalar alpha, beta, pulls per arm.
-LinUCB:           stores A matrix (d×d) and b vector (d) as JSON per arm.
+Thompson Sampling: stores scalar alpha, beta, pulls per arm (``arm_state``).
+LinTS:            stores A matrix (d x d) and b vector (d) as JSON per arm (``lints_state``).
+LinUCB:           same shape, for the dormant /policy/decide path (``linucb_state``).
+schema_meta:      key/value schema bookkeeping.
 
-Both tables coexist so a rollback to Thompson is possible without data loss.
+``_init_db`` creates all four tables; they coexist so a rollback to Thompson is possible
+without data loss. (Until 2026-09-03 this header said two tables; the count is four.)
 """
 from __future__ import annotations
 
@@ -19,7 +22,9 @@ logger = logging.getLogger(__name__)
 
 
 class BanditStore:
-    """Thread-safe SQLite store.  Writes are infrequent (one per reward update) so the
+    """Thread-safe SQLite store.  Writes are infrequent - one or two per reward update
+    (``save_arm`` always; ``save_lints_arm`` too when the reward carries log_prompt_length,
+    see ``ThompsonRegistry.update``) and one ``save_arm`` per arm on a seed - so the
     synchronous sqlite3 driver is fine for v0.1; upgrade to aiosqlite when needed."""
 
     def __init__(self, db_path: str = "bandit_state.db") -> None:

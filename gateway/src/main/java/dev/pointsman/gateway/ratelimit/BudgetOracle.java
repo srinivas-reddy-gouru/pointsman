@@ -6,11 +6,13 @@ import java.math.BigDecimal;
 import java.util.Optional;
 
 /**
- * The fail-closed validator for {@link BudgetDimension}: when the Redis budget counter is unavailable, the
+ * The fail-closed validator for the budget gate ({@link RequestBudgetGate}): when the Redis budget counter is unavailable, the
  * gateway must not let spend run unbounded, so it validates against the <b>durable ledger</b> instead of
- * failing open. This is the seam for that read — the concrete {@code LedgerBudgetOracle}
- * (summing {@code usage_events}) binds at the controller cutover, once the ledger carries org/app/user
- * columns. Kept an interface so the budget dimension's fail-closed logic is testable in isolation.
+ * failing open. This is the seam for that read  - the concrete {@link LedgerBudgetOracle}
+ * (summing {@code usage_events} against each level's rule row, per calendar period) is the bound
+ * bean whenever {@code pointsman.redis.enabled} is true; {@code RateLimitConfig} supplies the
+ * deny-everything default only when it is absent. Kept an interface so the gate's fail-closed
+ * logic is testable in isolation.
  *
  * <p>Slice ③ (S4): also the source for the <b>affordability filter's</b> best-effort remaining-balance
  * read ({@link #tightestRemaining}). The filter only avoids obviously-doomed picks; the atomic reserve is

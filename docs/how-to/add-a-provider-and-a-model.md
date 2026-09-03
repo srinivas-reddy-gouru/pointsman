@@ -73,7 +73,9 @@ the ones the launch vendors actually needed:
   stream only when `stream_options` asks for them. Without this quirk every streamed response
   ledgers zero tokens and zero spend, which looks like a discount and is an accounting hole.
 
-Wrong quirks do not fail loudly. They produce plausible wrong numbers, which is worse - so copy
+An unknown quirk key or value fails loudly: the admin door refuses the write with a 400, and a
+row that carries one anyway fails when its client is built, so the provider shows unavailable.
+A valid but wrong quirk does not fail at all. It produces plausible wrong numbers, which is worse - so copy
 the vendor's entry from `scripts/onboard-providers.sh` when it is one of the launch four rather
 than deriving it fresh.
 

@@ -409,7 +409,7 @@ public class ChatCompletionsController {
         // gateway bean is absent: rate limits are skipped (single-instance dev / H2).
         ConcurrencySlot slot = null;
         long estPrompt = tokenEstimator.promptEstimate(request);      // counted from message content
-        long estOutput = tokenEstimator.outputEstimate(request);      // max_tokens (512 default)
+        long estOutput = tokenEstimator.outputEstimate(request);      // max_tokens (default-output-estimate, 4096)
         BigDecimal estCost = costOf(request.model(), estPrompt, estOutput);
         // THE RULES DECIDE: one atomic reservation over every rule counter this request touches,
         // and its verdict IS admission. Concurrency is the one surviving column dimension - a
@@ -781,8 +781,10 @@ public class ChatCompletionsController {
 
     /**
      * S4: build the request-scoped {@link BudgetGate}. {@link BudgetGate#NONE} (filters nothing, reserves
-     * nothing) unless there's an identity AND Redis budget enforcement is live — the {@link
-     * dev.pointsman.gateway.ratelimit.BudgetDimension} bean present. The tightest remaining balance is read once
+     * nothing) unless there's an identity AND the counter store is live (the Redis script executor
+     * present; the rules' cost verdict from {@code LimitRuleEngine} is the gate, carried by
+     * {@code RequestBudgetGate} - the {@code BudgetDimension} bean this once keyed on is retired).
+     * The tightest remaining balance is read once
      * here (best-effort, for the 402 body); the per-attempt reserve is the real gate (REQ-S4-02).
      */
     private BudgetGate buildBudgetGate(IdentityBundle bundle, Requirements requirements,
@@ -1131,7 +1133,8 @@ public class ChatCompletionsController {
         return costOf(model, usage.promptTokens(), usage.completionTokens());
     }
 
-    /** Cost in USD: the model's {@link PricingProperties} input/output rates when configured; otherwise the
+    /** Cost in USD: the model's input/output rates from the registry snapshot ({@code RegistrySnapshot.cost},
+     *  the models-table rows; {@code PricingProperties} is only the seed) when priced; otherwise the
      *  flat {@code price-per-1k-tokens} fallback over the total. A {@code 0} flat price yields {@code ZERO}
      *  for unlisted models (budget wired but not priced). */
     private BigDecimal costOf(String model, long promptTokens, long completionTokens) {

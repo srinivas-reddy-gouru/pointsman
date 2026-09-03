@@ -25,6 +25,9 @@ import java.util.Map;
  *     modalities:
  *       text: { enabled: true, threshold: 0.92, embedder: hashing-text-v1 }
  * </pre>
+ *
+ * <p>Note: {@code modalities.<m>.embedder} and {@code phash} bind but are read by nothing; embedder
+ * selection is {@code pointsman.cache.embedder} (see {@code CacheBackendConfig}).
  */
 @ConfigurationProperties(prefix = "pointsman.cache")
 public record CacheProperties(
@@ -67,7 +70,8 @@ public record CacheProperties(
         }
     }
 
-    /** Per-modality L2 settings. */
+    /** Per-modality L2 settings. Only {@code enabled} and {@code threshold} are read; {@code embedder}
+     *  and {@code phash} are currently unread - embedder selection is {@code pointsman.cache.embedder}. */
     public record ModalityConfig(boolean enabled, double threshold, String embedder, boolean phash) {
         public ModalityConfig {
             if (threshold <= 0 || threshold > 1) threshold = 0.92;

@@ -293,9 +293,11 @@ pointsman:
     ollama-fallback-model: llama3.2
 
   # ── Per-model token pricing (USD per 1,000 tokens) ──
-  # Turns each request's token usage into a cost on its UsageEvent, which budgets draw down from.
-  # A model with no entry costs 0 (usage still recorded, no budget impact). Keep these current —
-  # the values below are illustrative starting points. Local Ollama models are free (omitted).
+  # SEED ONLY: RegistrySeed copies these rates into the models table when it seeds a model row.
+  # At runtime every cost (UsageEvent, budgets, the cost strategy, the reward) is priced from the
+  # models-table rates (RegistrySnapshot.cost), so edit a rate through the registry, not here.
+  # A model with no entry is seeded with no rate and costs 0 (usage still recorded, no budget
+  # impact). The values below are illustrative starting points. Local Ollama models are free (omitted).
   pricing:
     models:
       gpt-4o-mini:       { input-per-1k: 0.00015, output-per-1k: 0.0006 }
@@ -311,7 +313,8 @@ pointsman:
     image-estimate-multiplier: 1.5
 
   # ── Auth & virtual keys (Week 4) ──
-  # Control-plane admins are real accounts in the `users` table (bcrypt). Virtual keys authenticate
+  # Control-plane admins are real accounts in the `admin_accounts` table (bcrypt; the `users` table
+  # is the identity hierarchy's user entity, not the admin login). Virtual keys authenticate
   # /v1/** data-plane traffic and carry per-key scope (allowed models + budget). See docs (Week 4).
   auth:
     # The key-hash pepper (the HMAC-SHA256 key mixed into every stored key hash). REQUIRED:
@@ -521,8 +524,9 @@ pointsman:
 
     # Refresh-on-hit (sliding TTL): when true, serving an entry re-extends its TTL so frequently
     # asked questions stay warm and one-offs age out on schedule. L1 uses expire-after-access; L2
-    # re-applies the TTL to the matched vector + response body on each hit. There is no absolute
-    # max-age cap in v0.1 — for volatile content prefer a shorter l2.ttl-hours (or per-route TTL).
+    # re-applies the TTL to the matched vector + response body on each hit. The slide is bounded by
+    # max-age-hours below (SemanticCache.capRefresh) - for volatile content prefer a shorter
+    # l2.ttl-hours (or per-route TTL).
     refresh-on-hit: true
 
     # Streaming-response caching. On a stream:true MISS the provider stream is forwarded to the client
@@ -575,6 +579,8 @@ pointsman:
       text:
         enabled: true
         threshold: 0.92
+        # Read nowhere today: CacheProperties binds this field but nothing consumes it. The text
+        # embedder is selected by pointsman.cache.embedder (auto | minilm | hosted | hashing).
         embedder: hashing-text-v1
 
 # ── Resilience4j — per-provider circuit breaker + retry ───────────────────────

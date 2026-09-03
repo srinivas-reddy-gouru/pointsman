@@ -44,8 +44,9 @@ working: it is what stops a follow-up being served a different conversation's an
 other context modes trade that pin for fuzzier matching (a per-request override header
 exists: `X-Cache-Context-Mode`), each with its trade stated in the design document.
 
-**Sameness gates.** Prompts under 20 characters never cache (`skipped-short` - "hello" and
-"help" embed too close for a match to mean anything). Requests that are not
+**Sameness gates.** Prompts under 20 characters skip the semantic tier (`skipped-short` -
+"hello" and "help" embed too close for a match to mean anything); the exact L1 tier still
+serves them. Requests that are not
 deterministic-enough (the temperature gate, overridable per request via
 `X-Cache-Temperature-Mode`) are not cached. The model identity is part of the key, and the
 tool set is too - in the strongest form: **a request carrying tools never touches the
@@ -56,8 +57,10 @@ the same options.
 ## Streaming, and the failure posture
 
 A cached answer can serve a streaming request: the stored completion is replayed as SSE
-(paced, so a replay does not arrive as one implausible burst), and a streamed response is
-cached in assembled form so streamed and non-streamed callers share entries.
+(by default as a single content delta, instant - the cache's speed is the point; a `paced`
+word-by-word replay with an 8ms inter-chunk delay is an opt-in for clients that want the
+typewriter effect), and a streamed response is cached in assembled form so streamed and
+non-streamed callers share entries.
 
 Every failure path fails **open to the provider, never closed**: a sick Redis is a miss, not
 an error, and L2 operations carry a hard 50ms budget so a slow Redis cannot tax the requests
@@ -68,8 +71,9 @@ too long gives up and calls the provider itself.
 
 ## Operating it
 
-- **Per request:** `X-Cache-Control: no-cache` skips both tiers - use it on every request
-  while verifying gateway changes, or a byte-identical cached response will gaslight you.
+- **Per request:** `X-Cache-Control: no-cache` skips reads on both tiers but still writes the
+  fresh result; `no-store` skips reads, writes and single-flight. Use one of them on every
+  request while verifying gateway changes, or a byte-identical cached response will gaslight you.
 - **Per tenant:** `DELETE /internal/cache?tenant=...` invalidates one tenant's entries.
 - **Globally:** bump the key salt (`pointsman.cache.version`) and everything misses at once -
   the honest flush after a change that makes old answers wrong.

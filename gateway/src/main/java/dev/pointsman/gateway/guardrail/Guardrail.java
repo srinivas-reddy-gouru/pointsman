@@ -7,9 +7,11 @@ import java.util.Set;
  * auto-discovered into the chain — no other file changes</strong> ({@link GuardrailService} collects
  * every {@code Guardrail} bean). A new rule is one new class.
  *
- * <p>v0.1 ships rule-based guardrails (regex/checksum/limits). v0.2 external/ML guardrails (Presidio,
- * a jailbreak classifier, moderation) implement this same interface, calling out to the policy-service
- * with a timeout + fail-open — purely additive. See {@code docs/guardrails.md}.
+ * <p>Rule-based guardrails (regex/checksum/limits) and the external ones ({@code webhook},
+ * {@code openai-moderation}, {@code mistral-moderation}, {@code azure-content-safety}, {@code log},
+ * plus Presidio behind {@code pii}) implement this same interface. The external ones call their vendor
+ * directly through {@link RestClientTransport} with a timeout; a failure follows the fail posture
+ * described on {@link #inspect}. See {@code docs/guardrails.md}.
  */
 public interface Guardrail {
 
@@ -19,7 +21,10 @@ public interface Guardrail {
     /** Which stage(s) this guardrail runs at. */
     Set<Stage> stages();
 
-    /** Inspect the context and decide. Must be side-effect-free; throwing fails <em>open</em> (allow). */
+    /** Inspect the context and decide. Must be side-effect-free. A throw is handled by
+     *  {@link GuardrailService}: under ENFORCE it fails <em>closed</em> (503 {@code guardrail_unavailable})
+     *  unless the global row sets {@code fail_open_on_error}; under MONITOR it fails <em>open</em> (allow)
+     *  and is disclosed as degraded. */
     GuardrailDecision inspect(GuardrailContext ctx);
 
     /** Chain position (ascending). Cheaper/coarser rules should run first. */

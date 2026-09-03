@@ -10,8 +10,9 @@ import java.util.Map;
  *
  * <p>Carries the requested (logical) model, the resolved tenant, the HTTP request headers,
  * and the conversation messages. Headers are the extension point for the {@code when:} SpEL
- * conditional routing feature. Messages are available to the bandit strategy for task-type
- * classification (Week 8) and will be used for contextual feature extraction in Week 9 (LinUCB).
+ * conditional routing feature. Messages are available to the bandit strategies for task-type
+ * classification and, in the contextual sampler ({@code LinTSStrategy} - Linear Thompson
+ * Sampling, not LinUCB), for feature extraction (task type plus log prompt tokens).
  *
  * @param requestedModel   the logical model / group name from the request
  * @param tenantId         the resolved tenant ({@code "_anon"} when auth is disabled)

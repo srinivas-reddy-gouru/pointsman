@@ -13,9 +13,10 @@ import java.util.UUID;
  * CORE-4: the controller-facing name of the authorization seam. Converted endpoints call one
  * of the two require methods instead of carrying {@code @PreAuthorize}; both route through
  * {@link ShadowAuthz#decide}, so every converted endpoint inherits the shadow, the fallback,
- * the counters and the decision flag with no new code. With the flag off (the default) the
- * old evaluation still decides and the new model only compares - conversion changes no
- * behaviour.
+ * the counters and the decision flag with no new code. The flag defaults to ON
+ * ({@code pointsman.authz.core.decides:true} in ShadowAuthz): the core decides and the old
+ * evaluation is the fallback on a gap the core cannot answer. With the flag off the old
+ * evaluation decides and the new model only compares - conversion changes no behaviour.
  *
  * <p><b>requireAtLeast, not require:</b> the semantics are a FLOOR - the caller's strongest
  * role on the target's path must be at least the minimum, so OWNER satisfies a requirement

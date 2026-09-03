@@ -43,9 +43,17 @@ import java.util.Map;
  *   <li>{@link GatewayException} subclasses — typed provider errors; HTTP status and
  *       error type come directly from the exception (set by
  *       {@link dev.pointsman.gateway.exception.ProviderExceptionMapper}).</li>
- *   <li>{@link MethodArgumentNotValidException} — validation failures on the request DTO; always 400.</li>
+ *   <li>{@link RateLimitDeniedException} - 429 with Retry-After and the X-RateLimit-* headers.</li>
+ *   <li>{@link AdminException} - control-plane failures; status carried on the exception (404/409).</li>
+ *   <li>The caller's mistakes - {@link MethodArgumentNotValidException} and Spring's own binding
+ *       failures (missing parameter, type mismatch, unreadable body) as 400; wrong method 405;
+ *       wrong media type 415; unknown path 404; {@link AccessDeniedException} 403;
+ *       {@link ResponseStatusException} with its own status.</li>
+ *   <li>{@link AsyncRequestNotUsableException} - client gone mid-stream; swallowed, no body.</li>
  *   <li>{@link Exception} catch-all — unexpected errors; always 502.</li>
  * </ol>
+ * (The list above previously named only the first, the DTO-validation and the last entries; the
+ * other handlers had accumulated without it. Corrected 2026-09-03.)
  */
 @RestControllerAdvice
 public class GatewayExceptionHandler {
@@ -103,9 +111,11 @@ public class GatewayExceptionHandler {
     /**
      * Rate-limit denial (429) from the new multi-dimension gateway — carries the dimension + scope that
      * fired and a per-dimension jittered {@code Retry-After} (so a synchronized client fleet doesn't retry
-     * in lockstep). Remaining-quota headers are a follow-up: the acquire scripts currently return
-     * allow/deny, not the remaining count, so emitting {@code X-RateLimit-Remaining-*} needs those to
-     * return the remainder first.
+     * in lockstep). The remaining-quota headers ride too: {@code X-RateLimit-Remaining-Requests} /
+     * {@code -Tokens} from the exception's {@code rpmRemaining()} / {@code tpmRemaining()}, the same
+     * tightest-scope remainder a success response carries. (This javadoc used to say those headers
+     * were a follow-up pending the acquire scripts returning a remainder; they do, and the headers
+     * are emitted below. Corrected 2026-09-03.)
      */
     @ExceptionHandler(RateLimitDeniedException.class)
     public ResponseEntity<Map<String, Object>> handleRateLimitDenied(RateLimitDeniedException ex,

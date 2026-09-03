@@ -72,7 +72,8 @@ public class OpenAiProvider implements LlmProvider {
      * Streaming prompts always request {@code stream_options: {"include_usage": true}}, stated
      * here as a constant rather than read from anywhere. THE DECISION, because it has consequences
      * beyond this flag: a code-backed provider cannot be quirked (quirks parameterize the generic
-     * row-backed adapter; this bean has no row and hardcodes DEFAULTS), and the general fixes -
+     * row-backed adapter; this bean has no row and hardcodes the set below - DEFAULTS except for
+     * stream usage, which is STREAM_OPTIONS where the default is NONE), and the general fixes -
      * threading row-read quirks into code beans, or migrating the code-backed vendors to rows -
      * are both real arcs, filed in docs/project/process/findings.md, not smuggled in behind one flag. This
      * adapter does not need either of them: a code adapter IS vendor knowledge written as code,

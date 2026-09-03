@@ -20,7 +20,7 @@ public class RateLimitConfig {
      * Default {@link BudgetOracle} used only when the concrete {@code LedgerBudgetOracle} is absent
      * at the controller cutover, once {@code usage_events} carries org/app/user columns. It is
      * <b>fail-closed by construction</b>: with no way to validate the balance during a Redis outage, it
-     * denies — {@link BudgetDimension} must never let spend run unbounded on an unknown balance. Replaced
+     * denies: the budget gate ({@link RequestBudgetGate}) must never let spend run unbounded on an unknown balance. Replaced
      * automatically ({@link ConditionalOnMissingBean}) when the real oracle is added.
      */
     @Bean

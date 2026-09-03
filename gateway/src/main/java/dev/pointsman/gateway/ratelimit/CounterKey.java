@@ -13,7 +13,8 @@ package dev.pointsman.gateway.ratelimit;
  * and types in play. An unqualified limit now counts everything at its scope on ONE counter, the
  * way budget always has ({@code scope:-:-} on the wire). The slots REMAIN because the limits
  * redesign makes them deliberate qualifiers: a rule that names a model fills the slot on purpose,
- * for that rule only. See {@code RateLimiter#scopesFor} for the full ruling.
+ * for that rule only. See {@code dev.pointsman.gateway.core.limit.LimitResolver} ({@code count_by}
+ * resolution) for the full ruling.
  */
 public record CounterKey(String scope, String model, String requestType) {
 

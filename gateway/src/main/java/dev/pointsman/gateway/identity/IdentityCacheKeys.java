@@ -11,12 +11,12 @@ final class IdentityCacheKeys {
     private IdentityCacheKeys() {
     }
 
-    /** {@code key:meta:{sha256}} → the resolved {@link IdentityBundle} as JSON (L2 positive cache). */
+    /** {@code key:meta:{keyHash}} (hex HMAC-SHA256) -> the resolved {@link IdentityBundle} as JSON (L2 positive cache). */
     static final String META_PREFIX = "key:meta:";
 
-    /** {@code key:invalid:{sha256}} → a short-TTL marker that this hash is unknown (L2 negative cache). */
+    /** {@code key:invalid:{keyHash}} -> a short-TTL marker that this hash is unknown (L2 negative cache). */
     static final String INVALID_PREFIX = "key:invalid:";
 
-    /** Pub/sub channel; the message payload is the {@code sha256} of the key to evict from every L1. */
+    /** Pub/sub channel; the message payload is the {@code key_hash} (HMAC-SHA256) of the key to evict from every L1. */
     static final String INVALIDATE_CHANNEL = "illg:identity:invalidate";
 }

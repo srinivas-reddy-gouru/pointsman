@@ -111,8 +111,9 @@ public class WorkspaceScope {
     /**
      * CORE-3b: the decision seam. The OLD rule is evaluated above and passed in; which model's
      * answer governs the request is ShadowAuthz's choice ({@code pointsman.authz.core.decides},
-     * default false = the old answer comes straight back and the new model only compares -
-     * byte-identical to the CORE-2b shadow). The outer wall stands EITHER way: if the seam
+     * default TRUE = the core's answer governs and the old answer is the fallback on a gap the
+     * core cannot answer; false = the old answer comes straight back and the new model only
+     * compares, byte-identical to the CORE-2b shadow). The outer wall stands EITHER way: if the seam
      * itself throws - which its own contract already forbids - the old decision is served, so
      * a broken bridge can never break a request. The required-role argument is the mapping
      * hypothesis (visible=VIEWER, use=DEVELOPER, manage=ADMIN).

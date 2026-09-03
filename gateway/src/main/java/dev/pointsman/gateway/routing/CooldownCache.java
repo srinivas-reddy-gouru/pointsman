@@ -25,7 +25,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * whole provider on one model's 429 would make the S9 ladder's sibling rungs unwalkable.
  *
  * <h2>Multi-instance design</h2>
- * <p>The primary store is Redis ({@code illg:cooldown:{provider:model}}, TTL-based). Redis keys
+ * <p>The primary store is Redis ({@code illg:cooldown:<key>}, TTL-based, where the key is the
+ * deployment {@code provider:model} - or, for a provider that expresses credentials, the member
+ * {@code provider:model@member-id} that {@link ProviderCredentialPool#cooldownKey} derives, so
+ * one key's 429 cools that key alone). Redis keys
  * are cheap and expire by themselves — no cleanup thread needed. With Redis, a 429 from any
  * gateway instance immediately pauses that deployment across <em>all</em> instances, preventing
  * the thundering-herd where every replica independently hammers a rate-limited deployment.

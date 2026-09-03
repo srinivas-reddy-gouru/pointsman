@@ -1,6 +1,7 @@
 """The published-parameter side of WP3 slice 1b: Thompson posteriors as data.
 
-One :class:`ThompsonSampler` per ``(tenant, task_type)`` key, updated by SELF-DESCRIBING
+One :class:`ThompsonSampler` per ``(tenant, task_type, composition)`` key - the composition
+tag is appended as a ``|rc=`` suffix only when present, see ``_key`` - updated by SELF-DESCRIBING
 rewards (the gateway samples in-process and tells us which arm served — there is no
 ``_pending`` correlation map on this path, so it has none of the multi-worker fragility
 of the LinUCB ``/decide`` flow).

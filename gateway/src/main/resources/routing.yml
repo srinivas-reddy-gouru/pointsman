@@ -1,22 +1,31 @@
-# ── Provider routing rules ────────────────────────────────────────────────────
+# -- Routing configuration (imported by application.yml: spring.config.import) ----------------
 #
-# Rules are evaluated top-to-bottom; the FIRST matching pattern wins.
-# Patterns are case-insensitive regular expressions anchored to the start of the
-# model name (use "^" explicitly if you want strict prefix matching).
+# What this file holds now:
+#   pointsman.models.aliases   requested model id -> canonical id, applied before routing.
+#   pointsman.routing.groups   MODEL GROUPS: a logical model name that resolves to several
+#                              candidate deployments ({ provider, model, weight }). Per group:
+#                              `strategy` (the closed set on the strategy-names: lines below,
+#                              default-strategy when omitted), an optional `when:` SpEL
+#                              condition evaluated per request (no match = the group is skipped),
+#                              an optional `description` that semantic routing embeds to pick a
+#                              group for a blank-model request (SemanticGroupRouter),
+#                              `downgrade-to` to chain groups into ordered tiers, and the
+#                              `session-affinity` / `learned-weights` flags.
+#   pointsman.routing.*        default-strategy, the 429 cooldown and its ceiling, the
+#                              deprecated-model penalty, and the smart-routing tier names
+#                              (default-tier / balanced-tier / quality-tier).
 #
-# To add a new model family:
-#   1. Add a pattern line under the correct provider block — no Java change needed.
+# What decides the provider for a CONCRETE model: its registry row (ModelRouter.concreteRoute
+# reads the row's provider column). There is no provider-by-name-pattern routing: the old
+# first-match regex `rules:` block at the bottom of this file is RETIRED - RegistrySeed logs one
+# warning and ignores it when a file still carries one - and V41 dropped the per-model
+# routing_patterns column. The classes an earlier header named here (StaticRulesRouter,
+# AdaptiveRouter) do not exist; the adaptive path is the `bandit` / `lints` strategy on a group,
+# flag-gated on pointsman.bandit.enabled.
 #
-# To add a new provider:
-#   1. Add a "- provider: <name>" block here.
-#   2. Create a @Service implementing LlmProvider with name() == "<name>".
-#   That's it — ModelRouter and StaticRulesRouter need no modification.
-#
-# Week 8 note:
-#   AdaptiveRouter (bandit-based) will replace StaticRulesRouter as the active
-#   RouterStrategy. These rules will remain as the static fallback used whenever
-#   the policy service is unreachable.
-# ─────────────────────────────────────────────────────────────────────────────
+# To add a provider or a model: create the registry rows (admin API or the import door). The
+# only edit here is optional - put the new deployment in a group.
+# ---------------------------------------------------------------------------------------------
 
 pointsman:
   # ── Model aliases ──────────────────────────────────────────────────────────

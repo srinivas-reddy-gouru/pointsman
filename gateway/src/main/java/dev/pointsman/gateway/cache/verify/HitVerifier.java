@@ -10,9 +10,9 @@ import dev.pointsman.gateway.cache.index.VectorIndex;
  * but not actually equivalent to the query (the classic semantic-cache false-positive).
  *
  * <p>Pluggable like the other cache seams and selected by {@code pointsman.cache.verification}:
- * {@code none} (accept everything — pure threshold, today's behaviour) or {@code lexical}
- * ({@link LexicalOverlapHitVerifier}). Future verifiers (cross-encoder, LLM-as-judge) slot in here
- * without touching {@code SemanticCache}.
+ * {@code lexical} ({@link LexicalOverlapHitVerifier}, the DEFAULT when the property is unset) or
+ * {@code none} (accept everything - pure cosine threshold, an explicit opt-out). Future verifiers
+ * (cross-encoder, LLM-as-judge) slot in here without touching {@code SemanticCache}.
  */
 public interface HitVerifier {
 
@@ -26,8 +26,10 @@ public interface HitVerifier {
 
     /**
      * Whether this verifier needs the original query text persisted alongside each vector (under the
-     * {@code "q"} metadata key) to do its check. Default {@code false} so nothing extra is stored —
-     * which also keeps prompts out of the cache index unless verification is explicitly enabled.
+     * {@code "q"} metadata key) to do its check. The interface default is {@code false}, but the
+     * default BEAN is the lexical verifier, which returns {@code true} - so out of the box query text
+     * IS stored in the index metadata. Only {@code pointsman.cache.verification=none} keeps prompts
+     * out of the cache index.
      */
     default boolean requiresQueryText() {
         return false;

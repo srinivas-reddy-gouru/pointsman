@@ -10,7 +10,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * In-memory, per-provider outbound TPM/RPM tracker with a 60-second sliding window.
+ * Per-provider (and per-pool-member) outbound TPM/RPM tracker with a 60-second sliding window,
+ * shared across gateway instances through Redis when a counter store is present.
  *
  * <p>Records the number of tokens and requests sent to each upstream provider and exposes two signals:
  * <ul>
@@ -27,10 +28,15 @@ import java.util.concurrent.atomic.AtomicLong;
  * window is therefore a floor-aligned 60-second count, not a precise rolling window — accurate enough
  * for admission control at the rates LLM providers impose.
  *
- * <h2>v0.1 scope</h2>
- * <p>This is single-instance only — counts reset on restart and are not shared across replicas.
- * A Redis-backed implementation (INCR + EXPIRE) is the v0.2 upgrade when the gateway runs
- * as multiple instances.
+ * <h2>Shared store</h2>
+ * <p>With a counter store the tallies are SHARED across instances: each {@link #recordOutbound}
+ * runs {@code lua/provider_tally.lua} once per subject (the provider, plus the pool member when
+ * one served), which HINCRBYs the current second's bucket in two hashes,
+ * {@code {ptally:<subject>}:tok} and {@code {ptally:<subject>}:req}, prunes buckets older than
+ * the 60-second window and refreshes the hashes' expiry. Reads sum the shared buckets through a
+ * one-second read cache ({@link #readCache}). Without Redis, or when a write or read fails, the
+ * tally falls back to the instance-local buckets below (fail-open: under-counting by the instance
+ * count, reset on restart) - the shape this class had before the store was shared.
  */
 @Component
 public class ProviderHealthRegistry {

@@ -10,8 +10,8 @@ import java.util.Map;
  * Internal diagnostic endpoints — not part of the public API surface.
  *
  * <p>Accessible at {@code /internal/**} and intended for operators and CI checks.
- * These endpoints are open (no authentication) in the current security config;
- * they will be restricted to internal network traffic in production deployments.
+ * {@code SecurityConfig} requires {@code hasRole("ADMIN")} (HTTP Basic) for every
+ * {@code /internal/**} path, the same rule as the cache admin endpoint.
  */
 @RestController
 @RequestMapping("/internal")

@@ -505,8 +505,10 @@ public class DynamicChatModelCache {
 
     /**
      * The live entry for a provider, by NAME. Arc G keys entries by (provider, credential), so
-     * this returns the FIRST entry belonging to that provider - which for a pool of one is the
-     * only one, and is what every pre-pool caller means. A pool-aware caller passes the member.
+     * this returns ONE entry belonging to that provider - whichever the {@link ConcurrentHashMap}
+     * entry set yields first, an arbitrary member rather than the primary. For a pool of one it
+     * is the only one, which is what every pre-pool caller means. A pool-aware caller passes the
+     * member.
      */
     public Entry entryFor(String providerName) {
         return entries.entrySet().stream()

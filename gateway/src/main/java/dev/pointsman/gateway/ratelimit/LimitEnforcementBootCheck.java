@@ -12,7 +12,8 @@ import java.util.List;
  * Lying-control fix: refuse to start when limits are CONFIGURED and the shared counter store is
  * DISABLED.
  *
- * <p>With {@code pointsman.redis.enabled=false} the {@link RateLimitGateway} bean is absent and the
+ * <p>With {@code pointsman.redis.enabled=false} the counter-store beans ({@code RedisScriptExecutor},
+ * {@code RateLimitStrategyRegistry}) are absent, {@link LimitRuleEngine} yields no verdict, and the
  * request path skips admission entirely - while every configured budget and rate limit stays
  * visible on the admin surface, editable, and echoed back. The operator sets a cap, sees it, and
  * it is enforced by nothing. The shipped default is {@code true}, so this refuses only a

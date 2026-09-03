@@ -16,7 +16,8 @@ from a running gateway.
   is what you asked for, not what answered.
 - `X-Cache` - `MISS`, `HIT-L1`, or `HIT-L2`. L1 is the in-process exact-match tier; L2 is the
   shared semantic one.
-- `X-Cache-Threshold` - the similarity a semantic hit needs, `0.92` by default.
+- `X-Cache-Threshold` - the similarity a semantic hit needs, `0.92` by default. Present when a
+  semantic tier is configured for the request's modality; absent when none is.
 - `X-Cache-Semantic` - why the semantic tier did or did not run: `not-consulted` when the exact
   tier already answered, `skipped-short` when the prompt is too short for a meaningful embedding.
 
@@ -77,8 +78,11 @@ statement about the routing strategy rather than about whether routing happened.
 
 - `X-Degraded` - only when a limit rule substituted a cheaper model, formatted `<from>-><to>`.
 - `X-Guardrail-Result` - only when a guardrail rule acted.
-- `X-Served-Provider` and `X-Provider-Model` - who answered and under what name. Present whenever a
-  provider answered, absent on a cache hit, because nobody did.
+- `X-Served-Provider` - who answered. Present whenever a provider answered, including at the first
+  chunk of a live stream; absent on a cache hit, because nobody did.
+- `X-Provider-Model` - the name the provider itself reported. Present on a synchronous
+  provider-served response; never set on a live stream (the concrete model arrives in the first
+  chunk, after the headers), and absent on a cache hit.
 
 ## Request headers you can send
 

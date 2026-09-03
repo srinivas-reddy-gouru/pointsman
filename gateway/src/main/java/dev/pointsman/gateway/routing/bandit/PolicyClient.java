@@ -19,12 +19,17 @@ import java.util.Optional;
  * {@code POST /policy/reward}) — since WP3 1b the service is a background learner, never a
  * per-request dependency.
  *
- * <p>A Resilience4j {@link CircuitBreaker} wraps every call:
+ * <p>The two calls are guarded differently, on purpose:
  * <ul>
- *   <li>Opens after 50 % failure rate over the last 5 calls.</li>
- *   <li>Stays open for 10 seconds, then enters half-open to probe 3 calls.</li>
+ *   <li>{@link #fetchParameters} (the background poll) runs with NO circuit breaker and a fixed
+ *       2-second budget: a failed poll is an expected, counted condition the registry's
+ *       fail-static semantics absorb, not a fault to trip on.</li>
+ *   <li>{@link #rewardOrThrow} runs inside a Resilience4j {@link CircuitBreaker} - opens at
+ *       {@code pointsman.bandit.breaker.failure-rate-percent} (default 50) over the last 5 calls,
+ *       stays open for {@code pointsman.bandit.breaker.open-seconds} (default 10), then probes 3
+ *       half-open calls - with a budget of {@code pointsman.bandit.timeout-ms} x 4, so a
+ *       definitively-down learner fails fast and the reward queue drains by counted drops.</li>
  * </ul>
- * The breaker guards the reward path; parameter polls are plain best-effort fetches.
  *
  * <p>All calls use {@link WebClient#block()} under virtual threads — virtual threads
  * park efficiently during the await so there is no platform-thread starvation.

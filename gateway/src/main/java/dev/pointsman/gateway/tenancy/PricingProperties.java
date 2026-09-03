@@ -7,8 +7,11 @@ import java.math.RoundingMode;
 import java.util.Map;
 
 /**
- * Per-model token pricing, used to turn a request's token usage into a USD cost for
- * {@link UsageEvent} records and budget enforcement.
+ * Per-model token pricing as SEED DATA for the models table: {@code RegistrySeed} copies these
+ * rates into each seeded model row, and at runtime every cost - {@link UsageEvent} records,
+ * budgets, the cost strategy, the reward - is priced by {@code RegistrySnapshot.cost} from the
+ * models-table rates, never from this object. Nothing calls {@link #cost} at runtime; edit a
+ * model's rate through the registry, not here.
  *
  * <pre>
  * pointsman:
@@ -19,9 +22,9 @@ import java.util.Map;
  *         output-per-1k: 0.0006
  * </pre>
  *
- * <p>Prices are USD per 1,000 tokens. A model with no configured rate costs {@code 0} — usage is
- * still recorded (token counts), it simply does not draw down a budget. Operators are expected to
- * keep these current; the shipped defaults are illustrative starting points.
+ * <p>Prices are USD per 1,000 tokens. A model seeded with no rate carries null rates in its row
+ * and costs {@code 0} - usage is still recorded (token counts), it simply does not draw down a
+ * budget. The shipped defaults are illustrative starting points for the seed.
  */
 @ConfigurationProperties(prefix = "pointsman.pricing")
 public record PricingProperties(Map<String, ModelRate> models) {

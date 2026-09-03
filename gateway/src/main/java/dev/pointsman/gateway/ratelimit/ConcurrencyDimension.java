@@ -86,7 +86,8 @@ public class ConcurrencyDimension {
      * ({@code pointsman.ratelimit.global-concurrency}) was bound, and LimitClamp clamped every tenant
      * write against it, while this dimension built no global scope at all - so the operator set a
      * platform cap, the admin surface enforced it on paper, and the data plane never applied it.
-     * Shape copied from {@link RateLimiter#scopesFor} (which has always added its global scope):
+     * Shape copied from the since-retired {@code RateLimiter#scopesFor} (which always added its
+     * global scope; {@link LimitRuleEngine} is its successor):
      * present only when configured positive, so an unset ceiling adds no counter.
      */
     private static void addGlobalConc(List<ConcScope> scopes, Long globalLimit) {

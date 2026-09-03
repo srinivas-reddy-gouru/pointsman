@@ -25,7 +25,8 @@ import java.util.UUID;
  * {@code decision_log}) retired in the same commit, so the table never has two owners that can drift
  * and never has zero.
  *
- * <p><b>The three tables, three rules</b> (ruled at Phase-0):
+ * <p><b>Five tables today; the three ruled at Phase-0 first</b> (guardrail_events and
+ * cache_hit_samples follow below with their own rules):
  * <ul>
  *   <li><b>{@code usage_events}</b> — the billable-request ledger. Operator-ONLY knob
  *       ({@code pointsman.retention.usage-events-days}, default 730, hard floor 365 enforced at boot):
@@ -237,7 +238,8 @@ public class RetentionService {
 
     /**
      * One purge pass at {@code now} (a parameter, not a clock read — the deterministic test seam).
-     * Order is deliberate: usage_events first (largest), then decision_log, then budget_rollup.
+     * Order is deliberate: usage_events first (largest), then decision_log, then budget_rollup,
+     * then guardrail_events, then cache_hit_samples.
      */
     public RunReport purge(Instant now) {
         long usage = purgeUsageEvents(now);
