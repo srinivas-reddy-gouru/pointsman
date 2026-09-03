@@ -23,7 +23,11 @@ services:
       start_period: 60s
 
   redis-stack:
-    image: redis/redis-stack:latest
+    # Pinned by ruling (2026-09-02): the semantic cache is built on RediSearch's vector commands,
+    # so a major bump on the far side of a pull would change cache behaviour with no commit here
+    # to point at. 7.4.0-v8 = Redis 7.4.7 + RediSearch 2.10.20, the image every cache proof ran
+    # on. A bump is a deliberate commit: change the tag AND the digest together.
+    image: redis/redis-stack:7.4.0-v8@sha256:5d5154123426693540ea6c1d9e638eae2bf2024879c839db6fcfdd7717e817c7
     restart: unless-stopped
     environment:
       REDIS_ARGS: "--save 60 1 --loglevel warning"

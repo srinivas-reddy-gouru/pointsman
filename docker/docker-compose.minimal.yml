@@ -15,7 +15,8 @@ services:
       retries: 5
 
   redis-stack:
-    image: redis/redis-stack:latest
+    # Same pin as docker-compose.yml, same reason (RediSearch is what the cache rests on).
+    image: redis/redis-stack:7.4.0-v8@sha256:5d5154123426693540ea6c1d9e638eae2bf2024879c839db6fcfdd7717e817c7
     ports:
       - "6379:6379"
       - "8001:8001"
