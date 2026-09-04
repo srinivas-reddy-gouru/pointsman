@@ -994,8 +994,14 @@ public class IdentityAdminService {
                                   String fallbackMode, String routePreference) {
         ApiKey key = requireKey(keyId);
         key.setDefaultModel(blankToNull(defaultModel));
-        key.setResolutionUnknownModel(blankToNull(unknownModel));
-        key.setResolutionOnDenied(blankToNull(onDenied));
+        // Two of these four fields went through closedVocab and two did not (found by the
+        // schema-provenance audit, 2026-09-04): a misspelled unknown_model reached the V11 CHECK
+        // and came back as a 500-shaped integrity error instead of this door's 400. The wall is
+        // the door; the CHECK stays the backstop.
+        key.setResolutionUnknownModel(closedVocab("unknown_model", blankToNull(unknownModel),
+                "reject", "resolve-only", "fallback-to-allowed"));
+        key.setResolutionOnDenied(closedVocab("on_denied", blankToNull(onDenied),
+                "reject", "substitute"));
         key.setSuccessorInheritsAllowlist(successorInherits);
         key.setFallbackMode(closedVocab("fallback_mode", blankToNull(fallbackMode),
                 "availability", "consistency"));
@@ -1013,7 +1019,8 @@ public class IdentityAdminService {
     /** Closed-vocabulary guard for per-key directive writes: null passes (= clear), anything
      *  else must match exactly — a silently stored typo would surface as a per-request 400
      *  on every call (the V12 CHECK would refuse it anyway; this gives the admin a clean 400). */
-    private static String closedVocab(String field, String value, String... allowed) {
+    /** Public for the allow-policy door (another package), which refuses through the same helper. */
+    public static String closedVocab(String field, String value, String... allowed) {
         if (value == null) {
             return null;
         }

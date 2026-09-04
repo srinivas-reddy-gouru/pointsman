@@ -70,6 +70,25 @@ class ScopePolicyApiTest {
         accounts.save(new AdminAccount("raj", passwordEncoder.encode("raj-pw"), Role.VIEWER));
     }
 
+    @Test
+    void aMisspelledAllowPolicyIsRefusedNotCoercedToInherit() {
+        // Until 2026-09-04 "EXPLICT" became INHERIT silently: the caller asked for the restrictive
+        // policy and got the permissive one, and the V11 CHECK could never fire because the code
+        // normalised first. Against an unknown id the vocabulary is refused BEFORE the lookup
+        // (400), while a legal value against the same unknown id still reaches the lookup (404):
+        // that pair is what proves the 400 is the vocabulary, not the id.
+        String missing = java.util.UUID.randomUUID().toString();
+        var headers = new org.springframework.http.HttpHeaders();
+        headers.setContentType(org.springframework.http.MediaType.APPLICATION_JSON);
+        var typo = operator().exchange(url("/admin/allow-policy/org/" + missing), org.springframework.http.HttpMethod.PUT,
+                new org.springframework.http.HttpEntity<>("{\"allow_policy\":\"EXPLICT\",\"allowed_models\":[\"m\"]}", headers), String.class);
+        assertThat(typo.getStatusCode().value()).as("a misspelled policy is a 400, never a silent INHERIT").isEqualTo(400);
+        assertThat(typo.getBody()).contains("allow_policy");
+        var legal = operator().exchange(url("/admin/allow-policy/org/" + missing), org.springframework.http.HttpMethod.PUT,
+                new org.springframework.http.HttpEntity<>("{\"allow_policy\":\"inherit\"}", headers), String.class);
+        assertThat(legal.getStatusCode().value()).as("the legal word reaches the lookup, which refuses the id").isEqualTo(404);
+    }
+
     private TestRestTemplate operator() { return rest.withBasicAuth("operator", "op-pw"); }
     private TestRestTemplate raj()      { return rest.withBasicAuth("raj", "raj-pw"); }
 

@@ -444,6 +444,29 @@ class IdentityAdminServiceTest {
     }
 
     @Test
+    void aMisspelledKeyPolicyVocabularyIsRefusedByTheDoorNotTheDatabase() {
+        // Two of the four key-policy fields went through the closed-vocabulary helper and two did
+        // not; the two that did not reached the V11 CHECK on Postgres and came back as an
+        // integrity error wearing a 500. The door is the wall: a clean 400 naming the field.
+        Organization org = admin.createOrganization("vocab-door-org", LimitSpec.NONE);
+        User user = admin.createUser(org.getId(), null, "vocab-door@t.io", LimitSpec.NONE);
+        IssuedKey key = admin.issueKey(new KeySpec(null, user.getId(), null, null, null, null, null, KeyKind.SERVICE, null));
+        UUID keyId = key.key().getId();
+
+        assertThatThrownBy(() -> admin.updateKeyPolicy(keyId, null, "resolve-onyl", null, null, null, null))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("unknown_model");
+        assertThatThrownBy(() -> admin.updateKeyPolicy(keyId, null, null, "substitue", null, null, null))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("on_denied");
+        // the legal values still land, case-folded like their siblings
+        admin.updateKeyPolicy(keyId, null, "Resolve-Only", "SUBSTITUTE", null, null, null);
+        ApiKey reread = apiKeys.findById(keyId).orElseThrow();
+        assertThat(reread.getResolutionUnknownModel()).isEqualTo("resolve-only");
+        assertThat(reread.getResolutionOnDenied()).isEqualTo("substitute");
+    }
+
+    @Test
     void aGrantShadowedByTheLevelAboveWarnsButWrites() {
         // REQ-S2-09: hygiene, not rejection — the write lands, the warning names the shadowing
         // level, and the fan-out invalidation covers the user's keys (REQ-S2-10).

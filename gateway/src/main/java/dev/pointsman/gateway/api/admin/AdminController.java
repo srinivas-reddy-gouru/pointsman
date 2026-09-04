@@ -313,7 +313,13 @@ public class AdminController {
             throw new dev.pointsman.gateway.tenancy.AdminException(HttpStatus.BAD_REQUEST,
                     "invalid_request_error", "unknown scope level '" + level + "' (org|app|user|key)");
         }
-        dev.pointsman.gateway.identity.AllowPolicyKind kind = "EXPLICIT".equalsIgnoreCase(request.allowPolicy())
+        // Until 2026-09-04 anything that was not the word EXPLICIT became INHERIT: a misspelled
+        // restrictive policy silently became the permissive one, and the V11 CHECK on the column
+        // could never fire because the code normalised first. Absent still means INHERIT (the
+        // documented default); any other value is refused through the vocabulary helper.
+        String policy = IdentityAdminService.closedVocab("allow_policy", request.allowPolicy(),
+                "explicit", "inherit");
+        dev.pointsman.gateway.identity.AllowPolicyKind kind = "explicit".equals(policy)
                 ? dev.pointsman.gateway.identity.AllowPolicyKind.EXPLICIT
                 : dev.pointsman.gateway.identity.AllowPolicyKind.INHERIT;
         IdentityAdminService.PolicyWrite<?> write =
