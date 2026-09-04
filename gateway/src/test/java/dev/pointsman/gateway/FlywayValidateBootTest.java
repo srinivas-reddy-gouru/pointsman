@@ -22,6 +22,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.UUID;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -87,6 +88,8 @@ class FlywayValidateBootTest {
 
     @Autowired
     dev.pointsman.gateway.registry.admin.RegistryProviderRepository registryProviders;
+    @Autowired
+    dev.pointsman.gateway.registry.admin.RegistryProviderAdminService providerAdmin;
 
     @Test
     void flywayMigratesAndValidateAcceptsAndTheSchemaServesTheIdentityPath() {
@@ -270,5 +273,86 @@ class FlywayValidateBootTest {
                     .as("%s.concurrency_limit STAYS - a gauge, no rule form by ruling", table)
                     .isEqualTo(1);
         }
+    }
+
+    /**
+     * M-CHECK-IS-A-BACKSTOP, in two halves. The schema-provenance audit (2026-09-04) read all 55
+     * migration constraints against the code that writes those tables and found three reachable
+     * and unduplicated: the two key-policy vocabularies below, and the provider foreign key after
+     * them. Every other constraint is duplicated by a door, an enum, a constructor, or a type - so
+     * these are exactly the writes where a value H2 accepts and Postgres refuses could exist, and
+     * the estate's H2 has never carried the rule.
+     *
+     * <p>What is asserted is that the bad value DOES NOT LAND, not which layer stopped it: today
+     * the V11 CHECK refuses it, after the door fix the door does, and the pin passes either way.
+     * The control write first proves the good value lands, so a refusal for an unrelated reason
+     * cannot pass as this one.
+     */
+    @Test
+    void aBadResolutionVocabularyNeverLandsOnTheMigratedSchema() {
+        Organization org = admin.createOrganization("vocab-org", LimitSpec.NONE);
+        var app = admin.createApp(org.getId(), "vocab-app", LimitSpec.NONE);
+        var user = admin.createUser(null, app.getId(), "vocab@x.com", LimitSpec.NONE);
+        UUID keyId = admin.issueKey(new KeySpec("vocab-key", user.getId(), null, null, null, null, null,
+                KeyKind.SERVICE, null)).key().getId();
+
+        // control: the legal values land
+        admin.updateKeyPolicy(keyId, null, "reject", "substitute", null, null, null);
+        assertThat(stored(keyId, "resolution_unknown_model")).isEqualTo("reject");
+        assertThat(stored(keyId, "resolution_on_denied")).isEqualTo("substitute");
+
+        assertThatThrownBy(() -> admin.updateKeyPolicy(keyId, null, "resolve-onyl", "substitute", null, null, null))
+                .as("a misspelled unknown_model must be refused, by the door or by the V11 CHECK")
+                .isInstanceOf(RuntimeException.class);
+        assertThat(stored(keyId, "resolution_unknown_model"))
+                .as("the refused write left the stored value alone").isEqualTo("reject");
+
+        assertThatThrownBy(() -> admin.updateKeyPolicy(keyId, null, "reject", "substitue", null, null, null))
+                .as("a misspelled on_denied must be refused, by the door or by the V11 CHECK")
+                .isInstanceOf(RuntimeException.class);
+        assertThat(stored(keyId, "resolution_on_denied"))
+                .as("the refused write left the stored value alone").isEqualTo("substitute");
+    }
+
+    private String stored(UUID keyId, String column) {
+        return jdbc.queryForObject("select " + column + " from api_keys where id = ?", String.class, keyId);
+    }
+
+    /**
+     * M-FK-IS-THE-GUARD-AND-IT-IS-REAL. The provider delete door relies on the database for the
+     * models foreign key by design: it catches the integrity violation and answers a conflict.
+     * Its unit test mocks the repository to throw that exception, because H2 has no key to throw
+     * it - so until now the mechanism was proven to handle an exception it had never received.
+     * Here the real door meets the real key. The control half (delete succeeds once the model is
+     * gone) proves the refusal was the key, not the code-backed rule two lines above it.
+     */
+    @Test
+    void aProviderWithABoundModelIsRefusedByTheRealForeignKeyThroughTheRealDoor() {
+        var provider = new dev.pointsman.gateway.registry.admin.RegistryProvider("fk-prov", "openai_compatible");
+        provider.setBaseUrl("http://localhost:9/v1");
+        provider.setCredentialRef("env:PATH");
+        provider.setEnabled(true);
+        provider = registryProviders.save(provider);
+        var model = new dev.pointsman.gateway.registry.admin.RegistryModel(provider.getId(), "fk-model");
+        model.setEnabled(true);
+        model.setInputPer1k(java.math.BigDecimal.ONE);
+        model.setOutputPer1k(java.math.BigDecimal.ONE);
+        model = registryModels.save(model);
+        UUID providerId = provider.getId();
+
+        assertThatThrownBy(() -> providerAdmin.delete(providerId))
+                .as("a provider with a bound model is refused by the migrated schema's FK, as a conflict")
+                .isInstanceOf(dev.pointsman.gateway.tenancy.AdminException.class)
+                .hasMessageContaining("still has bound models");
+        assertThat(registryProviders.findById(providerId)).as("the refused delete left the row").isPresent();
+
+        registryModels.delete(model);
+        providerAdmin.delete(providerId);
+        assertThat(registryProviders.findById(providerId)).as("with no bound model the same door deletes").isEmpty();
+
+        // The door's successful delete bumps the registry version, and the sibling test pins V6's
+        // seeded baseline of 0 in this same context; put the counter back so that pin keeps
+        // meaning "the migration seeded 0", not "nothing in this class ran a door first".
+        jdbc.update("update registry_version set version = 0");
     }
 }
