@@ -66,10 +66,10 @@ class RegistryPropagationTest {
         r.add("spring.datasource.username", PG::getUsername);
         r.add("spring.datasource.password", PG::getPassword);
         r.add("spring.datasource.driver-class-name", () -> "org.postgresql.Driver");
-        r.add("spring.jpa.hibernate.ddl-auto", () -> "create-drop");
+        r.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
         r.add("spring.jpa.database-platform", () -> "org.hibernate.dialect.PostgreSQLDialect");
         r.add("spring.jpa.properties.hibernate.type.preferred_instant_jdbc_type", () -> "TIMESTAMP_WITH_TIMEZONE");
-        r.add("spring.flyway.enabled", () -> "false");
+        r.add("spring.flyway.enabled", () -> "true");
     }
 
     @Autowired RegistryModelRepository models;
@@ -111,8 +111,12 @@ class RegistryPropagationTest {
     void aCommittedPriceChangeReachesEveryInstanceAndARolledBackOnePublishesNothing() throws Exception {
         // ── The registry starts serving: one enabled, priced model at version 1 ──
         tx.executeWithoutResult(s -> {
-            var openai = providerRepo.save(
-                    new dev.pointsman.gateway.registry.admin.RegistryProvider("openai", "openai"));
+            // On the migrated schema V7 already seeded the three code providers, and inserting a
+            // second "openai" is a unique violation - which is what this class did for as long as
+            // it ran on an entity-generated schema that had no seed rows and no unique constraint
+            // to notice. Found when the class was moved onto the migrations (2026-09-04).
+            var openai = providerRepo.findByName("openai").orElseGet(() -> providerRepo.save(
+                    new dev.pointsman.gateway.registry.admin.RegistryProvider("openai", "openai")));
             RegistryModel row = new RegistryModel(openai.getId(), "gpt-live");
             row.setInputPer1k(new BigDecimal("0.000150"));
             row.setOutputPer1k(new BigDecimal("0.000600"));

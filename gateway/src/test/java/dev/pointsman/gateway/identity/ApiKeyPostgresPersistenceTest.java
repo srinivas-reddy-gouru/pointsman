@@ -28,6 +28,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p>Runs under Testcontainers; {@code disabledWithoutDocker} skips it gracefully where Docker is absent.
  */
+// SCHEMA: entity-generated on Postgres (create-drop), NOT the migrations. This class proves the
+// DIALECT - the text[] column round-trips on a real Postgres and not H2 - and none of the migrations' constraints; FlywayValidateBootTest carries
+// those. SchemaProvenanceDeclaredTest requires this line on every create-drop Postgres class so
+// "Postgres-backed" cannot be read as "constraints proven" (the 2026-09-04 misreading).
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Testcontainers(disabledWithoutDocker = true)

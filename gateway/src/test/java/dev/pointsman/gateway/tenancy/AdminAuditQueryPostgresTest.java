@@ -32,6 +32,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * different targets, different instants - so a filter that silently matched everything or
  * nothing would show.
  */
+// SCHEMA: entity-generated on Postgres (create-drop), NOT the migrations. This class proves the
+// DIALECT - the null-Instant bind Postgres could not type and H2 typed happily - and none of the migrations' constraints; FlywayValidateBootTest carries
+// those. SchemaProvenanceDeclaredTest requires this line on every create-drop Postgres class so
+// "Postgres-backed" cannot be read as "constraints proven" (the 2026-09-04 misreading).
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Testcontainers(disabledWithoutDocker = true)
