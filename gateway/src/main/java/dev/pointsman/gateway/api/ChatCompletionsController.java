@@ -908,6 +908,8 @@ public class ChatCompletionsController {
             if (pinned != null && servedModel != null && !pinned.equals(servedModel)) {
                 resp.setHeader("X-Model-Resolution",
                         "fallback(" + pinned + " -> " + servedModel + ", pre-attempt, unavailable)");
+                meters.counter("pointsman.fallback.pre_attempt", "from", pinned, "to", servedModel)
+                        .increment();
             }
         }
         // REQ-S10-06: span-level fallback trail (deliberately NO new ledger columns this slice).

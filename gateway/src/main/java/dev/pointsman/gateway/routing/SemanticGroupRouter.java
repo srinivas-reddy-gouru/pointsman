@@ -55,16 +55,34 @@ public class SemanticGroupRouter {
     private final CandidateResolver candidateResolver;
     private final ContentEmbedder embedder;
     private final double minSimilarityThreshold;
+    private final io.micrometer.core.instrument.MeterRegistry meters;
+
+    /**
+     * Every way a blank-model request leaves this router has a name and a count. Until
+     * 2026-09-03 the four fallthroughs were log.debug lines: a group whose description quietly
+     * stopped matching after a traffic shift looked identical to a group that never matched.
+     */
+    private Optional<SemanticMatch> outcome(String outcome, Optional<SemanticMatch> result) {
+        io.micrometer.core.instrument.Counter.builder("pointsman.routing.semantic")
+                .description("Semantic routing outcomes per blank-model request: matched, or the "
+                        + "reason it fell through to the mode tiers")
+                .tag("outcome", outcome)
+                .register(meters)
+                .increment();
+        return result;
+    }
 
     /** Indexed at startup: groupName → L2-normalised description embedding. */
     private Map<String, float[]> groupVectors = Map.of();
 
     public SemanticGroupRouter(CandidateResolver candidateResolver,
                                ContentEmbedder embedder,
-                               @Value("${pointsman.routing.semantic-threshold:0.75}") double minSimilarityThreshold) {
+                               @Value("${pointsman.routing.semantic-threshold:0.75}") double minSimilarityThreshold,
+                               io.micrometer.core.instrument.MeterRegistry meters) {
         this.candidateResolver      = candidateResolver;
         this.embedder               = embedder;
         this.minSimilarityThreshold = minSimilarityThreshold;
+        this.meters                 = meters;
     }
 
     /**
@@ -103,21 +121,21 @@ public class SemanticGroupRouter {
      */
     public Optional<SemanticMatch> resolveGroup(List<ChatMessage> messages) {
         if (groupVectors.isEmpty()) {
-            return Optional.empty();
+            return outcome("unconfigured", Optional.empty());
         }
         String prompt = lastUserMessage(messages);
         if (prompt == null || prompt.isBlank()) {
-            return Optional.empty();
+            return outcome("no_prompt", Optional.empty());
         }
         if (!embedder.ready()) {
-            return Optional.empty(); // embedder still warming (ContentEmbedder#ready) — no semantic match
+            return outcome("warming", Optional.empty()); // embedder still warming (ContentEmbedder#ready)
         }
         float[] queryVector;
         try {
             queryVector = embedder.embed(new ContentPart.TextPart(prompt));
         } catch (Exception ex) {
             log.warn("SemanticGroupRouter: failed to embed user prompt: {}", ex.getMessage());
-            return Optional.empty();
+            return outcome("embed_failed", Optional.empty());
         }
 
         String bestGroup = null;
@@ -130,12 +148,12 @@ public class SemanticGroupRouter {
             }
         }
         if (bestGroup == null || bestScore < minSimilarityThreshold) {
-            log.debug("SemanticGroupRouter: best score {} below threshold {} — no semantic match",
+            log.debug("SemanticGroupRouter: best score {} below threshold {} - no semantic match",
                     bestScore, minSimilarityThreshold);
-            return Optional.empty();
+            return outcome("below_threshold", Optional.empty());
         }
         log.info("SemanticGroupRouter: matched group '{}' (score={})", bestGroup, bestScore);
-        return Optional.of(new SemanticMatch(bestGroup, bestScore));
+        return outcome("matched", Optional.of(new SemanticMatch(bestGroup, bestScore)));
     }
 
     // ── Internal ─────────────────────────────────────────────────────────────────

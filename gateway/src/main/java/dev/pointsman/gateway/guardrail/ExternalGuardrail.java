@@ -31,17 +31,10 @@ public abstract class ExternalGuardrail extends AbstractGuardrail {
     public static final int DEFAULT_TIMEOUT_MS = 3_000;
 
     private final int bootTimeoutMs;
-    /** Optional (bare fixtures have none) — latency observation is best-effort, never load-bearing. */
-    private MeterRegistry meters;
 
     protected ExternalGuardrail(boolean enabled, GuardrailMode mode, Integer bootTimeoutMs) {
         super(enabled, mode);
         this.bootTimeoutMs = bootTimeoutMs == null || bootTimeoutMs <= 0 ? DEFAULT_TIMEOUT_MS : bootTimeoutMs;
-    }
-
-    @Autowired(required = false)
-    void setMeterRegistry(MeterRegistry meters) {
-        this.meters = meters;
     }
 
     /** The live per-check timeout (ms): DB-truth when present, boot fallback otherwise.
@@ -72,12 +65,12 @@ public abstract class ExternalGuardrail extends AbstractGuardrail {
      *  (Micrometer percentiles are opt-in per timer) — the health page's headroom math needs the
      *  percentiles, not just the totals. */
     protected void recordLatency(long nanos) {
-        if (meters != null) {
+        if (meters() != null) {
             Timer.builder("gateway.guardrail.external.duration")
                     .description("External guardrail call latency")
                     .tag("name", name())
                     .publishPercentiles(0.5, 0.99)
-                    .register(meters)
+                    .register(meters())
                     .record(nanos, java.util.concurrent.TimeUnit.NANOSECONDS);
         }
     }

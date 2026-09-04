@@ -440,6 +440,18 @@ public class RewardReporter implements SmartLifecycle {
         int prompt     = p.usage() != null ? p.usage().promptTokens()     : 0;
         int completion = p.usage() != null ? p.usage().completionTokens() : 0;
         BigDecimal cost = registry.snapshot().cost(p.model(), prompt, completion);
+        // An unpriced arm prices as ZERO here and teaches the learner it is free (filed under
+        // cost and pricing; the STRATEGY excludes it, the reward still does not). Not fixed by
+        // this slice, which changes no behaviour - but counted, so it is no longer silent.
+        var entry = registry.snapshot().entry(p.model());
+        if (entry == null || entry.inputPer1k() == null || entry.outputPer1k() == null) {
+            Counter.builder("pointsman.bandit.reward.unpriced_arm")
+                    .description("Rewards computed for an arm with no declared price, which the "
+                            + "cost component scores as free")
+                    .tag("model", p.model())
+                    .register(meters)
+                    .increment();
+        }
         // R3 relative cost: the candidate set's hypothetical costs at THIS request's token counts.
         java.util.List<Double> candidateCosts = null;
         if (p.candidateArms() != null && p.candidateArms().size() >= 2) {

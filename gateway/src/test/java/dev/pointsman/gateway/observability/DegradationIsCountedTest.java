@@ -1,0 +1,127 @@
+package dev.pointsman.gateway.observability;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+
+import dev.pointsman.gateway.api.dto.ChatCompletionRequest;
+import dev.pointsman.gateway.api.dto.ChatMessage;
+import dev.pointsman.gateway.api.dto.Usage;
+import dev.pointsman.gateway.tenancy.PricingProperties;
+import dev.pointsman.gateway.guardrail.GuardrailContext;
+import dev.pointsman.gateway.guardrail.GuardrailDecision;
+import dev.pointsman.gateway.guardrail.Stage;
+import dev.pointsman.gateway.guardrail.rules.BlockedPatternProperties;
+import dev.pointsman.gateway.guardrail.rules.BlockedPatternRule;
+import dev.pointsman.gateway.routing.CooldownCache;
+import dev.pointsman.gateway.routing.HealthFilter;
+import dev.pointsman.gateway.routing.ProviderCredentialPool;
+import dev.pointsman.gateway.routing.RoutingOutcome;
+import dev.pointsman.gateway.routing.bandit.BanditStrategy;
+import dev.pointsman.gateway.routing.bandit.PolicyClient;
+import dev.pointsman.gateway.routing.bandit.RewardComputer;
+import dev.pointsman.gateway.routing.bandit.RewardProperties;
+import dev.pointsman.gateway.routing.bandit.RewardReporter;
+import dev.pointsman.gateway.routing.strategy.RouteCandidate;
+import dev.pointsman.gateway.registry.TestRegistries;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.micrometer.prometheusmetrics.PrometheusConfig;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+/**
+ * M-DEGRADED-IS-COUNTED, and M-COUNTED-IS-SCRAPED.
+ *
+ * <p>The audit (2026-09-03) named the deepest blindness: every fail-open path returns the happy
+ * value, and the suite asserts happy values, so a test passes whether the degradation happened
+ * or not. These pins take the four paths the findings file names, drive each into its degraded
+ * branch, and assert two things the happy assertion never could: the meter moved, and the meter
+ * is on the Prometheus SCRAPE under its rendered name - because a counter that exists is not a
+ * counter anyone sees, and the audit found 29 registered meters no test had ever named.
+ *
+ * <p>The registry here is a real {@link PrometheusMeterRegistry}, not the simple one 64 other
+ * tests use, so the rendered name (Prometheus appends {@code _total} to counters and strips it
+ * from nothing else) is asserted rather than assumed - the {@code pointsman_provider_credential}
+ * finding was a name asserted against the registry and never against the scrape.
+ */
+class DegradationIsCountedTest {
+
+    private final PrometheusMeterRegistry prom = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+
+    private String scrape() {
+        return prom.scrape();
+    }
+
+    @Test
+    @DisplayName("a regex skipped for tripping the ReDoS budget is counted, by rule and pattern, on the scrape")
+    void theRegexSkipIsCounted() {
+        BlockedPatternRule rule = new BlockedPatternRule(
+                new BlockedPatternProperties(true, "enforce", List.of("(a+)+$")), 10L);
+        rule.setMeterRegistry(prom);
+        var ctx = new GuardrailContext(Stage.INPUT, new ChatCompletionRequest("gpt-4o-mini",
+                List.of(new ChatMessage("user", "a".repeat(60) + "!")), 256, 0.5, false), null, "_anon");
+
+        assertThat(rule.inspect(ctx)).as("fail-open for that pattern, as ruled").isEqualTo(GuardrailDecision.ALLOW);
+
+        assertThat(prom.get("pointsman.guardrail.degraded").tag("rule", "blocked-pattern")
+                .tag("reason", "regex_aborted").tag("pattern", "0").counter().count()).isEqualTo(1.0);
+        assertThat(scrape()).contains("pointsman_guardrail_degraded_total{")
+                .contains("reason=\"regex_aborted\"").contains("rule=\"blocked-pattern\"");
+    }
+
+    @Test
+    @DisplayName("a candidate dropped by the health filter is counted by cause, on the scrape")
+    void theHealthExclusionIsCounted() {
+        CooldownCache cooldown = new CooldownCache(Optional.empty(), 5);
+        HealthFilter filter = new HealthFilter(CircuitBreakerRegistry.ofDefaults(), cooldown,
+                ProviderCredentialPool.deploymentOnly(cooldown), prom);
+        RouteCandidate kimi = RouteCandidate.of("kimi", "kimi-k2.6");
+        RouteCandidate tail = RouteCandidate.of("openai", "gpt-4o-mini");
+        cooldown.cooldown(kimi.id());
+
+        ChatCompletionRequest request = new ChatCompletionRequest("kimi-k2.6",
+                List.of(new ChatMessage("user", "hello")), null, null, false);
+        dev.pointsman.gateway.routing.PipelineContext pipeline = new dev.pointsman.gateway.routing.PipelineContext(
+                null, null, null, new dev.pointsman.gateway.routing.ResolutionOutcome.Target("kimi-k2.6",
+                        dev.pointsman.gateway.routing.ResolutionOutcome.Reason.EXACT,
+                        new dev.pointsman.gateway.routing.ResolutionOutcome.Disclosure("kimi-k2.6", "kimi-k2.6",
+                                List.of(dev.pointsman.gateway.routing.ResolutionOutcome.Reason.EXACT))));
+        List<RouteCandidate> out = filter.apply(List.of(kimi, tail),
+                new dev.pointsman.gateway.routing.RouteContext(request, "kimi-k2.6", pipeline,
+                        dev.pointsman.gateway.api.RouteDirectives.DEFAULTS));
+
+        assertThat(out).containsExactly(tail);
+        assertThat(prom.get("pointsman.routing.health_excluded").tag("cause", "cooldown")
+                .tag("provider", "kimi").counter().count()).isEqualTo(1.0);
+        assertThat(scrape()).contains("pointsman_routing_health_excluded_total{")
+                .contains("cause=\"cooldown\"").contains("provider=\"kimi\"");
+    }
+
+    @Test
+    @DisplayName("a reward computed for an unpriced arm is counted, on the scrape")
+    void theUnpricedRewardIsCounted() {
+        RewardReporter reporter = new RewardReporter(
+                mock(PolicyClient.class),
+                new RewardComputer(new RewardProperties(2000L, 1.0, null, null, null)),
+                TestRegistries.ofPricing(new PricingProperties(Map.of())),
+                null,
+                new RewardProperties(2000L, 1.0, null, null, null),
+                Optional.empty(),
+                GatewayTracing.disabled(),
+                prom,
+                100, 3, 1, 1_000, 15, 1_000);
+        RoutingOutcome outcome = new RoutingOutcome("gw-d-9", System.currentTimeMillis(),
+                "anthropic:claude-haiku-4-5", BanditStrategy.NAME,
+                "tenant-42:code", BanditStrategy.PROVENANCE_UNIFORM_PRIOR, null);
+
+        reporter.reportAsync(outcome, 120L, "claude-haiku-4-5", new Usage(10, 5, 15), "stop", null);
+        reporter.awaitIdle(java.time.Duration.ofSeconds(5));
+
+        assertThat(prom.get("pointsman.bandit.reward.unpriced_arm").tag("model", "claude-haiku-4-5")
+                .counter().count()).isEqualTo(1.0);
+        assertThat(scrape()).contains("pointsman_bandit_reward_unpriced_arm_total{model=\"claude-haiku-4-5\"}");
+    }
+}

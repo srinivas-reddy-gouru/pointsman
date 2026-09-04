@@ -71,7 +71,8 @@ public class ResponseBlockedPatternRule extends AbstractGuardrail {
         }
         for (ChatChoice choice : response.choices()) {
             String content = choice.message() == null ? null : choice.message().content();
-            int hit = RegexScan.firstMatch(patterns, content, regexBudgetChars);
+            int hit = RegexScan.firstMatch(patterns, content, regexBudgetChars,
+                    i -> countDegraded("regex_aborted", "pattern", String.valueOf(i)));
             if (hit >= 0) {
                 return new GuardrailDecision.Block("guardrail_violation",
                         "response matched a blocked pattern (#" + hit + ")");

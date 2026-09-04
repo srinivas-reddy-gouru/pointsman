@@ -50,6 +50,17 @@ public final class RegexScan {
      *         pattern that trips the ReDoS budget is skipped (fail-open for that pattern).
      */
     public static int firstMatch(List<Pattern> patterns, String text, long budget) {
+        return firstMatch(patterns, text, budget, i -> { });
+    }
+
+    /**
+     * As above, and every aborted pattern is REPORTED to {@code onAbort} with its index. The
+     * skip is fail-open for that pattern; until 2026-09-03 it was a WARN line and nothing else,
+     * so a rule silently un-enforced on long inputs looked like a rule with nothing to block.
+     * A degraded answer is a counted answer: the rules count it.
+     */
+    public static int firstMatch(List<Pattern> patterns, String text, long budget,
+                                 java.util.function.IntConsumer onAbort) {
         if (text == null || text.isEmpty() || patterns.isEmpty()) {
             return -1;
         }
@@ -61,6 +72,7 @@ public final class RegexScan {
                 }
             } catch (BoundedCharSequence.ReDoSAbortedException e) {
                 log.warn("regex #{} aborted (possible ReDoS), skipping", i);
+                onAbort.accept(i);
             }
         }
         return -1;

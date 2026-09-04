@@ -97,6 +97,17 @@ class ResolutionSeamTest {
     @Autowired ModelResolver resolver;
     @Autowired EffectiveAllowSetCalculator calculator;
     @Autowired ModelRegistry modelRegistry;
+    @Autowired io.micrometer.core.instrument.MeterRegistry meters;
+
+    private io.micrometer.prometheusmetrics.PrometheusMeterRegistry prometheus() {
+        if (meters instanceof io.micrometer.prometheusmetrics.PrometheusMeterRegistry p) return p;
+        if (meters instanceof io.micrometer.core.instrument.composite.CompositeMeterRegistry c) {
+            return c.getRegistries().stream()
+                    .filter(r -> r instanceof io.micrometer.prometheusmetrics.PrometheusMeterRegistry)
+                    .map(r -> (io.micrometer.prometheusmetrics.PrometheusMeterRegistry) r).findFirst().orElseThrow();
+        }
+        throw new AssertionError("no PrometheusMeterRegistry: " + meters.getClass());
+    }
     @Autowired RegistryProviderRepository providerRepo;
     @Autowired RegistryModelRepository modelRepo;
     @Autowired dev.pointsman.gateway.identity.IdentityAdminService admin;
@@ -252,6 +263,11 @@ class ResolutionSeamTest {
             assertThat(substituted.getHeaders().getFirst("X-Attempted-Models"))
                     .as("nothing was attempted on the excluded model, so nothing is listed")
                     .isNull();
+            // M-DEGRADED-IS-COUNTED: the substitution is a counted answer as well as a disclosed
+            // one, and the count is on the SCRAPE the operator reads, under its rendered name.
+            assertThat(meters.get("pointsman.fallback.pre_attempt").tag("from", "m-alt")
+                    .tag("to", "gpt-4o-mini").counter().count()).isGreaterThanOrEqualTo(1.0);
+            assertThat(prometheus().scrape()).contains("pointsman_fallback_pre_attempt_total{");
 
             breaker.transitionToClosedState();
             var direct = rest.postForEntity("/v1/chat/completions",

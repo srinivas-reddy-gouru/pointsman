@@ -42,6 +42,35 @@ public abstract class AbstractGuardrail implements Guardrail {
         this.resolver = resolver;
     }
 
+    /** Injected by Spring on every @Component rule; null in bare unit fixtures (nothing counts). */
+    private io.micrometer.core.instrument.MeterRegistry meters;
+
+    @Autowired(required = false)
+    public void setMeterRegistry(io.micrometer.core.instrument.MeterRegistry meters) {
+        this.meters = meters;
+    }
+
+    /** The registry, or {@code null} in a bare fixture. */
+    protected io.micrometer.core.instrument.MeterRegistry meters() {
+        return meters;
+    }
+
+    /**
+     * Count a DEGRADED evaluation of this rule: a path that returned ALLOW without doing the
+     * whole job. No-op in a bare fixture. Tagged by rule and by the reason, so a dashboard can
+     * say "the blocked-pattern rule skipped pattern 2 on 300 requests today" - the thing the
+     * WARN line could not.
+     */
+    protected void countDegraded(String reason, String... extraTags) {
+        if (meters == null) return;
+        var builder = io.micrometer.core.instrument.Counter.builder("pointsman.guardrail.degraded")
+                .description("Guardrail evaluations that returned without doing the whole job: "
+                        + "the rule, and why. A degraded answer is a counted answer.")
+                .tag("rule", name()).tag("reason", reason);
+        for (int i = 0; i + 1 < extraTags.length; i += 2) builder = builder.tag(extraTags[i], extraTags[i + 1]);
+        builder.register(meters).increment();
+    }
+
     /** The live-settings holder, or {@code null} in a bare unit fixture (read boot defaults). */
     protected GuardrailSettings settings() {
         return settings;

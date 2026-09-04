@@ -48,11 +48,38 @@ public class HealthFilter implements RouteFilter {
     /** REQUIRED, not optional: with the cooldown write re-keyed to the member that served, a
      *  filter still asking "is this deployment cooled" would never exclude anything. Wiring the
      *  pool in cannot be forgotten, because there is no constructor without it. */
+    /** Bare fixtures: nothing counts. */
     public HealthFilter(CircuitBreakerRegistry cbRegistry, CooldownCache cooldownCache,
                         ProviderCredentialPool credentials) {
+        this(cbRegistry, cooldownCache, credentials, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public HealthFilter(CircuitBreakerRegistry cbRegistry, CooldownCache cooldownCache,
+                        ProviderCredentialPool credentials,
+                        io.micrometer.core.instrument.MeterRegistry meters) {
         this.cbRegistry   = cbRegistry;
         this.cooldownCache = cooldownCache;
         this.credentials  = credentials;
+        this.meters       = meters;
+    }
+
+    private final io.micrometer.core.instrument.MeterRegistry meters;
+
+    /**
+     * A dropped candidate is a counted candidate, by CAUSE. Until 2026-09-03 the drop was an
+     * unnamed "x/y healthy" INFO line, so on every aggregate surface an arm excluded for hours
+     * looked identical to an arm the sampler never favoured (the wedged-breaker incident read
+     * as under-exploration for nine hours). The information boundary is unchanged: this is an
+     * operator meter, never a response header.
+     */
+    private void countExcluded(RouteCandidate c, String cause) {
+        if (meters == null) return;
+        io.micrometer.core.instrument.Counter.builder("pointsman.routing.health_excluded")
+                .description("Candidates dropped before selection, by cause (breaker or cooldown)")
+                .tag("provider", c.providerName()).tag("model", c.model()).tag("cause", cause)
+                .register(meters)
+                .increment();
     }
 
     @Override
@@ -76,11 +103,18 @@ public class HealthFilter implements RouteFilter {
         // exhaustion turns the REAL outcome into the typed refusal. Measured before this exemption:
         // 537 of 600 requests to a pinned model were silently served by the fallback tail.
         String pinned = consistencyPinnedModel(context);
-        List<RouteCandidate> healthy = candidates.stream()
-                .filter(c -> (pinned != null && pinned.equals(c.model()))
-                          || (!isBreakerOpen(c.providerName())             // breaker stays per-PROVIDER (5xx)
-                          && credentials.available(c)))                    // ANY live outbound key (Arc G)
-                .toList();
+        List<RouteCandidate> healthy = new java.util.ArrayList<>(candidates.size());
+        for (RouteCandidate c : candidates) {
+            if (pinned != null && pinned.equals(c.model())) {
+                healthy.add(c);
+            } else if (isBreakerOpen(c.providerName())) {                  // breaker stays per-PROVIDER (5xx)
+                countExcluded(c, "breaker");
+            } else if (!credentials.available(c)) {                         // ANY live outbound key (Arc G)
+                countExcluded(c, "cooldown");
+            } else {
+                healthy.add(c);
+            }
+        }
 
         if (healthy.isEmpty()) {
             log.warn("[group '{}'] health filter: all {} candidates unavailable "
