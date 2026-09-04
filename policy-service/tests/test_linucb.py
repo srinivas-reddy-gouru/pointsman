@@ -1,6 +1,7 @@
 """Tests for LinUCBSampler and BanditRegistry LinUCB integration."""
 from __future__ import annotations
 
+import logging
 import tempfile
 
 import numpy as np
@@ -155,14 +156,34 @@ class TestBanditRegistry:
                    "is_summarize": 0.0, "is_extract": 0.0, "is_chat": 0.0}
             choice, _, _, x = reg.decide("t1", "code", ["arm_a", "arm_b"], ctx)
             reg.register_decision("d1", "t1", "code", choice, x)
-            # Should not raise
+            sampler = reg._samplers[reg._arm_key("t1", "code")]
+            a_before, b_before = sampler.get_state(choice)
             reg.update("d1", reward=0.9, latency_ms=300, cost_usd=0.001, quality_score=None)
+            # The audit found this test asserted nothing. The claim in its name: the CHOSEN arm's
+            # model moved by exactly the observed (x, reward), and no other arm's did.
+            a_after, b_after = sampler.get_state(choice)
+            np.testing.assert_allclose(a_after, a_before + np.outer(x, x))
+            np.testing.assert_allclose(b_after, b_before + 0.9 * x)
+            other = "arm_b" if choice == "arm_a" else "arm_a"
+            assert sampler.get_state(other) is None or np.array_equal(
+                sampler.get_state(other)[1], np.zeros_like(b_before))
 
-    def test_unknown_decision_id_drops_silently(self):
+    def test_unknown_decision_id_drops_silently(self, caplog):
         with tempfile.NamedTemporaryFile(suffix=".db") as f:
             reg = BanditRegistry(db_path=f.name)
-            # Should not raise — just log a warning
-            reg.update("nonexistent", reward=0.5, latency_ms=100, cost_usd=0.0, quality_score=None)
+            reg.decide("t1", "code", ["arm_a", "arm_b"], {"log_prompt_length": 5.5, "is_code": 1.0,
+                                                       "is_summarize": 0.0, "is_extract": 0.0, "is_chat": 0.0})
+            sampler = reg._samplers[reg._arm_key("t1", "code")]
+            snapshot = {arm: sampler.get_state(arm) for arm in sampler.arms()}
+            with caplog.at_level(logging.WARNING):
+                reg.update("nonexistent", reward=0.5, latency_ms=100, cost_usd=0.0, quality_score=None)
+            # The audit found this test asserted nothing: a reward that updated the wrong arm would
+            # have passed. "Drops silently" means: warned, and NO arm's model moved.
+            assert any("nonexistent" in r.getMessage() for r in caplog.records)
+            for arm, (a, b) in snapshot.items():
+                a2, b2 = sampler.get_state(arm)
+                np.testing.assert_array_equal(a2, a)
+                np.testing.assert_array_equal(b2, b)
 
     def test_context_none_falls_back_to_task_type(self):
         with tempfile.NamedTemporaryFile(suffix=".db") as f:

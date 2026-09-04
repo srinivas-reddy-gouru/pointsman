@@ -100,8 +100,14 @@ class LastUsedRecorderTest {
 
     @Test
     void anonymousRecordsNothing() {
+        // The audit found this test asserted nothing: a recorder that wrote a row for the anonymous
+        // identity would have passed. Now the claim in its name is checked - the table's set of
+        // recorded timestamps is the same before and after.
+        Long before = jdbc.queryForObject("select count(*) from api_keys where last_used_at is not null", Long.class);
         LastUsedRecorder recorder = new LastUsedRecorder(jdbc, Duration.ofHours(1), clock);
-        recorder.record(null);   // no exception, no write - the anonymous identity has no key row
+        recorder.record(null);
+        Long after = jdbc.queryForObject("select count(*) from api_keys where last_used_at is not null", Long.class);
+        assertThat(after).as("the anonymous identity has no key row, so nothing may be written").isEqualTo(before);
     }
 
     @Test
