@@ -149,6 +149,33 @@ class PlatformSlotReserveTest extends AbstractRedisStrategyTest {
                 .isEqualTo(1);
     }
 
+    /**
+     * Review finding 8.9. releaseReserved gave the ceiling its TOKEN reservation back but left the
+     * acquisition on the Tracked entry, so the caller's later reconcile(0, ZERO) refunded the same
+     * estimate a second time - room the ceiling never held. Latent until slice 1's 8.3 made every
+     * refused request reconcile on its way out; live since. The first request stays in flight so
+     * the ceiling holds its 300, and the refused request's 100 must come back exactly once.
+     */
+    @Test
+    @DisplayName("8.9: a released ceiling reservation is not refunded a second time by the caller's reconcile")
+    void aReleasedReservationIsNotRefundedTwice() {
+        props.setGlobalTpm(10_000L);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgRule("rpm", LimitAmount.REQUESTS, "1")));
+        LimitRuleEngine engine = engine();
+
+        LimitRuleEngine.Count inFlight = engine.attempt(bundle(), orgPath, 300, null);
+        assertThat(inFlight.wouldRefuse()).isNull();
+        LimitRuleEngine.Count refused = engine.attempt(bundle(), orgPath, 100, null);
+        assertThat(refused.wouldRefuse()).as("the tenant's own limit is spent").isEqualTo("rpm:org");
+        assertThat(used(ceilingKey("tpm"), 10_000)).as("the refused 100 was given back once").isEqualTo(300);
+
+        refused.reconcile(0, java.math.BigDecimal.ZERO);   // the throw exit (8.3) reconciles every refusal
+
+        assertThat(used(ceilingKey("tpm"), 10_000))
+                .as("a second refund would read 200: tokens the ceiling never reserved")
+                .isEqualTo(300);
+    }
+
     @Test
     @DisplayName("M-CEILING-NOT-BURNED-BY-A-TENANT-REFUSAL: the reservation is given back")
     void aTenantRefusalGivesTheCeilingItsReservationBack() {

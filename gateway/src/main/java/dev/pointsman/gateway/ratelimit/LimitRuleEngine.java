@@ -740,6 +740,14 @@ public class LimitRuleEngine {
      * Undo a reservation the OTHER call then refused. Requests give back through the token
      * bucket's capped refund (never a bare DECR - the cap is what stops a refund inventing room),
      * tokens reconcile to zero, and cost gives back exactly what it reserved.
+     *
+     * <p>Review finding 8.9: each entry FORGETS its acquisition once given back, the way the cost
+     * entry already cleared {@code reserved}. Left in place, the token acquisition was refunded a
+     * second time by the caller's {@link Count#reconcile} - which the throw exits now always run
+     * (slice 1, 8.3) - and the ceiling was credited tokens it never reserved. The cap bounds how
+     * far a double refund can invent room, but under load the ceiling sits below its cap, and
+     * that is exactly when the second refund is real. A re-attempt after a hold reserves afresh
+     * and sets the acquisitions again, so clearing them here costs nothing.
      */
     private void releaseReserved(RedisScriptExecutor executor, List<Tracked> requests,
                                  List<Tracked> tokens, List<TrackedCost> costs) {
@@ -749,11 +757,13 @@ public class LimitRuleEngine {
                 for (Tracked t : requests) {
                     if (t.acquisition != null) {
                         tokenBucket.release(t.acquisition);
+                        t.acquisition = null;
                     }
                 }
                 for (Tracked t : tokens) {
                     if (t.acquisition != null) {
                         tokenBucket.adjust(t.acquisition, 0);
+                        t.acquisition = null;
                     }
                 }
             }
