@@ -480,6 +480,10 @@ A canonical registry document imported on first boot into empty registry tables.
 
 - `POINTSMAN_REGISTRY_SEED_FILE` - defaults to empty.
 
+How often each instance compares its control-plane snapshots (limit rules, policy values, guardrail settings) against the control_version row - the missed-message backstop behind control.changed (multi-instance M-1).
+
+- `POINTSMAN_CONTROL_RECONCILE_INTERVAL_MS` - defaults to `60000`.
+
 
 ---
 

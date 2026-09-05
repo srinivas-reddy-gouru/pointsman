@@ -30,6 +30,7 @@ many gateways you run.
 | Provider cooldowns | counter endpoint | A 429 seen by one instance cools that provider for all of them. |
 | Identity and virtual keys (L2) | cache endpoint | With pub/sub invalidation, so a revoked key stops working everywhere without waiting for a TTL. |
 | Model registry snapshot | cache endpoint | Pub/sub on commit; every instance reloads and converges on the same version. |
+| Control-plane snapshots (limit rules, policy values, guardrail settings, guardrail tenant settings) | cache endpoint | `control.changed` on commit with a `control_version` row; every instance reloads all four, and a reconciler compares its version with the row every minute as the missed-message backstop. Until 2026-09-05 these reloaded only on the instance that took the write, so a tightened limit or a guardrail flipped to enforce took effect on one instance of N (multi-instance finding M-1). |
 | Semantic cache (L2 vector tier) | cache endpoint | Tenant-scoped. A hit stored by one instance serves from another. |
 | The usage ledger | Postgres | The durable record of spend. Authoritative; counters are a fast projection of it. |
 

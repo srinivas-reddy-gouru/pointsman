@@ -114,7 +114,21 @@ public class IdentityAdminService {
     /** The allow-policy twin of reloadRulesAfterCommit: the shadow reads the policy snapshot,
      *  and a committed allow-list write must swap it - rollback swaps nothing. Null-tolerant
      *  for manually-constructed test slices that predate the snapshot. */
+    /** M-1: the control-plane change seam - bumps the version, reloads all four snapshots locally
+     *  after commit, publishes control.changed. Setter-injected so the hand-built fixtures keep
+     *  compiling; when absent the two hooks below fall back to their pre-M-1 local reload. */
+    private dev.pointsman.gateway.control.ControlPlaneChange controlChange;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setControlChange(dev.pointsman.gateway.control.ControlPlaneChange controlChange) {
+        this.controlChange = controlChange;
+    }
+
     private void reloadPolicyAfterCommit() {
+        if (controlChange != null) {
+            controlChange.changed();   // M-1: every instance, not this one
+            return;
+        }
         if (policySnapshot == null) {
             return;
         }
@@ -132,6 +146,10 @@ public class IdentityAdminService {
     }
 
     private void reloadRulesAfterCommit() {
+        if (controlChange != null) {
+            controlChange.changed();   // M-1: every instance, not this one
+            return;
+        }
         if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
             org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
                     new org.springframework.transaction.support.TransactionSynchronization() {

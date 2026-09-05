@@ -493,7 +493,7 @@ public class ScopeAdminController {
         }
         auditor.record("policy.create", "SCOPE", id, java.util.Map.of(
                 "key", key.wireName(), "subject_kind", subjectKind.wireName()));
-        policySnapshot.reload();   // the shadow reads the snapshot; a committed write swaps it
+        policyChanged();   // the shadow reads the snapshot; a committed write swaps it - on every instance (M-1)
         return PolicyResponse.from(store.findPolicyValue(created).orElseThrow());
     }
 
@@ -514,10 +514,27 @@ public class ScopeAdminController {
         store.deletePolicyValue(policyId);
         auditor.record("policy.delete", "SCOPE", id, java.util.Map.of(
                 "policy_id", policyId.toString(), "key", row.policy().key().wireName()));
-        policySnapshot.reload();
+        policyChanged();
     }
 
     // -- the policy preview ----------------------------------------------------------------
+
+    /** M-1: the control-plane change seam; the store's methods commit on their own, so this runs
+     *  with no transaction active and settles immediately. Null in hand-built fixtures. */
+    private dev.pointsman.gateway.control.ControlPlaneChange controlChange;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setControlChange(dev.pointsman.gateway.control.ControlPlaneChange controlChange) {
+        this.controlChange = controlChange;
+    }
+
+    private void policyChanged() {
+        if (controlChange != null) {
+            controlChange.changed();
+        } else {
+            policySnapshot.reload();
+        }
+    }
 
     public record PolicyPreviewLevel(@JsonProperty("scope_id") UUID scopeId, String name,
                                      String kind,

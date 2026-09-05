@@ -269,7 +269,19 @@ public class GuardrailSettingsService {
     }
 
     /** The registry tail: the snapshot swaps only after the write COMMITS (rollback swaps nothing). */
+    /** M-1: the control-plane change seam (see ControlPlaneChange); null in hand-built fixtures. */
+    private dev.pointsman.gateway.control.ControlPlaneChange controlChange;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setControlChange(dev.pointsman.gateway.control.ControlPlaneChange controlChange) {
+        this.controlChange = controlChange;
+    }
+
     private void reloadAfterCommit() {
+        if (controlChange != null) {
+            controlChange.changed();   // M-1: every instance reloads, this one first
+            return;
+        }
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override

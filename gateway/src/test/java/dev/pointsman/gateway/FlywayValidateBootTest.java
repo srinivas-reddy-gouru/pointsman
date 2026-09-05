@@ -139,7 +139,8 @@ class FlywayValidateBootTest {
                 "45",   // V45 a key's own rows follow the key: limit rules and the allow-list row
                         //     re-homed from an authored deep home to the chain mirror, which is on
                         //     both walked paths by construction (the key door's admission rule)
-                "46"    // V46 EXPLICIT allow_policy is never empty: CHECK on all four tables (review 8.21)
+                "46",   // V46 EXPLICIT allow_policy is never empty: CHECK on all four tables (review 8.21)
+                "47"    // V47 control_version: the single-row counter behind control.changed (M-1)
         );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.
