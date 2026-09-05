@@ -54,4 +54,15 @@ public interface LlmProvider {
      * and completes normally; errors are propagated as Reactor errors.
      */
     Flux<ChatChunk> stream(ChatCompletionRequest request);
+
+    /**
+     * What this adapter can honour when a registry row declares it (review slice 4, 8.7). The
+     * default believes the row - right for the generic OpenAI-compatible adapter and the OpenAI
+     * adapter, which map tools, tool results and image parts. An adapter whose mapper does not
+     * carry a feature declares so here, and the write door and the registry reader read it; the
+     * vocabulary is the adapter's own, never a list typed into a validator.
+     */
+    default dev.pointsman.gateway.registry.AdapterCapabilities capabilities() {
+        return dev.pointsman.gateway.registry.AdapterCapabilities.UNCONSTRAINED;
+    }
 }

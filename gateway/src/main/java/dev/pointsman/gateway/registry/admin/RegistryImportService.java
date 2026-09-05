@@ -111,6 +111,15 @@ public class RegistryImportService {
     /** Strict: unknown fields in a config file are errors, not silently-dropped typos. */
     private final ObjectMapper strict;
 
+    /** 8.7: the same adapter declarations the write door reads (setter-injected, fixtures unchanged). */
+    private dev.pointsman.gateway.registry.AdapterCapabilityDirectory adapterCapabilities =
+            dev.pointsman.gateway.registry.AdapterCapabilityDirectory.none();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setAdapterCapabilities(dev.pointsman.gateway.registry.AdapterCapabilityDirectory directory) {
+        this.adapterCapabilities = directory;
+    }
+
     public RegistryImportService(RegistryModelRepository models,
                                  RegistryProviderRepository providers,
                                  RegistryVersionRepository versions,
@@ -242,7 +251,7 @@ public class RegistryImportService {
                         .toList();
                 RegistryAdminService.validate(fm.req(), new RegistryAdminService.ModelValidationContext(
                         name -> Optional.ofNullable(name == null ? null : providerUnion.get(name)),
-                        others), budgetEnforcementOn);
+                        others, adapterCapabilities.asLookup()), budgetEnforcementOn);
                 if (fm.existing() != null
                         && !fm.existing().getLifecycle().canTransitionTo(fm.req().effectiveLifecycle())) {
                     throw AdminException.badRequest("lifecycle may not move backwards: '"

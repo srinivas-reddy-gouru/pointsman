@@ -64,6 +64,14 @@ public class OllamaProvider implements LlmProvider {
     @Override
     public String name() { return "ollama"; }
 
+    /** Text only (8.7): this mapper drops tool calls and image parts and answers in prose. A row
+     *  declaring more is refused at the door and stripped by the reader until the port lands
+     *  (filed in docs/project/process/findings.md, Provider adapters). */
+    @Override
+    public dev.pointsman.gateway.registry.AdapterCapabilities capabilities() {
+        return dev.pointsman.gateway.registry.AdapterCapabilities.textOnly();
+    }
+
     @Override
     public boolean supports(String model) {
         if (model == null) return false;

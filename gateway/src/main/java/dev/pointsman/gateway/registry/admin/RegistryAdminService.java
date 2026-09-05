@@ -42,6 +42,15 @@ public class RegistryAdminService {
     private final RegistryProviderRepository providers;
     private final RegistryVersionRepository versions;
     private final AdminAuditor auditor;
+    /** 8.7: what each code adapter can honour, asked at write time. Setter-injected so the many
+     *  fixtures that build this service by hand stay as they are (they get "believe the row"). */
+    private dev.pointsman.gateway.registry.AdapterCapabilityDirectory adapterCapabilities =
+            dev.pointsman.gateway.registry.AdapterCapabilityDirectory.none();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setAdapterCapabilities(dev.pointsman.gateway.registry.AdapterCapabilityDirectory directory) {
+        this.adapterCapabilities = directory;
+    }
     private final Optional<RegistryChangePublisher> publisher;   // absent when Redis is disabled
     private final Optional<dev.pointsman.gateway.registry.ModelRegistry> registry;   // local reload seam
     private final boolean budgetEnforcementOn;
@@ -191,7 +200,15 @@ public class RegistryAdminService {
      * be in after this file applies" — the only truthful reading for all-or-nothing.
      */
     record ModelValidationContext(java.util.function.Function<String, Optional<RegistryProvider>> providerByName,
-                                  List<RegistryModel> otherModels) { }
+                                  List<RegistryModel> otherModels,
+                                  java.util.function.Function<String, Optional<dev.pointsman.gateway.registry.AdapterCapabilities>>
+                                          adapterCapabilities) {
+        /** The pre-8.7 shape: no adapter lookup, every declaration believed. Fixtures only. */
+        ModelValidationContext(java.util.function.Function<String, Optional<RegistryProvider>> providerByName,
+                               List<RegistryModel> otherModels) {
+            this(providerByName, otherModels, type -> Optional.empty());
+        }
+    }
 
     /** @return the resolved provider row — every model must bind to an existing {@code providers} row. */
     private RegistryProvider validate(RegistryModelRequest req, UUID selfId) {
@@ -199,7 +216,8 @@ public class RegistryAdminService {
                 .filter(m -> selfId == null || !Objects.equals(m.getId(), selfId))   // create: no self
                 .toList();
         return validate(req, new ModelValidationContext(
-                name -> name == null ? Optional.empty() : providers.findByName(name), others),
+                name -> name == null ? Optional.empty() : providers.findByName(name), others,
+                adapterCapabilities.asLookup()),
                 budgetEnforcementOn);
     }
 
@@ -264,6 +282,31 @@ public class RegistryAdminService {
             }
         }
         validateCapabilities(req.capabilities());
+        // Review finding 8.7: a row for a code-backed provider cannot declare a feature its adapter
+        // does not have. The vocabulary is the ADAPTER's own declaration (LlmProvider.capabilities,
+        // read through the directory), never a list typed here: a claude row declaring tools used to
+        // clear both capability gates and the Anthropic adapter answered in prose. The gates were
+        // honouring a false declaration; this is where the declaration is refused. Same chokepoint
+        // for the import plan. Rows that already exist are corrected by the reader (ModelRegistry).
+        ctx.adapterCapabilities().apply(provider.getAdapterType()).ifPresent(adapter -> {
+            dev.pointsman.gateway.registry.CapabilityVector declared =
+                    dev.pointsman.gateway.registry.CapabilityVector.parse(
+                            req.capabilities(), req.contextWindow(), req.maxOutput());
+            var features = adapter.undeclarableFeatures(declared);
+            var inputs = adapter.undeclarableInputModalities(declared);
+            if (!features.isEmpty() || !inputs.isEmpty()) {
+                java.util.List<String> names = new java.util.ArrayList<>();
+                features.forEach(f -> names.add(f.name().toLowerCase(java.util.Locale.ROOT)));
+                inputs.forEach(m -> names.add(m.name().toLowerCase(java.util.Locale.ROOT) + " input"));
+                throw AdminException.badRequest("model '" + req.modelId() + "' declares " + names
+                        + " but the '" + provider.getAdapterType() + "' adapter does not carry "
+                        + (names.size() == 1 ? "it" : "them") + ": requests requiring "
+                        + (names.size() == 1 ? "it" : "them") + " would be routed here and answered "
+                        + "in prose. Remove the declaration (the model is then excluded from such "
+                        + "requests and they route elsewhere or refuse honestly), or serve this model "
+                        + "through an openai_compatible provider row, which carries the full mapping.");
+            }
+        });
         validateLifecycle(req, others);
         if (req.aliases() != null) {
             Set<String> mine = req.aliases().stream().collect(Collectors.toSet());

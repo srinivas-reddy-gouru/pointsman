@@ -2,6 +2,7 @@ package dev.pointsman.gateway.observability;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import dev.pointsman.gateway.api.dto.ChatCompletionRequest;
 import dev.pointsman.gateway.api.dto.ChatMessage;
@@ -98,6 +99,40 @@ class DegradationIsCountedTest {
                 .tag("provider", "kimi").counter().count()).isEqualTo(1.0);
         assertThat(scrape()).contains("pointsman_routing_health_excluded_total{")
                 .contains("cause=\"cooldown\"").contains("provider=\"kimi\"");
+    }
+
+    @Test
+    @DisplayName("a capability stripped from a row because its adapter cannot honour it is counted, on the scrape")
+    void theStrippedCapabilityIsCounted() {
+        var models = mock(dev.pointsman.gateway.registry.admin.RegistryModelRepository.class);
+        var providerRepo = mock(dev.pointsman.gateway.registry.admin.RegistryProviderRepository.class);
+        var versions = mock(dev.pointsman.gateway.registry.admin.RegistryVersionRepository.class);
+        java.util.UUID anthropicId = java.util.UUID.randomUUID();
+        when(providerRepo.findAll()).thenReturn(List.of(
+                dev.pointsman.gateway.registry.admin.TestIds.provider(anthropicId, "anthropic", "anthropic")));
+        var claude = new dev.pointsman.gateway.registry.admin.RegistryModel(anthropicId, "claude-sonnet-4-5");
+        claude.setEnabled(true);
+        claude.setCapabilities(Map.of("features", List.of("tools")));
+        when(models.findAllByEnabledTrue()).thenReturn(List.of(claude));
+        when(versions.currentVersion()).thenReturn(Optional.of(3L));
+        var anthropic = mock(dev.pointsman.gateway.routing.LlmProvider.class);
+        when(anthropic.name()).thenReturn("anthropic");
+        when(anthropic.capabilities()).thenReturn(dev.pointsman.gateway.registry.AdapterCapabilities.textOnly());
+        var seed = new dev.pointsman.gateway.registry.RegistrySeed(
+                new dev.pointsman.gateway.config.CatalogProperties(Map.of()),
+                new PricingProperties(Map.of()),
+                new dev.pointsman.gateway.config.ModelAliasProperties(Map.of()),
+                new dev.pointsman.gateway.config.RoutingProperties(List.of(), "openai"),
+                new dev.pointsman.gateway.config.ProviderProperties("gpt-4o-mini", "claude-haiku-4-5", "llama3.2"));
+        var registry = new dev.pointsman.gateway.registry.ModelRegistry(models, providerRepo, versions, seed, prom);
+        registry.setAdapterCapabilities(dev.pointsman.gateway.registry.AdapterCapabilityDirectory.of(List.of(anthropic)));
+
+        registry.initialLoad();
+
+        assertThat(prom.get("gateway.registry.capability_stripped").tag("provider", "anthropic")
+                .tag("capability", "tools").counter().count()).isEqualTo(1.0);
+        assertThat(scrape()).contains("gateway_registry_capability_stripped_total{")
+                .contains("provider=\"anthropic\"").contains("capability=\"tools\"");
     }
 
     @Test

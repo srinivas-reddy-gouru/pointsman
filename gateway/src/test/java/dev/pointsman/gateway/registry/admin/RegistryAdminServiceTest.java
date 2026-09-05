@@ -115,6 +115,36 @@ class RegistryAdminServiceTest {
         verify(models, never()).save(any());
     }
 
+    /**
+     * Review finding 8.7, the door. A row for a code-backed provider cannot declare a feature its
+     * adapter does not have: the Anthropic adapter's mapper drops tool calls and image parts, so a
+     * claude row declaring tools cleared both capability gates and the caller got prose. The
+     * vocabulary is the ADAPTER's own declaration, read through the directory - never a list typed
+     * into the validator.
+     */
+    @Test
+    void refusesACapabilityTheCodeBackedAdapterDoesNotHave() {
+        java.util.UUID anthropicId = java.util.UUID.randomUUID();
+        when(providerRepo.findByName("anthropic")).thenReturn(Optional.of(
+                TestIds.provider(anthropicId, "anthropic", "anthropic")));
+        dev.pointsman.gateway.routing.LlmProvider anthropic = mock(dev.pointsman.gateway.routing.LlmProvider.class);
+        when(anthropic.name()).thenReturn("anthropic");
+        when(anthropic.capabilities()).thenReturn(dev.pointsman.gateway.registry.AdapterCapabilities.textOnly());
+        service.setAdapterCapabilities(dev.pointsman.gateway.registry.AdapterCapabilityDirectory.of(List.of(anthropic)));
+
+        assertThatThrownBy(() -> service.create(req(b -> {
+            b.provider = "anthropic"; b.modelId = "claude-sonnet-4-5";
+            b.capabilities = java.util.Map.of("features", List.of("tools"));
+        })))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("tools").hasMessageContaining("anthropic");
+        verify(models, never()).save(any());
+
+        // The same row without the false claim is a plain accept: the refusal is about the claim.
+        service.create(req(b -> { b.provider = "anthropic"; b.modelId = "claude-sonnet-4-5"; }));
+        verify(models).save(any());
+    }
+
     @Test
     void rejectsEnabledTrueWithNullPricingWhileBudgetEnforcementIsOn() {
         // The LiteLLM staleness failure, made structurally impossible: null means "nobody set it".
@@ -160,12 +190,13 @@ class RegistryAdminServiceTest {
         BigDecimal output = new BigDecimal("0.000600");
         String fallback = null;
         List<String> patterns = null;
+        Map<String, Object> capabilities = Map.of();
     }
 
     private static RegistryModelRequest req(java.util.function.Consumer<B> customize) {
         B b = new B();
         customize.accept(b);
         return new RegistryModelRequest(b.provider, b.modelId, b.aliases, b.input, b.output,
-                128_000, null, Map.of(), b.fallback, b.patterns, true, null, null);
+                128_000, null, b.capabilities, b.fallback, b.patterns, true, null, null);
     }
 }
