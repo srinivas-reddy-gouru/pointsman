@@ -99,6 +99,42 @@ class ModelRegistryTest {
         assertThat(registry.snapshot()).isSameAs(good);
     }
 
+    /**
+     * Review finding 8.4, the second half. A reload that fails forever with nothing but an ERROR
+     * line is its own defect: a stale data plane looked exactly like a healthy one on every
+     * dashboard. Fail-static stays; it now counts, and a gauge says whether the LAST reload failed
+     * so the condition is visible for as long as it lasts, not only at the moment it began.
+     */
+    @Test
+    void aFailedReloadIsCountedAndTheStaleStateIsVisibleUntilAReloadSucceeds() {
+        java.util.UUID azureId = java.util.UUID.randomUUID();
+        when(providerRepo.findAll()).thenReturn(List.of(
+                TestIds.provider(OPENAI_ID, "openai", "openai"),
+                TestIds.provider(azureId, "azure-openai", "openai_compatible")));
+        when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow()));
+        when(versions.currentVersion()).thenReturn(Optional.of(7L));
+        registry.initialLoad();
+        RegistrySnapshot good = registry.snapshot();
+        assertThat(metrics.get("gateway.registry.reload.stale").gauge().value()).isEqualTo(0.0);
+
+        RegistryModel duplicate = new RegistryModel(azureId, "gpt-db");    // the 8.4 row: same id, other provider
+        duplicate.setEnabled(true);
+        when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow(), duplicate));
+        registry.reload();
+        registry.reload();                                                  // it fails identically every time
+
+        assertThat(registry.snapshot()).isSameAs(good);
+        assertThat(metrics.get("gateway.registry.reload.failures").counter().count())
+                .as("every failed reload counts").isEqualTo(2.0);
+        assertThat(metrics.get("gateway.registry.reload.stale").gauge().value())
+                .as("the data plane is stale and the gauge says so").isEqualTo(1.0);
+
+        when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow()));    // the row is deleted
+        registry.reload();
+        assertThat(metrics.get("gateway.registry.reload.stale").gauge().value())
+                .as("a successful reload heals the gauge").isEqualTo(0.0);
+    }
+
     @Test
     void anAccidentalRegistryWipeKeepsTheLastGoodSnapshot() {
         when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow()));

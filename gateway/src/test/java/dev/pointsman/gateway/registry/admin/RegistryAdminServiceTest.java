@@ -98,6 +98,23 @@ class RegistryAdminServiceTest {
         verify(models, never()).save(any());
     }
 
+    /**
+     * Review finding 8.4. The table's constraint is (provider_id, model_id) while the reader
+     * requires GLOBALLY unique model ids and throws on a duplicate; the door checked only the same
+     * provider, so posting gpt-4o under a second provider returned 201, and from that commit on
+     * every reload failed identically and every later write reached nothing. The door now refuses
+     * the exact rule its reader enforces, in the reader's own words.
+     */
+    @Test
+    void refusesAModelIdThatAlreadyExistsUnderAnotherProvider() {
+        RegistryModel elsewhere = new RegistryModel(java.util.UUID.randomUUID(), "gpt-4o");   // another provider's row
+        when(models.findAll()).thenReturn(List.of(elsewhere));
+
+        assertThatThrownBy(() -> service.create(req(b -> b.modelId = "gpt-4o")))
+                .isInstanceOf(AdminException.class).hasMessageContaining("globally unique");
+        verify(models, never()).save(any());
+    }
+
     @Test
     void rejectsEnabledTrueWithNullPricingWhileBudgetEnforcementIsOn() {
         // The LiteLLM staleness failure, made structurally impossible: null means "nobody set it".

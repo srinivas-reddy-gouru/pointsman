@@ -57,6 +57,13 @@ public class ModelRegistry {
 
     /** G-8: rows whose capability JSONB failed to parse — loaded as CapabilityVector.NONE. */
     private final io.micrometer.core.instrument.Counter capabilityDrift;
+    /** Review finding 8.4: reloads that kept the last good snapshot instead of swapping. Fail-static
+     *  is the right posture and it was silent - a stale data plane looked healthy on every
+     *  dashboard while every admin write returned 200 and reached nothing. The counter says how
+     *  often; the gauge below says whether the LAST reload failed, for as long as that is true. */
+    private final io.micrometer.core.instrument.Counter reloadFailures;
+    private final java.util.concurrent.atomic.AtomicInteger reloadStale =
+            new java.util.concurrent.atomic.AtomicInteger(0);
 
     /** Arc G: setter-injected like the other optional collaborators, so the pre-pool
      *  constructor stays the one every fixture calls. */
@@ -84,6 +91,15 @@ public class ModelRegistry {
                 .builder("gateway.registry.capability_parse_failures")
                 .description("model rows whose capability JSONB was unparseable — loaded as NONE "
                         + "(excluded from E(r) for any non-trivial requirement), fail-safe, never boot-blocking")
+                .register(metrics);
+        this.reloadFailures = io.micrometer.core.instrument.Counter
+                .builder("gateway.registry.reload.failures")
+                .description("registry reloads that kept the last good snapshot instead of swapping - "
+                        + "the data plane is stale until one succeeds (see gateway.registry.reload.stale)")
+                .register(metrics);
+        Gauge.builder("gateway.registry.reload.stale", reloadStale::get)
+                .description("1 while the most recent registry reload failed and the served snapshot "
+                        + "is older than the control plane; 0 once a reload succeeds")
                 .register(metrics);
     }
 
@@ -150,6 +166,8 @@ public class ModelRegistry {
                             + "keeping the last good snapshot. If emptying the registry was "
                             + "intentional, restart to fall back to the yaml seed.",
                             current.get().version());
+                    reloadFailures.increment();
+                    reloadStale.set(1);
                 }
                 return;
             }
@@ -163,9 +181,12 @@ public class ModelRegistry {
             log.error("Model registry reload FAILED — keeping the last good snapshot (version {}). "
                     + "The hot path is unaffected; fix the registry and republish. Cause:",
                     last.version(), reloadFailed);
+            reloadFailures.increment();
+            reloadStale.set(1);
             return;
         }
         RegistrySnapshot previous = current.getAndSet(fresh);
+        reloadStale.set(0);
         notifySwapListeners();
         log.info("Model registry snapshot swapped: version {} -> {} ({} models, {} aliases)",
                 previous == null ? "none" : previous.version(), fresh.version(),

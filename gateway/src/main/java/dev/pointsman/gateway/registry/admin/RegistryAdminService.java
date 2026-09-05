@@ -236,6 +236,22 @@ public class RegistryAdminService {
                     + "(0 for a deliberately free model).");
         }
         List<RegistryModel> others = ctx.otherModels();
+        // Review finding 8.4: the table's constraint is (provider_id, model_id), but the READER
+        // (ModelRegistry.build) requires globally unique model ids and throws on a duplicate. A
+        // row that passed here under a second provider committed and returned 201 - and from that
+        // moment every reload failed identically, keeping the last good snapshot, so price edits,
+        // disables and onboardings all returned 200 and none reached routing until someone read
+        // the ERROR line and deleted the row. The door refuses exactly what its reader refuses.
+        // The same-provider duplicate keeps its own refusal in create() (and the constraint).
+        for (RegistryModel other : others) {
+            if (req.modelId().equals(other.getModelId())
+                    && !provider.getId().equals(other.getProviderId())) {
+                throw AdminException.conflict("model_id '" + req.modelId() + "' already exists under "
+                        + "another provider (id " + other.getProviderId() + ") - the registry requires "
+                        + "globally unique model ids: its reader refuses to build a snapshot containing "
+                        + "a duplicate, so the write is refused here instead of poisoning every reload");
+            }
+        }
         if (req.fallbackModel() != null) {
             if (req.fallbackModel().equals(req.modelId())) {
                 throw AdminException.badRequest("fallback_model must not reference the model itself");
