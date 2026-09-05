@@ -60,6 +60,10 @@ public class RequestCorrelationFilter extends OncePerRequestFilter {
     /** MDC key for the request correlation ID (matches {@code %X{requestId}} in the log pattern). */
     public static final String MDC_REQUEST_ID = "requestId";
 
+    /** What a caller-supplied correlation id may look like (8.15): the shape every tracing system
+     *  emits, long enough for a UUID with a prefix, and nothing that can shape a log line. */
+    static final java.util.regex.Pattern ACCEPTED_ID = java.util.regex.Pattern.compile("[A-Za-z0-9._-]{1,128}");
+
     /** MDC key for the tenant ID (matches {@code %X{tenantId}} in the log pattern). */
     public static final String MDC_TENANT_ID = "tenantId";
 
@@ -75,7 +79,13 @@ public class RequestCorrelationFilter extends OncePerRequestFilter {
 
         request.setAttribute(REQUEST_START_MS, System.currentTimeMillis());
         String requestId = request.getHeader(REQUEST_ID_HEADER);
-        if (requestId == null || requestId.isBlank()) {
+        // Review finding 8.15: the caller's id lands on every log line and the response, so it is
+        // bounded - 128 characters of [A-Za-z0-9._-] - and REGENERATED otherwise, never refused:
+        // nothing downstream parses the value (the span tag and the OTLP log attribute carry
+        // whatever MDC holds), the caller receives the id actually used, and a malformed
+        // correlation id is not worth failing a request over. CR/LF were already unreachable
+        // (Tomcat refuses them); this closes length and character class.
+        if (requestId == null || !ACCEPTED_ID.matcher(requestId).matches()) {
             requestId = generateRequestId();
         }
 

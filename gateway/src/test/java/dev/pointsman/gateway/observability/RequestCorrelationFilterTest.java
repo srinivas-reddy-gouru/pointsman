@@ -63,6 +63,42 @@ class RequestCorrelationFilterTest {
 
     // ── X-Request-ID absent: generate and echo ────────────────────────────────
 
+    /**
+     * Review finding 8.15. The caller's id rode verbatim into MDC (every log line) and the
+     * response, with no length or character bound: arbitrary text into the log stream, or a
+     * megabyte per request. Accepting an upstream correlation id stays; it is bounded to 128
+     * characters of [A-Za-z0-9._-] and REGENERATED otherwise - nothing downstream parses the value
+     * (the span tag and the OTLP log attribute carry whatever MDC holds), and the caller receives
+     * the id that was actually used, so a malformed id costs the caller its correlation and never
+     * the request.
+     */
+    @Test
+    void anOverlongOrIllFormedRequestIdIsRegeneratedNotEchoed() throws Exception {
+        for (String bad : new String[] {
+                "x".repeat(129),
+                "inject me into the log\u001b[31m",
+                "id with spaces",
+                "quote\"and<angle>"}) {
+            MockHttpServletRequest request = new MockHttpServletRequest("POST", "/v1/chat/completions");
+            request.addHeader(RequestCorrelationFilter.REQUEST_ID_HEADER, bad);
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            java.util.concurrent.atomic.AtomicReference<String> seenInMdc = new java.util.concurrent.atomic.AtomicReference<>();
+
+            filter.doFilter(request, response, (req, res) -> seenInMdc.set(MDC.get(RequestCorrelationFilter.MDC_REQUEST_ID)));
+
+            String echoed = response.getHeader(RequestCorrelationFilter.REQUEST_ID_HEADER);
+            assertThat(echoed).as("regenerated, never the caller's: %s", bad).isNotEqualTo(bad).startsWith("req-");
+            assertThat(seenInMdc.get()).as("MDC carries the regenerated id").isEqualTo(echoed);
+        }
+        // and the bound is a bound, not a rejection of long ids: 128 legal characters pass verbatim
+        String longest = "a".repeat(128);
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/v1/chat/completions");
+        request.addHeader(RequestCorrelationFilter.REQUEST_ID_HEADER, longest);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filter.doFilter(request, response, (req, res) -> { });
+        assertThat(response.getHeader(RequestCorrelationFilter.REQUEST_ID_HEADER)).isEqualTo(longest);
+    }
+
     @Test
     void missingRequestIdIsGeneratedAndEchoed() throws Exception {
         MockHttpServletRequest  request  = new MockHttpServletRequest();

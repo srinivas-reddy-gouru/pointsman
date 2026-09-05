@@ -11,7 +11,9 @@ from a running gateway.
 ## The ones that are always there
 
 - `X-Request-ID` - the correlation id for this request, also on every log line it produced. Quote
-  it when reporting a problem.
+  it when reporting a problem. A caller may supply one and it is used verbatim when it is 1 to 128
+  characters of letters, digits, `.`, `_` or `-`; anything else is replaced by a generated id, which
+  is the one echoed here (review finding 8.15: an unbounded value reached every log line).
 - `X-Requested-Model` - the model string exactly as you sent it, after whitespace stripping. This
   is what you asked for, not what answered.
 - `X-Cache` - `MISS`, `HIT-L1`, or `HIT-L2`. L1 is the in-process exact-match tier; L2 is the
