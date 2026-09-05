@@ -175,6 +175,16 @@ public class RetentionService {
                     + " is below the tenant floor of " + TENANT_FLOOR_DAYS
                     + " — the ceiling cannot sit under the floor; refusing to boot");
         }
+        if (batchSize <= 0) {
+            // Review finding 8.11: batchedDelete repeats while a batch came back full, and a batch
+            // of zero comes back full (0 == 0) after deleting nothing - the nightly purge thread
+            // would spin at 02:00 forever with no error anywhere. The floors above refuse rather
+            // than clamp, and so does this.
+            throw new IllegalStateException("pointsman.retention.batch-size=" + batchSize
+                    + " must be positive - a batch of zero deletes nothing and the purge loop (repeat "
+                    + "while the last batch was full) would never end; refusing to boot rather than "
+                    + "wedging the nightly purge thread");
+        }
         if (tenantDefaultDays > tenantMaxDays) {
             throw new IllegalStateException("pointsman.retention.tenant-default-days=" + tenantDefaultDays
                     + " exceeds pointsman.retention.tenant-max-days=" + tenantMaxDays

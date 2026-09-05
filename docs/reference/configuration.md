@@ -400,7 +400,7 @@ Count what WOULD be deleted and delete nothing. Turn this on first when changing
 
 - `POINTSMAN_RETENTION_REPORT_ONLY` - defaults to `false`.
 
-Rows per delete batch.
+Rows per delete batch. Must be positive: a batch of zero would loop the nightly purge forever, so the gateway refuses to boot on it (review finding 8.11).
 
 - `POINTSMAN_RETENTION_BATCH_SIZE` - defaults to `10000`.
 

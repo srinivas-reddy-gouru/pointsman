@@ -344,6 +344,21 @@ class RetentionServiceTest {
                 .hasMessageContaining("tenant-default-days").hasMessageContaining("30");
     }
 
+    /**
+     * Review finding 8.11. batchedDelete loops while deleted == batchSize; with batch-size=0 the
+     * delete removes nothing and the loop condition is 0 == 0 forever, wedging the nightly purge
+     * thread at 02:00 with no error anywhere. The retention floors already refuse at boot rather
+     * than clamp; a non-positive batch size follows that precedent.
+     */
+    @Test
+    @DisplayName("8.11: a batch size of zero or less is refused at boot, never looped forever")
+    void bootRefusesANonPositiveBatchSize() {
+        assertThatThrownBy(() -> service(365, 730, 30, 0, false, DAY))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("batch-size");
+        assertThatThrownBy(() -> service(365, 730, 30, -5, false, DAY))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("batch-size");
+    }
+
     // ── retention-c: guardrail_events, per-action, operator-only ─────────────
 
     @Test
