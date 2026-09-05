@@ -122,10 +122,12 @@ public class OllamaProvider implements LlmProvider {
     }
 
     private Message toAiMessage(ChatMessage msg) {
+        // A null role takes the default branch (review slice 3): a switch on a null String throws,
+        // the role is not validated at intake, and an unknown role has always read as a user turn.
         return switch (msg.role()) {
-            case "system"    -> new SystemMessage(msg.content());
-            case "assistant" -> new AssistantMessage(msg.content());
-            default          -> new UserMessage(msg.content());
+            case "system"       -> new SystemMessage(msg.content());
+            case "assistant"    -> new AssistantMessage(msg.content());
+            case null, default  -> new UserMessage(msg.content());
         };
     }
 

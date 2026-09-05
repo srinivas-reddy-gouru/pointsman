@@ -136,10 +136,10 @@ final class OpenAiDtoMapper {
 
     static Message toAiMessage(ChatMessage msg) {
         return switch (msg.role()) {
-            case "system"    -> new SystemMessage(msg.content());
-            case "assistant" -> toAssistantMessage(msg);
-            case "tool"      -> toToolResponseMessage(msg);
-            default          -> toUserMessage(msg);              // "user" or unknown
+            case "system"       -> new SystemMessage(msg.content());
+            case "assistant"    -> toAssistantMessage(msg);
+            case "tool"         -> toToolResponseMessage(msg);
+            case null, default  -> toUserMessage(msg);           // "user", unknown, or no role at all
         };
     }
 
