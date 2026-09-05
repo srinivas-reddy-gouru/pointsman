@@ -54,7 +54,15 @@ import static org.mockito.Mockito.when;
  *       non-primary path, hidden because lenient providers ignore unknown params).</li>
  * </ul>
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        // Review finding 8.1: this class runs with the STREAMING CACHE OFF. No pin here depends on
+        // the cache (the test profile keeps the cache off anyway), and the flag used to switch
+        // off BILLING for every stream along with it - the accounting pin below must hold without
+        // the cache tee. It lives in this class rather than its own because a new @SpringBootTest
+        // configuration is one more context in the estate's single fork, which runs at the edge
+        // of its heap (the surefire.extraJvmArgs note in the pom); this context already has
+        // Redis, a tokens rule per key and streamed requests, which is everything the scene needs.
+        properties = "pointsman.cache.streaming.enabled=false")
 @ActiveProfiles("test")
 @Testcontainers
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)   // the fallback test trips OpenAI's breaker → run it LAST
@@ -75,6 +83,15 @@ class RateLimitHeadersAndBodyIsolationTest {
     private static final String OPENAI_STREAM_RESPONSE =
             "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\","
             + "\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n"
+            + "data: [DONE]\n\n";
+
+    /** A stream whose final chunk carries the provider's usage: assembles to 6/4/10. */
+    private static final String OPENAI_USAGE_STREAM_RESPONSE =
+            "data: {\"id\":\"u1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\","
+            + "\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"str\"},\"finish_reason\":null}]}\n\n"
+            + "data: {\"id\":\"u1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\","
+            + "\"choices\":[{\"index\":0,\"delta\":{\"content\":\"eamed\"},\"finish_reason\":\"stop\"}],"
+            + "\"usage\":{\"prompt_tokens\":6,\"completion_tokens\":4,\"total_tokens\":10}}\n\n"
             + "data: [DONE]\n\n";
 
     private static final String ANTHROPIC_CHAT_RESPONSE = """
@@ -108,6 +125,8 @@ class RateLimitHeadersAndBodyIsolationTest {
     dev.pointsman.gateway.core.store.LimitRuleRepository ruleRepo;
     @Autowired
     dev.pointsman.gateway.core.store.LimitRuleSnapshot ruleSnapshot;
+    @Autowired
+    dev.pointsman.gateway.tenancy.UsageEventRepository usageEvents;
 
     @BeforeEach
     void setUp() {
@@ -120,7 +139,8 @@ class RateLimitHeadersAndBodyIsolationTest {
             UUID keyId = UUID.nameUUIDFromBytes(((String) inv.getArgument(0)).getBytes());
             return Optional.of(dev.pointsman.gateway.identity.TestBundles.bundle(keyId, true, null, null, null, new IdentityBundle.Limits(null), IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of()));
         });
-        for (String bearer : List.of("sync-decrement", "stream-headers", "in-primary", "in-fallback", "one-counter")) {
+        for (String bearer : List.of("sync-decrement", "stream-headers", "in-primary", "in-fallback", "one-counter",
+                "cache-off-ledger")) {
             // V35: the wire carries TestTokens.token(name), so the seeded keyId maps the TOKEN
             seedKeyRules(UUID.nameUUIDFromBytes(dev.pointsman.gateway.identity.TestTokens.token(bearer).getBytes()));
         }
@@ -129,6 +149,50 @@ class RateLimitHeadersAndBodyIsolationTest {
         openAiMock.resetAll();
         openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions")).willReturn(aResponse()
                 .withStatus(200).withHeader("Content-Type", "application/json").withBody(OPENAI_CHAT_RESPONSE)));
+    }
+
+    /**
+     * Review finding 8.1. With {@code pointsman.cache.streaming.enabled=false} (this class's setting)
+     * the controller built no accumulator, so a streamed request assembled nothing: the reservation
+     * was refunded in full and no ledger row was written - every stream free and invisible. The flag
+     * gates the cache tee only now. Both halves of the accounting tee are pinned: the ledger row
+     * carries the PROVIDER's tokens, and the tokens counter keeps the real usage - read as the
+     * difference between two identical requests' {@code X-RateLimit-Remaining-Tokens}. The tpm
+     * bucket refills over the frozen day window (10000 a day is 0.12 a second), so one token of
+     * slack covers the gap between the two requests. Red first: no row, and the second header
+     * read exactly the first.
+     */
+    @Test
+    @Order(-1)   // before the breaker-tripping fallback test (@Order(4)); its own key, its own counters
+    void withTheStreamingCacheOffAStreamStillLedgersAndKeepsItsRealTokens() {
+        openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions")).willReturn(aResponse()
+                .withStatus(200).withHeader("Content-Type", "text/event-stream")
+                .withBody(OPENAI_USAGE_STREAM_RESPONSE)));
+        usageEvents.deleteAll();
+
+        ResponseEntity<String> first = postChat("cache-off-ledger", true);
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(first.getBody()).contains("[DONE]");
+        assertThat(first.getHeaders().getFirst("X-Cache"))
+                .as("with the flag off a live stream consults no cache").isNull();
+        long afterFirstReserve = Long.parseLong(first.getHeaders().getFirst("X-RateLimit-Remaining-Tokens"));
+
+        // THE LEDGER HALF - and the row is written in doFinally AFTER the counter reconcile, so
+        // its presence also means the reconcile has run before the second request reserves.
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5))
+                .untilAsserted(() -> assertThat(usageEvents.count()).isEqualTo(1));
+        var row = usageEvents.findAll().get(0);
+        assertThat(row.getPromptTokens()).as("the provider's prompt tokens, not an estimate").isEqualTo(6);
+        assertThat(row.getCompletionTokens()).isEqualTo(4);
+        assertThat(row.isCacheHit()).isFalse();
+
+        // THE COUNTER HALF: the first stream's ten real tokens stay on the bucket.
+        ResponseEntity<String> second = postChat("cache-off-ledger", true);
+        assertThat(second.getStatusCode()).isEqualTo(HttpStatus.OK);
+        long afterSecondReserve = Long.parseLong(second.getHeaders().getFirst("X-RateLimit-Remaining-Tokens"));
+        assertThat(afterSecondReserve)
+                .as("the first stream's real usage stays on the tokens counter (was: fully refunded)")
+                .isBetween(afterFirstReserve - 10, afterFirstReserve - 10 + 1);
     }
 
     // ── Direction OUT — headers reach the client on every path ──────────────────────────────────────

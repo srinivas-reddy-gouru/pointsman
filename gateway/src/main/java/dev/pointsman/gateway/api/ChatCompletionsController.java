@@ -591,6 +591,11 @@ public class ChatCompletionsController {
             // stream (only the enforcing-buffered path and the sync path call applyOutput). So the
             // header on these three exits carries INPUT-stage outcomes only.
             emitGuardrailDisclosure(servletResponse, gOutcome);
+            // pointsman.cache.streaming.enabled gates the CACHE tee only: the lookup here and the
+            // write-through on completion. The accounting tee (ledger row, counter reconcile,
+            // budget reconcile, span cost, bandit reward) runs on every live stream regardless -
+            // it used to ride the same null and, with the flag off, every streamed request was
+            // refunded in full, ledgered nowhere and rewarded never (review finding 8.1).
             if (streamingCacheEnabled) {
                 CacheResult cached = cacheService.lookup(req, tenantId, cc, tempMode, ctxMode);
                 if (cached.hit()) {
@@ -601,11 +606,10 @@ public class ChatCompletionsController {
                     return streamReplayer.replay(cached.response());
                 }
                 setCacheHeaders(servletResponse, cached);
-                return buildSseEmitter(req, tenantId, cc, tempMode, ctxMode, slot, ruleCount, bundle, allHeaders,
-                        routing, pipeline, directives, budgetGate, servletResponse);
             }
-            return buildSseEmitter(req, null, null, null, null, slot, ruleCount, bundle, allHeaders,
-                    routing, pipeline, directives, budgetGate, servletResponse);
+            return buildSseEmitter(req, streamingCacheEnabled ? tenantId : null, cc, tempMode, ctxMode,
+                    slot, ruleCount, bundle, allHeaders, routing, pipeline, directives, budgetGate,
+                    servletResponse);
         }
 
         log.debug("sync request model={}", req.model());
@@ -1310,11 +1314,16 @@ public class ChatCompletionsController {
     // ── Private helpers ────────────────────────────────────────────────────────
 
     /**
-     * Streams from the provider. When {@code tenantId} is non-null (streaming cache enabled, miss path),
-     * each chunk is also accumulated and the assembled answer is stored on <em>successful</em> completion
-     * — never on error or client cancel, so partial streams are never cached. Storage is fail-open.
+     * Streams from the provider. Every chunk is accumulated: the assembled answer is what the
+     * ledger row, the counter reconcile, the budget reconcile, the span's cost tag and the bandit
+     * reward all read, so the accumulator is the ACCOUNTING tee first and the cache tee second.
+     * When {@code cacheTenantId} is non-null (streaming cache enabled, miss path) the assembled
+     * answer is ALSO stored on <em>successful</em> completion - never on error or client cancel,
+     * so partial streams are never cached. Storage is fail-open. A null {@code cacheTenantId}
+     * switches off the store and nothing else: the two tees were one null until review finding
+     * 8.1, and the flag named after the cache was silently disabling billing.
      */
-    private SseEmitter buildSseEmitter(ChatCompletionRequest request, String tenantId,
+    private SseEmitter buildSseEmitter(ChatCompletionRequest request, String cacheTenantId,
                                        CacheService.CacheControl cc, TemperatureMode tempMode,
                                        ContextMode ctxMode,
                                        ConcurrencySlot slot,
@@ -1333,7 +1342,9 @@ public class ChatCompletionsController {
         // the emitter clock so the row never regresses to null even without the filter stamp.
         final long receiptMs = java.util.Objects.requireNonNullElse(receiptStartMs(), startMs.get());
         AtomicInteger chunkCount = new AtomicInteger(0);
-        StreamAccumulator accumulator = tenantId != null ? new StreamAccumulator() : null;
+        // Unconditional: see the javadoc. Its memory is the response text, the same buffer the
+        // default (cache-on) configuration has always carried per in-flight stream.
+        StreamAccumulator accumulator = new StreamAccumulator();
 
         final Map<String, String> mdcSnapshot = MDC.getCopyOfContextMap();
         // The tracing twin of the MDC snapshot (invariant #3, belt and braces with Reactor's
@@ -1390,7 +1401,7 @@ public class ChatCompletionsController {
                     // computes the PARTIAL usage itself (no span enrichment: the span closed with the abort).
                     ChatCompletionResponse assembled = assembledOnComplete.get() != null
                             ? assembledOnComplete.get()
-                            : (accumulator != null && (accumulator.hasContent() || accumulator.hasUsage())
+                            : (accumulator.hasContent() || accumulator.hasUsage()
                                     ? accumulator.toResponse() : null);
                     BigDecimal cost = costOnComplete.get() != null ? costOnComplete.get() : costOf(assembled);
                     long tokens = actualTokens(assembled);
@@ -1405,8 +1416,8 @@ public class ChatCompletionsController {
                         budgetGate.reconcileServing(assembled.usage().promptTokens(),
                                 assembled.usage().completionTokens());
                     } else {
-                        long partialCompletion = accumulator != null ? accumulator.estimatedCompletionTokens() : 0L;
-                        budgetGate.reconcileServing(tokenEstimator.promptEstimate(request), partialCompletion);
+                        budgetGate.reconcileServing(tokenEstimator.promptEstimate(request),
+                                accumulator.estimatedCompletionTokens());
                     }
                     if (assembled != null) {
                         recordNewPathUsage(bundle, assembled, cost, false, streamTraceId,
@@ -1444,9 +1455,7 @@ public class ChatCompletionsController {
                                             .record(ttftMs, java.util.concurrent.TimeUnit.MILLISECONDS);
                                 }
                                 chunkCount.incrementAndGet();
-                                if (accumulator != null) {
-                                    accumulator.add(chunk); // tee: buffer for the cache while forwarding
-                                }
+                                accumulator.add(chunk);   // the tee: accounting always, cache when enabled
                                 emitter.send(SseEmitter.event()
                                         .data(objectMapper.writeValueAsString(chunk)));
                             } catch (JsonProcessingException e) {
@@ -1486,8 +1495,7 @@ public class ChatCompletionsController {
                                 // Assembly-for-the-ledger: usage alone is enough (a reasoning-only
                                 // stream billed real tokens with nothing visible - see
                                 // StreamAccumulator.hasUsage). The CACHE gate below stays stricter.
-                                if (accumulator != null
-                                        && (accumulator.hasContent() || accumulator.hasUsage())) {
+                                if (accumulator.hasContent() || accumulator.hasUsage()) {
                                     ChatCompletionResponse assembled = accumulator.toResponse();
                                     assembledOnComplete.set(assembled);
                                     costOnComplete.set(costOf(assembled));
@@ -1509,8 +1517,8 @@ public class ChatCompletionsController {
                                     // (including "never cache an empty completion") has ONE
                                     // chokepoint, CacheService.isCacheable - proven by the pin
                                     // that streams a usage-only response twice and gets MISS.
-                                    if (accumulator.isComplete()) {
-                                        cacheService.store(request, assembledOnComplete.get(), tenantId,
+                                    if (cacheTenantId != null && accumulator.isComplete()) {
+                                        cacheService.store(request, assembledOnComplete.get(), cacheTenantId,
                                                 cc, tempMode, ctxMode);
                                     }
                                     // Bandit reward: use full stream duration as the latency signal.

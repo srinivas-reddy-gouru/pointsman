@@ -233,7 +233,7 @@ Whether a hit extends the entry's life (sliding TTL), and the absolute cap on ho
 - `POINTSMAN_CACHE_REFRESH_ON_HIT` - defaults to `true`.
 - `POINTSMAN_CACHE_MAX_AGE_HOURS` - defaults to `168`.
 
-Streaming responses: served from cache at all, how the replay is chunked, and the inter-chunk pace that keeps a replay from arriving as one burst.
+Streaming responses: served from cache at all, how the replay is chunked, and the inter-chunk pace that keeps a replay from arriving as one burst. ENABLED gates the cache read and write-through only: a streamed request is ledgered, reconciled and rewarded the same with it off (it was not, before review finding 8.1 - the flag silently disabled billing for every stream).
 
 - `POINTSMAN_CACHE_STREAMING_ENABLED` - defaults to `true`.
 - `POINTSMAN_CACHE_STREAMING_REPLAY` - defaults to `single`.

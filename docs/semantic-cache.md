@@ -60,7 +60,9 @@ A cached answer can serve a streaming request: the stored completion is replayed
 (by default as a single content delta, instant - the cache's speed is the point; a `paced`
 word-by-word replay with an 8ms inter-chunk delay is an opt-in for clients that want the
 typewriter effect), and a streamed response is cached in assembled form so streamed and
-non-streamed callers share entries.
+non-streamed callers share entries. Turning streaming caching off (`pointsman.cache.streaming.enabled=false`)
+turns off exactly that: the lookup and the write-through. The stream is still assembled for
+the ledger, the counters and the reward, which it was not before 2026-09-04 (review finding 8.1).
 
 Every failure path fails **open to the provider, never closed**: a sick Redis is a miss, not
 an error, and L2 operations carry a hard 50ms budget so a slow Redis cannot tax the requests
