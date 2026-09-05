@@ -423,199 +423,208 @@ public class ChatCompletionsController {
                 limitRuleEngine.attempt(bundle, scopePath, estPrompt + estOutput, estCost,
                         outcome instanceof ResolutionOutcome.Target ? routeKey : null,
                         null, sessionHeader);
-        if (ruleCount.degradePending()) {
-            // DEGRADE, the fourth rung: THE SUBSTITUTE RE-ENTERS THE DECISION - never a
-            // variable swap. The rule's named target goes back through the SAME resolution
-            // (the allow-set is enforced there, so a target outside the caller's allow-set
-            // refuses exactly as if it had been requested - substitution cannot launder a
-            // denied model; the door the allow-set work closed stays closed) and the SAME
-            // admission (pricing and governance bind to what actually serves - REQ-S3-11 in
-            // both directions - and the substitute's own model-qualified rules apply to it).
-            // Single hop: the spent rule counts on but fires never, and any OTHER degrade
-            // crossing on the re-entry refuses (the engine converts it - degradeExhausted).
-            final String degradedFrom = routeKey;
-            final String degradeTarget = ruleCount.degradeTo();
-            java.util.UUID spentRule = ruleCount.degradeRuleId();
-            ResolutionOutcome substituted = tracing.in("resolve-degrade", span -> {
-                dev.pointsman.gateway.observability.GatewayTracing.tag(span,
-                        "pointsman.degrade.from", degradedFrom);
-                dev.pointsman.gateway.observability.GatewayTracing.tag(span,
-                        "pointsman.degrade.to", degradeTarget);
-                return modelResolver.resolve(
-                        new ModelResolver.RawModel(degradeTarget, chain.defaultModel(), intake),
-                        requirements, allowSet, snapshot,
-                        ResolutionPolicy.effective(globalUnknownModel, globalOnDenied, bundle,
-                                routingModeHeader));
-            });
-            routeKey = switch (substituted) {
-                case ResolutionOutcome.Target t -> t.modelId();
-                case ResolutionOutcome.RouteSet rs -> rs.tierOrGroup();
-                case ResolutionOutcome.Denied d -> throw new ModelAccessDeniedException(
-                        d.requested(), d.catalogModel(), List.copyOf(allowSet.modelIds()));
-                case ResolutionOutcome.NoCapable nc -> throw new NoCapableModelException(
-                        nc.missingCapabilities(), nc.namedModel(), List.copyOf(allowSet.modelIds()));
-                case ResolutionOutcome.UnservableStrict us ->
-                        throw new MissingModelException(us.requested());
-            };
-            outcome = substituted;
-            request = routeKey.equals(request.model()) ? request : request.withModel(routeKey);
-            estCost = costOf(request.model(), estPrompt, estOutput);
-            ruleCount = limitRuleEngine.attempt(bundle, scopePath, estPrompt + estOutput, estCost,
-                    substituted instanceof ResolutionOutcome.Target ? routeKey : null, spentRule,
-                    sessionHeader);   // the substitute is still the same session
-            // DISCLOSURE IS MANDATORY - a silent substitution is a lie about what served. The
-            // header names the fall; the resolution disclosure re-emits so X-Resolved-Model
-            // tells the truth about what serves now.
-            servletResponse.setHeader("X-Degraded", degradedFrom + "->" + routeKey
-                    + (ruleCount.degradeExhausted()
-                            ? " refused: a second degrade crossed and the hop is spent" : ""));
-            emitDisclosure(servletResponse, request, substituted, routingModeHeader);
-            tracing.tagCurrent("pointsman.model.resolved", routeKey);
-        }
-        final PipelineContext pipeline = new PipelineContext(snapshot, allowSet, requirements, outcome);
-        String ruleRefusal = ruleCount.wouldRefuse();
-        if (ruleRefusal != null
-                && (ruleRefusal.startsWith("rpm:") || ruleRefusal.startsWith("tpm:")
-                        || ruleRefusal.startsWith("session:"))) {
-            // The refusal rides the same exception through the same handler the column path
-            // used, so its shape survives the columns. An rpm refusal suppresses the tokens
-            // header (the column never emitted it there); a tpm refusal carries the requests
-            // remaining - the deciding counters' own numbers. A "session:" refusal is a
-            // STANDING HALT (or the crossing that wrote one): its retry hint is the remaining
-            // halt, so the caller learns when it ends rather than guessing. Zero hint keeps
-            // the handler's jittered default - byte-identical for every plain refusal.
-            String[] refused = ruleRefusal.split(":", 2);
-            boolean rpmFired = "rpm".equals(refused[0]);
-            throw new RateLimitDeniedException(refused[0], refused[1],
-                    rpmFired ? 0 : ruleCount.rpmRemaining(),
-                    rpmFired ? Long.MAX_VALUE : 0,
-                    ruleCount.retryAfterMillis());
-        }
-        if (bundle != null) {
-            ConcurrencyDimension concurrency = concurrencyDimension.getIfAvailable();
-            if (concurrency != null) {
-                ConcurrencySlot admitted = concurrency.admit(bundle, requestId());
-                if (!admitted.allowed()) {
-                    throw new RateLimitDeniedException("concurrency", admitted.rejectedScope(),
-                            ruleCount.rpmRemaining(), ruleCount.tpmRemaining());   // 429 (handler sets headers)
-                }
-                slot = admitted;                              // released after the provider call
-            }
-            // THROTTLE'S HOLD HAPPENS HERE - inside the concurrency slot this request now
-            // occupies, so held requests are bounded by the concurrency rung and back-pressure
-            // COMPOSES; a queue in front of the counters is the obvious-looking alternative,
-            // and it would be a second admission mechanism with a capacity nobody configured.
-            // (attempt() cannot hold: the slot is taken here, after the decision.) Inert unless
-            // a throttle rule reported a wait; the settle's fresh re-attempt decides, and a
-            // throttled refusal carries its DERIVED wait as the Retry-After hint.
-            if (ruleCount.holdPending()) {
-                limitRuleEngine.settleHold(ruleCount);
-                String throttled = ruleCount.wouldRefuse();
-                if (throttled != null
-                        && (throttled.startsWith("rpm:") || throttled.startsWith("tpm:"))) {
-                    String[] refused = throttled.split(":", 2);
-                    boolean rpmFired = "rpm".equals(refused[0]);
-                    throw new RateLimitDeniedException(refused[0], refused[1],
-                            rpmFired ? 0 : ruleCount.rpmRemaining(),
-                            rpmFired ? Long.MAX_VALUE : 0,
-                            ruleCount.retryAfterMillis());
-                }
-            }
-            // Emit remaining-quota headers SYNCHRONOUSLY now (reserve-time values), BEFORE any streaming
-            // response commits and regardless of response path — so streaming / cache-hit / replay / sync
-            // all carry them (avoids LiteLLM #27748, where a post-call hook dropped them on streaming).
-            // The numbers are the rule counters' own; MAX (no rule spoke) is suppressed.
-            emitRemainingHeaders(servletResponse, ruleCount.rpmRemaining(), ruleCount.tpmRemaining());
-        }
-
-        // ── S4: the per-attempt budget gate (REQ-S4-01/02). Reserve moved OUT of admit() and into the
-        // ladder — this gate filters a RouteSet to the affordable subset (cheapest-first) and reserves per
-        // attempt against the picked model's price. NONE when there's no identity or Redis budget is off.
-        final BudgetGate budgetGate = buildBudgetGate(bundle, requirements, snapshot,
-                request, ruleCount, outcome, scopePath, sessionHeader);
-
-        // Per-request guardrail skip list (X-Guardrails). resolveOverride gates it behind the operator
-        // opt-out flag, so an untrusted caller can't bypass guardrails when it's not allowed.
-        GuardrailOverride gOverride = guardrailService.resolveOverride(GuardrailOverride.parse(guardrailsHeader));
-
-        // GR-2: the request-owned guardrail verdict accumulator (the RoutingOutcome.Capture pattern —
-        // explicit, never a ThreadLocal). Filled by both chain walks; disclosed at every SUCCESS exit
-        // as X-Guardrail-Result. Error exits disclose nothing extra: a block/fail-closed 4xx/503
-        // envelope is already the loudest disclosure.
-        final GuardrailOutcome gOutcome = new GuardrailOutcome();
-
-        // INPUT guardrails (both streaming and non-streaming): may throw GuardrailViolationException
-        // (→ OpenAI-shaped 400) or return a redacted request to proceed with. The credential's
-        // scope path rides along - resolution walks it when present, by string when null.
-        final ChatCompletionRequest req = guardrailService.applyInput(request, tenantId, scopePath, gOverride, gOutcome);
-        CacheService.CacheControl cc = CacheService.CacheControl.parse(cacheControlHeader);
-
-        // The request's routing↔reward correlation carrier: the router records the RoutingOutcome
-        // at decision time; reward reporting reads decisionId/callStartMs off it after the response.
-        // Explicit and request-owned — the replacement for BanditStrategy's ThreadLocal side-channel.
-        final RoutingOutcome.Capture routing = new RoutingOutcome.Capture();
-
-        if (req.isStreaming()) {
-            log.debug("streaming request model={}", req.model());
-            servletResponse.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache");
-            servletResponse.setHeader("X-Accel-Buffering", "no");
-
-            // A-G3: an enforcing OUTPUT guardrail that redacts/blocks can't run on a live stream — so
-            // buffer the full (guarded) response and replay it as SSE instead of streaming live.
-            if (guardrailService.requiresStreamBuffering(gOverride, tenantId, scopePath)) {
-                log.debug("enforcing output guardrail active → buffer-and-replay this stream");
-                ChatCompletionResponse full;
-                try {
-                    full = completeGuarded(req, tenantId, scopePath, cc, tempMode, ctxMode,
-                            servletResponse, gOverride, allHeaders, routing, pipeline, directives, budgetGate,
-                            gOutcome);
-                } catch (RuntimeException e) {
-                    reportAttemptFailures(routing);   // REQ-S9-07: each FAILED arm, never a bystander
-                    throw e;
-                }
-                auditLogger.logResponse(req, full, 0);
-                reportAttemptFailures(routing);       // hops that failed before the serving arm
-                reportReward(routing.get(), full, wasCacheHit(servletResponse), bundle);
-                decorateServe(servletResponse, routing, snapshot, full.model(), full, outcome);
-                // GR-2: buffered replay knows BOTH stages before the first byte — the header covers
-                // input AND output outcomes (the pin the live stream can't match).
-                emitGuardrailDisclosure(servletResponse, gOutcome);
-                // synchronous exit (buffered replay) → reconcile + release + record now
-                reconcileAndRelease(slot, bundle, full, wasCacheHit(servletResponse), routing.get(), ruleCount,
-                        routing.servedProviderCredential());
-                return streamReplayer.replay(full);
-            }
-
-            // GR-2, the LIVE-stream limit (structural at HEAD, documented not implicit): headers go out
-            // before any output guarding could run — in fact OUTPUT rules don't run at all on a live
-            // stream (only the enforcing-buffered path and the sync path call applyOutput). So the
-            // header on these three exits carries INPUT-stage outcomes only.
-            emitGuardrailDisclosure(servletResponse, gOutcome);
-            // pointsman.cache.streaming.enabled gates the CACHE tee only: the lookup here and the
-            // write-through on completion. The accounting tee (ledger row, counter reconcile,
-            // budget reconcile, span cost, bandit reward) runs on every live stream regardless -
-            // it used to ride the same null and, with the flag off, every streamed request was
-            // refunded in full, ledgered nowhere and rewarded never (review finding 8.1).
-            if (streamingCacheEnabled) {
-                CacheResult cached = cacheService.lookup(req, tenantId, cc, tempMode, ctxMode);
-                if (cached.hit()) {
-                    setCacheHeaders(servletResponse, cached);
-                    auditLogger.logResponse(req, cached.response(), 0);
-                    // synchronous exit (cache hit) → reconcile + release + record (cost 0, no provider spend)
-                    reconcileAndRelease(slot, bundle, cached.response(), true, null, ruleCount, null);
-                    return streamReplayer.replay(cached.response());
-                }
-                setCacheHeaders(servletResponse, cached);
-            }
-            return buildSseEmitter(req, streamingCacheEnabled ? tenantId : null, cc, tempMode, ctxMode,
-                    slot, ruleCount, bundle, allHeaders, routing, pipeline, directives, budgetGate,
-                    servletResponse);
-        }
-
-        log.debug("sync request model={}", req.model());
-        long start = System.currentTimeMillis();
-        boolean reconciled = false;
+        // THE RESERVATION IS OPEN FROM HERE TO EVERY EXIT. The engine reserved the request, the
+        // token estimate and the cost estimate in one atomic write; each successful exit reconciles
+        // tokens and cost to the truth and releases the concurrency slot taken below. Every THROW
+        // between here and there must do the same, and until review finding 8.3 four of them did
+        // not (the throttle refusal, a guardrail violation, the buffered-stream rethrow, a
+        // synchronous throw out of router.stream()) - the slot leaked until the gauge's eviction
+        // window passed, and the tokens and cost stayed burned for the window and the calendar
+        // period, for calls that never reached a provider. One catch, not one release per site:
+        // a site added later is covered by construction. abandonAdmission says what it does NOT
+        // refund, and why.
         try {
+            if (ruleCount.degradePending()) {
+                // DEGRADE, the fourth rung: THE SUBSTITUTE RE-ENTERS THE DECISION - never a
+                // variable swap. The rule's named target goes back through the SAME resolution
+                // (the allow-set is enforced there, so a target outside the caller's allow-set
+                // refuses exactly as if it had been requested - substitution cannot launder a
+                // denied model; the door the allow-set work closed stays closed) and the SAME
+                // admission (pricing and governance bind to what actually serves - REQ-S3-11 in
+                // both directions - and the substitute's own model-qualified rules apply to it).
+                // Single hop: the spent rule counts on but fires never, and any OTHER degrade
+                // crossing on the re-entry refuses (the engine converts it - degradeExhausted).
+                final String degradedFrom = routeKey;
+                final String degradeTarget = ruleCount.degradeTo();
+                java.util.UUID spentRule = ruleCount.degradeRuleId();
+                ResolutionOutcome substituted = tracing.in("resolve-degrade", span -> {
+                    dev.pointsman.gateway.observability.GatewayTracing.tag(span,
+                            "pointsman.degrade.from", degradedFrom);
+                    dev.pointsman.gateway.observability.GatewayTracing.tag(span,
+                            "pointsman.degrade.to", degradeTarget);
+                    return modelResolver.resolve(
+                            new ModelResolver.RawModel(degradeTarget, chain.defaultModel(), intake),
+                            requirements, allowSet, snapshot,
+                            ResolutionPolicy.effective(globalUnknownModel, globalOnDenied, bundle,
+                                    routingModeHeader));
+                });
+                routeKey = switch (substituted) {
+                    case ResolutionOutcome.Target t -> t.modelId();
+                    case ResolutionOutcome.RouteSet rs -> rs.tierOrGroup();
+                    case ResolutionOutcome.Denied d -> throw new ModelAccessDeniedException(
+                            d.requested(), d.catalogModel(), List.copyOf(allowSet.modelIds()));
+                    case ResolutionOutcome.NoCapable nc -> throw new NoCapableModelException(
+                            nc.missingCapabilities(), nc.namedModel(), List.copyOf(allowSet.modelIds()));
+                    case ResolutionOutcome.UnservableStrict us ->
+                            throw new MissingModelException(us.requested());
+                };
+                outcome = substituted;
+                request = routeKey.equals(request.model()) ? request : request.withModel(routeKey);
+                estCost = costOf(request.model(), estPrompt, estOutput);
+                ruleCount = limitRuleEngine.attempt(bundle, scopePath, estPrompt + estOutput, estCost,
+                        substituted instanceof ResolutionOutcome.Target ? routeKey : null, spentRule,
+                        sessionHeader);   // the substitute is still the same session
+                // DISCLOSURE IS MANDATORY - a silent substitution is a lie about what served. The
+                // header names the fall; the resolution disclosure re-emits so X-Resolved-Model
+                // tells the truth about what serves now.
+                servletResponse.setHeader("X-Degraded", degradedFrom + "->" + routeKey
+                        + (ruleCount.degradeExhausted()
+                                ? " refused: a second degrade crossed and the hop is spent" : ""));
+                emitDisclosure(servletResponse, request, substituted, routingModeHeader);
+                tracing.tagCurrent("pointsman.model.resolved", routeKey);
+            }
+            final PipelineContext pipeline = new PipelineContext(snapshot, allowSet, requirements, outcome);
+            String ruleRefusal = ruleCount.wouldRefuse();
+            if (ruleRefusal != null
+                    && (ruleRefusal.startsWith("rpm:") || ruleRefusal.startsWith("tpm:")
+                            || ruleRefusal.startsWith("session:"))) {
+                // The refusal rides the same exception through the same handler the column path
+                // used, so its shape survives the columns. An rpm refusal suppresses the tokens
+                // header (the column never emitted it there); a tpm refusal carries the requests
+                // remaining - the deciding counters' own numbers. A "session:" refusal is a
+                // STANDING HALT (or the crossing that wrote one): its retry hint is the remaining
+                // halt, so the caller learns when it ends rather than guessing. Zero hint keeps
+                // the handler's jittered default - byte-identical for every plain refusal.
+                String[] refused = ruleRefusal.split(":", 2);
+                boolean rpmFired = "rpm".equals(refused[0]);
+                throw new RateLimitDeniedException(refused[0], refused[1],
+                        rpmFired ? 0 : ruleCount.rpmRemaining(),
+                        rpmFired ? Long.MAX_VALUE : 0,
+                        ruleCount.retryAfterMillis());
+            }
+            if (bundle != null) {
+                ConcurrencyDimension concurrency = concurrencyDimension.getIfAvailable();
+                if (concurrency != null) {
+                    ConcurrencySlot admitted = concurrency.admit(bundle, requestId());
+                    if (!admitted.allowed()) {
+                        throw new RateLimitDeniedException("concurrency", admitted.rejectedScope(),
+                                ruleCount.rpmRemaining(), ruleCount.tpmRemaining());   // 429 (handler sets headers)
+                    }
+                    slot = admitted;                              // released after the provider call
+                }
+                // THROTTLE'S HOLD HAPPENS HERE - inside the concurrency slot this request now
+                // occupies, so held requests are bounded by the concurrency rung and back-pressure
+                // COMPOSES; a queue in front of the counters is the obvious-looking alternative,
+                // and it would be a second admission mechanism with a capacity nobody configured.
+                // (attempt() cannot hold: the slot is taken here, after the decision.) Inert unless
+                // a throttle rule reported a wait; the settle's fresh re-attempt decides, and a
+                // throttled refusal carries its DERIVED wait as the Retry-After hint.
+                if (ruleCount.holdPending()) {
+                    limitRuleEngine.settleHold(ruleCount);
+                    String throttled = ruleCount.wouldRefuse();
+                    if (throttled != null
+                            && (throttled.startsWith("rpm:") || throttled.startsWith("tpm:"))) {
+                        String[] refused = throttled.split(":", 2);
+                        boolean rpmFired = "rpm".equals(refused[0]);
+                        throw new RateLimitDeniedException(refused[0], refused[1],
+                                rpmFired ? 0 : ruleCount.rpmRemaining(),
+                                rpmFired ? Long.MAX_VALUE : 0,
+                                ruleCount.retryAfterMillis());
+                    }
+                }
+                // Emit remaining-quota headers SYNCHRONOUSLY now (reserve-time values), BEFORE any streaming
+                // response commits and regardless of response path — so streaming / cache-hit / replay / sync
+                // all carry them (avoids LiteLLM #27748, where a post-call hook dropped them on streaming).
+                // The numbers are the rule counters' own; MAX (no rule spoke) is suppressed.
+                emitRemainingHeaders(servletResponse, ruleCount.rpmRemaining(), ruleCount.tpmRemaining());
+            }
+
+            // ── S4: the per-attempt budget gate (REQ-S4-01/02). Reserve moved OUT of admit() and into the
+            // ladder — this gate filters a RouteSet to the affordable subset (cheapest-first) and reserves per
+            // attempt against the picked model's price. NONE when there's no identity or Redis budget is off.
+            final BudgetGate budgetGate = buildBudgetGate(bundle, requirements, snapshot,
+                    request, ruleCount, outcome, scopePath, sessionHeader);
+
+            // Per-request guardrail skip list (X-Guardrails). resolveOverride gates it behind the operator
+            // opt-out flag, so an untrusted caller can't bypass guardrails when it's not allowed.
+            GuardrailOverride gOverride = guardrailService.resolveOverride(GuardrailOverride.parse(guardrailsHeader));
+
+            // GR-2: the request-owned guardrail verdict accumulator (the RoutingOutcome.Capture pattern —
+            // explicit, never a ThreadLocal). Filled by both chain walks; disclosed at every SUCCESS exit
+            // as X-Guardrail-Result. Error exits disclose nothing extra: a block/fail-closed 4xx/503
+            // envelope is already the loudest disclosure.
+            final GuardrailOutcome gOutcome = new GuardrailOutcome();
+
+            // INPUT guardrails (both streaming and non-streaming): may throw GuardrailViolationException
+            // (→ OpenAI-shaped 400) or return a redacted request to proceed with. The credential's
+            // scope path rides along - resolution walks it when present, by string when null.
+            final ChatCompletionRequest req = guardrailService.applyInput(request, tenantId, scopePath, gOverride, gOutcome);
+            CacheService.CacheControl cc = CacheService.CacheControl.parse(cacheControlHeader);
+
+            // The request's routing↔reward correlation carrier: the router records the RoutingOutcome
+            // at decision time; reward reporting reads decisionId/callStartMs off it after the response.
+            // Explicit and request-owned — the replacement for BanditStrategy's ThreadLocal side-channel.
+            final RoutingOutcome.Capture routing = new RoutingOutcome.Capture();
+
+            if (req.isStreaming()) {
+                log.debug("streaming request model={}", req.model());
+                servletResponse.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache");
+                servletResponse.setHeader("X-Accel-Buffering", "no");
+
+                // A-G3: an enforcing OUTPUT guardrail that redacts/blocks can't run on a live stream — so
+                // buffer the full (guarded) response and replay it as SSE instead of streaming live.
+                if (guardrailService.requiresStreamBuffering(gOverride, tenantId, scopePath)) {
+                    log.debug("enforcing output guardrail active → buffer-and-replay this stream");
+                    ChatCompletionResponse full;
+                    try {
+                        full = completeGuarded(req, tenantId, scopePath, cc, tempMode, ctxMode,
+                                servletResponse, gOverride, allHeaders, routing, pipeline, directives, budgetGate,
+                                gOutcome);
+                    } catch (RuntimeException e) {
+                        reportAttemptFailures(routing);   // REQ-S9-07: each FAILED arm, never a bystander
+                        throw e;
+                    }
+                    auditLogger.logResponse(req, full, 0);
+                    reportAttemptFailures(routing);       // hops that failed before the serving arm
+                    reportReward(routing.get(), full, wasCacheHit(servletResponse), bundle);
+                    decorateServe(servletResponse, routing, snapshot, full.model(), full, outcome);
+                    // GR-2: buffered replay knows BOTH stages before the first byte — the header covers
+                    // input AND output outcomes (the pin the live stream can't match).
+                    emitGuardrailDisclosure(servletResponse, gOutcome);
+                    // synchronous exit (buffered replay) → reconcile + release + record now
+                    reconcileAndRelease(slot, bundle, full, wasCacheHit(servletResponse), routing.get(), ruleCount,
+                            routing.servedProviderCredential());
+                    return streamReplayer.replay(full);
+                }
+
+                // GR-2, the LIVE-stream limit (structural at HEAD, documented not implicit): headers go out
+                // before any output guarding could run — in fact OUTPUT rules don't run at all on a live
+                // stream (only the enforcing-buffered path and the sync path call applyOutput). So the
+                // header on these three exits carries INPUT-stage outcomes only.
+                emitGuardrailDisclosure(servletResponse, gOutcome);
+                // pointsman.cache.streaming.enabled gates the CACHE tee only: the lookup here and the
+                // write-through on completion. The accounting tee (ledger row, counter reconcile,
+                // budget reconcile, span cost, bandit reward) runs on every live stream regardless -
+                // it used to ride the same null and, with the flag off, every streamed request was
+                // refunded in full, ledgered nowhere and rewarded never (review finding 8.1).
+                if (streamingCacheEnabled) {
+                    CacheResult cached = cacheService.lookup(req, tenantId, cc, tempMode, ctxMode);
+                    if (cached.hit()) {
+                        setCacheHeaders(servletResponse, cached);
+                        auditLogger.logResponse(req, cached.response(), 0);
+                        // synchronous exit (cache hit) → reconcile + release + record (cost 0, no provider spend)
+                        reconcileAndRelease(slot, bundle, cached.response(), true, null, ruleCount, null);
+                        return streamReplayer.replay(cached.response());
+                    }
+                    setCacheHeaders(servletResponse, cached);
+                }
+                return buildSseEmitter(req, streamingCacheEnabled ? tenantId : null, cc, tempMode, ctxMode,
+                        slot, ruleCount, bundle, allHeaders, routing, pipeline, directives, budgetGate,
+                        servletResponse);
+            }
+
+            log.debug("sync request model={}", req.model());
+            long start = System.currentTimeMillis();
             ChatCompletionResponse response;
             try {
                 response = completeGuarded(req, tenantId, scopePath, cc, tempMode, ctxMode,
@@ -623,7 +632,7 @@ public class ChatCompletionsController {
                         gOutcome);
             } catch (RuntimeException e) {
                 reportAttemptFailures(routing);   // REQ-S9-07: each FAILED arm, never a bystander
-                throw e;
+                throw e;                          // the admission catch below refunds and releases
             }
             long elapsed = System.currentTimeMillis() - start;
             auditLogger.logResponse(req, response, elapsed);
@@ -634,7 +643,6 @@ public class ChatCompletionsController {
             BigDecimal cost = hit ? BigDecimal.ZERO : costOf(response);   // computed ONCE — counter = ledger = trace
             tagServing(tracing.currentSpan(), hit ? null : routing.get(), cost);
             ruleCount.reconcile(hit ? 0L : actualTokens(response), cost);   // real usage; zero on a hit
-            reconciled = true;
             // Recorded whether or not rate limiting ran (Redis-off runs auth without it) — usage
             // accounting must not depend on the budget backend. Same cost value as the reconcile above.
             // Arc G: the outbound key that served, read off the per-request Capture rather than
@@ -648,12 +656,13 @@ public class ChatCompletionsController {
             if (exposeGuardrailResultsInBody && !gOutcome.isEmpty()) {
                 response = response.withGuardrailResults(gOutcome.view());   // opt-in body mirror (G-A)
             }
-            return response;
-        } finally {
-            ruleCount.reconcile(0, BigDecimal.ZERO);       // error path refund; idempotent no-op otherwise
             if (slot != null) {
-                slot.release();                            // release fires on success AND error
+                slot.release();   // the synchronous SUCCESS exit; every throw releases in the admission catch
             }
+            return response;
+        } catch (RuntimeException | Error e) {
+            abandonAdmission(slot, ruleCount);
+            throw e;
         }
     }
 
@@ -983,6 +992,35 @@ public class ChatCompletionsController {
     }
 
     // ── New rate-limit path helpers (active only when ApiKeyAuthentication is present) ──────────────
+
+    /**
+     * The one exit for a request that leaves admission by THROWING (finding 8.3): refund what was
+     * only ever an estimate, keep what was deliberately spent.
+     *
+     * <p>{@code reconcile(0, ZERO)} moves the TOKENS and COST counters to the truth - nothing
+     * reached a provider, so the truth is zero - and touches the REQUESTS counters not at all,
+     * by construction ({@code LimitRuleEngine.Count#reconcile}: "Adjust tokens and cost to the
+     * truth"; there is no request refund anywhere in the engine). That asymmetry is a ruling, not
+     * an accident, and it is recorded twice: the engine's lifecycle ("requests cost one - attempts
+     * burn only when the whole reservation fits", and in {@code attemptForModel}: "the request
+     * burn on an attempted arm stands, consistent with admission's own posture") and the hardening
+     * plan's N-3 race (docs/project/plans/five-axis-plan.md, 2c-tail: "RPM is burned for EVERY
+     * attempt (the retry-storm defense) ... a released lease returns concurrency + TPM to
+     * baseline while RPM stays burned"). A caller who is refused, blocked or errored has still
+     * made a request; what they have not done is consume tokens or money. Anyone tempted to
+     * refund the request count here is undoing the retry-storm defense, and should read N-3 first.
+     *
+     * <p>Both calls are idempotent (the engine's once-guard, the slot's), so an exit that already
+     * reconciled before something later threw is not double-counted. Never throws.
+     */
+    private static void abandonAdmission(ConcurrencySlot slot,
+                                         dev.pointsman.gateway.ratelimit.LimitRuleEngine.Count ruleCount) {
+        ruleCount.reconcile(0, BigDecimal.ZERO);   // tokens and cost to the truth; the request burn stands
+        if (slot != null) {
+            slot.release();
+        }
+    }
+
 
     /** Reconcile the rule counters to the response's real usage, release the concurrency slot, and write
      *  the durable usage row. Used on the synchronous exits (sync + replays); the

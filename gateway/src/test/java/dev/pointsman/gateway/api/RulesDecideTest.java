@@ -24,6 +24,9 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -560,5 +563,137 @@ class RulesDecideTest {
         // THE HEADERS TELL THE TRUTH: remaining_balance is the RULE side's number (the deciding
         // counter's 0.000001), not the ledger oracle's view of the column's $10
         assertThat(refused.getBody()).contains("\"remaining_balance\":\"0.000001\"");
+    }
+
+    // ── Review finding 8.3: the THROW exits reconcile too ─────────────────────────────────────
+
+    /**
+     * Admission reserves once, at attempt; every exit must reconcile that reservation to the
+     * truth and release the concurrency slot. Four throw paths did not (the throttled refusal,
+     * a guardrail violation, the buffered-stream rethrow, a synchronous throw out of the router):
+     * the slot sat in the gauge until eviction and the token and cost estimates stayed burned for
+     * the window and the calendar period, for calls that never reached a provider. One catch now
+     * covers every throw after the reservation. These scenes live here rather than in a class of
+     * their own because a new @SpringBootTest configuration is one more context in the estate's
+     * single fork, which runs at the edge of its heap (the surefire.extraJvmArgs note in the pom);
+     * this context already has Redis, the admin door, the rules store and a provider.
+     */
+    private record Tenant(UUID orgId, String key) { }
+
+    /** An org with a requests rule, a tokens rule and a concurrency limit, and one key under it. */
+    private Tenant tenantWithEveryLimit() {
+        var org = admin.createOrganization("org-" + UUID.randomUUID(),
+                new IdentityAdminService.LimitSpec(100, 100_000, null, 5, null));
+        var issued = admin.issueKey(new IdentityAdminService.KeySpec("exit-key", null, null,
+                org.getId(), IdentityAdminService.LimitSpec.NONE, null, null, null, KeyKind.SERVICE, null));
+        return new Tenant(org.getId(), issued.rawKey());
+    }
+
+    /** The org-level concurrency gauge, read the way SseAbortConcurrencyReleaseTest reads it. */
+    private long slotsHeld(Tenant t) {
+        LettuceConnectionFactory factory = new LettuceConnectionFactory(
+                new RedisStandaloneConfiguration(REDIS.getHost(), REDIS.getMappedPort(6379)));
+        factory.afterPropertiesSet();
+        factory.start();
+        try {
+            StringRedisTemplate redis = new StringRedisTemplate(factory);
+            redis.afterPropertiesSet();
+            Long held = redis.opsForZSet().zCard("conc:org=" + t.orgId());
+            return held == null ? 0 : held;
+        } finally {
+            factory.destroy();
+        }
+    }
+
+    private ResponseEntity<String> chatContent(String key, String content) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(key);
+        return rest.postForEntity("http://localhost:" + port + "/v1/chat/completions",
+                new HttpEntity<>(Map.of("model", "m-decide",
+                        "messages", List.of(Map.of("role", "user", "content", content))), headers),
+                String.class);
+    }
+
+    private static long header(ResponseEntity<String> r, String name) {
+        String v = r.getHeaders().getFirst(name);
+        assertThat(v).as("%s rides the response", name).isNotNull();
+        return Long.parseLong(v);
+    }
+
+    /** Equal-length prompts, so both estimate the same tokens; one carries an OpenAI-shaped
+     *  key that the always-on {@code secrets} guardrail (enforce) blocks at the input stage. */
+    private static final String ALLOWED_PROMPT = "please summarise this note in one sentence for me thanks x";
+    private static final String BLOCKED_PROMPT = "please use sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123 for me thanks";
+
+    @Test
+    @DisplayName("8.3: a guardrail-blocked request gives back its tokens and its slot, and keeps its request burn")
+    void guardrailBlockRefundsTokensReleasesSlotAndKeepsTheRequestBurn() {
+        assertThat(BLOCKED_PROMPT).hasSameSizeAs(ALLOWED_PROMPT);
+        // THE CONTROL: a tenant that was never blocked makes the allowed request once. Its headers
+        // are the baseline, so the estimate never has to be known here.
+        Tenant control = tenantWithEveryLimit();
+        ResponseEntity<String> baseline = chatContent(control.key(), ALLOWED_PROMPT);
+        assertThat(baseline.getStatusCode()).isEqualTo(HttpStatus.OK);
+        long requestsAfterOne = header(baseline, "X-RateLimit-Remaining-Requests");
+        long tokensAfterOne = header(baseline, "X-RateLimit-Remaining-Tokens");
+
+        // THE SUBJECT: blocked first, then the same allowed request.
+        Tenant subject = tenantWithEveryLimit();
+        ResponseEntity<String> refused = chatContent(subject.key(), BLOCKED_PROMPT);
+        assertThat(refused.getStatusCode().value())
+                .as("the secrets guardrail blocked it: %s", refused.getBody()).isEqualTo(400);
+        // The slot was taken before the guardrail ran; the throw must give it back. Before the fix
+        // it sat in the gauge until the ten-minute eviction - a tenant at concurrency N who sent
+        // N blocked prompts was locked out for that long.
+        assertThat(slotsHeld(subject))
+                .as("the concurrency slot is released on the guardrail-violation exit").isZero();
+
+        ResponseEntity<String> after = chatContent(subject.key(), ALLOWED_PROMPT);
+        assertThat(after.getStatusCode()).isEqualTo(HttpStatus.OK);
+        // TOKENS: the blocked request's estimate is refunded - the subject reads what the control
+        // read (the windows are frozen; a token of slack covers the bucket's day-long refill).
+        // Before the fix this read one whole estimate lower, and stayed there for the window.
+        assertThat(header(after, "X-RateLimit-Remaining-Tokens"))
+                .as("a blocked request leaves no tokens burned")
+                .isBetween(tokensAfterOne - 1, tokensAfterOne + 1);
+        // REQUESTS: THE BURN STANDS. A blocked request was still a request; the count is the
+        // retry-storm defense (the engine's "requests cost one", five-axis-plan N-3), and a
+        // blanket refund would undo that ruling. The subject has made two requests, the control one.
+        assertThat(header(after, "X-RateLimit-Remaining-Requests"))
+                .as("the request burn on a blocked request is deliberate and survives the refund")
+                .isEqualTo(requestsAfterOne - 1);
+    }
+
+    @Test
+    @DisplayName("8.3: a throttled refusal thrown inside the concurrency slot gives the slot back")
+    void throttledRefusalReleasesTheSlot() {
+        Tenant subject = tenantWithEveryLimit();
+        // An engine-only THROTTLE rule at the org: one request per window. The second request
+        // derives a wait past the platform's hold ceiling, so it is refused with the derived wait
+        // as the hint - thrown INSIDE the concurrency slot, where the hold is designed to happen,
+        // which is the exit that leaked the slot.
+        ruleRepo.save(dev.pointsman.gateway.core.store.LimitRuleEntity.fromDomain(
+                new dev.pointsman.gateway.core.limit.LimitRule(
+                        UUID.nameUUIDFromBytes(("throttle-exit-" + subject.orgId()).getBytes()),
+                        Derivation.orgScopeId(subject.orgId()),
+                        Map.of(), List.of(),
+                        dev.pointsman.gateway.core.limit.LimitAmount.REQUESTS, new BigDecimal(1),
+                        new dev.pointsman.gateway.core.limit.LimitWindow(
+                                dev.pointsman.gateway.core.limit.LimitWindow.Kind.ROLLING, 1,
+                                dev.pointsman.gateway.core.limit.LimitWindow.Unit.MINUTE, null),
+                        dev.pointsman.gateway.core.limit.LimitAction.THROTTLE,
+                        dev.pointsman.gateway.core.limit.LimitAttribute.SCOPE, null)));
+        ruleSnapshot.reload();
+
+        assertThat(chatContent(subject.key(), ALLOWED_PROMPT).getStatusCode()).isEqualTo(HttpStatus.OK);
+        ResponseEntity<String> throttled = chatContent(subject.key(), ALLOWED_PROMPT);
+        assertThat(throttled.getStatusCode())
+                .as("the second request is refused by the throttle: %s", throttled.getBody())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(throttled.getHeaders().getFirst(HttpHeaders.RETRY_AFTER))
+                .as("a throttled refusal carries its derived wait").isNotBlank();
+        assertThat(slotsHeld(subject))
+                .as("the concurrency slot is released on the throttled-refusal exit").isZero();
     }
 }
