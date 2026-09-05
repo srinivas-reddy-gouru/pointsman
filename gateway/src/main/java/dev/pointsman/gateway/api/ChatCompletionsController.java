@@ -1371,10 +1371,17 @@ public class ChatCompletionsController {
         auditLogger.logStreamStart(request);
 
         // The routing decision fires synchronously inside router.stream() (during Flux construction,
-        // before any subscription), recording the RoutingOutcome into the request's capture. Read it
-        // here — after the decision, before the provider call starts — into locals the onComplete
-        // callback closes over: the explicit object crosses the reactive thread hop by value, which
-        // is exactly what the old ThreadLocal could not do safely.
+        // before any subscription), recording the RoutingOutcome into the request's capture. The
+        // callbacks below read the CAPTURE, never a copy taken here: the streaming ladder
+        // (REQ-S9-05) re-records the outcome at the first chunk when a pre-first-byte failure made
+        // a different arm serve, and that re-record lands after subscription, on a Reactor thread.
+        // A copy taken at this line is the arm that was PICKED; the capture holds the arm that
+        // SERVED. Until review finding 8.2 the completion callback rewarded the copy, so a failed
+        // arm was credited with the success it did not produce and the arm that served learned
+        // nothing (the first-chunk decoration and the error callback already read the capture;
+        // the completion callback predates the ladder and was never brought across). The capture
+        // is a plain object with a volatile field, readable from any thread - the reason it
+        // replaced the ThreadLocal in the first place.
         // contextCapture(): the EXPLICIT trace-context snapshot into the subscriber context —
         // Spring AI's stream observation reads its parent from the Reactor ContextView (not the
         // ThreadLocal), and without this capture the provider span starts as an ORPHAN root in a
@@ -1387,9 +1394,6 @@ public class ChatCompletionsController {
                 streamIdleTimeout.apply(
                         router.stream(request, requestHeaders, routing, pipeline, directives, budgetGate).contextCapture(),
                         request.model());
-        final RoutingOutcome streamOutcome = routing.get();
-        final long streamBanditStart = streamOutcome != null && streamOutcome.decisionId() != null
-                ? streamOutcome.callStartMs() : startMs.get();
 
         Disposable subscription = streamFlux
                 .doFinally(signalType -> {
@@ -1499,7 +1503,7 @@ public class ChatCompletionsController {
                                     ChatCompletionResponse assembled = accumulator.toResponse();
                                     assembledOnComplete.set(assembled);
                                     costOnComplete.set(costOf(assembled));
-                                    tagServing(serverSpan, streamOutcome, costOnComplete.get());
+                                    tagServing(serverSpan, routing.get(), costOnComplete.get());
                                 }
                                 emitter.send(SseEmitter.event().data("[DONE]"));
                                 emitter.complete();
@@ -1521,9 +1525,17 @@ public class ChatCompletionsController {
                                         cacheService.store(request, assembledOnComplete.get(), cacheTenantId,
                                                 cc, tempMode, ctxMode);
                                     }
-                                    // Bandit reward: use full stream duration as the latency signal.
-                                    long banditLatency = System.currentTimeMillis() - streamBanditStart;
-                                    reportReward(streamOutcome, banditLatency, assembledOnComplete.get(), false, bundle);
+                                    // Bandit accounting, the sync path's shape (REQ-S9-07): every arm
+                                    // that failed before the first byte takes the error penalty, and the
+                                    // reward lands on the arm that SERVED - read off the capture now,
+                                    // after any re-record, never the pick copied at construction (8.2).
+                                    // Latency is the full stream duration from the decision.
+                                    RoutingOutcome served = routing.get();
+                                    reportAttemptFailures(routing);
+                                    long banditLatency = System.currentTimeMillis()
+                                            - (served != null && served.decisionId() != null
+                                                    ? served.callStartMs() : startMs.get());
+                                    reportReward(served, banditLatency, assembledOnComplete.get(), false, bundle);
                                 }
                             } catch (IOException e) {
                                 log.debug("Could not send [DONE] marker: {}", e.getMessage());

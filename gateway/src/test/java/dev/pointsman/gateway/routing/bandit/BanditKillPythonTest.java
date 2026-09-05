@@ -152,8 +152,103 @@ class BanditKillPythonTest {
                         .withRequestBody(WireMock.containing("\"decision_provenance\":\"posterior\""))));
     }
 
+    /** The pick (openai, Beta(999,1)) answers 500 before any byte; anthropic streams the answer. */
+    private static final String ANTHROPIC_STREAM =
+            "event: message_start\n"
+          + "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-haiku-4-5\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":6,\"output_tokens\":1}}}\n\n"
+          + "event: content_block_start\n"
+          + "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+          + "event: content_block_delta\n"
+          + "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"served by the ladder\"}}\n\n"
+          + "event: content_block_stop\n"
+          + "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+          + "event: message_delta\n"
+          + "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":4}}\n\n"
+          + "event: message_stop\n"
+          + "data: {\"type\":\"message_stop\"}\n\n";
+
+    /**
+     * Review finding 8.2, on the wire: when the pick fails before the first byte and the ladder
+     * serves from another arm, the success reward names the arm that SERVED and the pick takes the
+     * error penalty - the shape the sync path has had since REQ-S9-07. Before the fix the
+     * streaming completion callback rewarded a copy of the outcome taken at Flux construction,
+     * the pick, and posted no penalty: one reward, naming the wrong arm. Deterministic here
+     * because the published posteriors make openai a near-certain pick. It sits in this class
+     * because the learner-and-providers WireMock and the two-arm bandit group already exist here,
+     * and a new @SpringBootTest configuration is one more context in the estate's heap-bound fork.
+     */
     @Test
     @Order(2)
+    void aStreamServedByTheLadderRewardsTheServingArmAndPenalizesThePick() throws Exception {
+        stubLearnerUp();
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(meters.get("gateway.bandit.params.version").gauge().value()).isEqualTo(42.0));
+        wm.resetAll();   // the journal too: the reward posts read back below are this scene's only
+        wm.stubFor(get(urlPathEqualTo("/policy/parameters")).willReturn(okJson(PARAMETERS_DOC)));
+        wm.stubFor(post(urlPathEqualTo("/policy/reward")).willReturn(okJson("{\"accepted\":true}")));
+        wm.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse().withStatus(500)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"error\":{\"message\":\"boom\"}}")));
+        wm.stubFor(post(urlPathEqualTo("/v1/messages")).willReturn(aResponse()
+                .withStatus(200).withHeader("Content-Type", "text/event-stream")
+                .withBody(ANTHROPIC_STREAM)));
+        try {
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            ResponseEntity<String> resp = rest.postForEntity(
+                    "http://localhost:" + port + "/v1/chat/completions",
+                    new HttpEntity<>("""
+                            {"model":"chat-bandit","stream":true,
+                             "messages":[{"role":"user","content":"served by the ladder %d"}]}"""
+                            .formatted(PROMPT_SEQ.incrementAndGet()), headers), String.class);
+
+            // The scene's precondition, disclosed on the response: the ladder walked, anthropic served.
+            assertThat(resp.getStatusCode().value()).as(resp.getBody()).isEqualTo(200);
+            assertThat(resp.getBody()).contains("[DONE]");
+            assertThat(resp.getHeaders().getFirst("X-Attempted-Models"))
+                    .as("the pick failed and the ladder walked").isNotNull();
+            assertThat(resp.getHeaders().getFirst("X-Served-Provider")).isEqualTo("anthropic");
+
+            // Two rewards belong on the wire for one decision: the served arm's outcome (a real
+            // latency) and the failed pick's floor (latency 0, the error penalty's signature).
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertThat(rewardBodies()).as("both the outcome reward and the failed hop's penalty")
+                            .hasSizeGreaterThanOrEqualTo(2));
+            java.util.List<com.fasterxml.jackson.databind.JsonNode> rewards = rewardBodies();
+            var outcomes = rewards.stream().filter(r -> r.path("latency_ms").asLong() > 0).toList();
+            var penalties = rewards.stream().filter(r -> r.path("latency_ms").asLong() == 0).toList();
+            assertThat(outcomes).as("exactly one outcome reward").hasSize(1);
+            assertThat(outcomes.get(0).path("arm").asText())
+                    .as("the outcome reward names the arm that SERVED, not the arm that was picked")
+                    .isEqualTo("anthropic:claude-haiku-4-5");
+            assertThat(penalties).as("exactly one error penalty").hasSize(1);
+            assertThat(penalties.get(0).path("arm").asText())
+                    .as("the penalty names the pick that failed before the first byte")
+                    .isEqualTo(OPENAI_ARM);
+            assertThat(penalties.get(0).path("decision_id").asText())
+                    .as("both rewards describe the same decision")
+                    .isEqualTo(outcomes.get(0).path("decision_id").asText());
+        } finally {
+            wm.resetAll();
+            stubLearnerUp();   // the next phase expects a healthy openai and a live learner
+        }
+    }
+
+    private java.util.List<com.fasterxml.jackson.databind.JsonNode> rewardBodies() {
+        com.fasterxml.jackson.databind.ObjectMapper json = new com.fasterxml.jackson.databind.ObjectMapper();
+        return wm.findAll(postRequestedFor(urlPathEqualTo("/policy/reward"))).stream()
+                .map(r -> {
+                    try {
+                        return json.readTree(r.getBodyAsString());
+                    } catch (Exception e) {
+                        throw new AssertionError("unparseable reward body: " + r.getBodyAsString(), e);
+                    }
+                })
+                .toList();
+    }
+
+    @Test
+    @Order(3)
     void killingTheLearnerUnderConcurrentLoadBreaksNothing() throws Exception {
         // Ensure phase-1 state (params picked up) even if run in isolation.
         stubLearnerUp();
