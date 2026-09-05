@@ -124,6 +124,33 @@ class AllowSetShadowTest {
         assertThat(count("disagree", "org")).isEqualTo(1);
     }
 
+    /**
+     * Review finding 8.21. The fold guarded {@code !models.isEmpty()}, so an EXPLICIT column with
+     * an empty set contributed NOTHING and the tree composed to unrestricted - the whole catalog -
+     * where the column path retains nothing and denies everything. AllowPolicy's own contract:
+     * empty is empty, never infinite. Latent (the door refuses such a row, the tree data path is
+     * off by default, and the composed-set backstop would report disagree), fixed anyway because the
+     * composition logic was wrong, and the V46 CHECK stops a new row reaching it.
+     */
+    @Test
+    @DisplayName("an EXPLICIT column with an empty set composes to EMPTY, never to the whole catalog")
+    void anEmptyExplicitColumnIsEmptyNotInfinite() {
+        Mockito.when(snapshot.at(Mockito.any())).thenReturn(List.of());
+        // The USER level is folded from the column (there is no projected user row by design), so
+        // it is where an empty EXPLICIT column reaches the composition; a stored key's level reads
+        // its projected credential row instead, and the V46 CHECK keeps that row from being empty.
+        IdentityBundle withUser = new IdentityBundle(keyId, true, orgId, appId, UUID.randomUUID(),
+                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                AllowPolicy.inherit(), AllowPolicy.inherit(),
+                AllowPolicy.of(AllowPolicyKind.EXPLICIT, List.of()), AllowPolicy.inherit(),
+                null, null, null, null);
+        var composition = shadow().compose(withUser, path());
+        assertThat(composition.effective().unrestricted())
+                .as("empty is empty: the user level said 'these models' and named none").isFalse();
+        assertThat(composition.effective().value()).isEmpty();
+    }
+
     @Test
     @DisplayName("the anonymous key level folds as computed - never a projection gap")
     void anonymousKeyLevelIsComputed() {

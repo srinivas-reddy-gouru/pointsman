@@ -126,6 +126,7 @@ public class AllowSetShadow {
 
         List<Verdict> verdicts = new ArrayList<>();
         List<PolicyValue> chain = new ArrayList<>();
+        boolean emptyExplicit = false;   // 8.21: an empty EXPLICIT column, unfoldable, composes to deny-all
         for (ScopeRef ref : rootFirst) {
             PolicyValue scopeRow = rowAt(ref.id(), PolicySubject.SCOPE, null);
             AllowPolicy column = columnForScope(bundle, ref);
@@ -138,6 +139,14 @@ public class AllowSetShadow {
             // an anonymous/config-synthesized key level has no stored credential BY DESIGN
             // (SecurityConfig.anonIdentity) - folded as a computed contribution like the user
             // level, never counted as a projection gap
+            // Review finding 8.21: an EXPLICIT with an EMPTY set is deny-all, never "no opinion".
+            // The tree cannot hold it as a row (PolicyValue refuses an empty set by design: absence
+            // of a row is how the tree says no opinion), so it is not folded - it short-circuits the
+            // composed result to empty below. Skipping it silently composed the whole catalog where
+            // the column path denies everything.
+            if (bundle.keyAllow() instanceof AllowPolicy.Explicit(Set<String> models) && models.isEmpty()) {
+                emptyExplicit = true;
+            }
             if (bundle.keyAllow() instanceof AllowPolicy.Explicit(Set<String> models)
                     && !models.isEmpty()) {
                 chain.add(new PolicyValue(UUID.randomUUID(),
@@ -155,11 +164,22 @@ public class AllowSetShadow {
         // the user level, computed from the same column both sides read - cannot disagree,
         // folded in so the COMPOSED comparison covers all four contributions
         if (bundle.userAllow() instanceof AllowPolicy.Explicit(Set<String> models)
+                && bundle.userId() != null && models.isEmpty()) {
+            emptyExplicit = true;   // 8.21, the same short-circuit for the user level
+        }
+        if (bundle.userAllow() instanceof AllowPolicy.Explicit(Set<String> models)
                 && bundle.userId() != null && !models.isEmpty()) {
             chain.add(new PolicyValue(UUID.randomUUID(), rootFirst.get(rootFirst.size() - 1).id(),
                     PolicySubject.PRINCIPAL, bundle.userId(), PolicyKey.ALLOWED_MODELS, models));
         }
-        return new Composition(PolicyComposer.intersect(chain), List.copyOf(verdicts));
+        PolicyComposer.Effective effective = PolicyComposer.intersect(chain);
+        if (emptyExplicit) {
+            // "empty is empty, never infinite" (AllowPolicy): nothing survives, and conflictEmpty is
+            // the composer's own word for that. A row could never say it; the column can.
+            effective = new PolicyComposer.Effective(Set.of(), effective.levels(),
+                    effective.restricting(), true);
+        }
+        return new Composition(effective, List.copyOf(verdicts));
     }
 
     Verdict compare(IdentityBundle bundle, ScopePath path) {
@@ -180,7 +200,9 @@ public class AllowSetShadow {
     }
 
     private Verdict levelVerdict(String level, AllowPolicy column, PolicyValue row) {
-        if (column instanceof AllowPolicy.Explicit(Set<String> models) && !models.isEmpty()) {
+        // 8.21: an empty EXPLICIT is an explicit column (no_data without a row, compared with one),
+        // not an inherit - the emptiness guard here made it read as inherit.
+        if (column instanceof AllowPolicy.Explicit(Set<String> models)) {
             if (row == null) {
                 return new Verdict("no_data", level, String.valueOf(models), "absent");
             }
