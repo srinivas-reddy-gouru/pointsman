@@ -94,8 +94,32 @@ curl -sf -X POST localhost:8080/admin/registry/models -u "$A" \
 ```
 
 Prices are dollars per thousand tokens. The model row is also where a context window, aliases,
-capabilities (tool calling, vision) and a fallback model live - all optional at creation, all
-editable later.
+capabilities (tool calling, vision, or the embeddings kind below) and a fallback model live -
+all optional at creation, all editable later.
+
+### A vector model is a row with one claim
+
+An embeddings model is declared with `features: ["embeddings"]`, and that claim is exclusive:
+an embeddings request resolves only to rows that carry it, and a chat request never resolves
+to one, so a chat caller cannot be answered with a vector. The door refuses the claim beside
+any chat capability (tools, json mode, a streaming claim, a non-text modality). The row's
+output price is an explicit zero - an embeddings call has no completion tokens, and the door
+requires both rates to be stated while budgets are on. Nothing serves embeddings yet; this is
+the fact the endpoint will read.
+
+```bash
+curl -sf -X POST localhost:8080/admin/registry/models -u "$A" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "provider_name": "openai",
+    "model_id": "text-embedding-3-small",
+    "input_per1k": 0.00002,
+    "output_per1k": 0,
+    "context_window": 8191,
+    "capabilities": { "features": ["embeddings"] },
+    "enabled": true
+  }'
+```
 
 ## Probe before you enable
 

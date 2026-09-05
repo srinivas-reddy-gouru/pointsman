@@ -124,7 +124,7 @@ public class ModelsController {
     private ModelInfo modelInfo(String id, RegistrySnapshot snapshot, List<String> deprecatedAliases) {
         RegistrySnapshot.ModelEntry entry = snapshot.models().get(id);
         if (entry == null) {
-            return new ModelInfo(id, "model", 0L, null, null, null, null, null, null, null, null,
+            return new ModelInfo(id, "model", 0L, null, null, null, null, null, null, null, null, null,
                     deprecatedAliases.isEmpty() ? null : deprecatedAliases, null, null);
         }
         Map<String, Object> caps = entry.capabilities();
@@ -141,22 +141,34 @@ public class ModelsController {
                 modality,
                 entry.contextWindow(),
                 params,
+                features(entry),
                 entry.tags() == null || entry.tags().isEmpty() ? null : entry.tags(),
                 deprecatedAliases.isEmpty() ? null : new ArrayList<>(deprecatedAliases),
                 null, null);
     }
 
+    /** The feature claims as the registry PARSED them (the same vector resolution reads), so a
+     *  yaml-seeded {@code params: [tools]} and a row-authored {@code features: [tools]} both show
+     *  {@code tools}, and a vector model shows {@code embeddings}. Null when the row claims none. */
+    private static List<String> features(RegistrySnapshot.ModelEntry entry) {
+        List<String> names = entry.capabilityVector().features().stream()
+                .map(f -> f.name().toLowerCase(java.util.Locale.ROOT))
+                .sorted()
+                .toList();
+        return names.isEmpty() ? null : names;
+    }
+
     private static ModelInfo groupInfo(String groupName) {
         return new ModelInfo(
                 groupName, "model-group", 0L, "pointsman-gateway",
-                null, null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null);
     }
 
     private ModelInfo aliasInfo(String aliasKey, String canonical, RegistrySnapshot snapshot) {
         RegistrySnapshot.ModelEntry target = snapshot.models().get(canonical);
         return new ModelInfo(
                 aliasKey, "model", 0L, target == null ? null : target.provider(),
-                null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null,
                 Boolean.TRUE, canonical);
     }
 

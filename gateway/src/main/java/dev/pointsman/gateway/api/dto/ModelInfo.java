@@ -48,6 +48,11 @@ public record ModelInfo(
         List<String> modality,
         Integer context,
         List<String> params,
+        /** The closed-schema feature claims the registry PARSED for this row (lowercase, sorted),
+         *  e.g. {@code ["embeddings"]} for a vector model or {@code ["json_mode","tools"]}; omitted
+         *  when the row claims none. Additive beside the legacy {@code params} list, which echoes
+         *  the raw yaml catalog key and cannot say what a row-authored model claims. */
+        List<String> features,
         List<String> tags,
 
         // ── Alias info ────────────────────────────────────────────────────────

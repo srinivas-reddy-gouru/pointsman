@@ -24,6 +24,11 @@ import java.util.Set;
  * @param streaming       {@code stream: true}
  * @param contextFloor    estimated prompt tokens (the existing {@code TokenEstimator}, V-12)
  * @param outputFloor     {@code max_tokens} when the caller set one, else null
+ * @param embeddings      the request wants vectors, not chat. Exclusive both ways in
+ *                        {@link CapabilityVector#satisfies}: only a row claiming
+ *                        {@code Feature.EMBEDDINGS} serves it, and no such row serves a chat
+ *                        request. A chat body never sets it; the embeddings endpoint builds its
+ *                        own Requirements through {@link #embeddings(long)}.
  */
 public record Requirements(
         Set<CapabilityVector.Modality> inputModalities,
@@ -31,14 +36,29 @@ public record Requirements(
         boolean structuredOutput,
         boolean streaming,
         long contextFloor,
-        Integer outputFloor) {
+        Integer outputFloor,
+        boolean embeddings) {
 
     public Requirements {
         inputModalities = inputModalities == null ? Set.of() : Set.copyOf(inputModalities);
     }
 
+    /** The pre-embeddings shape - every chat caller and fixture: a chat request never wants vectors. */
+    public Requirements(Set<CapabilityVector.Modality> inputModalities, boolean tools,
+                        boolean structuredOutput, boolean streaming, long contextFloor,
+                        Integer outputFloor) {
+        this(inputModalities, tools, structuredOutput, streaming, contextFloor, outputFloor, false);
+    }
+
     /** A requirements object demanding nothing beyond text (unit-test convenience). */
     public static Requirements none() {
         return new Requirements(Set.of(), false, false, false, 0L, null);
+    }
+
+    /** An embeddings request: vectors over text, {@code contextFloor} the estimated input tokens
+     *  (the whole batch - the row's declared window still bounds it). No tools, no streaming, no
+     *  output floor: there is no output to floor. */
+    public static Requirements embeddings(long contextFloor) {
+        return new Requirements(Set.of(), false, false, false, contextFloor, null, true);
     }
 }

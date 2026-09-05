@@ -356,6 +356,17 @@ public class RegistryAdminService {
                 }
             }
         }
+        // An embeddings row is exclusive (CapabilityVector: a vector model serves no chat request
+        // and a chat request never resolves to one), so a chat capability beside the claim is a
+        // half-declared row - it would be excluded from chat AND look chat-capable on the row.
+        // Refused naming both sides; the conflict list is the vector's own, one implementation.
+        List<String> conflicts = dev.pointsman.gateway.registry.CapabilityVector
+                .parse(capabilities, null, null).embeddingsConflicts();
+        if (!conflicts.isEmpty()) {
+            throw AdminException.badRequest("features: [embeddings] cannot be declared together with "
+                    + conflicts + " - a vector model serves no chat request, so a chat capability "
+                    + "beside the claim is a half-declared row; drop one side");
+        }
     }
 
     /** REQ-REG-03/04: RETIRED needs a successor or the explicit ack; DEPRECATED needs a

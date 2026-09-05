@@ -34,6 +34,13 @@ import java.util.Set;
  * </ul>
  * Context/output floors check only against DECLARED windows (a null {@code context_window} makes
  * no claim to validate against; a genuine overflow surfaces as the provider's typed error).
+ *
+ * <h2>Embeddings rows are exclusive (the one two-way claim)</h2>
+ * {@link Feature#EMBEDDINGS} is the exception to absent-means-not-had running one way only: a
+ * request that requires embeddings is satisfied only by a row claiming it, AND a chat request is
+ * never satisfied by such a row. Text being implicit is exactly why - a vector model claims
+ * nothing else, so without the exclusion it would be eligible for every text chat request.
+ * {@link #missing} names the direction ({@code embeddings} or {@code chat}).
  */
 public record CapabilityVector(
         Set<Modality> input,
@@ -52,7 +59,16 @@ public record CapabilityVector(
         TOOLS, PARALLEL_TOOLS, JSON_MODE, STRUCTURED_OUTPUTS, REASONING, STREAMING, NO_STREAMING,
         // Slice ② (REQ-S9-08): the model supports OpenAI service_tier passthrough. A PASSTHROUGH
         // capability only — never extracted into Requirements, never a routing input.
-        SERVICE_TIERS
+        SERVICE_TIERS,
+        /**
+         * The model produces vectors, not chat. Exclusive in BOTH directions ({@link #satisfies}):
+         * a request that requires embeddings resolves only to a row claiming this, and a chat
+         * request never resolves to one. Needed because text is implicit - without this flag a
+         * plain embeddings row would satisfy every text chat request and be routed to as chat.
+         * The write path keeps the claim whole: it refuses this beside any chat capability
+         * ({@link #embeddingsConflicts}).
+         */
+        EMBEDDINGS
     }
 
     /** The fail-safe vector of an unparseable row: claims nothing, satisfies only bare-text
@@ -68,6 +84,12 @@ public record CapabilityVector(
 
     /** THE capability check â the one implementation resolution, CapabilityFilter, and Gate 2 call. */
     public boolean satisfies(Requirements r) {
+        // Embeddings are exclusive both ways: an embeddings request needs the claim, and a chat
+        // request must never land on a vector model - which would pass every other check below,
+        // since text is implicit and such a row claims nothing else.
+        if (r.embeddings() != features.contains(Feature.EMBEDDINGS)) {
+            return false;
+        }
         for (Modality m : r.inputModalities()) {
             if (m != Modality.TEXT && !input.contains(m)) {
                 return false;
@@ -93,6 +115,13 @@ public record CapabilityVector(
     /** The requirement dimensions this vector fails â feeds {@code X-Missing-Capability}. */
     public List<String> missing(Requirements r) {
         List<String> gaps = new java.util.ArrayList<>();
+        // The direction is named: "embeddings" when a chat model met a vector request, "chat"
+        // when a vector model met a chat request - so the NoCapable message says which way.
+        if (r.embeddings() && !features.contains(Feature.EMBEDDINGS)) {
+            gaps.add("embeddings");
+        } else if (!r.embeddings() && features.contains(Feature.EMBEDDINGS)) {
+            gaps.add("chat");
+        }
         for (Modality m : r.inputModalities()) {
             if (m != Modality.TEXT && !input.contains(m)) {
                 gaps.add(m.name().toLowerCase(Locale.ROOT) + "_input");
@@ -118,6 +147,36 @@ public record CapabilityVector(
     }
 
     // ââ parsing (snapshot build; strict-key validation lives in RegistryAdminService) âââââââââ
+
+    /**
+     * The claims that cannot stand beside {@code EMBEDDINGS}: every other feature and every
+     * non-text modality. A vector model has no tools, no JSON mode, no streaming claim and no
+     * vision; a row declaring both is half-declared, and the write path refuses it naming these.
+     * Empty when the row is not an embeddings row, or when it is one and claims nothing else.
+     * Enum order, so the message is stable.
+     */
+    public List<String> embeddingsConflicts() {
+        if (!features.contains(Feature.EMBEDDINGS)) {
+            return List.of();
+        }
+        List<String> conflicts = new java.util.ArrayList<>();
+        for (Feature f : Feature.values()) {
+            if (f != Feature.EMBEDDINGS && features.contains(f)) {
+                conflicts.add(f.name().toLowerCase(Locale.ROOT));
+            }
+        }
+        for (Modality m : Modality.values()) {
+            if (m != Modality.TEXT && input.contains(m)) {
+                conflicts.add(m.name().toLowerCase(Locale.ROOT) + "_input");
+            }
+        }
+        for (Modality m : Modality.values()) {
+            if (m != Modality.TEXT && output.contains(m)) {
+                conflicts.add(m.name().toLowerCase(Locale.ROOT) + "_output");
+            }
+        }
+        return List.copyOf(conflicts);
+    }
 
     /** The closed key set for admin-write validation (REQ-REG-02), schema version 1. */
     public static final Set<String> SCHEMA_V1_KEYS =
@@ -164,6 +223,9 @@ public record CapabilityVector(
                             case "tools", "function_calling" -> feats.add(Feature.TOOLS);
                             case "json", "json_mode" -> feats.add(Feature.JSON_MODE);
                             case "structured_outputs" -> feats.add(Feature.STRUCTURED_OUTPUTS);
+                            // The seed's way to declare a vector model (the T-1 lesson: a claim
+                            // the yaml cannot make is a claim no seeded deployment can make).
+                            case "embeddings" -> feats.add(Feature.EMBEDDINGS);
                             default -> { }   // unknown values inert on read, as for modality
                         }
                     }

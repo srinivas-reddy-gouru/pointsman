@@ -77,7 +77,10 @@ public class RequirementsExtractor {
                 false,
                 request.isStreaming(),
                 contextFloor,
-                request.maxTokens());
+                request.maxTokens(),
+                // A chat body never requires vectors. The embeddings endpoint does not come
+                // through this extractor; it builds Requirements.embeddings(contextFloor) itself.
+                false);
     }
 
     private void classify(ContentPart part, EnumSet<Modality> input) {

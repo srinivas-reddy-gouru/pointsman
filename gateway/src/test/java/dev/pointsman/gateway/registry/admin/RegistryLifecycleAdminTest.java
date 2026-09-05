@@ -94,6 +94,32 @@ class RegistryLifecycleAdminTest {
         verify(models, never()).save(any());
     }
 
+    // ── the model kind: an embeddings row is whole or refused ──────────────────
+
+    @Test
+    void anEmbeddingsRowCannotAlsoClaimChatCapabilities() {
+        // Half-declared: excluded from chat by the two-way rule, yet dressed as chat-capable on
+        // the row. Refused NAMING both sides, so the operator sees the contradiction, not a code.
+        assertThatThrownBy(() -> service.create(req(b ->
+                b.caps = Map.of("features", List.of("embeddings", "tools")))))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("features: [embeddings]")
+                .hasMessageContaining("tools");
+        assertThatThrownBy(() -> service.create(req(b ->
+                b.caps = Map.of("features", List.of("embeddings"),
+                        "input_modalities", List.of("text", "image")))))
+                .isInstanceOf(AdminException.class)
+                .hasMessageContaining("features: [embeddings]")
+                .hasMessageContaining("image_input");
+        verify(models, never()).save(any());
+    }
+
+    @Test
+    void anEmbeddingsRowAloneIsAccepted() {
+        service.create(req(b -> b.caps = Map.of("features", List.of("embeddings"))));
+        verify(models).save(any());
+    }
+
     // ── REQ-REG-03: monotonicity ───────────────────────────────────────────────
 
     @Test

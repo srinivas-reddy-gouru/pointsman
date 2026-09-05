@@ -4,6 +4,16 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — The model kind (embeddings rows)
+
+Additive. `GET /v1/models` and `GET /v1/models/{id}` gain `features`: the capability claims the
+registry parsed for the row (lowercase, sorted, e.g. `["json_mode","tools"]`; omitted when the row
+claims none). A model row may now declare `capabilities: {"features": ["embeddings"]}`, and the
+claim is exclusive both ways - such a row never serves a chat request, and an embeddings request
+(no endpoint yet) resolves only to such rows. A chat request naming an embeddings model gets the
+existing `no_capable_model_allowed` 400 with `X-Missing-Capability: chat`; the reverse names
+`embeddings`. The admin door refuses `embeddings` beside any chat capability.
+
 ## Unreleased — Observability O-5 (golden signals + exemplars — note for dashboard/scrape authors)
 
 No API change, no behavior change. New golden metrics (all bounded labels — no per-tenant/key/request
