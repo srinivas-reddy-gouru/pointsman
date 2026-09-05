@@ -194,8 +194,68 @@ class ProviderCredentialAdminTest {
     @Test
     void M_A_CEILING_IS_A_POSITIVE_NUMBER_OR_ABSENT() {
         assertThatThrownBy(() -> service.create(PROVIDER,
-                new RegistryProviderCredentialRequest("third", "env:PATH", true, 0L)))
+                new RegistryProviderCredentialRequest("third", "env:PATH", true, PatchField.of(0L))))
                 .isInstanceOf(AdminException.class).hasMessageContaining("tpm_limit must be positive");
+    }
+
+    /**
+     * Review finding 8.12, the lying-control class: a ceiling declared, confirmed on the read, and
+     * silently gone after an update whose body never mentioned it. The door documents itself as
+     * editing label, enabled and the ceiling, and the label was already patched (absent means
+     * unchanged) while the ceiling was replaced (absent means cleared) and enabled defaulted to
+     * true (absent on a disabled row meant re-enabled). One rule for all three now: a field the
+     * body does not carry keeps its value; an explicit null clears the ceiling.
+     */
+    @Test
+    void M_A_PARTIAL_UPDATE_KEEPS_WHAT_IT_DID_NOT_MENTION() {
+        RegistryProviderCredential capped = member("second", "env:HOME");
+        capped.setTpmLimit(120_000L);
+        capped.setEnabled(false);
+        when(credentials.findById(MEMBER)).thenReturn(Optional.of(capped));
+        when(credentials.findByProviderId(PROVIDER)).thenReturn(List.of(capped));
+
+        RegistryProviderCredentialResponse after = service.update(PROVIDER, MEMBER,
+                new RegistryProviderCredentialRequest("renamed", null, null, null));   // label only
+
+        assertThat(after.label()).isEqualTo("renamed");
+        assertThat(after.tpmLimit()).as("a ceiling the body did not mention keeps its value").isEqualTo(120_000L);
+        assertThat(after.enabled()).as("a disabled row the body did not mention stays disabled").isFalse();
+    }
+
+    /** The other silence: an explicit null is the operator saying "no ceiling", and it clears. */
+    @Test
+    void M_AN_EXPLICIT_NULL_CLEARS_THE_CEILING_AND_A_NUMBER_SETS_IT() {
+        RegistryProviderCredential capped = member("second", "env:HOME");
+        capped.setTpmLimit(120_000L);
+        when(credentials.findById(MEMBER)).thenReturn(Optional.of(capped));
+
+        assertThat(service.update(PROVIDER, MEMBER,
+                new RegistryProviderCredentialRequest(null, null, null, PatchField.of(5_000L))).tpmLimit())
+                .isEqualTo(5_000L);
+        assertThat(service.update(PROVIDER, MEMBER,
+                new RegistryProviderCredentialRequest(null, null, null, PatchField.clear())).tpmLimit())
+                .as("an explicit null clears").isNull();
+    }
+
+    /** The two silences must survive the wire, or the patch is a fiction: absent -> null (keep),
+     *  explicit null -> empty (clear), a number -> present. Read through Jackson the way the
+     *  controller reads it. */
+    @Test
+    void M_THE_WIRE_KEEPS_ABSENT_AND_NULL_APART() throws Exception {
+        com.fasterxml.jackson.databind.ObjectMapper json = new com.fasterxml.jackson.databind.ObjectMapper();
+
+        RegistryProviderCredentialRequest absent = json.readValue(
+                "{\"label\":\"renamed\"}", RegistryProviderCredentialRequest.class);
+        RegistryProviderCredentialRequest cleared = json.readValue(
+                "{\"label\":\"renamed\",\"tpm_limit\":null}", RegistryProviderCredentialRequest.class);
+        RegistryProviderCredentialRequest declared = json.readValue(
+                "{\"tpm_limit\":7000}", RegistryProviderCredentialRequest.class);
+
+        assertThat(absent.mentionsTpmLimit()).as("absent is not mentioned").isFalse();
+        assertThat(cleared.mentionsTpmLimit()).as("an explicit null is mentioned").isTrue();
+        assertThat(cleared.tpmLimitValue()).isNull();
+        assertThat(declared.tpmLimitValue()).isEqualTo(7000L);
+        assertThat(absent.enabled()).as("enabled absent stays null, which update reads as unchanged").isNull();
     }
 
     // ── fixtures ──────────────────────────────────────────────────────────────

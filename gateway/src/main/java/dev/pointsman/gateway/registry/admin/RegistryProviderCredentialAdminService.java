@@ -115,7 +115,7 @@ public class RegistryProviderCredentialAdminService {
         RegistryProvider provider = requirePoolable(providerId);
         validateLabel(req.label());
         validateRef(req.credentialRef());
-        validateLimit(req.tpmLimit());
+        validateLimit(req.tpmLimitValue());
         if (PRIMARY_LABEL.equals(req.label())) {
             throw AdminException.badRequest("'" + PRIMARY_LABEL + "' is the label "
                     + "the composed primary always carries - a sibling using it would make two "
@@ -127,15 +127,19 @@ public class RegistryProviderCredentialAdminService {
                     + "' already has a credential labelled '" + req.label() + "'");
         }
         RegistryProviderCredential row = new RegistryProviderCredential(providerId, req.label(),
-                req.credentialRef(), req.enabled() == null || req.enabled(), req.tpmLimit());
+                req.credentialRef(), req.enabled() == null || req.enabled(), req.tpmLimitValue());
         credentials.save(row);
         return mutated(provider, row, "registry.provider_credential.create",
                 Map.of("label", row.getLabel()));
     }
 
     /**
-     * Label, enabled and the ceiling. NOT the ref - see {@link #rotate}, which exists so that
-     * swapping a live secret is a decision with its own name in the audit log.
+     * Label, enabled and the ceiling, as a PATCH: a field the body does not carry keeps the row's
+     * value (review finding 8.12 - the ceiling used to be replaced by absence, and enabled used to
+     * default to true, so a body that mentioned neither erased a declared ceiling and re-enabled a
+     * disabled key, both silently). An explicit {@code "tpm_limit": null} clears the ceiling.
+     * NOT the ref - see {@link #rotate}, which exists so that swapping a live secret is a decision
+     * with its own name in the audit log.
      */
     @Transactional
     public RegistryProviderCredentialResponse update(UUID providerId, UUID id,
@@ -151,11 +155,11 @@ public class RegistryProviderCredentialAdminService {
             validateLabel(req.label());
             row.setLabel(req.label());
         }
-        if (req.tpmLimit() != null) {
-            validateLimit(req.tpmLimit());
+        if (req.mentionsTpmLimit()) {
+            validateLimit(req.tpmLimitValue());
+            row.setTpmLimit(req.tpmLimitValue());   // a number sets, an explicit null clears
         }
-        row.setTpmLimit(req.tpmLimit());
-        boolean enabled = req.enabled() == null || req.enabled();
+        boolean enabled = req.enabled() == null ? row.isEnabled() : req.enabled();
         if (!enabled && row.isEnabled()) {
             refuseIfItEmptiesThePool(provider, id);
         }
