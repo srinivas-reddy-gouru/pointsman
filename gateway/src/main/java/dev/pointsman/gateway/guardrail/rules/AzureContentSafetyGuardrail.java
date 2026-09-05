@@ -287,12 +287,19 @@ public class AzureContentSafetyGuardrail extends ExternalGuardrail {
                 return "";
             }
             StringBuilder sb = new StringBuilder();
+            // Review finding 8.6: content PLUS tool-call arguments. A tool-call-only answer has a
+            // null content(), so this read blank and inspect() allowed on the blank string without
+            // calling the vendor at all - harmful text the model composed into function.arguments
+            // passed unexamined. The arguments are a JSON string whose values are the prose the
+            // classifier is for; the JSON punctuation around them is noise a text classifier
+            // tolerates, and scoring it beats not scoring it. Ruled: send scannable, as INPUT does.
             for (ChatChoice c : ctx.response().choices()) {
-                if (c.message() != null && c.message().content() != null) {
+                String text = dev.pointsman.gateway.guardrail.GuardrailText.scannable(c.message());
+                if (!text.isEmpty()) {
                     if (sb.length() > 0) {
                         sb.append(' ');
                     }
-                    sb.append(c.message().content());
+                    sb.append(text);
                 }
             }
             return sb.toString();

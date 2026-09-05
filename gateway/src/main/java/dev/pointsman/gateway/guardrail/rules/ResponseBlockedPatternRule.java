@@ -70,7 +70,9 @@ public class ResponseBlockedPatternRule extends AbstractGuardrail {
             return GuardrailDecision.ALLOW;
         }
         for (ChatChoice choice : response.choices()) {
-            String content = choice.message() == null ? null : choice.message().content();
+            // Review finding 8.6: content plus tool-call arguments (a tool-call-only answer has
+            // a null content and its text lives in function.arguments).
+            String content = dev.pointsman.gateway.guardrail.GuardrailText.scannable(choice.message());
             int hit = RegexScan.firstMatch(patterns, content, regexBudgetChars,
                     i -> countDegraded("regex_aborted", "pattern", String.valueOf(i)));
             if (hit >= 0) {
