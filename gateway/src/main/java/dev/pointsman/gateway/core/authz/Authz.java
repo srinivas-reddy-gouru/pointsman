@@ -94,8 +94,44 @@ public final class Authz {
      */
     public static boolean mayGrant(PrincipalRef actor, Collection<Grant> grants,
                                    ScopePath targetPath, Role roleToGrant, Instant at) {
-        if (actor.status() != PrincipalRef.Status.ACTIVE) {
+        Role strongest = strongestOnPath(actor, grants, targetPath, at);
+        if (strongest == null) {
             return false;
+        }
+        // Review finding 8.20, RULED: handing out access is delegation-shaped, like handing out
+        // structure (createScope requires OWNER at the parent), so a grant sits STRICTLY below the
+        // grantor's strongest role - a VIEWER does not hand out VIEWER, an ADMIN does not mint
+        // ADMINs. The one exception is the top of the ladder: an OWNER may grant OWNER, because
+        // nothing is above OWNER and a literal strictly-below rule would make ownership
+        // undelegable through the door. The old rule was "at or below" and the code did exactly
+        // what its message said; the ruling changed the rule.
+        return strongest.strictlyAbove(roleToGrant) || strongest == Role.OWNER;
+    }
+
+    /**
+     * Revocation is delegation's mirror with one allowance (8.20): removing access takes the same
+     * standing as granting it, EXCEPT that an actor may always revoke a grant they created
+     * themselves - a VIEWER who once handed out VIEWER may take it back, even though granting it is
+     * no longer theirs to do. {@code grantedBy} is the grant row's author; null means unknown, and
+     * unknown earns no allowance.
+     */
+    public static boolean mayRevoke(PrincipalRef actor, Collection<Grant> grants,
+                                    ScopePath targetPath, Role roleToRevoke, java.util.UUID grantedBy,
+                                    Instant at) {
+        if (mayGrant(actor, grants, targetPath, roleToRevoke, at)) {
+            return true;
+        }
+        Role strongest = strongestOnPath(actor, grants, targetPath, at);
+        return strongest != null && strongest.atLeast(roleToRevoke)
+                && grantedBy != null && grantedBy.equals(actor.id());
+    }
+
+    /** The actor's strongest alive grant on the target path, or null - the one computation both
+     *  delegation rules fall out of (off the path, or not the actor's, confers nothing). */
+    private static Role strongestOnPath(PrincipalRef actor, Collection<Grant> grants,
+                                        ScopePath targetPath, Instant at) {
+        if (actor.status() != PrincipalRef.Status.ACTIVE) {
+            return null;
         }
         Role strongest = null;
         for (Grant grant : grants) {
@@ -107,7 +143,7 @@ public final class Authz {
             }
             strongest = strongest == null ? grant.role() : Role.strongest(strongest, grant.role());
         }
-        return strongest != null && strongest.atLeast(roleToGrant);
+        return strongest;
     }
 
     /** Rule 5's exception: an alive grant held at the platform root crosses the wall. */

@@ -26,6 +26,11 @@ public enum Role {
         return this.strength >= other.strength;
     }
 
+    /** Delegation's rule since review finding 8.20: a grant must sit STRICTLY below the grantor. */
+    public boolean strictlyAbove(Role other) {
+        return this.strength > other.strength;
+    }
+
     /** The stronger of the two (strongest-grant-wins, design.md Part 5.4). */
     public static Role strongest(Role a, Role b) {
         return a.atLeast(b) ? a : b;

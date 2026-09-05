@@ -256,8 +256,9 @@ public class ScopeAdminController {
         // itself). A delegation refusal is a teaching surface - the words must reach the wire.
         if (!Authz.mayGrant(actor.principal(), actor.grants(), targetPath, role, Instant.now())) {
             throw new AdminException(HttpStatus.FORBIDDEN, "permission_error",
-                    "Access denied: you may grant only a role at or below "
-                    + "your own strongest role at this scope, and only at a scope on your own path");
+                    "Access denied: you may grant only a role strictly below your own strongest "
+                    + "role at this scope (an OWNER may grant any role), and only at a scope on your "
+                    + "own path");
         }
         UUID grantId;
         try {
@@ -275,7 +276,7 @@ public class ScopeAdminController {
                 row.expiresAt(), row.grantedBy(), row.createdAt());
     }
 
-    /** Revocation is delegation too: you may revoke exactly what you could have granted. */
+    /** Revocation is delegation too: you may revoke what you could grant - or what you granted (8.20). */
     @DeleteMapping("/grants/{grantId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void revoke(@PathVariable UUID grantId) {
@@ -284,9 +285,11 @@ public class ScopeAdminController {
         ScopePath path = store.loadPath(row.scopeId())
                 .orElseThrow(() -> AdminException.notFound("the grant's scope no longer exists"));
         Actor actor = requireActor();
-        if (!Authz.mayGrant(actor.principal(), actor.grants(), path, row.role(), Instant.now())) {
+        if (!Authz.mayRevoke(actor.principal(), actor.grants(), path, row.role(), row.grantedBy(),
+                Instant.now())) {
             throw new AdminException(HttpStatus.FORBIDDEN, "permission_error",
-                    "Access denied: revoking a role requires the same standing as granting it");
+                    "Access denied: revoking a role requires the standing to grant it, unless you "
+                    + "granted it yourself");
         }
         store.revokeGrant(grantId, Instant.now());
         auditor.record("grant.revoke", "SCOPE", row.scopeId(),

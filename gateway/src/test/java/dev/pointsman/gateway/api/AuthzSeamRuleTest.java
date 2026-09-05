@@ -116,7 +116,7 @@ class AuthzSeamRuleTest {
     }
 
     private static final String CORE_AUTHZ = "dev.pointsman.gateway.core.authz.Authz";
-    private static final Set<String> CORE_DECIDERS = Set.of("allow", "mayGrant");
+    private static final Set<String> CORE_DECIDERS = Set.of("allow", "mayGrant", "mayRevoke");
 
     private static boolean callsTheSeam(JavaMethod method) {
         return method.getCallsFromSelf().stream().anyMatch(call ->
