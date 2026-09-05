@@ -91,4 +91,34 @@ class ProviderHealthRegistryTest {
         assertThat(registry.getCurrentTpm("openai")).isEqualTo(5_000);
         assertThat(registry.getCurrentTpm("anthropic")).isEqualTo(500);
     }
+
+    /**
+     * Review finding 8.10. The instance-local fallback keyed one bucket per second per subject and
+     * never removed one: the window read filtered old buckets out but nothing evicted them, so
+     * with the store absent or failing every subject written each second grew by 86400 entries a
+     * day for as long as the process lived. The bound is DERIVED, not chosen: a sliding window of
+     * WINDOW_SECONDS can never need more than WINDOW_SECONDS + 1 live buckets per subject, and the
+     * subjects are the registry's providers and pool members. Writes now evict what the window can
+     * no longer read.
+     */
+    @Test
+    void localBucketsAreBoundedByTheWindowNotByUptime() {
+        dev.pointsman.gateway.testkit.TestClock clock =
+                dev.pointsman.gateway.testkit.TestClock.atEpochMillis(1_700_000_000_000L);
+        ProviderHealthRegistry registry = new ProviderHealthRegistry(
+                new RoutingProperties(List.of(), "openai"), java.util.Optional.empty(),
+                new dev.pointsman.gateway.redis.RedisBreaker(), 0.9, clock);
+
+        for (int i = 0; i < 300; i++) {               // five minutes of one write a second
+            registry.recordOutbound("openai", "member-1", 10, 0);
+            clock.advanceSeconds(1);
+        }
+
+        assertThat(registry.getCurrentTpm("openai"))
+                .as("the window still reads the last minute").isBetween(580L, 610L);
+        assertThat(registry.localBucketCount("openai"))
+                .as("one bucket per second of the WINDOW, not of uptime").isLessThanOrEqualTo(61);
+        assertThat(registry.localBucketCount(ProviderHealthRegistry.MEMBER_PREFIX + "member-1"))
+                .as("a member tally is bounded the same way").isLessThanOrEqualTo(61);
+    }
 }

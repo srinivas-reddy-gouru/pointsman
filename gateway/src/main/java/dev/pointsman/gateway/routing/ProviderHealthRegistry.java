@@ -56,6 +56,8 @@ public class ProviderHealthRegistry {
     private final org.springframework.data.redis.core.StringRedisTemplate redis;
     /** Shared with every other counter-store consumer - the breaker is about the store. */
     private final dev.pointsman.gateway.redis.RedisBreaker breaker;
+    /** Wall time for the one-second buckets; a stepping clock in tests. */
+    private final java.time.Clock clock;
 
     /** The shared-store script, loaded once. Null until first use, and null forever if Redis is absent. */
     private volatile org.springframework.data.redis.core.script.RedisScript<Long> tallyScript;
@@ -107,10 +109,19 @@ public class ProviderHealthRegistry {
                                   java.util.Optional<org.springframework.data.redis.core.StringRedisTemplate> redis,
                                   dev.pointsman.gateway.redis.RedisBreaker breaker,
                                   double capacityThreshold) {
+        this(props, redis, breaker, capacityThreshold, java.time.Clock.systemUTC());
+    }
+
+    /** Test seam with a clock, so a window's worth of seconds can pass without waiting for it. */
+    ProviderHealthRegistry(RoutingProperties props,
+                           java.util.Optional<org.springframework.data.redis.core.StringRedisTemplate> redis,
+                           dev.pointsman.gateway.redis.RedisBreaker breaker,
+                           double capacityThreshold, java.time.Clock clock) {
         this.limits = props.providerLimits();
         this.redis = redis.orElse(null);
         this.breaker = breaker;
         this.capacityThreshold = checkedThreshold(capacityThreshold);
+        this.clock = clock;
     }
 
     private static double checkedThreshold(double t) {
@@ -154,6 +165,7 @@ public class ProviderHealthRegistry {
         this.limits = props.providerLimits();
         this.breaker = breaker;
         this.capacityThreshold = checkedThreshold(capacityThreshold);
+        this.clock = java.time.Clock.systemUTC();
         org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory factory =
                 counterFactory.getIfAvailable();
         if (factory == null) {
@@ -215,12 +227,19 @@ public class ProviderHealthRegistry {
         // before it was shared - instance-local and under-counting - rather than refusing traffic.
         // The tally is a routing input, never an authorisation, so a wrong number costs a worse
         // routing choice and never a wrongly served or wrongly refused request.
-        bucketsFor(tokenBuckets, key)
-                .computeIfAbsent(bucket, k -> new AtomicLong())
-                .addAndGet(tokens);
-        bucketsFor(requestBuckets, key)
-                .computeIfAbsent(bucket, k -> new AtomicLong())
-                .incrementAndGet();
+        ConcurrentHashMap<Long, AtomicLong> tok = bucketsFor(tokenBuckets, key);
+        ConcurrentHashMap<Long, AtomicLong> req = bucketsFor(requestBuckets, key);
+        tok.computeIfAbsent(bucket, k -> new AtomicLong()).addAndGet(tokens);
+        req.computeIfAbsent(bucket, k -> new AtomicLong()).incrementAndGet();
+        // Review finding 8.10: the READ filtered old seconds out but nothing ever removed them, so a
+        // subject written each second grew by 86400 entries a day for as long as the store stayed
+        // down. The bound is derived from the window, not chosen: sumWindow reads seconds strictly
+        // after (now - WINDOW_SECONDS), so anything at or before that cutoff is unreadable and goes.
+        // Pruned on every write, a subject holds at most WINDOW_SECONDS + 1 buckets - and the
+        // subjects themselves are the registry's providers and members, bounded by the operator.
+        long cutoff = bucket - WINDOW_SECONDS;
+        tok.keySet().removeIf(second -> second <= cutoff);
+        req.keySet().removeIf(second -> second <= cutoff);
     }
 
     /** @return true when the shared store took the write; false to fall through to local tallies. */
@@ -274,7 +293,7 @@ public class ProviderHealthRegistry {
 
     /** Keeps a member id (a UUID) out of the provider-name namespace in the same map. A provider
      *  cannot be named this - the admin door's name regex forbids '@' - so the two cannot collide. */
-    private static final String MEMBER_PREFIX = "@";
+    static final String MEMBER_PREFIX = "@";
 
     /** Tokens this one outbound KEY has spent in the last 60 seconds. */
     public long memberTpm(String memberKey) {
@@ -415,7 +434,14 @@ public class ProviderHealthRegistry {
         return outer.computeIfAbsent(providerName, k -> new ConcurrentHashMap<>());
     }
 
-    private static long epochSecond() {
-        return System.currentTimeMillis() / 1000;
+    private long epochSecond() {
+        return clock.millis() / 1000;
+    }
+
+    /** How many one-second buckets the instance-local TOKEN tally holds for {@code subject} (a
+     *  member subject carries {@link #MEMBER_PREFIX}). Test-only: the bound is finding 8.10. */
+    int localBucketCount(String subject) {
+        ConcurrentHashMap<Long, AtomicLong> buckets = tokenBuckets.get(subject);
+        return buckets == null ? 0 : buckets.size();
     }
 }
