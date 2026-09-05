@@ -296,6 +296,44 @@ class IdentityAdminServiceTest {
         assertThat(expiresAt).isBefore(java.time.Instant.now().plus(java.time.Duration.ofMinutes(65)));
     }
 
+    /**
+     * Review finding 8.8. rotateKey copied every field of the contract except scope_id, so a key
+     * authored at a deep group scope re-homed on rotation to its derived mirror, and everything
+     * anchored at the authored scope (a policy value, a limit rule) stopped applying to the
+     * successor - a widening, live since deep homing shipped, because rotation and deep homing
+     * were never exercised together. The javadoc says a rotation is a new secret for the SAME
+     * contract; the home is part of the contract.
+     */
+    @Test
+    void rotationKeepsADeepHomedKeyAtItsAuthoredScope() {
+        Organization org = admin.createOrganization("rot-deep-org", LimitSpec.NONE);
+        var deep = authoredScopeUnder(org.getId(), "rot-deep-team");
+        IssuedKey old = admin.issueKey(new KeySpec(null, null, null, org.getId(), null,
+                null, null, null, KeyKind.SERVICE, null, deep.id()));
+        assertThat(apiKeys.findById(old.key().getId()).orElseThrow().getScopeId()).isEqualTo(deep.id());
+
+        IssuedKey fresh = admin.rotateKey(old.key().getId(), java.time.Duration.ofHours(1));
+
+        assertThat(apiKeys.findById(fresh.key().getId()).orElseThrow().getScopeId())
+                .as("the successor keeps the authored home; before the fix it re-homed at the org mirror")
+                .isEqualTo(deep.id());
+    }
+
+    /** The boundary that must not move: a key with no authored home still rotates onto its
+     *  derived chain mirror - copying a null scope leaves the @PrePersist derivation to fill it. */
+    @Test
+    void rotationOfAMirrorHomedKeyStaysAtTheMirror() {
+        Organization org = admin.createOrganization("rot-mirror-org", LimitSpec.NONE);
+        IssuedKey old = admin.issueKey(new KeySpec(null, null, null, org.getId(), null,
+                null, null, null, KeyKind.SERVICE, null));
+        java.util.UUID mirror = apiKeys.findById(old.key().getId()).orElseThrow().getScopeId();
+        assertThat(mirror).isEqualTo(dev.pointsman.gateway.core.store.Derivation.credentialScopeId(null, org.getId()));
+
+        IssuedKey fresh = admin.rotateKey(old.key().getId(), java.time.Duration.ofHours(1));
+
+        assertThat(apiKeys.findById(fresh.key().getId()).orElseThrow().getScopeId()).isEqualTo(mirror);
+    }
+
     @Test
     void zeroGraceExpiresTheOldKeyImmediately() {
         IssuedKey old = admin.issueKey(new KeySpec("zero-grace", null, null, null, null, null, null, KeyKind.SERVICE, null));

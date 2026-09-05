@@ -753,6 +753,13 @@ public class IdentityAdminService {
         fresh.setSuccessorInheritsAllowlist(old.getSuccessorInheritsAllowlist());
         fresh.setFallbackMode(old.getFallbackMode());
         fresh.setRoutePreference(old.getRoutePreference());
+        // Review finding 8.8: the key's HOME is part of the contract too. Left uncopied, the
+        // @PrePersist derivation filled it with the chain mirror, so a key authored at a deep group
+        // scope re-homed on rotation and everything anchored at that scope (a policy value, a limit
+        // rule) stopped applying to the successor - a widening, live since deep homing shipped,
+        // because rotation and deep homing were never exercised together. A null scope still
+        // derives the mirror exactly as before: copying nothing leaves the default to decide.
+        fresh.setScopeId(old.getScopeId());
         apiKeys.save(fresh);
         copyKeyLimitRules(old, fresh);
         reloadRulesAfterCommit();
