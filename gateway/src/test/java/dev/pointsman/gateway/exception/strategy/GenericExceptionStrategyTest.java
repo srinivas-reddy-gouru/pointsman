@@ -12,6 +12,7 @@ import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -468,6 +469,52 @@ class GenericExceptionStrategyTest {
     @Test
     void resultIsNeverNull() {
         assertThat(strategy.map(PROVIDER, MODEL, new RuntimeException("whatever"))).isNotNull();
+    }
+
+    // -- Review finding 8.5: the terminal fallback for an unmapped 4xx ------------------------
+
+    /**
+     * Eleven statuses were mapped and everything else fell through to the keyword pass, whose
+     * terminal fallback is a RETRYABLE BadGatewayException. A 4xx is the caller's error by
+     * definition, and the taxonomy's caller-error rule (never penalize the arm, never re-send the
+     * body down the ladder) only applies if the exception says so. A 413 on a 15 MB image was
+     * re-sent to every remaining rung and penalized every arm for the caller's mistake.
+     */
+    @Test
+    void anUnmapped4xxIsTheCallersErrorNotARetryableGatewayFault() {
+        for (HttpStatus status : List.of(HttpStatus.CONFLICT, HttpStatus.PAYLOAD_TOO_LARGE,
+                HttpStatus.UNSUPPORTED_MEDIA_TYPE, HttpStatus.UNAVAILABLE_FOR_LEGAL_REASONS,
+                HttpStatus.METHOD_NOT_ALLOWED, HttpStatus.GONE, HttpStatus.I_AM_A_TEAPOT,
+                HttpStatus.PRECONDITION_FAILED)) {
+            // (414 is deliberately absent: Spring's reason phrase "URI Too Long" is read by the
+            // keyword pass as a context-length signal before any fallback applies - a pre-existing
+            // property of scanning the reason phrase, noted in the review report, not widened here.)
+            var mapped = strategy.map(PROVIDER, MODEL, httpClientError(status, "{\"error\":\"nope\"}"));
+            assertThat(mapped).as("%s", status).isInstanceOf(InvalidRequestException.class);
+            assertThat(mapped.isRetryable()).as("%s is not retryable", status).isFalse();
+        }
+    }
+
+    /** The body still wins when it names a known cause: the keyword pass runs BEFORE the fallback. */
+    @Test
+    void anUnmapped4xxWhoseBodyNamesAKnownCauseKeepsThatMapping() {
+        assertThat(strategy.map(PROVIDER, MODEL,
+                httpClientError(HttpStatus.PAYLOAD_TOO_LARGE, "prompt is too long for this model")))
+                .isInstanceOf(ContextWindowExceededException.class);
+        assertThat(strategy.map(PROVIDER, MODEL,
+                httpClientError(HttpStatus.CONFLICT, "rate limit reached, slow down")))
+                .isInstanceOf(RateLimitException.class);
+    }
+
+    /** An unknown 5xx is still the server's fault: retryable, ladder-advancing, arm-penalizing. */
+    @Test
+    void anUnmapped5xxStaysARetryableBadGateway() {
+        for (HttpStatus status : List.of(HttpStatus.NOT_IMPLEMENTED, HttpStatus.INSUFFICIENT_STORAGE,
+                HttpStatus.HTTP_VERSION_NOT_SUPPORTED)) {
+            var mapped = strategy.map(PROVIDER, MODEL, httpServerError(status, "{\"error\":\"nope\"}"));
+            assertThat(mapped).as("%s", status).isInstanceOf(BadGatewayException.class);
+            assertThat(mapped.isRetryable()).as("%s is retryable", status).isTrue();
+        }
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

@@ -198,7 +198,21 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
             case 500, 502 -> new BadGatewayException(provider, model, raw);
             case 503, 529 -> new ProviderUnavailableException(provider, model, raw);
             case 400      -> map400ByBody(body, provider, model, raw);
-            default       -> mapByKeywords(body + " " + fullMessage(raw), provider, model, raw);
+            // Review finding 8.5. Everything not named above used to fall through to the keyword
+            // pass, whose terminal fallback was a RETRYABLE BadGatewayException - so 405, 406, 407,
+            // 409, 410, 411, 412, 413, 414, 415, 416, 417, 418, 421, 423, 424, 425, 426, 428, 431
+            // and 451 all read as a gateway fault: the ladder re-sent the same body to every
+            // remaining rung and the error penalty landed on every arm, for the CALLER's mistake.
+            // "Unknown status" and "unknown 4xx" are different questions: a 4xx is the caller's
+            // error by definition, and a fallback that assumed otherwise was the defect rather than
+            // the missing cases. The keyword pass still runs first (a 413 body may say "prompt is
+            // too long"; a 409 body may say "rate limit"); only the fallback changes, to the
+            // non-retryable InvalidRequestException that ProviderCallOutcome reads as the caller's
+            // error. An unknown 5xx (501, 505 to 511) stays a retryable BadGatewayException.
+            default       -> status >= 400 && status < 500
+                    ? mapByKeywords(body + " " + fullMessage(raw), provider, model, raw,
+                            () -> new InvalidRequestException(provider, model, raw))
+                    : mapByKeywords(body + " " + fullMessage(raw), provider, model, raw);
         };
     }
 
@@ -234,7 +248,16 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
 
     private GatewayException mapByKeywords(
             String text, String provider, String model, Throwable raw) {
-        if (text == null) return new BadGatewayException(provider, model, raw);
+        return mapByKeywords(text, provider, model, raw,
+                () -> new BadGatewayException(provider, model, raw));
+    }
+
+    /** The keyword pass with an explicit terminal fallback: the retryable BadGatewayException
+     *  for text of unknown origin, the caller's InvalidRequestException for a 4xx (8.5). */
+    private GatewayException mapByKeywords(
+            String text, String provider, String model, Throwable raw,
+            java.util.function.Supplier<GatewayException> fallback) {
+        if (text == null) return fallback.get();
         String lower = text.toLowerCase();
 
         // Billing before rate limit: insufficient_quota messages also mention quota/limits.
@@ -268,9 +291,10 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
             return new ProviderTimeoutException(provider, model, raw);
         }
 
-        log.warn("[{}] no specific mapping found; defaulting to BadGatewayException. text={}",
-                provider, abbreviate(text));
-        return new BadGatewayException(provider, model, raw);
+        GatewayException fell = fallback.get();
+        log.warn("[{}] no specific mapping found; defaulting to {}. text={}",
+                provider, fell.getClass().getSimpleName(), abbreviate(text));
+        return fell;
     }
 
     /**
