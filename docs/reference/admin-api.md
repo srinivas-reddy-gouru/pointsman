@@ -156,7 +156,7 @@ refused at the door naming the legal set. Responses add `id` and `inherited`.
 
 | | |
 |---|---|
-| `DELETE /internal/cache?tenant=` | Invalidate the semantic cache - one tenant's entries, or everything when `tenant` is omitted. The tenant is a literal id: a value carrying `*`, `?`, `[`, `]` or `\` is refused (400) rather than matched, because until 2026-09-05 `?tenant=*` flushed every tenant while the response reported one (review finding 8.19). Basic ADMIN. *Run.* |
+| `DELETE /internal/cache?tenant=` | Invalidate the semantic cache - one tenant's entries, or everything when `tenant` is omitted. The tenant is a literal id: a value carrying `*`, `?`, `[`, `]` or `\` is refused (400) rather than matched, because until 2026-09-05 `?tenant=*` flushed every tenant while the response reported one (review finding 8.19). Fans out: the L2 flush is shared, and every other instance drops its L1 on `illg:cache:invalidate` (M-3). Basic ADMIN. *Run.* |
 | `GET /internal/thread-info` | Virtual-thread diagnostics. Basic ADMIN - run: 401 without credentials, despite an older code comment claiming this surface is open. *Run.* |
 | `POST /actuator/env` / `POST /actuator/refresh` | The writable environment (Basic ADMIN): how runtime-tunable values move without a restart - the cache threshold retune is the worked example in [the cache how-to](../how-to/tune-the-semantic-cache.md). *Run.* |
 | `GET /actuator/health` `/info` `/prometheus` | Open on purpose: an unauthenticated 401 probe reads as a dead instance, and the scrape endpoint feeds Prometheus. *Run.* |

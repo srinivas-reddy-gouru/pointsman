@@ -411,21 +411,61 @@ public class CacheService {
 
     // ── Invalidation (admin API) ────────────────────────────────────────────────
 
-    /** Flush the entire cache — L1 exact and all L2 vectors + response bodies, every tenant. */
+    /** The M-3 fan-out; absent without Redis, in which case there is one instance to invalidate. */
+    private volatile CacheInvalidationPublisher invalidationFanOut;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setInvalidationFanOut(CacheInvalidationPublisher fanOut) {
+        this.invalidationFanOut = fanOut;
+    }
+
+    /**
+     * What a received invalidation does on THIS instance (M-3, {@link CacheInvalidationListener}):
+     * drop the in-process tier. L1 is exact-keyed by an opaque hash, not tenant-filterable, so a
+     * tenant message clears it wholesale exactly as the door does locally. The shared L2 is not
+     * touched here: the publishing instance flushed it before publishing.
+     */
+    public void evictLocal(CacheInvalidationMessage message) {
+        l1.clear();
+        log.info("cache L1 dropped on invalidation from another instance: {}", message.wire());
+    }
+
+    /**
+     * Flush the entire cache — L1 exact and all L2 vectors + response bodies, every tenant. Then the
+     * other instances (M-3): this instance's L1 is cleared synchronously, the shared L2 is flushed,
+     * and only then is the all-marker published, so no subscriber can drop its L1 and refill it from
+     * an L2 that has not been flushed yet.
+     */
     public void invalidateAll() {
         l1.clear();
         l2.invalidateAll();
+        fanOut(CacheInvalidationMessage.all());
         log.info("cache invalidated: all tenants");
     }
 
     /**
      * Flush one tenant's L2 semantic entries. L1 is exact-keyed (opaque hash, not tenant-filterable),
      * so it is flushed wholesale — cheap and short-lived — to guarantee no stale exact hit survives.
+     * The other instances drop their L1 the same way, after the shared L2 is flushed (M-3). The door
+     * refused a glob before reaching here; the message refuses it again rather than trusting that.
      */
     public void invalidateTenant(String tenantId) {
         l1.clear();
         l2.invalidateTenant(tenantId);
+        fanOut(CacheInvalidationMessage.tenant(tenantId));
         log.info("cache invalidated: tenant={}", tenantId);
+    }
+
+    private void fanOut(CacheInvalidationMessage message) {
+        CacheInvalidationPublisher publisher = invalidationFanOut;
+        if (publisher == null) {
+            return;   // no Redis: one instance, already invalidated above
+        }
+        if (message.refused()) {
+            log.warn("cache invalidation not fanned out: {}", message.reason());
+            return;
+        }
+        publisher.publish(message);
     }
 
     // ── Metrics helpers ─────────────────────────────────────────────────────────

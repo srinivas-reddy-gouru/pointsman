@@ -32,6 +32,7 @@ many gateways you run.
 | Model registry snapshot | cache endpoint | Pub/sub on commit; every instance reloads and converges on the same version. |
 | Control-plane snapshots (limit rules, policy values, guardrail settings, guardrail tenant settings) | cache endpoint | `control.changed` on commit with a `control_version` row; every instance reloads all four, and a reconciler compares its version with the row every minute as the missed-message backstop. Until 2026-09-05 these reloaded only on the instance that took the write, so a tightened limit or a guardrail flipped to enforce took effect on one instance of N (multi-instance finding M-1). |
 | Semantic cache (L2 vector tier) | cache endpoint | Tenant-scoped. A hit stored by one instance serves from another. |
+| Semantic cache invalidation (L1 drop) | cache endpoint | `illg:cache:invalidate` after the door flushes L2; every instance drops its own L1, so an invalidation is not a fifteen-minute stale window on N-1 instances. |
 | The usage ledger | Postgres | The durable record of spend. Authoritative; counters are a fast projection of it. |
 
 **Two of these only became true recently.** Provider cooldowns and provider tallies were
@@ -78,8 +79,20 @@ instance keeps its own position in each group's rotation.
 **L1 exact-match cache** (`CaffeineResponseStore`, and the `CacheContextClient` memo). The
 in-process tier in front of the shared L2.
 
-- **What it costs across instances:** an L1 hit on one instance is an L2 hit on another - slower,
-  not wrong. The shared tier below it is what makes the cache correct.
+- **What it costs across instances:** for ordinary reads, an L1 hit on one instance is an L2 hit on
+  another - slower, not wrong. The shared tier below it is what makes the cache correct.
+- **After an invalidation it is not that simple.** `DELETE /internal/cache` reaches one instance.
+  Until multi-instance slice B (finding M-3) that instance cleared its own L1 and the shared L2 and
+  the other N-1 kept serving their L1 entries for up to fifteen minutes - and an L1 hit after an
+  invalidation is a stale hit, reached for exactly the reasons stale is unacceptable (a poisoned
+  entry, a corrected answer, an offboarded tenant). Now the door publishes on
+  `illg:cache:invalidate` after flushing L2 - `all`, or `tenant:<id>` - and every instance's
+  listener drops its L1. The wire carries the door's refusal: a tenant spelled with a glob
+  metacharacter is refused by the listener as it is by the door (review finding 8.19), applied
+  nowhere and counted on `gateway.cache.invalidation.refused`. Without Redis there is one instance
+  and the door stays local. The L1 TTL remains the backstop for a missed message. Own channel, not
+  `control.changed`: an invalidation drops entries rather than converging on a version, so M-1's
+  reconciler could not catch a missed one and its reload would be the wrong response to it.
 
 **Cooldowns during a Redis outage.** `CooldownCache` is shared normally and falls back to a local
 map when the store is unreachable, so cooldowns degrade to per-instance for the duration of an

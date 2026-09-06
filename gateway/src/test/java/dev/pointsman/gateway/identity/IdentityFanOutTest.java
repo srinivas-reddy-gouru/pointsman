@@ -121,6 +121,93 @@ class IdentityFanOutTest {
     }
 
     /** M-1 wiring for instance A: bump, reload locally, publish control.changed. */
+    /**
+     * Multi-instance slice B, finding M-3. {@code DELETE /internal/cache} reaches one instance, which
+     * cleared its own L1 and the shared L2; the other N-1 kept serving their L1 entries for up to
+     * fifteen minutes - and an L1 hit after an invalidation is a stale hit, reached for exactly the
+     * reasons stale is unacceptable (a poisoned entry, a corrected answer, an offboarded tenant).
+     *
+     * <p>Instance B is the production listener over its own L1; instance A is a real CacheService
+     * with the fan-out wired the way the context wires it. A flushes a tenant through its door; B's
+     * entry must be gone within seconds. Then the refusal half: a message spelling the tenant as a
+     * glob is refused on the wire the way the door refuses it, applied nowhere, counted once.
+     */
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void aCacheFlushOnOneInstanceDropsL1OnAnotherInstance() throws Exception {
+        var props = new dev.pointsman.gateway.cache.CacheProperties(true, "exact", "v1", 20, false,
+                new dev.pointsman.gateway.cache.CacheProperties.L1(10_000, 15),
+                new dev.pointsman.gateway.cache.CacheProperties.L2(24, 0.85),
+                Map.of("text", new dev.pointsman.gateway.cache.CacheProperties.ModalityConfig(
+                        true, 0.92, "hashing-text-v1", false)),
+                Map.of());
+        var entry = new dev.pointsman.gateway.api.dto.ChatCompletionResponse("id", "chat.completion", 1L,
+                "gpt-4o-mini", List.of(new dev.pointsman.gateway.api.dto.ChatChoice(0,
+                        new dev.pointsman.gateway.api.dto.ChatMessage("assistant", "stale after a flush"),
+                        "stop")), null);
+
+        // Instance B: its own L1 holding an entry, and the production listener over it.
+        var metersB = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        var l1B = new dev.pointsman.gateway.cache.ExactMatchCache(props, true);
+        l1B.put("acme-exact-key", entry);
+        RedisMessageListenerContainer listenerB = dev.pointsman.gateway.cache.CacheInvalidationListener
+                .container(redisFactory, m -> l1B.clear(), metersB);
+        listenerB.afterPropertiesSet();
+        listenerB.start();
+        Thread.sleep(300);   // let the subscription establish before any publish
+
+        // Instance A: a real CacheService (L2 mocked - the shared tier is not what this proves) with
+        // the fan-out the context injects. Without setInvalidationFanOut the scene is red (it was).
+        var l2A = org.mockito.Mockito.mock(dev.pointsman.gateway.cache.SemanticCache.class);
+        var env = new org.springframework.mock.env.MockEnvironment();
+        var extractor = new dev.pointsman.gateway.cache.content.ContentExtractor();
+        var serviceA = new dev.pointsman.gateway.cache.CacheService(props, extractor,
+                List.of(new dev.pointsman.gateway.cache.fingerprint.TextFingerprinter()),
+                new dev.pointsman.gateway.cache.ExactMatchCache(props, true), l2A,
+                new dev.pointsman.gateway.cache.SingleFlight(60_000),
+                new dev.pointsman.gateway.cache.TemperatureCachePolicy(env, props),
+                new dev.pointsman.gateway.cache.ContextResolver(extractor,
+                        new dev.pointsman.gateway.cache.ContextCachePolicy(env),
+                        new dev.pointsman.gateway.cache.CacheContextClient(
+                                new dev.pointsman.gateway.config.PolicyServiceEndpoint("http://localhost:0"), 50),
+                        new io.micrometer.core.instrument.simple.SimpleMeterRegistry()),
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
+                dev.pointsman.gateway.cache.CacheHitSampler.disabled(),
+                io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry.ofDefaults(),
+                dev.pointsman.gateway.observability.GatewayTracing.disabled(), true, 100);
+        serviceA.setInvalidationFanOut(new dev.pointsman.gateway.cache.CacheInvalidationPublisher(
+                authRedis, new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
+        try {
+            assertThat(l1B.get("acme-exact-key")).as("B serves its L1 before any flush").isNotNull();
+
+            serviceA.invalidateTenant("acme");   // A's door: L1 (A), L2 (shared), then the wire
+
+            long deadline = System.currentTimeMillis() + 3_000;
+            while (l1B.get("acme-exact-key") != null && System.currentTimeMillis() < deadline) {
+                Thread.sleep(50);
+            }
+            assertThat(l1B.get("acme-exact-key"))
+                    .as("B's L1 entry after A flushed the tenant (TTL is 15 minutes, so only the wire explains it)")
+                    .isNull();
+            assertThat(metersB.counter("gateway.cache.invalidation.received", "scope", "tenant").count())
+                    .isEqualTo(1.0);
+
+            // The refusal half: a glob on the wire is refused exactly as the door refuses it (8.19).
+            l1B.put("acme-exact-key", entry);
+            authRedis.publish(dev.pointsman.gateway.cache.CacheInvalidationPublisher.CHANNEL, "tenant:*");
+            deadline = System.currentTimeMillis() + 1_500;
+            while (metersB.counter("gateway.cache.invalidation.refused").count() < 1.0
+                    && System.currentTimeMillis() < deadline) {
+                Thread.sleep(50);
+            }
+            assertThat(metersB.counter("gateway.cache.invalidation.refused").count()).isEqualTo(1.0);
+            assertThat(l1B.get("acme-exact-key")).as("a refused message is applied nowhere").isNotNull();
+        } finally {
+            listenerB.stop();
+            listenerB.destroy();
+        }
+    }
+
     private void wireControlChange() {
         admin.setControlChange(new dev.pointsman.gateway.control.ControlPlaneChange(controlVersions,
                 new dev.pointsman.gateway.control.ControlPlaneSnapshots(ruleSnapshotA, null, null, null),

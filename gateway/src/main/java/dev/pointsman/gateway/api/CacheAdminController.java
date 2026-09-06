@@ -27,8 +27,9 @@ public class CacheAdminController {
         this.cacheService = cacheService;
     }
 
-    /** The Redis key-pattern metacharacters (8.19). */
-    private static final java.util.regex.Pattern GLOB_METACHARACTER = java.util.regex.Pattern.compile("[*?\\[\\]\\\\]");
+    /** The Redis key-pattern metacharacters (8.19) - the ONE definition the wire refuses by too (M-3). */
+    private static final java.util.regex.Pattern GLOB_METACHARACTER =
+            dev.pointsman.gateway.cache.CacheInvalidationMessage.GLOB_METACHARACTER;
 
     /**
      * {@code DELETE /internal/cache} flushes everything;
