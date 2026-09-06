@@ -3,6 +3,8 @@ package dev.pointsman.gateway.proxy;
 import dev.pointsman.gateway.api.dto.ChatChunk;
 import dev.pointsman.gateway.api.dto.ChatCompletionRequest;
 import dev.pointsman.gateway.api.dto.ChatCompletionResponse;
+import dev.pointsman.gateway.api.dto.EmbeddingsRequest;
+import dev.pointsman.gateway.api.dto.EmbeddingsResponse;
 import dev.pointsman.gateway.exception.GatewayException;
 import dev.pointsman.gateway.exception.ProviderExceptionMapper;
 import dev.pointsman.gateway.exception.ProviderUnavailableException;
@@ -11,6 +13,7 @@ import dev.pointsman.gateway.routing.ModelRouter;
 import dev.pointsman.gateway.registry.ModelRegistry;
 import dev.pointsman.gateway.registry.QuirkSet;
 import dev.pointsman.gateway.registry.RegistrySnapshot;
+import dev.pointsman.gateway.routing.EmbeddingProvider;
 import dev.pointsman.gateway.routing.LlmProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,8 +36,14 @@ import java.time.Instant;
  *
  * <p><b>No vendor-name branching, ever</b> — vendor differences are quirks flags on the row
  * (commit 3) or a code adapter (rung 5). This class must never learn a vendor's name.
+ *
+ * <p>The embeddings verb ({@link EmbeddingProvider#embed}) is served from the SAME cache entry
+ * as chat: the entry's embedding model is built on the entry's own {@code OpenAiApi}, so a row
+ * gets one connection stack for both verbs. Whether the vendor behind a row actually serves
+ * {@code /v1/embeddings} is the vendor's business, surfaced as the vendor's own error through
+ * the same mapping as chat.
  */
-public class OpenAiCompatibleProvider implements LlmProvider {
+public class OpenAiCompatibleProvider implements LlmProvider, EmbeddingProvider {
 
     private static final Logger log = LoggerFactory.getLogger(OpenAiCompatibleProvider.class);
 
@@ -117,6 +126,23 @@ public class OpenAiCompatibleProvider implements LlmProvider {
                         ex -> mapError(quirks, req.model(), ex))
                 .doOnError(ex -> log.error("dynamic streaming error provider={} model={}",
                         providerName, req.model(), ex));
+    }
+
+    @Override
+    public EmbeddingsResponse embed(EmbeddingsRequest req) {
+        log.debug("dynamic embed call provider={} model={} inputs={}", providerName, req.model(),
+                req.inputs().size());
+        DynamicChatModelCache.Entry entry = resolveEntry();
+        QuirkSet quirks = entry.quirks();
+        try {
+            var aiResponse = entry.embeddingModel().call(
+                    EmbeddingDtoMapper.springAiRequest(req, EmbeddingDtoMapper.openAiOptions(req)));
+            return EmbeddingDtoMapper.mapResponse(aiResponse, req.model());
+        } catch (GatewayException ge) {
+            throw ge;
+        } catch (Exception ex) {
+            throw mapError(quirks, req.model(), ex);
+        }
     }
 
     /**

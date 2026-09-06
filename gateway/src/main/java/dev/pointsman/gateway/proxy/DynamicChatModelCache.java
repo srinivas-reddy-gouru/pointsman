@@ -392,7 +392,16 @@ public class DynamicChatModelCache {
                 .observationRegistry(observations)
                 .build();
         observationConvention.ifPresent(chatModel::setObservationConvention);
-        return new Entry(fingerprint, chatModel, jdkClient, connectionProvider, quirks);
+        // The embeddings verb rides the SAME api - the same JDK client, the same credential, the
+        // same quirk-configured interceptors - so an entry is one connection stack for both
+        // verbs and a row change rebuilds and closes both at once. Same one-attempt retry: the
+        // ladder owns retry policy for vectors exactly as for completions.
+        org.springframework.ai.openai.OpenAiEmbeddingModel embeddingModel =
+                new org.springframework.ai.openai.OpenAiEmbeddingModel(api,
+                        org.springframework.ai.document.MetadataMode.EMBED,
+                        org.springframework.ai.openai.OpenAiEmbeddingOptions.builder().build(),
+                        NO_INNER_RETRY, observations);
+        return new Entry(fingerprint, chatModel, embeddingModel, jdkClient, connectionProvider, quirks);
     }
 
     /**
@@ -481,8 +490,10 @@ public class DynamicChatModelCache {
         closer.execute(entry::close);
     }
 
-    /** One cached ChatModel, its parsed quirks, + the TWO closeable handles this cache owns. */
+    /** One cached ChatModel and its embedding twin on the same api, the parsed quirks, + the TWO
+     *  closeable handles this cache owns (both models share them; closing closes both verbs). */
     public record Entry(String fingerprint, OpenAiChatModel chatModel,
+                 org.springframework.ai.openai.OpenAiEmbeddingModel embeddingModel,
                  HttpClient jdkClient, ConnectionProvider connectionProvider, QuirkSet quirks) {
 
         void close() {

@@ -3,15 +3,26 @@ package dev.pointsman.gateway.proxy;
 import dev.pointsman.gateway.api.dto.ChatChunk;
 import dev.pointsman.gateway.api.dto.ChatCompletionRequest;
 import dev.pointsman.gateway.api.dto.ChatCompletionResponse;
+import dev.pointsman.gateway.api.dto.EmbeddingsRequest;
+import dev.pointsman.gateway.api.dto.EmbeddingsResponse;
 import dev.pointsman.gateway.exception.GatewayException;
 import dev.pointsman.gateway.exception.ProviderExceptionMapper;
 import dev.pointsman.gateway.registry.QuirkSet;
+import dev.pointsman.gateway.routing.EmbeddingProvider;
 import dev.pointsman.gateway.routing.LlmProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.document.MetadataMode;
+import org.springframework.ai.embedding.EmbeddingResponse;
 import org.springframework.ai.openai.OpenAiChatModel;
+import org.springframework.ai.openai.OpenAiEmbeddingModel;
+import org.springframework.ai.openai.OpenAiEmbeddingOptions;
+import org.springframework.ai.openai.api.OpenAiApi;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.retry.support.RetryTemplate;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
@@ -24,18 +35,41 @@ import java.time.Instant;
  * <p>Both sync ({@link #complete}) and streaming ({@link #stream}) are supported.
  * The streaming path returns a {@link Flux} of {@link ChatChunk}s that the controller
  * serialises to individual SSE {@code data:} lines.
+ *
+ * <p>The embeddings verb ({@link EmbeddingProvider#embed}) rides the SAME {@link OpenAiApi} the
+ * autoconfigured chat model was built on - the {@code OpenAiApi} bean Spring AI publishes beside
+ * it - so vectors and completions share one connection stack and one credential. The embedding
+ * model is built here rather than autoconfigured because Spring AI's embedding
+ * autoconfiguration is gated on {@code spring.ai.model.embedding} naming ONE vendor, and this
+ * gateway serves several.
  */
 @Service
-public class OpenAiProvider implements LlmProvider {
+public class OpenAiProvider implements LlmProvider, EmbeddingProvider {
 
     private static final Logger log = LoggerFactory.getLogger(OpenAiProvider.class);
 
     private final OpenAiChatModel chatModel;
     private final ProviderExceptionMapper exceptionMapper;
+    private final OpenAiEmbeddingModel embeddingModel;
 
-    public OpenAiProvider(OpenAiChatModel chatModel, ProviderExceptionMapper exceptionMapper) {
+    /** The wired shape: the chat model, the shared {@link OpenAiApi} behind it, the ONE-attempt
+     *  retry template ({@code spring.ai.retry.max-attempts: 1} - the gateway's Resilience4j layer
+     *  owns retry policy), and the observation registry the chat model observes through. */
+    @Autowired
+    public OpenAiProvider(OpenAiChatModel chatModel, ProviderExceptionMapper exceptionMapper,
+                          OpenAiApi openAiApi, RetryTemplate retryTemplate,
+                          ObjectProvider<io.micrometer.observation.ObservationRegistry> observations) {
+        this(chatModel, exceptionMapper, new OpenAiEmbeddingModel(openAiApi, MetadataMode.EMBED,
+                OpenAiEmbeddingOptions.builder().build(), retryTemplate,
+                observations.getIfAvailable(() -> io.micrometer.observation.ObservationRegistry.NOOP)));
+    }
+
+    /** The test seam: a prebuilt embedding model (pointed at a stub), the chat model optional. */
+    OpenAiProvider(OpenAiChatModel chatModel, ProviderExceptionMapper exceptionMapper,
+                   OpenAiEmbeddingModel embeddingModel) {
         this.chatModel = chatModel;
         this.exceptionMapper = exceptionMapper;
+        this.embeddingModel = embeddingModel;
     }
 
     // ── LlmProvider contract ───────────────────────────────────────────────────
@@ -97,6 +131,22 @@ public class OpenAiProvider implements LlmProvider {
                 .onErrorMap(ex -> !(ex instanceof GatewayException),
                         ex -> exceptionMapper.map(name(), req.model(), ex))
                 .doOnError(ex -> log.error("streaming error model={}", req.model(), ex));
+    }
+
+    // ── Embeddings ─────────────────────────────────────────────────────────────
+
+    @Override
+    public EmbeddingsResponse embed(EmbeddingsRequest req) {
+        log.debug("embed call model={} inputs={}", req.model(), req.inputs().size());
+        try {
+            EmbeddingResponse aiResponse = embeddingModel.call(
+                    EmbeddingDtoMapper.springAiRequest(req, EmbeddingDtoMapper.openAiOptions(req)));
+            return EmbeddingDtoMapper.mapResponse(aiResponse, req.model());
+        } catch (GatewayException ge) {
+            throw ge;
+        } catch (Exception ex) {
+            throw exceptionMapper.map(name(), req.model(), ex);
+        }
     }
 
     // ── Helpers — shared with the dynamic adapter via OpenAiDtoMapper ─────────

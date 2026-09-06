@@ -6,9 +6,12 @@ import dev.pointsman.gateway.api.dto.ChatChoiceDelta;
 import dev.pointsman.gateway.api.dto.ChatCompletionRequest;
 import dev.pointsman.gateway.api.dto.ChatCompletionResponse;
 import dev.pointsman.gateway.api.dto.ChatMessage;
+import dev.pointsman.gateway.api.dto.EmbeddingsRequest;
+import dev.pointsman.gateway.api.dto.EmbeddingsResponse;
 import dev.pointsman.gateway.api.dto.Usage;
 import dev.pointsman.gateway.exception.GatewayException;
 import dev.pointsman.gateway.exception.ProviderExceptionMapper;
+import dev.pointsman.gateway.routing.EmbeddingProvider;
 import dev.pointsman.gateway.routing.LlmProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,7 +24,12 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.ollama.OllamaChatModel;
+import org.springframework.ai.ollama.OllamaEmbeddingModel;
+import org.springframework.ai.ollama.api.OllamaApi;
 import org.springframework.ai.ollama.api.OllamaChatOptions;
+import org.springframework.ai.ollama.api.OllamaEmbeddingOptions;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
@@ -39,9 +47,15 @@ import java.util.UUID;
  *
  * <p>Ollama uses {@code num_predict} (not {@code max_tokens}) for the response-length
  * limit. If the caller supplies {@code max_tokens}, it is forwarded as {@code num_predict}.
+ *
+ * <p>The embeddings verb ({@link EmbeddingProvider#embed}) goes to {@code /api/embed} over the
+ * SAME {@link OllamaApi} bean the chat model uses. Ollama's embed request has no field for
+ * {@code dimensions} or {@code user}, so those pass-throughs have nowhere to land here and are
+ * dropped; the model name is the whole option set. Spring AI's Ollama embedding model carries
+ * no retry template, so the one-attempt posture holds without configuration.
  */
 @Service
-public class OllamaProvider implements LlmProvider {
+public class OllamaProvider implements LlmProvider, EmbeddingProvider {
 
     private static final Logger log = LoggerFactory.getLogger(OllamaProvider.class);
 
@@ -53,10 +67,42 @@ public class OllamaProvider implements LlmProvider {
 
     private final OllamaChatModel chatModel;
     private final ProviderExceptionMapper exceptionMapper;
+    private final OllamaEmbeddingModel embeddingModel;
 
-    public OllamaProvider(OllamaChatModel chatModel, ProviderExceptionMapper exceptionMapper) {
+    /** The wired shape: the chat model plus the shared {@link OllamaApi} it was built on. */
+    @Autowired
+    public OllamaProvider(OllamaChatModel chatModel, ProviderExceptionMapper exceptionMapper,
+                          OllamaApi ollamaApi,
+                          ObjectProvider<io.micrometer.observation.ObservationRegistry> observations) {
+        this(chatModel, exceptionMapper, OllamaEmbeddingModel.builder()
+                .ollamaApi(ollamaApi)
+                .observationRegistry(observations.getIfAvailable(
+                        () -> io.micrometer.observation.ObservationRegistry.NOOP))
+                .build());
+    }
+
+    /** The test seam: a prebuilt embedding model (pointed at a stub), the chat model optional. */
+    OllamaProvider(OllamaChatModel chatModel, ProviderExceptionMapper exceptionMapper,
+                   OllamaEmbeddingModel embeddingModel) {
         this.chatModel = chatModel;
         this.exceptionMapper = exceptionMapper;
+        this.embeddingModel = embeddingModel;
+    }
+
+    // ── Embeddings ─────────────────────────────────────────────────────────────
+
+    @Override
+    public EmbeddingsResponse embed(EmbeddingsRequest req) {
+        log.debug("embed call model={} inputs={}", req.model(), req.inputs().size());
+        try {
+            var aiResponse = embeddingModel.call(EmbeddingDtoMapper.springAiRequest(req,
+                    OllamaEmbeddingOptions.builder().model(req.model()).build()));
+            return EmbeddingDtoMapper.mapResponse(aiResponse, req.model());
+        } catch (GatewayException ge) {
+            throw ge;
+        } catch (Exception ex) {
+            throw exceptionMapper.map(name(), req.model(), ex);
+        }
     }
 
     // ── LlmProvider contract ───────────────────────────────────────────────────
