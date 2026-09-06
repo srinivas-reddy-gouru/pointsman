@@ -64,8 +64,17 @@ fi
 LOAD_BEFORE="$(load)"
 say "ESTATE: expected $EXPECTED, load $LOAD_BEFORE, log $LOG"
 say "ESTATE: fork gc log $GCLOG"
+# THE HEAP. With no flag the fork takes 25 percent of the host, which is 2 GB on an 8 GB machine,
+# and the GC log this gate added proved what that costs: the 2026-09-06 estate spent 11,014 of its
+# 12,000 seconds in stop-the-world collection, 3,359 Full GCs, each one moving 2,046 MB to 2,045 MB
+# of a 2,048 MB heap for two and a half hours. The suite holds up to 32 cached Spring contexts in
+# one reused fork; 25 percent was never sized for that. A PERCENTAGE, not a fixed -Xmx, so a CI
+# runner with more memory gets more and this does not become a number that is wrong everywhere but
+# here. Override with ESTATE_MAX_RAM_PERCENT on a host where half is too much.
+MAX_RAM_PERCENT="${ESTATE_MAX_RAM_PERCENT:-50}"
+say "ESTATE: fork heap MaxRAMPercentage=$MAX_RAM_PERCENT"
 ./mvnw clean test -Destate.expected-tests="$EXPECTED" \
-  -Dsurefire.extraJvmArgs="-Xlog:gc:file=$GCLOG:time,uptime" > "$LOG" 2>&1
+  -Dsurefire.extraJvmArgs="-XX:MaxRAMPercentage=$MAX_RAM_PERCENT -Xlog:gc:file=$GCLOG:time,uptime" > "$LOG" 2>&1
 RC=$?
 LOAD_AFTER="$(load)"
 SUMMARY="$(grep -E 'Tests run: [0-9]+, Failures: [0-9]+, Errors: [0-9]+, Skipped: [0-9]+$' "$LOG" | tail -1 | sed 's/^\[[A-Z]*\] //')"
