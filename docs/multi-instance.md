@@ -23,8 +23,8 @@ many gateways you run.
 
 | state | where | notes |
 |---|---|---|
-| Rate limit and budget counters | counter endpoint | One atomic reserve per slot. See `docs/operating-notes.md` for the Cluster topology. |
-| Live concurrency | counter endpoint | A Redis sorted set per scope, member = request id. A SIGKILLed instance's in-flight slots are reclaimed by an eviction backstop after `pointsman.ratelimit.concurrency.max-duration-ms` (default 10 minutes), so they are not leaked forever - but they are held for that long. |
+| Rate limit and budget counters | counter endpoint | One atomic reserve per slot. A reservation is fleet-wide too: tokens and cost reserved by any instance are charged against the tenant's shared window until that request reconciles them to the truth, and every path that leaves admission by throwing reconciles (review finding 8.3). The request burn deliberately stands - see the retry-storm ruling in `LimitRuleEngine`. See `docs/operating-notes.md` for the Cluster topology. |
+| Live concurrency | counter endpoint | A Redis sorted set per scope, member = request id. A SIGKILLed instance's in-flight slots are reclaimed by an eviction backstop after `pointsman.ratelimit.concurrency.max-duration-ms` (default 10 minutes), so they are not leaked forever - but they are held for that long. A slot is fleet headroom, not this instance's: one leaked by any instance consumes that tenant's concurrency everywhere until the eviction backstop reclaims it. Review finding 8.3 closed the four admission paths that could leak one. |
 | Session halt markers | counter endpoint | A halt written by one instance refuses on every instance. |
 | Provider and credential tallies | counter endpoint | Outbound token and request counts per provider and per credential member. |
 | Provider cooldowns | counter endpoint | A 429 seen by one instance cools that provider for all of them. |
@@ -105,9 +105,90 @@ instance. The memo is still consulted first and still wins on the instance that 
 receipt is the fallback for the other N-1. The counter stays, and now reads zero when correlation
 succeeds.
 
+**Circuit breakers** (Resilience4j, in-process). Each instance opens and closes its own breaker for
+a provider, from what its own calls saw.
+
+- **What it costs across instances:** detection is per instance, so the fleet as a whole notices a
+  hard-down provider N times over rather than once. See the failure-detection note below, which is
+  the consequence worth sizing for.
+- **Why it is not shared:** a breaker is a circuit over THIS instance's calls, and the fallback
+  ladder walks rungs against it. Sharing it would let one instance's bad minute close a rung
+  everywhere, including on instances that were succeeding. Redis-backed breaker state is on the
+  roadmap for v0.2, deliberately not in v0.1.
+
+**Single-flight** (`SingleFlight`, in-process). Collapses concurrent identical cache misses so one
+provider call serves them all.
+
+- **What it costs across instances:** "one provider call per identical miss" is one call PER
+  INSTANCE. N instances that all miss the same prompt at the same moment make N calls, not one.
+  For a cache stampede after an invalidation or a cold start, size the worst case as N times the
+  single-instance figure.
+- **Why it is not shared:** a shared lease would put a Redis round trip and a lease timeout in
+  front of every miss, and a lease holder that died mid-call would stall every waiter on every
+  instance until it expired.
+
+**Failure detection: a 429 costs one, a 5xx costs 5N** (finding M-5). This asymmetry is deliberate
+and worth stating plainly. A provider that answers 429 writes a cooldown to the shared store, so
+one instance's rate-limit discovery cools that provider for the whole fleet immediately. A provider
+that answers 5xx feeds the per-instance breaker instead, on purpose, so the ladder's rungs stay
+walkable and one instance's bad minute cannot close a rung everywhere.
+
+The consequence at N instances is that the fleet burns roughly 5N failed requests discovering a
+hard-down provider, where the 429 path costs one, and recovery probes are N-fold and
+unsynchronised. It is self-correcting, it is not a bug, and at one instance the reasoning is simply
+sound. But 5xx detection cost scales linearly with instance count while 429 detection does not, and
+that is a number to know before sizing a fleet.
+
 **Cooldowns during a Redis outage.** `CooldownCache` is shared normally and falls back to a local
 map when the store is unreachable, so cooldowns degrade to per-instance for the duration of an
 outage rather than disappearing.
+
+---
+
+## Scheduled jobs
+
+Every `@Scheduled` method runs on every instance. That is right for three of the five and wrong for
+two, and the difference is whether the job reads its own state or writes shared rows.
+
+**Correctly duplicated, because each instance is refreshing its own copy.** The registry reconciler
+and the control reconciler each compare their OWN in-memory snapshot version against the shared
+version row - an instance that skipped its turn would keep serving stale config, which is the
+opposite of the point. The bandit parameter poll refreshes that instance's own posterior snapshot
+for the same reason.
+
+**Worth knowing about the parameter poll's load.** Each instance polls the learner every
+`pointsman.bandit.params-poll-ms` (10s by default). At twenty instances that is two requests a
+second of pure overhead against a learner that runs a single uvicorn worker by invariant. The
+design is right and the load is real; if you run a large fleet, raise the interval rather than
+adding learner workers, which the learner refuses anyway.
+
+**Held to one instance, because they write shared rows** (multi-instance slice C, finding M-4).
+The nightly retention purge had all N instances starting the same five batched-delete loops at the
+same instant, contending for row locks on `usage_events` and multiplying
+`gateway.retention.purged_rows` by the fleet size until the metric meant nothing. The budget
+rollup had all N doing a DELETE plus batch INSERT of the same rows every sixty seconds, whose
+visible symptom was a recurring warning on N-1 instances. Both converge, so this was contention
+rather than corruption. Both now take a Postgres advisory lock.
+
+- **Why an advisory lock and not a Redis key:** the lock is held by the database SESSION, so an
+  instance that dies mid-job releases it the moment its connection drops. A Redis lock is held by
+  an expiry you have to guess in advance - too short and it lapses while the job still runs, too
+  long and a crash blocks the job for that long, which for a nightly purge can mean skipping a
+  night.
+- **How to tell it is working:** `gateway.scheduled_job.skipped{job,reason="held-elsewhere"}`
+  rises by roughly (N-1) per run. A flat counter with no runs at all is a broken scheduler, not a
+  working lock. Losing instances log nothing at INFO, deliberately: a nightly line on N-1
+  instances is noise that teaches operators to filter the message that matters.
+- **On a single instance nothing changes.** With no other holder the lock is always granted, and
+  on a non-Postgres engine the job runs unguarded.
+
+**Cold-start writers** (finding M-6). Three things write on first boot against an empty database.
+The bootstrap admin seeder always re-checked existence immediately before saving. The seed-file
+importer did not, so N instances starting against a fresh registry all imported; it now runs under
+the same lock and re-checks inside it. The pepper fingerprint guard wrote at primary key 1 with
+last-write-wins, which left it fully effective on an established database and blind on an empty
+one - the exact window in which a fleet is most likely to be started with mismatched peppers. The
+first write now wins and every other instance verifies against it.
 
 ---
 
