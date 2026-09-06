@@ -33,6 +33,7 @@ public class PolicyValueSnapshot {
 
     private final AtomicReference<Map<UUID, List<PolicyValue>>> byScope =
             new AtomicReference<>(Map.of());
+    private final Object reloadLock = new Object();
 
     private final PolicyValueRepository repo;
 
@@ -53,14 +54,16 @@ public class PolicyValueSnapshot {
     /** One DB read, one atomic swap - boot, and after each committed policy write. */
     @Transactional(readOnly = true)
     public void reload() {
-        Map<UUID, List<PolicyValue>> fresh = new LinkedHashMap<>();
-        for (PolicyValueEntity entity : repo.findAll()) {
-            PolicyValue value = entity.toDomain();
-            fresh.computeIfAbsent(value.scopeId(), k -> new ArrayList<>()).add(value);
+        synchronized (reloadLock) {   // serialized: a stale read never overtakes a fresh one (slice B)
+            Map<UUID, List<PolicyValue>> fresh = new LinkedHashMap<>();
+            for (PolicyValueEntity entity : repo.findAll()) {
+                PolicyValue value = entity.toDomain();
+                fresh.computeIfAbsent(value.scopeId(), k -> new ArrayList<>()).add(value);
+            }
+            Map<UUID, List<PolicyValue>> immutable = new LinkedHashMap<>();
+            fresh.forEach((scope, values) -> immutable.put(scope, List.copyOf(values)));
+            byScope.set(Map.copyOf(immutable));
         }
-        Map<UUID, List<PolicyValue>> immutable = new LinkedHashMap<>();
-        fresh.forEach((scope, values) -> immutable.put(scope, List.copyOf(values)));
-        byScope.set(Map.copyOf(immutable));
     }
 
     /** Every policy value attached at {@code scopeId}; empty when it holds none. */

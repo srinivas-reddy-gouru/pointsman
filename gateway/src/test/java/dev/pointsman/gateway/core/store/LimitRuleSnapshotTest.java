@@ -79,4 +79,52 @@ class LimitRuleSnapshotTest {
         assertThatCode(snapshot::initialLoad).doesNotThrowAnyException();
         assertThat(snapshot.rulesAt(UUID.randomUUID())).isEmpty();
     }
+
+    /**
+     * Multi-instance slice B, found by its estate. Since M-1 a control write reloads the snapshot
+     * TWICE on the writing instance: synchronously after commit, and again on the pub/sub thread
+     * when its own control.changed message arrives. Two reloads that interleave can publish an
+     * OLDER read over a newer one: the listener's read starts before a later write, the writer's
+     * fresh reload sets, then the stale read finishes and sets last. Under load the window is
+     * seconds, and RulesDecideTest's halt scene admitted a third request because the rule it had
+     * just written was overwritten out of the snapshot by the previous test's message.
+     *
+     * <p>The scene: a reload blocked inside its read holding an OLD result; a fresh reload sets
+     * NEW; the blocked one is released. The snapshot must end on NEW. Without serialized reloads
+     * it ends on OLD.
+     */
+    @Test
+    @DisplayName("a reload that started earlier can never overwrite one that read later")
+    void aStaleReadNeverOvertakesAFreshOne() throws Exception {
+        UUID scope = UUID.randomUUID();
+        LimitRule old = ruleAt(scope, "10");
+        LimitRule fresh = ruleAt(scope, "2");
+        var repo = mock(LimitRuleRepository.class);
+        var insideOldRead = new java.util.concurrent.CountDownLatch(1);
+        var releaseOldRead = new java.util.concurrent.CountDownLatch(1);
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        when(repo.findAll()).thenAnswer(inv -> {
+            if (reads.getAndIncrement() == 0) {
+                insideOldRead.countDown();
+                releaseOldRead.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                return List.of(LimitRuleEntity.fromDomain(old));
+            }
+            return List.of(LimitRuleEntity.fromDomain(fresh));
+        });
+        LimitRuleSnapshot snapshot = new LimitRuleSnapshot(repo);
+
+        Thread stale = new Thread(snapshot::reload, "listener-reload");
+        stale.start();
+        assertThat(insideOldRead.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        Thread writer = new Thread(snapshot::reload, "writer-reload");   // the fresh reload
+        writer.start();
+        Thread.sleep(300);          // the writer either finished (unserialized) or is waiting
+        releaseOldRead.countDown();
+        stale.join(5_000);
+        writer.join(5_000);
+
+        assertThat(snapshot.rulesAt(scope))
+                .as("the snapshot after both reloads settled")
+                .containsExactly(fresh);
+    }
 }

@@ -37,6 +37,7 @@ public class LimitRuleSnapshot {
 
     private final AtomicReference<Map<UUID, List<LimitRule>>> byScope =
             new AtomicReference<>(Map.of());
+    private final Object reloadLock = new Object();
 
     private final LimitRuleRepository repo;
 
@@ -59,14 +60,22 @@ public class LimitRuleSnapshot {
      *  stored action is honoured, so a malformed row is back to being the only load hazard.) */
     @Transactional(readOnly = true)
     public void reload() {
-        Map<UUID, List<LimitRule>> fresh = new LinkedHashMap<>();
-        for (LimitRuleEntity entity : repo.findAll()) {
-            LimitRule rule = entity.toDomain();
-            fresh.computeIfAbsent(rule.scopeId(), k -> new ArrayList<>()).add(rule);
+        // SERIALIZED (multi-instance slice B): since M-1 a control write reloads twice on the
+        // writing instance - after commit, and again when its own control.changed message
+        // arrives on the pub/sub thread. Two reloads that interleave can set an OLDER read over
+        // a newer one; holding the lock across read-and-swap means a reload that sets last also
+        // read last. Reloads are rare and small; the lock costs nothing the request path sees
+        // (rulesAt reads the reference without it).
+        synchronized (reloadLock) {
+            Map<UUID, List<LimitRule>> fresh = new LinkedHashMap<>();
+            for (LimitRuleEntity entity : repo.findAll()) {
+                LimitRule rule = entity.toDomain();
+                fresh.computeIfAbsent(rule.scopeId(), k -> new ArrayList<>()).add(rule);
+            }
+            Map<UUID, List<LimitRule>> immutable = new LinkedHashMap<>();
+            fresh.forEach((scope, rules) -> immutable.put(scope, List.copyOf(rules)));
+            byScope.set(Map.copyOf(immutable));
         }
-        Map<UUID, List<LimitRule>> immutable = new LinkedHashMap<>();
-        fresh.forEach((scope, rules) -> immutable.put(scope, List.copyOf(rules)));
-        byScope.set(Map.copyOf(immutable));
     }
 
     /** Every rule attached at {@code scopeId}; empty when it holds none. The resolver's source. */
