@@ -95,11 +95,30 @@ public class BudgetRollupService {
     @Scheduled(fixedDelayString = "${pointsman.rollup.interval-ms:60000}",
                initialDelayString = "${pointsman.rollup.interval-ms:60000}")
     public void scheduledRebuild() {
-        try {
-            rebuild(Instant.now());
-        } catch (RuntimeException e) {
-            log.warn("Budget rollup rebuild failed (display-only; next tick retries): {}", e.toString());
+        // M-4: ONE instance rebuilds. All N used to DELETE and batch-INSERT the same composite-PK
+        // rows every sixty seconds - convergent, but with real lock contention and a live risk of
+        // unique-violation and deadlock turbulence whose visible symptom was this method's own
+        // warning recurring on N-1 instances. A losing instance counts and says nothing.
+        Runnable body = () -> {
+            try {
+                rebuild(Instant.now());
+            } catch (RuntimeException e) {
+                log.warn("Budget rollup rebuild failed (display-only; next tick retries): {}", e.toString());
+            }
+        };
+        if (jobLock == null) {
+            body.run();   // hand-built fixtures: no lock, single instance
+            return;
         }
+        jobLock.runExclusively("budget-rollup", body);
+    }
+
+    /** M-4's lock; setter-injected so the hand-built fixtures keep their constructor. */
+    private volatile dev.pointsman.gateway.config.SharedJobLock jobLock;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setJobLock(dev.pointsman.gateway.config.SharedJobLock jobLock) {
+        this.jobLock = jobLock;
     }
 
     /** One aggregation record from {@link #AGGREGATE_SQL}. */

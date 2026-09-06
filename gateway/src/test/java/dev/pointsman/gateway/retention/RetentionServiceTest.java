@@ -472,4 +472,101 @@ class RetentionServiceTest {
         assertThat(svc.purge(now).guardrailEvents()).isEqualTo(2);
         assertThat(svc.purge(now).guardrailEvents()).isEqualTo(0);
     }
+
+    // ---- M-4: one instance runs the shared-resource jobs ---------------------------------
+
+    @Autowired javax.sql.DataSource dataSource;
+
+    /**
+     * Multi-instance slice C, finding M-4. All N instances began the nightly purge at the same
+     * instant: five batched-delete loops each, contending for row locks on usage_events, and a
+     * gateway.retention.purged_rows multiplied by the fleet size. The lock makes one instance run
+     * and the others count.
+     */
+    @Test
+    void onlyOneInstanceRunsAJobThatWritesSharedRows() throws Exception {
+        // The lock's own name, not "retention-purge": this context holds a live RetentionService
+        // whose scheduled method takes the production name, and a scene that raced it would be
+        // proving the scheduler rather than the lock.
+        String job = "slice-c-scene-" + UUID.randomUUID();
+        var metersA = new SimpleMeterRegistry();
+        var metersB = new SimpleMeterRegistry();
+        var lockA = new dev.pointsman.gateway.config.SharedJobLock(dataSource, metersA);
+        var lockB = new dev.pointsman.gateway.config.SharedJobLock(dataSource, metersB);
+        var inside = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var ranOnA = new java.util.concurrent.atomic.AtomicBoolean(false);
+        var ranOnB = new java.util.concurrent.atomic.AtomicBoolean(false);
+
+        Thread a = new Thread(() -> lockA.runExclusively(job, () -> {
+            ranOnA.set(true);
+            inside.countDown();
+            try {
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }), "instance-a");
+        a.start();
+        assertThat(inside.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+
+        assertThat(lockB.runExclusively(job, () -> ranOnB.set(true)))
+                .as("instance B while A holds it").isFalse();
+        assertThat(ranOnB).isFalse();
+        assertThat(metersB.counter("gateway.scheduled_job.skipped",
+                        "job", job, "reason", "held-elsewhere").count())
+                .as("the skip is counted, because a silent skip cannot be told from a dead scheduler")
+                .isEqualTo(1.0);
+        assertThat(metersB.counter("gateway.scheduled_job.skipped",
+                        "job", job, "reason", "no-connection").count())
+                .as("and a database problem is a different series, never confused with a working lock")
+                .isEqualTo(0.0);
+
+        release.countDown();
+        a.join(5_000);
+        assertThat(ranOnA).isTrue();
+
+        // and the lock is not sticky: once A is done, B runs
+        assertThat(lockB.runExclusively(job, () -> ranOnB.set(true))).isTrue();
+        assertThat(ranOnB).isTrue();
+    }
+
+    /**
+     * THE PROPERTY THAT CHOSE POSTGRES OVER REDIS. A Redis lock is held by an expiry guessed in
+     * advance; this one is held by the SESSION. An instance that dies mid-job does not leave the
+     * lock stuck for a guessed duration - the connection drops, Postgres reaps the backend, and the
+     * next instance takes it immediately. Simulated by closing the holder's connection without
+     * unlocking, which is exactly what a killed instance does.
+     */
+    @Test
+    void aLockDiesWithTheInstanceHoldingIt() throws Exception {
+        String job = "slice-c-death-" + UUID.randomUUID();
+        long key = dev.pointsman.gateway.config.SharedJobLock.lockKey(job);
+        var meters = new SimpleMeterRegistry();
+        var lock = new dev.pointsman.gateway.config.SharedJobLock(dataSource, meters);
+
+        java.sql.Connection dying = dataSource.getConnection();
+        try (var ps = dying.prepareStatement("select pg_try_advisory_lock(?)")) {
+            ps.setLong(1, key);
+            try (var rs = ps.executeQuery()) {
+                assertThat(rs.next() && rs.getBoolean(1)).as("the doomed instance holds it").isTrue();
+            }
+        }
+        assertThat(lock.runExclusively(job, () -> { }))
+                .as("nobody else can run while it lives").isFalse();
+
+        dying.close();   // the instance dies: no unlock, just a dropped session
+
+        long deadline = System.currentTimeMillis() + 5_000;
+        boolean acquired = false;
+        while (!acquired && System.currentTimeMillis() < deadline) {
+            acquired = lock.runExclusively(job, () -> { });
+            if (!acquired) {
+                Thread.sleep(50);
+            }
+        }
+        assertThat(acquired)
+                .as("released by the death itself - no expiry to guess, no window with two holders")
+                .isTrue();
+    }
 }
