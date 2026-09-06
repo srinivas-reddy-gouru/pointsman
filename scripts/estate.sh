@@ -40,6 +40,16 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 LOGDIR="${ESTATE_LOG_DIR:-${TMPDIR:-/tmp}}"
 LOG="$LOGDIR/pointsman-estate-$STAMP.log"
 ISO="$LOGDIR/pointsman-estate-$STAMP.isolation.log"
+# The surefire fork's GC log, beside the estate log and named for the same run (slice B).
+# Why it exists: two clean-host estates in a row spent nearly all their wall time inside ONE
+# context boot - 8845 s, then 10184 s, always the 134th boot of the single reused fork, on an
+# idle host with nothing waiting on a container. That is the heap-edge signature the 2026-09-03
+# blindness audit saw at boot 135, and nothing could prove it because the fork ran without a GC
+# log. -Xlog:gc is the summary line per collection, not the per-region detail: kilobytes over a
+# full estate, no measurable slowdown, and enough to say whether the fork was collecting. (The
+# output-option field is deliberately absent: surefire mis-parses a fourth field, and the default
+# 20 MB rotation is far above what a summary log reaches.)
+GCLOG="$LOGDIR/pointsman-estate-$STAMP.gc.log"
 
 load() { sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1}'; }
 say() { echo "$@"; echo "$@" >> "$LOG"; }
@@ -53,10 +63,20 @@ fi
 
 LOAD_BEFORE="$(load)"
 say "ESTATE: expected $EXPECTED, load $LOAD_BEFORE, log $LOG"
-./mvnw clean test -Destate.expected-tests="$EXPECTED" > "$LOG" 2>&1
+say "ESTATE: fork gc log $GCLOG"
+./mvnw clean test -Destate.expected-tests="$EXPECTED" \
+  -Dsurefire.extraJvmArgs="-Xlog:gc:file=$GCLOG:time,uptime" > "$LOG" 2>&1
 RC=$?
 LOAD_AFTER="$(load)"
 SUMMARY="$(grep -E 'Tests run: [0-9]+, Failures: [0-9]+, Errors: [0-9]+, Skipped: [0-9]+$' "$LOG" | tail -1 | sed 's/^\[[A-Z]*\] //')"
+
+# The fork's collection record, in one line the transcript can act on: a slow estate whose fork
+# spent its time collecting reads differently from one that spent it waiting.
+if [ -s "$GCLOG" ]; then
+  GCLINES="$(wc -l < "$GCLOG" | tr -d ' ')"
+  GCPAUSE="$(awk -F'[ m]' '/Pause/ {for (i=NF; i>0; i--) if ($i ~ /^[0-9.]+$/) {t+=$i; break}} END {printf "%.1f", t/1000}' "$GCLOG")"
+  say "ESTATE GC: $GCLINES collections, ${GCPAUSE}s total pause, $GCLOG"
+fi
 
 if [ "$RC" -eq 0 ]; then
   say "ESTATE GREEN: $SUMMARY (load $LOAD_BEFORE -> $LOAD_AFTER)"
