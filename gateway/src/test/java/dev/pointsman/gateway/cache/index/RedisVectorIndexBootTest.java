@@ -27,6 +27,16 @@ class RedisVectorIndexBootTest {
         when(commands.ftCreate(anyString(), any(), anyList())).thenThrow(onCreate);
         CacheRedisConnection holder = mock(CacheRedisConnection.class);
         when(holder.sync()).thenReturn(commands);
+        // The index creation runs through runBootstrap (its own cold-path budget), so the fixture
+        // has to RUN the work rather than let a mock return null: without this the ftCreate never
+        // fires and every assertion here passes vacuously, which is how a mocked seam turns three
+        // degradation pins into three tests of nothing.
+        when(holder.runBootstrap(any())).thenAnswer(invocation -> {
+            java.util.function.Function<RedisCommands<String, byte[]>, Object> work =
+                    invocation.getArgument(0);
+            return work.apply(commands);
+        });
+        when(holder.bootstrapTimeout()).thenReturn(java.time.Duration.ofSeconds(5));
         return holder;
     }
 
