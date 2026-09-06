@@ -587,7 +587,7 @@ public class ChatCompletionsController {
                     auditLogger.logResponse(req, full, 0);
                     reportAttemptFailures(routing);       // hops that failed before the serving arm
                     reportReward(routing.get(), full, wasCacheHit(servletResponse), bundle);
-                    decorateServe(servletResponse, routing, snapshot, full.model(), full, outcome);
+                    decorateServe(servletResponse, routing, snapshot, full.model(), full, outcome, bundle);
                     // GR-2: buffered replay knows BOTH stages before the first byte — the header covers
                     // input AND output outcomes (the pin the live stream can't match).
                     emitGuardrailDisclosure(servletResponse, gOutcome);
@@ -638,7 +638,7 @@ public class ChatCompletionsController {
             auditLogger.logResponse(req, response, elapsed);
             reportAttemptFailures(routing);       // hops that failed before the serving arm
             reportReward(routing.get(), response, wasCacheHit(servletResponse), bundle);
-            decorateServe(servletResponse, routing, snapshot, response.model(), response, outcome);
+            decorateServe(servletResponse, routing, snapshot, response.model(), response, outcome, bundle);
             boolean hit = wasCacheHit(servletResponse);       // a cache hit drew no provider tokens/cost
             BigDecimal cost = hit ? BigDecimal.ZERO : costOf(response);   // computed ONCE — counter = ledger = trace
             tagServing(tracing.currentSpan(), hit ? null : routing.get(), cost);
@@ -862,14 +862,14 @@ public class ChatCompletionsController {
      */
     private void decorateServe(jakarta.servlet.http.HttpServletResponse resp,
                                RoutingOutcome.Capture routing, RegistrySnapshot snapshot,
-                               String servedModel, ResolutionOutcome outcome) {
-        decorateServe(resp, routing, snapshot, servedModel, null, outcome);
+                               String servedModel, ResolutionOutcome outcome, IdentityBundle bundle) {
+        decorateServe(resp, routing, snapshot, servedModel, null, outcome, bundle);
     }
 
     private void decorateServe(jakarta.servlet.http.HttpServletResponse resp,
                                RoutingOutcome.Capture routing, RegistrySnapshot snapshot,
                                String servedModel, ChatCompletionResponse response,
-                               ResolutionOutcome outcome) {
+                               ResolutionOutcome outcome, IdentityBundle bundle) {
         // Aliasing disclosure (ruled header-not-body): the provider's OWN model claim, from ITS
         // response, on every provider-served sync response - ALWAYS present when known, even
         // when identical to the request, because absence is ambiguous (older gateway, cache
@@ -893,6 +893,16 @@ public class ChatCompletionsController {
         // same condition as the reward path itself.
         if (served != null && served.decisionId() != null) {
             resp.setHeader("X-Decision-Id", served.decisionId());
+            // M-2, the multi-instance half of the same surface: the id alone only correlates on the
+            // instance that decided, because the memo behind it is in-process - behind a balancer a
+            // rating reaches that instance with probability 1/N and was otherwise dropped. The
+            // receipt is the same decision, SIGNED (never encrypted), so any instance can attribute
+            // the rating without shared state. Written HERE, where the served arm is already final
+            // on both paths, so a rating can never reward the arm that was merely picked (8.2).
+            if (rewardReporter != null && bundle != null) {
+                rewardReporter.sealDecision(served, bundle.keyId())
+                        .ifPresent(receipt -> resp.setHeader("X-Decision-Receipt", receipt));
+            }
         }
         dev.pointsman.gateway.routing.FallbackLadder.LadderState ladder =
                 routing == null ? null : routing.ladder();
@@ -1481,7 +1491,7 @@ public class ChatCompletionsController {
                                             : request.model();
                                     decorateServe(servletResponse, routing,
                                             pipeline == null ? null : pipeline.snapshot(), servedModel,
-                                            pipeline == null ? null : pipeline.outcome());
+                                            pipeline == null ? null : pipeline.outcome(), bundle);
                                     // TTFT, measured at the first chunk EMITTED TO THE CLIENT (this seam,
                                     // not the provider's) — seconds, under the SemConv v1.37 name (O-2:
                                     // gen_ai.server.time_to_first_token; the old response.time_to_first_chunk

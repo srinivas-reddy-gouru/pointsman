@@ -78,6 +78,23 @@ header, which is the same condition the reward endpoint itself applies.
 So the rule for a client is: **if the header is absent, there is nothing to rate**, and that is a
 statement about the routing strategy rather than about whether routing happened.
 
+**`X-Decision-Receipt` - the same decision, signed, alongside every `X-Decision-Id`.** Send either
+one back as `decision_id` when you rate an answer. They differ only in where the rating can land.
+The bare id correlates through an in-process memo held by the instance that made the decision, so
+behind a load balancer it only works if your rating happens to return to that instance - at ten
+instances, one time in ten. The receipt carries the facts with it, so any instance can attribute
+the rating without shared state, which is what makes ratings usable on more than one gateway.
+Prefer the receipt; the bare id keeps working.
+
+The receipt is **signed, not encrypted**. Anyone holding it can decode it and read the sampling
+key, the served arm, the routing provenance and the trace ids - all of which the response's own
+headers already disclose. What the signature buys is that it cannot be altered or used by another
+key: the API key that made the decision is bound into the signature rather than written into the
+receipt, so a receipt only ever rewards the decision it was issued for, and only for the caller who
+made it. A receipt is refused once it is older than the decision memory's window
+(`pointsman.bandit.decision-memory-ttl-min`, fifteen minutes by default), the same age the bare id
+would have expired at.
+
 - `X-Degraded` - only when a limit rule substituted a cheaper model, formatted `<from>-><to>`.
 - `X-Guardrail-Result` - only when a guardrail rule acted.
 - `X-Served-Provider` - who answered. Present whenever a provider answered, including at the first
