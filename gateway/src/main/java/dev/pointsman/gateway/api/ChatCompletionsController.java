@@ -141,6 +141,11 @@ public class ChatCompletionsController {
     private final dev.pointsman.gateway.ratelimit.AffordabilityFilter affordabilityFilter;
     private final ObjectProvider<dev.pointsman.gateway.ratelimit.BudgetOracle> budgetOracle;
     private final ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> redisExecutor;   // gate presence = Redis on
+    /** The outbound tally the per-provider and per-credential TPM ceilings are measured against.
+     *  The SYNC path records inside the router's attempt, where the usage is already in hand; a
+     *  stream's usage does not exist until this controller's completion, so the streaming half
+     *  records there - the same split B-3 already makes for the budget reconcile. */
+    private final dev.pointsman.gateway.routing.ProviderHealthRegistry healthRegistry;
 
     public ChatCompletionsController(ModelRouter router,
                                      dev.pointsman.gateway.exception.ProviderExceptionMapper exceptionMapper,
@@ -168,6 +173,7 @@ public class ChatCompletionsController {
                                      dev.pointsman.gateway.ratelimit.AffordabilityFilter affordabilityFilter,
                                      ObjectProvider<dev.pointsman.gateway.ratelimit.BudgetOracle> budgetOracle,
                                      ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> redisExecutor,
+                                     dev.pointsman.gateway.routing.ProviderHealthRegistry healthRegistry,
                                      // No literal default in these two placeholders on purpose:
                                      // the shipped default lives once, on the enum, and a blank
                                      // or absent property parses to it (Phase 1, one truth).
@@ -202,6 +208,7 @@ public class ChatCompletionsController {
         this.affordabilityFilter   = affordabilityFilter;
         this.budgetOracle          = budgetOracle;
         this.redisExecutor         = redisExecutor;
+        this.healthRegistry        = healthRegistry;
         this.globalUnknownModel    = ResolutionPolicy.UnknownModel.parse(unknownModel,
                 ResolutionPolicy.UnknownModel.DEFAULT);
         this.globalOnDenied        = ResolutionPolicy.OnDenied.parse(onDenied,
@@ -1032,6 +1039,60 @@ public class ChatCompletionsController {
     }
 
 
+    /**
+     * The streaming half of the outbound tally (the sync half is in {@code ModelRouter}'s attempt,
+     * beside the provider call). Two sites, and they are not arbitrary: the sync path has the usage
+     * the instant the call returns, while a stream's usage does not exist until this completion, so
+     * this is the same seam B-3 already uses to defer the serving attempt's budget reconcile. If
+     * either site moves, the other is its twin.
+     *
+     * <p>BOTH KEYS, always. The tally is written under the provider name AND the credential member
+     * id because they are two different facts: the provider total is what {@code isAvailable} and
+     * the usage strategy read, and the member tally is what a key's own ceiling is measured
+     * against. Recording only the provider here would leave every per-member ceiling as blind to
+     * streams as the whole thing used to be.
+     *
+     * <p>A FAILED OR ABORTED STREAM STILL PAID. {@code doFinally} fires on error and cancel as well
+     * as completion, and a stream that delivered two hundred tokens before it broke consumed two
+     * hundred tokens of the vendor's quota. When the provider sent no usage block - which is the
+     * usual case on an abort - this falls back to the same estimate the budget reconcile directly
+     * above it uses, so a truncated stream is never free here either. A stream that produced
+     * nothing at all records nothing: no bytes crossed, and the ladder's pre-first-byte path
+     * already accounted for the attempt.
+     *
+     * <p>A cache hit never reaches this method: the replay path returns from
+     * {@code streamReplayer.replay} without building this emitter, and a served hit consumes no
+     * vendor quota, so there is nothing to tally.
+     */
+    void recordOutboundForStream(RoutingOutcome.Capture routing,
+                                         ChatCompletionResponse assembled,
+                                         ChatCompletionRequest request,
+                                         dev.pointsman.gateway.streaming.StreamAccumulator accumulator) {
+        RoutingOutcome served = routing == null ? null : routing.get();
+        if (served == null || served.armId() == null) {
+            return;   // nothing served: no vendor call to attribute
+        }
+        int promptTokens;
+        int completionTokens;
+        if (assembled != null && assembled.usage() != null) {
+            promptTokens = assembled.usage().promptTokens();
+            completionTokens = assembled.usage().completionTokens();
+        } else if (accumulator.hasContent()) {
+            // The abort case, charged the way the budget charges it: chars/4 rather than free.
+            promptTokens = (int) tokenEstimator.promptEstimate(request);
+            completionTokens = (int) accumulator.estimatedCompletionTokens();
+        } else {
+            return;   // no chunks and no usage: nothing crossed the wire
+        }
+        // The arm is "provider:model"; the tally wants the provider. Read off the CAPTURE, which
+        // carries the arm that actually served after any pre-first-byte hop (8.2), never the pick.
+        int cut = served.armId().indexOf(':');
+        String providerName = cut > 0 ? served.armId().substring(0, cut) : served.armId();
+        java.util.UUID member = routing.servedProviderCredential();
+        healthRegistry.recordOutbound(providerName, member == null ? null : member.toString(),
+                promptTokens, completionTokens);
+    }
+
     /** Reconcile the rule counters to the response's real usage, release the concurrency slot, and write
      *  the durable usage row. Used on the synchronous exits (sync + replays); the
      *  streaming path uses {@code doFinally}. {@code outcome} (nullable — cache hits made no routing
@@ -1476,6 +1537,17 @@ public class ChatCompletionsController {
                                 System.currentTimeMillis() - receiptMs,     // durable ledger write (async)
                                 routing.servedProviderCredential());        // Arc G: the key that paid
                     }
+                    // The outbound tally, the FOURTH consumer of this completion and the one nothing
+                    // ever wired. Only the synchronous attempt recorded to the health registry, so
+                    // every per-provider and per-credential TPM ceiling counted synchronous traffic
+                    // only - and on a deployment where most chat traffic streams, those ceilings saw
+                    // a fraction of reality and would let the fleet run past a vendor quota. Same
+                    // class as the in-memory tallies the multi-instance work fixed: a control that
+                    // accepts a number, reports it, and enforces something else. Arc G's per-member
+                    // ceilings and the rate-limit-aware strategy's headroom correction both read
+                    // this, so a half-blind tally made both wrong in the same direction.
+                    recordOutboundForStream(routing, assembled, request, accumulator);
+                    
                 })
                 .subscribe(
                         chunk -> {

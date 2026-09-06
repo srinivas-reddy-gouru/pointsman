@@ -388,6 +388,13 @@ public class ModelRouter {
                         // The provider total is what isAvailable and the usage strategy read; the
                         // member tally is what that key's own ceiling is measured against, and
                         // without this write the ceiling would never bind.
+                        //
+                        // THE STREAMING TWIN is ChatCompletionsController.recordOutboundForStream,
+                        // and it has to be there: a stream's usage does not exist until the
+                        // completion, which is the same reason B-3 defers the serving attempt's
+                        // budget reconcile to the controller. Until that twin was written this was
+                        // the ONLY writer, so every TPM ceiling counted synchronous traffic alone.
+                        // If either site moves, move the other.
                         healthRegistry.recordOutbound(candidate.providerName(),
                                 ProviderCredentialPool.tallyKey(selectedCredential(candidate)),
                                 response.usage().promptTokens(), response.usage().completionTokens());
