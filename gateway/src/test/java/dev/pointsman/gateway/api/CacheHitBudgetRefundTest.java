@@ -163,4 +163,43 @@ class CacheHitBudgetRefundTest {
             Thread.sleep(50);
         }
     }
+
+    // ---- M-7: the anti-poisoning bound is fleet-wide ------------------------------------
+
+    @org.springframework.beans.factory.annotation.Autowired
+    dev.pointsman.gateway.ratelimit.RateLimitStrategyRegistry limitStrategies;
+
+    /**
+     * Multi-instance slice C, finding M-7. The feedback limiter's javadoc calls its default the
+     * anti-poisoning floor, "so raising it is a deliberate operator act" - and running ten
+     * instances raised it tenfold with no act at all, because the window was a per-JVM Caffeine
+     * cache. The pairing with M-2 was perverse: a legitimate rating had a 1/N chance of being
+     * counted while an attacker spraying the fleet got N times the budget.
+     *
+     * <p>Two controllers over ONE Redis are two instances. Five ratings spread across both must
+     * exhaust the budget for that key, and the sixth must be refused whichever instance takes it.
+     * Per-JVM, each would have allowed five of its own.
+     */
+    @Test
+    void theFeedbackLimitIsSharedAcrossInstances() {
+        var instanceA = new FeedbackController(java.util.Optional.empty(), limitStrategies,
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry(), 5, 60);
+        var instanceB = new FeedbackController(java.util.Optional.empty(), limitStrategies,
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry(), 5, 60);
+        UUID sprayer = UUID.randomUUID();
+
+        assertThat(instanceA.tryAcquire(sprayer)).isTrue();
+        assertThat(instanceB.tryAcquire(sprayer)).isTrue();
+        assertThat(instanceA.tryAcquire(sprayer)).isTrue();
+        assertThat(instanceB.tryAcquire(sprayer)).isTrue();
+        assertThat(instanceA.tryAcquire(sprayer)).isTrue();
+
+        assertThat(instanceB.tryAcquire(sprayer))
+                .as("the sixth rating for this key, on either instance, is over the shared budget")
+                .isFalse();
+        assertThat(instanceA.tryAcquire(sprayer)).isFalse();
+
+        // a different key is untouched: the bound is per key, not global
+        assertThat(instanceA.tryAcquire(UUID.randomUUID())).isTrue();
+    }
 }

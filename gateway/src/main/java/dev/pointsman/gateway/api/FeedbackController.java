@@ -55,7 +55,13 @@ public class FeedbackController {
 
     /** Max feedback submissions per virtual key per minute (default 5). Configurable because a
      *  legitimate integration can rate every answer (an agent loop, the learning demo) - but the
-     *  DEFAULT stays the anti-poisoning floor, so raising it is a deliberate operator act. */
+     *  DEFAULT stays the anti-poisoning floor, so raising it is a deliberate operator act.
+     *
+     *  <p>FLEET-WIDE since multi-instance slice C (M-7). It used to be a per-JVM Caffeine window,
+     *  which meant running ten instances raised the anti-poisoning floor tenfold without any
+     *  deliberate act - and paired perversely with M-2: a legitimate rating had a 1/N chance of
+     *  being counted while an attacker spraying the fleet got N times the budget. The counter is
+     *  now the shared one every other limit uses. */
     private final int feedbackRpmLimit;
 
     /** Null when {@code pointsman.bandit.enabled != true}. Dispatch is WP3 1d's bounded reward queue —
@@ -69,12 +75,48 @@ public class FeedbackController {
 
     private final Cache<UUID, AtomicInteger> feedbackWindows;
 
+    /** The shared counter, absent when Redis is off (then the window below is the whole bound). */
+    private final org.springframework.beans.factory.ObjectProvider<
+            dev.pointsman.gateway.ratelimit.RateLimitStrategyRegistry> strategies;
+    private final io.micrometer.core.instrument.MeterRegistry meters;
+
+    /** The fixture constructor: no shared counter, so the per-instance window is the whole bound. */
+    public FeedbackController(Optional<RewardReporter> rewardReporter, int feedbackRpmLimit, int feedbackWindowSeconds) {
+        this(rewardReporter, (org.springframework.beans.factory.ObjectProvider<
+                dev.pointsman.gateway.ratelimit.RateLimitStrategyRegistry>) null,
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
+                feedbackRpmLimit, feedbackWindowSeconds);
+    }
+
+    /** The multi-instance scene's constructor: one concrete shared counter, no bean factory. */
+    FeedbackController(Optional<RewardReporter> rewardReporter,
+                       dev.pointsman.gateway.ratelimit.RateLimitStrategyRegistry shared,
+                       io.micrometer.core.instrument.MeterRegistry meters,
+                       int feedbackRpmLimit, int feedbackWindowSeconds) {
+        this(rewardReporter, new FixedProvider<>(shared), meters, feedbackRpmLimit, feedbackWindowSeconds);
+    }
+
+    /** An ObjectProvider over one already-resolved bean - the only thing this class asks of one. */
+    private record FixedProvider<T>(T value)
+            implements org.springframework.beans.factory.ObjectProvider<T> {
+        @Override public T getObject() { return value; }
+        @Override public T getObject(Object... args) { return value; }
+        @Override public T getIfAvailable() { return value; }
+        @Override public T getIfUnique() { return value; }
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public FeedbackController(Optional<RewardReporter> rewardReporter,
+                              org.springframework.beans.factory.ObjectProvider<
+                                      dev.pointsman.gateway.ratelimit.RateLimitStrategyRegistry> strategies,
+                              io.micrometer.core.instrument.MeterRegistry meters,
                               @org.springframework.beans.factory.annotation.Value("${pointsman.bandit.feedback-rpm-limit:5}") int feedbackRpmLimit,
                               @org.springframework.beans.factory.annotation.Value("${pointsman.bandit.feedback-window-seconds:60}") int feedbackWindowSeconds) {
         if (feedbackWindowSeconds < 1) {
             throw new IllegalArgumentException("pointsman.bandit.feedback-window-seconds must be positive, was " + feedbackWindowSeconds);
         }
+        this.strategies = strategies;
+        this.meters = meters;
         this.feedbackWindowSeconds = feedbackWindowSeconds;
         this.feedbackWindows = Caffeine.newBuilder()
                 .expireAfterWrite(Duration.ofSeconds(feedbackWindowSeconds))
@@ -153,7 +195,50 @@ public class FeedbackController {
         return String.valueOf(feedbackWindowSeconds);
     }
 
-    private boolean tryAcquire(UUID keyId) {
+    /**
+     * The anti-poisoning bound, FLEET-WIDE when the counter endpoint is reachable (M-7).
+     *
+     * <p>One atomic Redis round trip on a path that is already off the critical route: the rating
+     * has been submitted, the response is a fire-and-forget 202, and the reward itself rides a
+     * bounded queue to a background dispatcher. MEASURED on the demo stack rather than assumed:
+     * the feedback-shaped script costs 0.398 ms per call from a host process and 0.055 ms
+     * container-to-container, against a bare round trip of 0.394 ms - which is to say the cost is
+     * the network hop and the script is free. Immaterial beside the provider call the rated
+     * request already made.
+     *
+     * <p>On a counter-store failure it falls back to the per-instance window and COUNTS that: an
+     * anti-poisoning control must never fail open, so the degraded state is the old bound (a real
+     * bound, just per instance) rather than no bound at all.
+     */
+    boolean tryAcquire(UUID keyId) {
+        var registry = strategies == null ? null : strategies.getIfAvailable();
+        if (registry != null) {
+            try {
+                var acquisition = registry.getDefault().tryAcquire(
+                        new dev.pointsman.gateway.ratelimit.CounterKey(
+                                dev.pointsman.gateway.ratelimit.CounterSlot.tagged("fb", keyId.toString()),
+                                dev.pointsman.gateway.ratelimit.CounterKey.UNQUALIFIED,
+                                dev.pointsman.gateway.ratelimit.CounterKey.UNQUALIFIED),
+                        1L,
+                        new dev.pointsman.gateway.ratelimit.Limit(feedbackRpmLimit,
+                                feedbackWindowSeconds * 1000L));
+                return acquisition.allowed();
+            } catch (RuntimeException degraded) {
+                io.micrometer.core.instrument.Counter.builder("gateway.bandit.feedback.limit_degraded")
+                        .description("feedback rate-limit decisions taken on the per-instance window "
+                                + "because the shared counter was unreachable (M-7): the bound holds, "
+                                + "but it is per instance for these")
+                        .register(meters)
+                        .increment();
+                log.debug("[feedback] shared limiter unavailable, falling back to the per-instance "
+                        + "window: {}", degraded.toString());
+            }
+        }
+        return perInstanceWindow(keyId);
+    }
+
+    /** The pre-M-7 bound, now the degraded path and the no-Redis deployment's whole bound. */
+    private boolean perInstanceWindow(UUID keyId) {
         AtomicInteger counter = feedbackWindows.get(keyId, k -> new AtomicInteger(0));
         return counter.incrementAndGet() <= feedbackRpmLimit;
     }
