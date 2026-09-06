@@ -201,12 +201,14 @@ public class RedisVectorIndex implements VectorIndex {
                             .dimensions(DIM)
                             .distanceMetric(VectorFieldArgs.DistanceMetric.COSINE)
                             .build());
-            cmd().ftCreate(INDEX,
+            // The bootstrap budget, not the request-path one: this is a one-time index creation on
+            // a JIT-cold JVM, and 50ms is the number for a lookup that must not delay a request.
+            redis.runBootstrap(cmd -> cmd.ftCreate(INDEX,
                     CreateArgs.<String, byte[]>builder()
                             .on(CreateArgs.TargetType.HASH)
                             .withPrefix(PREFIX)
                             .build(),
-                    schema);
+                    schema));
             log.info("Created RediSearch index {} (prefix={}, dim={})", INDEX, PREFIX, DIM);
         } catch (RedisCommandExecutionException e) {
             String msg = e.getMessage() == null ? "" : e.getMessage().toLowerCase();
@@ -222,12 +224,24 @@ public class RedisVectorIndex implements VectorIndex {
             } else {
                 throw e;
             }
-        } catch (RedisConnectionException | io.lettuce.core.RedisCommandTimeoutException e) {
+        } catch (RedisConnectionException e) {
             // Invariant: the cache must never break gateway availability. If Redis is unreachable at
             // startup, do NOT fail bean creation — start degraded. Every L2 op then fails open
             // (CacheService swallows the connection error → miss/no-op) until Redis returns.
             log.warn("Redis unreachable at startup — L2 semantic cache degraded to fail-open "
                     + "(index will be created on a later boot once Redis is reachable): {}", e.toString());
+        } catch (io.lettuce.core.RedisCommandTimeoutException e) {
+            // SAY WHAT HAPPENED, NOT WHAT IT MIGHT MEAN. This class knows one thing: its own call
+            // did not answer in time. It does NOT know Redis is unreachable, and it does NOT know
+            // L2 is degraded - the index may well already exist, in which case every lookup after
+            // this works normally. Claiming both was wrong in both directions twice on an idle
+            // host, and an operator who acts on a false "unreachable" wastes the incident.
+            log.warn("RediSearch index bootstrap timed out after {} - the index was NOT created on "
+                    + "this boot. If it already exists (the usual case on a restart) L2 is serving "
+                    + "normally and this line needs no action; if it does not, L2 lookups fail open "
+                    + "as misses until a later boot creates it. What is NOT known here: whether "
+                    + "Redis is reachable. Check with a lookup or FT.INFO before treating this as "
+                    + "an outage: {}", redis.bootstrapTimeout(), e.toString());
         } catch (RedisException e) {
             log.warn("RediSearch index bootstrap failed — L2 degraded to fail-open: {}", e.toString());
         }
