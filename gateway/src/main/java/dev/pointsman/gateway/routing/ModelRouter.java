@@ -703,6 +703,10 @@ public class ModelRouter {
                 .doOnSubscribe(s -> {
                     deploymentRegistry.started(attempt.id());
                     startNanos.set(System.nanoTime());
+                    // From here the vendor may be generating, and bills for it whether or not this
+                    // gateway ever sees a token. The reconcile reads this to decide whether an empty
+                    // stream is a refund or a charge.
+                    outcome.providerStreamStarted();
                 })
                 .doOnNext(chunk -> {
                     if (firstChunkEmitted.compareAndSet(false, true)) {

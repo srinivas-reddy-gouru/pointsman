@@ -374,10 +374,22 @@ class SseAbortConcurrencyReleaseTest {
      */
     @Test
     void aStreamThatStopsPartwayStillRecordsWhatItSpent() throws Exception {
-        long before = healthRegistry.getCurrentTpm("openai");
+        // A LARGE prompt, and the baseline read late, both for the same reason: getCurrentTpm sums a
+        // SIXTY-SECOND SLIDING window over a subject every test in this class writes, so a small
+        // contribution measured across a slow test can be swallowed by older buckets ageing out -
+        // this scene once read 125 after a baseline of 127 while recording correctly. A prompt of a
+        // few thousand characters contributes ~1000 tokens, which no expiry in the second between
+        // the two reads can offset. Do not reduce it, and do not move the baseline read earlier.
+        String longPrompt = "abort me ".repeat(450);
+        String body = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\","
+                + "\"content\":\"" + longPrompt + "\"}],\"stream\":true}";
 
-        oneAbortedStream();      // reads the first data chunk, then closes: CANCEL mid-dribble
-        awaitZcardZero(6_000);   // the doFinally has run, which is where the record lives
+        long before;
+        try (Socket socket = openStream(body)) {
+            readUntilFirstDataChunk(socket.getInputStream());   // the stream is live and delivering
+            before = healthRegistry.getCurrentTpm("openai");    // baseline taken HERE, not earlier
+        }   // close mid-dribble: CANCEL, doFinally, the record
+        awaitZcardZero(6_000);
 
         assertThat(awaitTallyAbove("openai", before, 5_000))
                 .as("tokens delivered before the client went away are quota this gateway spent")
@@ -411,7 +423,7 @@ class SseAbortConcurrencyReleaseTest {
                 new dev.pointsman.gateway.api.dto.ChatCompletionRequest("gpt-4o-mini",
                         java.util.List.of(new dev.pointsman.gateway.api.dto.ChatMessage("user", "hi")),
                         null, null, true),
-                new dev.pointsman.gateway.streaming.StreamAccumulator());
+                new dev.pointsman.gateway.streaming.StreamAccumulator(), 0L);
 
         assertThat(healthRegistry.getCurrentTpm("openai"))
                 .as("the provider total")
@@ -434,7 +446,7 @@ class SseAbortConcurrencyReleaseTest {
                 new dev.pointsman.gateway.api.dto.ChatCompletionRequest("claude-haiku-4-5",
                         java.util.List.of(new dev.pointsman.gateway.api.dto.ChatMessage("user", "hi")),
                         null, null, true),
-                new dev.pointsman.gateway.streaming.StreamAccumulator());
+                new dev.pointsman.gateway.streaming.StreamAccumulator(), 0L);
 
         assertThat(healthRegistry.getCurrentTpm("anthropic")).isEqualTo(before);
     }
@@ -454,5 +466,96 @@ class SseAbortConcurrencyReleaseTest {
             seen = healthRegistry.getCurrentTpm(provider);
         }
         return seen;
+    }
+
+    // ---- settlement that cannot happen is not settlement finding zero -----------------------
+
+    @org.springframework.beans.factory.annotation.Autowired
+    dev.pointsman.gateway.tenancy.UsageEventRepository usageEventsRepo;
+
+    /**
+     * The unobservable stream. A provider's stream was subscribed - inference had begun, which is
+     * the point at which vendors charge - and then it broke before a single chunk could be decoded,
+     * so the accumulator holds nothing. Reconciling to zero there refunded the whole reservation
+     * and charged the tenant nothing for a request the vendor billed.
+     *
+     * <p>The assertion is the LEDGER ROW, because that is what an operator can see: the prompt
+     * estimate, marked settlement_unavailable, on a surface the observe page already reads. A
+     * silent charge would be worse than the bug.
+     */
+    @Test
+    void aStreamThatBreaksBeforeAnyChunkIsChargedTheEstimateAndSaysWhy() throws Exception {
+        openAiMock.resetAll();
+        openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(
+                aResponse().withStatus(200)
+                        .withHeader("Content-Type", "text/event-stream")
+                        .withBody("data: {\"id\":\"s1\",\"object\":\"chat.completion.chunk\","
+                                + "\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,"
+                                + "\"delta\":{\"role\":\"assistant\",\"content\":\"Hel\"},"
+                                + "\"finish_reason\":null}]}\n\ndata: nope\n\n")));
+        long rowsBefore = unsettledRows();
+
+        String body = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\","
+                + "\"content\":\"a prompt that was certainly transmitted\"}],\"stream\":true}";
+        try (Socket socket = openStream(body)) {
+            readToEnd(socket.getInputStream());
+        }
+
+        var row = awaitUnsettledRow(rowsBefore, 8_000);
+        assertThat(row).as("a charge for a request with no visible output must be explicable").isNotNull();
+        assertThat(row.getPromptTokens())
+                .as("the prompt was certainly transmitted, so it is charged; the completion is not")
+                .isGreaterThan(0);
+        assertThat(row.getCompletionTokens()).isZero();
+    }
+
+    /**
+     * The other half, and the reason the reconcile needs a signal rather than a guess: a stream that
+     * legitimately produced nothing STILL REFUNDS. Same empty accumulator, different fact - the
+     * provider completed and generated nothing, so there is nothing to charge for. If these two
+     * were treated alike, every clean empty stream would bill a prompt it never spent.
+     */
+    @Test
+    void aStreamThatCleanlyProducedNothingIsStillRefunded() throws Exception {
+        openAiMock.resetAll();
+        openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(
+                aResponse().withStatus(200)
+                        .withHeader("Content-Type", "text/event-stream")
+                        .withBody("data: [DONE]\n\n")));
+        long rowsBefore = unsettledRows();
+
+        String body = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\","
+                + "\"content\":\"produced nothing at all\"}],\"stream\":true}";
+        try (Socket socket = openStream(body)) {
+            readToEnd(socket.getInputStream());
+        }
+        Thread.sleep(1_500);   // long enough for an async row to have landed, had one been written
+
+        assertThat(unsettledRows())
+                .as("a clean empty stream generated nothing, so nothing is charged and nothing is marked")
+                .isEqualTo(rowsBefore);
+    }
+
+    private long unsettledRows() {
+        return usageEventsRepo.findAll().stream()
+                .filter(e -> dev.pointsman.gateway.tenancy.UsageRecorder.SETTLEMENT_UNAVAILABLE
+                        .equals(e.getErrorType()))
+                .count();
+    }
+
+    private dev.pointsman.gateway.tenancy.UsageEvent awaitUnsettledRow(long floor, long timeoutMs)
+            throws Exception {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            var found = usageEventsRepo.findAll().stream()
+                    .filter(e -> dev.pointsman.gateway.tenancy.UsageRecorder.SETTLEMENT_UNAVAILABLE
+                            .equals(e.getErrorType()))
+                    .reduce((a, b) -> b);
+            if (unsettledRows() > floor && found.isPresent()) {
+                return found.get();
+            }
+            Thread.sleep(200);
+        }
+        return null;
     }
 }

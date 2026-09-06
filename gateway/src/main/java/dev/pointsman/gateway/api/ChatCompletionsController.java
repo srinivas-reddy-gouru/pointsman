@@ -1067,7 +1067,8 @@ public class ChatCompletionsController {
     void recordOutboundForStream(RoutingOutcome.Capture routing,
                                          ChatCompletionResponse assembled,
                                          ChatCompletionRequest request,
-                                         dev.pointsman.gateway.streaming.StreamAccumulator accumulator) {
+                                         dev.pointsman.gateway.streaming.StreamAccumulator accumulator,
+                                         long unsettledPromptTokens) {
         RoutingOutcome served = routing == null ? null : routing.get();
         if (served == null || served.armId() == null) {
             return;   // nothing served: no vendor call to attribute
@@ -1081,6 +1082,12 @@ public class ChatCompletionsController {
             // The abort case, charged the way the budget charges it: chars/4 rather than free.
             promptTokens = (int) tokenEstimator.promptEstimate(request);
             completionTokens = (int) accumulator.estimatedCompletionTokens();
+        } else if (unsettledPromptTokens > 0) {
+            // Settlement was impossible and the tenant is being charged the prompt estimate, so the
+            // vendor ceiling must see the same number. Leaving it out here would have re-created
+            // the defect one layer down: the tenant charged for quota the TPM ceiling never counted.
+            promptTokens = (int) unsettledPromptTokens;
+            completionTokens = 0;
         } else {
             return;   // no chunks and no usage: nothing crossed the wire
         }
@@ -1518,7 +1525,33 @@ public class ChatCompletionsController {
                                     ? accumulator.toResponse() : null);
                     BigDecimal cost = costOnComplete.get() != null ? costOnComplete.get() : costOf(assembled);
                     long tokens = actualTokens(assembled);
-                    ruleCount.reconcile(tokens, cost);   // real usage on complete; partial on abort/error
+                    // WHEN SETTLEMENT CANNOT HAPPEN, DO NOT REFUND. An empty stream is two different
+                    // facts wearing the same face. If the provider completed and produced nothing,
+                    // or the ladder never reached a provider at all, nothing was generated and the
+                    // reservation must come back. But if a provider's stream was subscribed and
+                    // then the client went away, or the stream broke before a chunk could be
+                    // decoded, the vendor began inference and bills for it - and reconciling to
+                    // zero there charged the tenant nothing for a request the vendor charged for.
+                    // Settlement finding zero and settlement being impossible are not the same
+                    // outcome, and only the first is a refund. The charge is the PROMPT estimate:
+                    // certainly transmitted, conservative in the tenant's favour, and the same
+                    // number the budget gate below already charges, so the three ledgers agree.
+                    boolean unsettled = assembled == null
+                            && signalType != reactor.core.publisher.SignalType.ON_COMPLETE
+                            && routing.didStartProviderStream();
+                    long unsettledPrompt = unsettled ? tokenEstimator.promptEstimate(request) : 0L;
+                    if (unsettled) {
+                        BigDecimal estimatedCost = costOf(request.model(), unsettledPrompt, 0L);
+                        ruleCount.reconcile(unsettledPrompt, estimatedCost);
+                        usageRecorder.recordUnsettled(bundle, request.model(), (int) unsettledPrompt,
+                                estimatedCost, System.currentTimeMillis() - receiptMs, streamTraceId,
+                                routing.servedProviderCredential());
+                        log.warn("[stream] settlement unavailable for a served request ({}): the "
+                                + "provider was generating and no usage arrived, so the prompt "
+                                + "estimate stands charged rather than refunded", signalType);
+                    } else {
+                        ruleCount.reconcile(tokens, cost);   // real usage on complete; partial on abort/error
+                    }
                     if (slot != null) {
                         slot.release();
                     }
@@ -1546,7 +1579,7 @@ public class ChatCompletionsController {
                     // accepts a number, reports it, and enforces something else. Arc G's per-member
                     // ceilings and the rate-limit-aware strategy's headroom correction both read
                     // this, so a half-blind tally made both wrong in the same direction.
-                    recordOutboundForStream(routing, assembled, request, accumulator);
+                    recordOutboundForStream(routing, assembled, request, accumulator, unsettledPrompt);
                     
                 })
                 .subscribe(
