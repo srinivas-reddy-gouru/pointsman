@@ -71,6 +71,19 @@ public class RegistrySeed {
             CatalogProperties.ModelMetadata meta = catalog.models().get(id);
             PricingProperties.ModelRate rate = pricing.models().get(id);
             String provider = meta != null && meta.provider() != null ? meta.provider() : inferProvider(id);
+            // The seed is the one door the admin validation never sees: params: [embeddings, tools]
+            // would otherwise load carrying both claims. The operator wrote this file and can fix
+            // it, so a half-declared row REFUSES THE BOOT naming the model and both sides -
+            // honest where a silent load would not be. A stored row gets the reader's strip
+            // instead (ModelRegistry), because refusing there would take a running gateway down.
+            java.util.List<String> conflicts = CapabilityVector.parse(capabilitiesOf(meta),
+                    meta != null ? meta.context() : null, null).embeddingsConflicts();
+            if (!conflicts.isEmpty()) {
+                throw new IllegalStateException("routing.yml catalog model '" + id + "' declares "
+                        + "embeddings beside " + conflicts + " - a vector model serves no chat request, "
+                        + "so a chat claim beside it is a half-declared row; drop one side "
+                        + "(params: [embeddings] alone, text modality only)");
+            }
             models.put(id, new RegistrySnapshot.ModelEntry(
                     provider,
                     id,

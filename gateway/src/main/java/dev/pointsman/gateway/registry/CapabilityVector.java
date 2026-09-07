@@ -190,6 +190,17 @@ public record CapabilityVector(
         return List.copyOf(conflicts);
     }
 
+    /**
+     * The whole-claim shape of an embeddings row: text in, text out, {@code EMBEDDINGS} alone,
+     * the declared windows kept. What the registry reader loads for a stored row that declared
+     * chat claims beside the embeddings one - the exclusion wins, so the row can only ever serve
+     * embeddings (the safe direction; the dangerous one is a vector model answering chat).
+     */
+    public CapabilityVector embeddingsOnly() {
+        return new CapabilityVector(Set.of(Modality.TEXT), Set.of(Modality.TEXT),
+                Set.of(Feature.EMBEDDINGS), maxInput, maxOutput);
+    }
+
     /** The closed key set for admin-write validation (REQ-REG-02), schema version 1. */
     public static final Set<String> SCHEMA_V1_KEYS =
             Set.of("input_modalities", "output_modalities", "features");

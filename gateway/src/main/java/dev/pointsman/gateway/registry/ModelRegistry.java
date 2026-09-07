@@ -254,6 +254,7 @@ public class ModelRegistry {
                 vector = CapabilityVector.NONE;
             }
             vector = honouredByAdapter(provider, row.getModelId(), vector);
+            vector = wholeEmbeddingsClaim(row.getModelId(), vector);
             RegistrySnapshot.ModelEntry entry = new RegistrySnapshot.ModelEntry(
                     provider.getName(), row.getModelId(), row.getInputPer1k(), row.getOutputPer1k(),
                     row.getContextWindow(), row.getMaxOutput(), row.getCapabilities(),
@@ -319,6 +320,31 @@ public class ModelRegistry {
                 + "(counted as gateway_registry_capability_stripped_total).",
                 modelId, names, provider.getAdapterType());
         return vector.without(features, inputs);
+    }
+
+    /**
+     * The embeddings claim is exclusive (CapabilityVector: a vector model serves no chat request,
+     * a chat request never resolves to one), and the admin and import doors refuse a row that
+     * declares it beside a chat claim. A row that is ALREADY stored with both - hand-edited, or
+     * written before the door knew - cannot be refused here without taking the whole snapshot
+     * down over one row, so it is loaded with the chat claims STRIPPED: the exclusion wins and
+     * the row can only ever serve embeddings, which is the safe direction. Logged at WARN and
+     * counted on the capability-drift meter, the same shape as an unparseable row becoming NONE.
+     * The yaml seed takes the other guard (RegistrySeed refuses the boot), because that file's
+     * author is present to fix it.
+     */
+    private CapabilityVector wholeEmbeddingsClaim(String modelId, CapabilityVector vector) {
+        java.util.List<String> conflicts = vector.embeddingsConflicts();
+        if (conflicts.isEmpty()) {
+            return vector;
+        }
+        capabilityDrift.increment();
+        log.warn("model '{}' declares embeddings beside {} - a half-declared row (the door refuses "
+                + "this shape; this one was already stored). Loaded with the chat claims STRIPPED: it "
+                + "serves embeddings only. Fix the row: capabilities.features [embeddings] alone, "
+                + "text modality only (counted as gateway_registry_capability_parse_failures_total).",
+                modelId, conflicts);
+        return vector.embeddingsOnly();
     }
 
     /** Every sibling key, grouped by provider. Empty when the repository is absent (a fixture
