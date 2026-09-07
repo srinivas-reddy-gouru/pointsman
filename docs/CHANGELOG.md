@@ -4,6 +4,14 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — The audit line names the model that served, on a degraded request
+
+Operator-visible, in the audit log rather than the API. `event=llm_request` names the model a
+degrade rule substituted TO, where it previously named the model resolution had chosen before the
+substitution. Admission now decides the degrade before the line is written, and the honest version
+is the one kept: a line naming a model that did not serve is a record of something that did not
+happen. Every request that crosses no degrade rule is unchanged.
+
 ## Unreleased — Observability O-5 (golden signals + exemplars — note for dashboard/scrape authors)
 
 No API change, no behavior change. New golden metrics (all bounded labels — no per-tenant/key/request
