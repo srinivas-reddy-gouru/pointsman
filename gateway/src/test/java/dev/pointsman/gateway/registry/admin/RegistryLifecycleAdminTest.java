@@ -1,5 +1,6 @@
 package dev.pointsman.gateway.registry.admin;
 
+import dev.pointsman.gateway.config.RoutingProperties;
 import dev.pointsman.gateway.registry.Lifecycle;
 import dev.pointsman.gateway.registry.RegistryChangePublisher;
 import dev.pointsman.gateway.tenancy.AdminAuditor;
@@ -120,6 +121,84 @@ class RegistryLifecycleAdminTest {
         verify(models).save(any());
     }
 
+    // ── an embeddings row has no fallback, and no place in a substitution set ──
+
+    @Test
+    void anEmbeddingsRowCannotCarryAFallbackModel() {
+        // The edge is either nothing (the same model) or the corruption (a different one), and
+        // the router refuses to walk it either way - so storing it would configure a promise the
+        // data plane declines to keep.
+        assertThatThrownBy(() -> service.create(req(b -> {
+            b.caps = Map.of("features", List.of("embeddings"));
+            b.fallback = "text-embedding-3-large";
+        }))).isInstanceOf(AdminException.class)
+                .hasMessageContaining("fallback_model")
+                .hasMessageContaining("text-embedding-3-large")
+                .hasMessageContaining("never falls to");
+
+        // ...and the same refusal when the target DOES resolve: the refusal is about the edge
+        // existing at all, so it speaks before the resolvability check rather than after it.
+        RegistryModel live = new RegistryModel(OPENAI_ID, "gpt-4o-mini");
+        live.setEnabled(true);
+        when(models.findAll()).thenReturn(List.of(live));
+        assertThatThrownBy(() -> service.create(req(b -> {
+            b.caps = Map.of("features", List.of("embeddings"));
+            b.fallback = "gpt-4o-mini";
+        }))).isInstanceOf(AdminException.class).hasMessageContaining("never falls to");
+        verify(models, never()).save(any());
+    }
+
+    @Test
+    void aChatRowKeepsItsFallbackModel() {
+        RegistryModel target = new RegistryModel(OPENAI_ID, "gpt-4o-mini");
+        target.setEnabled(true);
+        when(models.findAll()).thenReturn(List.of(target));
+
+        service.create(req(b -> b.fallback = "gpt-4o-mini"));
+
+        verify(models).save(any());
+    }
+
+    @Test
+    void anEmbeddingsRowCannotJoinARouteSetThatNamesAnotherModel() {
+        // A route set exists so a strategy can substitute between arms on outcome. An embeddings
+        // model has no reward signal and cannot be substituted, so joining a mixed set asks for
+        // exactly what the router prevents.
+        service.setRoutingProperties(routing(List.of(
+                new RoutingProperties.Candidate("openai", "text-embedding-3-small", 1),
+                new RoutingProperties.Candidate("openai", "gpt-4o-mini", 1))));
+
+        assertThatThrownBy(() -> service.create(req(b -> {
+            b.modelId = "text-embedding-3-small";
+            b.caps = Map.of("features", List.of("embeddings"));
+        }))).isInstanceOf(AdminException.class)
+                .hasMessageContaining("route set(s) [mixed-arena]")
+                .hasMessageContaining("cannot be substituted");
+        verify(models, never()).save(any());
+    }
+
+    @Test
+    void anEmbeddingsRowMayJoinASetOfItsOwnDEPLOYMENTS() {
+        // The same model under two providers is not a substitution set - it is the deployment set
+        // the ladder is allowed to fall between, and refusing it would forbid the only way to
+        // express a second deployment of one embeddings model.
+        service.setRoutingProperties(routing(List.of(
+                new RoutingProperties.Candidate("openai", "text-embedding-3-small", 1),
+                new RoutingProperties.Candidate("azure", "text-embedding-3-small", 1))));
+
+        service.create(req(b -> {
+            b.modelId = "text-embedding-3-small";
+            b.caps = Map.of("features", List.of("embeddings"));
+        }));
+
+        verify(models).save(any());
+    }
+
+    private static RoutingProperties routing(List<RoutingProperties.Candidate> candidates) {
+        return new RoutingProperties(List.of(), "openai", Map.of("mixed-arena",
+                new RoutingProperties.ModelGroup("priority", candidates)));
+    }
+
     // ── REQ-REG-03: monotonicity ───────────────────────────────────────────────
 
     @Test
@@ -220,6 +299,7 @@ class RegistryLifecycleAdminTest {
         String successor = null;
         boolean ack = false;
         Map<String, Object> caps = Map.of();
+        String fallback = null;
     }
 
     private static RegistryModelRequest req(java.util.function.Consumer<B> customize) {
@@ -227,7 +307,7 @@ class RegistryLifecycleAdminTest {
         customize.accept(b);
         return new RegistryModelRequest("openai", b.modelId, null,
                 new BigDecimal("0.000150"), new BigDecimal("0.000600"), 128_000, null,
-                b.caps, null, null, true, null, null,
+                b.caps, b.fallback, null, true, null, null,
                 b.lifecycle, b.retirement, b.successor, null, b.ack, null, null);
     }
 }

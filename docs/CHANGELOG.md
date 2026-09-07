@@ -15,6 +15,11 @@ only a rule an operator wrote by hand. The legal values are `chat.completions` a
 a stored value naming an endpoint this gateway does not serve stays inert (it can never match a
 request) and is refused the next time that rule is written.
 
+An embeddings model row may now also declare no `fallback_model` and may not join a route set
+that names a different model. Both are refused at the registry write and import doors, and
+neither can be reached by the router: an embeddings request falls between deployments of the
+resolved model and never to another model.
+
 ## Unreleased — The model kind (embeddings rows)
 
 Additive. `GET /v1/models` and `GET /v1/models/{id}` gain `features`: the capability claims the

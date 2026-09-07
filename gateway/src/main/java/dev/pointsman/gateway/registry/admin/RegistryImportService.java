@@ -112,6 +112,15 @@ public class RegistryImportService {
     private final ObjectMapper strict;
 
     /** 8.7: the same adapter declarations the write door reads (setter-injected, fixtures unchanged). */
+    /** The operator's routing configuration, for the route-set membership refusal. Optional: a
+     *  context with none refuses nothing on that ground, which is every fixture's shape. */
+    private dev.pointsman.gateway.config.RoutingProperties routing;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setRoutingProperties(dev.pointsman.gateway.config.RoutingProperties routing) {
+        this.routing = routing;
+    }
+
     private dev.pointsman.gateway.registry.AdapterCapabilityDirectory adapterCapabilities =
             dev.pointsman.gateway.registry.AdapterCapabilityDirectory.none();
 
@@ -251,7 +260,8 @@ public class RegistryImportService {
                         .toList();
                 RegistryAdminService.validate(fm.req(), new RegistryAdminService.ModelValidationContext(
                         name -> Optional.ofNullable(name == null ? null : providerUnion.get(name)),
-                        others, adapterCapabilities.asLookup()), budgetEnforcementOn);
+                        others, adapterCapabilities.asLookup(),
+                        RegistryAdminService.mixedRouteSetsIn(routing)), budgetEnforcementOn);
                 if (fm.existing() != null
                         && !fm.existing().getLifecycle().canTransitionTo(fm.req().effectiveLifecycle())) {
                     throw AdminException.badRequest("lifecycle may not move backwards: '"

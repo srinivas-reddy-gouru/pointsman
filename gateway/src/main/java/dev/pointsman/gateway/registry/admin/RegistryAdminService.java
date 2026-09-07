@@ -202,12 +202,55 @@ public class RegistryAdminService {
     record ModelValidationContext(java.util.function.Function<String, Optional<RegistryProvider>> providerByName,
                                   List<RegistryModel> otherModels,
                                   java.util.function.Function<String, Optional<dev.pointsman.gateway.registry.AdapterCapabilities>>
-                                          adapterCapabilities) {
+                                          adapterCapabilities,
+                                  /** The configured route sets that name this model ALONGSIDE a
+                                   *  different one - the substitution sets an embeddings model
+                                   *  may not join. Empty for fixtures with no routing config. */
+                                  java.util.function.Function<String, List<String>> mixedRouteSets) {
         /** The pre-8.7 shape: no adapter lookup, every declaration believed. Fixtures only. */
         ModelValidationContext(java.util.function.Function<String, Optional<RegistryProvider>> providerByName,
                                List<RegistryModel> otherModels) {
             this(providerByName, otherModels, type -> Optional.empty());
         }
+
+        /** The pre-route-set shape (fixtures and the doors before routing config was consulted). */
+        ModelValidationContext(java.util.function.Function<String, Optional<RegistryProvider>> providerByName,
+                               List<RegistryModel> otherModels,
+                               java.util.function.Function<String, Optional<dev.pointsman.gateway.registry.AdapterCapabilities>>
+                                       adapterCapabilities) {
+            this(providerByName, otherModels, adapterCapabilities, id -> List.of());
+        }
+    }
+
+    /**
+     * The route sets that name {@code modelId} beside a DIFFERENT model, from the operator's
+     * routing configuration. Same-model-several-providers is not a mix: that is how deployments
+     * of one model are expressed, and it is exactly what an embeddings request is allowed to fall
+     * between. Empty when no routing configuration is wired (fixtures).
+     */
+    static java.util.function.Function<String, List<String>> mixedRouteSetsIn(
+            dev.pointsman.gateway.config.RoutingProperties routing) {
+        if (routing == null || routing.groups() == null) {
+            return id -> List.of();
+        }
+        return modelId -> routing.groups().entrySet().stream()
+                .filter(e -> e.getValue().candidates() != null
+                        && e.getValue().candidates().stream()
+                                .anyMatch(c -> modelId.equals(c.model()))
+                        && e.getValue().candidates().stream()
+                                .anyMatch(c -> c.model() != null && !modelId.equals(c.model())))
+                .map(java.util.Map.Entry::getKey)
+                .sorted()
+                .toList();
+    }
+
+    /** The operator's routing configuration, for the route-set membership refusal. Optional: a
+     *  context with none refuses nothing on that ground, which is every fixture's shape. */
+    private dev.pointsman.gateway.config.RoutingProperties routing;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setRoutingProperties(dev.pointsman.gateway.config.RoutingProperties routing) {
+        this.routing = routing;
     }
 
     /** @return the resolved provider row — every model must bind to an existing {@code providers} row. */
@@ -217,7 +260,7 @@ public class RegistryAdminService {
                 .toList();
         return validate(req, new ModelValidationContext(
                 name -> name == null ? Optional.empty() : providers.findByName(name), others,
-                adapterCapabilities.asLookup()),
+                adapterCapabilities.asLookup(), mixedRouteSetsIn(routing)),
                 budgetEnforcementOn);
     }
 
@@ -270,6 +313,7 @@ public class RegistryAdminService {
                         + "a duplicate, so the write is refused here instead of poisoning every reload");
             }
         }
+        validateEmbeddingsEdges(req, ctx);   // before the edge is resolved: the EDGE is the refusal
         if (req.fallbackModel() != null) {
             if (req.fallbackModel().equals(req.modelId())) {
                 throw AdminException.badRequest("fallback_model must not reference the model itself");
@@ -405,10 +449,51 @@ public class RegistryAdminService {
         // Refused naming both sides; the conflict list is the vector's own, one implementation.
         List<String> conflicts = dev.pointsman.gateway.registry.CapabilityVector
                 .parse(capabilities, null, null).embeddingsConflicts();
+        // (the half-declaration refusal follows; the embeddings-specific edges are checked in
+        //  validate, which has the request's fallback edge and the routing configuration)
         if (!conflicts.isEmpty()) {
             throw AdminException.badRequest("features: [embeddings] cannot be declared together with "
                     + conflicts + " - a vector model serves no chat request, so a chat capability "
                     + "beside the claim is a half-declared row; drop one side");
+        }
+    }
+
+    /**
+     * An embeddings row has no honest FALLBACK and no place in a substitution set.
+     *
+     * <p>A {@code fallback_model} on a vector model either names the same model, which is nothing,
+     * or a different one - and a vector is only meaningful against the model that produced it, so
+     * serving the substitute returns numbers the caller stores in an index built from another
+     * geometry. Nothing errors; retrieval decays. The router refuses to walk such an edge (an
+     * embeddings route is built from the resolved model's deployments alone), so storing one would
+     * configure a promise the data plane declines to keep.
+     *
+     * <p>A route set exists so a strategy can choose between arms on outcome. An embeddings model
+     * has no reward signal and cannot be substituted, so its presence in a set with ANOTHER model
+     * asks for exactly what the router prevents. Several PROVIDERS of the SAME model is not that:
+     * it is how deployments are expressed, and it is what the ladder is allowed to fall between.
+     */
+    private static void validateEmbeddingsEdges(RegistryModelRequest req, ModelValidationContext ctx) {
+        boolean embeddings = dev.pointsman.gateway.registry.CapabilityVector
+                .parse(req.capabilities(), null, null).features()
+                .contains(dev.pointsman.gateway.registry.CapabilityVector.Feature.EMBEDDINGS);
+        if (!embeddings) {
+            return;
+        }
+        if (req.fallbackModel() != null) {
+            throw AdminException.badRequest("fallback_model '" + req.fallbackModel() + "' on the "
+                    + "embeddings model '" + req.modelId() + "' - a vector is only meaningful "
+                    + "against the model that produced it, so an embeddings request never falls to "
+                    + "another model and the router will not walk this edge. Drop the fallback.");
+        }
+        List<String> mixed = ctx.mixedRouteSets().apply(req.modelId());
+        if (!mixed.isEmpty()) {
+            throw AdminException.badRequest("embeddings model '" + req.modelId() + "' is a member of "
+                    + "route set(s) " + mixed + " that also name a different model - a route set "
+                    + "exists so a strategy can substitute between arms on outcome, and an "
+                    + "embeddings model has no reward signal and cannot be substituted. Several "
+                    + "PROVIDERS of this same model in one set is fine: that is a deployment set, "
+                    + "and it is what an embeddings request may fall between.");
         }
     }
 
