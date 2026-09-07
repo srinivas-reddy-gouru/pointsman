@@ -4,6 +4,17 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — A stored rule naming `endpoint` now enforces
+
+Behaviour change on existing data, announced rather than discovered. Limit rules have always been
+able to name `endpoint` in `applies_when` or `count_by`: the rules API accepted it and stored it,
+and it never fired, because a request did not carry which endpoint served it. It does now, so any
+rule already stored naming `endpoint` is live from this version - it was inert, and it enforces.
+Nothing in the shipped seed, the migrations or the sample configuration names it, so this affects
+only a rule an operator wrote by hand. The legal values are `chat.completions` and `embeddings`;
+a stored value naming an endpoint this gateway does not serve stays inert (it can never match a
+request) and is refused the next time that rule is written.
+
 ## Unreleased — The model kind (embeddings rows)
 
 Additive. `GET /v1/models` and `GET /v1/models/{id}` gain `features`: the capability claims the
