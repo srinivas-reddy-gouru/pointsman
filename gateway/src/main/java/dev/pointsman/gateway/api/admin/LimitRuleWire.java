@@ -48,6 +48,15 @@ public final class LimitRuleWire {
                 if (appliesWhen != null) {
                     appliesWhen.forEach((k, v) -> when.put(LimitAttribute.fromWire(k), v));
                 }
+                // The one attribute with a closed VALUE set: a rule naming an endpoint the gateway
+                // does not serve would be stored and never match - the defect that kept the
+                // attribute off the surface, recreated one value at a time. Normalised to the
+                // wire spelling so the engine's equality match sees one form.
+                if (when.containsKey(LimitAttribute.ENDPOINT)) {
+                    when.put(LimitAttribute.ENDPOINT,
+                            dev.pointsman.gateway.core.limit.RequestEndpoint
+                                    .fromWire(when.get(LimitAttribute.ENDPOINT)).wireName());
+                }
                 List<LimitAttribute> by = countBy == null ? List.of()
                         : countBy.stream().map(LimitAttribute::fromWire).toList();
                 if (amount == null || window == null || action == null) {

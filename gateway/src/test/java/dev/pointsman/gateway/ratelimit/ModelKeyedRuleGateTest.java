@@ -1,5 +1,6 @@
 package dev.pointsman.gateway.ratelimit;
 
+import dev.pointsman.gateway.core.limit.RequestEndpoint;
 import dev.pointsman.gateway.core.limit.LimitAction;
 import dev.pointsman.gateway.core.limit.LimitAmount;
 import dev.pointsman.gateway.core.limit.LimitAttribute;
@@ -100,7 +101,7 @@ class ModelKeyedRuleGateTest extends AbstractRedisStrategyTest {
         return new RequestBudgetGate(new AffordabilityFilter(BigDecimal.ONE), meters,
                 bundle(), textOnly(), registry, 100, 50, Optional.empty(),
                 null, RuleCostVerdict.UNSPOKEN, false, null,
-                engine, orgPath, admissionModel, sessionId);
+                engine, RequestEndpoint.CHAT_COMPLETIONS, orgPath, admissionModel, sessionId);
     }
 
     private RequestBudgetGate gate(LimitRuleEngine engine, boolean group) {
@@ -124,7 +125,7 @@ class ModelKeyedRuleGateTest extends AbstractRedisStrategyTest {
 
         // Admission's view of a group request: model NULL, so the rule cannot match - the
         // agreement half of the finding, asserted rather than assumed.
-        LimitRuleEngine.Count admission = engine.attempt(bundle(), orgPath, 100, null, null);
+        LimitRuleEngine.Count admission = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle(), orgPath, 100, null, null);
         assertThat(admission.wouldRefuse()).isNull();
         assertThat(admission.rpmRemaining())
                 .as("no gating counter spoke at admission - the rule was invisible there")
@@ -237,7 +238,7 @@ class ModelKeyedRuleGateTest extends AbstractRedisStrategyTest {
         RequestBudgetGate gate = new RequestBudgetGate(new AffordabilityFilter(BigDecimal.ONE),
                 meters, full, textOnly(), registry, 100, 50, Optional.empty(),
                 null, RuleCostVerdict.UNSPOKEN, false, null,
-                engine(), orgPath, null, "sess-1");
+                engine(), RequestEndpoint.CHAT_COMPLETIONS, orgPath, null, "sess-1");
 
         assertThat(gate.reserve("kimi-k2.6").modelLimit()).isNull();
         assertThat(gate.reserve("kimi-k2.6").modelLimit())
@@ -255,8 +256,9 @@ class ModelKeyedRuleGateTest extends AbstractRedisStrategyTest {
         assertThat(gate.reserve("kimi-k2.6").modelLimit()).isNull();
         verify(engine, never()).attemptForModel(
                 org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
-                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyLong(),
-                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any());
     }
 
     @Test
@@ -303,7 +305,7 @@ class ModelKeyedRuleGateTest extends AbstractRedisStrategyTest {
         return new RequestBudgetGate(new AffordabilityFilter(BigDecimal.ONE), meters,
                 bundle, textOnly(), registry, 100, 50, Optional.empty(),
                 null, RuleCostVerdict.UNSPOKEN, false, null,
-                engine, path, null, sessionId);
+                engine, RequestEndpoint.CHAT_COMPLETIONS, path, null, sessionId);
     }
 
     @Test

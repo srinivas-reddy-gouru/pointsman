@@ -3,6 +3,7 @@ package dev.pointsman.gateway.ratelimit;
 import dev.pointsman.gateway.core.limit.LimitAction;
 import dev.pointsman.gateway.core.limit.LimitAmount;
 import dev.pointsman.gateway.core.limit.LimitAttribute;
+import dev.pointsman.gateway.core.limit.RequestEndpoint;
 import dev.pointsman.gateway.core.limit.LimitCounter;
 import dev.pointsman.gateway.core.limit.LimitResolver;
 import dev.pointsman.gateway.core.limit.LimitRule;
@@ -377,9 +378,9 @@ public class LimitRuleEngine {
      * NEVER throws; returns an inert count when the engine is off.
      */
     /** Pre-qualifier callers (and RouteSet flows, which resolve to a SET, not a model). */
-    public Count attempt(IdentityBundle bundle, ScopePath path,
+    public Count attempt(RequestEndpoint endpoint, IdentityBundle bundle, ScopePath path,
                          long estimatedTokens, BigDecimal estimatedCost) {
-        return attempt(bundle, path, estimatedTokens, estimatedCost, null);
+        return attempt(endpoint, bundle, path, estimatedTokens, estimatedCost, null);
     }
 
     /**
@@ -390,17 +391,17 @@ public class LimitRuleEngine {
      * model - there is no single resolved model at decision time, so model-qualified rules do
      * not match (the absent-attribute ruling), and per-arm governance belongs to the ladder.
      */
-    public Count attempt(IdentityBundle bundle, ScopePath path,
+    public Count attempt(RequestEndpoint endpoint, IdentityBundle bundle, ScopePath path,
                          long estimatedTokens, BigDecimal estimatedCost, String resolvedModel) {
-        return attempt(bundle, path, estimatedTokens, estimatedCost, resolvedModel, null, null);
+        return attempt(endpoint, bundle, path, estimatedTokens, estimatedCost, resolvedModel, null, null);
     }
 
     /** The degrade re-entry shape without a session (engine tests); the controller always
      *  passes the session through - a re-entered substitute is still the same session. */
-    public Count attempt(IdentityBundle bundle, ScopePath path,
+    public Count attempt(RequestEndpoint endpoint, IdentityBundle bundle, ScopePath path,
                          long estimatedTokens, BigDecimal estimatedCost, String resolvedModel,
                          java.util.UUID spentDegradeRule) {
-        return attempt(bundle, path, estimatedTokens, estimatedCost, resolvedModel,
+        return attempt(endpoint, bundle, path, estimatedTokens, estimatedCost, resolvedModel,
                 spentDegradeRule, null);
     }
 
@@ -412,10 +413,13 @@ public class LimitRuleEngine {
      * refuses ({@link Count#degradeExhausted()}). {@code sessionId} is the caller-declared
      * session: a standing halt against it refuses BEFORE any counter is touched (a halted
      * session burns nothing), and a HALT_SESSION rule crossing writes the halt marker.
+     * {@code endpoint} is the door the request came through, REQUIRED with no default: a
+     * default would be a value nobody declared, and would label a third endpoint as chat.
      */
-    public Count attempt(IdentityBundle bundle, ScopePath path,
+    public Count attempt(RequestEndpoint endpoint, IdentityBundle bundle, ScopePath path,
                          long estimatedTokens, BigDecimal estimatedCost, String resolvedModel,
                          java.util.UUID spentDegradeRule, String sessionId) {
+        java.util.Objects.requireNonNull(endpoint, "endpoint: the door must declare itself");
         Count count = new Count();
         count.estimatedTokens = estimatedTokens;
         count.estimatedCost = estimatedCost;
@@ -436,7 +440,7 @@ public class LimitRuleEngine {
                 }
             }
             java.util.UUID tagNode = CounterSlot.tenantTagNode(path);
-            for (LimitCounter counter : resolveFor(bundle, path, resolvedModel, sessionId)) {
+            for (LimitCounter counter : resolveFor(endpoint, bundle, path, resolvedModel, sessionId)) {
                 if (counter.identity().amount() == LimitAmount.COST) {
                     TrackedCost cost = trackCost(counter, bundle, spentDegradeRule, tagNode);
                     if (cost != null && estimatedCost != null) {
@@ -493,8 +497,10 @@ public class LimitRuleEngine {
      * substitution, richer than the rule's single named target. WARN counts and never gates,
      * exactly as everywhere else.
      */
-    public Count attemptForModel(IdentityBundle bundle, ScopePath path, String model,
-                                 long estimatedTokens, BigDecimal estimatedCost, String sessionId) {
+    public Count attemptForModel(RequestEndpoint endpoint, IdentityBundle bundle, ScopePath path,
+                                 String model, long estimatedTokens, BigDecimal estimatedCost,
+                                 String sessionId) {
+        java.util.Objects.requireNonNull(endpoint, "endpoint: the door must declare itself");
         Count count = new Count();
         count.estimatedTokens = estimatedTokens;
         count.estimatedCost = estimatedCost;
@@ -509,7 +515,7 @@ public class LimitRuleEngine {
             // admission had the session but no model, this gate had the model but no session).
             // The session HALT check stays admission's alone - never redone here.
             java.util.UUID tagNode = CounterSlot.tenantTagNode(path);
-            for (LimitCounter counter : resolveFor(bundle, path, model, sessionId)) {
+            for (LimitCounter counter : resolveFor(endpoint, bundle, path, model, sessionId)) {
                 if (!touchesModel(counter)) {
                     continue;   // resolved and reserved at admission - never twice
                 }
@@ -965,8 +971,8 @@ public class LimitRuleEngine {
      *  along (empty in the shipped default) and enforce at level {@code global}. The default-key
      *  rules join ONLY for the anonymous bundle - a null key id is the anonymous consumer's
      *  marker; an authenticated key never meets them. */
-    protected List<LimitCounter> resolveFor(IdentityBundle bundle, ScopePath path,
-                                            String resolvedModel, String sessionId) {
+    protected List<LimitCounter> resolveFor(RequestEndpoint endpoint, IdentityBundle bundle,
+                                            ScopePath path, String resolvedModel, String sessionId) {
         List<LimitRule> appended = platformCeiling.rules();
         if (bundle.keyId() == null && !defaultKeyCeiling.rules().isEmpty()) {
             List<LimitRule> both = new ArrayList<>(appended.size() + defaultKeyCeiling.rules().size());
@@ -974,7 +980,7 @@ public class LimitRuleEngine {
             both.addAll(defaultKeyCeiling.rules());
             appended = both;
         }
-        return LimitResolver.resolve(path, attributesOf(bundle, resolvedModel, sessionId),
+        return LimitResolver.resolve(path, attributesOf(endpoint, bundle, resolvedModel, sessionId),
                 snapshot::rulesAt, appended);
     }
 
@@ -1116,7 +1122,14 @@ public class LimitRuleEngine {
         if (countBy.containsKey(LimitAttribute.CREDENTIAL)) {
             return "key";
         }
-        String scope = countBy.get(LimitAttribute.SCOPE);
+        // A counter fanned ONLY by a non-identity attribute (count_by [endpoint], or [model] at
+        // moment two) carries no SCOPE value - the resolver puts one there only when count_by is
+        // empty or names scope - and no person, key or session either. Its level is where the
+        // rule LIVES: the rule's own scope, which is exactly what count_by [scope] would have
+        // resolved to. Found by the endpoint attribute's first pin: without this fallback the
+        // counter resolved, reserved nothing, and was dropped as an "unmappable slot" - a rule
+        // stored and never enforced, the lying-controls shape one layer down.
+        String scope = countBy.getOrDefault(LimitAttribute.SCOPE, counter.ruleScopeId().toString());
         if (scope != null
                 && scope.equals(dev.pointsman.gateway.core.limit.PlatformCeiling.PLATFORM_SCOPE.toString())) {
             return "global";
@@ -1172,9 +1185,19 @@ public class LimitRuleEngine {
         return registry == null ? null : registry.get(TokenBucketStrategy.NAME);
     }
 
-    private static Map<LimitAttribute, String> attributesOf(IdentityBundle bundle,
+    /**
+     * The attribute values THIS request carries - the universe a rule's {@code applies_when} and
+     * {@code count_by} resolve against. ENDPOINT is always present (every request comes through
+     * exactly one door, and the door declared it); the other four ride only when the request has
+     * them (the absent-attribute ruling). Adding ENDPOINT changes no existing counter's key: a
+     * rule that does not count by endpoint resolves the same {@code count_by} values as before,
+     * and the qualifier is built only from those - pinned, because a re-keyed counter abandons
+     * the balance it holds as silently as a changed window would.
+     */
+    private static Map<LimitAttribute, String> attributesOf(RequestEndpoint endpoint, IdentityBundle bundle,
                                                             String resolvedModel, String sessionId) {
         Map<LimitAttribute, String> attrs = new java.util.LinkedHashMap<>();
+        attrs.put(LimitAttribute.ENDPOINT, endpoint.wireName());
         if (bundle.userId() != null) {
             attrs.put(LimitAttribute.PRINCIPAL, bundle.userId().toString());
         }

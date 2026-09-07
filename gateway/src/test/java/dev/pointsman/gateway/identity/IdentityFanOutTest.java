@@ -1,5 +1,6 @@
 package dev.pointsman.gateway.identity;
 
+import dev.pointsman.gateway.core.limit.RequestEndpoint;
 import dev.pointsman.gateway.identity.KeyKind;
 
 import com.fasterxml.jackson.databind.json.JsonMapper;
@@ -397,8 +398,8 @@ class IdentityFanOutTest {
             long deadline = System.currentTimeMillis() + 3_000;
             String refusal = null;
             while (System.currentTimeMillis() < deadline) {
-                engineB.attempt(bundle, path, 0, null);
-                refusal = engineB.attempt(bundle, path, 0, null).wouldRefuse();
+                engineB.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, path, 0, null);
+                refusal = engineB.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, path, 0, null).wouldRefuse();
                 if ("rpm:org".equals(refusal)) {
                     break;
                 }

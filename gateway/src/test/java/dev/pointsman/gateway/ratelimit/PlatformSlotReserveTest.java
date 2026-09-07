@@ -1,5 +1,6 @@
 package dev.pointsman.gateway.ratelimit;
 
+import dev.pointsman.gateway.core.limit.RequestEndpoint;
 import dev.pointsman.gateway.core.limit.LimitAction;
 import dev.pointsman.gateway.core.limit.LimitAmount;
 import dev.pointsman.gateway.core.limit.LimitRule;
@@ -122,7 +123,7 @@ class PlatformSlotReserveTest extends AbstractRedisStrategyTest {
         props.setGlobalRpm(100L);
         when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgRule("rpm", LimitAmount.REQUESTS, "100")));
 
-        assertThat(engine().attempt(bundle(), orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine().attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle(), orgPath, 0, null).wouldRefuse()).isNull();
 
         assertThat(used(ceilingKey("rpm"), 100)).as("the ceiling counted").isEqualTo(1);
         assertThat(used(orgKey("rpm"), 100)).as("the tenant counter counted").isEqualTo(1);
@@ -139,8 +140,8 @@ class PlatformSlotReserveTest extends AbstractRedisStrategyTest {
         when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgRule("rpm", LimitAmount.REQUESTS, "100")));
         LimitRuleEngine engine = engine();
 
-        assertThat(engine.attempt(bundle(), orgPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle(), orgPath, 0, null).wouldRefuse())
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle(), orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle(), orgPath, 0, null).wouldRefuse())
                 .as("the ceiling is spent").isEqualTo("rpm:global");
 
         assertThat(used(orgKey("rpm"), 100))
@@ -163,9 +164,9 @@ class PlatformSlotReserveTest extends AbstractRedisStrategyTest {
         when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgRule("rpm", LimitAmount.REQUESTS, "1")));
         LimitRuleEngine engine = engine();
 
-        LimitRuleEngine.Count inFlight = engine.attempt(bundle(), orgPath, 300, null);
+        LimitRuleEngine.Count inFlight = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle(), orgPath, 300, null);
         assertThat(inFlight.wouldRefuse()).isNull();
-        LimitRuleEngine.Count refused = engine.attempt(bundle(), orgPath, 100, null);
+        LimitRuleEngine.Count refused = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle(), orgPath, 100, null);
         assertThat(refused.wouldRefuse()).as("the tenant's own limit is spent").isEqualTo("rpm:org");
         assertThat(used(ceilingKey("tpm"), 10_000)).as("the refused 100 was given back once").isEqualTo(300);
 
@@ -183,8 +184,8 @@ class PlatformSlotReserveTest extends AbstractRedisStrategyTest {
         when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgRule("rpm", LimitAmount.REQUESTS, "1")));
         LimitRuleEngine engine = engine();
 
-        assertThat(engine.attempt(bundle(), orgPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle(), orgPath, 0, null).wouldRefuse())
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle(), orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle(), orgPath, 0, null).wouldRefuse())
                 .as("the tenant's own limit is spent").isEqualTo("rpm:org");
 
         // WITHOUT the release this reads 2: the ceiling reserved on the first call, the tenant
@@ -202,7 +203,7 @@ class PlatformSlotReserveTest extends AbstractRedisStrategyTest {
         when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgRule("tpm", LimitAmount.TOKENS, "10000")));
         LimitRuleEngine engine = engine();
 
-        LimitRuleEngine.Count count = engine.attempt(bundle(), orgPath, 500, null);
+        LimitRuleEngine.Count count = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle(), orgPath, 500, null);
         assertThat(count.wouldRefuse()).isNull();
         assertThat(used(ceilingKey("tpm"), 10_000)).as("the estimate is reserved").isEqualTo(500);
 
@@ -220,7 +221,7 @@ class PlatformSlotReserveTest extends AbstractRedisStrategyTest {
         props.setGlobalRpm(3L);                       // the ceiling is the tighter of the two
         when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgRule("rpm", LimitAmount.REQUESTS, "100")));
 
-        LimitRuleEngine.Count count = engine().attempt(bundle(), orgPath, 0, null);
+        LimitRuleEngine.Count count = engine().attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle(), orgPath, 0, null);
 
         assertThat(count.wouldRefuse()).isNull();
         assertThat(count.rpmRemaining())
@@ -236,12 +237,12 @@ class PlatformSlotReserveTest extends AbstractRedisStrategyTest {
         when(snapshot.rulesAt(orgScope)).thenReturn(List.of());
         LimitRuleEngine engine = engine();
 
-        assertThat(engine.attempt(bundle(), orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle(), orgPath, 0, null).wouldRefuse()).isNull();
         assertThat(used(ceilingKey("rpm"), 100)).isEqualTo(1);
 
         // Moment two resolves the model-keyed complement. A ceiling counted again here would
         // charge every request twice - once at admission and once per arm.
-        engine.attemptForModel(bundle(), orgPath, "gpt-4o", 0, null, null);
+        engine.attemptForModel(RequestEndpoint.CHAT_COMPLETIONS, bundle(), orgPath, "gpt-4o", 0, null, null);
 
         assertThat(used(ceilingKey("rpm"), 100))
                 .as("still one: the two-moment partition holds across the split").isEqualTo(1);
@@ -263,8 +264,8 @@ class PlatformSlotReserveTest extends AbstractRedisStrategyTest {
                 Limits.NONE, Limits.NONE, Limits.NONE, new Limits(null), List.of());
 
         LimitRuleEngine engine = engine();
-        assertThat(engine.attempt(bundle(), orgPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundleB, pathB, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle(), orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundleB, pathB, 0, null).wouldRefuse()).isNull();
 
         // The root is the ONE scope above the tenant wall an operator can attach a rule to, so a
         // rule there is counted by every tenant's traffic. Tagged by the REQUESTING tenant it
@@ -297,7 +298,7 @@ class PlatformSlotReserveTest extends AbstractRedisStrategyTest {
                         LimitAction.BLOCK,
                         dev.pointsman.gateway.core.limit.LimitAttribute.SCOPE, null)));
 
-        assertThat(engine().attempt(bundle(), orgPath, 500, new BigDecimal("0.01"), null, null, null)
+        assertThat(engine().attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle(), orgPath, 500, new BigDecimal("0.01"), null, null, null)
                 .wouldRefuse()).isNull();
 
         java.util.Set<String> keys = raw.keys("*");

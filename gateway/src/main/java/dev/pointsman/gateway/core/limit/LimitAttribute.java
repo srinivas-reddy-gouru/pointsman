@@ -12,6 +12,10 @@ import java.util.Locale;
  * <p>Using the enum as the map key / list element makes an out-of-vocabulary attribute
  * UNREPRESENTABLE in the domain; the store's parse ({@link #fromWire}) is where a hand-edited
  * row's unknown attribute is rejected at load.
+ *
+ * <p>{@code ENDPOINT} is the one attribute whose VALUE set is closed as well: the endpoints the
+ * gateway serves ({@link RequestEndpoint}), declared by each controller at admission and refused
+ * at the rules door when a rule names one that is not served.
  */
 public enum LimitAttribute {
     SCOPE, PRINCIPAL, CREDENTIAL, SESSION, AGENT, TASK,

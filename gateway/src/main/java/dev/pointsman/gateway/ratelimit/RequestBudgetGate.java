@@ -50,6 +50,8 @@ public final class RequestBudgetGate implements BudgetGate {
     private final AtomicReference<Attempt> serving = new AtomicReference<>();
     /** The model-keyed recheck (null engine = off): see {@link #reserve}. */
     private final LimitRuleEngine engine;
+    /** The door this request came through, declared by the controller; rides to moment two. */
+    private final dev.pointsman.gateway.core.limit.RequestEndpoint endpoint;
     private final dev.pointsman.gateway.core.scope.ScopePath scopePath;
     /** The model admission already resolved rules for (a Target's), or null for a group request.
      *  The gate consults the engine for any arm whose model DIFFERS from this - a group's every
@@ -70,7 +72,7 @@ public final class RequestBudgetGate implements BudgetGate {
                              dev.pointsman.gateway.observability.GatewayTracing tracing,
                              RuleCostVerdict ruleVerdict, boolean storeErrored, BudgetOracle oracle) {
         this(affordability, meters, bundle, requirements, snapshot, estPromptTokens, estOutputTokens,
-                tightestRemaining, tracing, ruleVerdict, storeErrored, oracle, null, null, null, null);
+                tightestRemaining, tracing, ruleVerdict, storeErrored, oracle, null, null, null, null, null);
     }
 
     /**
@@ -84,9 +86,17 @@ public final class RequestBudgetGate implements BudgetGate {
                              dev.pointsman.gateway.observability.GatewayTracing tracing,
                              RuleCostVerdict ruleVerdict, boolean storeErrored, BudgetOracle oracle,
                              LimitRuleEngine engine,
+                             dev.pointsman.gateway.core.limit.RequestEndpoint endpoint,
                              dev.pointsman.gateway.core.scope.ScopePath scopePath,
                              String admissionModel, String sessionId) {
         this.engine = engine;
+        // Moment two carries the SAME endpoint moment one declared: a rule naming or counting by
+        // endpoint must resolve identically at both moments or a composite rule silently unbinds
+        // (the session+model gap, again). Required whenever there is an engine to ask.
+        if (engine != null && endpoint == null) {
+            throw new IllegalArgumentException("a budget gate with a rules engine must declare its endpoint");
+        }
+        this.endpoint = endpoint;
         this.scopePath = scopePath;
         this.admissionModel = admissionModel;
         this.sessionId = sessionId;
@@ -187,7 +197,7 @@ public final class RequestBudgetGate implements BudgetGate {
         // quality); a store error is no-verdict and fails OPEN, the rate side's own posture.
         LimitRuleEngine.Count modelCount = null;
         if (engine != null && !model.equals(admissionModel)) {
-            modelCount = engine.attemptForModel(bundle, scopePath, model,
+            modelCount = engine.attemptForModel(endpoint, bundle, scopePath, model,
                     estPromptTokens + estOutputTokens, estCost, sessionId);
             if (!modelCount.storeErrored() && modelCount.wouldRefuse() != null) {
                 tracing.eventCurrent("limit.model_rule_refused",

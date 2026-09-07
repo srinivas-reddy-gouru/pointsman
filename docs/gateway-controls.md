@@ -39,7 +39,15 @@ rather than stored and ignored:
   `session`, `agent`, `task`, `model`, `provider`, `endpoint`, `environment`,
   `request_fingerprint`. `applies_when` decides which requests the rule governs; `count_by`
   decides how many counters it fans into. "50 requests a minute per credential per model" is
-  `count_by: ["credential", "model"]` - one rule, a counter per pair.
+  `count_by: ["credential", "model"]` - one rule, a counter per pair. `endpoint` is the one
+  attribute whose values are closed too: `chat.completions` and `embeddings`, the doors the
+  gateway serves, and the door refuses a rule naming any other, because a rule for an unserved
+  endpoint would be stored and never match. Every request carries its endpoint, so a rule with
+  `applies_when: {"endpoint": "embeddings"}` governs only embeddings traffic and
+  `count_by: ["endpoint"]` keeps the two doors in separate counters; a rule that names neither
+  keeps the counter and the balance it already has. A rule naming `endpoint` is expressible
+  through the API but not yet through the limits screen, the interim position per-person and
+  model-qualified rules occupied before their surface commit.
 - **`window`** - `rolling` (the last N units, sliding) or `calendar` (resets at an anchor:
   zone, time, day). A monthly budget that resets at midnight UTC on the 1st is a calendar
   window; "no more than X in any 10 minutes" is a rolling one.

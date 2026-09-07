@@ -297,4 +297,79 @@ class LimitResolverTest {
                 .as("carried, it buckets normally")
                 .hasSize(1);
     }
+    // ── the endpoint attribute: which door, carried by every request ─────────────
+
+    private static Map<LimitAttribute, String> chatRequest() {
+        return Map.of(LimitAttribute.ENDPOINT, RequestEndpoint.CHAT_COMPLETIONS.wireName(),
+                LimitAttribute.CREDENTIAL, "key-1");
+    }
+
+    private static Map<LimitAttribute, String> embeddingsRequest() {
+        return Map.of(LimitAttribute.ENDPOINT, RequestEndpoint.EMBEDDINGS.wireName(),
+                LimitAttribute.CREDENTIAL, "key-1");
+    }
+
+    @Test
+    @DisplayName("a rule with applies_when endpoint=embeddings does not govern a chat request, and governs an embeddings one")
+    void anEndpointQualifiedRuleGovernsOnlyItsEndpoint() {
+        LimitRule embeddingsOnly = rule(ORG_SCOPE,
+                Map.of(LimitAttribute.ENDPOINT, RequestEndpoint.EMBEDDINGS.wireName()),
+                List.of(), LimitAmount.REQUESTS, "10", rollingMinute());
+        Function<UUID, List<LimitRule>> source = rules(embeddingsOnly);
+
+        assertThat(LimitResolver.resolve(ORG_PATH, chatRequest(), source))
+                .as("the rule names a door this request did not come through")
+                .isEmpty();
+        assertThat(LimitResolver.resolve(ORG_PATH, embeddingsRequest(), source))
+                .as("the same rule binds the request that came through that door")
+                .hasSize(1);
+    }
+
+    @Test
+    @DisplayName("count_by [endpoint] buckets the two endpoints into separate counters")
+    void countByEndpointBucketsTheEndpointsApart() {
+        LimitRule perEndpoint = rule(ORG_SCOPE, Map.of(), List.of(LimitAttribute.ENDPOINT),
+                LimitAmount.REQUESTS, "10", rollingMinute());
+        Function<UUID, List<LimitRule>> source = rules(perEndpoint);
+
+        LimitCounter chat = only(LimitResolver.resolve(ORG_PATH, chatRequest(), source), LimitAmount.REQUESTS);
+        LimitCounter vectors = only(LimitResolver.resolve(ORG_PATH, embeddingsRequest(), source), LimitAmount.REQUESTS);
+
+        assertThat(chat.identity().countByResolved())
+                .containsEntry(LimitAttribute.ENDPOINT, "chat.completions");
+        assertThat(vectors.identity().countByResolved())
+                .containsEntry(LimitAttribute.ENDPOINT, "embeddings");
+        assertThat(chat.identity()).as("two identities, two counters - one rule").isNotEqualTo(vectors.identity());
+    }
+
+    @Test
+    @DisplayName("NO EXISTING COUNTER RE-KEYS: a rule that does not name endpoint resolves the identical identity with the attribute carried")
+    void aRuleThatDoesNotNameEndpointKeepsItsIdentity() {
+        // A changed key abandons the balance a counter already holds, as silently as a changed
+        // window would start a fresh counter. So the request carrying ENDPOINT must resolve every
+        // pre-existing rule shape to the identity it had when the request did not carry it.
+        LimitRule shared = rule(ORG_SCOPE, Map.of(), List.of(), LimitAmount.REQUESTS, "100", rollingMinute());
+        LimitRule perPerson = rule(ORG_SCOPE, Map.of(), List.of(LimitAttribute.PRINCIPAL),
+                LimitAmount.COST, "25", calendarMonth());
+        LimitRule keyPinned = new LimitRule(UUID.randomUUID(), ORG_SCOPE,
+                Map.of(LimitAttribute.CREDENTIAL, "key-1"), List.of(LimitAttribute.CREDENTIAL),
+                LimitAmount.TOKENS, new BigDecimal("5000"), rollingMinute(),
+                LimitAction.BLOCK, LimitAttribute.CREDENTIAL, null);
+        Function<UUID, List<LimitRule>> source = rules(shared, perPerson, keyPinned);
+        Map<LimitAttribute, String> before = Map.of(
+                LimitAttribute.PRINCIPAL, "person-1", LimitAttribute.CREDENTIAL, "key-1");
+        Map<LimitAttribute, String> after = Map.of(
+                LimitAttribute.ENDPOINT, RequestEndpoint.CHAT_COMPLETIONS.wireName(),
+                LimitAttribute.PRINCIPAL, "person-1", LimitAttribute.CREDENTIAL, "key-1");
+
+        List<CounterIdentity> withoutEndpoint = LimitResolver.resolve(ORG_PATH, before, source)
+                .stream().map(LimitCounter::identity).toList();
+        List<CounterIdentity> withEndpoint = LimitResolver.resolve(ORG_PATH, after, source)
+                .stream().map(LimitCounter::identity).toList();
+
+        assertThat(withEndpoint).hasSize(3).containsExactlyInAnyOrderElementsOf(withoutEndpoint);
+        assertThat(withEndpoint).allSatisfy(identity -> assertThat(identity.countByResolved())
+                .as("the qualifier is built from count_by alone, so ENDPOINT never enters an unqualified key")
+                .doesNotContainKey(LimitAttribute.ENDPOINT));
+    }
 }

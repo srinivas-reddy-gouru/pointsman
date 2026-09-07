@@ -427,7 +427,8 @@ public class ChatCompletionsController {
         // at decision time; those requests carry no model attribute (the absent-attribute
         // ruling), and per-arm governance belongs to the ladder.
         dev.pointsman.gateway.ratelimit.LimitRuleEngine.Count ruleCount =
-                limitRuleEngine.attempt(bundle, scopePath, estPrompt + estOutput, estCost,
+                limitRuleEngine.attempt(dev.pointsman.gateway.core.limit.RequestEndpoint.CHAT_COMPLETIONS,
+                        bundle, scopePath, estPrompt + estOutput, estCost,
                         outcome instanceof ResolutionOutcome.Target ? routeKey : null,
                         null, sessionHeader);
         // THE RESERVATION IS OPEN FROM HERE TO EVERY EXIT. The engine reserved the request, the
@@ -478,7 +479,9 @@ public class ChatCompletionsController {
                 outcome = substituted;
                 request = routeKey.equals(request.model()) ? request : request.withModel(routeKey);
                 estCost = costOf(request.model(), estPrompt, estOutput);
-                ruleCount = limitRuleEngine.attempt(bundle, scopePath, estPrompt + estOutput, estCost,
+                ruleCount = limitRuleEngine.attempt(
+                        dev.pointsman.gateway.core.limit.RequestEndpoint.CHAT_COMPLETIONS,
+                        bundle, scopePath, estPrompt + estOutput, estCost,
                         substituted instanceof ResolutionOutcome.Target ? routeKey : null, spentRule,
                         sessionHeader);   // the substitute is still the same session
                 // DISCLOSURE IS MANDATORY - a silent substitution is a lie about what served. The
@@ -834,7 +837,8 @@ public class ChatCompletionsController {
         return new RequestBudgetGate(affordabilityFilter, meters, bundle, requirements, snapshot,
                 tokenEstimator.promptEstimate(request), tokenEstimator.outputEstimate(request),
                 tightest, tracing, ruleCount.costVerdict(), ruleCount.storeErrored(), oracle,
-                limitRuleEngine, scopePath, admissionModel, sessionHeader);
+                limitRuleEngine, dev.pointsman.gateway.core.limit.RequestEndpoint.CHAT_COMPLETIONS,
+                scopePath, admissionModel, sessionHeader);
     }
 
 

@@ -1,5 +1,6 @@
 package dev.pointsman.gateway.ratelimit;
 
+import dev.pointsman.gateway.core.limit.RequestEndpoint;
 import dev.pointsman.gateway.core.limit.LimitAction;
 import dev.pointsman.gateway.core.limit.LimitAmount;
 import dev.pointsman.gateway.core.limit.LimitAttribute;
@@ -235,9 +236,9 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         LimitRuleEngine engine = engine(java.time.Clock.systemUTC());
         IdentityBundle bundle = bundle(100, 10_000);
 
-        assertThat(engine.attempt(bundle, deepPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle, deepPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle, deepPath, 0, null).wouldRefuse())
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, deepPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, deepPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, deepPath, 0, null).wouldRefuse())
                 .as("the deep budget must refuse the third request - it was silently dropped "
                         + "before the levelOf fix - and name its level in the same vocabulary as "
                         + "the chain's (an authored scope on a path is a GROUP); the label was "
@@ -368,7 +369,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         IdentityBundle bundle = bundle(100, 10_000);
 
         for (int i = 0; i < 3; i++) {
-            LimitRuleEngine.Count count = engine.attempt(bundle, orgPath, 500, null);
+            LimitRuleEngine.Count count = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 500, null);
             assertThat(count.wouldRefuse()).isNull();
             count.reconcile(700, null);              // the truth is LARGER than the estimate
         }
@@ -390,7 +391,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
         IdentityBundle bundle = bundle(100, 10_000);
 
-        LimitRuleEngine.Count count = engine.attempt(bundle, orgPath, 400, new BigDecimal("0.05"));
+        LimitRuleEngine.Count count = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 400, new BigDecimal("0.05"));
 
         assertThat(count.wouldRefuse())
                 .as("the operation says WHICH counter ran out")
@@ -426,7 +427,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
                 } catch (Exception e) {
                     throw new RuntimeException(e);
                 }
-                LimitRuleEngine.Count c = engine.attempt(bundle, path, 400, null);
+                LimitRuleEngine.Count c = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, path, 400, null);
                 refused[idx] = c.wouldRefuse();
                 return c.wouldRefuse() == null;
             });
@@ -450,9 +451,9 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         LimitRuleEngine engine = engine(java.time.Clock.systemUTC());
         IdentityBundle bundle = bundle(100, 10_000);
 
-        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse())
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null).wouldRefuse())
                 .as("the third request exceeds the gateway-wide ceiling of two")
                 .isEqualTo("rpm:global");
     }
@@ -465,13 +466,13 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         IdentityBundle bundle = budgetBundle();
 
         LimitRuleEngine dayOne = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
-        LimitRuleEngine.Count first = dayOne.attempt(bundle, orgPath, 0, new BigDecimal("0.9"));
+        LimitRuleEngine.Count first = dayOne.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, new BigDecimal("0.9"));
         assertThat(first.wouldRefuse()).isNull();
         first.reconcile(0, new BigDecimal("0.9"));
 
         LimitRuleEngine dayTwo = engine(java.time.Clock.fixed(
                 MID_MONTH.plus(java.time.Duration.ofDays(1)), java.time.ZoneOffset.UTC));
-        LimitRuleEngine.Count second = dayTwo.attempt(bundle, orgPath, 0, new BigDecimal("0.2"));
+        LimitRuleEngine.Count second = dayTwo.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, new BigDecimal("0.2"));
         assertThat(second.wouldRefuse())
                 .as("yesterday's 0.9 still counts against the month: 0.9 + 0.2 > 1.0")
                 .isEqualTo("budget:org");
@@ -479,7 +480,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
 
         // and where no cost rule resolves at all, the verdict is UNSPOKEN, never REFUSE
         when(snapshot.rulesAt(orgScope)).thenReturn(List.of());
-        assertThat(dayTwo.attempt(bundle, orgPath, 0, new BigDecimal("0.2")).costVerdict())
+        assertThat(dayTwo.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, new BigDecimal("0.2")).costVerdict())
                 .isEqualTo(RuleCostVerdict.UNSPOKEN);
     }
 
@@ -494,7 +495,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         raw.opsForValue().set(costRuleKey(monthly), "900000");
 
         LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
-        LimitRuleEngine.Count count = engine.attempt(bundle, orgPath, 0, new BigDecimal("0.05"));
+        LimitRuleEngine.Count count = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, new BigDecimal("0.05"));
 
         assertThat(count.budgetRemaining())
                 .as("the TRUTHFUL number: 1.00 - 0.90 spent this month - 0.05 reserved = 0.05 "
@@ -515,13 +516,13 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         ScopePath anonPath = ScopePathShadow.derive(null, null).path();
         LimitRuleEngine engine = engine(java.time.Clock.systemUTC(), defaultKeyConfig(2, null, null));
 
-        assertThat(engine.attempt(anonBundle(), anonPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(anonBundle(), anonPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(anonBundle(), anonPath, 0, null).wouldRefuse())
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, anonBundle(), anonPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, anonBundle(), anonPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, anonBundle(), anonPath, 0, null).wouldRefuse())
                 .as("the third keyless request exceeds the configured rpm of two")
                 .isEqualTo("rpm:key");
 
-        assertThat(engine.attempt(bundle(100, 10_000), orgPath, 0, null).wouldRefuse())
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle(100, 10_000), orgPath, 0, null).wouldRefuse())
                 .as("an authenticated key never meets the default-key rules")
                 .isNull();
     }
@@ -533,13 +534,13 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC),
                 defaultKeyConfig(null, null, "1.00"));
 
-        LimitRuleEngine.Count first = engine.attempt(anonBundle(), anonPath, 0, new BigDecimal("0.4"));
+        LimitRuleEngine.Count first = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, anonBundle(), anonPath, 0, new BigDecimal("0.4"));
         assertThat(first.costVerdict()).isEqualTo(RuleCostVerdict.ADMIT);
         first.reconcile(0, new BigDecimal("0.4"));
-        engine.attempt(anonBundle(), anonPath, 0, new BigDecimal("0.4"))
+        engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, anonBundle(), anonPath, 0, new BigDecimal("0.4"))
                 .reconcile(0, new BigDecimal("0.4"));
 
-        LimitRuleEngine.Count third = engine.attempt(anonBundle(), anonPath, 0, new BigDecimal("0.4"));
+        LimitRuleEngine.Count third = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, anonBundle(), anonPath, 0, new BigDecimal("0.4"));
         assertThat(third.wouldRefuse())
                 .as("0.8 held + 0.4 exceeds the configured 1.00")
                 .isEqualTo("budget:key");
@@ -555,15 +556,15 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
 
         // a DIFFERENT model: the rule does not match, five requests sail through
         for (int i = 0; i < 5; i++) {
-            assertThat(engine.attempt(bundle, orgPath, 0, null, "m-cheap").wouldRefuse()).isNull();
+            assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, "m-cheap").wouldRefuse()).isNull();
         }
         // NO resolved model (a RouteSet flow): the absent-attribute ruling - the rule does not match
-        assertThat(engine.attempt(bundle, orgPath, 0, null, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, null).wouldRefuse()).isNull();
 
         // THE NAMED model: governed at the rule's number
-        assertThat(engine.attempt(bundle, orgPath, 0, null, "m-expensive").wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle, orgPath, 0, null, "m-expensive").wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle, orgPath, 0, null, "m-expensive").wouldRefuse())
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, "m-expensive").wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, "m-expensive").wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, "m-expensive").wouldRefuse())
                 .as("the third request to the named model exceeds its cap of two")
                 .isEqualTo("rpm:org");
     }
@@ -577,9 +578,9 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         LimitRuleEngine engine = engine(java.time.Clock.systemUTC());
         IdentityBundle bundle = bundle(100, 10_000);
 
-        assertThat(engine.attempt(bundle, orgPath, 0, null, "m-expensive").wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle, orgPath, 0, null, "m-expensive").wouldRefuse()).isNull();
-        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, null, "m-expensive");
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, "m-expensive").wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, "m-expensive").wouldRefuse()).isNull();
+        LimitRuleEngine.Count third = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, "m-expensive");
         assertThat(third.wouldRefuse())
                 .as("the tighter model cap binds while the general cap has plenty of room")
                 .isEqualTo("rpm:org");
@@ -588,7 +589,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         assertThat(used(orgRuleKey(orgId, Derivation.limitRuleId("org", "rpm", orgId)), 100))
                 .as("the general counter counted every attempt to the model too").isEqualTo(2);
         // and traffic to another model still draws the general cap only
-        assertThat(engine.attempt(bundle, orgPath, 0, null, "m-cheap").wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, "m-cheap").wouldRefuse()).isNull();
         assertThat(used(orgRuleKey(orgId, Derivation.limitRuleId("org", "rpm", orgId)), 100))
                 .isEqualTo(3);
     }
@@ -602,13 +603,13 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         UUID personA = UUID.randomUUID();
         UUID personB = UUID.randomUUID();
 
-        assertThat(engine.attempt(personBundle(personA), orgPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(personBundle(personA), orgPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(personBundle(personA), orgPath, 0, null).wouldRefuse())
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, personBundle(personA), orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, personBundle(personA), orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, personBundle(personA), orgPath, 0, null).wouldRefuse())
                 .as("person A exhausts THEIR budget at the rule's number")
                 .isEqualTo("rpm:user");
 
-        assertThat(engine.attempt(personBundle(personB), orgPath, 0, null).wouldRefuse())
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, personBundle(personB), orgPath, 0, null).wouldRefuse())
                 .as("person B is untouched by A's exhaustion - the mutation counting by scope "
                         + "instead of principal must redden this")
                 .isNull();
@@ -616,9 +617,9 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         // a person who did not exist when the rule was written: their counter appears on first
         // contact, at the SAME budget, with no rule change - and runs out at the same number
         UUID latecomer = UUID.randomUUID();
-        assertThat(engine.attempt(personBundle(latecomer), orgPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(personBundle(latecomer), orgPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(personBundle(latecomer), orgPath, 0, null).wouldRefuse())
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, personBundle(latecomer), orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, personBundle(latecomer), orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, personBundle(latecomer), orgPath, 0, null).wouldRefuse())
                 .as("the latecomer's own counter, the rule's own number")
                 .isEqualTo("rpm:user");
 
@@ -644,9 +645,9 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         IdentityBundle bundle = TestBundles.bundle(keyId, true, orgId, appId, person,
                 Limits.NONE, Limits.NONE, Limits.NONE, Limits.NONE, List.of());
 
-        assertThat(engine.attempt(bundle, fullPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle, fullPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle, fullPath, 0, null).wouldRefuse())
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, fullPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, fullPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, fullPath, 0, null).wouldRefuse())
                 .as("the tighter of the two composed rules binds")
                 .isEqualTo("rpm:user");
 
@@ -670,22 +671,22 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
         IdentityBundle bundle = bundle(100, 10_000);
 
-        LimitRuleEngine.Count first = engine.attempt(bundle, orgPath, 0, null);
+        LimitRuleEngine.Count first = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null);
         assertThat(first.wouldRefuse()).isNull();
         assertThat(first.rpmRemaining())
                 .as("the remaining is the BLOCK's number - the warn's tighter 1 must not appear, "
                         + "or a binding number becomes ambiguous")
                 .isEqualTo(3);
-        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null).wouldRefuse()).isNull();
         assertThat(warnedCount()).as("inside its number, the warn is silent").isEqualTo(0);
 
-        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, null);
+        LimitRuleEngine.Count third = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null);
         assertThat(third.wouldRefuse())
                 .as("past the warn's 2: counted, warned, ADMITTED").isNull();
         assertThat(warnedCount()).as("the warn fired").isEqualTo(1);
-        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null).wouldRefuse()).isNull();
 
-        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse())
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null).wouldRefuse())
                 .as("the block refuses at ITS number, the higher one")
                 .isEqualTo("rpm:org");
 
@@ -704,7 +705,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         IdentityBundle bundle = bundle(100, 10_000);
 
         for (int i = 0; i < 10; i++) {
-            LimitRuleEngine.Count count = engine.attempt(bundle, orgPath, 0, null);
+            LimitRuleEngine.Count count = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null);
             assertThat(count.wouldRefuse())
                     .as("request %d: a warn never gates - the mutation that lets it must redden "
                             + "this", i + 1)
@@ -727,10 +728,10 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
                 h -> { held.add(h); now[0] += h; });
         IdentityBundle bundle = bundle(100, 10_000);
 
-        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null).wouldRefuse()).isNull();
 
-        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, null);
+        LimitRuleEngine.Count third = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null);
         assertThat(third.holdPending()).as("the counter is empty: a wait, not a refusal").isTrue();
         assertThat(third.wouldRefuse()).isNull();
 
@@ -754,14 +755,14 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         IdentityBundle bundle = bundle(100, 10_000);
         LimitRuleEngine engine = engineWithHold(steppingClock(now), h -> {
             now[0] += h;   // the hold elapses, the token refills...
-            assertThat(thief.attempt(bundle, orgPath, 0, null).wouldRefuse())
+            assertThat(thief.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null).wouldRefuse())
                     .as("...and a competing request takes it during the hold").isNull();
         });
 
-        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null).wouldRefuse()).isNull();
 
-        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, null);
+        LimitRuleEngine.Count third = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null);
         assertThat(third.holdPending()).isTrue();
         engine.settleHold(third);
 
@@ -785,9 +786,9 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
                 h -> { held.add(h); now[0] += h; });
         IdentityBundle bundle = bundle(100, 10_000);
 
-        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
-        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, null);
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        LimitRuleEngine.Count third = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null);
         engine.settleHold(third);
 
         assertThat(held).as("past the bound the gateway does not hold at all - the "
@@ -809,10 +810,10 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         LimitRuleEngine engine = engineWithHold(steppingClock(now), h -> now[0] += h);
         IdentityBundle bundle = bundle(100, 10_000);
 
-        assertThat(engine.attempt(bundle, orgPath, 10, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle, orgPath, 10, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 10, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 10, null).wouldRefuse()).isNull();
 
-        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 10, null);
+        LimitRuleEngine.Count third = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 10, null);
         assertThat(third.wouldRefuse())
                 .as("the block counter has plenty of room: a short throttle is a WAIT, "
                         + "never a refusal").isNull();
@@ -835,10 +836,10 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         IdentityBundle bundle = bundle(100, 10_000);
         String key = orgRuleKey(orgId, rule.id());
 
-        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null).wouldRefuse()).isNull();
 
-        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, null);
+        LimitRuleEngine.Count third = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null);
         assertThat(third.degradePending()).as("crossed: a substitution, not a refusal").isTrue();
         assertThat(third.wouldRefuse()).isNull();
         assertThat(third.degradeTo()).isEqualTo("m-economy");
@@ -849,7 +850,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
 
         // the re-entered attempt: the spent rule rides count-only - it counts on (the
         // substitute's traffic still accrues to the budget that redirected it), it fires never
-        LimitRuleEngine.Count reentry = engine.attempt(bundle, orgPath, 0, null,
+        LimitRuleEngine.Count reentry = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null,
                 "m-economy", rule.id());
         assertThat(reentry.wouldRefuse()).isNull();
         assertThat(reentry.degradePending()).isFalse();
@@ -867,10 +868,10 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
         IdentityBundle bundle = bundle(100, 10_000);
 
-        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null).wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null).wouldRefuse()).isNull();
 
-        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, null);
+        LimitRuleEngine.Count third = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null);
         assertThat(third.wouldRefuse())
                 .as("both crossed: the refusal stands - the degrade-outranks-block mutation "
                         + "must redden this").isEqualTo("rpm:org");
@@ -889,15 +890,15 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         IdentityBundle bundle = bundle(100, 10_000);
 
         // drain the economy rule's counter, then cross the big rule
-        assertThat(engine.attempt(bundle, orgPath, 0, null, "m-economy").wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle, orgPath, 0, null, "m-big").wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle, orgPath, 0, null, "m-big").wouldRefuse()).isNull();
-        LimitRuleEngine.Count crossed = engine.attempt(bundle, orgPath, 0, null, "m-big");
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, "m-economy").wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, "m-big").wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, "m-big").wouldRefuse()).isNull();
+        LimitRuleEngine.Count crossed = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, "m-big");
         assertThat(crossed.degradePending()).isTrue();
         assertThat(crossed.degradeTo()).isEqualTo("m-economy");
 
         // the re-entry: the substitute's OWN degrade rule is crossed and the hop is spent
-        LimitRuleEngine.Count reentry = engine.attempt(bundle, orgPath, 0, null,
+        LimitRuleEngine.Count reentry = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null,
                 "m-economy", big.id());
         assertThat(reentry.degradePending()).as("never a second substitution").isFalse();
         assertThat(reentry.wouldRefuse())
@@ -913,10 +914,10 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
         IdentityBundle bundle = bundle(100, 10_000);
 
-        assertThat(engine.attempt(bundle, orgPath, 0, null, null, null, "s-agent").wouldRefuse()).isNull();
-        assertThat(engine.attempt(bundle, orgPath, 0, null, null, null, "s-agent").wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, null, null, "s-agent").wouldRefuse()).isNull();
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, null, null, "s-agent").wouldRefuse()).isNull();
 
-        LimitRuleEngine.Count third = engine.attempt(bundle, orgPath, 0, null, null, null, "s-agent");
+        LimitRuleEngine.Count third = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, null, null, "s-agent");
         assertThat(third.wouldRefuse())
                 .as("the session's own budget refuses at its number").isEqualTo("rpm:session");
         assertThat(third.retryAfterMillis())
@@ -925,7 +926,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         // THE HALT OUTLIVES ITS REQUEST: with no rules at all - under every budget - the
         // marker alone refuses, and the hint is the REMAINING halt
         when(snapshot.rulesAt(orgScope)).thenReturn(List.of());
-        LimitRuleEngine.Count fourth = engine.attempt(bundle, orgPath, 0, null, null, null, "s-agent");
+        LimitRuleEngine.Count fourth = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, null, null, "s-agent");
         assertThat(fourth.wouldRefuse())
                 .as("the persisted refusal bites first - the do-not-persist mutation must "
                         + "redden this").isEqualTo("session:key");
@@ -942,7 +943,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
         IdentityBundle caller = bundle(100, 10_000);
         for (int i = 0; i < 3; i++) {
-            engine.attempt(caller, orgPath, 0, null, null, null, "s-shared");   // 3rd halts s-shared
+            engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, caller, orgPath, 0, null, null, null, "s-shared");   // 3rd halts s-shared
         }
 
         // callers CHOOSE their session values: a stranger picking the same one must not
@@ -950,11 +951,11 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         // credential from its key must redden this
         IdentityBundle stranger = TestBundles.bundle(UUID.randomUUID(), true, orgId, null, null,
                 Limits.NONE, Limits.NONE, Limits.NONE, new Limits(null), List.of());
-        assertThat(engine.attempt(stranger, orgPath, 0, null, null, null, "s-shared").wouldRefuse())
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, stranger, orgPath, 0, null, null, null, "s-shared").wouldRefuse())
                 .as("same session value, different credential: unaffected").isNull();
 
         // and the halted caller's OTHER sessions proceed - the halt is per session, not per key
-        assertThat(engine.attempt(caller, orgPath, 0, null, null, null, "s-other").wouldRefuse())
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, caller, orgPath, 0, null, null, null, "s-other").wouldRefuse())
                 .as("a different session of the same caller proceeds").isNull();
     }
 
@@ -966,14 +967,14 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
         IdentityBundle bundle = bundle(100, 10_000);
         for (int i = 0; i < 3; i++) {
-            engine.attempt(bundle, orgPath, 0, null, null, null, "s-brief");   // halted for 200ms
+            engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, null, null, "s-brief");   // halted for 200ms
         }
         when(snapshot.rulesAt(orgScope)).thenReturn(List.of());
-        assertThat(engine.attempt(bundle, orgPath, 0, null, null, null, "s-brief").wouldRefuse())
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, null, null, "s-brief").wouldRefuse())
                 .as("inside the duration the halt stands").isEqualTo("session:key");
 
         Thread.sleep(600);   // comfortably past the marker's real-time TTL
-        assertThat(engine.attempt(bundle, orgPath, 0, null, null, null, "s-brief").wouldRefuse())
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null, null, null, "s-brief").wouldRefuse())
                 .as("the halt ended when the rule said it would").isNull();
     }
 
@@ -986,7 +987,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         IdentityBundle bundle = bundle(100, 10_000);
 
         for (int i = 0; i < 5; i++) {
-            assertThat(engine.attempt(bundle, orgPath, 0, null).wouldRefuse())
+            assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 0, null).wouldRefuse())
                     .as("request %d: count_by names an attribute this request does not carry - "
                             + "the rule is skipped, no invented bucket", i + 1)
                     .isNull();
@@ -1005,12 +1006,68 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         int iterations = 200;
         long start = System.nanoTime();
         for (int i = 0; i < iterations; i++) {
-            LimitRuleEngine.Count count = engine.attempt(bundle, orgPath, 500, null);
+            LimitRuleEngine.Count count = engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle, orgPath, 500, null);
             count.reconcile(700, null);
         }
         long perOpMicros = (System.nanoTime() - start) / iterations / 1_000;
         System.out.println("[limits-engine cost] full cycle (atomic attempt-reserve + reconcile, "
                 + "2 counters): ~" + perOpMicros + " us per request");
         assertThat(perOpMicros).as("sanity ceiling only - not a benchmark").isLessThan(50_000);
+    }
+    // ── the endpoint attribute at the engine: the key on the wire ────────────────
+
+    /** count_by [endpoint]: one rule, a counter PER DOOR. */
+    private LimitRule perEndpointRule(String seed, String budget) {
+        return new LimitRule(UUID.nameUUIDFromBytes((seed + orgId).getBytes()), orgScope,
+                Map.of(), List.of(LimitAttribute.ENDPOINT), LimitAmount.REQUESTS,
+                new BigDecimal(budget),
+                new LimitWindow(LimitWindow.Kind.ROLLING, 1, LimitWindow.Unit.MINUTE, null),
+                LimitAction.BLOCK, LimitAttribute.SCOPE, null);
+    }
+
+    @Test
+    @DisplayName("count_by [endpoint] writes a counter qualified by the door, and the two doors never share one")
+    void countByEndpointWritesADoorQualifiedCounter() {
+        LimitRule rule = perEndpointRule("per-endpoint", "3");
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(rule));
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        String scopeKey = orgRuleKey(orgId, rule.id());
+
+        for (int i = 0; i < 3; i++) {
+            assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle(0, 0), orgPath, 0, null)
+                    .wouldRefuse()).isNull();
+        }
+        assertThat(engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle(0, 0), orgPath, 0, null)
+                .wouldRefuse()).as("the chat door's counter is full").isNotNull();
+        assertThat(engine.attempt(RequestEndpoint.EMBEDDINGS, bundle(0, 0), orgPath, 0, null)
+                .wouldRefuse()).as("the embeddings door has its own counter, still empty").isNull();
+
+        assertThat(usedQualified(scopeKey, "endpoint=chat.completions", 3)).isEqualTo(3);
+        assertThat(usedQualified(scopeKey, "endpoint=embeddings", 3)).isEqualTo(1);
+        assertThat(usedOrAbsent(scopeKey, 3))
+                .as("no unqualified counter was written for a rule that counts by endpoint").isEqualTo(-1);
+    }
+
+    @Test
+    @DisplayName("NO EXISTING COUNTER RE-KEYS: a rule that does not name endpoint still writes the byte-identical unqualified key")
+    void aRuleThatDoesNotNameEndpointKeepsItsKey() {
+        // The key literal below is the pre-endpoint key: (scope, UNQUALIFIED, UNQUALIFIED). If
+        // carrying ENDPOINT had re-keyed it, the reserve would land elsewhere and the balance
+        // this counter holds would be abandoned silently - the window ruling's hazard, on a new
+        // axis. The read is the production key, not a re-derivation.
+        LimitRule rule = throttleRule("plain-rpm", "5");
+        LimitRule plain = new LimitRule(rule.id(), orgScope, Map.of(), List.of(), LimitAmount.REQUESTS,
+                new BigDecimal("5"), rule.window(), LimitAction.BLOCK, LimitAttribute.SCOPE, null);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(plain));
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+
+        engine.attempt(RequestEndpoint.CHAT_COMPLETIONS, bundle(0, 0), orgPath, 0, null);
+        engine.attempt(RequestEndpoint.EMBEDDINGS, bundle(0, 0), orgPath, 0, null);
+
+        assertThat(used(orgRuleKey(orgId, plain.id()), 5))
+                .as("both doors drew from the ONE pre-existing counter, at its pre-existing key")
+                .isEqualTo(2);
+        assertThat(usedQualified(orgRuleKey(orgId, plain.id()), "endpoint=chat.completions", 5))
+                .as("no endpoint-qualified twin was written beside it").isEqualTo(-1);
     }
 }
