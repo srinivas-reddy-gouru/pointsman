@@ -11,17 +11,18 @@
  *    ("N entries narrow capability — review before applying"); the gate is ABSENT when nothing
  *    narrows. Mutation: drop the gate → red.
  */
+import { formatNarrowing } from "@/lib/narrowing";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { formatNarrowing, NarrowingChip } from "@/components/registry/NarrowingChip";
+import { NarrowingChip } from "@/components/registry/NarrowingChip";
 import type { Model } from "@/lib/registry";
 
 // ── the formatter (pure) ───────────────────────────────────────────────────────────
 
-describe("formatNarrowing — the wire shapes, and the verbatim fallback", () => {
+describe("formatNarrowing - the wire shapes, and the verbatim fallback", () => {
   it("parses all six wire shapes with the right kind", () => {
     expect(formatNarrowing("successor lacks input modality 'image'"))
         .toEqual({ text: "image (input)", kind: "modality" });
@@ -31,17 +32,17 @@ describe("formatNarrowing — the wire shapes, and the verbatim fallback", () =>
         .toEqual({ text: "tools", kind: "feature" });
     expect(formatNarrowing("streaming lost (successor declares no_streaming)"))
         .toEqual({ text: "streaming", kind: "feature" });
-    expect(formatNarrowing("max_input narrowed: 128000 → 32000"))
-        .toEqual({ text: "max input narrowed: 128000 → 32000", kind: "window" });
+    expect(formatNarrowing("max_input narrowed: 128000 -> 32000"))
+        .toEqual({ text: "max input narrowed: 128000 -> 32000", kind: "window" });
     expect(formatNarrowing("max_output guarantee dropped (was 8192)"))
         .toEqual({ text: "max output guarantee dropped (was 8192)", kind: "window" });
   });
 
-  it("feature underscores humanize (service_tiers → 'service tiers')", () => {
+  it("feature underscores humanize (service_tiers -> 'service tiers')", () => {
     expect(formatNarrowing("successor lacks feature 'service_tiers'").text).toBe("service tiers");
   });
 
-  it("an UNKNOWN shape falls back verbatim — information is never dropped", () => {
+  it("an UNKNOWN shape falls back verbatim - information is never dropped", () => {
     expect(formatNarrowing("some future warning the client has never seen"))
         .toEqual({ text: "some future warning the client has never seen", kind: "other" });
   });
@@ -59,7 +60,7 @@ describe("NarrowingChip", () => {
     render(<NarrowingChip warnings={[
       "successor lacks input modality 'image'", "successor lacks feature 'tools'",
       "successor lacks feature 'json_mode'", "successor lacks feature 'service_tiers'",
-      "max_input narrowed: 100 → 50",
+      "max_input narrowed: 100 -> 50",
     ]} />);
     expect(screen.getByText(/successor narrows: image \(input\), tools, json mode/)).toBeInTheDocument();
     expect(screen.getByText("+2 more")).toBeInTheDocument();
@@ -92,6 +93,7 @@ function model(over: Partial<Model>): Model {
   return {
     id: crypto.randomUUID(), provider_name: "mockai", model_id: "m-x", aliases: null,
     input_per1k: 0.001, output_per1k: 0.002, context_window: null, max_output: null,
+    cache_read_per1k: null, cache_write_per1k: null,
     capabilities: null, fallback_model: null, enabled: true,
     deprecated_at: null, tags: null, lifecycle: "ACTIVE" as Model["lifecycle"],
     retirement_date: null, successor_model: null, family: null,
@@ -108,7 +110,7 @@ function renderModels() {
   );
 }
 
-describe("Models rows — the read-surface annotation", () => {
+describe("Models rows - the read-surface annotation", () => {
   beforeEach(() => {
     listMock.mockReset();
     providersMock.mockReset();
@@ -145,7 +147,7 @@ describe("Models rows — the read-surface annotation", () => {
     renderModels();
     expect(await screen.findByText("claude-sonnet-4-6")).toBeInTheDocument();
     expect(screen.queryByText(/successor narrows/)).toBeNull();
-    expect(screen.queryByText("→")).toBeNull();
+    expect(screen.queryByText("->")).toBeNull();
   });
 });
 
@@ -174,7 +176,7 @@ function planResponse(withNarrowing: boolean) {
   };
 }
 
-describe("Import plan — narrowing visible before apply", () => {
+describe("Import plan - narrowing visible before apply", () => {
   beforeEach(() => {
     fetchMock.mockReset();
     vi.stubGlobal("fetch", fetchMock);
@@ -197,10 +199,10 @@ describe("Import plan — narrowing visible before apply", () => {
     const row = screen.getByTestId("plan-narrowing");
     expect(within(row).getByText(/successor narrows: image \(input\), tools/)).toBeInTheDocument();
     expect(screen.getByTestId("narrowing-gate"))
-        .toHaveTextContent("1 entry narrows capability — review before applying");
+        .toHaveTextContent("1 entry narrows capability - review before applying");
   });
 
-  it("no narrowing ⇒ no chip and NO gate line (silence at the plan level too)", async () => {
+  it("no narrowing => no chip and NO gate line (silence at the plan level too)", async () => {
     await reviewPlan(false);
     expect(screen.queryByTestId("plan-narrowing")).toBeNull();
     expect(screen.queryByTestId("narrowing-gate")).toBeNull();

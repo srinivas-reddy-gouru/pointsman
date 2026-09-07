@@ -1,10 +1,17 @@
+import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Camera, CloudOff, PowerOff, Triangle } from "lucide-react";
 import { BetaOverlay, OverlayLegend } from "@/components/observe/BetaOverlay";
+import { ScoreLine } from "@/components/observe/ScoreLine";
+import { HowItLearns } from "@/components/observe/HowItLearns";
+import { plainBelief } from "@/lib/plainLearning";
 import { useAuth } from "@/auth/AuthContext";
 import { cn } from "@/lib/utils";
 import { convergence, type ConvergenceState } from "@/lib/beta";
 import { bandit, type Workload } from "@/lib/bandit";
+import { ReadingGuide, Term } from "@/components/observe/ReadingGuide";
+import { THIN_EVIDENCE_BELOW } from "@/lib/beta";
 
 /**
  * Observe › Belief state (P6b) — what the router believes RIGHT NOW, per workload. Reads
@@ -20,7 +27,7 @@ const STATE_CHIP: Record<ConvergenceState, { label: string; cls: string }> = {
   converged: { label: "converged", cls: "bg-ok/12 text-[#0c7a5c]" },
   narrowing: { label: "narrowing", cls: "bg-primary-wash text-primary-deep" },
   exploring: { label: "still exploring", cls: "bg-warn/12 text-[#9a6516]" },
-  single: { label: "one arm", cls: "bg-surface text-ink-soft" },
+  single: { label: "only one model", cls: "bg-surface text-ink-soft" },
 };
 
 export default function BeliefState() {
@@ -38,36 +45,93 @@ export default function BeliefState() {
   return (
     <div className="mx-auto max-w-[1080px]">
       <div className="mb-1 flex items-center gap-1.5 text-[12.5px] text-ink-faint">
-        Observe <span aria-hidden>›</span> <span className="font-medium text-ink">Belief state</span>
+        Observe <span aria-hidden>/</span> <span className="font-medium text-ink">Belief state</span>
       </div>
-      <div className="mb-4 flex items-baseline gap-2.5 flex-wrap">
+      <div className="mb-2 flex items-baseline gap-2.5 flex-wrap">
         <h1 className="text-[23px] font-semibold tracking-tight text-ink">Belief state</h1>
-        <span className="font-data text-[12px] text-ink-faint">registry.current() · in-memory</span>
+        <span className="font-data text-[12px] text-ink-faint">registry.current() | in-memory</span>
       </div>
-      <p className="mb-4 max-w-[68ch] text-[13.5px] leading-relaxed text-ink-soft">
-        What the router believes about each model, per workload. Curves that have pulled apart are a
-        settled preference; curves that overlap are still being explored.
+      <p className="mb-3 max-w-[68ch] text-[15px] font-medium leading-relaxed text-ink">
+        Which model the router is picking for each kind of work, and whether it has seen enough
+        calls to be sure about it.
+      </p>
+      <p className="mb-4 max-w-[68ch] text-[13px] leading-relaxed text-ink-soft">
+        Think of it the way you read a rating. Four and a half stars from six reviews and four
+        stars from nine hundred are not the same claim, and the second is the one you would act on.
+        Every model below carries both numbers: the score it is averaging, and how many finished
+        calls that average rests on.
         {isOperator ? " Cross-tenant for an operator." : " Scoped to your organization."}
       </p>
 
       {s && <LivenessStrip state={s} loading={q.isLoading} />}
 
+      <HowItLearns />
+
+      <ReadingGuide summary="The words on this page, in plain terms">
+        <Term label="Model, or arm">
+          are the same thing. The literature calls each option an arm, after the levers on a row of
+          slot machines, and the code still does. On screen it is the model the router can choose
+          for this kind of work, so that is what these pages call it.
+        </Term>
+        <Term label="The score">
+          beside each model is what calls to it have averaged, between 0 and 1. It combines latency,
+          cost and any quality signal using this workload's reward weights, so a cheap fast model
+          can out-score a stronger one. A 0.86 means recent calls to that model mostly scored well.
+          It does not mean the model is 86% correct, and it cannot be compared against a score from
+          a different workload, which may weigh those signals differently.
+        </Term>
+        <Term label="The +/- margin">
+          is the part most worth reading, and it is what the bar around each dot is drawing. It is
+          how far that score could still move as more calls land. Two models whose bars overlap have
+          not been ranked, however far apart their dots look - the gap between them is inside the
+          noise. The pale vertical stripe is the leading model's own range carried down the chart,
+          so anything touching it has not yet been told apart from the leader.
+        </Term>
+        <Term label="Never tried yet">
+          means zero scored calls. That model sits where every model starts, which is a blank
+          assumption rather than a measurement, so it has no score to show. The router has to send
+          work to a model before it can believe anything about it.
+        </Term>
+        <Term label="Too few to trust">
+          flags a model under {THIN_EVIDENCE_BELOW} scored calls. Its margin is wide enough to
+          swallow the distance to most of the field, so where it sits in the order is close to
+          arbitrary. That is a fact about counting rather than a fault in the router, and it is the
+          single most common way a page like this gets misread.
+        </Term>
+        <Term label="What this page will not tell you">
+          is which model is best. The router only sees how the models it actually called turned out;
+          it has no way to know how the ones it skipped would have done. So everything here is a
+          record of where the work went and how it scored, never a verdict on the models themselves.
+        </Term>
+        <Term label="If you have read the bandit literature">
+          here is the mapping, so nothing on this page is a black box. Each arm carries a Beta
+          posterior over its reward rate, written Beta(α, β). The score is the posterior mean
+          <span className="font-data"> μ = α/(α+β)</span>; the margin is
+          <span className="font-data"> ±2σ</span>, where
+          <span className="font-data"> σ = √(αβ / ((α+β)²(α+β+1)))</span>; and the call count is
+          <span className="font-data"> α+β-2</span>, since every arm is seeded at the flat Beta(1,1)
+          prior and a prior is not evidence. The router draws one sample per arm from these
+          posteriors and takes the highest, which is Thompson sampling. "Show the full distributions"
+          on any card draws those posteriors; the raw α and β are in each dot's tooltip.
+        </Term>
+      </ReadingGuide>
+
       {/* The three distinct truths, never collapsed into one "empty". */}
       {s && !s.enabled ? (
         <Panel icon={<PowerOff className="size-5" />} title="Bandit routing is switched off">
           No learner is running, so there is no belief to show. Traffic is routed by the static
-          strategies instead. This is a configuration state — not a learner that failed to report.
+          strategies instead. This is a configuration state - not a learner that failed to report.
         </Panel>
       ) : s && !s.fetched ? (
-        <Panel icon={<CloudOff className="size-5" />} title="Learning hasn’t arrived yet">
-          The parameters registry is empty — <span className="font-data text-[12px]">current()</span> is
+        <Panel icon={<CloudOff className="size-5" />} title="Learning hasn't arrived yet">
+          The parameters registry is empty - <span className="font-data text-[12px]">current()</span> is
           null until the first successful poll of the policy service. No belief has been fetched, so
           there is nothing to draw. This is distinct from every arm sitting at a flat prior.
         </Panel>
       ) : s && s.workloads.length === 0 ? (
         <Panel icon={<CloudOff className="size-5" />} title="No bandit-routed workloads yet">
           The router is learning, but nothing in {isOperator ? "any organization" : "your organization"} has
-          been routed by a bandit strategy yet — so there are no workloads to believe anything about.
+          been routed by a bandit strategy yet - so there are no workloads to believe anything about.
           Switch a route to a bandit strategy to populate this.
         </Panel>
       ) : (
@@ -79,9 +143,10 @@ export default function BeliefState() {
       {/* The honest ceiling — stated, not worked around with an invented chart. */}
       {s?.fetched && s.workloads.length > 0 && (
         <Note icon={<Camera className="size-4" />} tone="mute">
-          This is the belief <em>right now</em> — a single snapshot from the in-memory registry, not a
-          history. How each curve got here isn’t stored; charting the trajectory over time would need
-          new time-series capture.
+          This is the belief <em>right now</em> - a single snapshot from the in-memory registry, not a
+          history. How each score got here is not stored, so this page cannot chart the journey.
+          What it can show is where the traffic went along the way, which is{" "}
+          <Link to="/observe/convergence" className="text-primary underline-offset-2 hover:underline">Convergence</Link>.
         </Note>
       )}
 
@@ -89,8 +154,8 @@ export default function BeliefState() {
       {!!s?.lints_key_count && s.lints_key_count > 0 && (
         <Note icon={<Triangle className="size-4" />} tone="violet">
           {s.lints_key_count} sampling key{s.lints_key_count === 1 ? "" : "s"} route via LinTS
-          (contextual). Their state isn’t a single Beta per arm — it’s a linear model per arm — so it
-          renders differently and isn’t shown in this Beta view.
+          (contextual). Their state isn't a single Beta per arm - it's a linear model per arm - so it
+          renders differently and isn't shown in this Beta view.
         </Note>
       )}
     </div>
@@ -100,9 +165,13 @@ export default function BeliefState() {
 function WorkloadCard({ workload, showTenant }: { workload: Workload; showTenant: boolean }) {
   const conv = convergence(workload.arms);
   const chip = STATE_CHIP[conv.state];
+  const reading = plainBelief(workload.arms, conv.state);
+  const [showCurves, setShowCurves] = useState(false);
+
   return (
-    <section className="rounded-(--radius-card) border border-hairline bg-ground p-4">
-      <header className="mb-1 flex items-start justify-between gap-3">
+    <section className="rounded-(--radius-card) border border-hairline bg-ground p-4"
+      data-testid={`workload-${workload.task_type}`}>
+      <header className="mb-2 flex items-start justify-between gap-3">
         <div className="flex items-baseline gap-2.5 flex-wrap">
           <span className="text-[14px] font-medium text-ink">{workload.task_type}</span>
           <span className="font-data text-[11px] text-ink-faint">
@@ -123,13 +192,46 @@ function WorkloadCard({ workload, showTenant }: { workload: Workload; showTenant
         </div>
         <span className={cn("inline-flex flex-none items-center rounded-md px-2 py-0.5 text-[11.5px] font-medium", chip.cls)}
           title={conv.separation != null
-            ? `leader vs. runner-up separation ${conv.separation.toFixed(1)}σ (≥2 converged, ≥1 narrowing)`
-            : "a single arm — nothing to separate from"}>
+            ? `The leader sits ${conv.separation.toFixed(1)} combined error bars clear of the runner-up. `
+              + "Past 2 the gap is bigger than the uncertainty and reads as converged; past 1 it is "
+              + "narrowing; below that the two beliefs still overlap. "
+              + "Formally: (μ₁ − μ₂) / √(σ₁² + σ₂²) ≥ 2 converged, ≥ 1 narrowing."
+            : "a single arm - nothing to separate from"}>
           {chip.label}
         </span>
       </header>
-      <BetaOverlay arms={workload.arms} label={workload.task_type} />
-      <OverlayLegend arms={workload.arms} />
+
+      {/*
+        The sentence comes before the chart, deliberately. A reader who takes one thing from this
+        card should take a claim they can act on, not a shape they have to decode first - and every
+        word of it is derived from the same alpha and beta the chart is drawn from, so the two can
+        never disagree. Ruling E holds in the copy: this says where traffic goes, never that the
+        leading model is the best one, which is a counterfactual this data does not hold.
+      */}
+      <div className="mb-3" data-testid={`reading-${workload.task_type}`}>
+        <p className="text-[13.5px] font-medium leading-snug text-ink">{reading.headline}</p>
+        <p className="mt-0.5 max-w-[78ch] text-[12.5px] leading-relaxed text-ink-soft">{reading.because}</p>
+        {reading.caution && (
+          <p className="mt-1 max-w-[78ch] text-[12.5px] leading-relaxed text-[#9a6516]">{reading.caution}</p>
+        )}
+      </div>
+
+      {showCurves ? (
+        <>
+          <BetaOverlay arms={workload.arms} label={workload.task_type} />
+          <OverlayLegend arms={workload.arms} />
+        </>
+      ) : (
+        <ScoreLine arms={workload.arms} label={workload.task_type} />
+      )}
+
+      <button type="button" data-testid={`toggle-curves-${workload.task_type}`}
+        onClick={() => setShowCurves((v) => !v)}
+        className="mt-2 text-[11.5px] text-primary underline-offset-2 hover:underline">
+        {showCurves
+          ? "Back to scores with margins"
+          : "Show the full distributions instead"}
+      </button>
     </section>
   );
 }
@@ -147,12 +249,12 @@ function LivenessStrip({ state, loading }: { state: { enabled: boolean; fetched:
         <span aria-hidden className={cn("size-1.5 rounded-full",
           live ? "bg-ok" : state.enabled ? "bg-warn" : "bg-ink-faint")} />
         {!state.enabled ? "bandit routing off"
-          : !state.fetched ? (loading ? "loading…" : "never fetched")
+          : !state.fetched ? (loading ? "loading..." : "never fetched")
           : stale ? "learning stale" : "learning live"}
       </span>
       <span><span className="font-data text-[11px] text-ink-faint">params_version</span>{" "}
-        <span className="font-data">{state.version ?? "—"}</span></span>
-      <span>last fetched {state.age_seconds != null ? `${formatAge(state.age_seconds)} ago` : "—"}</span>
+        <span className="font-data">{state.version ?? "-"}</span></span>
+      <span>last fetched {state.age_seconds != null ? `${formatAge(state.age_seconds)} ago` : "-"}</span>
       <span className="text-ink-faint">polls every {Math.round(state.poll_interval_ms / 1000)}s</span>
     </div>
   );

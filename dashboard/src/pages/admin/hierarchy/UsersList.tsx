@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, Plus } from "lucide-react";
+import { ChevronRight, KeyRound, Plus, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -11,6 +11,7 @@ import { CountCell, EditLimitsButton, LimitCell, NameCell, RollupFreshness, Stat
 import { LimitsEditor } from "@/components/control/LimitsEditor";
 import { useAuth } from "@/auth/AuthContext";
 import { hierarchy, type UserRow } from "@/lib/hierarchy";
+import { AddTeamDialog } from "@/components/hierarchy/AddTeamDialog";
 
 /**
  * Admin › … › Users — the users under one app (drill level 3, the tier 1b adds). Same scale-ready
@@ -28,6 +29,7 @@ export default function UsersList() {
   const [sort, setSort] = useState("");
   const [page, setPage] = useState(0);
   const [creating, setCreating] = useState(false);
+  const [addingTeam, setAddingTeam] = useState(false);
   const [editing, setEditing] = useState<UserRow | null>(null);
 
   const isGlobalAdmin = me?.role === "ADMIN";
@@ -39,8 +41,8 @@ export default function UsersList() {
     placeholderData: keepPreviousData,
   });
 
-  const orgName = orgQ.data?.name ?? "…";
-  const appName = appQ.data?.name ?? "…";
+  const orgName = orgQ.data?.name ?? "...";
+  const appName = appQ.data?.name ?? "...";
   const orgApps = `/admin-area/orgs/${orgId}/apps`;
   const crumbs: Crumb[] = isGlobalAdmin
     ? [{ label: "Organizations", to: "/admin-area/orgs" }, { label: orgName, to: orgApps }, { label: appName }, { label: "Users" }]
@@ -48,14 +50,14 @@ export default function UsersList() {
 
   const columns: Column<UserRow>[] = [
     { key: "email", label: "User", sortKey: "email",
-      render: (u) => <NameCell name={u.email ?? "(service account — no email)"} id={u.id} /> },
+      render: (u) => <NameCell name={u.email ?? "(service account - no email)"} id={u.id} /> },
     { key: "keys", label: "Keys", align: "right", render: (u) => <CountCell n={u.keys_count} /> },
     { key: "limits", label: "Limits", render: (u) => <LimitCell eff={u.effective_limits} rollup={u.rollup} jobRan={!!q.data?.rollup_as_of} /> },
     { key: "edit", label: "", align: "right", render: (u) => <EditLimitsButton onEdit={() => setEditing(u)} /> },
     { key: "created", label: "Created", sortKey: "created_at",
       render: (u) => <span className="text-[12.5px] text-ink-soft">{u.created_at.slice(0, 10)}</span> },
     { key: "status", label: "Status", render: (u) => <StatusChip status={u.status} /> },
-    { key: "drill", label: "", align: "right", render: () => <span className="text-ink-faint">›</span> },
+    { key: "drill", label: "", align: "right", render: () => <ChevronRight aria-hidden className="size-3.5 text-ink-faint" /> },
   ];
 
   return (
@@ -65,7 +67,7 @@ export default function UsersList() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink">Users</h1>
           <p className="mt-1 text-[13.5px] text-ink-soft">
-            Users under <b className="text-ink">{appName}</b> — the identities whose limits a key inherits.
+            Users under <b className="text-ink">{appName}</b> - the identities whose limits a key inherits.
           </p>
           <div className="mt-2"><RollupFreshness asOf={q.data?.rollup_as_of} staleWindow={q.data?.rollup_stale_window} /></div>
         </div>
@@ -75,6 +77,9 @@ export default function UsersList() {
             <Link to={`/admin-area/orgs/${orgId}/apps/${appId}/keys`}>
               <KeyRound aria-hidden /> Standalone keys
             </Link>
+          </Button>
+          <Button variant="outline" onClick={() => setAddingTeam(true)}>
+            <Users aria-hidden /> Add a team
           </Button>
           <Button onClick={() => setCreating(true)}><Plus aria-hidden /> New user</Button>
         </div>
@@ -86,7 +91,7 @@ export default function UsersList() {
         columns={columns}
         rowKey={(u) => u.id}
         onRowClick={(u) => nav(`/admin-area/orgs/${orgId}/apps/${appId}/users/${u.id}/keys`)}
-        search={search} onSearch={setSearch} searchPlaceholder="Search users by email or id…"
+        search={search} onSearch={setSearch} searchPlaceholder="Search users by email or id..."
         sort={sort} onSort={setSort}
         page={page} onPage={setPage}
         noun="users"
@@ -103,6 +108,10 @@ export default function UsersList() {
 
       <CreateUserDialog open={creating} onOpenChange={setCreating} appId={appId}
         onCreated={() => { qc.invalidateQueries({ queryKey: ["hier-users", appId] }); setCreating(false); }} />
+
+      <AddTeamDialog open={addingTeam} onOpenChange={setAddingTeam} appId={appId} appName={appName}
+        existing={q.data?.items ?? []}
+        onDone={() => qc.invalidateQueries({ queryKey: ["hier-users", appId] })} />
 
       {editing && (
         <LimitsEditor level="user" id={editing.id} name={editing.email ?? "(service account)"}
@@ -130,7 +139,7 @@ function CreateUserDialog({ open, onOpenChange, appId, onCreated }: {
           </label>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={!email.trim() || create.isPending}>{create.isPending ? "Creating…" : "Create"}</Button>
+            <Button type="submit" disabled={!email.trim() || create.isPending}>{create.isPending ? "Creating..." : "Create"}</Button>
           </div>
         </form>
       </DialogContent>

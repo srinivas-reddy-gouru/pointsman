@@ -102,7 +102,7 @@ describe("PaginatedTable", () => {
 
   function harness(onSearch = vi.fn(), onSort = vi.fn(), onPage = vi.fn()) {
     render(<MemoryRouter><PaginatedTable data={data} isLoading={false} columns={cols}
-      rowKey={(r) => r.id} search="" onSearch={onSearch} searchPlaceholder="find…"
+      rowKey={(r) => r.id} search="" onSearch={onSearch} searchPlaceholder="find..."
       sort="" onSort={onSort} page={1} onPage={onPage} noun="things" empty={<div>empty</div>} /></MemoryRouter>);
     return { onSearch, onSort, onPage };
   }
@@ -110,7 +110,7 @@ describe("PaginatedTable", () => {
   it("M-SEARCH-RESET: typing search resets to page 0", async () => {
     const user = userEvent.setup();
     const { onSearch, onPage } = harness();
-    await user.type(screen.getByPlaceholderText("find…"), "q");
+    await user.type(screen.getByPlaceholderText("find..."), "q");
     expect(onSearch).toHaveBeenCalled();
     expect(onPage).toHaveBeenCalledWith(0);
   });
@@ -129,12 +129,12 @@ describe("PaginatedTable", () => {
     const user = userEvent.setup();
     const { onPage } = harness();
     expect(screen.getByText("page 2 / 3")).toBeInTheDocument();
-    await user.click(screen.getByText("Next →"));
+    await user.click(screen.getByText("Next ->"));
     expect(onPage).toHaveBeenCalledWith(2);
   });
 });
 
-describe("Key models — bounded in the row, full in the detail (the 1000-model fix)", () => {
+describe("Key models - bounded in the row, full in the detail (the 1000-model fix)", () => {
   const manyModels = Array.from({ length: 1000 }, (_, i) => `model-${i}`);
   const keyRow = {
     id: "k1", key_prefix: "sk-pointsman-abcd1234", label: "prod", status: "ACTIVE",
@@ -150,13 +150,13 @@ describe("Key models — bounded in the row, full in the detail (the 1000-model 
     expect(screen.queryByText("model-999")).toBeNull();
   });
 
-  it("ModelsSummary: no allow-list → 'no key-level limit' (the census's picker finding: the row must not claim the runtime)", () => {
+  it("ModelsSummary: no allow-list -> 'no key-level limit' (the census's picker finding: the row must not claim the runtime)", () => {
     render(<MemoryRouter><ModelsSummary models={null} /></MemoryRouter>);
     expect(screen.getByText("no key-level limit")).toBeInTheDocument();
     expect(screen.queryByTestId("models-summary")).toBeNull();
   });
 
-  it("the detail panel expands the full list — count + a searchable/scrollable area with the models", () => {
+  it("the detail panel expands the full list - count + a searchable/scrollable area with the models", () => {
     render(<KeyDetail keyRow={keyRow} onClose={vi.fn()} onTest={vi.fn()} onRotate={vi.fn()} onRevoke={vi.fn()} rotating={false} />);
     expect(screen.getByTestId("models-count")).toHaveTextContent("1,000 models");
     // a filter appears past the threshold, and the scroll area actually contains the models
@@ -173,7 +173,7 @@ describe("Key models — bounded in the row, full in the detail (the 1000-model 
   });
 });
 
-describe("Apps list (Slice 1b — the primary drill lands on Users, not Keys)", () => {
+describe("Apps list (Slice 1b - the primary drill lands on Users, not Keys)", () => {
   it("M-APP-DRILL-USERS: a row drills to the app's Users, and the live Users count shows", async () => {
     const user = userEvent.setup();
     renderPage(<AppsList />);
@@ -186,7 +186,7 @@ describe("Apps list (Slice 1b — the primary drill lands on Users, not Keys)", 
   });
 });
 
-describe("Users list (Slice 1b — the tier between Apps and Keys)", () => {
+describe("Users list (Slice 1b - the tier between Apps and Keys)", () => {
   it("M-USER-DRILL-KEYS: a row renders email + batched keys count and drills to that user's keys", async () => {
     const user = userEvent.setup();
     renderPage(<UsersList />);

@@ -63,8 +63,8 @@ beforeEach(() => {
 
 // ── M-BAR-NO-FAKE-ZERO (the UtilizationBar unit) ──────────────────────────────────
 
-describe("UtilizationBar — no fake zeros", () => {
-  it("uncapped (effective null) renders NO bar — a 'no budget' chip, never a track", () => {
+describe("UtilizationBar - no fake zeros", () => {
+  it("uncapped (effective null) renders NO bar - a 'no budget' chip, never a track", () => {
     const { container } = render(<UtilizationBar spend={92} effective={null} utilization={null} />);
     expect(screen.getByTestId("util-uncapped")).toHaveTextContent("no budget");
     // the honest-negative: no under/near/over track element exists
@@ -72,13 +72,13 @@ describe("UtilizationBar — no fake zeros", () => {
     expect(screen.queryByText("0%")).toBeNull();
   });
 
-  it("missing rollup + job never ran renders '—', never a 0% bar", () => {
+  it("missing rollup + job never ran renders '-', never a 0% bar", () => {
     render(<UtilizationBar spend={0} effective={300} hasRollup={false} jobRan={false} />);
-    expect(screen.getByTestId("util-unknown")).toHaveTextContent("—");
+    expect(screen.getByTestId("util-unknown")).toHaveTextContent("-");
     expect(screen.queryByText("0%")).toBeNull();
   });
 
-  it("missing rollup + job ran renders a genuine '$0 · no spend'", () => {
+  it("missing rollup + job ran renders a genuine '$0 | no spend'", () => {
     render(<UtilizationBar spend={0} effective={300} hasRollup={false} jobRan={true} />);
     expect(screen.getByTestId("util-zero")).toHaveTextContent("no spend");
   });
@@ -88,7 +88,7 @@ describe("UtilizationBar — no fake zeros", () => {
     expect(screen.getByTestId("util-under")).toHaveTextContent("0%");
   });
 
-  it("over (≥100%) is danger-toned and carries the two-cause help; never the concurrency cause", () => {
+  it("over (>=100%) is danger-toned and carries the two-cause help; never the concurrency cause", () => {
     render(<UtilizationBar spend={340} effective={300} utilization={1.133} />);
     const bar = screen.getByTestId("util-over");
     expect(bar).toHaveTextContent("113%");
@@ -96,7 +96,7 @@ describe("UtilizationBar — no fake zeros", () => {
     expect(bar.getAttribute("title")).not.toMatch(/concurrent/i);
   });
 
-  it("near (≥80%) is warn-toned", () => {
+  it("near (>=80%) is warn-toned", () => {
     render(<UtilizationBar spend={258} effective={300} utilization={0.86} />);
     expect(screen.getByTestId("util-near")).toHaveTextContent("86%");
   });
@@ -105,7 +105,7 @@ describe("UtilizationBar — no fake zeros", () => {
 // ── the page: drill + switcher ────────────────────────────────────────────────────
 
 describe("Budget usage page", () => {
-  it("M-OPS-DRILL: clicking a key row drills to its app's keys leaf (the Observe → Control bridge)", async () => {
+  it("M-OPS-DRILL: clicking a key row drills to its app's keys leaf (the Observe -> Control bridge)", async () => {
     spendMock.mockResolvedValue(page([row({})]));
     renderPage();
     const cell = await screen.findByText("billing-prod");

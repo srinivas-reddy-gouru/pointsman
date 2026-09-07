@@ -3,17 +3,22 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
+import { mockApi } from './mock/plugin'
 
 // https://vite.dev/config/
+// `npm run dev:mock` serves the control plane from ./mock/fixtures instead of proxying to a
+// gateway - see mock/plugin.ts. Dev only: the plugin is apply:'serve'.
+const MOCK = process.env.VITE_MOCK === '1'
+
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), ...(MOCK ? [mockApi()] : [])],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
     },
   },
   server: {
-    proxy: {
+    proxy: MOCK ? undefined : {
       // Control-plane API → the Spring gateway. NO rewrite: the browser sees
       // one origin, so the SameSite=Strict session cookie flows. Production
       // mirrors this with nginx proxying /admin/** → gateway:8080.

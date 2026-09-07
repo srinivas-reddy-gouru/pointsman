@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
+import { ChevronRight, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -36,7 +36,7 @@ export default function AppsList() {
     placeholderData: keepPreviousData,
   });
 
-  const orgName = orgQ.data?.name ?? "…";
+  const orgName = orgQ.data?.name ?? "...";
   const crumbs: Crumb[] = isGlobalAdmin
     ? [{ label: "Organizations", to: "/admin-area/orgs" }, { label: orgName }, { label: "Apps" }]
     : [{ label: orgName, locked: true }, { label: "Apps" }];
@@ -50,7 +50,7 @@ export default function AppsList() {
     { key: "created", label: "Created", sortKey: "created_at",
       render: (a) => <span className="text-[12.5px] text-ink-soft">{a.created_at.slice(0, 10)}</span> },
     { key: "status", label: "Status", render: (a) => <StatusChip status={a.status} /> },
-    { key: "drill", label: "", align: "right", render: () => <span className="text-ink-faint">›</span> },
+    { key: "drill", label: "", align: "right", render: () => <ChevronRight aria-hidden className="size-3.5 text-ink-faint" /> },
   ];
 
   return (
@@ -73,7 +73,7 @@ export default function AppsList() {
         columns={columns}
         rowKey={(a) => a.id}
         onRowClick={(a) => nav(`/admin-area/orgs/${orgId}/apps/${a.id}/users`)}
-        search={search} onSearch={setSearch} searchPlaceholder="Search apps by name or id…"
+        search={search} onSearch={setSearch} searchPlaceholder="Search apps by name or id..."
         sort={sort} onSort={setSort}
         page={page} onPage={setPage}
         noun="apps"
@@ -81,7 +81,7 @@ export default function AppsList() {
           <div className="px-6 py-16 text-center">
             <h3 className="text-lg font-semibold text-ink">No apps yet</h3>
             <p className="mx-auto mt-1.5 max-w-sm text-sm leading-relaxed text-ink-soft">
-              An app is a product surface within this org — a website, a mobile client, a batch job. Create one to scope its keys.
+              An app is a product surface within this org - a website, a mobile client, a batch job. Create one to scope its keys.
             </p>
             <Button className="mx-auto mt-4" onClick={() => setCreating(true)}><Plus aria-hidden /> New app</Button>
           </div>
@@ -117,7 +117,7 @@ function CreateAppDialog({ open, onOpenChange, orgId, onCreated }: {
           </label>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={!name.trim() || create.isPending}>{create.isPending ? "Creating…" : "Create"}</Button>
+            <Button type="submit" disabled={!name.trim() || create.isPending}>{create.isPending ? "Creating..." : "Create"}</Button>
           </div>
         </form>
       </DialogContent>

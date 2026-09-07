@@ -14,4 +14,9 @@ public class AcceptingHitVerifier implements HitVerifier {
     public boolean accept(ContentPart queryPart, VectorIndex.VectorHit hit) {
         return true;
     }
+
+    @Override
+    public String id() {
+        return "none";
+    }
 }

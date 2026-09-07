@@ -64,7 +64,7 @@ beforeEach(() => {
 afterEach(() => { effectiveMock.mockReset(); putMock.mockReset(); });
 
 describe("M-EFFECTIVE-FROM-SERVER", () => {
-  it("renders the SERVER's effective — cap 45, not a client-side min(n, 30)", async () => {
+  it("renders the SERVER's effective - cap 45, not a client-side min(n, 30)", async () => {
     renderPage();
     const note = await screen.findByTestId("cap-note");
     expect(note).toHaveTextContent("45 days");         // the server's cap, verbatim
@@ -74,7 +74,7 @@ describe("M-EFFECTIVE-FROM-SERVER", () => {
 });
 
 describe("M-CAP-ONLY-WHEN-BITES: the three states", () => {
-  it("slack: cap ≥ tenant value → NO note", async () => {
+  it("slack: cap >= tenant value -> NO note", async () => {
     effectiveMock.mockResolvedValue(effective({
       routing_decisions: { days: 400, capped: false, cap_days: 900 } }));
     renderPage();
@@ -82,7 +82,7 @@ describe("M-CAP-ONLY-WHEN-BITES: the three states", () => {
     expect(screen.queryByTestId("cap-note")).toBeNull();
   });
 
-  it("uncapped: cap_days null → NO note, the tenant value governs", async () => {
+  it("uncapped: cap_days null -> NO note, the tenant value governs", async () => {
     effectiveMock.mockResolvedValue(effective({
       routing_decisions: { days: 400, capped: false, cap_days: null } }));
     renderPage();
@@ -140,10 +140,10 @@ describe("no lying controls + honest defaults", () => {
     effectiveMock.mockResolvedValue(effective({ configured: null, defaulted: true, days: 365 }));
     renderPage();
     expect(await screen.findByTestId("retention-hint"))
-        .toHaveTextContent("365 days — the default; you haven't set one");
+        .toHaveTextContent("365 days - the default; you haven't set one");
   });
 
-  it("the range hint renders the server's floor and max — never literals", async () => {
+  it("the range hint renders the server's floor and max - never literals", async () => {
     effectiveMock.mockResolvedValue(effective({ floor: 60, max: 1000 }));
     renderPage();
     await screen.findByTestId("retention-hint");

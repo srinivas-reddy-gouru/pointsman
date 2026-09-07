@@ -2,8 +2,9 @@ import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { ErrorBoundary, PageFallback } from "@/components/ErrorBoundary";
 import { LogOut } from "lucide-react";
 import { useAuth } from "@/auth/AuthContext";
-import { visibleSections } from "@/shell/nav";
+import { activeNavPath, visibleSections } from "@/shell/nav";
 import { Wordmark } from "@/shell/Wordmark";
+import { useTenantName } from "@/shell/useTenantName";
 import { AuroraHairline } from "@/components/AuroraWash";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -19,8 +20,15 @@ export default function AppShell() {
   const { me, logout } = useAuth();
   const { pathname } = useLocation();
   const navigate = useNavigate();
+  // Before the early return: hooks cannot be called conditionally, and the hook handles a null me.
+  const tenant = useTenantName();
 
   if (!me) return null; // router guards this; belt-and-braces
+
+  // Longest match wins, so a deeper nav entry takes the highlight off its shallower ancestor
+  // without costing that ancestor its own drill. See activeNavPath.
+  const sections = visibleSections(me);
+  const active = activeNavPath(pathname, sections.flatMap((s) => s.pages.map((p) => p.path)));
 
   async function onLogout() {
     await logout();
@@ -32,11 +40,11 @@ export default function AppShell() {
       {/* ── sidebar ── */}
       <aside className="flex w-60 shrink-0 flex-col border-r border-hairline bg-surface/60">
         <div className="px-5 pb-4 pt-5">
-          <Wordmark />
+          <Wordmark name={tenant.name} pending={tenant.pending} />
         </div>
 
         <nav aria-label="Primary" className="flex-1 space-y-6 overflow-y-auto px-3 pb-6">
-          {visibleSections(me).map((section) => (
+          {sections.map((section) => (
             <div key={section.key}>
               <div className="flex items-center gap-2 px-2 pb-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-ink-faint">
                 <section.icon className="size-3.5" aria-hidden />
@@ -47,14 +55,13 @@ export default function AppShell() {
                   <li key={page.path}>
                     <NavLink
                       to={page.path}
-                      className={({ isActive }) =>
-                        cn(
-                          "relative block rounded-(--radius-control) px-3 py-1.5 text-sm transition-colors",
-                          isActive
-                            ? "bg-primary-wash font-medium text-primary-deep nav-active-glow"
-                            : "text-ink-soft hover:bg-surface hover:text-ink"
-                        )
-                      }
+                      aria-current={active === page.path ? "page" : undefined}
+                      className={cn(
+                        "relative block rounded-(--radius-control) px-3 py-1.5 text-sm transition-colors",
+                        active === page.path
+                          ? "bg-primary-wash font-medium text-primary-deep nav-active-glow"
+                          : "text-ink-soft hover:bg-surface hover:text-ink",
+                      )}
                     >
                       {page.labelFor ? page.labelFor(me) : page.label}
                     </NavLink>
@@ -120,7 +127,7 @@ function AccountBadge({ me }: { me: Me }) {
           {roleLabel}
           {me.orgId && (
             <>
-              {" · "}
+              {" | "}
               <span className="font-data">{me.orgId.slice(0, 8)}</span>
             </>
           )}

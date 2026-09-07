@@ -6,6 +6,7 @@
  *    plain VIEWER only Observe, a workspace-admin VIEWER gains Connect+Admin.
  *    (Cosmetic — the server is the real gate.)
  */
+import { activeNavPath } from "@/shell/nav";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -65,7 +66,7 @@ describe("login", () => {
     expect(screen.getByText("root")).toBeInTheDocument();
   });
 
-  it("failure shows the single opaque message — no distinguishing lockout from bad password", async () => {
+  it("failure shows the single opaque message - no distinguishing lockout from bad password", async () => {
     stubAuthEndpoints({
       me: json(401),
       login: json(401, {
@@ -81,14 +82,14 @@ describe("login", () => {
     await user.click(screen.getByRole("button", { name: "Sign in" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "That didn't work — check your username and password."
+      "That didn't work - check your username and password."
     );
     // still on the login screen
     expect(screen.getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
   });
 });
 
-describe("the role-aware shell (cosmetic — server is the gate)", () => {
+describe("the role-aware shell (cosmetic - server is the gate)", () => {
   it("an ADMIN sees all four sections", async () => {
     stubAuthEndpoints({ me: json(200, ADMIN) });
     render(<App />);
@@ -119,5 +120,32 @@ describe("the role-aware shell (cosmetic — server is the gate)", () => {
     expect(nav.getByText("Admin")).toBeInTheDocument();
     expect(nav.getByText("Observe")).toBeInTheDocument();
     expect(nav.queryByText("Control")).not.toBeInTheDocument();
+  });
+});
+
+describe("the nav highlights exactly one item", () => {
+  it("gives a deeper entry the highlight instead of its shallower ancestor", () => {
+    // The reported bug: NavLink matches by prefix, so "/admin-area" lit up alongside
+    // "/admin-area/scopes" and two items were highlighted at once.
+    const paths = ["/admin-area", "/admin-area/scopes", "/admin-area/onboard"];
+    expect(activeNavPath("/admin-area/scopes", paths)).toBe("/admin-area/scopes");
+    expect(activeNavPath("/admin-area/onboard", paths)).toBe("/admin-area/onboard");
+  });
+
+  it("keeps the shallow entry lit through its OWN drill, which has no nav entry", () => {
+    // Why `end` on every NavLink was not the fix: Organizations lives at /admin-area and must
+    // stay lit all the way down org -> app -> user -> key.
+    const paths = ["/admin-area", "/admin-area/scopes", "/admin-area/onboard"];
+    expect(activeNavPath("/admin-area", paths)).toBe("/admin-area");
+    expect(activeNavPath("/admin-area/orgs/o1/apps/a1/users", paths)).toBe("/admin-area");
+  });
+
+  it("matches on segment boundaries, not on string prefixes", () => {
+    expect(activeNavPath("/admin-areaXX", ["/admin-area"])).toBeNull();
+    expect(activeNavPath("/control/routing", ["/control/routing"])).toBe("/control/routing");
+  });
+
+  it("returns nothing for a route no nav item owns", () => {
+    expect(activeNavPath("/login", ["/admin-area", "/control/cache"])).toBeNull();
   });
 });

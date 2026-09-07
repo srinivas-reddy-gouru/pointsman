@@ -1,0 +1,207 @@
+import { describe, expect, it } from "vitest";
+import type { ConfigEntry } from "@/lib/control";
+import { probeableHeaders, parseGroups, simulate } from "@/pages/control/routeSim";
+
+/**
+ * The routing walkthrough's engine.
+ *
+ * <p><b>These fixtures ask for the GROUP BY NAME</b>, because that is how the gateway resolves one:
+ * {@code CandidateResolver} is {@code groups().get(requestedModel)}. An earlier version of these
+ * tests asked for a member model and expected the group to intercept it, which is not a thing the
+ * gateway does - the tests agreed with a wrong implementation and so could not catch it.
+ *
+ * <p>What is pinned here is mostly what it REFUSES to say. A walkthrough that guesses is worse than
+ * no walkthrough: a newcomer has no way to tell a confident wrong answer from a right one, and this
+ * one is aimed squarely at newcomers. So the tests below care less about the happy path than about
+ * the three places it must decline - a condition it cannot evaluate, a strategy whose pick depends
+ * on live numbers, and a strategy name that does not exist.
+ */
+
+const entry = (key: string, value: unknown, mutability = "boot"): ConfigEntry =>
+  ({ key, value, source: "yaml", mutability, description: "" } as ConfigEntry);
+
+const group = (name: string, over: Record<string, unknown> = {}) =>
+  entry(`pointsman.routing.groups.${name}`, {
+    strategy: "weighted-random", downgrade_to: null, when: null, description: null,
+    learned_weights: false,
+    candidates: [{ provider: "openai", model: "gpt-4o-mini", weight: 7 },
+                 { provider: "anthropic", model: "claude-haiku-4-5", weight: 3 }],
+    ...over,
+  });
+
+const BASE: ConfigEntry[] = [
+  entry("pointsman.routing.default-strategy", "weighted-random", "refreshable"),
+  entry("pointsman.resolution.unknown-model", "reject"),
+  entry("pointsman.routing.smart-routing-enabled", false),
+  entry("pointsman.fallback.max-attempts", 3),
+  entry("pointsman.fallback.allow-tier-up", false),
+];
+
+const req = (model: string, headers: Record<string, string> = {}) => ({ model, headers });
+const text = (entries: ConfigEntry[], r: ReturnType<typeof req>) =>
+  simulate(entries, r).steps
+    .map((s) => [s.outcome, s.because, ...(s.detail ?? []).map((d) => d.note)].join(" "))
+    .join(" | ");
+
+describe("it declines rather than guesses", () => {
+  it("says a condition it cannot evaluate is uncheckable, instead of assuming either way", () => {
+    // Real conditions are SpEL evaluated server-side against the request. Only the equality form
+    // can be checked here; anything else has to be admitted, not silently treated as false.
+    const entries = [...BASE, group("odd", { when: "#tokens > 4000 and #tenant.startsWith('acme')" })];
+    const stage2 = simulate(entries, req("odd")).steps.find((s) => s.stage === 2)!;
+    expect(stage2.status).toBe("unknown");
+    expect(stage2.because).toMatch(/is not one this page can check/i);
+    expect(stage2.because).toMatch(/falls back to the plain routing rules/i);
+  });
+
+  it("names the rule but refuses to pick a winner for measurement-driven strategies", () => {
+    for (const s of ["latency-based", "least-busy", "rate-limit-aware", "cost-based"]) {
+      const result = simulate([...BASE, group("g", { strategy: s })], req("g"));
+      const stage3 = result.steps.find((st) => st.stage === 3)!;
+      expect(stage3.status, s).toBe("unknown");
+      expect(stage3.because, s).toMatch(/only exists inside the running gateway/i);
+    }
+  });
+
+  it("flags a strategy name that does not exist, and says traffic still flows", () => {
+    const result = simulate([...BASE, group("g", { strategy: "shiniest" })], req("g"));
+    const stage3 = result.steps.find((s) => s.stage === 3)!;
+    expect(stage3.status).toBe("warn");
+    expect(stage3.because).toMatch(/falls back to the default rule rather than failing/i);
+  });
+});
+
+describe("stage 1: what was asked for", () => {
+  it("stops on an unknown model when the rule is reject, and names the rule", () => {
+    const result = simulate([...BASE, group("g")], req("nonesuch"));
+    expect(result.settled).toBe(false);
+    expect(result.steps).toHaveLength(1);
+    expect(result.steps[0].status).toBe("stop");
+    expect(result.steps[0].because).toMatch(/unknown-model setting, which is "reject"/);
+  });
+
+  it("keeps going on an unknown model when the rule is not reject", () => {
+    const entries = [...BASE.filter((e) => e.key !== "pointsman.resolution.unknown-model"),
+      entry("pointsman.resolution.unknown-model", "default-model"), group("g")];
+    const result = simulate(entries, req("nonesuch"));
+    expect(result.steps[0].status).toBe("warn");
+    expect(result.steps.length).toBeGreaterThan(1);
+  });
+
+  it("stops on a nameless request when smart routing is off, and explains why", () => {
+    const result = simulate([...BASE, group("g")], req(""));
+    expect(result.steps[0].status).toBe("stop");
+    expect(result.steps[0].because).toMatch(/nothing to route and nothing to guess with/i);
+  });
+
+  it("routes a nameless request by tier when smart routing is on", () => {
+    const entries = [...BASE.filter((e) => e.key !== "pointsman.routing.smart-routing-enabled"),
+      entry("pointsman.routing.smart-routing-enabled", true), group("g")];
+    expect(simulate(entries, req("")).steps[0].status).toBe("ok");
+  });
+});
+
+describe("a group is a NAME YOU ASK FOR, not an interceptor", () => {
+  // The bug this describe block exists for: asking for claude-haiku-4-5 used to be answered with
+  // "the chat-balanced group takes it, shortlist: gpt-4o-mini, claude-haiku-4-5" - telling a reader
+  // their request for one model might be served by another. CandidateResolver never does that.
+  it("does not let a group intercept a request that named a plain model", () => {
+    const entries = [...BASE, group("chat", { when: null })];
+    const result = simulate(entries, req("gpt-4o-mini"));   // a MEMBER of the group, by name
+    expect(result.path.askedForGroup).toBe(false);
+    const stage2 = result.steps.find((s) => s.stage === 2)!;
+    expect(stage2.outcome).toMatch(/Just the one: "gpt-4o-mini" itself/);
+    expect(stage2.because).toMatch(/Groups are not consulted here/i);
+    expect(stage2.because).toMatch(/Nothing can quietly substitute a different model/i);
+  });
+
+  it("offers the groups as an alternative, so the reader learns what asking for one would do", () => {
+    const entries = [...BASE, group("chat", { when: null })];
+    const stage2 = simulate(entries, req("gpt-4o-mini")).steps.find((s) => s.stage === 2)!;
+    expect(stage2.detail?.[0].label).toBe("chat");
+    expect(stage2.detail?.[0].note).toMatch(/ask for "chat" instead and you get a choice of 2/);
+  });
+
+  it("resolves the group when the group's own name is asked for", () => {
+    const entries = [...BASE, group("chat", { when: null })];
+    const result = simulate(entries, req("chat"));
+    expect(result.path.askedForGroup).toBe(true);
+    expect(result.steps[0].outcome).toMatch(/is a GROUP, not a single model/);
+    expect(result.steps.find((s) => s.stage === 2)!.outcome).toMatch(/shortlist is 2 models/i);
+  });
+
+  it("falls back to the plain rules when the group's condition misses - it does not fail", () => {
+    const entries = [...BASE, group("hot", { when: "#headers['X-Priority'] == 'high'" })];
+    const miss = simulate(entries, req("hot"));
+    expect(miss.path.conditionFits).toBe(false);
+    expect(text(entries, req("hot"))).toMatch(/carries no X-Priority header/);
+    expect(miss.steps.find((s) => s.stage === 2)!.outcome)
+      .toMatch(/falls back to the plain routing rules/i);
+
+    const hit = simulate(entries, req("hot", { "X-Priority": "high" }));
+    expect(hit.path.conditionFits).toBe(true);
+    expect(text(entries, req("hot", { "X-Priority": "high" })))
+      .toMatch(/the request carries X-Priority: high/);
+  });
+
+  it("explains the no-groups case as a real outcome, not an empty list", () => {
+    const stage2 = simulate(BASE, req("gpt-4o")).steps.find((s) => s.stage === 2)!;
+    expect(stage2.outcome).toMatch(/Just the one/i);
+  });
+
+  it("does NOT claim a name is unknown when it has no list to check against", () => {
+    // Caught by the no-groups test above: with no groups, the only model names this page can see
+    // is the empty set, so every name looked unregistered and the walkthrough reported "reject"
+    // for models that route fine. It has to admit the limit instead of inventing a verdict.
+    const step1 = simulate(BASE, req("gpt-4o")).steps[0];
+    expect(step1.status).toBe("unknown");
+    expect(step1.because).toMatch(/not something this page can check/i);
+    expect(simulate(BASE, req("gpt-4o")).settled).toBe(true);
+  });
+});
+
+describe("stage 3: how the pick is explained", () => {
+  it("turns weights into how often each one wins", () => {
+    const stage3 = simulate([...BASE, group("g")], req("g")).steps.find((s) => s.stage === 3)!;
+    expect(stage3.detail?.map((d) => d.note)).toEqual(["about 70% of the time", "about 30% of the time"]);
+  });
+
+  it("says there is nothing to pick when a group has one candidate", () => {
+    const one = group("g", { candidates: [{ provider: "openai", model: "gpt-4o-mini", weight: 1 }] });
+    const stage3 = simulate([...BASE, one], req("g")).steps.find((s) => s.stage === 3)!;
+    expect(stage3.outcome).toMatch(/nothing to pick/i);
+  });
+
+  it("describes the learning strategies as trying others on purpose, not as picking the best", () => {
+    // The measurement/judgement rule the belief screens follow: the router has a favourite, it
+    // does not have a verdict.
+    const stage3 = simulate([...BASE, group("g", { strategy: "bandit" })], req("g"))
+      .steps.find((s) => s.stage === 3)!;
+    expect(stage3.because).toMatch(/tries another on purpose/i);
+    expect(stage3.outcome).not.toMatch(/\bbest model\b/i);
+  });
+});
+
+describe("stage 4: the recovery sentence reflects the settings", () => {
+  it("reports the attempt cap and whether trading up is allowed", () => {
+    const off = simulate([...BASE, group("g")], req("g")).steps.find((s) => s.stage === 4)!;
+    expect(off.outcome).toMatch(/up to 3 times/);
+    expect(off.because).toMatch(/will not reach for a pricier model/i);
+
+    const entries = [...BASE.filter((e) => e.key !== "pointsman.fallback.allow-tier-up"),
+      entry("pointsman.fallback.allow-tier-up", true), group("g")];
+    const on = simulate(entries, req("g")).steps.find((s) => s.stage === 4)!;
+    expect(on.because).toMatch(/allowed to reach for a pricier model/i);
+  });
+});
+
+describe("the header toggles are derived from the configuration, not hardcoded", () => {
+  it("offers exactly the headers the configured conditions test", () => {
+    const entries = [group("a", { when: "#headers['X-Priority'] == 'high'" }),
+                     group("b", { when: "#headers['X-Batch'] == 'true'" }),
+                     group("c", { when: "#tokens > 100" }),
+                     group("d", { when: "#headers['X-Priority'] == 'high'" })];
+    expect(probeableHeaders(parseGroups(entries)))
+      .toEqual([{ header: "X-Priority", equals: "high" }, { header: "X-Batch", equals: "true" }]);
+  });
+});

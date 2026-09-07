@@ -65,7 +65,7 @@ function RetentionPage({ orgId }: { orgId: string }) {
     <div className="mx-auto max-w-[660px] pb-16">
       <h1 className="text-[20px] font-medium tracking-tight text-ink">Data retention</h1>
       <p className="mt-1 text-[13px] text-ink-soft">
-        Scope: your organization · what's kept, for how long, and who decides
+        Scope: your organization | what's kept, for how long, and who decides
       </p>
 
       {/* ── the one control ── */}
@@ -87,13 +87,13 @@ function RetentionPage({ orgId }: { orgId: string }) {
           </button>
           <span className="text-[11.5px] text-ink-faint" data-testid="retention-hint">
             {r.defaulted
-              ? `${r.days} days — the default; you haven't set one`
+              ? `${r.days} days - the default; you haven't set one`
               : `currently ${r.days} days`}
           </span>
         </div>
         {/* the range HINT — informative only; the server adjudicates (ruling 3) */}
         <div className="mt-2 text-[11.5px] text-ink-faint">
-          Between {r.floor} and {r.max.toLocaleString()} days — below {r.floor} the dashboards you
+          Between {r.floor} and {r.max.toLocaleString()} days - below {r.floor} the dashboards you
           rely on would have nothing to show; above {r.max.toLocaleString()} is more of your data
           than the operator holds.
         </div>
@@ -111,7 +111,7 @@ function RetentionPage({ orgId }: { orgId: string }) {
       <div className="overflow-hidden rounded-[12px] border border-hairline">
         <Row name="Spend rollups" sub="what your budget dashboards read"
           value={`${r.spend_rollups_days} days`} />
-        <Row name="Routing decisions" sub="which model was chosen, and why — read by the learning views"
+        <Row name="Routing decisions" sub="which model was chosen, and why - read by the learning views"
           value={`${r.routing_decisions.days} days`} warn={r.routing_decisions.capped}>
           {/* the cap note renders ONLY when the cap bites — uncapped and slack stay silent */}
           {r.routing_decisions.capped && (
@@ -120,33 +120,33 @@ function RetentionPage({ orgId }: { orgId: string }) {
               Your provider caps this one at <b className="font-medium">{r.routing_decisions.cap_days} days</b>{" "}
               for everyone, so it stays at {r.routing_decisions.days} even though{" "}
               {r.defaulted ? `your window is ${r.days} (the default)` : `you've set ${r.days}`}.
-              Effective, not configured — we show you what's actually kept.
+              Effective, not configured - we show you what's actually kept.
             </div>
           )}
         </Row>
       </div>
 
       {/* ── operator-set: disclosed, never offered ── */}
-      <SectionTitle>Set by your provider — you can't change these</SectionTitle>
+      <SectionTitle>Set by your provider - you can't change these</SectionTitle>
       <div data-testid="operator-rows" className="overflow-hidden rounded-[12px] border border-hairline">
         <Row locked name="Billing & usage records"
-          sub="the record behind your invoices — kept long by policy, not preference"
+          sub="the record behind your invoices - kept long by policy, not preference"
           value={`${r.operator.usage_events_days} days`} />
-        <Row locked name="Guardrail evidence — blocks & redactions"
+        <Row locked name="Guardrail evidence - blocks & redactions"
           sub={'every request blocked and every piece of personal data masked; the compliance trail ("show me every redaction last month")'}
           value={`${r.operator.guardrail_compliance_days} days`} />
         {/* ONE ROW PER KNOB, always — even when the values coincide */}
         <Row locked name="Guardrail monitor flags"
-          sub="monitor-mode observations — the evidence behind rollout decisions"
+          sub="monitor-mode observations - the evidence behind rollout decisions"
           value={`${r.operator.guardrail_flag_days} days`} />
         <Row locked name="Guardrail check failures"
-          sub="times a safety check couldn't run (degraded) — read by the health page"
+          sub="times a safety check couldn't run (degraded) - read by the health page"
           value={`${r.operator.guardrail_degraded_days} days`} />
       </div>
 
       <p className="mt-3.5 text-[12px] leading-relaxed text-ink-soft">
         Guardrail records are the operator's safety trail about traffic on this gateway, so their
-        windows aren't tenant-settable — shortening them would erase evidence about your own
+        windows aren't tenant-settable - shortening them would erase evidence about your own
         blocked and flagged requests. They're listed here so you know exactly what exists and for
         how long.
       </p>

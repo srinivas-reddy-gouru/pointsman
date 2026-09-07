@@ -18,11 +18,75 @@ import type { PageData } from "@/components/hierarchy/PaginatedTable";
 
 export type Provenance = "posterior" | "exploration_floor" | "uniform_prior";
 
-/** One arm's Beta belief at decision time (Thompson). LinTS rows self-describe differently — P6b. */
+/** One arm's Beta belief at decision time (Thompson). LinTS rows self-describe differently. */
 export interface PosteriorArm {
   arm: string;
   a?: number;
   b?: number;
+}
+
+/**
+ * What the `posteriors` column actually turned out to be, once parsed.
+ *
+ * <p>`beta` carries per-arm Beta parameters and can be drawn. `lints` is a LinTS snapshot - a
+ * linear model per arm (θ̂ and a Cholesky factor), which is NOT a Beta and must never be drawn as
+ * one; only the arm names are recoverable, which is enough to say what happened without inventing
+ * a curve. `null` is an honest absence.
+ */
+export type PosteriorSnapshot =
+  | { kind: "beta"; arms: PosteriorArm[] }
+  | { kind: "lints"; arms: string[] }
+  | null;
+
+/** Keys the LinTS snapshot uses for its own metadata rather than for an arm. */
+const LINTS_META = new Set(["sampler", "v"]);
+
+/**
+ * Parses the raw `posteriors` JSON into something renderable.
+ *
+ * <p><b>Why this exists.</b> The field's TypeScript type used to claim `PosteriorArm[]` and its
+ * comment claimed the server parsed it. Neither was true: `OpsDecisionQueryService` reads the
+ * TEXT column with `parse()` and passes the JsonNode through verbatim, and `DecisionLogger` writes
+ * an OBJECT keyed by arm id - `{"gpt-4o": {"alpha": 9.0, "beta": 3.0}}` for Thompson, and for
+ * LinTS `{"sampler": "lints", "v": 12, "gpt-4o": {"theta": [...], "chol": [...]}}`. Calling
+ * `.map()` on either threw a TypeError and took the whole Learning page down on any row click.
+ * The unit tests passed throughout because their fixture hand-built the assumed array shape -
+ * a fixture agreeing with the code about a wire neither had checked.
+ *
+ * <p>Accepts the array form too. Not for the server's sake - it never sends one - but because a
+ * fixture and a future normalisation both reasonably might, and rejecting it would buy nothing.
+ */
+export function parsePosteriors(raw: unknown): PosteriorSnapshot {
+  if (raw == null || typeof raw !== "object") return null;
+
+  // The array form: already per-arm records.
+  if (Array.isArray(raw)) {
+    const arms = raw.filter((x): x is PosteriorArm =>
+      !!x && typeof x === "object" && typeof (x as PosteriorArm).arm === "string");
+    return arms.length ? { kind: "beta", arms } : null;
+  }
+
+  const obj = raw as Record<string, unknown>;
+
+  // LinTS self-describes. Its per-arm values are linear-model snapshots, not Betas, so the arms
+  // are named and nothing is drawn (the same ruling BeliefState applies to its LinTS keys).
+  if (obj.sampler === "lints") {
+    const arms = Object.keys(obj).filter((k) => !LINTS_META.has(k));
+    return arms.length ? { kind: "lints", arms } : null;
+  }
+
+  // The Thompson form: {armId: {alpha, beta}}.
+  const arms: PosteriorArm[] = [];
+  for (const [arm, v] of Object.entries(obj)) {
+    if (!v || typeof v !== "object") continue;
+    const { alpha, beta } = v as { alpha?: unknown; beta?: unknown };
+    if (typeof alpha === "number" && typeof beta === "number") {
+      arms.push({ arm, a: alpha, b: beta });
+    } else {
+      arms.push({ arm });          // an arm we can name but not draw
+    }
+  }
+  return arms.length ? { kind: "beta", arms } : null;
 }
 
 export interface Decision {
@@ -38,7 +102,9 @@ export interface Decision {
   candidates: unknown;                  // raw JSON (candidate list); shape varies — treated opaquely
   candidate_count: number | null;
   propensity: number | null;
-  posteriors: PosteriorArm[] | null;    // parsed server-side; null = absent/unparseable
+  /** RAW JSON from the decision_log column - the server does NOT reshape it. Read it through
+   *  {@link parsePosteriors}, never by indexing or mapping directly. */
+  posteriors: unknown;
   params_version: number | null;
   reward: number | null;                // null ⇒ PENDING (never a 0)
   latency_ms: number | null;

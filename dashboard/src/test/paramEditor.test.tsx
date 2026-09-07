@@ -111,7 +111,7 @@ describe("M-DESCRIPTOR-DRIVEN: a param no FE code mentions renders correctly", (
     expect(within(group).getAllByRole("button").map((b) => b.textContent)).toEqual(["coarse", "fine"]);
   });
 
-  it("members come from the SERVER, server casing — the FE's frozen PII_TYPES copy is dead", async () => {
+  it("members come from the SERVER, server casing - the FE's frozen PII_TYPES copy is dead", async () => {
     const { detail } = await openDetail();
     const chips = within(detail).getByRole("group", { name: "facets" });
     expect(within(chips).getAllByRole("button").map((b) => b.textContent))
@@ -155,7 +155,7 @@ describe("M-SECRET-STATE: state-not-value, both states", () => {
     expect(within(unset).queryByRole("button", { name: /remove/ })).toBeNull();
   });
 
-  it("typing a replacement sends it and the field clears — the value never persists in the DOM", async () => {
+  it("typing a replacement sends it and the field clears - the value never persists in the DOM", async () => {
     const { user, detail } = await openDetail();
     const replace = within(detail).getByRole("textbox", { name: "api-key (write-only)" });
     await user.type(replace, "sk-new-credential-1");
@@ -174,7 +174,7 @@ describe("clamp + undeclared params", () => {
       .toHaveTextContent("Global only. How this behaves per tenant has not been decided yet.");
   });
 
-  it("a stored param with NO descriptor renders read-only — never a guessed control", async () => {
+  it("a stored param with NO descriptor renders read-only - never a guessed control", async () => {
     const { detail } = await openDetail();
     const chip = within(detail).getByTestId("unknown-param");
     expect(chip).toHaveTextContent("legacy-knob");

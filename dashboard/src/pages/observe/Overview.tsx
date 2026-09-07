@@ -3,6 +3,7 @@ import { Area, AreaChart, CartesianGrid, Line, LineChart, ResponsiveContainer, T
 import { Telescope } from "lucide-react";
 import { useAuth } from "@/auth/AuthContext";
 import { observeMetrics, type MetricPoint, type Overview as OverviewData } from "@/lib/observe";
+import { msParts } from "@/lib/format";
 
 /**
  * Observe → Overview (P4b): the operator's global-health instrument. ADMIN-only-global
@@ -26,7 +27,7 @@ export default function Overview() {
   const overview = useQuery({
     queryKey: ["observe-overview"],
     queryFn: observeMetrics.overview,
-    refetchInterval: 30_000,
+    refetchInterval: 10_000,   // the observe cadence, shared with the other seven observe pages
     enabled: me?.role === "ADMIN",
   });
 
@@ -34,17 +35,17 @@ export default function Overview() {
     <div>
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-ink">Overview</h1>
-        <p className="mt-1 text-sm text-ink-soft">Gateway health across all tenants — the operator's view, from Prometheus.</p>
+        <p className="mt-1 text-sm text-ink-soft">Gateway health across all tenants - the operator's view, from Prometheus.</p>
       </div>
 
       {me?.role !== "ADMIN" ? (
         <NotConfigured title="Overview is the operator's view"
-          body="Global metrics carry no per-tenant labels, so this page is admin-only. Your organization's requests live under Observe → Requests." />
+          body="Global metrics carry no per-tenant labels, so this page is admin-only. Your organization's requests live under Observe -> Requests." />
       ) : overview.isLoading ? (
         <div className="mt-6 h-40" aria-busy="true" />
       ) : !overview.data || !overview.data.available ? (
         <NotConfigured title="Metrics backend not configured"
-          body={`The gateway couldn't reach Prometheus${overview.data?.reason ? ` — ${overview.data.reason}` : ""}. Start the full docker compose (it includes Prometheus scraping the gateway), or point pointsman.observability.prometheus.url at your own Prometheus.`} />
+          body={`The gateway couldn't reach Prometheus${overview.data?.reason ? ` - ${overview.data.reason}` : ""}. Start the full docker compose (it includes Prometheus scraping the gateway), or point pointsman.observability.prometheus.url at your own Prometheus.`} />
       ) : (
         <Instrument data={overview.data} />
       )}
@@ -77,10 +78,10 @@ function Instrument({ data }: { data: OverviewData }) {
     <div className="mt-6 space-y-6">
       {/* golden signals — quiet, instrument-like */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Stat label="Request rate" value={rate == null ? "—" : rate.toFixed(1)} unit="req/min" delay={0} />
-        <Stat label="P95 latency" value={p95 == null ? "—" : Math.round(p95).toString()} unit="ms" delay={40} />
-        <Stat label="Error rate" value={err == null ? "—" : err.toFixed(2)} unit="%" tone={err != null && err > 1 ? "danger" : undefined} delay={80} />
-        <Stat label="Cache hit rate" value={cache?.hit_rate_pct == null ? "—" : cache.hit_rate_pct.toFixed(0)} unit="%" delay={120} />
+        <Stat label="Request rate" value={rate == null ? "-" : rate.toFixed(1)} unit="req/min" delay={0} />
+        <Stat label="P95 latency" value={msParts(p95)?.value ?? "-"} unit={msParts(p95)?.unit ?? "ms"} delay={40} />
+        <Stat label="Error rate" value={err == null ? "-" : err.toFixed(2)} unit="%" tone={err != null && err > 1 ? "danger" : undefined} delay={80} />
+        <Stat label="Cache hit rate" value={cache?.hit_rate_pct == null ? "-" : cache.hit_rate_pct.toFixed(0)} unit="%" delay={120} />
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -125,8 +126,8 @@ function Instrument({ data }: { data: OverviewData }) {
             <span className="text-sm text-ink-soft">provider spend avoided</span>
           </div>
           <p className="mt-2 font-data text-xs text-ink-faint">
-            {cache ? `${cache.hits} hits · ${cache.misses} misses` : "no cache traffic yet"}
-            {data.spend ? ` · $${data.spend.window_usd.toFixed(4)} spent last ${data.window_minutes}m` : ""}
+            {cache ? `${cache.hits} hits | ${cache.misses} misses` : "no cache traffic yet"}
+            {data.spend ? ` | $${data.spend.window_usd.toFixed(4)} spent last ${data.window_minutes}m` : ""}
           </p>
         </div>
         <div className="animate-rise-in rounded-(--radius-card) border border-hairline bg-ground p-5 shadow-(--shadow-card)" style={{ animationDelay: "280ms" }}>
@@ -137,7 +138,7 @@ function Instrument({ data }: { data: OverviewData }) {
           </div>
           <p className="mt-2 font-data text-xs text-ink-faint">
             {data.bandit
-              ? `${data.bandit.rewards_delivered} rewards delivered${data.bandit.params_age_seconds != null ? ` · params ${Math.round(data.bandit.params_age_seconds)}s old` : ""}`
+              ? `${data.bandit.rewards_delivered} rewards delivered${data.bandit.params_age_seconds != null ? ` | params ${Math.round(data.bandit.params_age_seconds)}s old` : ""}`
               : "no learning traffic yet"}
           </p>
         </div>

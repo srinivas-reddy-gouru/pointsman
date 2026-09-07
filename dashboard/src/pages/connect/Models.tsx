@@ -65,7 +65,7 @@ export default function Models() {
             <p className="mt-2 text-sm leading-relaxed text-ink-soft">
               {noProviders
                 ? "Models hang off a provider. Connect a provider, then register the models it serves."
-                : "Register the models your providers serve — with prices, routing patterns, and lifecycle."}
+                : "Register the models your providers serve - with prices, routing patterns, and lifecycle."}
             </p>
             {!noProviders && (
               <Button className="mt-6" onClick={() => setCreating(true)}><Plus aria-hidden /> Add a model</Button>
@@ -91,6 +91,7 @@ export default function Models() {
             <RegistryTable head={
               <>
                 <Th>Model</Th><Th className="text-right">Input $/1k</Th><Th className="text-right">Output $/1k</Th>
+                <Th className="text-right">Cache $/1k</Th>
                 <Th className="text-right">Context</Th><Th>Lifecycle</Th><Th className="text-center">Enabled</Th><Th />
               </>
             }>
@@ -108,16 +109,17 @@ export default function Models() {
                     {m.successor_model && (
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-ink-soft">
                         <span className="inline-flex items-center gap-1">
-                          <span aria-hidden>→</span>
+                          <span aria-hidden>-&gt;</span>
                           <span className="font-data text-primary-deep">{m.successor_model}</span>
                         </span>
                         <NarrowingDisclosure warnings={m.warnings ?? []} successor={m.successor_model} />
                       </div>
                     )}
                   </Td>
-                  <Td className="text-right font-data text-ink-soft">{m.input_per1k != null ? `$${m.input_per1k}` : "—"}</Td>
-                  <Td className="text-right font-data text-ink-soft">{m.output_per1k != null ? `$${m.output_per1k}` : "—"}</Td>
-                  <Td className="text-right font-data text-ink-soft">{m.context_window?.toLocaleString() ?? "—"}</Td>
+                  <Td className="text-right font-data text-ink-soft">{m.input_per1k != null ? `$${m.input_per1k}` : "-"}</Td>
+                  <Td className="text-right font-data text-ink-soft">{m.output_per1k != null ? `$${m.output_per1k}` : "-"}</Td>
+                  <CacheRateCell model={m} />
+                  <Td className="text-right font-data text-ink-soft">{m.context_window?.toLocaleString() ?? "-"}</Td>
                   <Td><LifecycleBadge lifecycle={m.lifecycle} /></Td>
                   <Td className="text-center">
                     <Switch checked={m.enabled} aria-label={`${m.model_id} enabled`} onCheckedChange={() => toggle.mutate(m)} />
@@ -167,6 +169,36 @@ export default function Models() {
       </Dialog>
     );
   }
+}
+
+/**
+ * The declared prompt-cache rates, read / write.
+ *
+ * <p>"undeclared" is spelled out rather than shown as a dash, because a dash beside two dollar
+ * figures reads as zero, and zero is the one thing this is not: with no rate declared the gateway
+ * bills cached tokens at the FULL INPUT RATE. An operator scanning this column is looking for the
+ * rows quietly overstating their cost, and a dash hides exactly those.
+ */
+function CacheRateCell({ model }: { model: Model }) {
+  const read = model.cache_read_per1k;
+  const write = model.cache_write_per1k;
+  if (read == null && write == null) {
+    return (
+      <Td className="text-right">
+        <span className="text-[11.5px] text-ink-faint"
+          title="No cache rates declared: cached tokens bill at the full input rate, which overstates cost and leaves the router without a cache cost signal.">
+          undeclared
+        </span>
+      </Td>
+    );
+  }
+  return (
+    <Td className="text-right font-data text-ink-soft">
+      <span title="read / write per 1k tokens">
+        {read != null ? `$${read}` : "-"}<span className="text-ink-faint"> / </span>{write != null ? `$${write}` : "-"}
+      </span>
+    </Td>
+  );
 }
 
 function Header({ onAdd, disabled }: { onAdd: () => void; disabled: boolean }) {

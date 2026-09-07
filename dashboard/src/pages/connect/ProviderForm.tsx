@@ -92,7 +92,7 @@ export function ProviderForm({
         <Input id="pf-name" value={draft.name} disabled={!!editingId}
           onChange={(e) => setDraft({ ...draft, name: e.target.value })}
           placeholder="deepseek" />
-        {editingId && <p className="text-xs text-ink-faint">Name is immutable — a rename is a new provider.</p>}
+        {editingId && <p className="text-xs text-ink-faint">Name is immutable - a rename is a new provider.</p>}
       </div>
 
       <div className="space-y-1.5">
@@ -127,7 +127,7 @@ export function ProviderForm({
         <Input id="pf-cred" className="font-data" value={draft.credential_ref}
           onChange={(e) => setDraft({ ...draft, credential_ref: e.target.value })}
           placeholder="env:DEEPSEEK_API_KEY" />
-        <p className="text-xs text-ink-faint">An <span className="font-data">env:NAME</span> reference — the secret itself never touches this API or the database.</p>
+        <p className="text-xs text-ink-faint">An <span className="font-data">env:NAME</span> reference - the secret itself never touches this API or the database.</p>
       </div>
 
       <div className="space-y-1.5">
@@ -139,7 +139,7 @@ export function ProviderForm({
 
       <div>
         <Label>Vendor quirks</Label>
-        <p className="mb-3 text-xs text-ink-faint">Small deviations from the OpenAI contract — leave them off unless the vendor needs them.</p>
+        <p className="mb-3 text-xs text-ink-faint">Small deviations from the OpenAI contract - leave them off unless the vendor needs them.</p>
         <QuirksEditor value={draft.quirks} onChange={(quirks) => setDraft({ ...draft, quirks })} showPresets />
       </div>
 
@@ -152,7 +152,7 @@ export function ProviderForm({
         <div className="flex gap-2">
           <Button type="button" variant="outline" onClick={onDone} disabled={save.isPending}>Cancel</Button>
           <Button type="submit" disabled={save.isPending || !draft.name.trim()}>
-            {save.isPending ? "Saving…" : editingId ? "Save changes" : "Add provider"}
+            {save.isPending ? "Saving..." : editingId ? "Save changes" : "Add provider"}
           </Button>
         </div>
       </div>

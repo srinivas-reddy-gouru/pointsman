@@ -63,7 +63,7 @@ beforeEach(() => {
 afterEach(() => { fetchMock.mockReset(); vi.unstubAllGlobals(); });
 
 describe("the observe client", () => {
-  it("builds the query from the filters — org always, others only when set", async () => {
+  it("builds the query from the filters - org always, others only when set", async () => {
     fetchMock.mockResolvedValueOnce(json(200, pageOf([])));
     await observe.requests("org1", { model: "gpt-4o", cache_hit: false, page: 2, size: 10 });
     const url = fetchMock.mock.calls[0][0] as string;
@@ -109,7 +109,7 @@ describe("the Requests page", () => {
     renderPage();
     const user = userEvent.setup();
     await user.click(await screen.findByText("mock-flaky"));
-    expect(await screen.findByText(/503 · all_allowed_models_unavailable/)).toBeInTheDocument();
+    expect(await screen.findByText(/503 \| all_allowed_models_unavailable/)).toBeInTheDocument();
     expect(screen.getByText("Requested model")).toBeInTheDocument();
     expect(screen.getByText("Latency", { selector: "dt" })).toBeInTheDocument();
     // no invented billed amounts on an error
@@ -128,7 +128,7 @@ describe("the Requests page", () => {
     expect(screen.getByText("$0.001500", { selector: "dd *" })).toBeInTheDocument();
   });
 
-  it("detail without a trace: the honest state — 'tracing was not enabled', no dead link", async () => {
+  it("detail without a trace: the honest state - 'tracing was not enabled', no dead link", async () => {
     renderPage();
     const user = userEvent.setup();
     await user.click(await screen.findByText("gpt-4o-mini"));

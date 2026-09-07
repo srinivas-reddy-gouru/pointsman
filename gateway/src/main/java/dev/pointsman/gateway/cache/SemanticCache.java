@@ -195,6 +195,49 @@ public class SemanticCache {
         return true;
     }
 
+    // ── Pair probe (admin tooling) ──────────────────────────────────────────────
+
+    /** What {@link #probePair} computed: the cosine between the two parts and the active
+     *  verifier's own judgement of the pair (query = a, stored entry = b). */
+    public record PairProbe(double similarity, boolean verifierAccepts) { }
+
+    /** The active verifier's disclosure name ({@code none} / {@code lexical} / {@code custom}). */
+    public String verifierId() {
+        return verifier.id();
+    }
+
+    /**
+     * Answer "would {@code a} match {@code b}?" for two parts of the same modality, WITHOUT touching
+     * the index or the store: embed both with the live embedder, take the dot product (embedders
+     * L2-normalise, so dot == cosine), and put the pair through the ACTIVE verifier exactly as a
+     * real candidate would face it — {@code b} playing the stored entry, carrying its text under
+     * {@code "q"} precisely when the write path would have persisted it
+     * ({@link HitVerifier#requiresQueryText}). Read-only by construction: no upsert, no KNN query,
+     * no TTL refresh, no counters. The caller ({@code CacheProbeService}) has already applied the
+     * min-length and window gates; this method assumes a present, ready embedder and may throw on
+     * embed failure (the probe surfaces errors loudly instead of failing open — a tool answering
+     * "cannot say" beats one inventing a miss).
+     */
+    public PairProbe probePair(ContentPart a, ContentPart b) {
+        ContentEmbedder embedder = embedders.get(a.modality());
+        if (embedder == null || !embedder.ready()) {
+            throw new IllegalStateException("no ready embedder for modality " + a.modality());
+        }
+        float[] va = embedder.embed(a);
+        float[] vb = embedder.embed(b);
+        double dot = 0.0;
+        for (int i = 0; i < Math.min(va.length, vb.length); i++) {
+            dot += (double) va[i] * vb[i];
+        }
+        double similarity = Math.max(-1.0, Math.min(1.0, dot));
+        Map<String, String> metadata = verifier.requiresQueryText()
+                && b instanceof ContentPart.TextPart(String text)
+                ? Map.of("q", text) : Map.of();
+        boolean accepts = verifier.accept(a,
+                new VectorIndex.VectorHit("_probe", similarity, metadata));
+        return new PairProbe(similarity, accepts);
+    }
+
     // ── Read ────────────────────────────────────────────────────────────────────
 
     /**

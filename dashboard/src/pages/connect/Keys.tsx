@@ -130,7 +130,7 @@ export default function Keys() {
           <div className="max-w-md px-8 py-16 text-center">
             <h2 className="text-2xl font-semibold tracking-tight text-ink">No keys yet</h2>
             <p className="mt-2 text-sm leading-relaxed text-ink-soft">
-              A virtual key is how your apps reach the gateway — scoped to the models, budget, and
+              A virtual key is how your apps reach the gateway - scoped to the models, budget, and
               rate limits you choose. Create one, then send your first request.
             </p>
             <Button className="mt-6" onClick={() => setCreating(true)}><Plus aria-hidden /> Create a key</Button>
@@ -143,7 +143,7 @@ export default function Keys() {
           {rows.map((k) => (
             <tr key={k.id} className="hover:bg-surface/50">
               <Td>
-                <div className="font-data text-ink">{k.key_prefix}…</div>
+                <div className="font-data text-ink">{k.key_prefix}...</div>
                 {k.label && <div className="text-xs text-ink-faint">{k.label}</div>}
               </Td>
               <Td><KindCell k={k} /></Td>
@@ -152,8 +152,8 @@ export default function Keys() {
                   ? <div className="flex flex-wrap gap-1">{k.allowed_models.map((m) => <Badge key={m} variant="neutral"><span className="font-data">{m}</span></Badge>)}</div>
                   : <Badge variant="primary">no key-level limit</Badge>}
               </Td>
-              <Td className="text-right font-data text-ink-soft">{k.budget_usd != null ? `$${k.budget_usd}` : "—"}</Td>
-              <Td className="text-right font-data text-ink-soft">{(k.rate_limit_rpm ?? "—")} / {(k.rate_limit_tpm ?? "—")}</Td>
+              <Td className="text-right font-data text-ink-soft">{k.budget_usd != null ? `$${k.budget_usd}` : "-"}</Td>
+              <Td className="text-right font-data text-ink-soft">{(k.rate_limit_rpm ?? "-")} / {(k.rate_limit_tpm ?? "-")}</Td>
               <Td className="font-data text-ink-soft">{k.expires_at ? new Date(k.expires_at).toLocaleDateString() : "never"}</Td>
               <Td className="font-data text-ink-soft">
                 <span data-testid={`last-used-${k.id}`}>
@@ -198,8 +198,8 @@ export default function Keys() {
       <ConfirmDialog
         open={!!revoking}
         onOpenChange={(o) => { if (!o) setRevoking(null); }}
-        title={`Revoke ${revoking?.key_prefix}…?`}
-        description="Apps using this key stop working immediately. This can't be undone — rotate instead if you just need a fresh secret."
+        title={`Revoke ${revoking?.key_prefix}...?`}
+        description="Apps using this key stop working immediately. This can't be undone - rotate instead if you just need a fresh secret."
         confirmLabel="Revoke key"
         busy={revoke.isPending}
         onConfirm={() => revoking && revoke.mutate(revoking)}
@@ -213,7 +213,7 @@ function Header({ onAdd, hideAdd }: { onAdd: () => void; hideAdd?: boolean }) {
     <div className="flex items-center justify-between">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-ink">API keys</h1>
-        <p className="mt-1 text-sm text-ink-soft">How your apps reach the gateway — scoped, budgeted, revocable.</p>
+        <p className="mt-1 text-sm text-ink-soft">How your apps reach the gateway - scoped, budgeted, revocable.</p>
       </div>
       {!hideAdd && <Button onClick={onAdd}><Plus aria-hidden /> Create a key</Button>}
     </div>
@@ -231,7 +231,7 @@ function NoOrg({ onCreated }: { onCreated: (id: string) => void }) {
         <form className="mt-6 flex items-center justify-center gap-2" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
           <input className="h-10 w-56 rounded-(--radius-control) border border-hairline bg-ground px-3 text-sm text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             value={name} onChange={(e) => setName(e.target.value)} placeholder="Acme Corp" aria-label="Organization name" />
-          <Button type="submit" disabled={!name.trim() || create.isPending}>{create.isPending ? "Creating…" : "Create"}</Button>
+          <Button type="submit" disabled={!name.trim() || create.isPending}>{create.isPending ? "Creating..." : "Create"}</Button>
         </form>
       </div>
     </AuroraWash>

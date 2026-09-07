@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { hierarchy } from "@/lib/hierarchy";
 import TeamGuardrails from "@/pages/control/TeamGuardrails";
+import { Lock } from "lucide-react";
 
 /**
  * Control › Guardrails, the TENANT view (P5c). A TENANT_ADMIN sees their org's guardrails as a
@@ -72,11 +73,11 @@ export default function TenantGuardrails({ orgId }: { orgId: string }) {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-ink">Your guardrails</h1>
         <p className="mt-1 max-w-2xl text-sm leading-relaxed text-ink-soft">
-          You start from your operator's baseline — the <b className="text-ink">floor</b> — and can
+          You start from your operator's baseline - the <b className="text-ink">floor</b> - and can
           only make a rule <b className="text-ink">stricter</b>, never looser. A rule the operator{" "}
           <b className="text-ink">enforces</b> you can match or exceed but not switch off; a rule
           they <b className="text-ink">locked</b> is fixed. The <b className="text-ink">effective</b>{" "}
-          badge is exactly what runs for your requests. Changes take effect on the next request — no
+          badge is exactly what runs for your requests. Changes take effect on the next request - no
           restart.
         </p>
       </div>
@@ -159,7 +160,7 @@ function TenantCard({ r, onSave, saved }: {
         {locked && (
           <span data-testid="locked-badge"
             className="rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px] font-medium text-ink-faint">
-            🔒 locked by operator
+            <Lock aria-hidden className="inline size-3" /> locked by operator
           </span>
         )}
         {relax && (
@@ -169,7 +170,7 @@ function TenantCard({ r, onSave, saved }: {
           </span>
         )}
         <span aria-live="polite" className="ml-auto text-[10px] font-medium text-[#0c8a67]">
-          {saved ? "✓ saved" : ""}
+          {saved ? "saved" : ""}
         </span>
       </div>
 
@@ -181,15 +182,15 @@ function TenantCard({ r, onSave, saved }: {
       <div data-testid="floor" className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-data text-[11px] text-ink-faint">
         <span className="font-semibold uppercase tracking-[0.08em]">operator floor</span>
         <span>{r.global.enabled ? "on" : "off"}</span>
-        <span>· {r.global.mode}</span>
+        <span>| {r.global.mode}</span>
         {floorParams(r).map(([k, v]) => (
-          <span key={k}>· {k} {v}</span>
+          <span key={k}>| {k} {v}</span>
         ))}
       </div>
 
       {locked ? (
         <div className="mt-3 border-t border-hairline pt-3 text-[11.5px] text-ink-faint">
-          Your operator has locked this rule — it runs exactly at the floor for every org.
+          Your operator has locked this rule - it runs exactly at the floor for every org.
         </div>
       ) : (
         <div className="mt-3 space-y-2 border-t border-hairline pt-3">
@@ -203,7 +204,7 @@ function TenantCard({ r, onSave, saved }: {
               />
               enabled
               {enableForced && (
-                <span className="text-[10px] text-ink-faint">— required by operator</span>
+                <span className="text-[10px] text-ink-faint">- required by operator</span>
               )}
             </label>
             <div className="ml-auto inline-flex overflow-hidden rounded-lg border border-hairline">
@@ -213,7 +214,7 @@ function TenantCard({ r, onSave, saved }: {
                   <button key={m} type="button" disabled={blocked}
                     onClick={() => commit({ mode: m })}
                     aria-pressed={eff.mode === m}
-                    title={blocked ? "the operator enforces this rule — you can't downgrade it" : undefined}
+                    title={blocked ? "the operator enforces this rule - you can't downgrade it" : undefined}
                     className={cn("px-2.5 py-1 text-[11px] font-medium",
                       blocked && "cursor-not-allowed opacity-40",
                       eff.mode === m ? "bg-primary text-white" : "bg-white text-ink-soft hover:bg-surface")}>
@@ -258,7 +259,7 @@ export function TenantParamControls({ r, capCeiling, relax, commit }: {
         label="models"
         value={models}
         onCommit={(list) => commit({ param: { models: list } })}
-        placeholder="narrow to a subset…"
+        placeholder="narrow to a subset..."
         hint={relax ? undefined : "you can only narrow the operator's list"}
       />
     );
@@ -324,9 +325,9 @@ function floorParams(r: TenantRuleView): [string, string][] {
   const p = r.global.params;
   const out: [string, string][] = [];
   if (typeof p.max === "number") out.push(["max", String(p.max)]);
-  if (Array.isArray(p.models)) out.push(["models", p.models.length ? (p.models as string[]).join("·") : "all"]);
+  if (Array.isArray(p.models)) out.push(["models", p.models.length ? (p.models as string[]).join("|") : "all"]);
   if (typeof p.action === "string") out.push(["action", p.action]);
-  if (Array.isArray(p.types) && p.types.length) out.push(["pii", (p.types as string[]).join("·")]);
+  if (Array.isArray(p.types) && p.types.length) out.push(["pii", (p.types as string[]).join("|")]);
   return out;
 }
 

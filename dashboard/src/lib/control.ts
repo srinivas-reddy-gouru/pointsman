@@ -130,9 +130,84 @@ export interface DryRunRow {
   verdict: string;   // always would-tense, or: not reached · external — not evaluated · no response provided
 }
 
+// Phase 3 seam: a changed region in a transform's `text` (start inclusive, end exclusive).
+// The server derives these by DIFFING the flowing text before/after the mutator applied, so
+// the claim they carry is "this region changed" - never "this is what the rule matched"
+// (rules do not expose match offsets; the PII engine seam is deliberately not span-level).
+// Absent/null on gateways that predate the seam - the panel then renders the plain text it
+// always did, and never diffs client-side to fill the gap.
+export interface TransformSpan {
+  start: number;
+  end: number;
+}
+
+export interface DryRunTransform {
+  after: string;
+  stage: string;
+  text: string;
+  spans?: TransformSpan[] | null;
+}
+
 export interface DryRunResponse {
   rows: DryRunRow[];
-  transforms: { after: string; stage: string; text: string }[];
+  transforms: DryRunTransform[];
+}
+
+// Phase 3 FE - the cache pair-probe (POST /admin/cache/probe): two texts in, tier verdict +
+// similarity + threshold out, computed by the gateway's own embedder and verifier. The wire
+// shape is the backend seam's contract; a gateway that does not serve it yet answers 404 and
+// the panel says so - it never simulates a similarity client-side (routeSim's founding rule).
+// `outcome` uses the X-Cache-Semantic header's own tokens; every number after a fired gate is
+// null, never invented. `gated_text` names WHICH text fired a gate: "a" is the incoming
+// request (read gate), "b" the stored entry (write gate).
+export interface CacheProbeSemantic {
+  outcome: "consulted" | "skipped-short" | "skipped-window" | "unready";
+  gated_text: "a" | "b" | null;
+  similarity: number | null;
+  clears_threshold: boolean | null;
+  verifier_accepts: boolean | null;
+  would_hit: boolean | null;
+}
+
+// Phase 3 FE - the routing explain (GET /admin/routing/explain): the fallback ladder explained
+// by the ENGINE itself - the walk's own rung derivation, live breaker/cooldown reads per entry,
+// and a down-hypothesis composed server-side into each entry's `standing`. `view` discloses the
+// basis (serviceable = the anonymous allow set, the catalog page's own nuance). A gateway that
+// does not serve it answers 404 and the panel falls back to the labeled registry mirror - it
+// never blends the two or upgrades the mirror's claims.
+export interface ExplainEntry {
+  provider: string;
+  model: string;
+  deployment: string;
+  breaker: string;              // the live R4j state name, reported raw (CLOSED, OPEN, ...)
+  on_cooldown: boolean;
+  hypothetically_down: boolean;
+  standing: boolean;            // the server's composed verdict - never recomputed client-side
+}
+
+export interface ExplainRung {
+  label: string;                // "1" | "1.5" | "2" | "3" | "4" | "5" - the ladder's own numbering
+  name: string;
+  allowed: boolean;             // a config-forbidden tier rung rides the wire marked, never hidden
+  entries: ExplainEntry[];
+}
+
+export interface RoutingExplainResponse {
+  model: string;
+  view: string;                 // "serviceable"
+  down_hypothesis: string[];
+  reaches_rung: string | null;
+  exhausted: boolean;
+  rungs: ExplainRung[];
+}
+
+export interface CacheProbeResponse {
+  cache_enabled: boolean;
+  identical: boolean;   // byte-identical -> L1 serves (under an identical contract)
+  threshold: number;
+  verification: string; // none | lexical | custom
+  embedder: string;     // the live embedder fingerprint (vector-space identity)
+  semantic: CacheProbeSemantic;
 }
 
 export const control = {
@@ -143,6 +218,13 @@ export const control = {
     api<DryRunResponse>("/admin/guardrails/dry-run", {
       method: "POST", body: { messages, response_text: responseText || undefined },
     }),
+  cacheProbe: (textA: string, textB: string) =>
+    api<CacheProbeResponse>("/admin/cache/probe", {
+      method: "POST", body: { text_a: textA, text_b: textB },
+    }),
+  routingExplain: (model: string, down: string[]) =>
+    api<RoutingExplainResponse>(`/admin/routing/explain?model=${encodeURIComponent(model)}`
+      + (down.length > 0 ? `&down=${down.map(encodeURIComponent).join(",")}` : "")),
 
   // P5c — the tenant surface (own-org for a TENANT_ADMIN; any org for ADMIN)
   tenantGuardrails: (orgId: string) =>

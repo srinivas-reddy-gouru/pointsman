@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { usePersistedState, ORG_KEY, WINDOW_KEY } from "@/lib/usePersistedState";
 import { useQuery } from "@tanstack/react-query";
 import { ChartBoundary } from "@/components/ErrorBoundary";
@@ -12,12 +12,13 @@ import { RegistryTable, Td, Th } from "@/components/registry/RegistryTable";
 import { useAuth } from "@/auth/AuthContext";
 import { analytics, type AnalyticsPoint, type AnalyticsWindow, type GroupRow } from "@/lib/observe";
 import {
-  chipFor, compactMs, compactNumber, compactUsd, fullNumber, fullUsd, ms,
+  chipFor, compactMs, compactNumber, compactUsd, fullNumber, fullUsd, ms, msParts,
 } from "@/lib/format";
 import { orgs } from "@/lib/orgs";
 import { keys } from "@/lib/keys";
 import { models } from "@/lib/registry";
 import { cn } from "@/lib/utils";
+import { TrendingDown, TrendingUp } from "lucide-react";
 
 /**
  * Observe → Analytics — matched to the approved reference prototype
@@ -63,7 +64,7 @@ export default function Analytics() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink">Analytics</h1>
-          <p className="mt-1 text-sm text-ink-soft">Your organization's traffic, from the usage ledger — no external backend required.</p>
+          <p className="mt-1 text-sm text-ink-soft">Your organization's traffic, from the usage ledger - no external backend required.</p>
         </div>
         <div className="flex items-end gap-3">
           {me?.orgId == null && (orgList.data?.length ?? 0) > 1 && (
@@ -145,7 +146,10 @@ function sparkPath(vals: number[], w: number, h: number): string {
 function HandSpark({ values, w = 220, h = 30, stroke = BLUE, fill = false, className }: {
   values: number[]; w?: number; h?: number; stroke?: string; fill?: boolean; className?: string;
 }) {
-  const gid = useMemo(() => `hs-${Math.random().toString(36).slice(2, 8)}`, []);
+  // useId, not Math.random: this is React's own API for a unique DOM id, and it is stable across
+  // re-renders. The random version was an impure call during render - the id could change under a
+  // re-render and orphan the gradient the fill references. BetaCurve already does it this way.
+  const gid = useId();
   if (values.length < 2) return <div style={{ height: h }} />;   // one bucket isn't a trend
   const d = sparkPath(values, w, h);
   return (
@@ -194,7 +198,7 @@ function DeltaChip({ current, prior, priorRequests, direction, windowLabel }: {
     return (
       <span data-testid="delta-chip" data-tone="flat"
         className="inline-flex items-center gap-1 rounded-full bg-surface px-2 py-0.5 text-[11.5px] font-medium text-ink-soft">
-        — steady
+        - steady
       </span>
     );
   }
@@ -202,7 +206,8 @@ function DeltaChip({ current, prior, priorRequests, direction, windowLabel }: {
   return (
     <span data-testid="delta-chip" data-tone={tone}
       className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-data text-[11.5px] font-medium", tone)}>
-      {c.pct > 0 ? "▲" : "▼"} {Math.abs(c.pct) >= 100 ? Math.round(Math.abs(c.pct)) : Math.abs(c.pct).toFixed(1)}%
+      {c.pct > 0 ? <TrendingUp aria-hidden className="inline size-3" />
+                 : <TrendingDown aria-hidden className="inline size-3" />}{" "}{Math.abs(c.pct) >= 100 ? Math.round(Math.abs(c.pct)) : Math.abs(c.pct).toFixed(1)}%
       <span className="font-normal text-ink-faint">vs prior {windowLabel}</span>
     </span>
   );
@@ -230,7 +235,10 @@ function KpiCard({ label, value, unit, title, chip, sparkValues, sparkStroke, sp
       <div className="mt-auto pt-2.5">
         {sparkValues
           ? <HandSpark values={sparkValues} stroke={sparkStroke ?? BLUE} fill={sparkFill} h={30} />
-          : footnote ?? <div style={{ height: 30 }} />}
+          : !footnote && <div style={{ height: 30 }} />}
+        {/* A card may carry BOTH a spark and a footnote: the cache hit rate needs its trend and the
+            caveat that makes the trend legible, and dropping one for the other was the old bug. */}
+        {footnote && <div className={sparkValues ? "mt-1.5" : undefined}>{footnote}</div>}
       </div>
     </div>
   );
@@ -256,7 +264,7 @@ function OverviewTab({ orgId, window }: { orgId: string; window: AnalyticsWindow
   });
   if (q.isLoading || !q.data) return <div className="h-40" aria-busy="true" />;
   const d = q.data;
-  if (d.totals.requests === 0) return <Empty text="No traffic in this window — send a request via Connect → API keys, or widen the window." />;
+  if (d.totals.requests === 0) return <Empty text="No traffic in this window - send a request via Connect -> API keys, or widen the window." />;
 
   const t = d.totals;
   const p = d.prior_totals;
@@ -267,12 +275,14 @@ function OverviewTab({ orgId, window }: { orgId: string; window: AnalyticsWindow
 
   return (
     <div className="grid grid-cols-4 gap-4 lg:grid-cols-8 xl:grid-cols-12">
-      {/* ── the KPI strip: ONE anatomy × 5, requests as the wide hero ── */}
-      <KpiCard hero label="Requests" value={compactNumber(t.requests)} title={fullNumber(t.requests)}
+      {/* ── the KPI strip: ONE anatomy x 6, evenly divided across the 12-column row.
+           Requests lost its hero span when unit cost joined - five cards divided a
+           12-column row only because one was double-width. ── */}
+      <KpiCard label="Requests" value={compactNumber(t.requests)} title={fullNumber(t.requests)}
         chip={<DeltaChip current={t.requests} prior={p?.requests} priorRequests={pReq} direction="up-good" windowLabel={wl} />}
         sparkValues={vals((b) => b.requests)} sparkFill />
       <KpiCard label="Success"
-        value={t.success_rate_pct == null ? "—" : `${t.success_rate_pct.toFixed(1)}%`}
+        value={t.success_rate_pct == null ? "-" : `${t.success_rate_pct.toFixed(1)}%`}
         chip={<DeltaChip current={t.success_rate_pct ?? 0} prior={p?.success_rate_pct} priorRequests={pReq} direction="up-good" windowLabel={wl} />}
         sparkValues={vals((b) => b.requests === 0 ? 100 : (1 - b.failures / b.requests) * 100)}
         sparkStroke={OK} />
@@ -280,13 +290,40 @@ function OverviewTab({ orgId, window }: { orgId: string; window: AnalyticsWindow
         chip={<DeltaChip current={Number(t.spend)} prior={p == null ? null : Number(p.spend)} priorRequests={pReq} direction="up-bad" windowLabel={wl} />}
         sparkValues={vals((b) => Number(b.spend))} />
       <KpiCard label="P95 latency"
-        value={t.p95_latency_ms == null ? "—" : compactNumber(Math.round(t.p95_latency_ms))}
-        unit={t.p95_latency_ms == null ? undefined : "ms"} title={t.p95_latency_ms == null ? undefined : fullNumber(t.p95_latency_ms)}
+        value={msParts(t.p95_latency_ms)?.value ?? "-"}
+        unit={msParts(t.p95_latency_ms)?.unit} title={t.p95_latency_ms == null ? undefined : `${fullNumber(t.p95_latency_ms)} ms`}
         chip={<DeltaChip current={t.p95_latency_ms ?? 0} prior={p?.p95_latency_ms} priorRequests={pReq} direction="up-bad" windowLabel={wl} />}
         sparkValues={vals((b) => b.p95_latency_ms ?? 0)} />
       <KpiCard label="Tokens" value={compactNumber(t.tokens)} title={fullNumber(t.tokens)}
         chip={<DeltaChip current={t.tokens} prior={p?.tokens} priorRequests={pReq} direction="up-good" windowLabel={wl} />}
         sparkValues={vals((b) => b.tokens)} />
+
+      {/*
+        UNIT COST - the one number spend cannot give you.
+        Spend rises with traffic, so a rising spend line says nothing about whether the gateway is
+        getting more or less expensive per unit of work. Cost per 1k tokens holds traffic constant
+        and moves only when the mix, the prices or the cache do - which is the thing a routing
+        change is supposed to affect.
+
+        Deliberately NOT "savings versus a baseline", which is the flashier KPI every competitor
+        markets. That requires knowing what the requests WOULD have cost on a model they never
+        touched, and Ruling E on Convergence already refuses exactly that counterfactual: the data
+        does not hold it. This is a measurement; that would be a claim.
+      */}
+      <KpiCard label="Cost per 1k tokens"
+        value={t.tokens === 0 ? "-" : fullUsd((Number(t.spend) / t.tokens) * 1000)}
+        title={t.tokens === 0 ? undefined
+          : `${fullUsd(Number(t.spend))} over ${fullNumber(t.tokens)} tokens`}
+        chip={p == null || p.tokens === 0 ? undefined : (
+          <DeltaChip current={(Number(t.spend) / Math.max(1, t.tokens)) * 1000}
+            prior={(Number(p.spend) / p.tokens) * 1000}
+            priorRequests={pReq} direction="up-bad" windowLabel={wl} />
+        )}
+        footnote={
+          <p data-testid="unit-cost-note" className="text-[11px] leading-snug text-ink-faint">
+            what the same work costs as the model mix, prices and cache hit rate move
+          </p>
+        } />
 
       {/* ── the signature: one quiet ledger-true sentence ── */}
       <DifferentiatorStrip totals={t} cache={cacheQ.data} modelCount={groupQ.data?.length ?? null} />
@@ -329,8 +366,8 @@ function OverviewTab({ orgId, window }: { orgId: string; window: AnalyticsWindow
       <Panel className="col-span-4 lg:col-span-4 xl:col-span-6" head={
         <PanelHead label="Tokens" right={
           <div className="flex items-center gap-3.5 text-[11.5px] text-ink-soft">
-            <LegendSwatch color={BLUE_DEEP}>in · {compactNumber(series.reduce((a, b) => a + (b.prompt_tokens ?? 0), 0))}</LegendSwatch>
-            <LegendSwatch color={BLUE_SOFT}>out · {compactNumber(series.reduce((a, b) => a + (b.completion_tokens ?? 0), 0))}</LegendSwatch>
+            <LegendSwatch color={BLUE_DEEP}>in | {compactNumber(series.reduce((a, b) => a + (b.prompt_tokens ?? 0), 0))}</LegendSwatch>
+            <LegendSwatch color={BLUE_SOFT}>out | {compactNumber(series.reduce((a, b) => a + (b.completion_tokens ?? 0), 0))}</LegendSwatch>
           </div>
         } />
       }>
@@ -376,7 +413,7 @@ function DifferentiatorStrip({ totals, cache, modelCount }: {
       className="col-span-4 flex items-center gap-2.5 rounded-(--radius-card) border border-hairline px-[18px] py-[11px] text-[13px] text-ink-soft lg:col-span-8 xl:col-span-12"
       style={{ background: "linear-gradient(90deg,#f4f9ff,#f3fcf9 55%,#faf7ff)" }}>
       <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden />
-      <span>This window {cacheClause ?? tail}{cacheClause && <> · {tail}</>}.</span>
+      <span>This window {cacheClause ?? tail}{cacheClause && <> | {tail}</>}.</span>
     </div>
   );
 }
@@ -482,8 +519,8 @@ function LatencyBand({ data, height }: { data: AnalyticsPoint[]; height: number 
         <YAxis tick={axisTick} axisLine={false} tickLine={false} tickCount={3} width={56}
           tickFormatter={(v) => compactMs(Number(v))} />
         <Tooltip labelFormatter={(x) => dt(Number(x))} contentStyle={tooltipStyle}
-          formatter={(v) => Array.isArray(v) ? v.map((x) => x == null ? "—" : `${Math.round(Number(x))} ms`).join(" – ")
-            : v == null ? "—" : `${Math.round(Number(v))} ms`} />
+          formatter={(v) => Array.isArray(v) ? v.map((x) => x == null ? "-" : `${Math.round(Number(x))} ms`).join(" - ")
+            : v == null ? "-" : `${Math.round(Number(v))} ms`} />
         {/* the band: filled between p50 and p95 at 7% blue */}
         <Area type="monotone" dataKey="band" stroke="none" fill="#3565f0" fillOpacity={0.07}
           connectNulls={false} isAnimationActive={false} />
@@ -535,8 +572,8 @@ function SpendByModel({ rows }: { rows: GroupRow[] }) {
   return (
     <div className="space-y-3 py-1">
       {top5.map((r, i) => (
-        <div key={r.value ?? "—"} className="flex items-center gap-3">
-          <span className="w-36 truncate text-xs text-ink" title={r.value ?? "—"}>{r.value ?? "—"}</span>
+        <div key={r.value ?? "-"} className="flex items-center gap-3">
+          <span className="w-36 truncate text-xs text-ink" title={r.value ?? "-"}>{r.value ?? "-"}</span>
           <div className="flex-1">
             <div className="h-3 rounded-[4px] bg-primary"
               style={{ width: `${Math.max(2, (Number(r.cost) / max) * 100)}%`, opacity: RAMP[i] }} />
@@ -566,7 +603,7 @@ function GroupByTable({ orgId, window, fixedDimension }: {
   });
   const keyName = useMemo(() => {
     const m = new Map<string, string>();
-    for (const k of keyList.data ?? []) m.set(k.id, `${k.label ?? "unlabeled"} · ${k.key_prefix}…`);
+    for (const k of keyList.data ?? []) m.set(k.id, `${k.label ?? "unlabeled"} | ${k.key_prefix}...`);
     return m;
   }, [keyList.data]);
   // model → provider, joined client-side from the registry (same pattern as key label·prefix)
@@ -614,11 +651,11 @@ function GroupByTable({ orgId, window, fixedDimension }: {
             <tr key={r.value ?? "(none)"} className="transition-colors hover:bg-surface">
               <Td>
                 <span className="text-[13px] font-medium text-ink">
-                  {dimension === "key" && r.value ? (keyName.get(r.value) ?? `${r.value.slice(0, 8)}…`) : (r.value ?? "—")}
+                  {dimension === "key" && r.value ? (keyName.get(r.value) ?? `${r.value.slice(0, 8)}...`) : (r.value ?? "-")}
                 </span>
                 {dimension === "model" && (
                   <span className="mt-px block font-data text-[11px] text-ink-faint">
-                    {(r.value && providerOf.get(r.value)) ?? "—"}
+                    {(r.value && providerOf.get(r.value)) ?? "-"}
                   </span>
                 )}
               </Td>
@@ -630,7 +667,7 @@ function GroupByTable({ orgId, window, fixedDimension }: {
               <Td className="text-right"><span className="font-data text-ink" title={fullNumber(r.requests)}>{compactNumber(r.requests)}</span></Td>
               <Td className="text-right font-data">
                 <span className={r.success_rate_pct != null && r.success_rate_pct < 99 ? "text-[#c4373d]" : "text-[#0c8a67]"}>
-                  {r.success_rate_pct == null ? "—" : `${r.success_rate_pct.toFixed(1)}%`}
+                  {r.success_rate_pct == null ? "-" : `${r.success_rate_pct.toFixed(1)}%`}
                 </span>
               </Td>
               <Td className="text-right"><span className="font-data text-ink-soft" title={fullNumber(r.prompt_tokens)}>{compactNumber(r.prompt_tokens)}</span></Td>
@@ -685,7 +722,7 @@ function CacheTab({ orgId, window }: { orgId: string; window: AnalyticsWindow })
   });
   if (q.isLoading || !q.data) return <div className="h-40" aria-busy="true" />;
   const d = q.data;
-  if (d.hits + d.misses === 0) return <Empty text="No cache activity in this window — the semantic cache may not be enabled, or there was no traffic." />;
+  if (d.hits + d.misses === 0) return <Empty text="No cache activity in this window - the semantic cache may not be enabled, or there was no traffic." />;
 
   const delta = d.hit_mean_latency_ms != null && d.miss_mean_latency_ms != null
     ? d.miss_mean_latency_ms - d.hit_mean_latency_ms : null;
@@ -693,19 +730,27 @@ function CacheTab({ orgId, window }: { orgId: string; window: AnalyticsWindow })
 
   return (
     <div className="grid grid-cols-4 gap-4 lg:grid-cols-8 xl:grid-cols-12">
-      <KpiCard label="Hit rate" value={d.hit_rate_pct == null ? "—" : `${d.hit_rate_pct.toFixed(1)}%`}
-        sparkValues={hitVals} span="col-span-2 lg:col-span-4 xl:col-span-3" />
+      <KpiCard label="Hit rate" value={d.hit_rate_pct == null ? "-" : `${d.hit_rate_pct.toFixed(1)}%`}
+        sparkValues={hitVals} span="col-span-2 lg:col-span-4 xl:col-span-3"
+        footnote={
+          <p data-testid="cache-multiturn-caveat" className="text-[11px] leading-snug text-ink-faint">
+            a follow-up turn only hits after an identical prior conversation, so a low rate on chat
+            traffic is the cache working, not failing
+          </p>
+        } />
       <KpiCard label="Hits / misses"
         value={`${compactNumber(d.hits)} / ${compactNumber(d.misses)}`}
         title={`${fullNumber(d.hits)} hits, ${fullNumber(d.misses)} misses`} span="col-span-2 lg:col-span-4 xl:col-span-3" />
       <KpiCard label="Latency saved per hit"
-        value={delta == null ? "—" : compactNumber(Math.round(delta))}
+        value={delta == null ? "-" : compactNumber(Math.round(delta))}
         unit={delta == null ? undefined : "ms"} span="col-span-2 lg:col-span-4 xl:col-span-3" />
       <KpiCard span="col-span-2 lg:col-span-4 xl:col-span-3" label="Spend avoided" value={`~${compactUsd(Number(d.saved_estimate_usd))}`}
         title={fullUsd(Number(d.saved_estimate_usd))}
         footnote={
           <p data-testid="cache-estimate-label" className="text-[11px] leading-snug text-ink-faint">
-            estimated at current prices — hit tokens × today's registry rates
+            estimated at current prices - hit tokens × today's registry rates. Where a model has no
+            declared prompt-cache rate, cached tokens are priced at its full input rate, so this
+            figure is the generous end of the range, never the flattering one.
           </p>
         } />
 
@@ -753,7 +798,7 @@ function ErrorsTab({ orgId, window }: { orgId: string; window: AnalyticsWindow }
   if (q.isLoading || !q.data) return <div className="h-40" aria-busy="true" />;
   const d = q.data;
   const totalFailures = d.by_type.reduce((a, b) => a + b.count, 0);
-  if (totalFailures === 0) return <Empty text="No failures in this window — that's the good kind of empty. Pre-auth failures (bad keys) live in metrics and logs." />;
+  if (totalFailures === 0) return <Empty text="No failures in this window - that's the good kind of empty. Pre-auth failures (bad keys) live in metrics and logs." />;
 
   const top = d.by_type.slice(0, 5);
   const other = d.by_type.slice(5).reduce((a, b) => a + b.count, 0);

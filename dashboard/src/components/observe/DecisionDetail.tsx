@@ -2,7 +2,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { BetaCurve } from "@/components/observe/BetaCurve";
 import { ProvenanceChip } from "@/components/observe/reward";
 import { cn } from "@/lib/utils";
-import { betaMean, type Decision } from "@/lib/decisions";
+import { betaMean, parsePosteriors, type Decision } from "@/lib/decisions";
+import { observations } from "@/lib/beta";
+import { Check } from "lucide-react";
 
 /**
  * P6a — the decision detail panel: the row's two "why"s expanded one click deep.
@@ -24,7 +26,7 @@ export function DecisionDetail({ decision, onClose }: { decision: Decision | nul
               </DialogTitle>
             </DialogHeader>
             <p className="-mt-1 font-data text-[12px] text-ink-faint">
-              {new Date(decision.ts).toLocaleString()} · {decision.task_type ?? "—"} · {decision.decision_id}
+              {new Date(decision.ts).toLocaleString()} | {decision.task_type ?? "-"} | {decision.decision_id}
             </p>
 
             <WhyModel decision={decision} />
@@ -41,40 +43,68 @@ export function DecisionDetail({ decision, onClose }: { decision: Decision | nul
 
 /** Why this model — the per-arm belief at decision time, narrated by provenance. */
 function WhyModel({ decision }: { decision: Decision }) {
-  const arms = decision.posteriors;
+  const snapshot = parsePosteriors(decision.posteriors);
   return (
     <section className="mt-4">
       <SectionTitle>Why this model</SectionTitle>
-      {!arms || arms.length === 0 ? (
+      {snapshot === null ? (
         <p className="text-[12.5px] leading-relaxed text-ink-soft">
-          No belief snapshot was recorded for this decision — the posteriors column was empty or unreadable.
+          No belief snapshot was recorded for this decision - the posteriors column was empty or unreadable.
           Nothing is drawn rather than a guessed curve.
         </p>
+      ) : snapshot.kind === "lints" ? (
+        // Ruling H, as BeliefState applies it: a LinTS snapshot is a linear model per arm
+        // (θ̂ + Cholesky factor), not a Beta. Drawing it as a Beta would be a fabricated curve,
+        // so the arms are named and the shape is disclosed instead.
+        <>
+          <p className="text-[12.5px] leading-relaxed text-ink-soft">
+            This decision was routed by LinTS, the contextual sampler. Its belief is a linear model
+            per arm rather than a single Beta, so there is no curve to draw here - the snapshot is
+            recorded for offline reconstruction, not for this view.
+          </p>
+          <p className="mt-2 text-[12px] text-ink-faint">
+            Arms considered: <span className="font-data">{snapshot.arms.join(", ")}</span>
+          </p>
+          <p className="mt-2 text-[12px] leading-relaxed text-ink-soft">{narrate(decision)}</p>
+        </>
       ) : (
         <>
           <div className="space-y-1">
-            {arms.map((p) => {
+            {snapshot.arms.map((p) => {
               const chosen = p.arm === decision.action;
               const hasBelief = p.a != null && p.b != null;
               return (
                 <div key={p.arm} className="flex items-center gap-2.5 py-1">
                   <div className="flex w-[150px] flex-none items-center gap-1.5">
-                    <span aria-hidden className={cn("text-[13px]", chosen ? "text-primary-deep" : "opacity-0")}>✓</span>
+                    <Check aria-hidden className={cn("size-3.5", chosen ? "text-primary-deep" : "opacity-0")} />
                     <span className={cn("truncate font-data text-[12px]", chosen ? "text-ink" : "text-ink-soft")}>{p.arm}</span>
                   </div>
                   {hasBelief
                     ? <BetaCurve a={p.a!} b={p.b!} chosen={chosen} />
                     : <span className="w-[132px] flex-none text-[11px] text-ink-faint">no belief</span>}
-                  <span className="w-[70px] flex-none font-data text-[11.5px] text-ink-faint">
-                    {hasBelief ? `β(${p.a},${p.b})` : ""}
+                  <span className="w-[70px] flex-none font-data text-[11.5px] text-ink-soft"
+                    title={hasBelief
+                      ? `Posterior mean μ = α/(α+β) of Beta(α=${p.a}, β=${p.b}) at decision time`
+                      : undefined}>
+                    {hasBelief ? betaMean(p.a!, p.b!).toFixed(2) : ""}
                   </span>
-                  <span className="w-[48px] flex-none font-data text-[11.5px] text-ink-soft">
-                    {hasBelief ? `μ ${betaMean(p.a!, p.b!).toFixed(2)}` : ""}
+                  <span className="w-[92px] flex-none font-data text-[11.5px] text-ink-faint"
+                    title="How many recorded outcomes this belief rested on: α+β-2, since the flat Beta(1,1) prior is not evidence.">
+                    {hasBelief ? (() => {
+                      const n = observations(p.a!, p.b!);
+                      return n === 0 ? "no outcomes" : `${n} outcome${n === 1 ? "" : "s"}`;
+                    })() : ""}
                   </span>
                 </div>
               );
             })}
           </div>
+          <p className="mt-1.5 text-[11px] leading-relaxed text-ink-faint">
+            The score is the reward the router expected from that arm at this moment, 0 to 1, and the
+            count is how many outcomes it rested on. A score from one or two outcomes carries almost
+            no information - the curve is nearly as wide as the axis. The underlying Beta(α, β) for
+            each arm is in the score's tooltip.
+          </p>
           <p className="mt-2 text-[12px] leading-relaxed text-ink-soft">{narrate(decision)}</p>
         </>
       )}
@@ -85,11 +115,12 @@ function WhyModel({ decision }: { decision: Decision }) {
 function narrate(d: Decision): string {
   switch (d.provenance) {
     case "uniform_prior":
-      return "No belief yet for this workload — every arm sits at the flat β(1,1) prior, so the draw was effectively uniform.";
+      return "No belief yet for this workload - every arm sits at the flat Beta(1,1) starting "
+        + "assumption, so no arm was favored and the draw was effectively a coin toss.";
     case "exploration_floor":
       return `The exploration floor forced a non-greedy pick: the router chose ${d.action} to keep learning, even though it was not the highest-mean arm.`;
     case "posterior":
-      return `The router sampled one draw per arm from its current belief and took the highest — ${d.action}.`;
+      return `The router sampled one draw per arm from its current belief and took the highest - ${d.action}.`;
     default:
       return "This decision was made by a static strategy, so there is no bandit belief behind it.";
   }
@@ -105,7 +136,7 @@ function WhyReward({ decision }: { decision: Decision }) {
       <section>
         <SectionTitle>Why this reward</SectionTitle>
         <p className="text-[12.5px] leading-relaxed text-ink-soft">
-          The outcome has not landed yet. <span className="font-data text-[11.5px]">reward_at</span> is null —
+          The outcome has not landed yet. <span className="font-data text-[11.5px]">reward_at</span> is null -
           the decision is recorded, the reward update has not arrived. Shown as pending, never as a zero.
         </p>
       </section>
@@ -137,7 +168,7 @@ function WhyReward({ decision }: { decision: Decision }) {
                 </span>
                 <span className="w-[36px] flex-none text-right font-data text-[12px] text-ink">{v.toFixed(2)}</span>
                 <span className="w-[46px] flex-none text-right font-data text-[11px] text-ink-faint">
-                  {w != null ? `w ${w.toFixed(2)}` : "—"}
+                  {w != null ? `w ${w.toFixed(2)}` : "-"}
                 </span>
               </div>
             );
@@ -152,9 +183,9 @@ function WhyReward({ decision }: { decision: Decision }) {
       </div>
       <p className="mt-2 text-[12px] leading-relaxed text-ink-soft">
         {zero
-          ? "The request failed, so error_penalty short-circuits the whole reward to a genuine 0.00 — a real settled value, not a pending gap."
+          ? "The request failed, so error_penalty short-circuits the whole reward to a genuine 0.00 - a real settled value, not a pending gap."
           : "Weighted mean over the components present. "}
-        Weights are read for this decision’s tenant and reflect the <b className="font-medium text-ink">active</b> config,
+        Weights are read for this decision's tenant and reflect the <b className="font-medium text-ink">active</b> config,
         not necessarily the config at decision time.
       </p>
     </section>
@@ -163,9 +194,9 @@ function WhyReward({ decision }: { decision: Decision }) {
 
 function Meta({ decision }: { decision: Decision }) {
   const items: [string, string][] = [
-    ["candidates", decision.candidate_count != null ? String(decision.candidate_count) : "—"],
+    ["candidates", decision.candidate_count != null ? String(decision.candidate_count) : "-"],
     ["propensity", decision.propensity != null ? decision.propensity.toFixed(3) : "null (posterior draw)"],
-    ["params_version", decision.params_version != null ? String(decision.params_version) : "—"],
+    ["params_version", decision.params_version != null ? String(decision.params_version) : "-"],
     ["strategy", decision.strategy],
   ];
   return (

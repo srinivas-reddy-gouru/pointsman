@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { NAV_SECTIONS } from "@/shell/nav";
-import { PAGES } from "@/App";
+import { PAGES } from "@/routes";
 
 describe("M-NAV-NO-DEAD-ITEMS", () => {
   it("every nav path has a real page in PAGES (no placeholder-backed nav items)", () => {

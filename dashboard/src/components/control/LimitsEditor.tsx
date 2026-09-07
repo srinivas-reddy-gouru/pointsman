@@ -160,7 +160,7 @@ function LimitsForm({ level, id, eff, onClose, onSaved }: {
       <div className="flex justify-end gap-2 pt-1">
         <Button variant="outline" onClick={onClose}>Cancel</Button>
         <Button data-testid="save-limits" onClick={() => save.mutate()} disabled={save.isPending}>
-          {save.isPending ? "Saving…" : "Save limits"}
+          {save.isPending ? "Saving..." : "Save limits"}
         </Button>
       </div>
     </>

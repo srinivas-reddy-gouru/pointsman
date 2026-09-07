@@ -39,7 +39,7 @@ describe("LimitCell 3c recomposition", () => {
 
   it("M-CELL-ONE-VOCABULARY: a clamped limit from the NO-ROLLUP path says 'set', never 'inherit'", () => {
     cell({ eff: budget(500, 300, "org"), rollup: null, jobRan: true });
-    expect(screen.getByTestId("cell-zero")).toHaveTextContent("$0 · no spend");
+    expect(screen.getByTestId("cell-zero")).toHaveTextContent("$0 | no spend");
     const note = screen.getByTestId("cell-clamped");
     expect(note).toHaveTextContent("set $500");
     expect(note).toHaveTextContent("$300");
@@ -49,9 +49,9 @@ describe("LimitCell 3c recomposition", () => {
 
   it("the genuinely inherited no-rollup case keeps its provenance", () => {
     cell({ eff: budget(null, 300, "org"), rollup: null, jobRan: false });
-    expect(screen.getByTestId("cell-unknown")).toHaveTextContent("—");
+    expect(screen.getByTestId("cell-unknown")).toHaveTextContent("-");
     const note = screen.getByTestId("cell-inherit");
-    expect(note).toHaveTextContent("inherit → $300");
+    expect(note).toHaveTextContent("inherit -> $300");
     expect(note).toHaveTextContent("org");
   });
 
@@ -62,7 +62,7 @@ describe("LimitCell 3c recomposition", () => {
     expect(screen.getByTestId("cell-diverged")).toHaveTextContent("limit now $200");
   });
 
-  it("M-NO-DOUBLE-PRINT: set == effective == rollup effective → the bar only, no second limit line", () => {
+  it("M-NO-DOUBLE-PRINT: set == effective == rollup effective -> the bar only, no second limit line", () => {
     cell({ eff: budget(300, 300, "key"), rollup: rollup(340, 300, 1.133) });
     expect(screen.getByTestId("util-over")).toHaveTextContent("$340");
     expect(screen.queryByTestId("cell-clamped")).toBeNull();
@@ -70,7 +70,7 @@ describe("LimitCell 3c recomposition", () => {
     expect(screen.queryByTestId("cell-diverged")).toBeNull();
   });
 
-  it("genuinely uncapped (no divergence) → '$92 · no budget', no bar, no note", () => {
+  it("genuinely uncapped (no divergence) -> '$92 | no budget', no bar, no note", () => {
     cell({ eff: budget(null, null, null), rollup: rollup(92, null, null) });
     const line1 = screen.getByTestId("cell-uncapped");
     expect(line1).toHaveTextContent("no budget");
@@ -78,9 +78,9 @@ describe("LimitCell 3c recomposition", () => {
     expect(screen.queryByTestId("cell-diverged")).toBeNull();
   });
 
-  it("no rollup + job never ran → '—' with the limit still shown", () => {
+  it("no rollup + job never ran -> '-' with the limit still shown", () => {
     cell({ eff: budget(300, 300, "key"), rollup: null, jobRan: false });
-    expect(screen.getByTestId("cell-unknown")).toHaveTextContent("—");
+    expect(screen.getByTestId("cell-unknown")).toHaveTextContent("-");
     expect(screen.getByText(/limit \$300/)).toBeInTheDocument();
   });
 });

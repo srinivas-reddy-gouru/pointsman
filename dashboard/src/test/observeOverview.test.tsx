@@ -52,14 +52,14 @@ describe("the instrument (available)", () => {
     expect(screen.getByText("42")).toBeInTheDocument();                  // cache hit rate
     const row = screen.getByTestId("differentiator-row");
     expect(row).toHaveTextContent("$0.1234");                            // cost saved — the signature
-    expect(row).toHaveTextContent("21 hits · 29 misses");
+    expect(row).toHaveTextContent("21 hits | 29 misses");
     expect(row).toHaveTextContent("17");                                 // bandit decisions
     expect(row).toHaveTextContent("15 rewards delivered");
   });
 });
 
 describe("honest degradation (the designed absent state)", () => {
-  it("available:false → the not-configured card with the enable path, and NO charts", async () => {
+  it("available:false -> the not-configured card with the enable path, and NO charts", async () => {
     fetchMock.mockResolvedValue(json(200, {
       available: false, reason: "Prometheus at http://localhost:9090 is unreachable", window_minutes: 0,
       request_rate_per_min: null, latency_ms: null, error_rate_pct: null, cache: null, spend: null, bandit: null,
@@ -81,7 +81,7 @@ describe("honest degradation (the designed absent state)", () => {
 });
 
 describe("chart color discipline", () => {
-  it("the source uses the one blue + inks — never aurora tokens as data colors", async () => {
+  it("the source uses the one blue + inks - never aurora tokens as data colors", async () => {
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
     const src = readFileSync(resolve(process.cwd(), "src/pages/observe/Overview.tsx"), "utf8");
