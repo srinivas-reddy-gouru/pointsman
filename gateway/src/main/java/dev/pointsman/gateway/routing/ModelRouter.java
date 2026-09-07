@@ -236,6 +236,120 @@ public class ModelRouter {
         return complete(request, Map.of());
     }
 
+    // ── The embeddings verb ────────────────────────────────────────────────────
+
+    /**
+     * Route and serve one embeddings request: the SAME ladder walk chat gets, so Gate 2 runs per
+     * attempt, the credential pool picks the member that is attributed in the ledger, deployment
+     * bookkeeping and cooldowns happen, and the decision is logged.
+     *
+     * <h2>An embeddings request never falls to a different MODEL</h2>
+     * A vector is only meaningful against the model that produced it. A fallback that serves a
+     * similar model returns numbers the caller stores in an index built from a different geometry:
+     * nothing errors, retrieval quality degrades for some fraction of queries, and the write-ups
+     * of this failure describe teams spending weeks blaming their reranker. So it may fall between
+     * DEPLOYMENTS of the resolved model and nowhere else, built as TWO gates in the allow-set
+     * idiom: {@link #embedRoute} constructs the candidate set from that model id alone, so the
+     * ladder physically cannot see another model, and {@link #sameModel} asserts it again at
+     * dispatch, so a future change that reopens the first is caught by the second.
+     *
+     * <p>Nothing calls this yet: the endpoint waits on its own slice, and the tests are the only
+     * caller. The decision log DOES receive a row - suppressing it would leave one request kind
+     * invisible in the router's own record - with a null decision id and propensity 1.0, exactly
+     * as every static-strategy chat decision already writes. No reward can fire for it: the
+     * strategy is not a learning one, so {@code RoutingOutcome.from} maps its id to null and both
+     * reward paths return early on that.
+     */
+    public dev.pointsman.gateway.api.dto.EmbeddingsResponse embed(
+            dev.pointsman.gateway.api.dto.EmbeddingsRequest request,
+            RoutingOutcome.Capture outcome, PipelineContext pipeline,
+            dev.pointsman.gateway.api.RouteDirectives directives, BudgetGate budgetGate) {
+        String model = request.model();
+        if (model == null || model.isBlank()) {
+            // Gate-1 resolution hands the endpoint a concrete model; a blank one here is a broken
+            // caller contract, and the blank-model flows (smart tiers, semantic groups) read a
+            // chat body this request does not have. Loud, never a silent pick.
+            throw new IllegalStateException("embed() requires a resolved model - Gate-1 resolution "
+                    + "supplies one, and the blank-model flows are chat-only");
+        }
+        return viaGroup(embedDispatch(request, model), null, model, embedRoute(model, pipeline),
+                outcome, pipeline, directives, budgetGate == null ? BudgetGate.NONE : budgetGate);
+    }
+
+    /**
+     * The candidate set for an embed route: DEPLOYMENTS OF THE RESOLVED MODEL, and nothing else.
+     *
+     * <p>It starts from the candidate universe the chat path would build for the same name - so a
+     * group that lists one embeddings model under two providers keeps both, and the ladder can
+     * genuinely fall between them - and then keeps only the candidates carrying this model id.
+     * That filter is what removes {@link #concreteRoute}'s availability tail, which pairs every
+     * OTHER provider with ITS fallback model: a different model by construction, and the exact
+     * corruption this must not do. The set is never empty: the resolved model's own deployment
+     * survives by definition.
+     */
+    private ResolvedGroup embedRoute(String model, PipelineContext pipeline) {
+        ResolvedGroup universe = resolveRoute(model, Map.of(), null, pipeline);
+        List<RouteCandidate> ofModel = universe.candidates().stream()
+                .filter(c -> model.equals(c.model()))
+                .toList();
+        if (ofModel.isEmpty()) {
+            // A group named this model but binds no deployment of it: honest refusal rather than
+            // the tail, which is what the filter above just removed.
+            throw new IllegalStateException("no deployment of embeddings model '" + model
+                    + "' - an embeddings request never falls to another model");
+        }
+        return new ResolvedGroup(model, ofModel, PriorityStrategy.NAME, null, null);
+    }
+
+    /** The second gate: the candidate the ladder handed us must be the model that was resolved. */
+    static void sameModel(String resolvedModel, RouteCandidate candidate) {
+        if (!resolvedModel.equals(candidate.model())) {
+            throw new IllegalStateException("embeddings dispatch refused: candidate "
+                    + candidate.id() + " is not the resolved model '" + resolvedModel + "'. A vector "
+                    + "is only meaningful against the model that produced it, so an embeddings "
+                    + "request never falls cross-model - the candidate set is built from this model "
+                    + "alone, and reaching here means that construction was bypassed");
+        }
+    }
+
+    /** The embeddings verb: the typed-absence elimination, the model assertion, the provider call. */
+    private AttemptDispatch<dev.pointsman.gateway.api.dto.EmbeddingsResponse> embedDispatch(
+            dev.pointsman.gateway.api.dto.EmbeddingsRequest request, String resolvedModel) {
+        return new AttemptDispatch<>() {
+            @Override
+            public ProviderCallOutcome ineligible(LlmProvider provider, RouteCandidate candidate) {
+                return provider instanceof EmbeddingProvider ? null
+                        : new ProviderCallOutcome.VerbUnsupported(candidate.model(), "embeddings");
+            }
+
+            @Override
+            public dev.pointsman.gateway.api.dto.EmbeddingsResponse call(LlmProvider provider,
+                                                                         RouteCandidate candidate) {
+                sameModel(resolvedModel, candidate);
+                return resilientEmbed((EmbeddingProvider) provider, provider.name(),
+                        request.withModel(candidate.model()));
+            }
+
+            @Override
+            public dev.pointsman.gateway.api.dto.Usage usage(
+                    dev.pointsman.gateway.api.dto.EmbeddingsResponse response) {
+                return response.usage();   // null when the provider reported none: never a fabricated zero
+            }
+        };
+    }
+
+    /** The embeddings twin of {@link #resilientComplete}: the same breaker and retry, by provider name. */
+    private dev.pointsman.gateway.api.dto.EmbeddingsResponse resilientEmbed(
+            EmbeddingProvider provider, String providerName,
+            dev.pointsman.gateway.api.dto.EmbeddingsRequest req) {
+        CircuitBreaker cb    = breakerFor(providerName);
+        Retry          retry = retryRegistry.retry(providerName);
+        Supplier<dev.pointsman.gateway.api.dto.EmbeddingsResponse> decorated =
+                Retry.decorateSupplier(retry,
+                        CircuitBreaker.decorateSupplier(cb, () -> provider.embed(req)));
+        return decorated.get();
+    }
+
     /**
      * Streaming entry point. Headers are forwarded for {@code when:} evaluation.
      */
@@ -294,13 +408,78 @@ public class ModelRouter {
                                                     RoutingOutcome.Capture outcome, PipelineContext pipeline,
                                                     dev.pointsman.gateway.api.RouteDirectives directives,
                                                     BudgetGate budgetGate) {
+        return viaGroup(chatDispatch(request, pipeline), request, request.model(), group, outcome,
+                pipeline, directives, budgetGate);
+    }
+
+    /**
+     * What differs between the two verbs INSIDE the one ladder walk. Everything else - the budget
+     * reserve, the model-rule recheck, Gate 2, credential selection, deployment bookkeeping,
+     * cooldowns, the arm penalty, the rung path, the terminal errors - is the same walk, because a
+     * second copy of it would drift from this one (the router's two ladders are already a filed
+     * finding; this slice does not add a third).
+     */
+    private interface AttemptDispatch<R> {
+
+        /** The provider call for this candidate. Typed provider errors propagate to the loop's classifier. */
+        R call(LlmProvider provider, RouteCandidate candidate);
+
+        /** The response's reported usage, or null when the provider reported none. */
+        dev.pointsman.gateway.api.dto.Usage usage(R response);
+
+        /** A pre-attempt elimination this verb requires, or null when the candidate may be dispatched.
+         *  Embeddings use it for a provider that cannot embed: no attempt, no counter, no penalty. */
+        default ProviderCallOutcome ineligible(LlmProvider provider, RouteCandidate candidate) {
+            return null;
+        }
+
+        /** After a successful serve. Chat pins session affinity; an embed request has no conversation. */
+        default void served(RouteCandidate candidate, RoutingOutcome.Capture outcome) { }
+    }
+
+    /** The chat verb: the request rebuilt per candidate (service_tier gated), the breaker-wrapped
+     *  call, and the affinity pin on the provider that ACTUALLY served. */
+    private AttemptDispatch<ChatCompletionResponse> chatDispatch(ChatCompletionRequest request,
+                                                                 PipelineContext pipeline) {
+        return new AttemptDispatch<>() {
+            @Override
+            public ChatCompletionResponse call(LlmProvider provider, RouteCandidate candidate) {
+                return resilientComplete(provider, effectiveRequest(request, candidate, pipeline));
+            }
+
+            @Override
+            public dev.pointsman.gateway.api.dto.Usage usage(ChatCompletionResponse response) {
+                return response.usage();
+            }
+
+            @Override
+            public void served(RouteCandidate candidate, RoutingOutcome.Capture outcome) {
+                // Session affinity: remember the provider that ACTUALLY served, never the one
+                // decided. If the ladder fell over, the warm prefix is on the sibling - pinning
+                // the arm that just failed would send the next turn to a cold cache behind a
+                // fresh cooldown. Same rule as the reward's serving-arm attribution.
+                //
+                // ONE off switch, not two: a null conversation key is the whole guard, and it is
+                // null exactly when decide() did not set it - affinity off for the group, or a
+                // request with no identifiable conversation.
+                sessionAffinity.pin(outcome.conversationKey(), candidate.providerName());
+            }
+        };
+    }
+
+    private <R> R viaGroup(AttemptDispatch<R> dispatch, ChatCompletionRequest request,
+                           String requestedModel, ResolvedGroup group,
+                           RoutingOutcome.Capture outcome, PipelineContext pipeline,
+                           dev.pointsman.gateway.api.RouteDirectives directives,
+                           BudgetGate budgetGate) {
         dev.pointsman.gateway.api.RouteDirectives dirs =
                 directives == null ? dev.pointsman.gateway.api.RouteDirectives.DEFAULTS : directives;
-        Routed routed = routeWithCapabilityEscalation(request, group, outcome, pipeline, dirs, budgetGate);
+        Routed routed = routeWithCapabilityEscalation(request, requestedModel, group, outcome,
+                pipeline, dirs, budgetGate);
         RoutingDecision decision = routed.decision();
         RoutingOutcome decided = routed.decided();
         log.info("[group '{}'] strategy={} chose {} (decisionId={})",
-                request.model(), decision.strategy(), decision.candidate().id(), decision.decisionId());
+                requestedModel, decision.strategy(), decision.candidate().id(), decision.decisionId());
 
         FallbackLadder.LadderState ladder =
                 fallbackLadder.start(decision.candidate(), group.candidates().isEmpty()
@@ -374,16 +553,23 @@ public class ModelRouter {
                 callOutcome = ProviderCallOutcome.classify(
                         new RuntimeException("unknown provider '" + candidate.providerName() + "'"),
                         candidate.providerName(), candidate.model());
+            } else if (dispatch.ineligible(provider, candidate) instanceof ProviderCallOutcome unfit) {
+                // A PRE-ATTEMPT elimination: the provider cannot serve this verb at all, which is
+                // a type fact (EmbeddingProvider), not a failure. No attempt, no counter, no arm
+                // penalty - the ladder simply advances, or exhausts honestly.
+                budgetAttempt.release();
+                attempt.tag("pointsman.outcome", unfit.label());
+                callOutcome = unfit;
             } else {
-                ChatCompletionRequest effective = effectiveRequest(request, candidate, pipeline);
                 deploymentRegistry.started(candidate.id());
                 long startNanos = System.nanoTime();
                 boolean success = false;
                 try {
                     gateTwo(candidate, pipeline);   // inv. 8 — per ATTEMPT (REQ-S9-06)
-                    ChatCompletionResponse response = resilientComplete(provider, effective);
+                    R response = dispatch.call(provider, candidate);
                     success = true;
-                    if (response.usage() != null) {
+                    dev.pointsman.gateway.api.dto.Usage usage = dispatch.usage(response);
+                    if (usage != null) {
                         // Arc G phase 4: tallied under the provider AND under the key that served.
                         // The provider total is what isAvailable and the usage strategy read; the
                         // member tally is what that key's own ceiling is measured against, and
@@ -397,19 +583,9 @@ public class ModelRouter {
                         // If either site moves, move the other.
                         healthRegistry.recordOutbound(candidate.providerName(),
                                 ProviderCredentialPool.tallyKey(selectedCredential(candidate)),
-                                response.usage().promptTokens(), response.usage().completionTokens());
+                                usage.promptTokens(), usage.completionTokens());
                     }
-                    // Session affinity: remember the provider that ACTUALLY served, never the one
-                    // decided. If the ladder fell over, the warm prefix is on the sibling - pinning
-                    // the arm that just failed would send the next turn to a cold cache behind a
-                    // fresh cooldown. Same rule as the reward's serving-arm attribution below.
-                    //
-                    // ONE off switch, not two: a null conversation key is the whole guard, and it
-                    // is null exactly when decide() did not set it - affinity off for the group, or
-                    // a request with no identifiable conversation. The streaming twin cannot see
-                    // `group` at its serve point, so a second flag-check here would be a guard only
-                    // one of the two paths could have, which is how the two quietly diverge.
-                    sessionAffinity.pin(outcome.conversationKey(), candidate.providerName());
+                    dispatch.served(candidate, outcome);
                     // Reward-attribution invariant: the reward lands on the arm that ACTUALLY served.
                     // RT-3 (REQ-S7-04): re-base the reward cost-baseline to the SERVING rung's candidates.
                     if (!candidate.id().equals(decided.armId())) {
@@ -417,7 +593,8 @@ public class ModelRouter {
                                 ladder.servingRungCandidateIds(candidate.id())));
                     }
                     // B-2/B-4: charge THIS attempt's actual cost, landing on its reserving window.
-                    budgetAttempt.reconcile(promptTokensOf(response), completionTokensOf(response));
+                    budgetAttempt.reconcile(usage == null ? 0L : usage.promptTokens(),
+                            usage == null ? 0L : usage.completionTokens());
                     attempt.tag("pointsman.served", "true");
                     // O-5 golden signal: the serving rung as a distribution (depth 1 = no fallback, 2+ =
                     // recovered by fallback). count-at-depth≥2 ÷ total = the fallback rate; the histogram
@@ -616,7 +793,8 @@ public class ModelRouter {
                                            BudgetGate budgetGate) {
         dev.pointsman.gateway.api.RouteDirectives dirs =
                 directives == null ? dev.pointsman.gateway.api.RouteDirectives.DEFAULTS : directives;
-        Routed routed = routeWithCapabilityEscalation(request, group, outcome, pipeline, dirs, budgetGate);
+        Routed routed = routeWithCapabilityEscalation(request, request.model(), group, outcome,
+                pipeline, dirs, budgetGate);
         RoutingDecision decision = routed.decision();
         RoutingOutcome decided = routed.decided();
         FallbackLadder.LadderState ladder =
@@ -807,7 +985,8 @@ public class ModelRouter {
      * resolver keeps incapable tiers out of E(r) before routing ever sees them. Post-failure
      * escalation rides the {@link FallbackLadder} exclusively (V-13: one fallback mechanism).
      */
-    private Routed routeWithCapabilityEscalation(ChatCompletionRequest request, ResolvedGroup group,
+    private Routed routeWithCapabilityEscalation(ChatCompletionRequest request, String requestedModel,
+                                                 ResolvedGroup group,
                                                  RoutingOutcome.Capture outcome, PipelineContext pipeline,
                                                  dev.pointsman.gateway.api.RouteDirectives directives,
                                                  BudgetGate budgetGate) {
@@ -815,7 +994,7 @@ public class ModelRouter {
         visited.add(group.name());
         while (true) {
             try {
-                return route(request, group, outcome, pipeline, directives, budgetGate);
+                return route(request, requestedModel, group, outcome, pipeline, directives, budgetGate);
             } catch (ModelCapabilityException capabilityGap) {
                 ResolvedGroup up = candidateResolver.escalationTarget(group.name()).orElse(null);
                 if (up == null || !visited.add(up.name())) {
@@ -828,13 +1007,13 @@ public class ModelRouter {
         }
     }
 
-    private Routed route(ChatCompletionRequest request, ResolvedGroup group,
+    private Routed route(ChatCompletionRequest request, String requestedModel, ResolvedGroup group,
                          RoutingOutcome.Capture outcome, PipelineContext pipeline,
                          dev.pointsman.gateway.api.RouteDirectives directives, BudgetGate budgetGate) {
         return tracing.in("route", span -> {
             List<RouteCandidate> filtered =
                     filterChain.apply(group.candidates(),
-                            new RouteContext(request, request.model(), pipeline, directives));
+                            new RouteContext(request, requestedModel, pipeline, directives));
             // Intent fidelity (inv. 10): a Target outcome fixes the MODEL — the strategy (bandit
             // included) SELECTS only among that model's deployments; model-level freedom exists
             // only for RouteSet outcomes. Post-failure cross-model advance is the FallbackLadder
@@ -892,10 +1071,10 @@ public class ModelRouter {
                         .map(c -> c.withDeprecated(isDeprecated(snap, c.model())))
                         .toList();
             }
-            Advised advised = advise(group, request, selectable);
+            Advised advised = advise(group, request, selectable);   // request null on the embed path: advise short-circuits on the group's flag
             List<RouteCandidate> candidates = advised.candidates();
             RoutingDecision decision = withAdvisedProvenance(
-                    decide(request, group, candidates, outcome), advised);
+                    decide(request, requestedModel, group, candidates, outcome), advised);
             RoutingOutcome decided = RoutingOutcome.from(decision, System.currentTimeMillis(),
                     candidates.stream().map(RouteCandidate::id).toList());
             outcome.record(decided);
@@ -1069,7 +1248,8 @@ public class ModelRouter {
      * candidate from that family survived the filters, prefer it so the request stays in-family. Otherwise
      * the tier's configured strategy decides.
      */
-    private RoutingDecision decide(ChatCompletionRequest request, ResolvedGroup group,
+    private RoutingDecision decide(ChatCompletionRequest request, String requestedModel,
+                                   ResolvedGroup group,
                                    List<RouteCandidate> candidates, RoutingOutcome.Capture outcome) {
         String preferred = MDC.get(PREFERRED_PROVIDER);
         if (preferred != null && !preferred.isBlank()) {
@@ -1111,7 +1291,8 @@ public class ModelRouter {
             }
         }
         return strategyRegistry.get(group.strategyName())
-                .select(RoutingContext.of(request.model(), currentTenant(), request.messages(),
+                .select(RoutingContext.of(requestedModel, currentTenant(),
+                        request == null ? null : request.messages(),
                         MDC.get(TASK_TYPE), group.name()), candidates);
     }
 

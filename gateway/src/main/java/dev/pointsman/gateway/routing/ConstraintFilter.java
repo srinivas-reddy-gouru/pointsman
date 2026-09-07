@@ -75,7 +75,11 @@ public class ConstraintFilter implements RouteFilter {
         }
 
         // ── Gate 2: context window ────────────────────────────────────────────
-        int estimated = RequestProfile.of(context.request()).estimatedTokens();
+        // A null request is the EMBED path, which has no chat body to measure. Its context floor
+        // is not unenforced: requires(r) carries the estimate and CapabilityFilter (and Gate 2)
+        // refuse a model whose declared max_input is smaller - the same check, one layer up,
+        // against the declared window rather than the yaml catalog's.
+        int estimated = context.request() == null ? 0 : RequestProfile.of(context.request()).estimatedTokens();
         List<RouteCandidate> withinWindow = capable.stream()
                 .filter(c -> fitsContextWindow(c.model(), estimated))
                 .toList();

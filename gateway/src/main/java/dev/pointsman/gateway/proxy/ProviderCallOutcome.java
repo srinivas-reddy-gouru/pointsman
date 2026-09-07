@@ -76,7 +76,8 @@ public sealed interface ProviderCallOutcome {
     default boolean penalizesArm() {
         return !(this instanceof NonRetryableCallerError) && !(this instanceof BudgetReserved)
                 && !(this instanceof ModelRuleLimited) && !(this instanceof RateLimited)
-                && !(this instanceof ProviderBillingExhausted);
+                && !(this instanceof ProviderBillingExhausted)
+                && !(this instanceof VerbUnsupported);
     }
 
     /** REQ-S4-07 (B-7): a candidate eliminated for BUDGET, not health — the terminal error is a 402,
@@ -164,6 +165,21 @@ public sealed interface ProviderCallOutcome {
         }
     }
 
+    /**
+     * The provider behind this deployment cannot serve the request's VERB at all - it is not an
+     * {@code EmbeddingProvider}, and the absence is a type fact rather than a failure. PRE-dispatch
+     * like {@link BudgetReserved} and {@link ModelRuleLimited}: nothing was called, so
+     * {@link #cause()} is null, the ladder advances, and the arm is never penalized. A capability
+     * the adapter never had says nothing about the model's quality, and charging an attempt for
+     * discovering it would be charging for a fact known before the call.
+     */
+    record VerbUnsupported(String model, String verb) implements ProviderCallOutcome {
+        @Override
+        public GatewayException cause() {
+            return null;   // pre-dispatch: nothing was called, nothing threw
+        }
+    }
+
     /** The short label used in disclosure ({@code X-Model-Resolution: fallback(..., <label>)}). */
     default String label() {
         return switch (this) {
@@ -177,6 +193,7 @@ public sealed interface ProviderCallOutcome {
             case NonRetryableCallerError n -> "caller_error";
             case BudgetReserved b -> "budget";
             case ModelRuleLimited m -> "model_limited";
+            case VerbUnsupported v -> "verb_unsupported";
         };
     }
 
