@@ -346,7 +346,11 @@ public class FallbackLadder {
 
     /** The live breaker state for a provider — the same read {@link #healthy} makes. */
     public CircuitBreaker.State breakerState(String providerName) {
-        return cbRegistry.circuitBreaker(providerName).getState();
+        // Through the one derivation, exactly as healthy() does. A raw by-name lookup CREATES the
+        // breaker without the recording rule whenever it is the first to look, and a breaker
+        // without that rule counts 429s as failures - which is how rate limits tripped providers
+        // open. The explain view must not be able to manufacture one by being read first.
+        return ProviderBreakers.forProvider(cbRegistry, providerName).getState();
     }
 
     /** The live cooldown state for a deployment — the same read {@link #healthy} makes. */
