@@ -1,0 +1,762 @@
+package dev.pointsman.gateway.pipeline;
+
+import dev.pointsman.gateway.api.dto.ChatCompletionRequest;
+import dev.pointsman.gateway.api.dto.Usage;
+import dev.pointsman.gateway.exception.MissingModelException;
+import dev.pointsman.gateway.exception.ModelAccessDeniedException;
+import dev.pointsman.gateway.exception.NoCapableModelException;
+import dev.pointsman.gateway.identity.AllowSetShadow;
+import dev.pointsman.gateway.identity.EffectiveAllowSet;
+import dev.pointsman.gateway.identity.EffectiveAllowSetCalculator;
+import dev.pointsman.gateway.identity.IdentityBundle;
+import dev.pointsman.gateway.observability.CachePricingObserver;
+import dev.pointsman.gateway.observability.GatewayTracing;
+import dev.pointsman.gateway.ratelimit.AffordabilityFilter;
+import dev.pointsman.gateway.ratelimit.BudgetGate;
+import dev.pointsman.gateway.ratelimit.BudgetOracle;
+import dev.pointsman.gateway.ratelimit.ConcurrencyDimension;
+import dev.pointsman.gateway.ratelimit.ConcurrencySlot;
+import dev.pointsman.gateway.ratelimit.LimitRuleEngine;
+import dev.pointsman.gateway.ratelimit.RateLimitDeniedException;
+import dev.pointsman.gateway.ratelimit.RequestBudgetGate;
+import dev.pointsman.gateway.registry.ModelRegistry;
+import dev.pointsman.gateway.registry.RegistrySnapshot;
+import dev.pointsman.gateway.routing.ModelResolver;
+import dev.pointsman.gateway.routing.Requirements;
+import dev.pointsman.gateway.routing.ResolutionOutcome;
+import dev.pointsman.gateway.routing.ResolutionPolicy;
+import dev.pointsman.gateway.routing.RoutingOutcome;
+import dev.pointsman.gateway.tenancy.UsageRecorder;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * ADMISSION: the stage between an identified request and a routable one, and the settlement that
+ * closes it. Scope path, A\*, resolution, the atomic reservation, the DEGRADE re-entry, the
+ * concurrency slot, the throttle hold, the per-attempt budget gate - then reconcile-or-refund.
+ *
+ * <p>It lived as private method code inside {@code ChatCompletionsController} until this class
+ * existed. Every collaborator it calls was already endpoint-agnostic and primitive-typed; the
+ * SEQUENCE was not, and a second endpoint could only have had it by copying it. This is that
+ * sequence, extracted unchanged, with the controller as its caller.
+ *
+ * <h2>It knows nothing about HTTP</h2>
+ * {@code admit} takes no {@code HttpServletResponse} and writes no headers. Everything a caller
+ * must disclose comes back as FACTS on the {@link Admission} - the remaining-limit figures, and
+ * the degrade disclosure - and the caller renders them. A seam that wrote chat's headers would
+ * grow a flag on its first reuse, and the header set is the caller's business by nature.
+ *
+ * <h2>The refund property (review finding 8.3), and why there are two catch sites</h2>
+ * Every throw path that acquired something releases it, through ONE implementation that cannot
+ * drift: {@link Admission#abandon()}. It is reached from two places, and it has to be. Throws
+ * raised INSIDE {@code admit} after the reservation opens - a rule refusal, a concurrency denial,
+ * a throttled refusal, and the three typed refusals a DEGRADE re-resolution can raise - happen
+ * before any {@code Admission} exists for a caller to abandon, so this class releases what it
+ * acquired before rethrowing. Throws raised AFTER {@code admit} returns are the caller's, through
+ * the same single method. What 8.3 established is not one catch block; it is that no path which
+ * acquired something can exit without releasing it, through an implementation there is only one
+ * of. Both call sites are idempotent by the mechanism named on {@link Admission#abandon()}.
+ */
+@Component
+public class RequestAdmission {
+
+    private static final Logger log = LoggerFactory.getLogger(RequestAdmission.class);
+
+    private final EffectiveAllowSetCalculator allowSetCalculator;
+    private final AllowSetShadow allowSetShadow;
+    private final ModelResolver modelResolver;
+    private final ModelRegistry modelRegistry;
+    private final LimitRuleEngine limitRuleEngine;
+    private final ObjectProvider<ConcurrencyDimension> concurrencyDimension;
+    private final ObjectProvider<BudgetOracle> budgetOracle;
+    private final ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> redisExecutor;
+    private final AffordabilityFilter affordabilityFilter;
+    private final UsageRecorder usageRecorder;
+    private final CachePricingObserver cachePricingObserver;
+    private final MeterRegistry meters;
+    private final GatewayTracing tracing;
+    private final boolean treeDecides;
+    private final ResolutionPolicy.UnknownModel globalUnknownModel;
+    private final ResolutionPolicy.OnDenied globalOnDenied;
+    private final BigDecimal pricePer1kTokens;
+
+    public RequestAdmission(EffectiveAllowSetCalculator allowSetCalculator,
+                            AllowSetShadow allowSetShadow,
+                            ModelResolver modelResolver,
+                            ModelRegistry modelRegistry,
+                            LimitRuleEngine limitRuleEngine,
+                            ObjectProvider<ConcurrencyDimension> concurrencyDimension,
+                            ObjectProvider<BudgetOracle> budgetOracle,
+                            ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> redisExecutor,
+                            AffordabilityFilter affordabilityFilter,
+                            UsageRecorder usageRecorder,
+                            CachePricingObserver cachePricingObserver,
+                            MeterRegistry meters,
+                            GatewayTracing tracing,
+                            @Value("${pointsman.datapath.tree.enabled:false}") boolean treeDecides,
+                            // No literal default in these two placeholders on purpose: the shipped
+                            // default lives once, on the enum, and a blank or absent property
+                            // parses to it (Phase 1, one truth).
+                            @Value("${pointsman.resolution.unknown-model:}") String unknownModel,
+                            @Value("${pointsman.resolution.on-denied:}") String onDenied,
+                            @Value("${pointsman.ratelimit.budget.price-per-1k-tokens:0.0}") BigDecimal pricePer1kTokens) {
+        this.allowSetCalculator = allowSetCalculator;
+        this.allowSetShadow = allowSetShadow;
+        this.modelResolver = modelResolver;
+        this.modelRegistry = modelRegistry;
+        this.limitRuleEngine = limitRuleEngine;
+        this.concurrencyDimension = concurrencyDimension;
+        this.budgetOracle = budgetOracle;
+        this.redisExecutor = redisExecutor;
+        this.affordabilityFilter = affordabilityFilter;
+        this.usageRecorder = usageRecorder;
+        this.cachePricingObserver = cachePricingObserver;
+        this.meters = meters;
+        this.tracing = tracing;
+        this.treeDecides = treeDecides;
+        this.globalUnknownModel = ResolutionPolicy.UnknownModel.parse(unknownModel,
+                ResolutionPolicy.UnknownModel.DEFAULT);
+        this.globalOnDenied = ResolutionPolicy.OnDenied.parse(onDenied,
+                ResolutionPolicy.OnDenied.DEFAULT);
+        this.pricePer1kTokens = pricePer1kTokens;
+    }
+
+    /**
+     * Admit one request, or refuse it.
+     *
+     * <p>{@code requirements} arrives finished: chat extracts them from its body, and a second
+     * endpoint builds its own, so the extraction is the caller's and never this seam's. The
+     * estimates arrive as longs for the same reason - they are derived from a body this class
+     * does not have. {@code tenantId} is the caller's ONE scope value for the request (an
+     * anonymous one carries a per-request salt, so deriving it twice would produce two).
+     *
+     * @throws RuntimeException a typed refusal; anything acquired before the throw is released
+     */
+    public Admission admit(IdentityBundle bundle, String tenantId, String requestedModel,
+                           Requirements requirements, long estPrompt, long estOutput,
+                           String sessionId, String routingModeHeader,
+                           ChatCompletionRequest resolutionBody, DegradeDisclosure onDegrade) {
+        // ── Stage 1: identity (the scope chain feeds A*) ──────────────────────────
+        // ONE derivation, two consumers: observe() counts tenant-less resolutions (no_path - the
+        // arc's steering number) and returns the derivation guardrail resolution walks - never a
+        // second derivation. Zero queries by construction. A null return (derivation failure,
+        // counted as error) means resolve by string - the way the request always has.
+        dev.pointsman.gateway.core.shadow.ScopePathShadow.Derived derived =
+                dev.pointsman.gateway.core.shadow.ScopePathShadow.observe(meters,
+                        bundle == null ? null : bundle.appId(), bundle == null ? null : bundle.orgId());
+        // Arc D step 4, the flip's PATH half: with the flag on, the request's path is LOADED
+        // from the credential's stored scope (V26) - the only way an AUTHORED deep scope can
+        // appear on live traffic - and the derivation stays as the counted fallback: an
+        // unprojected scope or a pre-flip L2 bundle degrades to today's derivation, never to
+        // an error, and the counter says how often (the flip doctrine: counted, not silent).
+        final dev.pointsman.gateway.core.scope.ScopePath scopePath = resolveRequestPath(bundle, derived);
+        // A null bundle (security-less test contexts) gets the all-INHERIT chain: "no key" never
+        // means "no filter" (REQ-S3-12). Derived here rather than passed, so the chain A* is
+        // composed from and the default model resolution reads are ONE fact, not two.
+        IdentityBundle chain = bundle != null
+                ? bundle : IdentityBundle.allInherit(null, true, IdentityBundle.Limits.NONE);
+        // Arc D step 3: the tree-side composition beside the four-level intersection - counts
+        // and names disagreements, never affects the answer.
+        allowSetShadow.observe(meters, bundle, scopePath);
+
+        // ── Stages 2+3 inside the RESOLVE span (O-1, G-A): ONE pinned snapshot → A* → requires(r) →
+        // resolution over E(r) (Gate 1). The span carries the requested→resolved story and its reason;
+        // a DENIED/NO_CAPABLE outcome error-marks it (tracing.in marks + rethrows) so the 403/400 is
+        // legible in the trace. REQ-S2-01 unchanged: every decision reads THIS snapshot ─────────────
+        record ResolvedStages(RegistrySnapshot snapshot, EffectiveAllowSet allowSet,
+                              ResolutionOutcome outcome, String routeKey) { }
+        ResolvedStages stages = tracing.in("resolve", span -> {
+            GatewayTracing.tag(span, "gen_ai.request.model", requestedModel);
+            RegistrySnapshot snapshot = modelRegistry.snapshot();
+            EffectiveAllowSet allowSet = effectiveAllowSet(chain, scopePath, snapshot);
+            GatewayTracing.event(span, "allowset.computed",
+                    "pointsman.allowset.size", Integer.toString(allowSet.size()));
+            if (allowSet.isEmpty()) {
+                GatewayTracing.tag(span, "pointsman.resolution.reason", "denied");
+                throw allowSetExhausted(allowSet, tenantId);   // 403, two flavors (REQ-S2-06)
+            }
+            ResolutionPolicy policy = ResolutionPolicy.effective(
+                    globalUnknownModel, globalOnDenied, bundle, routingModeHeader);
+            // THE BODY IS CARRIED, NEVER READ HERE, and it is not optional. RawModel tolerates a
+            // null without throwing, which is what made passing one look safe - but the resolver's
+            // two BLANK-MODEL rungs both guard on it: the semantic rung reads its messages, and
+            // the smart-tier rung profiles it. A null therefore does not "skip a body nobody
+            // needs"; it silently switches off semantic routing and smart tier selection for every
+            // request that names no model. Caught by ResolutionSeamTest when this class first ran
+            // the estate. The type is chat's because those rungs are chat's; this class only hands
+            // it over. An endpoint with no such body passes null, which disables rungs that would
+            // have nothing to read anyway.
+            ResolutionOutcome outcome = modelResolver.resolve(
+                    new ModelResolver.RawModel(requestedModel, chain.defaultModel(), resolutionBody),
+                    requirements, allowSet, snapshot, policy);
+            GatewayTracing.event(span, "capability.filtered",
+                    "pointsman.requires", requiresSummary(requirements),
+                    "pointsman.eligible.size", Integer.toString(eligibleSize(outcome)));
+            String routeKey = routeKeyOf(outcome, allowSet, span);
+            // O-2 duplicate collapse: ONE name for the resolved model everywhere.
+            GatewayTracing.tag(span, "pointsman.model.resolved", routeKey);
+            GatewayTracing.tag(span, "pointsman.resolution.reason",
+                    outcome instanceof ResolutionOutcome.Target t
+                            ? t.reason().name().toLowerCase(Locale.ROOT)
+                            : ((ResolutionOutcome.RouteSet) outcome).reason().name().toLowerCase(Locale.ROOT));
+            if (outcome.disclosure().reasonChain().contains(ResolutionOutcome.Reason.REDIRECT)) {
+                GatewayTracing.event(span, "lifecycle.redirect",
+                        "pointsman.lifecycle.from", outcome.disclosure().requested(),
+                        "pointsman.lifecycle.to", outcome.disclosure().resolved());
+            }
+            GatewayTracing.event(span, "resolved");
+            return new ResolvedStages(snapshot, allowSet, outcome, routeKey);
+        });
+        RegistrySnapshot snapshot = stages.snapshot();
+        EffectiveAllowSet allowSet = stages.allowSet();
+        ResolutionOutcome outcome = stages.outcome();
+        String routeKey = stages.routeKey();   // re-bound if a DEGRADE rule substitutes below
+        // The pre-degrade outcome, kept because DISCLOSURE IS TWO EMISSIONS: the caller renders
+        // resolution first from what the request resolved to, then again from the substitute. A
+        // degrade from a semantic route set sets headers the substitute's outcome does not, and
+        // an HTTP response keeps a header once set - so collapsing the two would silently drop
+        // them. The seam carries both facts; the caller renders both.
+        final ResolutionOutcome resolved = outcome;
+
+        // ── Stage 4: admission. Pricing binds to the RESOLVED id (REQ-S3-11) — a typo'd or alias
+        // name cannot escape its target's price — and counters partition by (scope, model, type).
+        // With Redis disabled the gateway bean is absent: rate limits are skipped (dev / H2).
+        ConcurrencySlot slot = null;
+        BigDecimal estCost = costOf(routeKey, estPrompt, estOutput);
+        // THE RULES DECIDE: one atomic reservation over every rule counter this request touches,
+        // and its verdict IS admission. A RULE CAN NAME A MODEL: the engine matches against the
+        // RESOLVED model, never the requested name - the same ruling REQ-S3-11 made for pricing.
+        // A RouteSet has no single resolved model at decision time; those requests carry no model
+        // attribute (the absent-attribute ruling), and per-arm governance belongs to the ladder.
+        LimitRuleEngine.Count ruleCount = limitRuleEngine.attempt(bundle, scopePath,
+                estPrompt + estOutput, estCost,
+                outcome instanceof ResolutionOutcome.Target ? routeKey : null, null, sessionId);
+        // THE RESERVATION IS OPEN FROM HERE TO EVERY EXIT (review finding 8.3). Every throw
+        // between here and the return must give back what it took; that is what this catch does,
+        // through the one abandon() the caller also uses. One implementation, never one release
+        // per site: a refusal added later is covered by construction.
+        String degradedFrom = null;
+        String degradedTo = null;
+        boolean degradeExhausted = false;
+        try {
+            if (ruleCount.degradePending()) {
+                // DEGRADE, the fourth rung: THE SUBSTITUTE RE-ENTERS THE DECISION - never a
+                // variable swap. The rule's named target goes back through the SAME resolution
+                // (the allow-set is enforced there, so a target outside the caller's allow-set
+                // refuses exactly as if it had been requested - substitution cannot launder a
+                // denied model) and the SAME admission (pricing and governance bind to what
+                // actually serves - REQ-S3-11 in both directions). Single hop: the spent rule
+                // counts on but fires never, and any OTHER degrade crossing on the re-entry
+                // refuses (the engine converts it - degradeExhausted).
+                //
+                // DEGRADE IS AN ADMISSION-TIME DECISION: it changes which model the reservation is
+                // held against, so it belongs here rather than beside this class.
+                final String from = routeKey;
+                final String target = ruleCount.degradeTo();
+                java.util.UUID spentRule = ruleCount.degradeRuleId();
+                ResolutionOutcome substituted = tracing.in("resolve-degrade", span -> {
+                    GatewayTracing.tag(span, "pointsman.degrade.from", from);
+                    GatewayTracing.tag(span, "pointsman.degrade.to", target);
+                    return modelResolver.resolve(
+                            new ModelResolver.RawModel(target, chain.defaultModel(), resolutionBody),
+                            requirements, allowSet, snapshot,
+                            ResolutionPolicy.effective(globalUnknownModel, globalOnDenied, bundle,
+                                    routingModeHeader));
+                });
+                routeKey = routeKeyOf(substituted, allowSet, null);
+                outcome = substituted;
+                estCost = costOf(routeKey, estPrompt, estOutput);
+                ruleCount = limitRuleEngine.attempt(bundle, scopePath, estPrompt + estOutput, estCost,
+                        substituted instanceof ResolutionOutcome.Target ? routeKey : null, spentRule,
+                        sessionId);   // the substitute is still the same session
+                degradedFrom = from;
+                degradedTo = routeKey;
+                degradeExhausted = ruleCount.degradeExhausted();
+                tracing.tagCurrent("pointsman.model.resolved", routeKey);
+                // DISCLOSURE HAPPENS HERE, not on the way out, and the difference is not
+                // cosmetic: a SECOND-HOP degrade is refused a few lines below, and a refusal
+                // leaves by throwing - so a caller that rendered from the returned Admission
+                // would never render at all on exactly the path whose disclosure matters most.
+                // The seam still knows nothing about HTTP: it hands the caller the facts at the
+                // moment they become true, and the caller decides what a header is.
+                onDegrade.degraded(degradedFrom, degradedTo, degradeExhausted, substituted);
+            }
+            String ruleRefusal = ruleCount.wouldRefuse();
+            if (ruleRefusal != null
+                    && (ruleRefusal.startsWith("rpm:") || ruleRefusal.startsWith("tpm:")
+                            || ruleRefusal.startsWith("session:"))) {
+                // An rpm refusal suppresses the tokens header (the column never emitted it there);
+                // a tpm refusal carries the requests remaining - the deciding counters' own
+                // numbers. A "session:" refusal is a STANDING HALT (or the crossing that wrote
+                // one): its retry hint is the remaining halt, so the caller learns when it ends.
+                throw refusal(ruleRefusal, ruleCount);
+            }
+            if (bundle != null) {
+                ConcurrencyDimension concurrency = concurrencyDimension.getIfAvailable();
+                if (concurrency != null) {
+                    ConcurrencySlot admitted = concurrency.admit(bundle, requestId());
+                    if (!admitted.allowed()) {
+                        throw new RateLimitDeniedException("concurrency", admitted.rejectedScope(),
+                                ruleCount.rpmRemaining(), ruleCount.tpmRemaining());   // 429
+                    }
+                    slot = admitted;                              // released after the provider call
+                }
+                // THROTTLE'S HOLD HAPPENS HERE - inside the concurrency slot this request now
+                // occupies, so held requests are bounded by the concurrency rung and back-pressure
+                // COMPOSES; a queue in front of the counters would be a second admission mechanism
+                // with a capacity nobody configured. Inert unless a throttle rule reported a wait.
+                if (ruleCount.holdPending()) {
+                    limitRuleEngine.settleHold(ruleCount);
+                    String throttled = ruleCount.wouldRefuse();
+                    if (throttled != null
+                            && (throttled.startsWith("rpm:") || throttled.startsWith("tpm:"))) {
+                        throw refusal(throttled, ruleCount);
+                    }
+                }
+            }
+            // ── S4: the per-attempt budget gate (REQ-S4-01/02). The reserve lives in the ladder;
+            // this gate filters a RouteSet to the affordable subset and reserves per attempt
+            // against the picked model's price. NONE without an identity or a live counter store.
+            BudgetGate budgetGate = buildBudgetGate(bundle, requirements, snapshot, routeKey,
+                    estPrompt, estOutput, ruleCount, outcome, scopePath, sessionId);
+            return new Admission(bundle, snapshot, allowSet, requirements, resolved, outcome,
+                    routeKey, scopePath, ruleCount, slot, budgetGate,
+                    degradedFrom, degradedTo, degradeExhausted);
+        } catch (RuntimeException | Error e) {
+            // The seam releases what the seam acquired: the caller has no Admission to abandon
+            // for a throw raised in here. ONE implementation, reached from two places.
+            Admission.refund(slot, ruleCount);
+            throw e;
+        }
+    }
+
+    /**
+     * How a caller learns that a DEGRADE rule substituted the model, at the moment it happens.
+     *
+     * <p>Called from inside {@code admit}, before any refusal can throw. Disclosure is mandatory -
+     * a silent substitution is a lie about what served - and a second-hop degrade both substitutes
+     * AND refuses, so the only point at which every degrade can be disclosed is this one. A caller
+     * that does nothing here ships a lie; that is the obligation this interface exists to name.
+     */
+    @FunctionalInterface
+    public interface DegradeDisclosure {
+        void degraded(String from, String to, boolean hopSpent, ResolutionOutcome substituted);
+    }
+
+    // ── resolution helpers (moved verbatim) ────────────────────────────────────
+
+    /** The route key a resolution outcome yields, or its typed refusal. {@code span} may be null
+     *  (the degrade re-entry tags its own span). */
+    private static String routeKeyOf(ResolutionOutcome outcome, EffectiveAllowSet allowSet,
+                                     io.micrometer.tracing.Span span) {
+        return switch (outcome) {
+            case ResolutionOutcome.Target t -> t.modelId();
+            case ResolutionOutcome.RouteSet rs -> rs.tierOrGroup();
+            case ResolutionOutcome.Denied d -> {
+                GatewayTracing.tag(span, "pointsman.resolution.reason", "denied");
+                throw new ModelAccessDeniedException(
+                        d.requested(), d.catalogModel(), List.copyOf(allowSet.modelIds()));
+            }
+            case ResolutionOutcome.NoCapable nc -> {
+                GatewayTracing.tag(span, "pointsman.resolution.reason", "no_capable");
+                throw new NoCapableModelException(
+                        nc.missingCapabilities(), nc.namedModel(), List.copyOf(allowSet.modelIds()));
+            }
+            case ResolutionOutcome.UnservableStrict us -> {
+                GatewayTracing.tag(span, "pointsman.resolution.reason", "unservable_strict");
+                throw new MissingModelException(us.requested());
+            }
+        };
+    }
+
+    /** The refusal shape both rule-verdict exits share: the deciding counters' own numbers. */
+    private static RateLimitDeniedException refusal(String verdict, LimitRuleEngine.Count ruleCount) {
+        String[] refused = verdict.split(":", 2);
+        boolean rpmFired = "rpm".equals(refused[0]);
+        return new RateLimitDeniedException(refused[0], refused[1],
+                rpmFired ? 0 : ruleCount.rpmRemaining(),
+                rpmFired ? Long.MAX_VALUE : 0,
+                ruleCount.retryAfterMillis());
+    }
+
+    /** REQ-S2-06: A\* = ∅, two flavors. The API body stays coarse (D-S2-5); the per-level detail
+     *  goes to the admin channel (WARN + the exhaustion counter). */
+    private dev.pointsman.gateway.exception.AllowSetExhaustedException allowSetExhausted(
+            EffectiveAllowSet allowSet, String tenantId) {
+        if (allowSet.intersectionEmpty()) {
+            log.warn("[admin-alert] allowlist_intersection_empty for tenant {}: restricting levels "
+                    + "{} share no model — fix the scope chain's allow-lists", tenantId,
+                    allowSet.restrictingLevels());
+            meters.counter("pointsman_allowset_exhausted_total", "cause", "intersection").increment();
+            return dev.pointsman.gateway.exception.AllowSetExhaustedException.intersectionEmpty();
+        }
+        log.warn("[admin-alert] all_allowed_models_retired (zombie key) for tenant {}: {}",
+                tenantId, allowSet.droppedRetired());
+        meters.counter("pointsman_allowset_exhausted_total", "cause", "retired").increment();
+        return dev.pointsman.gateway.exception.AllowSetExhaustedException.allRetired(allowSet.droppedRetired());
+    }
+
+    /**
+     * Arc D step 4, the flip's PATH half. Flag off: the derivation, exactly as before. Flag on:
+     * the path RIDES THE BUNDLE, resolved once at bundle build - zero queries here. A null
+     * degrades to the derivation, counted under the one reason left standing.
+     */
+    private dev.pointsman.gateway.core.scope.ScopePath resolveRequestPath(
+            IdentityBundle bundle, dev.pointsman.gateway.core.shadow.ScopePathShadow.Derived derived) {
+        dev.pointsman.gateway.core.scope.ScopePath derivedPath = derived == null ? null : derived.path();
+        if (!treeDecides || bundle == null) {
+            return derivedPath;
+        }
+        if (bundle.resolvedPath() == null) {
+            io.micrometer.core.instrument.Counter.builder("pointsman.datapath.tree.fallback")
+                    .tag("reason", "no_resolved_path").register(meters).increment();
+            return derivedPath;
+        }
+        io.micrometer.core.instrument.Counter.builder("pointsman.datapath.tree.decided")
+                .tag("source", "stored").register(meters).increment();
+        return bundle.resolvedPath();
+    }
+
+    /**
+     * Arc D step 4, the flip's ALLOW half. Flag off: the four-level calculator. Flag on: the TREE
+     * composes - the same composition the shadow compared - and the calculator's own
+     * post-processing applies to the result. A projection gap falls back to the calculator,
+     * counted: absent data degrades to the old answer, never to a wrong one.
+     */
+    private EffectiveAllowSet effectiveAllowSet(IdentityBundle chain,
+            dev.pointsman.gateway.core.scope.ScopePath scopePath, RegistrySnapshot snapshot) {
+        if (!treeDecides || scopePath == null) {
+            return allowSetCalculator.compute(chain, snapshot);
+        }
+        try {
+            var composition = allowSetShadow.compose(chain, scopePath);
+            if (composition.hasGap()) {
+                io.micrometer.core.instrument.Counter.builder("pointsman.datapath.tree.fallback")
+                        .tag("reason", "policy_gap").register(meters).increment();
+                return allowSetCalculator.compute(chain, snapshot);
+            }
+            io.micrometer.core.instrument.Counter.builder("pointsman.datapath.tree.decided")
+                    .tag("source", "tree_policy").register(meters).increment();
+            boolean inherits = chain.successorInheritsAllowlist() != null
+                    ? chain.successorInheritsAllowlist() : allowSetCalculator.successorInheritsDefault();
+            var effective = composition.effective();
+            return allowSetCalculator.computeFromRaw(
+                    effective.unrestricted() ? null : effective.value(),
+                    effective.unrestricted() ? java.util.Set.of() : java.util.Set.of("tree"),
+                    snapshot, inherits);
+        } catch (RuntimeException e) {
+            io.micrometer.core.instrument.Counter.builder("pointsman.datapath.tree.fallback")
+                    .tag("reason", "error").register(meters).increment();
+            return allowSetCalculator.compute(chain, snapshot);
+        }
+    }
+
+    /**
+     * S4: the request-scoped {@link BudgetGate}. {@link BudgetGate#NONE} unless there is an
+     * identity AND the counter store is live. The tightest remaining balance is read once here
+     * (best-effort, for the 402 body); the per-attempt reserve is the real gate (REQ-S4-02).
+     *
+     * <p>The estimates are the ones ADMISSION used, passed in rather than re-derived from a body.
+     * They were re-derived here before the extraction, and the two agree - demonstrated on the
+     * straight path and after a degrade, not assumed: the estimator reads messages, tools and
+     * max_tokens, and {@code withModel} changes only the model.
+     */
+    private BudgetGate buildBudgetGate(IdentityBundle bundle, Requirements requirements,
+                                       RegistrySnapshot snapshot, String routeKey,
+                                       long estPrompt, long estOutput,
+                                       LimitRuleEngine.Count ruleCount, ResolutionOutcome outcome,
+                                       dev.pointsman.gateway.core.scope.ScopePath scopePath,
+                                       String sessionId) {
+        if (bundle == null) {
+            return BudgetGate.NONE;                      // no identity → nothing to charge against
+        }
+        if (redisExecutor.getIfAvailable() == null) {
+            return BudgetGate.NONE;                      // Redis off (dev / H2) → no enforcement
+        }
+        BudgetOracle oracle = budgetOracle.getIfAvailable();
+        java.util.Optional<BigDecimal> tightest = ruleCount.budgetRemaining().isPresent()
+                ? ruleCount.budgetRemaining()
+                : (oracle != null ? oracle.tightestRemaining(bundle, scopePath) : java.util.Optional.empty());
+        // The model-keyed recheck consults the engine for any arm whose model differs from what
+        // admission already resolved: a group's EVERY arm (admission saw null), and a Target's
+        // LADDER HOPS. The admission model itself is skipped: reserved once.
+        String admissionModel = outcome instanceof ResolutionOutcome.Target t ? t.modelId() : null;
+        return new RequestBudgetGate(affordabilityFilter, meters, bundle, requirements, snapshot,
+                estPrompt, estOutput, tightest, tracing, ruleCount.costVerdict(),
+                ruleCount.storeErrored(), oracle, limitRuleEngine, scopePath, admissionModel, sessionId);
+    }
+
+    // ── pricing (moved from the controller: one chokepoint for counter, ledger and trace) ──────
+
+    /** Per-model cost from the SERVED model and its usage split, cache-aware when reported. */
+    public BigDecimal costOf(String servedModel, Usage usage) {
+        if (usage == null) {
+            return BigDecimal.ZERO;
+        }
+        // THE DELIBERATE DIVERGENCE, and it will look like a bug to whoever finds it: for a
+        // request that WROTE a cache entry, this ledgers the real, higher cost, while
+        // RewardComputer omits the cost component entirely. Both are right. The ledger records
+        // what was spent; the reward declines to teach the learner from a number whose payoff
+        // lands on later turns it cannot see.
+        if (servedModel != null && usage.uncachedPromptTokens() != null
+                && modelRegistry.snapshot().isPriced(servedModel)) {
+            var entry = modelRegistry.snapshot().entry(servedModel);
+            cachePricingObserver.observe(servedModel, usage, entry);
+            return modelRegistry.snapshot().cost(servedModel,
+                    usage.uncachedPromptTokens(),
+                    usage.cacheReadTokens()  == null ? 0 : usage.cacheReadTokens(),
+                    usage.cacheWriteTokens() == null ? 0 : usage.cacheWriteTokens(),
+                    usage.completionTokens());
+        }
+        return costOf(servedModel, usage.promptTokens(), usage.completionTokens());
+    }
+
+    /** Cost in USD: the model's rates from the snapshot when priced; otherwise the flat fallback
+     *  over the total. A {@code 0} flat price yields {@code ZERO} for unlisted models. */
+    public BigDecimal costOf(String model, long promptTokens, long completionTokens) {
+        if (model != null && modelRegistry.snapshot().isPriced(model)) {
+            return modelRegistry.snapshot().cost(model, (int) promptTokens, (int) completionTokens);
+        }
+        long totalTokens = promptTokens + completionTokens;
+        if (pricePer1kTokens.signum() == 0 || totalTokens <= 0) {
+            return BigDecimal.ZERO;
+        }
+        return pricePer1kTokens.multiply(BigDecimal.valueOf(totalTokens))
+                .divide(BigDecimal.valueOf(1000), 6, java.math.RoundingMode.HALF_UP);
+    }
+
+    // ── span helpers (moved) ───────────────────────────────────────────────────
+
+    /** Compact requires(r) summary for the resolve span (closed vocabulary — never content). */
+    private static String requiresSummary(Requirements r) {
+        java.util.List<String> parts = new java.util.ArrayList<>();
+        r.inputModalities().forEach(m -> parts.add(m.name().toLowerCase(Locale.ROOT)));
+        if (r.tools()) {
+            parts.add("tools");
+        }
+        if (r.structuredOutput()) {
+            parts.add("structured_output");
+        }
+        if (r.streaming()) {
+            parts.add("streaming");
+        }
+        return parts.isEmpty() ? "none" : String.join(",", parts);
+    }
+
+    /** |E(r)| as the resolve span sees it: a Target is a set of one; error shapes are empty. */
+    private static int eligibleSize(ResolutionOutcome outcome) {
+        return switch (outcome) {
+            case ResolutionOutcome.Target t -> 1;
+            case ResolutionOutcome.RouteSet rs -> rs.eligible().size();
+            default -> 0;
+        };
+    }
+
+    /** A unique id for this request, used as the concurrency-gauge member (admit ↔ release). */
+    private static String requestId() {
+        return java.util.UUID.randomUUID().toString();
+    }
+
+    /**
+     * ONE admitted request: what admission decided, what it is holding, and the two ways it ends.
+     *
+     * <p>The disclosure fields are FACTS, not headers. The caller renders them - and for a degrade
+     * it MUST: a silent substitution is a lie about what served, so {@link #degraded()} carries an
+     * obligation the caller cannot skip. That obligation used to be unskippable because the
+     * emission sat inline; moving it out makes it forgettable for the first time, and a second
+     * caller arrives soon. It is stated here so the next endpoint inherits it rather than
+     * rediscovering it, and {@code RulesDecideTest}'s degrade pins hold the chat caller to it.
+     */
+    public final class Admission {
+
+        private final IdentityBundle bundle;
+        private final RegistrySnapshot snapshot;
+        private final EffectiveAllowSet allowSet;
+        private final Requirements requirements;
+        private final ResolutionOutcome resolvedOutcome;
+        private final ResolutionOutcome outcome;
+        private final String routeKey;
+        private final dev.pointsman.gateway.core.scope.ScopePath scopePath;
+        private final LimitRuleEngine.Count ruleCount;
+        private final ConcurrencySlot slot;
+        private final BudgetGate budgetGate;
+        private final String degradedFrom;
+        private final String degradedTo;
+        private final boolean degradeExhausted;
+
+        Admission(IdentityBundle bundle, RegistrySnapshot snapshot, EffectiveAllowSet allowSet,
+                  Requirements requirements, ResolutionOutcome resolvedOutcome,
+                  ResolutionOutcome outcome, String routeKey,
+                  dev.pointsman.gateway.core.scope.ScopePath scopePath,
+                  LimitRuleEngine.Count ruleCount, ConcurrencySlot slot, BudgetGate budgetGate,
+                  String degradedFrom, String degradedTo, boolean degradeExhausted) {
+            this.bundle = bundle;
+            this.snapshot = snapshot;
+            this.allowSet = allowSet;
+            this.requirements = requirements;
+            this.resolvedOutcome = resolvedOutcome;
+            this.outcome = outcome;
+            this.routeKey = routeKey;
+            this.scopePath = scopePath;
+            this.ruleCount = ruleCount;
+            this.slot = slot;
+            this.budgetGate = budgetGate;
+            this.degradedFrom = degradedFrom;
+            this.degradedTo = degradedTo;
+            this.degradeExhausted = degradeExhausted;
+        }
+
+        public RegistrySnapshot snapshot() { return snapshot; }
+        public EffectiveAllowSet allowSet() { return allowSet; }
+        public Requirements requirements() { return requirements; }
+        /** What RESOLUTION decided, before any degrade - the first disclosure's subject. */
+        public ResolutionOutcome resolvedOutcome() { return resolvedOutcome; }
+
+        /** What SERVES: the substitute when a degrade fired, the resolved outcome otherwise. */
+        public ResolutionOutcome outcome() { return outcome; }
+        public String routeKey() { return routeKey; }
+        public dev.pointsman.gateway.core.scope.ScopePath scopePath() { return scopePath; }
+        public LimitRuleEngine.Count ruleCount() { return ruleCount; }
+        public ConcurrencySlot slot() { return slot; }
+        public BudgetGate budgetGate() { return budgetGate; }
+
+        /** The reserve-time figures the caller discloses. MAX (no rule spoke) is the caller's to
+         *  suppress, exactly as before: these are the counters' own numbers, unrendered. */
+        public long rpmRemaining() { return ruleCount.rpmRemaining(); }
+
+        public long tpmRemaining() { return ruleCount.tpmRemaining(); }
+
+        /** Whether a DEGRADE rule substituted the model. When true the caller MUST disclose it. */
+        public boolean degraded() { return degradedFrom != null; }
+
+        public String degradedFrom() { return degradedFrom; }
+
+        public String degradedTo() { return degradedTo; }
+
+        /** A second degrade crossed on the re-entry and the hop is spent - part of the disclosure. */
+        public boolean degradeExhausted() { return degradeExhausted; }
+
+        /**
+         * Reconcile the rule counters to the response's real usage, release the slot, write the
+         * durable usage row, and tag the span. {@code cost} is computed ONCE here so the counter,
+         * the ledger and the trace agree by construction.
+         *
+         * <p>{@code latencyMs} is the caller's: the receipt stamp is a servlet attribute, and this
+         * class knows nothing about HTTP.
+         */
+        public void settle(String servedModel, Usage usage, boolean cacheHit,
+                           java.util.UUID providerCredentialId, RoutingOutcome servedOutcome,
+                           Long latencyMs) {
+            // A cache hit drew no provider tokens/cost → no TPM/budget draw: reconcile to zero,
+            // refunding the reserve. Keeps the live counter in step with the ledger row (also 0).
+            long tokens = cacheHit || usage == null ? 0L : usage.totalTokens();
+            BigDecimal cost = cacheHit ? BigDecimal.ZERO : costOf(servedModel, usage);
+            tagServing(tracing.currentSpan(), cacheHit ? null : servedOutcome, cost);
+            ruleCount.reconcile(tokens, cost);
+            if (slot != null) {
+                slot.release();
+            }
+            recordUsage(servedModel, usage, cost, cacheHit, tracing.currentTraceId(), latencyMs,
+                    providerCredentialId);
+            recordGoldenSpend(cacheHit ? null : servedOutcome, servedModel, usage, cost, cacheHit);
+        }
+
+        /**
+         * The one exit for a request that leaves admission by THROWING (review finding 8.3):
+         * refund what was only ever an estimate, keep what was deliberately spent.
+         *
+         * <p>{@code reconcile(0, ZERO)} moves the TOKENS and COST counters to the truth - nothing
+         * reached a provider - and touches the REQUESTS counters not at all, by construction.
+         * That asymmetry is a ruling: a caller who is refused, blocked or errored has still made a
+         * request; what they have not done is consume tokens or money. Anyone tempted to refund
+         * the request count here is undoing the retry-storm defense (five-axis-plan N-3).
+         *
+         * <p><b>Idempotent, by the same mechanism it always had:</b> {@code Count.reconcile} guards
+         * with an {@code AtomicBoolean} once-flag ({@code done.compareAndSet}), and
+         * {@code ConcurrencySlot.release} with its own {@code released} flag. So an exit that
+         * already settled before something later threw is not double-counted, and the seam's own
+         * refund and the caller's cannot collide. Never throws.
+         */
+        public void abandon() {
+            refund(slot, ruleCount);
+        }
+
+        /** The single refund implementation, reachable before an Admission exists. */
+        static void refund(ConcurrencySlot slot, LimitRuleEngine.Count ruleCount) {
+            ruleCount.reconcile(0, BigDecimal.ZERO);   // tokens and cost to the truth; the burn stands
+            if (slot != null) {
+                slot.release();
+            }
+        }
+
+        /** Persists the durable {@code usage_events} row (async, fail-safe). No-op on a null
+         *  bundle (the legacy path) or a response with no usage to record. */
+        private void recordUsage(String servedModel, Usage usage, BigDecimal cost, boolean cacheHit,
+                                 String traceId, Long latencyMs, java.util.UUID providerCredentialId) {
+            if (bundle == null || servedModel == null) {
+                return;
+            }
+            usageRecorder.recordNewPath(bundle, servedModel, usage, cost, cacheHit, traceId,
+                    latencyMs, providerCredentialId);
+        }
+
+        /**
+         * O-5 golden $ signals — emitted on the REQUEST thread (the server span is current, so
+         * these counters carry an exemplar linking the spike to a trace). Bounded labels ONLY:
+         * {@code model} + {@code provider} — never tenant/key/user.
+         *
+         * <p>A served request records its spend; a cache hit records the AVOIDED provider spend -
+         * the "does the cache pay for itself?" number. Both guard {@code > 0} so unpriced models
+         * create no zero series.
+         */
+        private void recordGoldenSpend(RoutingOutcome servingOutcome, String servedModel,
+                                       Usage usage, BigDecimal cost, boolean cacheHit) {
+            if (servedModel == null) {
+                return;
+            }
+            if (cacheHit) {
+                BigDecimal saved = costOf(servedModel, usage);   // the provider call the hit avoided
+                if (saved.signum() > 0) {
+                    meters.counter("gateway.cache.cost_saved.usd", "model", servedModel)
+                            .increment(saved.doubleValue());
+                }
+                return;
+            }
+            if (cost != null && cost.signum() > 0) {
+                meters.counter("gateway.request.cost.usd", "model", servedModel,
+                                "provider", providerLabel(servingOutcome))
+                        .increment(cost.doubleValue());
+            }
+        }
+    }
+
+    /** The serving provider from the arm id ({@code provider:model}); {@code unknown} when absent. */
+    private static String providerLabel(RoutingOutcome outcome) {
+        if (outcome == null || outcome.armId() == null) {
+            return "unknown";
+        }
+        int cut = outcome.armId().indexOf(':');
+        return cut > 0 ? outcome.armId().substring(0, cut) : outcome.armId();
+    }
+
+    /** Server-span enrichment at the reconcile point: the provider that ACTUALLY answered and the
+     *  request's cost — the SAME BigDecimal the counter and ledger use, so all three agree. */
+    private static void tagServing(io.micrometer.tracing.Span serverSpan,
+                                   RoutingOutcome outcome, BigDecimal cost) {
+        if (outcome != null && outcome.armId() != null) {
+            int cut = outcome.armId().indexOf(':');
+            GatewayTracing.tag(serverSpan, "pointsman.provider.selected",
+                    cut > 0 ? outcome.armId().substring(0, cut) : outcome.armId());
+        }
+        GatewayTracing.tag(serverSpan, "pointsman.cost.usd",
+                cost == null ? "0" : cost.toPlainString());
+    }
+}

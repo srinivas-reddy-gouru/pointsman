@@ -54,6 +54,7 @@ class PlaneBoundaryTest {
                         "dev.pointsman.gateway.tenancy..",
                         "dev.pointsman.gateway.ratelimit..",
                         "dev.pointsman.gateway.api",
+                        "dev.pointsman.gateway.pipeline..",
                         "dev.pointsman.gateway.cache..",
                         "dev.pointsman.gateway.guardrail..",
                         "dev.pointsman.gateway.streaming..")
