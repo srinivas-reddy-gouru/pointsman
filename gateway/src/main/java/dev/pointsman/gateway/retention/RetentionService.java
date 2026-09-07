@@ -239,11 +239,30 @@ public class RetentionService {
      *  to the last run — that is what makes the job idempotent). */
     @Scheduled(cron = "${pointsman.retention.cron:0 40 3 * * *}")
     public void nightly() {
-        try {
-            purge(Instant.now());
-        } catch (RuntimeException e) {
-            log.warn("retention purge failed (maintenance; next night retries): {}", e.toString());
+        // M-4: ONE instance purges. All N used to start the same five batched-delete loops at the
+        // same instant - correct by idempotence, but N-way row-lock contention on usage_events and
+        // an N-fold gateway.retention.purged_rows that no operator could read. A losing instance
+        // counts and says nothing (see SharedJobLock).
+        Runnable body = () -> {
+            try {
+                purge(Instant.now());
+            } catch (RuntimeException e) {
+                log.warn("retention purge failed (maintenance; next night retries): {}", e.toString());
+            }
+        };
+        if (jobLock == null) {
+            body.run();   // hand-built fixtures: no lock, single instance
+            return;
         }
+        jobLock.runExclusively("retention-purge", body);
+    }
+
+    /** M-4's lock; setter-injected so the hand-built fixtures keep their constructor. */
+    private volatile dev.pointsman.gateway.config.SharedJobLock jobLock;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setJobLock(dev.pointsman.gateway.config.SharedJobLock jobLock) {
+        this.jobLock = jobLock;
     }
 
     /**

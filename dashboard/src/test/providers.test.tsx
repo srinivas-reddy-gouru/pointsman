@@ -61,7 +61,7 @@ function stub(provs: unknown[], onMutate?: (url: string, init: RequestInit) => R
 }
 
 describe("credential chip", () => {
-  it("credential_resolves=false → amber chip naming the env var", async () => {
+  it("credential_resolves=false -> amber chip naming the env var", async () => {
     stub([PROVIDER({ credential_resolves: false })]);
     renderWith(<Providers />);
     const chip = await screen.findByTestId("credential-chip-missing");
@@ -69,7 +69,7 @@ describe("credential chip", () => {
     expect(chip).toHaveTextContent("env:DEEPSEEK_API_KEY");
   });
 
-  it("credential_resolves=true → green 'env set' chip", async () => {
+  it("credential_resolves=true -> green 'env set' chip", async () => {
     stub([PROVIDER({ credential_resolves: true })]);
     renderWith(<Providers />);
     expect(await screen.findByTestId("credential-chip-ok")).toHaveTextContent("env set");
@@ -104,8 +104,8 @@ describe("the Test button re-probes", () => {
   });
 });
 
-describe("Ruling A — the first-provider wizard", () => {
-  it("reaches a live provider via create-disabled → probe → enable", async () => {
+describe("Ruling A - the first-provider wizard", () => {
+  it("reaches a live provider via create-disabled -> probe -> enable", async () => {
     const calls: { url: string; method: string; body: Record<string, unknown> }[] = [];
     // empty list → wizard empty state
     fetchMock.mockImplementation((url: string, init: RequestInit = {}) => {
@@ -146,7 +146,7 @@ describe("Ruling A — the first-provider wizard", () => {
   });
 });
 
-describe("Ruling B — curated quirks editor", () => {
+describe("Ruling B - curated quirks editor", () => {
   it("toggling a curated quirk produces the right quirks map + the why copy renders", async () => {
     function Harness() {
       const [q, setQ] = useState<Quirks>({});

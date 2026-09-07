@@ -324,4 +324,238 @@ class SseAbortConcurrencyReleaseTest {
         Long z = redis.opsForZSet().zCard(GAUGE_KEY);
         return z == null ? 0L : z;
     }
+
+    // ---- the streaming usage seam: the outbound tally the TPM ceilings read -----------------
+
+    @org.springframework.beans.factory.annotation.Autowired
+    dev.pointsman.gateway.routing.ProviderHealthRegistry healthRegistry;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    ChatCompletionsController controller;
+
+    /**
+     * The last open defect from either review. Only the SYNCHRONOUS attempt recorded outbound usage
+     * to the health registry, so every per-provider and per-credential TPM ceiling counted
+     * synchronous traffic only - and on a deployment where most chat traffic streams, those
+     * ceilings saw a fraction of reality and would happily let the fleet run past a vendor quota.
+     *
+     * <p>The assertion is the COUNTER'S VALUE, not that a method was called: if this were still
+     * broken the tally would read zero after a stream that consumed real tokens, which is exactly
+     * what it did.
+     */
+    @Test
+    void aStreamedRequestMovesTheProviderTally() throws Exception {
+        long before = healthRegistry.getCurrentTpm("openai");
+
+        String body = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\",\"content\":\"stream please\"}],"
+                + "\"stream\":true}";
+        try (Socket socket = openStream(body)) {
+            readToEnd(socket.getInputStream());
+        }
+        awaitZcardZero(4_000);   // the doFinally has run, which is where the record lives
+
+        assertThat(awaitTallyAbove("openai", before, 5_000))
+                .as("a streamed request consumed vendor tokens; before this fix the tally read zero")
+                .isGreaterThan(before);
+    }
+
+    /**
+     * The hole inside the hole: a stream that stops partway has still spent the vendor's quota on
+     * what it delivered. {@code doFinally} fires on CANCEL and ON_ERROR as well as ON_COMPLETE, and
+     * when the provider sent no usage block - the usual case when a stream does not finish - the
+     * record falls back to the same partial estimate the budget reconcile directly above it uses.
+     * A truncated stream is never free here either.
+     *
+     * <p>The abort is the shape that proves it, deliberately. Establishing this found that when a
+     * provider's stream breaks so early that no chunk is ever surfaced, the accumulator holds
+     * nothing and there is no basis for an estimate - the ledger is equally blind on that path, and
+     * it is filed rather than papered over. What the gateway CAN observe is a stream it began
+     * delivering, which is this one.
+     */
+    @Test
+    void aStreamThatStopsPartwayStillRecordsWhatItSpent() throws Exception {
+        // A LARGE prompt, and the baseline read late, both for the same reason: getCurrentTpm sums a
+        // SIXTY-SECOND SLIDING window over a subject every test in this class writes, so a small
+        // contribution measured across a slow test can be swallowed by older buckets ageing out -
+        // this scene once read 125 after a baseline of 127 while recording correctly. A prompt of a
+        // few thousand characters contributes ~1000 tokens, which no expiry in the second between
+        // the two reads can offset. Do not reduce it, and do not move the baseline read earlier.
+        String longPrompt = "abort me ".repeat(450);
+        String body = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\","
+                + "\"content\":\"" + longPrompt + "\"}],\"stream\":true}";
+
+        long before;
+        try (Socket socket = openStream(body)) {
+            readUntilFirstDataChunk(socket.getInputStream());   // the stream is live and delivering
+            before = healthRegistry.getCurrentTpm("openai");    // baseline taken HERE, not earlier
+        }   // close mid-dribble: CANCEL, doFinally, the record
+        awaitZcardZero(6_000);
+
+        assertThat(awaitTallyAbove("openai", before, 5_000))
+                .as("tokens delivered before the client went away are quota this gateway spent")
+                .isGreaterThan(before);
+    }
+
+    /**
+     * BOTH KEYS. The tally is written under the provider name AND the credential member id because
+     * they answer different questions - the provider total is what isAvailable and the usage
+     * strategy read, the member tally is what a key's own ceiling is measured against. A scene
+     * asserting only the provider would pass with the member half missing, which is why this drives
+     * the production method with a capture that carries a served credential.
+     */
+    @Test
+    void theStreamingRecordWritesBothTheProviderAndTheMemberTally() {
+        UUID member = UUID.randomUUID();
+        var capture = new dev.pointsman.gateway.routing.RoutingOutcome.Capture();
+        capture.record(new dev.pointsman.gateway.routing.RoutingOutcome(
+                "gw-tally-1", System.currentTimeMillis(), "openai:gpt-4o-mini",
+                "bandit", "t:chat", "posterior", null));
+        capture.servedProviderCredential(member);
+        var response = new dev.pointsman.gateway.api.dto.ChatCompletionResponse(
+                "s1", "chat.completion", 1L, "gpt-4o-mini",
+                java.util.List.of(new dev.pointsman.gateway.api.dto.ChatChoice(0,
+                        new dev.pointsman.gateway.api.dto.ChatMessage("assistant", "hello"), "stop")),
+                new dev.pointsman.gateway.api.dto.Usage(70, 30, 100));
+        long providerBefore = healthRegistry.getCurrentTpm("openai");
+        long memberBefore = healthRegistry.memberTpm(member.toString());
+
+        controller.recordOutboundForStream(capture, response,
+                new dev.pointsman.gateway.api.dto.ChatCompletionRequest("gpt-4o-mini",
+                        java.util.List.of(new dev.pointsman.gateway.api.dto.ChatMessage("user", "hi")),
+                        null, null, true),
+                new dev.pointsman.gateway.streaming.StreamAccumulator(), 0L);
+
+        assertThat(healthRegistry.getCurrentTpm("openai"))
+                .as("the provider total")
+                .isEqualTo(providerBefore + 100);
+        assertThat(healthRegistry.memberTpm(member.toString()))
+                .as("and the member's own consumption, which its ceiling is measured against")
+                .isEqualTo(memberBefore + 100);
+    }
+
+    /** A stream that produced nothing records nothing: no bytes crossed, so no quota was spent. */
+    @Test
+    void anEmptyStreamRecordsNothing() {
+        var capture = new dev.pointsman.gateway.routing.RoutingOutcome.Capture();
+        capture.record(new dev.pointsman.gateway.routing.RoutingOutcome(
+                "gw-tally-2", System.currentTimeMillis(), "anthropic:claude-haiku-4-5",
+                "bandit", "t:chat", "posterior", null));
+        long before = healthRegistry.getCurrentTpm("anthropic");
+
+        controller.recordOutboundForStream(capture, null,
+                new dev.pointsman.gateway.api.dto.ChatCompletionRequest("claude-haiku-4-5",
+                        java.util.List.of(new dev.pointsman.gateway.api.dto.ChatMessage("user", "hi")),
+                        null, null, true),
+                new dev.pointsman.gateway.streaming.StreamAccumulator(), 0L);
+
+        assertThat(healthRegistry.getCurrentTpm("anthropic")).isEqualTo(before);
+    }
+
+    /**
+     * Poll the tally until it passes {@code floor}. The read carries a ONE-SECOND cache, which
+     * exists because an uncached read roughly doubles the control plane's measured overhead - so a
+     * single read taken moments after a fast stream can legitimately answer from the cached second
+     * and look unmoved. Polling re-reads past that window; the assertion is still the counter's
+     * value, never that a method was called.
+     */
+    private long awaitTallyAbove(String provider, long floor, long timeoutMs) throws Exception {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        long seen = healthRegistry.getCurrentTpm(provider);
+        while (seen <= floor && System.currentTimeMillis() < deadline) {
+            Thread.sleep(200);
+            seen = healthRegistry.getCurrentTpm(provider);
+        }
+        return seen;
+    }
+
+    // ---- settlement that cannot happen is not settlement finding zero -----------------------
+
+    @org.springframework.beans.factory.annotation.Autowired
+    dev.pointsman.gateway.tenancy.UsageEventRepository usageEventsRepo;
+
+    /**
+     * The unobservable stream. A provider's stream was subscribed - inference had begun, which is
+     * the point at which vendors charge - and then it broke before a single chunk could be decoded,
+     * so the accumulator holds nothing. Reconciling to zero there refunded the whole reservation
+     * and charged the tenant nothing for a request the vendor billed.
+     *
+     * <p>The assertion is the LEDGER ROW, because that is what an operator can see: the prompt
+     * estimate, marked settlement_unavailable, on a surface the observe page already reads. A
+     * silent charge would be worse than the bug.
+     */
+    @Test
+    void aStreamThatBreaksBeforeAnyChunkIsChargedTheEstimateAndSaysWhy() throws Exception {
+        openAiMock.resetAll();
+        openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(
+                aResponse().withStatus(200)
+                        .withHeader("Content-Type", "text/event-stream")
+                        .withBody("data: {\"id\":\"s1\",\"object\":\"chat.completion.chunk\","
+                                + "\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,"
+                                + "\"delta\":{\"role\":\"assistant\",\"content\":\"Hel\"},"
+                                + "\"finish_reason\":null}]}\n\ndata: nope\n\n")));
+        long rowsBefore = unsettledRows();
+
+        String body = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\","
+                + "\"content\":\"a prompt that was certainly transmitted\"}],\"stream\":true}";
+        try (Socket socket = openStream(body)) {
+            readToEnd(socket.getInputStream());
+        }
+
+        var row = awaitUnsettledRow(rowsBefore, 8_000);
+        assertThat(row).as("a charge for a request with no visible output must be explicable").isNotNull();
+        assertThat(row.getPromptTokens())
+                .as("the prompt was certainly transmitted, so it is charged; the completion is not")
+                .isGreaterThan(0);
+        assertThat(row.getCompletionTokens()).isZero();
+    }
+
+    /**
+     * The other half, and the reason the reconcile needs a signal rather than a guess: a stream that
+     * legitimately produced nothing STILL REFUNDS. Same empty accumulator, different fact - the
+     * provider completed and generated nothing, so there is nothing to charge for. If these two
+     * were treated alike, every clean empty stream would bill a prompt it never spent.
+     */
+    @Test
+    void aStreamThatCleanlyProducedNothingIsStillRefunded() throws Exception {
+        openAiMock.resetAll();
+        openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(
+                aResponse().withStatus(200)
+                        .withHeader("Content-Type", "text/event-stream")
+                        .withBody("data: [DONE]\n\n")));
+        long rowsBefore = unsettledRows();
+
+        String body = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\","
+                + "\"content\":\"produced nothing at all\"}],\"stream\":true}";
+        try (Socket socket = openStream(body)) {
+            readToEnd(socket.getInputStream());
+        }
+        Thread.sleep(1_500);   // long enough for an async row to have landed, had one been written
+
+        assertThat(unsettledRows())
+                .as("a clean empty stream generated nothing, so nothing is charged and nothing is marked")
+                .isEqualTo(rowsBefore);
+    }
+
+    private long unsettledRows() {
+        return usageEventsRepo.findAll().stream()
+                .filter(e -> dev.pointsman.gateway.tenancy.UsageRecorder.SETTLEMENT_UNAVAILABLE
+                        .equals(e.getErrorType()))
+                .count();
+    }
+
+    private dev.pointsman.gateway.tenancy.UsageEvent awaitUnsettledRow(long floor, long timeoutMs)
+            throws Exception {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            var found = usageEventsRepo.findAll().stream()
+                    .filter(e -> dev.pointsman.gateway.tenancy.UsageRecorder.SETTLEMENT_UNAVAILABLE
+                            .equals(e.getErrorType()))
+                    .reduce((a, b) -> b);
+            if (unsettledRows() > floor && found.isPresent()) {
+                return found.get();
+            }
+            Thread.sleep(200);
+        }
+        return null;
+    }
 }

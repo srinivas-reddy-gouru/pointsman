@@ -135,6 +135,45 @@ class ModelRegistryTest {
                 .as("a successful reload heals the gauge").isEqualTo(0.0);
     }
 
+    /**
+     * Review finding 8.7, the reader. A write-time refusal does nothing for a row that already
+     * exists, and failing the boot would take a running gateway down over a dishonest rather than
+     * dangerous configuration. So the build STRIPS what the adapter cannot honour, warns with what
+     * to do about it, and counts: the gates then refuse honestly with no-capable instead of the
+     * adapter answering in prose.
+     */
+    @Test
+    void aFeatureTheAdapterCannotHonourIsStrippedOnBuildAndCounted() {
+        java.util.UUID anthropicId = java.util.UUID.randomUUID();
+        when(providerRepo.findAll()).thenReturn(List.of(
+                TestIds.provider(OPENAI_ID, "openai", "openai"),
+                TestIds.provider(anthropicId, "anthropic", "anthropic")));
+        RegistryModel claude = new RegistryModel(anthropicId, "claude-sonnet-4-5");
+        claude.setEnabled(true);
+        claude.setCapabilities(java.util.Map.of("features", List.of("tools", "streaming"),
+                "input_modalities", List.of("text", "image")));
+        when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow(), claude));
+        when(versions.currentVersion()).thenReturn(Optional.of(8L));
+        dev.pointsman.gateway.routing.LlmProvider anthropic = mock(dev.pointsman.gateway.routing.LlmProvider.class);
+        when(anthropic.name()).thenReturn("anthropic");
+        when(anthropic.capabilities()).thenReturn(dev.pointsman.gateway.registry.AdapterCapabilities.textOnly());
+        registry.setAdapterCapabilities(AdapterCapabilityDirectory.of(List.of(anthropic)));
+
+        registry.initialLoad();
+
+        CapabilityVector vector = registry.snapshot().entry("claude-sonnet-4-5").capabilityVector();
+        assertThat(vector.features()).as("tools stripped, streaming kept")
+                .containsExactly(CapabilityVector.Feature.STREAMING);
+        assertThat(vector.input()).as("image stripped, text kept")
+                .containsExactly(CapabilityVector.Modality.TEXT);
+        assertThat(registry.snapshot().entry("gpt-db").capabilityVector().input())
+                .as("a row under an unconstrained adapter is believed as written").isNotEmpty();
+        assertThat(metrics.get("gateway.registry.capability_stripped").tag("provider", "anthropic")
+                .tag("capability", "tools").counter().count()).isEqualTo(1.0);
+        assertThat(metrics.get("gateway.registry.capability_stripped").tag("provider", "anthropic")
+                .tag("capability", "image").counter().count()).isEqualTo(1.0);
+    }
+
     @Test
     void anAccidentalRegistryWipeKeepsTheLastGoodSnapshot() {
         when(models.findAllByEnabledTrue()).thenReturn(List.of(dbRow()));

@@ -17,9 +17,9 @@
 #
 # What decides the provider for a CONCRETE model: its registry row (ModelRouter.concreteRoute
 # reads the row's provider column). There is no provider-by-name-pattern routing: the old
-# first-match regex `rules:` block at the bottom of this file is RETIRED - RegistrySeed logs one
-# warning and ignores it when a file still carries one - and V41 dropped the per-model
-# routing_patterns column. The classes an earlier header named here (StaticRulesRouter,
+# first-match regex `rules:` block that used to close this file is RETIRED and, since 2026-09-05,
+# gone (RegistrySeed still logs one warning and ignores it if a deployment's own copy carries
+# one) - and V41 dropped the per-model routing_patterns column. The classes an earlier header named here (StaticRulesRouter,
 # AdaptiveRouter) do not exist; the adaptive path is the `bandit` / `lints` strategy on a group,
 # flag-gated on pointsman.bandit.enabled.
 #
@@ -224,30 +224,3 @@ pointsman:
           - { provider: kimi,      model: kimi-k2.6 }
           - { provider: grok,      model: grok-4.3 }
           - { provider: anthropic, model: claude-sonnet-4-5 }
-    rules:
-      # ── OpenAI ──────────────────────────────────────────────────────────────
-      - provider: openai
-        patterns:
-          - "^gpt-"        # gpt-4o, gpt-4o-mini, gpt-4-turbo, …
-          - "^o[13]-"      # o1-mini, o1-preview, o3-mini, …
-          - "^chatgpt-"    # chatgpt-4o-latest
-
-      # ── Anthropic ───────────────────────────────────────────────────────────
-      - provider: anthropic
-        patterns:
-          - "^claude-"     # claude-haiku-4-5, claude-sonnet-4-5, claude-opus-4-5, …
-
-      # ── Ollama (local) ───────────────────────────────────────────────────────
-      - provider: ollama
-        patterns:
-          - "^llama"       # llama3.2, llama3.1:70b, …
-          - "^mistral"     # mistral, mistral-nemo, …
-          - "^phi"         # phi3, phi3.5, …
-          - "^gemma"       # gemma2, gemma2:27b, …
-          - "^qwen"        # qwen2.5, qwen2.5-coder, …
-          - "^deepseek"    # deepseek-r1, deepseek-coder-v2, …
-          - "^codellama"   # codellama, …
-          - "^vicuna"
-          - "^orca"
-          - "^neural-chat"
-          - "^stablelm"

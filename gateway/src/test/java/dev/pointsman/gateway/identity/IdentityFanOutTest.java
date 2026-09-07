@@ -28,6 +28,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -74,6 +75,8 @@ class IdentityFanOutTest {
     @Autowired dev.pointsman.gateway.tenancy.AdminAccountRepository adminAccountsRepo;
     @Autowired dev.pointsman.gateway.tenancy.UsageEventRepository usageEvents;
     @Autowired dev.pointsman.gateway.tenancy.AdminAuditEventRepository auditEvents;
+    @Autowired dev.pointsman.gateway.core.store.LimitRuleRepository limitRules;
+    @Autowired dev.pointsman.gateway.control.ControlVersionRepository controlVersions;
 
     private final ApiKeyFactory keyFactory = new ApiKeyFactory("test-pepper", new KeyFormat("test"));
     private final JsonMapper json = JsonMapper.builder().addModule(new ParameterNamesModule()).build();
@@ -81,6 +84,9 @@ class IdentityFanOutTest {
     private LettuceConnectionFactory redisFactory;
     private AuthRedis authRedis;
     private IdentityAdminService admin;   // "instance A" — the control plane doing the mutation
+    /** Instance A's rule snapshot - REAL since M-1. It was a mock: the seam that did not fan out was
+     *  mocked away in the test that established fan-out for its neighbour. */
+    private dev.pointsman.gateway.core.store.LimitRuleSnapshot ruleSnapshotA;
 
     @BeforeEach
     void setUp() {
@@ -89,6 +95,8 @@ class IdentityFanOutTest {
         redisFactory.afterPropertiesSet();
         redisFactory.start();
         authRedis = new AuthRedis(redisFactory);
+        ruleSnapshotA = new dev.pointsman.gateway.core.store.LimitRuleSnapshot(limitRules);
+        ruleSnapshotA.reload();
         admin = new IdentityAdminService(orgs, apps, users, apiKeys, keyFactory, usageEvents,
                 new dev.pointsman.gateway.tenancy.AdminAuditor(auditEvents),
                 Optional.of(new IdentityInvalidator(authRedis)),
@@ -96,19 +104,114 @@ class IdentityFanOutTest {
                 org.mockito.Mockito.mock(dev.pointsman.gateway.registry.ModelRegistry.class),
                 new EffectiveAllowSetCalculator(true),
                 new LimitClamp(orgs, apps, users, new dev.pointsman.gateway.ratelimit.RateLimitProperties(),
-                        org.mockito.Mockito.mock(dev.pointsman.gateway.core.store.LimitRuleRepository.class)),
+                        limitRules),
                 new dev.pointsman.gateway.retention.RetentionService(
                         org.mockito.Mockito.mock(org.springframework.jdbc.core.JdbcTemplate.class),
                         new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
                         new dev.pointsman.gateway.ratelimit.RateLimitProperties(),
                         365, 730, 30, 10_000, false, 365, 90, 90, 3650, 30),
                 org.mockito.Mockito.mock(dev.pointsman.gateway.core.store.CoreProjector.class),
-                org.mockito.Mockito.mock(dev.pointsman.gateway.core.store.LimitRuleSnapshot.class),
+                ruleSnapshotA,
                 null /* PolicyValueSnapshot - reload is null-tolerant in manual slices */,
-                org.mockito.Mockito.mock(dev.pointsman.gateway.core.store.LimitRuleRepository.class),
+                limitRules,   // REAL since M-1: a mocked repository here let the rule door write nothing
+
                 org.mockito.Mockito.mock(dev.pointsman.gateway.tenancy.AdminAccountRepository.class),
                 dev.pointsman.gateway.identity.LimitWriteGuard.enforcerPresent(),
                 null /* CoreStore - the tree-scope door is not under test here */);
+    }
+
+    /** M-1 wiring for instance A: bump, reload locally, publish control.changed. */
+    /**
+     * Multi-instance slice B, finding M-3. {@code DELETE /internal/cache} reaches one instance, which
+     * cleared its own L1 and the shared L2; the other N-1 kept serving their L1 entries for up to
+     * fifteen minutes - and an L1 hit after an invalidation is a stale hit, reached for exactly the
+     * reasons stale is unacceptable (a poisoned entry, a corrected answer, an offboarded tenant).
+     *
+     * <p>Instance B is the production listener over its own L1; instance A is a real CacheService
+     * with the fan-out wired the way the context wires it. A flushes a tenant through its door; B's
+     * entry must be gone within seconds. Then the refusal half: a message spelling the tenant as a
+     * glob is refused on the wire the way the door refuses it, applied nowhere, counted once.
+     */
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void aCacheFlushOnOneInstanceDropsL1OnAnotherInstance() throws Exception {
+        var props = new dev.pointsman.gateway.cache.CacheProperties(true, "exact", "v1", 20, false,
+                new dev.pointsman.gateway.cache.CacheProperties.L1(10_000, 15),
+                new dev.pointsman.gateway.cache.CacheProperties.L2(24, 0.85),
+                Map.of("text", new dev.pointsman.gateway.cache.CacheProperties.ModalityConfig(
+                        true, 0.92, "hashing-text-v1", false)),
+                Map.of());
+        var entry = new dev.pointsman.gateway.api.dto.ChatCompletionResponse("id", "chat.completion", 1L,
+                "gpt-4o-mini", List.of(new dev.pointsman.gateway.api.dto.ChatChoice(0,
+                        new dev.pointsman.gateway.api.dto.ChatMessage("assistant", "stale after a flush"),
+                        "stop")), null);
+
+        // Instance B: its own L1 holding an entry, and the production listener over it.
+        var metersB = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        var l1B = new dev.pointsman.gateway.cache.ExactMatchCache(props, true);
+        l1B.put("acme-exact-key", entry);
+        RedisMessageListenerContainer listenerB = dev.pointsman.gateway.cache.CacheInvalidationListener
+                .container(redisFactory, m -> l1B.clear(), metersB);
+        listenerB.afterPropertiesSet();
+        listenerB.start();
+        Thread.sleep(300);   // let the subscription establish before any publish
+
+        // Instance A: a real CacheService (L2 mocked - the shared tier is not what this proves) with
+        // the fan-out the context injects. Without setInvalidationFanOut the scene is red (it was).
+        var l2A = org.mockito.Mockito.mock(dev.pointsman.gateway.cache.SemanticCache.class);
+        var env = new org.springframework.mock.env.MockEnvironment();
+        var extractor = new dev.pointsman.gateway.cache.content.ContentExtractor();
+        var serviceA = new dev.pointsman.gateway.cache.CacheService(props, extractor,
+                List.of(new dev.pointsman.gateway.cache.fingerprint.TextFingerprinter()),
+                new dev.pointsman.gateway.cache.ExactMatchCache(props, true), l2A,
+                new dev.pointsman.gateway.cache.SingleFlight(60_000),
+                new dev.pointsman.gateway.cache.TemperatureCachePolicy(env, props),
+                new dev.pointsman.gateway.cache.ContextResolver(extractor,
+                        new dev.pointsman.gateway.cache.ContextCachePolicy(env),
+                        new dev.pointsman.gateway.cache.CacheContextClient(
+                                new dev.pointsman.gateway.config.PolicyServiceEndpoint("http://localhost:0"), 50),
+                        new io.micrometer.core.instrument.simple.SimpleMeterRegistry()),
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
+                dev.pointsman.gateway.cache.CacheHitSampler.disabled(),
+                io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry.ofDefaults(),
+                dev.pointsman.gateway.observability.GatewayTracing.disabled(), true, 100);
+        serviceA.setInvalidationFanOut(new dev.pointsman.gateway.cache.CacheInvalidationPublisher(
+                authRedis, new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
+        try {
+            assertThat(l1B.get("acme-exact-key")).as("B serves its L1 before any flush").isNotNull();
+
+            serviceA.invalidateTenant("acme");   // A's door: L1 (A), L2 (shared), then the wire
+
+            long deadline = System.currentTimeMillis() + 3_000;
+            while (l1B.get("acme-exact-key") != null && System.currentTimeMillis() < deadline) {
+                Thread.sleep(50);
+            }
+            assertThat(l1B.get("acme-exact-key"))
+                    .as("B's L1 entry after A flushed the tenant (TTL is 15 minutes, so only the wire explains it)")
+                    .isNull();
+            assertThat(metersB.counter("gateway.cache.invalidation.received", "scope", "tenant").count())
+                    .isEqualTo(1.0);
+
+            // The refusal half: a glob on the wire is refused exactly as the door refuses it (8.19).
+            l1B.put("acme-exact-key", entry);
+            authRedis.publish(dev.pointsman.gateway.cache.CacheInvalidationPublisher.CHANNEL, "tenant:*");
+            deadline = System.currentTimeMillis() + 1_500;
+            while (metersB.counter("gateway.cache.invalidation.refused").count() < 1.0
+                    && System.currentTimeMillis() < deadline) {
+                Thread.sleep(50);
+            }
+            assertThat(metersB.counter("gateway.cache.invalidation.refused").count()).isEqualTo(1.0);
+            assertThat(l1B.get("acme-exact-key")).as("a refused message is applied nowhere").isNotNull();
+        } finally {
+            listenerB.stop();
+            listenerB.destroy();
+        }
+    }
+
+    private void wireControlChange() {
+        admin.setControlChange(new dev.pointsman.gateway.control.ControlPlaneChange(controlVersions,
+                new dev.pointsman.gateway.control.ControlPlaneSnapshots(ruleSnapshotA, null, null, null),
+                Optional.of(new dev.pointsman.gateway.control.ControlChangePublisher(authRedis))));
     }
 
     @AfterEach
@@ -223,5 +326,91 @@ class IdentityFanOutTest {
             Thread.sleep(50);
         }
         assertThat(resolver.resolve(rawKey).orElseThrow().active()).as(what).isEqualTo(expected);
+    }
+
+    /**
+     * Multi-instance slice A, finding M-1. Four control-plane snapshots reloaded only on the instance
+     * that took the write; on N instances a tightened limit took effect on one while N-1 compared the
+     * shared counters against a stale ceiling, every one of them answering 200 to the operator.
+     *
+     * <p>The scene is BEHAVIOUR, not snapshot contents: instance B runs its own rule snapshot and
+     * its own limits engine over the shared counter store, subscribed to {@code control.changed} the
+     * way a second gateway process is. Instance A writes a requests rule of one at an organisation. B
+     * must refuse the second request at that ceiling within seconds - a listener that fired and
+     * reloaded the wrong reference would still admit it. Before the fix B admitted forever.
+     */
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void aLimitTightenedOnOneInstanceRefusesOnAnotherInstance() throws Exception {
+        wireControlChange();   // instance A publishes; without this line the scene is red (it was)
+        var ruleSnapshotB = new dev.pointsman.gateway.core.store.LimitRuleSnapshot(limitRules);
+        ruleSnapshotB.reload();
+        var snapshotsB = new dev.pointsman.gateway.control.ControlPlaneSnapshots(ruleSnapshotB, null, null, null);
+        RedisMessageListenerContainer listenerB = new RedisMessageListenerContainer();
+        listenerB.setConnectionFactory(redisFactory);
+        listenerB.afterPropertiesSet();
+        listenerB.start();
+        listenerB.addMessageListener(
+                (m, p) -> snapshotsB.reloadAll(Long.parseLong(new String(m.getBody(), StandardCharsets.UTF_8))),
+                new ChannelTopic(dev.pointsman.gateway.control.ControlChangePublisher.CHANNEL));
+        Thread.sleep(300);   // let the subscription establish before any publish
+
+        var executor = new dev.pointsman.gateway.redis.RedisScriptExecutor(redisFactory);
+        var props = new dev.pointsman.gateway.ratelimit.RateLimitProperties();
+        props.setRpmWindowMillis(86_400_000);   // frozen: the second request cannot be admitted by refill
+        var strategies = new dev.pointsman.gateway.ratelimit.RateLimitStrategyRegistry(
+                List.of(new dev.pointsman.gateway.ratelimit.TokenBucketStrategy(executor)), "token-bucket");
+        @SuppressWarnings("unchecked")
+        org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.ratelimit.RateLimitStrategyRegistry> strategyProvider =
+                org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class);
+        org.mockito.Mockito.when(strategyProvider.getIfAvailable()).thenReturn(strategies);
+        @SuppressWarnings("unchecked")
+        org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> executorProvider =
+                org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class);
+        org.mockito.Mockito.when(executorProvider.getIfAvailable()).thenReturn(executor);
+        var engineB = new dev.pointsman.gateway.ratelimit.LimitRuleEngine(ruleSnapshotB, props, strategyProvider,
+                executorProvider, new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
+                java.time.Clock.systemUTC(), new dev.pointsman.gateway.ratelimit.PlatformCeilingRules(props),
+                new dev.pointsman.gateway.ratelimit.DefaultKeyCeilingRules(
+                        new dev.pointsman.gateway.tenancy.AuthProperties(null, null),
+                        new dev.pointsman.gateway.ratelimit.RateLimitProperties()));
+        try {
+            // Instance A: an organisation, then a rule at its scope - requests, one per rolling minute -
+            // through the rule door (the fixture mocks the projector that turns a LimitSpec into rule
+            // rows, so the limit is written the way the rules editor writes it). Committed, effective on A.
+            Organization org = admin.createOrganization("m1-org", LimitSpec.NONE);
+            admin.createLimitRule("org", org.getId(), new IdentityAdminService.LimitRuleDraft(
+                    java.util.Map.of(), List.of(),
+                    dev.pointsman.gateway.core.limit.LimitAmount.REQUESTS, java.math.BigDecimal.ONE,
+                    new dev.pointsman.gateway.core.limit.LimitWindow(
+                            dev.pointsman.gateway.core.limit.LimitWindow.Kind.ROLLING, 1,
+                            dev.pointsman.gateway.core.limit.LimitWindow.Unit.MINUTE, null),
+                    dev.pointsman.gateway.core.limit.LimitAction.BLOCK, null, null));
+            IdentityBundle bundle = TestBundles.bundle(java.util.UUID.randomUUID(), true, org.getId(), null, null,
+                    IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                    new IdentityBundle.Limits(null), List.of());
+            var path = dev.pointsman.gateway.core.shadow.ScopePathShadow.derive(null, org.getId()).path();
+
+            // Instance B: within three seconds, one request admits and the next is refused at A's ceiling.
+            // Until B has the rule, every attempt admits and nothing is reserved on the rule's counter, so
+            // the pair is deterministic the moment the rule lands.
+            long deadline = System.currentTimeMillis() + 3_000;
+            String refusal = null;
+            while (System.currentTimeMillis() < deadline) {
+                engineB.attempt(bundle, path, 0, null);
+                refusal = engineB.attempt(bundle, path, 0, null).wouldRefuse();
+                if ("rpm:org".equals(refusal)) {
+                    break;
+                }
+                Thread.sleep(100);
+            }
+            assertThat(refusal)
+                    .as("instance B refuses the second request at the ceiling instance A wrote - the "
+                            + "behaviour, not the snapshot; before M-1 B admitted every request forever")
+                    .isEqualTo("rpm:org");
+        } finally {
+            listenerB.stop();
+            listenerB.destroy();
+        }
     }
 }

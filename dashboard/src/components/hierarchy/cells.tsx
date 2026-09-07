@@ -20,14 +20,14 @@ export function NameCell({ name, id }: { name: string; id: string }) {
   return (
     <div>
       <div className="font-medium text-ink">{name}</div>
-      <div className="mt-0.5 font-data text-[11px] text-ink-faint">{id.slice(0, 8)}…</div>
+      <div className="mt-0.5 font-data text-[11px] text-ink-faint">{id.slice(0, 8)}...</div>
     </div>
   );
 }
 
 /** A batched child count (never a per-row query); "—" when absent. */
 export function CountCell({ n }: { n: number | null }) {
-  return <span className="font-data text-ink-soft">{n == null ? "—" : n.toLocaleString()}</span>;
+  return <span className="font-data text-ink-soft">{n == null ? "-" : n.toLocaleString()}</span>;
 }
 
 /**
@@ -55,7 +55,7 @@ function SourceChip({ source, down }: { source: string | null; down?: boolean })
   if (!source) return null;
   return (
     <span className="rounded-full border border-hairline bg-surface px-1.5 py-px text-[10px] font-medium text-ink-faint">
-      {down ? "↓ " : ""}{source}
+      {down ? "from " : ""}{source}
     </span>
   );
 }
@@ -91,8 +91,8 @@ export function LimitCell({ eff, rollup, jobRan = false }:
   let ceilingShownOnLine1: boolean;
   if (!hasRollup) {
     line1 = jobRan
-      ? <span className="font-data text-[12px] text-ink-faint" data-testid="cell-zero">$0 · no spend</span>
-      : <span className="text-ink-faint" data-testid="cell-unknown">—</span>;
+      ? <span className="font-data text-[12px] text-ink-faint" data-testid="cell-zero">$0 | no spend</span>
+      : <span className="text-ink-faint" data-testid="cell-unknown">-</span>;
     ceilingShownOnLine1 = false;                              // no bar → line 2 must carry the limit value
   } else if (rollupEffective == null) {
     // uncapped at as_of → NO bar; tense the tag when a budget has since been set (the tweak)
@@ -136,13 +136,13 @@ function limitContext(set: number | null, effective: number | null, source: stri
   }
   if (set == null) {
     return <Line data-testid="cell-inherit">
-      <span className="text-ink-soft">{showValue ? `inherit → $${effective}` : "inherit"}</span>
+      <span className="text-ink-soft">{showValue ? `inherit -> $${effective}` : "inherit"}</span>
       <SourceChip source={source} />
     </Line>;
   }
   if (set !== effective) {
     return <Line data-testid="cell-clamped">
-      <span className="text-ink-soft">{showValue ? `set $${set} → $${effective}` : `set $${set}`}</span>
+      <span className="text-ink-soft">{showValue ? `set $${set} -> $${effective}` : `set $${set}`}</span>
       <SourceChip source={source} down />
     </Line>;
   }
@@ -164,7 +164,7 @@ export function RollupFreshness({ asOf, staleWindow }: { asOf?: string | null; s
   if (!asOf) return null;
   const time = new Date(asOf).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const win = staleWindow
-    ? ` · window of ${new Date(staleWindow).toLocaleDateString([], { month: "short", day: "numeric" })}`
+    ? ` | window of ${new Date(staleWindow).toLocaleDateString([], { month: "short", day: "numeric" })}`
     : "";
   return (
     <span data-testid="rollup-freshness"
@@ -193,7 +193,7 @@ export function ModelsSummary({ models }: { models: string[] | null }) {
     <span data-testid="models-summary"
       className="inline-flex items-center rounded-full border border-hairline bg-surface px-2 py-0.5 text-[11px] text-ink-soft">
       <span className="font-data font-medium text-ink">{models.length.toLocaleString()}</span>
-      {" "}model{models.length === 1 ? "" : "s"}
+      {" "}model{models.length === 1 ? "" : "s"}
     </span>
   );
 }

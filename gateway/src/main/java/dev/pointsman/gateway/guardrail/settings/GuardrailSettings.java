@@ -38,6 +38,7 @@ public class GuardrailSettings {
                            String tenantPolicy) { }
 
     private final AtomicReference<Map<String, RuleView>> snapshot = new AtomicReference<>(Map.of());
+    private final Object reloadLock = new Object();
     private final GuardrailSettingRepository repo;
 
     public GuardrailSettings(GuardrailSettingRepository repo) {
@@ -58,12 +59,14 @@ public class GuardrailSettings {
     /** One DB read → one atomic swap. Called at boot and after each committed settings write. */
     @Transactional(readOnly = true)
     public void reload() {
-        Map<String, RuleView> fresh = new LinkedHashMap<>();
-        for (GuardrailSetting row : repo.findAll()) {
-            fresh.put(row.getRuleKey(), new RuleView(row.isEnabled(),
-                    GuardrailMode.parse(row.getMode()), row.getParams(), row.getTenantPolicy()));
+        synchronized (reloadLock) {   // serialized: a stale read never overtakes a fresh one (slice B)
+            Map<String, RuleView> fresh = new LinkedHashMap<>();
+            for (GuardrailSetting row : repo.findAll()) {
+                fresh.put(row.getRuleKey(), new RuleView(row.isEnabled(),
+                        GuardrailMode.parse(row.getMode()), row.getParams(), row.getTenantPolicy()));
+            }
+            snapshot.set(Map.copyOf(fresh));
         }
-        snapshot.set(Map.copyOf(fresh));
     }
 
     private RuleView view(String rule) {

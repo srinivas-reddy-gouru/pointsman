@@ -44,7 +44,7 @@ beforeEach(() => {
 
 // ── M-EFFECTIVE-FROM-SERVER ──────────────────────────────────────────────────────
 describe("LimitCell reads the server's effective (M-EFFECTIVE-FROM-SERVER)", () => {
-  it("parent-binds: shows set → effective with the neutral source, using the server's effective value", () => {
+  it("parent-binds: shows set -> effective with the neutral source, using the server's effective value", () => {
     const eff = { rpm: view(null, null, null, null), tpm: view(null, null, null, null),
       budget_usd: view(500, 300, 300, "org"), concurrency: view(null, null, null, null) } as EffectiveLimits;
     renderWithQC(<table><tbody><tr><td><LimitCell eff={eff} /></td></tr></tbody></table>);
@@ -54,7 +54,7 @@ describe("LimitCell reads the server's effective (M-EFFECTIVE-FROM-SERVER)", () 
     expect(cell).toHaveTextContent("org");    // the binding ancestor (neutral chip)
   });
 
-  it("inherit → shows the ancestor's effective; uncapped → an em dash, never 0", () => {
+  it("inherit -> shows the ancestor's effective; uncapped -> an em dash, never 0", () => {
     const inherit = { rpm: view(null, null, null, null), tpm: view(null, null, null, null),
       budget_usd: view(null, 300, 300, "org"), concurrency: view(null, null, null, null) } as EffectiveLimits;
     const { rerender } = renderWithQC(<table><tbody><tr><td><LimitCell eff={inherit} /></td></tr></tbody></table>);
@@ -64,14 +64,14 @@ describe("LimitCell reads the server's effective (M-EFFECTIVE-FROM-SERVER)", () 
     const uncapped = { rpm: view(null, null, null, null), tpm: view(null, null, null, null),
       budget_usd: view(null, null, null, null), concurrency: view(null, null, null, null) } as EffectiveLimits;
     rerender(<table><tbody><tr><td><LimitCell eff={uncapped} /></td></tr></tbody></table>);
-    expect(screen.getByTestId("limit-cell")).toHaveTextContent("—");
+    expect(screen.getByTestId("limit-cell")).toHaveTextContent("-");
     expect(screen.getByTestId("limit-cell")).not.toHaveTextContent("0");
   });
 });
 
 // ── M-EDIT-NOT-DRILL ─────────────────────────────────────────────────────────────
 describe("the edit affordance opens the editor without drilling (M-EDIT-NOT-DRILL)", () => {
-  it("stops row propagation — onEdit fires, the row's onClick does not", async () => {
+  it("stops row propagation - onEdit fires, the row's onClick does not", async () => {
     const onEdit = vi.fn();
     const rowClick = vi.fn();
     const user = userEvent.setup();
@@ -87,18 +87,18 @@ describe("the editor reads caps from the effective-read (M-CAP-FROM-SERVER) + wi
   const eff = { rpm: view(100, 100, 1000, "global"), tpm: view(null, null, null, null),
     budget_usd: view(200, 200, 300, "org"), concurrency: view(null, null, null, null) } as EffectiveLimits;
 
-  it("shows the server ceiling per field; a null ceiling shows no cap (not ≤0/≤∞); window is a read-only badge", async () => {
+  it("shows the server ceiling per field; a null ceiling shows no cap (not <=0/<=unlimited); window is a read-only badge", async () => {
     effMock.mockResolvedValue(eff);
     renderWithQC(<LimitsEditor level="app" id="a1" name="Billing" onClose={vi.fn()} />);
 
     // caps come from the server's ceiling + source
     expect(await screen.findByText("up to 1,000 (global)")).toBeInTheDocument();   // rpm
     expect(screen.getByText("up to $300 (org)")).toBeInTheDocument();              // budget
-    // a metric with a null ceiling shows NO cap — never "≤ 0" / "≤ ∞"
+    // a metric with a null ceiling shows NO cap - never "<= 0" / "<= unlimited"
     const caps = screen.getAllByText(/no cap/);
     expect(caps.length).toBeGreaterThanOrEqual(2);   // tpm + concurrency
     expect(screen.queryByText(/up to\s*\$?0\b/)).toBeNull();
-    expect(screen.queryByText(/∞/)).toBeNull();
+    expect(screen.queryByText(/\u221e/)).toBeNull();
 
     // M-WINDOW-READONLY: a provenance badge, not an editable control
     expect(screen.getByTestId("window-readonly")).toBeInTheDocument();
@@ -107,7 +107,7 @@ describe("the editor reads caps from the effective-read (M-CAP-FROM-SERVER) + wi
 
   it("the key level shows the window badge too - post-flip a key's budget rides its own rule", async () => {
     effMock.mockResolvedValue(eff);
-    renderWithQC(<LimitsEditor level="key" id="k1" name="sk-…" onClose={vi.fn()} />);
+    renderWithQC(<LimitsEditor level="key" id="k1" name="sk-..." onClose={vi.fn()} />);
     expect(await screen.findByLabelText("Budget (USD)")).toBeInTheDocument();
     expect(screen.getByTestId("window-readonly")).toBeInTheDocument();
   });

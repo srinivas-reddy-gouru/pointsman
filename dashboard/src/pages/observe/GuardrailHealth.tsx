@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Check, Info, Lock } from "lucide-react";
+import { AlertTriangle, Check, CircleSlash, Info, Lock } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { ms } from "@/lib/format";
 import {
   guardrailHealth, headroom, lowHeadroom, LOW_HEADROOM_BELOW,
   type GuardrailHealthResponse, type GuardrailLatencyRow, type GuardrailRuleHealth,
@@ -40,17 +41,17 @@ export default function GuardrailHealth() {
   return (
     <div className="mx-auto max-w-[860px]">
       <div className="mb-1 flex items-center gap-1.5 text-[12.5px] text-ink-faint">
-        Observe <span aria-hidden>›</span> <span className="font-medium text-ink">Guardrail health</span>
+        Observe <span aria-hidden>/</span> <span className="font-medium text-ink">Guardrail health</span>
       </div>
       <div className="mb-1 flex items-baseline gap-2.5 flex-wrap">
         <h1 className="text-[23px] font-semibold tracking-tight text-ink">Guardrail health</h1>
         <span className="font-data text-[12px] text-ink-faint">
-          GET /admin/ops/guardrails/health · last {windowLabel(hours)}
+          GET /admin/ops/guardrails/health | last {windowLabel(hours)}
         </span>
       </div>
       <p className="mb-3 flex max-w-[72ch] items-start gap-1.5 text-[13.5px] leading-relaxed text-ink-soft">
         <Lock aria-hidden className="mt-0.5 size-3.5 flex-none opacity-60" />
-        <span>Scope: global (operator) — which safety checks are degraded, in which direction,
+        <span>Scope: global (operator) - which safety checks are degraded, in which direction,
         and how much headroom remains.</span>
       </p>
 
@@ -80,9 +81,9 @@ export default function GuardrailHealth() {
         <Info aria-hidden className="mt-0.5 size-4 flex-none opacity-70" />
         <p>
           <b>Open and closed are different incidents.</b> <em>Failed open</em> means traffic
-          proceeded <em>unchecked</em> — the silent hazard this page exists to make loud.{" "}
+          proceeded <em>unchecked</em> - the silent hazard this page exists to make loud.{" "}
           <em>Failed closed</em> means requests were blocked with{" "}
-          <span className="font-data">guardrail_unavailable</span> — safe, visible to callers, and
+          <span className="font-data">guardrail_unavailable</span> - safe, visible to callers, and
           costly. The tag <span className="font-data">failed=open|closed</span> is the
           disambiguator; this page never sums the two into one number.
         </p>
@@ -100,14 +101,14 @@ function Strip({ data }: { data: GuardrailHealthResponse }) {
   return (
     <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-(--radius-control) bg-surface px-3.5 py-2.5 text-[12.5px] text-ink-soft">
       <span><b className="text-ink">{s.rules_enabled}</b> rules enabled{" "}
-        <span className="text-ink-faint">({s.enforce} enforce · {s.monitor} monitor)</span></span>
+        <span className="text-ink-faint">({s.enforce} enforce | {s.monitor} monitor)</span></span>
       <span><b className="text-ink">{s.external_rules}</b> external</span>
       {/* the window's events, ALWAYS as the split — never one number */}
       <span data-testid="gh-strip-split">
-        <b className="text-[#8a5300]">{s.events_open}</b> failed open ·{" "}
+        <b className="text-[#8a5300]">{s.events_open}</b> failed open |{" "}
         <b className="text-primary-deep">{s.events_closed}</b> failed closed in window
       </span>
-      <span className="text-ink-faint">counts are exact (audit-backed), not sampled — cluster-wide</span>
+      <span className="text-ink-faint">counts are exact (audit-backed), not sampled - cluster-wide</span>
     </div>
   );
 }
@@ -130,11 +131,11 @@ function Body({ data }: { data: GuardrailHealthResponse }) {
       return (
         <div data-testid="gh-empty-nothing"
           className="rounded-(--radius-card) border border-hairline bg-surface px-6 py-14 text-center">
-          <div aria-hidden className="text-[22px] text-ink-faint">∅</div>
+          <CircleSlash aria-hidden className="mx-auto size-5 text-ink-faint" />
           <h3 className="mt-2 text-lg font-semibold text-ink">Nothing here can degrade yet</h3>
           <p className="mx-auto mt-1.5 max-w-md text-[13px] leading-relaxed text-ink-soft">
             No external checks are configured and no in-process rule threw in this window. There is
-            nothing to watch — which is different from "watched and found clean." Enable an external
+            nothing to watch - which is different from "watched and found clean." Enable an external
             check and this page becomes its health surface.
           </p>
         </div>
@@ -147,7 +148,7 @@ function Body({ data }: { data: GuardrailHealthResponse }) {
           <Check aria-hidden className="mx-auto size-6 text-[#12855f]" />
           <h3 className="mt-2 text-lg font-semibold text-ink">No degradation in this window</h3>
           <p className="mx-auto mt-1.5 max-w-md text-[13px] leading-relaxed text-ink-soft">
-            Every enabled guardrail ran every time it was asked to. This is the good silence — and
+            Every enabled guardrail ran every time it was asked to. This is the good silence - and
             latency headroom stays visible below, so "healthy" never hides "about to storm."
           </p>
         </div>
@@ -250,23 +251,23 @@ function openMeaning(rule: GuardrailRuleHealth, receipt: boolean): React.ReactNo
   if (receipt) {
     return (
       <>this ENFORCE rule passed traffic unchecked because{" "}
-        <span className="font-data">fail_open_on_error=true</span> — the risk acceptance you
+        <span className="font-data">fail_open_on_error=true</span> - the risk acceptance you
         configured, <em>exercised</em>. This is the receipt.</>
     );
   }
   if (rule.mode === "monitor") {
     return (
-      <>traffic proceeded unchecked — and since this rule is in MONITOR for false-positive
+      <>traffic proceeded unchecked - and since this rule is in MONITOR for false-positive
         measurement, these requests are <em>missing from your shadow data</em>: the rollout metric
         is blind exactly where the check was down</>
     );
   }
-  return "traffic proceeded unchecked — the silent hazard this page exists to make loud";
+  return "traffic proceeded unchecked - the silent hazard this page exists to make loud";
 }
 
 function closedMeaning(rule: GuardrailRuleHealth): string {
   if (rule.degradations.failed_closed > 0) {
-    return "requests blocked with guardrail_unavailable — safety held; callers saw a retryable 503";
+    return "requests blocked with guardrail_unavailable - safety held; callers saw a retryable 503";
   }
   if (rule.fail_open_on_error) return "the override redirects every failure open";
   if (rule.mode === "monitor") return "monitor never blocks";
@@ -282,15 +283,15 @@ function LatencyBlock({ row }: { row: GuardrailLatencyRow }) {
     <div className="mt-2.5" data-testid={`gh-latency-${row.name}`}>
       <div className="flex flex-wrap justify-between gap-2 text-[11px] text-ink-faint">
         <span>
-          {row.name} · call latency vs timeout budget{" "}
-          (<span className="font-data">timeout-ms {row.timeout_ms}</span>)
+          {row.name} | call latency vs timeout budget{" "}
+          (<span className="font-data">timeout {ms(row.timeout_ms)}</span>)
           {/* the two-scopes honesty, rendered where the number is read */}
           <span className="ml-1.5 rounded bg-surface-2 px-1.5 py-px text-[10.5px]">this instance only</span>
         </span>
         <span className="font-data">
           {row.p50_ms == null
             ? "no calls on this instance yet"
-            : <>p50 {Math.round(row.p50_ms)} · p99 {Math.round(row.p99_ms!)}</>}
+            : <>p50 {ms(row.p50_ms)} | p99 {ms(row.p99_ms)}</>}
         </span>
       </div>
       {row.p99_ms != null && (
@@ -309,7 +310,7 @@ function LatencyBlock({ row }: { row: GuardrailLatencyRow }) {
       )}
       {storm && (
         <div data-testid="gh-storm" className="mt-1 text-[11px] leading-snug text-[#8a5300]">
-          p99 is inside {Math.round(LOW_HEADROOM_BELOW * 100)}% of the budget — the storm predictor:
+          p99 is inside {Math.round(LOW_HEADROOM_BELOW * 100)}% of the budget - the storm predictor:
           raise the budget, scale the check, or expect <em>failed closed</em> to climb
         </div>
       )}
@@ -380,14 +381,14 @@ function HealthyCard({ rules, latency }: { rules: GuardrailRuleHealth[]; latency
             {shown[0]}
             {names.length > 1 && (
               <span className="ml-1.5 text-[12px] font-normal text-ink-faint">
-                · {shown.slice(1).join(" · ")}{names.length > 4 ? ` · ${names.length - 4} more` : ""}
+                | {shown.slice(1).join(" | ")}{names.length > 4 ? ` | ${names.length - 4} more` : ""}
               </span>
             )}
           </span>
           <Chip cls="bg-[#e6f4ee] text-[#12855f]">no degradation in window</Chip>
         </header>
         <p className="mt-2 text-[12px] leading-relaxed text-ink-soft">
-          In-process rules can still degrade (a throwing rule is a degradation) — zero here is an
+          In-process rules can still degrade (a throwing rule is a degradation) - zero here is an
           observation over the window, not a structural guarantee. External rules with clean windows
           also list here, with their latency headroom kept visible.
         </p>

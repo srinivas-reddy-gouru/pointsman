@@ -29,6 +29,13 @@ models:
     aliases: [gpt4o]
     input_per1k: 0.005        # USD per 1k tokens; 0 = deliberately free
     output_per1k: 0.015
+    # Prompt-cache rates. OMITTING these is not the same as declaring 0: with no rate
+    # declared the gateway bills cached tokens at the FULL INPUT RATE. That overstates
+    # cost, so budgets stay safe - but the router then cannot tell a model serving most
+    # of its tokens from cache apart from one serving none, and loses a cost signal.
+    # Note the spelling: per1k on the wire, per_1k in the database column.
+    cache_read_per1k: 0.0005
+    cache_write_per1k: 0.00625
     context_window: 128000
     max_output: 16384
     capabilities:

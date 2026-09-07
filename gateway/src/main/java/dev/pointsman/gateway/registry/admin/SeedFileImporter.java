@@ -52,6 +52,35 @@ public class SeedFileImporter {
             log.info("registry non-empty; seed file skipped ({})", seedFile);
             return;
         }
+        // M-6: N instances starting against an EMPTY registry all observed zero here and all
+        // imported - duplicate-key violations, partial imports, and a plausible path into the
+        // frozen-reload state of review finding 8.4. That is the ordinary shape of a Deployment
+        // with three replicas and a fresh database, not an exotic race. One instance imports; the
+        // others re-check INSIDE the lock and find the registry non-empty, which is the
+        // BootstrapAdminSeeder pattern (check, then re-check immediately before writing) applied
+        // to a write too large to make idempotent by a single existence probe.
+        if (jobLock == null) {
+            seed();   // hand-built fixtures: no lock, single instance
+            return;
+        }
+        jobLock.runExclusively("registry-seed-import", this::seed);
+    }
+
+    /** M-6's lock; setter-injected so the hand-built fixtures keep their constructor. */
+    private volatile dev.pointsman.gateway.config.SharedJobLock jobLock;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setJobLock(dev.pointsman.gateway.config.SharedJobLock jobLock) {
+        this.jobLock = jobLock;
+    }
+
+    private void seed() {
+        // The re-check that makes the lock worth taking: whoever waited for it must see the winner's
+        // rows and stand down, or the lock would only have serialised the duplicate imports.
+        if (providers.count() > 0 || models.count() > 0) {
+            log.info("registry seeded by another instance; seed file skipped ({})", seedFile);
+            return;
+        }
         try {
             String raw = Files.readString(Path.of(seedFile));
             ImportResult result = imports.apply(imports.parse(raw), "seed");

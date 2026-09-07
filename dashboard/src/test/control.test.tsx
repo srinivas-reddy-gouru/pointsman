@@ -5,7 +5,7 @@
  * the DB is truth — the org-limits five-field editor, pinned by round-trip here.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -39,7 +39,7 @@ const EFFECTIVE = {
     }, "boot"),
     entry("pointsman.fallback.max-attempts", 3, "boot"),
     entry("pointsman.routing.rules", [], "boot", "yaml",
-      "cold-boot seed patterns — not live routing (the registry routes)"),
+      "cold-boot seed patterns - not live routing (the registry routes)"),
   ],
   guardrails: [
     entry("pointsman.guardrails.enabled", true, "boot", "default"),
@@ -70,13 +70,13 @@ const EFFECTIVE = {
   budgets: [
     entry("pointsman.ratelimit.strategy", "token-bucket", "refreshable", "default"),
     entry("pointsman.ratelimit.global-rpm", null, "refreshable", "default",
-      "tenant-wide RPM ceiling — null means uncapped"),
+      "tenant-wide RPM ceiling - null means uncapped"),
   ],
   cache: [
     entry("pointsman.cache.enabled", true, "boot"),
     entry("pointsman.cache.l1.max-size", 10000, "boot", "default"),
     entry("pointsman.cache.modalities.text.threshold", 0.95, "live", "env-override",
-      "L2 cosine match floor — tunable at runtime via the operator's actuator flow"),
+      "L2 cosine match floor - tunable at runtime via the operator's actuator flow"),
     entry("pointsman.cache.l2.ttl-hours", 24, "boot"),
   ],
 };
@@ -184,18 +184,205 @@ describe("NO-LYING-CONTROLS (the phase's load-bearing pin)", () => {
 });
 
 describe("the four pages", () => {
-  it("Routing: the groups table renders strategy, weighted candidates, and the when expression", async () => {
+  /**
+   * The page is two tabs after review: "How it works" (the flow, learned once) and "Current
+   * settings" (the values, checked often). Mixing them was the reported problem - a newcomer was
+   * handed config they could not read, an operator was handed a lesson they did not need.
+   */
+  const flow = () => renderPage(ControlRouting);
+  const config = async () => {
     renderPage(ControlRouting);
-    expect(await screen.findByText("chat-smart")).toBeInTheDocument();
-    expect(screen.getByText(/openai \/ gpt-4o-mini/)).toBeInTheDocument();
-    expect(screen.getByText(/w7/)).toBeInTheDocument();
-    expect(screen.getByText("#headers['X-Priority'] == 'high'")).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("tab", { name: /current settings/i }));
+  };
+
+  it("Routing: opens on the flow, and says what routing IS before any jargon", async () => {
+    flow();
+    // The first question a newcomer has is not "what is this set to" but "what is this".
+    expect(await screen.findByTestId("routing-primer")).toHaveTextContent(/pointsman is the railway worker/i);
+    expect(screen.getByText(/decides which AI model actually answers/i)).toBeInTheDocument();
   });
 
-  it("Routing: the legacy entries carry the cold-boot honesty description", async () => {
-    renderPage(ControlRouting);
-    await screen.findByText("chat-smart");
-    expect(screen.getByText(/cold-boot seed patterns — not live routing/)).toBeInTheDocument();
+  it("Routing: the four stages are named as things that HAPPEN, in order", async () => {
+    flow();
+    await screen.findByTestId("routing-primer");
+    for (const [n, title] of [[1, "Work out which model was asked for"],
+                              [2, "Gather the models that could answer it"],
+                              [3, "Pick one of them"],
+                              [4, "Try someone else if that fails"]] as const) {
+      expect(within(screen.getByTestId(`routing-stage-${n}`)).getByText(title)).toBeInTheDocument();
+    }
+  });
+
+  it("Routing: the walkthrough traces a request, and says it sends nothing", async () => {
+    // The reported fix: reading is a poor way to learn a decision procedure, so the flow is
+    // drivable. The honesty label is not decoration - a walkthrough that reads like a live trace
+    // is a lie a newcomer has no way to catch.
+    flow();
+    const sim = await screen.findByTestId("routing-walkthrough");
+    expect(sim).toHaveTextContent(/Nothing is sent/i);
+    expect(within(sim).getByTestId("sim-steps")).toHaveTextContent(/Step 1/);
+  });
+
+  it("Routing: the walkthrough re-runs when the request changes, and says why the group applied", async () => {
+    // The picker opens on the group, because that is the branch with a choice in it.
+    flow();
+    await screen.findByTestId("routing-walkthrough");
+    const steps = () => screen.getByTestId("sim-steps").textContent ?? "";
+
+    // chat-smart is conditional, so with no header it does not apply and falls back.
+    expect(steps()).toMatch(/carries no X-Priority header/i);
+    expect(steps()).toMatch(/falls back to the plain routing rules/i);
+
+    await userEvent.click(screen.getByTestId("sim-header-X-Priority"));
+    expect(steps()).toMatch(/the request carries X-Priority: high/i);
+    expect(steps()).toMatch(/shortlist is 2 models/i);
+  });
+
+  it("Routing: asking for a plain model does NOT let a group intercept it", async () => {
+    // The reported confusion, and a real defect: the page told a reader who asked for
+    // claude-haiku-4-5 that a group would take it and might serve gpt-4o-mini. CandidateResolver
+    // resolves a group BY THE NAME ASKED FOR, so a plain model consults no group at all.
+    flow();
+    await screen.findByTestId("routing-walkthrough");
+    await userEvent.selectOptions(screen.getByTestId("sim-model"), "gpt-4o-mini");
+
+    const steps = screen.getByTestId("sim-steps").textContent ?? "";
+    expect(steps).toMatch(/Just the one: "gpt-4o-mini" itself/);
+    expect(steps).toMatch(/Groups are not consulted here/i);
+    expect(steps).toMatch(/Nothing can quietly substitute a different model/i);
+  });
+
+  it("Routing: the picker separates groups from models, because asking for each is a different act", async () => {
+    flow();
+    await screen.findByTestId("routing-walkthrough");
+    const select = screen.getByTestId("sim-model");
+    const labels = [...select.querySelectorAll("optgroup")].map((g) => g.getAttribute("label"));
+    expect(labels).toContain("Groups - a shortlist you named");
+    expect(labels).toContain("Individual models");
+  });
+
+  it("Routing: the flow is a diagram, and hovering a step explains that step", async () => {
+    // The diagram IS the trace, not a picture beside it - so hovering step 2 must describe what
+    // happened to THIS request at step 2, not a generic caption.
+    flow();
+    await screen.findByTestId("route-flow");
+
+    // The group in this fixture is conditional, so with no header it does not apply.
+    await userEvent.hover(screen.getByTestId("flow-node-cond"));
+    expect(screen.getByTestId("flow-detail")).toHaveTextContent(/falls back to the plain routing rules/i);
+    await userEvent.hover(screen.getByTestId("flow-node-pick"));
+    expect(screen.getByTestId("flow-detail")).toHaveTextContent(/Nothing to pick/i);
+
+    // Switch the header on and the SAME two nodes describe a different journey.
+    await userEvent.click(screen.getByTestId("sim-header-X-Priority"));
+    await userEvent.hover(screen.getByTestId("flow-node-shortlist"));
+    expect(screen.getByTestId("flow-detail")).toHaveTextContent(/shortlist is 2 models/i);
+    await userEvent.hover(screen.getByTestId("flow-node-pick"));
+    expect(screen.getByTestId("flow-detail")).toHaveTextContent(/weights decide how often/i);
+  });
+
+  it("Routing: a stage the request never reached says so, rather than just looking pale", async () => {
+    // An uncoloured box reads as "nothing to report". "We never got this far" is a different fact
+    // and the one that explains the rest of the diagram.
+    flow();
+    await screen.findByTestId("route-flow");
+    await userEvent.selectOptions(screen.getByTestId("sim-model"), "a-model-nobody-registered");
+
+    expect(screen.getByTestId("flow-node-isGroup")).toHaveAttribute("data-status", "stop");
+    // Every node past the first fork is off the path and says so.
+    for (const id of ["cond", "shortlist", "pick", "single", "fallback"]) {
+      expect(screen.getByTestId(`flow-node-${id}`)).toHaveAttribute("data-on", "false");
+    }
+    await userEvent.hover(screen.getByTestId("flow-node-pick"));
+    expect(screen.getByTestId("flow-detail-unreached"))
+      .toHaveTextContent(/turned away before it got here/i);
+  });
+
+  it("Routing: the chart draws the plain-model path AROUND the group branch entirely", async () => {
+    // The regression, drawn rather than written: asking for a model must not light the condition
+    // check or the shortlist. If those ever light up for a plain model, the diagram is asserting
+    // that a group can intercept a named model - which CandidateResolver never does.
+    flow();
+    await screen.findByTestId("route-flow");
+    await userEvent.selectOptions(screen.getByTestId("sim-model"), "gpt-4o-mini");
+
+    expect(screen.getByTestId("flow-node-single")).toHaveAttribute("data-on", "true");
+    for (const id of ["cond", "shortlist", "pick"]) {
+      expect(screen.getByTestId(`flow-node-${id}`), id).toHaveAttribute("data-on", "false");
+    }
+
+    // And asking for the group by name lights the other side.
+    await userEvent.selectOptions(screen.getByTestId("sim-model"), "chat-smart");
+    await userEvent.click(screen.getByTestId("sim-header-X-Priority"));
+    expect(screen.getByTestId("flow-node-shortlist")).toHaveAttribute("data-on", "true");
+    expect(screen.getByTestId("flow-node-single")).toHaveAttribute("data-on", "false");
+  });
+
+  it("Routing: every diagram node is a real button, so the flow is keyboard-reachable", async () => {
+    flow();
+    await screen.findByTestId("route-flow");
+    for (const id of ["isGroup", "cond", "shortlist", "pick", "single", "fallback"]) {
+      const node = screen.getByTestId(`flow-node-${id}`);
+      // SVG groups, so role+tabindex rather than <button> - the obligation is the same.
+      expect(node, id).toHaveAttribute("role", "button");
+      expect(node, id).toHaveAttribute("tabindex", "0");
+      expect(node, id).toHaveAttribute("aria-controls", "route-flow-detail");
+      expect(node.getAttribute("aria-label"), id).toMatch(/^Step \d: /);
+    }
+    // Focus alone must drive the panel - hover-only would strand a keyboard user.
+    await act(async () => { (screen.getByTestId("flow-node-fallback") as unknown as HTMLElement).focus(); });
+    expect(screen.getByTestId("flow-detail")).toHaveTextContent(/Step 4/);
+  });
+
+  it("Routing: an unknown model name stops the walkthrough, and names the rule that stopped it", async () => {
+    flow();
+    await screen.findByTestId("routing-walkthrough");
+    await userEvent.selectOptions(screen.getByTestId("sim-model"), "a-model-nobody-registered");
+    const steps = screen.getByTestId("sim-steps");
+    expect(steps).toHaveTextContent(/is not a name Pointsman knows/i);
+    expect(steps).toHaveTextContent(/unknown-model setting, which is "reject"/i);
+  });
+
+  it("Routing: the flow explains the choosing rule in use, without the algorithm's name doing the work", async () => {
+    flow();
+    await screen.findByTestId("routing-primer");
+    expect(screen.getByText(/wins about seven times as often/i)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /see all 10 rules/i }));
+    expect(screen.getByText(/Learns which model gives better answers/i)).toBeInTheDocument();
+  });
+
+  it("Routing: the fallback ladder names its steps, not just a retry count", async () => {
+    flow();
+    await screen.findByTestId("routing-primer");
+    expect(screen.getByText("The backup you named yourself")).toBeInTheDocument();
+    expect(screen.getByText("Something cheaper")).toBeInTheDocument();
+  });
+
+  it("Routing: settings tab shows a group's condition and each model's SHARE", async () => {
+    await config();
+    expect(await screen.findByText(/openai \/ gpt-4o-mini/)).toBeInTheDocument();
+    expect(screen.getByText("#headers['X-Priority'] == 'high'")).toBeInTheDocument();
+    // "w7" was the old render, and a weight means nothing without its siblings. 7 and 3 are 70/30.
+    expect(screen.getByText("~70% of traffic")).toBeInTheDocument();
+    expect(screen.getByText("~30% of traffic")).toBeInTheDocument();
+  });
+
+  it("Routing: settings tab explains why nothing is editable instead of just not offering it", async () => {
+    await config();
+    expect(await screen.findByText(/could accept your change and the running gateway would carry on ignoring it/i))
+      .toBeInTheDocument();
+  });
+
+  it("Routing: first-startup leftovers are separated from live settings, and say so", async () => {
+    // The honesty fix: these keys read exactly like live routing rules and are ignored on every
+    // request. Beside live values they were one more grey line; here they are labelled.
+    await config();
+    const fold = await screen.findByTestId("routing-seed-only");
+    expect(within(fold).getByText(/not live routing/)).toBeInTheDocument();
+    expect(within(fold).getByText(/ignored on every request since/i)).toBeInTheDocument();
+
+    await userEvent.click(within(fold).getByRole("button"));
+    expect(screen.getByText(/cold-boot seed patterns - not live routing/)).toBeInTheDocument();
   });
 
   // UX-2 pin ports/retirements, each named:
@@ -255,7 +442,7 @@ describe("the four pages", () => {
     expect(body).toMatchObject({ enabled: true, mode: "monitor" });
   });
 
-  it("Guardrails Off-section successor: a disabled rule lives in Off with one action — start monitoring = enabled+MONITOR", async () => {
+  it("Guardrails Off-section successor: a disabled rule lives in Off with one action - start monitoring = enabled+MONITOR", async () => {
     renderPage(ControlGuardrails);
     const user = userEvent.setup();
     const off = await screen.findByTestId("section-off");
@@ -273,6 +460,14 @@ describe("the four pages", () => {
     const copy = await screen.findByTestId("threshold-actuator-copy");
     expect(copy).toHaveTextContent("/actuator/env");
     expect(copy).toHaveTextContent("/actuator/refresh");
+  });
+
+  it("Cache: the page explains why a chat workload's hit rate is low BY DESIGN", async () => {
+    renderPage(ControlCache);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /hit rate looks low/i }));
+    expect(screen.getByText(/identical prior conversation/i)).toBeInTheDocument();
+    expect(screen.getByText(/the correct result, not a broken cache/i)).toBeInTheDocument();
   });
 
   it("Budgets: nulls render as uncapped, never as zero", async () => {
@@ -312,13 +507,13 @@ describe("the four pages", () => {
   });
 });
 
-describe("the nav gate (the §5 ruling + P5c amendment)", () => {
+describe("the nav gate (the section 5 ruling + P5c amendment)", () => {
   const base = { accountId: "a", username: "u", workspaces: [] };
   it("ADMIN sees the four Control pages; TENANT_ADMIN sees Guardrails + Data retention (P5c, amended by retention-b)", () => {
     const admin = visibleSections({ ...base, role: "ADMIN", orgId: null } as unknown as Me);
     const controlSection = admin.find((s) => s.key === "control");
     expect(controlSection?.pages.map((p) => p.label)).toEqual(
-      ["Routing", "Guardrails", "Budgets & limits", "Cache"]);   // Data retention is org-voiced — ADMIN has no org
+      ["Canvas", "Routing", "Guardrails", "Budgets & limits", "Cache"]);   // Data retention is org-voiced — ADMIN has no org; Canvas leads (the revamp)
 
     // P5c gave the tenant exactly one Control page (Guardrails); retention-b DELIBERATELY adds
     // the second — the tenant's own data-retention page (conscious pin amendment, named).
@@ -328,7 +523,7 @@ describe("the nav gate (the §5 ruling + P5c amendment)", () => {
   });
 });
 
-describe("P5c — the tenant guardrail panel (RESTRICT-ONLY, no-lying-controls)", () => {
+describe("P5c - the tenant guardrail panel (RESTRICT-ONLY, no-lying-controls)", () => {
   const renderTenant = () => { mockAuth.me = TENANT_ME; return renderPage(ControlGuardrails); };
 
   it("the role branch: a TENANT_ADMIN gets the tenant panel (tenant-rule cards), not the global flow", async () => {
@@ -400,12 +595,12 @@ describe("P5c — the tenant guardrail panel (RESTRICT-ONLY, no-lying-controls)"
     expect(body).not.toHaveProperty("tenant_policy");   // the operator lever is absent from the tenant surface
   });
 
-  it("M-CAP-CEILING: the cap input is bounded by the floor — a raise past it clamps down, never loosens", async () => {
+  it("M-CAP-CEILING: the cap input is bounded by the floor - a raise past it clamps down, never loosens", async () => {
     renderTenant();
     const cards = await screen.findAllByTestId("tenant-rule");
     const user = userEvent.setup();
     const maxMsg = cards.find((c) => c.dataset.rule === "max-messages")!;   // floor 200
-    expect(maxMsg).toHaveTextContent("≤ 200 (floor)");
+    expect(maxMsg).toHaveTextContent("\u2264 200 (floor)");   // the operator floor, as a comparison
     const input = within(maxMsg).getByLabelText(/max cap/i);
     await user.clear(input);
     await user.type(input, "9000");     // try to loosen above the operator ceiling

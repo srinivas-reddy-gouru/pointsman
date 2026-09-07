@@ -2,6 +2,7 @@ package dev.pointsman.gateway.observability;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import dev.pointsman.gateway.api.dto.ChatCompletionRequest;
 import dev.pointsman.gateway.api.dto.ChatMessage;
@@ -101,6 +102,40 @@ class DegradationIsCountedTest {
     }
 
     @Test
+    @DisplayName("a capability stripped from a row because its adapter cannot honour it is counted, on the scrape")
+    void theStrippedCapabilityIsCounted() {
+        var models = mock(dev.pointsman.gateway.registry.admin.RegistryModelRepository.class);
+        var providerRepo = mock(dev.pointsman.gateway.registry.admin.RegistryProviderRepository.class);
+        var versions = mock(dev.pointsman.gateway.registry.admin.RegistryVersionRepository.class);
+        java.util.UUID anthropicId = java.util.UUID.randomUUID();
+        when(providerRepo.findAll()).thenReturn(List.of(
+                dev.pointsman.gateway.registry.admin.TestIds.provider(anthropicId, "anthropic", "anthropic")));
+        var claude = new dev.pointsman.gateway.registry.admin.RegistryModel(anthropicId, "claude-sonnet-4-5");
+        claude.setEnabled(true);
+        claude.setCapabilities(Map.of("features", List.of("tools")));
+        when(models.findAllByEnabledTrue()).thenReturn(List.of(claude));
+        when(versions.currentVersion()).thenReturn(Optional.of(3L));
+        var anthropic = mock(dev.pointsman.gateway.routing.LlmProvider.class);
+        when(anthropic.name()).thenReturn("anthropic");
+        when(anthropic.capabilities()).thenReturn(dev.pointsman.gateway.registry.AdapterCapabilities.textOnly());
+        var seed = new dev.pointsman.gateway.registry.RegistrySeed(
+                new dev.pointsman.gateway.config.CatalogProperties(Map.of()),
+                new PricingProperties(Map.of()),
+                new dev.pointsman.gateway.config.ModelAliasProperties(Map.of()),
+                new dev.pointsman.gateway.config.RoutingProperties(List.of(), "openai"),
+                new dev.pointsman.gateway.config.ProviderProperties("gpt-4o-mini", "claude-haiku-4-5", "llama3.2"));
+        var registry = new dev.pointsman.gateway.registry.ModelRegistry(models, providerRepo, versions, seed, prom);
+        registry.setAdapterCapabilities(dev.pointsman.gateway.registry.AdapterCapabilityDirectory.of(List.of(anthropic)));
+
+        registry.initialLoad();
+
+        assertThat(prom.get("gateway.registry.capability_stripped").tag("provider", "anthropic")
+                .tag("capability", "tools").counter().count()).isEqualTo(1.0);
+        assertThat(scrape()).contains("gateway_registry_capability_stripped_total{")
+                .contains("provider=\"anthropic\"").contains("capability=\"tools\"");
+    }
+
+    @Test
     @DisplayName("a reward computed for an unpriced arm is counted, on the scrape")
     void theUnpricedRewardIsCounted() {
         RewardReporter reporter = new RewardReporter(
@@ -123,5 +158,48 @@ class DegradationIsCountedTest {
         assertThat(prom.get("pointsman.bandit.reward.unpriced_arm").tag("model", "claude-haiku-4-5")
                 .counter().count()).isEqualTo(1.0);
         assertThat(scrape()).contains("pointsman_bandit_reward_unpriced_arm_total{model=\"claude-haiku-4-5\"}");
+    }
+
+    @Test
+    @DisplayName("M-2: the uncorrelated counter survives the fix and reads zero on the scrape when correlation succeeds")
+    void theUncorrelatedFeedbackCounterIsOnTheScrape() {
+        var seal = new dev.pointsman.gateway.routing.bandit.DecisionEnvelopeSeal("estate-pepper", 15);
+        java.util.UUID caller = java.util.UUID.fromString("00000000-0000-0000-0000-0000000000aa");
+        RewardReporter deciding = reporterOn(prom, seal);
+        RoutingOutcome outcome = new RoutingOutcome("gw-m2-scrape", System.currentTimeMillis(),
+                "anthropic:claude-haiku-4-5", BanditStrategy.NAME, "tenant-42:code",
+                BanditStrategy.PROVENANCE_POSTERIOR, null);
+        String receipt = deciding.sealDecision(outcome, caller).orElseThrow();
+
+        // a DIFFERENT instance, empty memo - the 1-in-N case that used to drop the rating
+        RewardReporter other = reporterOn(prom, seal);
+        assertThat(other.reportFeedback(receipt, 1.0, caller)).isTrue();
+
+        assertThat(prom.get("gateway.bandit.feedback.uncorrelated").counter().count())
+                .as("a correlation that now succeeds leaves it at zero - a better signal than removing it")
+                .isEqualTo(0.0);
+        assertThat(scrape())
+                .as("and the observable is still rendered, so an operator can watch it")
+                .contains("gateway_bandit_feedback_uncorrelated_total");
+
+        // it still counts what it is for: an id nobody can attribute
+        assertThat(other.reportFeedback("gw-not-a-decision", 1.0, caller)).isFalse();
+        assertThat(prom.get("gateway.bandit.feedback.uncorrelated").counter().count()).isEqualTo(1.0);
+    }
+
+    private RewardReporter reporterOn(PrometheusMeterRegistry meters,
+                                      dev.pointsman.gateway.routing.bandit.DecisionEnvelopeSeal seal) {
+        RewardReporter reporter = new RewardReporter(
+                mock(PolicyClient.class),
+                new RewardComputer(new RewardProperties(2000L, 1.0, null, null, null)),
+                TestRegistries.ofPricing(new PricingProperties(Map.of())),
+                null,
+                new RewardProperties(2000L, 1.0, null, null, null),
+                Optional.empty(),
+                GatewayTracing.disabled(),
+                meters,
+                100, 3, 1, 1_000, 15, 1_000);
+        reporter.setEnvelopeSeal(seal);
+        return reporter;
     }
 }

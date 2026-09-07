@@ -270,6 +270,10 @@ Redis limits for the cache instance. Blank leaves the server's own configuration
 - `POINTSMAN_CACHE_REDIS_MAXMEMORY_POLICY` - defaults to empty.
 - `POINTSMAN_CACHE_L2_OP_TIMEOUT_MS` - defaults to `50`.
 
+The COLD-PATH budget, deliberately separate from the request-path one above: creating the RediSearch index and setting the eviction policy happen once, on a JIT-cold JVM, and 50ms is the number for a lookup that must not delay a request. Sharing it made the gateway warn that Redis was unreachable when Redis was fine.
+
+- `POINTSMAN_CACHE_L2_BOOTSTRAP_TIMEOUT_MS` - defaults to `5000`.
+
 The bounded queue behind the L2 write-through: a miss's vector and body are stored off the request thread, and a full queue DROPS the write (a lost cache entry, never a slow response) and counts it. The query-vector memo that lets that store reuse the read path's embedding is DERIVED from this number (one and a half times it), so raising the queue can never outgrow the memo. This key was settable but undiscoverable until 2026-09-02.
 
 - `POINTSMAN_CACHE_L2_ASYNC_STORE_QUEUE` - defaults to `1000`.
@@ -479,6 +483,10 @@ Whether the scope tree decides the data path.
 A canonical registry document imported on first boot into empty registry tables. Blank means the registry starts empty.
 
 - `POINTSMAN_REGISTRY_SEED_FILE` - defaults to empty.
+
+How often each instance compares its control-plane snapshots (limit rules, policy values, guardrail settings) against the control_version row - the missed-message backstop behind control.changed (multi-instance M-1).
+
+- `POINTSMAN_CONTROL_RECONCILE_INTERVAL_MS` - defaults to `60000`.
 
 
 ---

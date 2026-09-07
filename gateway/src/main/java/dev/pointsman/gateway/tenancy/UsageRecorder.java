@@ -108,6 +108,48 @@ public class UsageRecorder {
      * ladder's per-attempt story — including which keys were tried and failed — already lives in
      * traces rather than in this table.
      */
+    /** The error type an unsettled row carries, and the string an operator filters on. */
+    public static final String SETTLEMENT_UNAVAILABLE = "settlement_unavailable";
+
+    /**
+     * ONE row for a request the provider was paid for and this gateway could not observe.
+     *
+     * <p><b>Why this is not {@link #recordFailure}.</b> That method writes zero tokens and zero cost
+     * by a ruling that still holds for what it covers: a failure billed nothing, and inventing usage
+     * on it would put fiction in the spend table. This case is the opposite one. The provider began
+     * generating - inference had started, which is the point at which vendors charge and say they
+     * charge - and the usage frame never arrived, either because the client went away or because
+     * the stream broke before a chunk could be decoded. Settlement did not find zero; settlement
+     * could not happen, and those are different facts.
+     *
+     * <p><b>What the amounts are.</b> The PROMPT estimate and nothing else. The prompt was certainly
+     * transmitted, so charging it is conservative in the tenant's favour while still not free, and
+     * it is the same number the budget gate already charges on this path - so the ledger, the rate
+     * counters and the budget say one thing instead of three.
+     *
+     * <p><b>Marked, never silent.</b> {@code error_type} carries {@value #SETTLEMENT_UNAVAILABLE},
+     * which the observe requests page and the analytics error breakdown already read, so a charge
+     * for a request with no visible output is explicable from surfaces that exist rather than from
+     * a column nothing queries. The status stays 200: the client was served, or served itself away.
+     */
+    @Async
+    public void recordUnsettled(IdentityBundle bundle, String model, int promptTokens,
+                                BigDecimal cost, Long latencyMs, String traceId,
+                                java.util.UUID providerCredentialId) {
+        if (bundle == null) {
+            return;
+        }
+        try {
+            usageEvents.save(new UsageEvent(
+                    bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
+                    model, model == null ? null : providerName(model),
+                    promptTokens, 0, promptTokens, cost, false, traceId,
+                    200, SETTLEMENT_UNAVAILABLE, latencyMs, providerCredentialId));
+        } catch (Exception e) {
+            log.warn("Unsettled-usage recording failed (non-fatal): {}", e.getMessage());
+        }
+    }
+
     @Async
     public void recordFailure(IdentityBundle bundle, String model, int status, String errorType,
                               Long latencyMs, String traceId) {

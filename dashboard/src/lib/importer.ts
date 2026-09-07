@@ -74,6 +74,6 @@ export async function runImport(raw: string, dryRun: boolean): Promise<ImportRes
   }
   // no plan in the body: a parse-level 400 (or an unexpected error envelope)
   const message = payload?.error?.message
-    ?? "The file could not be read — expected JSON or YAML with providers/models.";
+    ?? "The file could not be read - expected JSON or YAML with providers/models.";
   throw new ImportParseError(message);
 }

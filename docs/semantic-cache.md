@@ -76,7 +76,10 @@ too long gives up and calls the provider itself.
 - **Per request:** `X-Cache-Control: no-cache` skips reads on both tiers but still writes the
   fresh result; `no-store` skips reads, writes and single-flight. Use one of them on every
   request while verifying gateway changes, or a byte-identical cached response will gaslight you.
-- **Per tenant:** `DELETE /internal/cache?tenant=...` invalidates one tenant's entries.
+- **Per tenant:** `DELETE /internal/cache?tenant=...` invalidates one tenant's entries. The value
+  is a literal id; glob characters are refused (review finding 8.19). On a multi-instance
+  deployment the instance that takes the call flushes the shared L2 and publishes on
+  `illg:cache:invalidate`, and every instance drops its own L1 (multi-instance slice B, M-3).
 - **Globally:** bump the key salt (`pointsman.cache.version`) and everything misses at once -
   the honest flush after a change that makes old answers wrong.
 - **Lifetimes:** L2 entries live 24 hours, hits extend them, a hard cap (168h) stops popular

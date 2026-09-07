@@ -81,6 +81,19 @@ public class ResponsePiiRule extends AbstractGuardrail {
         int entities = 0;   // GR-2: the caller-visible count (Ruling G-B)
         for (ChatChoice choice : response.choices()) {
             ChatMessage msg = choice.message();
+            // Review finding 8.6, with the input rule's ruling (T-4): redaction inside a tool
+            // call's JSON argument string is NOT offered - a half-redacted call may be invalid
+            // JSON and what it means is unruled - so a value found in there BLOCKS and says why.
+            // Before this the arguments were never read at all: an answer that was only a tool
+            // call had a null content() and passed the rule unexamined.
+            if (dev.pointsman.gateway.guardrail.GuardrailText.hasUnrewritableToolArguments(msg)
+                    && engine.detect(dev.pointsman.gateway.guardrail.GuardrailText.toolArgumentsOf(msg), live)
+                            .isPresent()) {
+                return new GuardrailDecision.Block("guardrail_violation",
+                        "detected PII inside a tool call's arguments in the response; this rule "
+                        + "redacts message content but cannot safely rewrite a JSON argument string, "
+                        + "so the response is refused rather than corrupted");
+            }
             String content = msg == null ? null : msg.content();
             PiiPatterns.RedactionResult r = engine.redact(content, live);
             entities += r.count();

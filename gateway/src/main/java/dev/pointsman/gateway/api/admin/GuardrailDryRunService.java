@@ -125,9 +125,12 @@ public class GuardrailDryRunService {
                 halted = true;
             }
             if (step.transformedRequest != null) {
+                String beforeText = joinedText(current.messages());
                 current = step.transformedRequest;
                 transformed = true;
-                transforms.add(new TransformStep(g.name(), "input", joinedText(current.messages())));
+                String afterText = joinedText(current.messages());
+                transforms.add(new TransformStep(g.name(), "input", afterText,
+                        TransformDiff.changedRegions(beforeText, afterText)));
             }
         }
         return new Walked(current, halted);
@@ -156,9 +159,12 @@ public class GuardrailDryRunService {
                 halted = true;
             }
             if (step.transformedResponse != null) {
+                String beforeText = choicesText(current);
                 current = step.transformedResponse;
                 transformed = true;
-                transforms.add(new TransformStep(g.name(), "output", choicesText(current)));
+                String afterText = choicesText(current);
+                transforms.add(new TransformStep(g.name(), "output", afterText,
+                        TransformDiff.changedRegions(beforeText, afterText)));
             }
         }
     }
@@ -257,6 +263,13 @@ public class GuardrailDryRunService {
             String saw,          // original | transformed | null (station didn't evaluate)
             String verdict) { }
 
-    /** The flowing text after a mutator applied — the operator's own input, echoed, never stored. */
-    public record TransformStep(String after, String stage, String text) { }
+    /**
+     * The flowing text after a mutator applied — the operator's own input, echoed, never stored.
+     * {@code spans} (Phase 3 seam) are the changed regions of {@code text}, derived by diffing
+     * against the text the mutator received ({@link TransformDiff}): "this region changed", never
+     * "this is what the rule matched". {@code null} when the diff exceeded its budget — the panel
+     * renders plain text rather than an approximate highlight.
+     */
+    public record TransformStep(String after, String stage, String text,
+                                List<TransformDiff.Span> spans) { }
 }

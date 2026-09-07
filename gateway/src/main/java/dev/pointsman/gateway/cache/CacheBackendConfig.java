@@ -141,13 +141,14 @@ public class CacheBackendConfig {
     CacheRedisConnection cacheRedisConnection(
             RedisClient cacheRedisClient,
             @Value("${pointsman.cache.l2.op-timeout-ms:50}") long opTimeoutMs,
+            @Value("${pointsman.cache.l2.bootstrap-timeout-ms:5000}") long bootstrapTimeoutMs,
             @Value("${pointsman.cache.redis-maxmemory:}") String maxMemory,
             @Value("${pointsman.cache.redis-maxmemory-policy:}") String maxMemoryPolicy) {
         // Lazy holder: Lettuce's connect() is eager, but a dead Redis at boot must still boot the
         // gateway DEGRADED (the Jedis-era invariant). The holder connects on first use; while down,
         // ops throw into the cache's fail-open catches.
         return new CacheRedisConnection(cacheRedisClient, Duration.ofMillis(opTimeoutMs),
-                maxMemory, maxMemoryPolicy);
+                maxMemory, maxMemoryPolicy, Duration.ofMillis(bootstrapTimeoutMs));
     }
 
     // ── ResponseStore (L2 body store) ─────────────────────────────────────────────

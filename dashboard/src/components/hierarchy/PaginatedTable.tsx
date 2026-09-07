@@ -1,4 +1,4 @@
-import { Search } from "lucide-react";
+import { ChevronDown, ChevronUp, Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -102,10 +102,10 @@ export function PaginatedTable<T>({
         </div>
         <span className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-surface px-2.5 py-1 text-[10.5px] text-ink-faint">
           <span aria-hidden className="size-1.5 rounded-full bg-ok" />
-          server-paginated · index-backed
+          server-paginated | index-backed
         </span>
         <span className="ml-auto text-xs text-ink-faint" data-testid="page-count">
-          {total === 0 ? "0" : `${from.toLocaleString()}–${to.toLocaleString()}`} of {total.toLocaleString()}
+          {total === 0 ? "0" : `${from.toLocaleString()}-${to.toLocaleString()}`} of {total.toLocaleString()}
         </span>
       </div>
 
@@ -134,7 +134,8 @@ export function PaginatedTable<T>({
                         onClick={c.sortKey ? () => toggleSort(c) : undefined}
                         aria-sort={d === "asc" ? "ascending" : d === "desc" ? "descending" : undefined}>
                         {c.label}
-                        {d && <span aria-hidden className="ml-1.5 text-[10px]">{d === "asc" ? "▲" : "▼"}</span>}
+                        {d && (d === "asc" ? <ChevronUp aria-hidden className="ml-1.5 inline size-3" />
+                          : <ChevronDown aria-hidden className="ml-1.5 inline size-3" />)}
                       </th>
                     );
                   })}
@@ -161,9 +162,9 @@ export function PaginatedTable<T>({
               <div className="flex items-center justify-between border-t border-hairline bg-ground px-4 py-2.5">
                 <span className="font-data text-xs text-ink-faint">{total.toLocaleString()} total</span>
                 <div className="flex items-center gap-3">
-                  <Button variant="outline" size="sm" disabled={page === 0} onClick={() => onPage(page - 1)}>← Prev</Button>
+                  <Button variant="outline" size="sm" disabled={page === 0} onClick={() => onPage(page - 1)}>Prev</Button>
                   <span className="font-data text-xs text-ink-soft">page {page + 1} / {totalPages}</span>
-                  <Button variant="outline" size="sm" disabled={page >= totalPages - 1} onClick={() => onPage(page + 1)}>Next →</Button>
+                  <Button variant="outline" size="sm" disabled={page >= totalPages - 1} onClick={() => onPage(page + 1)}>Next -&gt;</Button>
                 </div>
               </div>
             )}
@@ -179,7 +180,7 @@ function NoMatch({ search, noun }: { search: string; noun: string }) {
     <div className="px-6 py-16 text-center">
       <h3 className="text-lg font-semibold text-ink">No matches</h3>
       <p className="mx-auto mt-1.5 max-w-sm text-sm leading-relaxed text-ink-soft">
-        Nothing in {noun} matches “{search.trim()}”. Search ran server-side across every row — try a
+        Nothing in {noun} matches "{search.trim()}". Search ran server-side across every row - try a
         different name or id.
       </p>
     </div>

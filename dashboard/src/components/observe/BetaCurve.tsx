@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { betaMean, betaPath } from "@/lib/beta";
+import { betaMean, betaPath, observations } from "@/lib/beta";
 
 /**
  * P6a — the client-side Beta(α,β) density curve. The router's belief about one arm's reward rate,
@@ -25,7 +25,7 @@ export function BetaCurve({ a, b, drew, chosen = false, width = 132, height = 34
 
   return (
     <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img"
-      aria-label={`belief β(${a}, ${b}), mean ${betaMean(a, b).toFixed(2)}`}>
+      aria-label={`believed reward ${betaMean(a, b).toFixed(2)} from ${observations(a, b)} outcomes`}>
       {chosen && (
         <path d={`${path} L${width},${height} L0,${height} Z`} fill="var(--color-primary-wash)" opacity={0.7}
           clipPath={`url(#${clipId})`} />

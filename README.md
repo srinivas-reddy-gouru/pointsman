@@ -163,7 +163,6 @@ project, but most of what the gateway does on any request is decide whether it i
 and what it costs.
 
 ## Known limits, and where each one stands
-
 Stated plainly, because you will find out anyway and it is better if you find out here.
 Ordered by how likely each is to move, not by date.
 
@@ -195,6 +194,16 @@ the rate-limit counters, budgets, cooldowns and the identity cache. The reason i
 it is not that the client lacks the commands - it has them - but that nobody has proven how
 an unkeyed `FT.SEARCH` routes across shards, and the half-configured state refuses at boot
 rather than dialing localhost. Buildable rather than blocked: v0.2, the cache.
+
+**Multi-turn follow-ups only hit after an identical prior conversation.** The default context
+mode folds every earlier turn into the cache key byte-exactly, which is what makes it impossible
+to serve a follow-up an answer from a different thread - and it means turn three matches only when
+turns one and two matched too. So a low hit rate on conversational traffic is the cache behaving
+correctly, not the cache being broken; repeated single-turn work (support macros, classification,
+retrieval prompts, eval runs) is where the rate climbs. The looser context modes trade that
+guarantee for more hits and can collide across conversations -
+[semantic-cache.md](docs/semantic-cache.md) has the table and the verification pairing to use
+with them.
 
 **Outcome learning judges on latency, cost and explicit feedback - not on answer quality by
 itself.** A judge model scoring responses is designed and unbuilt, deliberately: it adds a

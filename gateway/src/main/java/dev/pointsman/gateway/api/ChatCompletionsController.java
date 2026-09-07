@@ -141,6 +141,11 @@ public class ChatCompletionsController {
     private final dev.pointsman.gateway.ratelimit.AffordabilityFilter affordabilityFilter;
     private final ObjectProvider<dev.pointsman.gateway.ratelimit.BudgetOracle> budgetOracle;
     private final ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> redisExecutor;   // gate presence = Redis on
+    /** The outbound tally the per-provider and per-credential TPM ceilings are measured against.
+     *  The SYNC path records inside the router's attempt, where the usage is already in hand; a
+     *  stream's usage does not exist until this controller's completion, so the streaming half
+     *  records there - the same split B-3 already makes for the budget reconcile. */
+    private final dev.pointsman.gateway.routing.ProviderHealthRegistry healthRegistry;
 
     public ChatCompletionsController(ModelRouter router,
                                      dev.pointsman.gateway.exception.ProviderExceptionMapper exceptionMapper,
@@ -168,6 +173,7 @@ public class ChatCompletionsController {
                                      dev.pointsman.gateway.ratelimit.AffordabilityFilter affordabilityFilter,
                                      ObjectProvider<dev.pointsman.gateway.ratelimit.BudgetOracle> budgetOracle,
                                      ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> redisExecutor,
+                                     dev.pointsman.gateway.routing.ProviderHealthRegistry healthRegistry,
                                      // No literal default in these two placeholders on purpose:
                                      // the shipped default lives once, on the enum, and a blank
                                      // or absent property parses to it (Phase 1, one truth).
@@ -202,6 +208,7 @@ public class ChatCompletionsController {
         this.affordabilityFilter   = affordabilityFilter;
         this.budgetOracle          = budgetOracle;
         this.redisExecutor         = redisExecutor;
+        this.healthRegistry        = healthRegistry;
         this.globalUnknownModel    = ResolutionPolicy.UnknownModel.parse(unknownModel,
                 ResolutionPolicy.UnknownModel.DEFAULT);
         this.globalOnDenied        = ResolutionPolicy.OnDenied.parse(onDenied,
@@ -587,7 +594,7 @@ public class ChatCompletionsController {
                     auditLogger.logResponse(req, full, 0);
                     reportAttemptFailures(routing);       // hops that failed before the serving arm
                     reportReward(routing.get(), full, wasCacheHit(servletResponse), bundle);
-                    decorateServe(servletResponse, routing, snapshot, full.model(), full, outcome);
+                    decorateServe(servletResponse, routing, snapshot, full.model(), full, outcome, bundle);
                     // GR-2: buffered replay knows BOTH stages before the first byte — the header covers
                     // input AND output outcomes (the pin the live stream can't match).
                     emitGuardrailDisclosure(servletResponse, gOutcome);
@@ -638,7 +645,7 @@ public class ChatCompletionsController {
             auditLogger.logResponse(req, response, elapsed);
             reportAttemptFailures(routing);       // hops that failed before the serving arm
             reportReward(routing.get(), response, wasCacheHit(servletResponse), bundle);
-            decorateServe(servletResponse, routing, snapshot, response.model(), response, outcome);
+            decorateServe(servletResponse, routing, snapshot, response.model(), response, outcome, bundle);
             boolean hit = wasCacheHit(servletResponse);       // a cache hit drew no provider tokens/cost
             BigDecimal cost = hit ? BigDecimal.ZERO : costOf(response);   // computed ONCE — counter = ledger = trace
             tagServing(tracing.currentSpan(), hit ? null : routing.get(), cost);
@@ -862,14 +869,14 @@ public class ChatCompletionsController {
      */
     private void decorateServe(jakarta.servlet.http.HttpServletResponse resp,
                                RoutingOutcome.Capture routing, RegistrySnapshot snapshot,
-                               String servedModel, ResolutionOutcome outcome) {
-        decorateServe(resp, routing, snapshot, servedModel, null, outcome);
+                               String servedModel, ResolutionOutcome outcome, IdentityBundle bundle) {
+        decorateServe(resp, routing, snapshot, servedModel, null, outcome, bundle);
     }
 
     private void decorateServe(jakarta.servlet.http.HttpServletResponse resp,
                                RoutingOutcome.Capture routing, RegistrySnapshot snapshot,
                                String servedModel, ChatCompletionResponse response,
-                               ResolutionOutcome outcome) {
+                               ResolutionOutcome outcome, IdentityBundle bundle) {
         // Aliasing disclosure (ruled header-not-body): the provider's OWN model claim, from ITS
         // response, on every provider-served sync response - ALWAYS present when known, even
         // when identical to the request, because absence is ambiguous (older gateway, cache
@@ -893,6 +900,16 @@ public class ChatCompletionsController {
         // same condition as the reward path itself.
         if (served != null && served.decisionId() != null) {
             resp.setHeader("X-Decision-Id", served.decisionId());
+            // M-2, the multi-instance half of the same surface: the id alone only correlates on the
+            // instance that decided, because the memo behind it is in-process - behind a balancer a
+            // rating reaches that instance with probability 1/N and was otherwise dropped. The
+            // receipt is the same decision, SIGNED (never encrypted), so any instance can attribute
+            // the rating without shared state. Written HERE, where the served arm is already final
+            // on both paths, so a rating can never reward the arm that was merely picked (8.2).
+            if (rewardReporter != null && bundle != null) {
+                rewardReporter.sealDecision(served, bundle.keyId())
+                        .ifPresent(receipt -> resp.setHeader("X-Decision-Receipt", receipt));
+            }
         }
         dev.pointsman.gateway.routing.FallbackLadder.LadderState ladder =
                 routing == null ? null : routing.ladder();
@@ -1021,6 +1038,67 @@ public class ChatCompletionsController {
         }
     }
 
+
+    /**
+     * The streaming half of the outbound tally (the sync half is in {@code ModelRouter}'s attempt,
+     * beside the provider call). Two sites, and they are not arbitrary: the sync path has the usage
+     * the instant the call returns, while a stream's usage does not exist until this completion, so
+     * this is the same seam B-3 already uses to defer the serving attempt's budget reconcile. If
+     * either site moves, the other is its twin.
+     *
+     * <p>BOTH KEYS, always. The tally is written under the provider name AND the credential member
+     * id because they are two different facts: the provider total is what {@code isAvailable} and
+     * the usage strategy read, and the member tally is what a key's own ceiling is measured
+     * against. Recording only the provider here would leave every per-member ceiling as blind to
+     * streams as the whole thing used to be.
+     *
+     * <p>A FAILED OR ABORTED STREAM STILL PAID. {@code doFinally} fires on error and cancel as well
+     * as completion, and a stream that delivered two hundred tokens before it broke consumed two
+     * hundred tokens of the vendor's quota. When the provider sent no usage block - which is the
+     * usual case on an abort - this falls back to the same estimate the budget reconcile directly
+     * above it uses, so a truncated stream is never free here either. A stream that produced
+     * nothing at all records nothing: no bytes crossed, and the ladder's pre-first-byte path
+     * already accounted for the attempt.
+     *
+     * <p>A cache hit never reaches this method: the replay path returns from
+     * {@code streamReplayer.replay} without building this emitter, and a served hit consumes no
+     * vendor quota, so there is nothing to tally.
+     */
+    void recordOutboundForStream(RoutingOutcome.Capture routing,
+                                         ChatCompletionResponse assembled,
+                                         ChatCompletionRequest request,
+                                         dev.pointsman.gateway.streaming.StreamAccumulator accumulator,
+                                         long unsettledPromptTokens) {
+        RoutingOutcome served = routing == null ? null : routing.get();
+        if (served == null || served.armId() == null) {
+            return;   // nothing served: no vendor call to attribute
+        }
+        int promptTokens;
+        int completionTokens;
+        if (assembled != null && assembled.usage() != null) {
+            promptTokens = assembled.usage().promptTokens();
+            completionTokens = assembled.usage().completionTokens();
+        } else if (accumulator.hasContent()) {
+            // The abort case, charged the way the budget charges it: chars/4 rather than free.
+            promptTokens = (int) tokenEstimator.promptEstimate(request);
+            completionTokens = (int) accumulator.estimatedCompletionTokens();
+        } else if (unsettledPromptTokens > 0) {
+            // Settlement was impossible and the tenant is being charged the prompt estimate, so the
+            // vendor ceiling must see the same number. Leaving it out here would have re-created
+            // the defect one layer down: the tenant charged for quota the TPM ceiling never counted.
+            promptTokens = (int) unsettledPromptTokens;
+            completionTokens = 0;
+        } else {
+            return;   // no chunks and no usage: nothing crossed the wire
+        }
+        // The arm is "provider:model"; the tally wants the provider. Read off the CAPTURE, which
+        // carries the arm that actually served after any pre-first-byte hop (8.2), never the pick.
+        int cut = served.armId().indexOf(':');
+        String providerName = cut > 0 ? served.armId().substring(0, cut) : served.armId();
+        java.util.UUID member = routing.servedProviderCredential();
+        healthRegistry.recordOutbound(providerName, member == null ? null : member.toString(),
+                promptTokens, completionTokens);
+    }
 
     /** Reconcile the rule counters to the response's real usage, release the concurrency slot, and write
      *  the durable usage row. Used on the synchronous exits (sync + replays); the
@@ -1447,7 +1525,33 @@ public class ChatCompletionsController {
                                     ? accumulator.toResponse() : null);
                     BigDecimal cost = costOnComplete.get() != null ? costOnComplete.get() : costOf(assembled);
                     long tokens = actualTokens(assembled);
-                    ruleCount.reconcile(tokens, cost);   // real usage on complete; partial on abort/error
+                    // WHEN SETTLEMENT CANNOT HAPPEN, DO NOT REFUND. An empty stream is two different
+                    // facts wearing the same face. If the provider completed and produced nothing,
+                    // or the ladder never reached a provider at all, nothing was generated and the
+                    // reservation must come back. But if a provider's stream was subscribed and
+                    // then the client went away, or the stream broke before a chunk could be
+                    // decoded, the vendor began inference and bills for it - and reconciling to
+                    // zero there charged the tenant nothing for a request the vendor charged for.
+                    // Settlement finding zero and settlement being impossible are not the same
+                    // outcome, and only the first is a refund. The charge is the PROMPT estimate:
+                    // certainly transmitted, conservative in the tenant's favour, and the same
+                    // number the budget gate below already charges, so the three ledgers agree.
+                    boolean unsettled = assembled == null
+                            && signalType != reactor.core.publisher.SignalType.ON_COMPLETE
+                            && routing.didStartProviderStream();
+                    long unsettledPrompt = unsettled ? tokenEstimator.promptEstimate(request) : 0L;
+                    if (unsettled) {
+                        BigDecimal estimatedCost = costOf(request.model(), unsettledPrompt, 0L);
+                        ruleCount.reconcile(unsettledPrompt, estimatedCost);
+                        usageRecorder.recordUnsettled(bundle, request.model(), (int) unsettledPrompt,
+                                estimatedCost, System.currentTimeMillis() - receiptMs, streamTraceId,
+                                routing.servedProviderCredential());
+                        log.warn("[stream] settlement unavailable for a served request ({}): the "
+                                + "provider was generating and no usage arrived, so the prompt "
+                                + "estimate stands charged rather than refunded", signalType);
+                    } else {
+                        ruleCount.reconcile(tokens, cost);   // real usage on complete; partial on abort/error
+                    }
                     if (slot != null) {
                         slot.release();
                     }
@@ -1466,6 +1570,17 @@ public class ChatCompletionsController {
                                 System.currentTimeMillis() - receiptMs,     // durable ledger write (async)
                                 routing.servedProviderCredential());        // Arc G: the key that paid
                     }
+                    // The outbound tally, the FOURTH consumer of this completion and the one nothing
+                    // ever wired. Only the synchronous attempt recorded to the health registry, so
+                    // every per-provider and per-credential TPM ceiling counted synchronous traffic
+                    // only - and on a deployment where most chat traffic streams, those ceilings saw
+                    // a fraction of reality and would let the fleet run past a vendor quota. Same
+                    // class as the in-memory tallies the multi-instance work fixed: a control that
+                    // accepts a number, reports it, and enforces something else. Arc G's per-member
+                    // ceilings and the rate-limit-aware strategy's headroom correction both read
+                    // this, so a half-blind tally made both wrong in the same direction.
+                    recordOutboundForStream(routing, assembled, request, accumulator, unsettledPrompt);
+                    
                 })
                 .subscribe(
                         chunk -> {
@@ -1481,7 +1596,7 @@ public class ChatCompletionsController {
                                             : request.model();
                                     decorateServe(servletResponse, routing,
                                             pipeline == null ? null : pipeline.snapshot(), servedModel,
-                                            pipeline == null ? null : pipeline.outcome());
+                                            pipeline == null ? null : pipeline.outcome(), bundle);
                                     // TTFT, measured at the first chunk EMITTED TO THE CLIENT (this seam,
                                     // not the provider's) — seconds, under the SemConv v1.37 name (O-2:
                                     // gen_ai.server.time_to_first_token; the old response.time_to_first_chunk

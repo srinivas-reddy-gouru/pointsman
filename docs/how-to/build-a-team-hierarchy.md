@@ -68,7 +68,7 @@ and the platform stay out of reach.
 Two refusals you will meet here eventually, both run while writing this page:
 
 - **Granting above your own strength.** An ADMIN minting an OWNER gets
-  `403: Access denied: you may grant only a role at or below your own strongest role at this
+  `403: Access denied: you may grant only a role strictly below your own strongest role at this
   scope, and only at a scope on your own path`. That one check is the hierarchy.
 - **Granting across the tenant wall.** Granting a *platform* account a role inside a tenant's
   subtree gets a 400 spelling out the geography - platform staff act through grants at the

@@ -188,6 +188,54 @@ class AuthzDecisionTest {
                 .isFalse();
     }
 
+    /**
+     * Review finding 8.20, RULED: handing out access is delegation-shaped, like handing out
+     * structure (createScope already requires OWNER at the parent), so a grant must be STRICTLY
+     * below the grantor's strongest role. Before, a VIEWER could grant VIEWER at any scope on its
+     * path - the code did exactly what its message said ("at or below"), and the ruling changes
+     * the rule, not the code's faithfulness to it.
+     */
+    @Test
+    @DisplayName("delegation: cannot grant your OWN role - a VIEWER does not hand out VIEWER")
+    void cannotGrantOwnRole() {
+        PrincipalRef raj = active(APPLE.id());
+        List<Grant> viewer = List.of(grant(raj, HEALTH, Role.VIEWER));
+        assertThat(Authz.mayGrant(raj, viewer, HEALTH_PATH, Role.VIEWER, AT))
+                .as("read access to a third party is a real power for a role named viewer").isFalse();
+        List<Grant> admin = List.of(grant(raj, HEALTH, Role.ADMIN));
+        assertThat(Authz.mayGrant(raj, admin, HEALTH_PATH, Role.ADMIN, AT))
+                .as("and an ADMIN does not mint ADMINs").isFalse();
+        assertThat(Authz.mayGrant(raj, admin, HEALTH_PATH, Role.DEVELOPER, AT))
+                .as("strictly below still grants").isTrue();
+    }
+
+    @Test
+    @DisplayName("delegation: an OWNER still grants OWNER - the top of the ladder must be delegable")
+    void anOwnerMayGrantOwner() {
+        PrincipalRef raj = active(APPLE.id());
+        List<Grant> owner = List.of(grant(raj, APPLE, Role.OWNER));
+        assertThat(Authz.mayGrant(raj, owner, HEALTH_PATH, Role.OWNER, AT)).isTrue();
+    }
+
+    @Test
+    @DisplayName("revocation: the standing to grant, or a grant you created yourself")
+    void revokeTakesTheStandingToGrantUnlessYouGrantedIt() {
+        PrincipalRef raj = active(APPLE.id());
+        PrincipalRef someoneElse = active(APPLE.id());
+        List<Grant> viewer = List.of(grant(raj, HEALTH, Role.VIEWER));
+        assertThat(Authz.mayRevoke(raj, viewer, HEALTH_PATH, Role.VIEWER, someoneElse.id(), AT))
+                .as("a VIEWER cannot revoke another's VIEWER grant: no standing to grant it").isFalse();
+        assertThat(Authz.mayRevoke(raj, viewer, HEALTH_PATH, Role.VIEWER, raj.id(), AT))
+                .as("but may take back the one they created").isTrue();
+        assertThat(Authz.mayRevoke(raj, viewer, HEALTH_PATH, Role.DEVELOPER, raj.id(), AT))
+                .as("never above their own strength, even for their own grant").isFalse();
+        assertThat(Authz.mayRevoke(raj, viewer, HEALTH_PATH, Role.VIEWER, null, AT))
+                .as("an unknown author earns no allowance").isFalse();
+        List<Grant> admin = List.of(grant(raj, HEALTH, Role.ADMIN));
+        assertThat(Authz.mayRevoke(raj, admin, HEALTH_PATH, Role.VIEWER, someoneElse.id(), AT))
+                .as("an ADMIN revokes a VIEWER grant whoever made it").isTrue();
+    }
+
     @Test
     @DisplayName("delegation: cannot grant at a scope off your path")
     void cannotGrantOffPath() {
@@ -200,13 +248,14 @@ class AuthzDecisionTest {
     }
 
     @Test
-    @DisplayName("delegation: can grant equal to your own role, and below it")
-    void canGrantEqualAndBelow() {
+    @DisplayName("delegation: can grant strictly below your own role - equal is no longer yours to hand out (8.20)")
+    void canGrantBelowNotEqual() {
         PrincipalRef raj = active(APPLE.id());
         List<Grant> admin = List.of(grant(raj, HEALTH, Role.ADMIN));
-        assertThat(Authz.mayGrant(raj, admin, HEALTH_PATH, Role.ADMIN, AT)).isTrue();
+        assertThat(Authz.mayGrant(raj, admin, HEALTH_PATH, Role.ADMIN, AT))
+                .as("re-derived 2026-09-05: equal used to grant; the ruling made it strictly below").isFalse();
         assertThat(Authz.mayGrant(raj, admin, HEALTH_PATH, Role.VIEWER, AT)).isTrue();
-        assertThat(Authz.mayGrant(raj, admin, SUMMARIZER_PATH, Role.ADMIN, AT))
+        assertThat(Authz.mayGrant(raj, admin, SUMMARIZER_PATH, Role.DEVELOPER, AT))
                 .as("the grant reaches downward, like all authority").isTrue();
     }
 
@@ -222,8 +271,8 @@ class AuthzDecisionTest {
                         + "from data whose ownership was never confirmed is the published "
                         + "escalation shape")
                 .isFalse();
-        assertThat(Authz.mayGrant(raj, mixed, HEALTH_PATH, Role.ADMIN, AT))
-                .as("while the actor's own ADMIN still delegates ADMIN out of the same collection")
+        assertThat(Authz.mayGrant(raj, mixed, HEALTH_PATH, Role.DEVELOPER, AT))
+                .as("while the actor's own ADMIN still delegates DEVELOPER out of the same collection")
                 .isTrue();
     }
 

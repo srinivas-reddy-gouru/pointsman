@@ -81,6 +81,12 @@ public class OllamaProvider implements LlmProvider, EmbeddingProvider {
                 .build());
     }
 
+    /** The pre-embeddings shape (existing chat fixtures): chat only. {@link #embed} refuses
+     *  loudly on an adapter built this way rather than dereferencing a null model. */
+    public OllamaProvider(OllamaChatModel chatModel, ProviderExceptionMapper exceptionMapper) {
+        this(chatModel, exceptionMapper, (OllamaEmbeddingModel) null);
+    }
+
     /** The test seam: a prebuilt embedding model (pointed at a stub), the chat model optional. */
     OllamaProvider(OllamaChatModel chatModel, ProviderExceptionMapper exceptionMapper,
                    OllamaEmbeddingModel embeddingModel) {
@@ -94,6 +100,10 @@ public class OllamaProvider implements LlmProvider, EmbeddingProvider {
     @Override
     public EmbeddingsResponse embed(EmbeddingsRequest req) {
         log.debug("embed call model={} inputs={}", req.model(), req.inputs().size());
+        if (embeddingModel == null) {
+            throw new IllegalStateException("OllamaProvider was built without an embedding model "
+                    + "(the chat-only constructor); wire the OllamaApi to embed");
+        }
         try {
             var aiResponse = embeddingModel.call(EmbeddingDtoMapper.springAiRequest(req,
                     OllamaEmbeddingOptions.builder().model(req.model()).build()));
@@ -109,6 +119,14 @@ public class OllamaProvider implements LlmProvider, EmbeddingProvider {
 
     @Override
     public String name() { return "ollama"; }
+
+    /** Text only (8.7): this mapper drops tool calls and image parts and answers in prose. A row
+     *  declaring more is refused at the door and stripped by the reader until the port lands
+     *  (filed in docs/project/process/findings.md, Provider adapters). */
+    @Override
+    public dev.pointsman.gateway.registry.AdapterCapabilities capabilities() {
+        return dev.pointsman.gateway.registry.AdapterCapabilities.textOnly();
+    }
 
     @Override
     public boolean supports(String model) {
@@ -168,10 +186,12 @@ public class OllamaProvider implements LlmProvider, EmbeddingProvider {
     }
 
     private Message toAiMessage(ChatMessage msg) {
+        // A null role takes the default branch (review slice 3): a switch on a null String throws,
+        // the role is not validated at intake, and an unknown role has always read as a user turn.
         return switch (msg.role()) {
-            case "system"    -> new SystemMessage(msg.content());
-            case "assistant" -> new AssistantMessage(msg.content());
-            default          -> new UserMessage(msg.content());
+            case "system"       -> new SystemMessage(msg.content());
+            case "assistant"    -> new AssistantMessage(msg.content());
+            case null, default  -> new UserMessage(msg.content());
         };
     }
 

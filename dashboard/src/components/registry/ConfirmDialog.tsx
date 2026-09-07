@@ -35,7 +35,7 @@ export function ConfirmDialog({
             Cancel
           </Button>
           <Button variant="destructive" onClick={onConfirm} disabled={busy}>
-            {busy ? "Working…" : confirmLabel}
+            {busy ? "Working..." : confirmLabel}
           </Button>
         </div>
       </DialogContent>

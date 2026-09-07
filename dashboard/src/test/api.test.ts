@@ -49,7 +49,7 @@ describe("CSRF echo (rule 1)", () => {
     expect((init.headers as Record<string, string>)["X-XSRF-TOKEN"]).toBe("tok-123");
   });
 
-  it("echoes on DELETE too — every mutating verb, no per-call opt-in", async () => {
+  it("echoes on DELETE too - every mutating verb, no per-call opt-in", async () => {
     document.cookie = "XSRF-TOKEN=tok-del; path=/";
     respond(204);
 
@@ -76,7 +76,7 @@ describe("CSRF echo (rule 1)", () => {
   });
 });
 
-describe("401 handling (rule 2 — the redirect, never the Basic dialog)", () => {
+describe("401 handling (rule 2 - the redirect, never the Basic dialog)", () => {
   it("a 401 on a normal call invokes the unauthorized handler and throws", async () => {
     const redirected = vi.fn();
     setUnauthorizedHandler(redirected);
@@ -86,7 +86,7 @@ describe("401 handling (rule 2 — the redirect, never the Basic dialog)", () =>
     expect(redirected).toHaveBeenCalledOnce();
   });
 
-  it("the response body is CONSUMED by the wrapper — callers never see a raw 401 Response (nothing for a browser dialog to ride on)", async () => {
+  it("the response body is CONSUMED by the wrapper - callers never see a raw 401 Response (nothing for a browser dialog to ride on)", async () => {
     const redirected = vi.fn();
     setUnauthorizedHandler(redirected);
     respond(401);
@@ -96,7 +96,7 @@ describe("401 handling (rule 2 — the redirect, never the Basic dialog)", () =>
     expect((outcome as ApiError).status).toBe(401);
   });
 
-  it("login's 401 does NOT redirect — bad credentials is an expected state", async () => {
+  it("login's 401 does NOT redirect - bad credentials is an expected state", async () => {
     const redirected = vi.fn();
     setUnauthorizedHandler(redirected);
     respond(401, {

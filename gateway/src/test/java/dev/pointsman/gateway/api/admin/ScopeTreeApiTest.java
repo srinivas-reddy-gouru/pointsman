@@ -166,7 +166,7 @@ class ScopeTreeApiTest {
                 Map.of("principal_id", rajId, "role", "ADMIN"), Map.class);
         assertThat(granted.getStatusCode().value()).as("body: %s", granted.getBody()).isEqualTo(201);
 
-        // Raj (ADMIN at root) may grant DOWNWARD, at or below his own strength.
+        // Raj (ADMIN at root) may grant DOWNWARD, strictly below his own strength (review 8.20).
         ResponseEntity<Map> viewer = raj().postForEntity(url("/admin/scopes/" + root + "/grants"),
                 Map.of("principal_id", meeraId, "role", "VIEWER"), Map.class);
         assertThat(viewer.getStatusCode().value()).as("body: %s", viewer.getBody()).isEqualTo(201);
@@ -183,7 +183,7 @@ class ScopeTreeApiTest {
         // AdminException instead. The live demo prints this message verbatim.
         assertThat(escalation.getBody().toString())
                 .as("the delegation refusal must explain itself, not flatten to 'Access denied'")
-                .contains("at or below");
+                .contains("strictly below");   // re-derived 2026-09-05: 8.20 made the rule strictly below
 
         // A duplicate grant is a client conflict (409), not an upstream failure (502): the
         // store's IllegalStateException is translated at the door with its message intact.

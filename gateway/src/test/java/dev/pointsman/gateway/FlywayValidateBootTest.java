@@ -136,9 +136,11 @@ class FlywayValidateBootTest {
                         //     key paid. Named in full - api_key_id on this same row is the INBOUND
                         //     one. Nullable, never backfilled, not an FK: a ledger row keeps
                         //     naming the key that paid after that key is deleted)
-                "45"    // V45 a key's own rows follow the key: limit rules and the allow-list row
+                "45",   // V45 a key's own rows follow the key: limit rules and the allow-list row
                         //     re-homed from an authored deep home to the chain mirror, which is on
                         //     both walked paths by construction (the key door's admission rule)
+                "46",   // V46 EXPLICIT allow_policy is never empty: CHECK on all four tables (review 8.21)
+                "47"    // V47 control_version: the single-row counter behind control.changed (M-1)
         );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.
@@ -312,6 +314,45 @@ class FlywayValidateBootTest {
                 .isInstanceOf(RuntimeException.class);
         assertThat(stored(keyId, "resolution_on_denied"))
                 .as("the refused write left the stored value alone").isEqualTo("substitute");
+    }
+
+    /**
+     * Review finding 8.21, the constraint half. V11 constrained only the enum; a row with
+     * allow_policy EXPLICIT and an empty allowed_models was storable by any writer that skipped the
+     * door, and the tree composed it to the whole catalog. V46 adds CHECK (allow_policy <>
+     * 'EXPLICIT' OR cardinality(allowed_models) > 0) on all four tables. Asserted the way the
+     * vocabulary backstop is: the bad value does not land, the control value does.
+     */
+    @Test
+    void anEmptyExplicitAllowListNeverLandsOnTheMigratedSchema() {
+        Organization org = admin.createOrganization("empty-explicit-org", LimitSpec.NONE);
+        var app = admin.createApp(org.getId(), "empty-explicit-app", LimitSpec.NONE);
+        var user = admin.createUser(null, app.getId(), "empty-explicit@x.com", LimitSpec.NONE);
+        UUID keyId = admin.issueKey(new KeySpec("empty-explicit-key", user.getId(), null, null, null,
+                null, null, KeyKind.SERVICE, null)).key().getId();
+
+        record Target(String table, UUID id) { }
+        for (Target t : java.util.List.of(new Target("organizations", org.getId()),
+                new Target("apps", app.getId()), new Target("users", user.getId()),
+                new Target("api_keys", keyId))) {
+            // control: an explicit list with a member lands
+            jdbc.update("update " + t.table() + " set allow_policy = 'EXPLICIT', allowed_models = ARRAY['m-a'] where id = ?",
+                    t.id());
+            assertThat(jdbc.queryForObject("select cardinality(allowed_models) from " + t.table() + " where id = ?",
+                    Integer.class, t.id())).isEqualTo(1);
+            // the finding: EXPLICIT with nothing named must not land
+            assertThatThrownBy(() -> jdbc.update("update " + t.table()
+                    + " set allow_policy = 'EXPLICIT', allowed_models = ARRAY[]::text[] where id = ?", t.id()))
+                    .as("%s: EXPLICIT with an empty list is refused by the schema", t.table())
+                    .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+            assertThatThrownBy(() -> jdbc.update("update " + t.table()
+                    + " set allow_policy = 'EXPLICIT', allowed_models = NULL where id = ?", t.id()))
+                    .as("%s: EXPLICIT with no list at all is refused by the schema", t.table())
+                    .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+            // and INHERIT with no list is the ordinary shape
+            jdbc.update("update " + t.table() + " set allow_policy = 'INHERIT', allowed_models = NULL where id = ?",
+                    t.id());
+        }
     }
 
     private String stored(UUID keyId, String column) {

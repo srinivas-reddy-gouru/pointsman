@@ -57,8 +57,8 @@ function response(over: Partial<GuardrailHealthResponse>): GuardrailHealthRespon
   return {
     window_hours: 24, bucket_hours: 3,
     scopes: {
-      counts: "cluster-wide — audit-backed rows, exact (sampling-exempt), not sampled",
-      latency: "this-instance — process-local metrics registry",
+      counts: "cluster-wide - audit-backed rows, exact (sampling-exempt), not sampled",
+      latency: "this-instance - process-local metrics registry",
     },
     rules: [], latency: [],
     summary: { rules_enabled: 0, enforce: 0, monitor: 0, external_rules: 0, events_open: 0, events_closed: 0 },
@@ -80,8 +80,8 @@ beforeEach(() => getMock.mockReset());
 
 // ── the derived storm rule — unit, threshold visible ─────────────────────────────────
 
-describe("storm predictor — derived, threshold exported", () => {
-  it("headroom is the budget fraction above p99; null p99 → null, never a fabricated number", () => {
+describe("storm predictor - derived, threshold exported", () => {
+  it("headroom is the budget fraction above p99; null p99 -> null, never a fabricated number", () => {
     expect(headroom(2950, 3000)).toBeCloseTo(1 - 2950 / 3000, 9);
     expect(headroom(null, 3000)).toBeNull();
   });
@@ -97,7 +97,7 @@ describe("storm predictor — derived, threshold exported", () => {
 // ── M-NEVER-SUMMED-RENDER ────────────────────────────────────────────────────────────
 
 describe("M-NEVER-SUMMED-RENDER: open and closed are never one number", () => {
-  it("renders the split in the strip and the card — and the sum appears nowhere", async () => {
+  it("renders the split in the strip and the card - and the sum appears nowhere", async () => {
     // 9 open + 22 closed: the sum (31) must not exist as a rendered figure anywhere
     getMock.mockResolvedValue(response({
       rules: [rule({
@@ -122,7 +122,7 @@ describe("M-NEVER-SUMMED-RENDER: open and closed are never one number", () => {
 // ── M-TWO-EMPTIES-DISTINCT ───────────────────────────────────────────────────────────
 
 describe("M-TWO-EMPTIES-DISTINCT: two silences, neither the EB fallback", () => {
-  it("watched-and-clean: externals configured, zero events → the good silence, headroom visible", async () => {
+  it("watched-and-clean: externals configured, zero events -> the good silence, headroom visible", async () => {
     getMock.mockResolvedValue(response({
       rules: [rule({})],
       latency: [latencyRow({})],
@@ -140,7 +140,7 @@ describe("M-TWO-EMPTIES-DISTINCT: two silences, neither the EB fallback", () => 
     expect(screen.queryByTestId("page-render-error")).toBeNull();
   });
 
-  it("nothing-to-watch: no externals, zero events → the other silence, distinct copy", async () => {
+  it("nothing-to-watch: no externals, zero events -> the other silence, distinct copy", async () => {
     getMock.mockResolvedValue(response({
       rules: [rule({ external: false, name: "blocked-pattern" })],
       summary: { rules_enabled: 1, enforce: 1, monitor: 0, external_rules: 0, events_open: 0, events_closed: 0 },
@@ -221,7 +221,7 @@ describe("degraded cards", () => {
     expect(storm.textContent).toContain(`${Math.round(LOW_HEADROOM_BELOW * 100)}%`);
     expect(storm.textContent).toContain("storm predictor");
     expect(screen.getByTestId("gh-latency-pii").textContent).toContain("this instance only");
-    expect(screen.getByTestId("gh-latency-pii").textContent).toContain("timeout-ms 3000");
+    expect(screen.getByTestId("gh-latency-pii").textContent).toContain("timeout 3.00 s");
   });
 
   it("null percentiles render as 'no calls yet', never a fabricated 0", async () => {

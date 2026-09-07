@@ -81,7 +81,7 @@ export function SendFirstRequest({
               <Label htmlFor="sfr-key">Your API key</Label>
               <Input id="sfr-key" className="font-data" value={pastedKey} type="password"
                 onChange={(e) => setPastedKey(e.target.value)} placeholder="pointsman_..." />
-              <p className="text-xs text-ink-faint">We never stored it — paste the key you saved when you created it.</p>
+              <p className="text-xs text-ink-faint">We never stored it - paste the key you saved when you created it.</p>
             </div>
           )}
 
@@ -109,7 +109,7 @@ export function SendFirstRequest({
             value={prompt} onChange={(e) => setPrompt(e.target.value)} aria-label="Prompt" />
 
           <Button className="mt-3 w-full" disabled={!canSend} onClick={send}>
-            {busy ? "Sending…" : "Send request"}{!busy && <ArrowRight aria-hidden />}
+            {busy ? "Sending..." : "Send request"}{!busy && <ArrowRight aria-hidden />}
           </Button>
         </div>
 
@@ -121,8 +121,8 @@ export function SendFirstRequest({
               "rounded-(--radius-card) border p-4",
               result.ok ? "border-hairline bg-ground" : "border-danger/25 bg-danger/5")}>
               <div className="mb-1.5 font-data text-[11px] uppercase tracking-[0.05em] text-ink-faint">
-                {result.ok ? `${result.servedModel ?? "response"} · ${result.status}`
-                           : `${result.errorType ?? "error"} · ${result.status}`}
+                {result.ok ? `${result.servedModel ?? "response"} | ${result.status}`
+                           : `${result.errorType ?? "error"} | ${result.status}`}
               </div>
               <p className={cn("text-sm leading-relaxed", result.ok ? "text-ink" : "text-danger")}>
                 {result.content}
@@ -130,8 +130,8 @@ export function SendFirstRequest({
               {!result.ok && (
                 <p className="mt-2 text-xs text-ink-soft">
                   {result.status === 403
-                    ? "That's your key's real scope talking — the gateway answered honestly. Adjust the key's allowed models (or pick a different model) and try again."
-                    : "A real answer from the gateway — nothing is mocked here. Fix the cause and send again."}
+                    ? "That's your key's real scope talking - the gateway answered honestly. Adjust the key's allowed models (or pick a different model) and try again."
+                    : "A real answer from the gateway - nothing is mocked here. Fix the cause and send again."}
                 </p>
               )}
             </div>
@@ -156,7 +156,7 @@ export function SendFirstRequest({
                 </ol>
                 {result.ok && !result.usage && (
                   <p className="mt-2 font-data text-[11px] text-ink-faint">
-                    (this provider reported no token usage — no cost to show)
+                    (this provider reported no token usage - no cost to show)
                   </p>
                 )}
               </div>

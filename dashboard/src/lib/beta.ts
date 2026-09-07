@@ -17,6 +17,36 @@ export function betaSd(a: number, b: number): number {
 }
 
 /**
+ * How many recorded outcomes stand behind a Beta(α,β) belief.
+ *
+ * <p>The registry seeds every arm at Beta(1,1) — the flat prior that encodes "no information at
+ * all" — so the evidence is `α + β - 2`, NOT `α + β`. Getting this wrong is the difference between
+ * telling an operator an arm has two outcomes and telling them it has none, and the second is the
+ * one that should stop them trusting the number.
+ */
+export function observations(a: number, b: number): number {
+  return Math.max(0, Math.round(a + b - 2));
+}
+
+/**
+ * Half-width of the roughly-95% credible band around the posterior mean: 2σ.
+ *
+ * <p>This is the number that decides whether a visible gap between two arms is real. Two means far
+ * apart, both with bands wider than the gap, is not a preference — it is two arms nobody has
+ * watched for long enough. Rendering the mean without this is how a bandit surface lies politely.
+ */
+export function betaBand(a: number, b: number): number {
+  return 2 * betaSd(a, b);
+}
+
+/**
+ * Below this many outcomes an arm's band is wide enough to swallow the gap to its neighbours, so
+ * its mean cannot separate it from the field. Not a property of this router — a property of
+ * counting: at 30 outcomes a mean near 0.5 still carries a band of about ±0.18.
+ */
+export const THIN_EVIDENCE_BELOW = 30;
+
+/**
  * Sample the (unnormalized) Beta density on an N-point grid over [0,1], returned with its own max so
  * a caller can scale each curve to its box. Endpoints are clamped off exactly 0/1 so the α<1 / β<1
  * singularities don't blow the curve up.

@@ -43,7 +43,7 @@ export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, onEditL
           <>
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
-                <span className="font-data text-[15px]">{keyRow.key_prefix}…</span>
+                <span className="font-data text-[15px]">{keyRow.key_prefix}...</span>
                 <StatusPill status={keyRow.status} />
               </DialogTitle>
             </DialogHeader>
@@ -59,11 +59,11 @@ export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, onEditL
 
             {/* scalar facts — a compact definition grid */}
             <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-3">
-              <Fact label="RPM" value={keyRow.rate_limit_rpm ?? "—"} />
-              <Fact label="TPM" value={keyRow.rate_limit_tpm != null ? keyRow.rate_limit_tpm.toLocaleString() : "—"} />
+              <Fact label="RPM" value={keyRow.rate_limit_rpm ?? "-"} />
+              <Fact label="TPM" value={keyRow.rate_limit_tpm != null ? keyRow.rate_limit_tpm.toLocaleString() : "-"} />
               <Fact label="Expires" value={keyRow.expires_at ? new Date(keyRow.expires_at).toLocaleDateString() : "never"} />
-              <Fact label="Created" value={keyRow.created_at ? new Date(keyRow.created_at).toLocaleDateString() : "—"} />
-              <Fact label="Key id" value={<span className="font-data text-xs">{keyRow.id.slice(0, 8)}…</span>} />
+              <Fact label="Created" value={keyRow.created_at ? new Date(keyRow.created_at).toLocaleDateString() : "-"} />
+              <Fact label="Key id" value={<span className="font-data text-xs">{keyRow.id.slice(0, 8)}...</span>} />
             </dl>
 
             {/* the allow-list — bounded, scrollable, searchable at scale */}
@@ -80,7 +80,7 @@ export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, onEditL
 
               {allModels ? (
                 <p className="text-[13px] leading-relaxed text-ink-soft">
-                  This key can call <b className="text-ink">any enabled model</b> — no allow-list restricts it.
+                  This key can call <b className="text-ink">any enabled model</b> - no allow-list restricts it.
                 </p>
               ) : (
                 <div>
@@ -88,7 +88,7 @@ export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, onEditL
                     <div className="relative mb-2">
                       <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-[14px] -translate-y-1/2 text-ink-faint" />
                       <Input value={filter} onChange={(e) => setFilter(e.target.value)}
-                        placeholder={`Filter ${models!.length.toLocaleString()} models…`}
+                        placeholder={`Filter ${models!.length.toLocaleString()} models...`}
                         aria-label="Filter models" className="h-8 pl-9 text-xs" />
                     </div>
                   )}
@@ -98,7 +98,7 @@ export function KeyDetail({ keyRow, onClose, onTest, onRotate, onRevoke, onEditL
                       {shown.map((m) => (
                         <span key={m} className="rounded-full border border-hairline bg-ground px-2 py-0.5 font-data text-[11px] text-ink-soft">{m}</span>
                       ))}
-                      {shown.length === 0 && <span className="px-1 text-xs text-ink-faint">No models match “{filter.trim()}”.</span>}
+                      {shown.length === 0 && <span className="px-1 text-xs text-ink-faint">No models match "{filter.trim()}".</span>}
                     </div>
                   </div>
                 </div>

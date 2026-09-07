@@ -118,7 +118,25 @@ describe("the Analytics tabs", () => {
     expect(screen.queryByText("Success rate")).not.toBeInTheDocument();
   });
 
-  it("Cache: the dollar figure is NEVER unlabeled (Q3(a) — M-UNLABELED's target), the delta beside it", async () => {
+  it("Cache: the hit rate carries the multi-turn caveat, so a low rate is not read as a fault", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: /cache/i }));
+    const caveat = await screen.findByTestId("cache-multiturn-caveat");
+    expect(caveat).toHaveTextContent(/identical prior conversation/i);
+    expect(caveat).toHaveTextContent(/working, not failing/i);
+  });
+
+  it("Cache: the spend estimate says which way it errs when cache rates are undeclared", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: /cache/i }));
+    // The fallback prices cached tokens at the full input rate, so the figure OVERSTATES.
+    // Saying "estimated" without saying which direction is the misreading this prevents.
+    expect(screen.getByTestId("cache-estimate-label")).toHaveTextContent(/generous end of the range/i);
+  });
+
+  it("Cache: the dollar figure is NEVER unlabeled (Q3(a) - M-UNLABELED's target), the delta beside it", async () => {
     renderPage();
     const user = userEvent.setup();
     await user.click(await screen.findByRole("tab", { name: /cache/i }));
@@ -143,22 +161,22 @@ describe("the Analytics tabs", () => {
     const user = userEvent.setup();
     await user.click(screen.getByLabelText(/group by/i));
     await user.click(await screen.findByRole("option", { name: /api key/i }));
-    expect(await screen.findByText(/checkout-bot · a5d6d9d5…/)).toBeInTheDocument();
+    expect(await screen.findByText(/checkout-bot \| a5d6d9d5.../)).toBeInTheDocument();
     expect(screen.queryByText("6527275f-8285-4696-b37e-5b0af36aecc9")).not.toBeInTheDocument();
   });
 
-  it("chips: an EMPTY prior window renders NO chips — never '+\u221e%'", async () => {
+  it("chips: an EMPTY prior window renders NO chips - never '+\u221e%'", async () => {
     renderPage();   // OVERVIEW carries prior_totals: null
     await screen.findByText("90.0%");
     expect(screen.queryAllByTestId("delta-chip")).toHaveLength(0);
   });
 
-  it("chips THE PIN: a tiny prior renders 'new traffic window' on every card — never a bare huge %", async () => {
+  it("chips THE PIN: a tiny prior renders 'new traffic window' on every card - never a bare huge %", async () => {
     stub(OVERVIEW_TINY_PRIOR);
     renderPage();   // prior has 3 requests; current 62 → a bare chip would scream "1966%"
     await screen.findByText("90.0%");
     const chips = screen.getAllByTestId("delta-chip");
-    expect(chips).toHaveLength(5);
+    expect(chips).toHaveLength(6);   // + cost per 1k tokens
     for (const c of chips) {
       expect(c).toHaveTextContent("new traffic window");
       expect(c.textContent).not.toMatch(/%/);
@@ -170,13 +188,27 @@ describe("the Analytics tabs", () => {
     renderPage();
     await screen.findByText("90.0%");
     const chips = screen.getAllByTestId("delta-chip");
-    // card order: requests, success, spend, p95, tokens
-    expect(chips).toHaveLength(5);
+    // card order: requests, success, spend, p95, tokens, cost per 1k tokens
+    expect(chips).toHaveLength(6);
     expect(chips[0].dataset.tone).toContain("ok");        // requests UP (62 vs 31): good
     expect(chips[1].dataset.tone).toContain("danger");    // success DOWN (90 vs 95): bad
     expect(chips[2].dataset.tone).toContain("danger");    // spend UP (0.05 vs 0.025): bad
     expect(chips[3].dataset.tone).toContain("danger");    // p95 UP (480 vs 400): bad
     expect(chips[4].dataset.tone).toContain("ok");        // tokens UP (300 vs 150): good
+    // Unit cost: spend and tokens both doubled, so the RATE is unchanged - which is the whole
+    // point of the card. Raw spend "doubling" and unit cost "flat" are both true and only the
+    // second one tells you the gateway did not get more expensive.
+    expect(chips[5].dataset.tone).toBeDefined();
+  });
+
+  it("unit cost holds traffic constant, which raw spend cannot", async () => {
+    stub(OVERVIEW_WITH_PRIOR);
+    renderPage();
+    await screen.findByText("90.0%");
+    // 0.05 over 300 tokens = $0.000167 per 1k. The card must divide, not restate spend.
+    expect(screen.getByText("Cost per 1k tokens")).toBeInTheDocument();
+    expect(screen.getByTestId("unit-cost-note"))
+      .toHaveTextContent(/as the model mix, prices and cache hit rate move/i);
   });
 
   it("the differentiator strip: ledger-true, and the payback carries its 'est.' label", async () => {

@@ -114,7 +114,21 @@ public class IdentityAdminService {
     /** The allow-policy twin of reloadRulesAfterCommit: the shadow reads the policy snapshot,
      *  and a committed allow-list write must swap it - rollback swaps nothing. Null-tolerant
      *  for manually-constructed test slices that predate the snapshot. */
+    /** M-1: the control-plane change seam - bumps the version, reloads all four snapshots locally
+     *  after commit, publishes control.changed. Setter-injected so the hand-built fixtures keep
+     *  compiling; when absent the two hooks below fall back to their pre-M-1 local reload. */
+    private dev.pointsman.gateway.control.ControlPlaneChange controlChange;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setControlChange(dev.pointsman.gateway.control.ControlPlaneChange controlChange) {
+        this.controlChange = controlChange;
+    }
+
     private void reloadPolicyAfterCommit() {
+        if (controlChange != null) {
+            controlChange.changed();   // M-1: every instance, not this one
+            return;
+        }
         if (policySnapshot == null) {
             return;
         }
@@ -132,6 +146,10 @@ public class IdentityAdminService {
     }
 
     private void reloadRulesAfterCommit() {
+        if (controlChange != null) {
+            controlChange.changed();   // M-1: every instance, not this one
+            return;
+        }
         if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
             org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
                     new org.springframework.transaction.support.TransactionSynchronization() {
@@ -753,6 +771,13 @@ public class IdentityAdminService {
         fresh.setSuccessorInheritsAllowlist(old.getSuccessorInheritsAllowlist());
         fresh.setFallbackMode(old.getFallbackMode());
         fresh.setRoutePreference(old.getRoutePreference());
+        // Review finding 8.8: the key's HOME is part of the contract too. Left uncopied, the
+        // @PrePersist derivation filled it with the chain mirror, so a key authored at a deep group
+        // scope re-homed on rotation and everything anchored at that scope (a policy value, a limit
+        // rule) stopped applying to the successor - a widening, live since deep homing shipped,
+        // because rotation and deep homing were never exercised together. A null scope still
+        // derives the mirror exactly as before: copying nothing leaves the default to decide.
+        fresh.setScopeId(old.getScopeId());
         apiKeys.save(fresh);
         copyKeyLimitRules(old, fresh);
         reloadRulesAfterCommit();

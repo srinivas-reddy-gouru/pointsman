@@ -82,6 +82,14 @@ public class AnthropicProvider implements LlmProvider {
     @Override
     public String name() { return "anthropic"; }
 
+    /** Text only (8.7): this mapper drops tool calls and image parts and answers in prose. A row
+     *  declaring more is refused at the door and stripped by the reader until the port lands
+     *  (filed in docs/project/process/findings.md, Provider adapters). */
+    @Override
+    public dev.pointsman.gateway.registry.AdapterCapabilities capabilities() {
+        return dev.pointsman.gateway.registry.AdapterCapabilities.textOnly();
+    }
+
     @Override
     public boolean supports(String model) {
         return model != null && model.toLowerCase().startsWith("claude-");
@@ -137,10 +145,12 @@ public class AnthropicProvider implements LlmProvider {
     }
 
     private Message toAiMessage(ChatMessage msg) {
+        // A null role takes the default branch (review slice 3): a switch on a null String throws,
+        // the role is not validated at intake, and an unknown role has always read as a user turn.
         return switch (msg.role()) {
-            case "system"    -> new SystemMessage(msg.content());
-            case "assistant" -> new AssistantMessage(msg.content());
-            default          -> new UserMessage(msg.content());
+            case "system"       -> new SystemMessage(msg.content());
+            case "assistant"    -> new AssistantMessage(msg.content());
+            case null, default  -> new UserMessage(msg.content());
         };
     }
 

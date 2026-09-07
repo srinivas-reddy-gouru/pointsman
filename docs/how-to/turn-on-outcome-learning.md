@@ -62,11 +62,19 @@ curl -si localhost:8080/v1/chat/completions \
 ```
 X-Served-Provider: deepseek
 X-Decision-Id: 677b7c2d-af1b-4693-a255-d230d5b77fe9
+X-Decision-Receipt: v1.Z3ctZDcKdGVuYW50LTQyOmNvZGUK...
 ```
 
 `X-Decision-Id` appears **only** when the learning router made the choice - it is the receipt
 your application holds so it can report how the answer turned out. If you do not see it, the
 request did not go through a bandit group, and the place to look is the group's `strategy`.
+
+`X-Decision-Receipt` is the same decision, signed. Either value works as `decision_id` below.
+**Send the receipt if you run more than one gateway instance**: the bare id is correlated from
+memory held by the instance that decided, so behind a balancer a rating reaches it one time in N,
+and the rest used to be dropped. The receipt carries what the learner needs, so any instance can
+attribute it. It is signed rather than encrypted, it is only usable by the key that made the
+decision, and it expires with the same fifteen-minute window as the id.
 
 Latency and cost for this response are already on their way to the learner at this point. You
 have participated in learning by doing nothing.

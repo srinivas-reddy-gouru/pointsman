@@ -4,57 +4,13 @@ import { AuthProvider, useAuth } from "@/auth/AuthContext";
 import { NAV_SECTIONS, homePath } from "@/shell/nav";
 import AppShell from "@/shell/AppShell";
 import PlaceholderPage from "@/shell/PlaceholderPage";
+import { PAGES } from "@/routes";
 import Login from "@/pages/Login";
-import Providers from "@/pages/connect/Providers";
-import Models from "@/pages/connect/Models";
-import Keys from "@/pages/connect/Keys";
-import Import from "@/pages/connect/Import";
-import ControlRouting from "@/pages/control/Routing";
-import ControlGuardrails from "@/pages/control/Guardrails";
-import ControlBudgets from "@/pages/control/Budgets";
-import ControlCache from "@/pages/control/Cache";
-import ControlRetention from "@/pages/control/Retention";
-import Requests from "@/pages/observe/Requests";
-import Overview from "@/pages/observe/Overview";
-import Analytics from "@/pages/observe/Analytics";
-import BudgetUsage from "@/pages/observe/BudgetUsage";
-import Learning from "@/pages/observe/Learning";
-import BeliefState from "@/pages/observe/BeliefState";
-import Convergence from "@/pages/observe/Convergence";
-import GuardrailHealth from "@/pages/observe/GuardrailHealth";
-import AdminHierarchyHome from "@/pages/admin/hierarchy/AdminHierarchyHome";
 import OrganizationsRoster from "@/pages/admin/hierarchy/OrganizationsRoster";
 import AppsList from "@/pages/admin/hierarchy/AppsList";
 import UsersList from "@/pages/admin/hierarchy/UsersList";
 import KeysLeaf from "@/pages/admin/hierarchy/KeysLeaf";
-import ScopeTree from "@/pages/admin/hierarchy/ScopeTree";
 
-/** Real pages by path. Exported for the M-NAV-NO-DEAD-ITEMS pin: every nav path must resolve here —
- *  a nav item without a page is a lying control, and the pin makes that structural (the Placeholder
- *  fallback below stays as defense-in-depth, but the pin ensures it never renders for a nav item). */
-export const PAGES: Record<string, React.ComponentType> = {
-  "/connect/providers": Providers,
-  "/connect/models": Models,
-  "/connect/keys": Keys,
-  "/connect/import": Import,
-  "/control/routing": ControlRouting,
-  "/control/guardrails": ControlGuardrails,
-  "/control/budgets": ControlBudgets,
-  "/control/cache": ControlCache,
-  "/control/retention": ControlRetention,
-  "/observe/requests": Requests,
-  "/observe/overview": Overview,
-  "/observe/analytics": Analytics,
-  "/observe/budget-usage": BudgetUsage,
-  "/observe/learning": Learning,
-  "/observe/belief": BeliefState,
-  "/observe/convergence": Convergence,
-  "/observe/guardrail-health": GuardrailHealth,
-  // Slice 1a — /admin-area resolves the role-scoped root; the drill levels are explicit nested
-  // routes (below), outside the NAV loop, so breadcrumbs + deep-linking work.
-  "/admin-area": AdminHierarchyHome,
-  "/admin-area/scopes": ScopeTree,
-};
 
 /**
  * The route tree: /login is the only anonymous route; everything else lives

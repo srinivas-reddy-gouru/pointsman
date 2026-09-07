@@ -82,6 +82,18 @@ public record CapabilityVector(
         features = features == null ? Set.of() : Set.copyOf(features);
     }
 
+    /** This vector without the given features and input modalities (8.7: what the adapter cannot
+     *  honour is stripped from a row's declaration before the gates read it). */
+    public CapabilityVector without(Set<Feature> droppedFeatures, Set<Modality> droppedInput) {
+        java.util.EnumSet<Feature> f = features.isEmpty() ? java.util.EnumSet.noneOf(Feature.class)
+                : java.util.EnumSet.copyOf(features);
+        f.removeAll(droppedFeatures);
+        java.util.EnumSet<Modality> in = input.isEmpty() ? java.util.EnumSet.noneOf(Modality.class)
+                : java.util.EnumSet.copyOf(input);
+        in.removeAll(droppedInput);
+        return new CapabilityVector(in, output, f, maxInput, maxOutput);
+    }
+
     /** THE capability check â the one implementation resolution, CapabilityFilter, and Gate 2 call. */
     public boolean satisfies(Requirements r) {
         // Embeddings are exclusive both ways: an embeddings request needs the claim, and a chat

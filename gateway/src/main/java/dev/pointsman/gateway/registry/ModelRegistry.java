@@ -62,8 +62,18 @@ public class ModelRegistry {
      *  dashboard while every admin write returned 200 and reached nothing. The counter says how
      *  often; the gauge below says whether the LAST reload failed, for as long as that is true. */
     private final io.micrometer.core.instrument.Counter reloadFailures;
+    private final MeterRegistry metrics;
     private final java.util.concurrent.atomic.AtomicInteger reloadStale =
             new java.util.concurrent.atomic.AtomicInteger(0);
+
+    /** 8.7: what each code adapter can honour, asked at build time so a row that already declares
+     *  more is corrected on read. Setter-injected like the other optional collaborators. */
+    private AdapterCapabilityDirectory adapterCapabilities = AdapterCapabilityDirectory.none();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setAdapterCapabilities(AdapterCapabilityDirectory directory) {
+        this.adapterCapabilities = directory;
+    }
 
     /** Arc G: setter-injected like the other optional collaborators, so the pre-pool
      *  constructor stays the one every fixture calls. */
@@ -79,6 +89,7 @@ public class ModelRegistry {
         this.providers = providers;
         this.versions = versions;
         this.seed = seed;
+        this.metrics = metrics;
         // Convergence as a dashboard fact: every instance exports the version it is serving.
         // -1 = yaml seed; -2 = not yet initialised (visible only during boot).
         Gauge.builder("gateway.registry.version", () -> {
@@ -242,6 +253,7 @@ public class ModelRegistry {
                 capabilityDrift.increment();
                 vector = CapabilityVector.NONE;
             }
+            vector = honouredByAdapter(provider, row.getModelId(), vector);
             RegistrySnapshot.ModelEntry entry = new RegistrySnapshot.ModelEntry(
                     provider.getName(), row.getModelId(), row.getInputPer1k(), row.getOutputPer1k(),
                     row.getContextWindow(), row.getMaxOutput(), row.getCapabilities(),
@@ -264,6 +276,49 @@ public class ModelRegistry {
         }
         return new RegistrySnapshot(version, byId, aliasMap, seed.providerFallbacks(),
                 providerEntries);
+    }
+
+    /**
+     * Review finding 8.7, the reader's half. A write-time refusal does nothing for a row that
+     * already declares what its adapter cannot honour, and failing the boot would take a running
+     * gateway down over a configuration that is dishonest rather than dangerous. So the declaration
+     * is STRIPPED here, before the gates read it: they then refuse honestly with no-capable, and the
+     * caller gets a correct refusal rather than a wrong answer. The WARN says what to do; the counter
+     * is on the scrape as {@code gateway_registry_capability_stripped_total}. Gate 1 and Gate 2 are
+     * untouched - they were always honouring the declaration; the defect was upstream of them.
+     */
+    private CapabilityVector honouredByAdapter(RegistryProvider provider, String modelId,
+                                               CapabilityVector vector) {
+        var adapter = adapterCapabilities.forAdapterType(provider.getAdapterType());
+        if (adapter.isEmpty()) {
+            return vector;   // a row-backed or unknown adapter type: the row is believed
+        }
+        var features = adapter.get().undeclarableFeatures(vector);
+        var inputs = adapter.get().undeclarableInputModalities(vector);
+        if (features.isEmpty() && inputs.isEmpty()) {
+            return vector;
+        }
+        java.util.List<String> names = new java.util.ArrayList<>();
+        features.forEach(f -> names.add(f.name().toLowerCase(java.util.Locale.ROOT)));
+        inputs.forEach(m -> names.add(m.name().toLowerCase(java.util.Locale.ROOT)));
+        for (String name : names) {
+            io.micrometer.core.instrument.Counter.builder("gateway.registry.capability_stripped")
+                    .description("capabilities a registry row declared that its code-backed adapter "
+                            + "cannot honour, stripped at build so the gates refuse instead of the "
+                            + "adapter answering in prose (fix the row: remove the declaration, or "
+                            + "serve the model through an openai_compatible provider row)")
+                    .tag("provider", provider.getName())
+                    .tag("capability", name)
+                    .register(metrics)
+                    .increment();
+        }
+        log.warn("model '{}' declares {} but the '{}' adapter does not carry them, so the declaration "
+                + "is IGNORED: requests requiring them are now refused (no capable model) rather than "
+                + "answered in prose. To fix: remove the declaration from the row, or serve the model "
+                + "through an openai_compatible provider row, which carries the full mapping "
+                + "(counted as gateway_registry_capability_stripped_total).",
+                modelId, names, provider.getAdapterType());
+        return vector.without(features, inputs);
     }
 
     /** Every sibling key, grouped by provider. Empty when the repository is absent (a fixture

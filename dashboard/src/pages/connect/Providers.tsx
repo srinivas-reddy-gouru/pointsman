@@ -60,7 +60,7 @@ export default function Providers() {
             <div className="max-w-md px-8 py-16 text-center">
               <h2 className="text-2xl font-semibold tracking-tight text-ink">No providers yet</h2>
               <p className="mt-2 text-sm leading-relaxed text-ink-soft">
-                A provider is an upstream the gateway routes to — OpenAI, Anthropic, or any
+                A provider is an upstream the gateway routes to - OpenAI, Anthropic, or any
                 OpenAI-compatible endpoint. Connect one to start routing.
               </p>
               <Button className="mt-6" onClick={() => setMode("wizard")}>
@@ -107,7 +107,7 @@ export default function Providers() {
                 <ProbeChip status={p.probe_status} probedAt={p.probe_at} />
                 <Button variant="ghost" size="sm" disabled={probe.isPending && probe.variables?.id === p.id}
                   onClick={() => probe.mutate(p)}>
-                  {probe.isPending && probe.variables?.id === p.id ? "Testing…" : "Test"}
+                  {probe.isPending && probe.variables?.id === p.id ? "Testing..." : "Test"}
                 </Button>
               </div>
             </Td>
@@ -123,7 +123,7 @@ export default function Providers() {
                 <Button variant="ghost" size="sm" className="text-danger hover:text-danger"
                   onClick={() => setDeleting(p)}>Delete</Button>
               ) : (
-                <span className="text-xs text-ink-faint" title="Code-backed provider — disable it instead of deleting">
+                <span className="text-xs text-ink-faint" title="Code-backed provider - disable it instead of deleting">
                   built-in
                 </span>
               )}

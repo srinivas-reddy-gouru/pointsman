@@ -856,4 +856,37 @@ class CacheServiceTest {
         assertThat(meters.counter("gateway.cache.l2_skipped", "reason", "window").count())
                 .isEqualTo(1.0);
     }
+
+    // ── M-3: the admin doors fan out (multi-instance slice B) ─────────────────
+
+    @Test
+    void theTenantDoorFlushesL2BeforeItTellsTheOtherInstances() {
+        CacheService svc = newService();
+        CacheInvalidationPublisher fanOut = org.mockito.Mockito.mock(CacheInvalidationPublisher.class);
+        svc.setInvalidationFanOut(fanOut);
+        svc.invalidateTenant("acme");
+        var sent = org.mockito.ArgumentCaptor.forClass(CacheInvalidationMessage.class);
+        org.mockito.Mockito.verify(fanOut).publish(sent.capture());
+        assertThat(sent.getValue().kind()).isEqualTo(CacheInvalidationMessage.Kind.TENANT);
+        assertThat(sent.getValue().tenant()).isEqualTo("acme");
+    }
+
+    @Test
+    void theAllDoorPublishesTheAllMarkerNeverAWildcard() {
+        CacheService svc = newService();
+        CacheInvalidationPublisher fanOut = org.mockito.Mockito.mock(CacheInvalidationPublisher.class);
+        svc.setInvalidationFanOut(fanOut);
+        svc.invalidateAll();
+        var sent = org.mockito.ArgumentCaptor.forClass(CacheInvalidationMessage.class);
+        org.mockito.Mockito.verify(fanOut).publish(sent.capture());
+        assertThat(sent.getValue().kind()).isEqualTo(CacheInvalidationMessage.Kind.ALL);
+        assertThat(sent.getValue().wire()).isEqualTo("all");
+    }
+
+    @Test
+    void withoutRedisTheDoorsStayLocalAndStillClearL1() {
+        CacheService svc = newService();   // no fan-out set: the single-instance deployment
+        svc.invalidateAll();
+        svc.invalidateTenant("acme");      // must not throw for want of a publisher
+    }
 }

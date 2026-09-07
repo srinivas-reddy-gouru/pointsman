@@ -7,6 +7,7 @@ import { UtilizationBar } from "@/components/hierarchy/UtilizationBar";
 import { useAuth } from "@/auth/AuthContext";
 import { cn } from "@/lib/utils";
 import { drillTo, ops, type OpsEntityType, type OpsFilter, type OpsSort, type OpsSpendRow } from "@/lib/ops";
+import { ChevronDown, ChevronRight } from "lucide-react";
 
 /**
  * Observe › Budget usage (Slice 3b) — the flat ops view: spend against effective budget across the estate,
@@ -49,7 +50,7 @@ export default function BudgetUsage() {
     { key: "name", label: SINGULAR[type], render: (r) => <NameCell name={r.name} id={r.entity_id} /> },
     // the Tenant column is redundant for a single-org viewer, and ORG rows ARE the tenant — show it only when it adds info
     ...(isOperator && type !== "ORG"
-      ? [{ key: "tenant", label: "Tenant", render: (r: OpsSpendRow) => <span className="text-[12px] text-ink-soft">{r.org_name ?? "—"}</span> }]
+      ? [{ key: "tenant", label: "Tenant", render: (r: OpsSpendRow) => <span className="text-[12px] text-ink-soft">{r.org_name ?? "-"}</span> }]
       : []),
     { key: "spend", align: "right" as const,
       label: <SortHead active={sort === "spend"} onClick={() => { setSort("spend"); setPage(0); }}>Spend</SortHead>,
@@ -58,20 +59,20 @@ export default function BudgetUsage() {
       label: <SortHead active={sort === "util"} onClick={() => { setSort("util"); setPage(0); }}>Utilization</SortHead>,
       render: (r) => <UtilizationBar spend={r.spend_usd} effective={r.effective_usd} utilization={r.utilization} /> },
     { key: "drill", label: "", align: "right",
-      render: (r) => <span className={cn("text-ink-faint", drillTo(r) ? "opacity-0 group-hover:opacity-100" : "opacity-0")}>›</span> },
+      render: (r) => <span className={cn("text-ink-faint", drillTo(r) ? "opacity-0 group-hover:opacity-100" : "opacity-0")}><ChevronRight aria-hidden className="size-3.5" /></span> },
   ];
 
   return (
     <div className="mx-auto max-w-[1180px]">
       <div className="mb-1 flex items-center gap-1.5 text-[12.5px] text-ink-faint">
-        Observe <span aria-hidden>›</span> <span className="font-medium text-ink">Budget usage</span>
+        Observe <span aria-hidden>/</span> <span className="font-medium text-ink">Budget usage</span>
       </div>
       <div className="mb-5 flex items-start justify-between gap-4">
         <div>
           <h1 className="text-[23px] font-semibold tracking-tight text-ink">Budget usage</h1>
           <p className="mt-1 max-w-[66ch] text-[13.5px] leading-relaxed text-ink-soft">
-            Spend against effective budget across the estate — who’s over, who’s near, who’s top. Edit the
-            limits in <b className="text-ink">Control › Budgets &amp; limits</b>; watch them here.
+            Spend against effective budget across the estate - who's over, who's near, who's top. Edit the
+            limits in <b className="text-ink">Control / Budgets &amp; limits</b>; watch them here.
             {isOperator ? " Cross-tenant for an operator." : " Scoped to your organization."}
           </p>
         </div>
@@ -84,7 +85,7 @@ export default function BudgetUsage() {
         columns={columns}
         rowKey={(r) => r.entity_id}
         onRowClick={(r) => { const to = drillTo(r); if (to) nav(to); }}
-        search={search} onSearch={setSearch} searchPlaceholder="Search by id…"
+        search={search} onSearch={setSearch} searchPlaceholder="Search by id..."
         sort="" onSort={() => {}}
         page={page} onPage={setPage}
         noun={NOUN[type]}
@@ -116,7 +117,7 @@ export default function BudgetUsage() {
             <h3 className="text-lg font-semibold text-ink">No spend data yet</h3>
             <p className="mx-auto mt-1.5 max-w-md text-sm leading-relaxed text-ink-soft">
               The rollup runs every minute. Once the first window is aggregated, {NOUN[type]} with activity
-              will appear here — ranked by utilization.
+              will appear here - ranked by utilization.
             </p>
           </div>
         }
@@ -131,7 +132,7 @@ function SortHead({ active, onClick, children }: { active: boolean; onClick: () 
     <button onClick={onClick} data-active={active}
       className={cn("inline-flex items-center gap-1 uppercase tracking-[0.06em]",
         active ? "text-ink-soft" : "hover:text-ink-soft")}>
-      {children}{active && <span aria-hidden className="text-[10px]">▾</span>}
+      {children}{active && <ChevronDown aria-hidden className="inline size-3" />}
     </button>
   );
 }
@@ -140,11 +141,11 @@ function SortHead({ active, onClick, children }: { active: boolean; onClick: () 
  *  (behind the current wall-clock window). A hollow state until the first run. */
 function FreshnessChip({ asOf, staleWindow, loading }: { asOf: string | null; staleWindow: string | null; loading: boolean }) {
   const win = staleWindow
-    ? ` · window of ${new Date(staleWindow).toLocaleDateString([], { month: "short", day: "numeric" })}`
+    ? ` | window of ${new Date(staleWindow).toLocaleDateString([], { month: "short", day: "numeric" })}`
     : "";
   const label = asOf
     ? "as of " + new Date(asOf).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + win
-    : loading ? "loading…" : "not yet run";
+    : loading ? "loading..." : "not yet run";
   return (
     <span className="inline-flex flex-none items-center gap-1.5 whitespace-nowrap rounded-full border border-hairline bg-surface px-2.5 py-1 text-[12px] text-ink-faint">
       <span aria-hidden className={cn("size-1.5 rounded-full", asOf ? "bg-ok" : "bg-ink-faint")} />

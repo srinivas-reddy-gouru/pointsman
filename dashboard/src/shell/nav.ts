@@ -54,6 +54,9 @@ export const NAV_SECTIONS: NavSection[] = [
       // genuinely the caller's own.
       { label: "Providers", path: "/connect/providers", visible: isGlobalAdmin },
       { label: "Models", path: "/connect/models", visible: isGlobalAdmin },
+      { label: "Model catalog", path: "/connect/catalog" },
+      // A real call needs a key the caller pastes, not a role - so this is not admin-gated either.
+      { label: "Playground", path: "/connect/playground" },
       { label: "API keys", path: "/connect/keys" },
       // C2: the import wizard — both endpoints are ADMIN-gated server-side (D1 cosmetic)
       { label: "Import", path: "/connect/import", visible: isGlobalAdmin },
@@ -69,6 +72,9 @@ export const NAV_SECTIONS: NavSection[] = [
       // ADMIN-only (D1 cosmetic; the server gate is real); the section auto-drops for others.
       // P7-polish note: a TENANT_ADMIN's own-org limits should eventually surface read-only
       // on a page they DO see.
+      // The configuration revamp's home: the pipeline, with the standing probe. Leads the
+      // section so the first thing an operator sees is the journey, not a menu.
+      { label: "Canvas", path: "/control/canvas", visible: isGlobalAdmin },
       { label: "Routing", path: "/control/routing", visible: isGlobalAdmin },
       // P5c: Guardrails is the one Control page a TENANT_ADMIN reaches — the RESTRICT-ONLY tenant
       // panel (own-org). ADMIN gets the global editor at the same path (the page branches by role).
@@ -121,6 +127,15 @@ export const NAV_SECTIONS: NavSection[] = [
       // compatibility surface. ADMIN-visible like the roster (the server gate is real).
       { label: "Scope tree", path: "/admin-area/scopes",
         visible: (me) => me.role === "ADMIN" },
+      // Creating an account is OWNER-at-root on the server (AdminController.createUser), which
+      // today only a global ADMIN holds - so the nav gate matches rather than showing an entry
+      // that would 403 on its first write.
+      { label: "Onboard people", path: "/admin-area/onboard",
+        visible: (me) => me.role === "ADMIN" },
+      // Same gate, same reason: POST /admin/organizations is ADMIN-at-root
+      // (AdminController.createOrganization), so anyone below it would 403 on the first node.
+      { label: "Set up an organization", path: "/admin-area/setup",
+        visible: (me) => me.role === "ADMIN" },
       // "Accounts" and "Audit log" return when their pages land (audit is captured on every mutation —
       // admin_audit_events — and awaits a reader). Dead nav items are lying controls (M-NAV-NO-DEAD-ITEMS).
     ],
@@ -148,4 +163,27 @@ export function visibleSections(me: Me): NavSection[] {
 export function homePath(me: Me): string {
   const first = visibleSections(me)[0];
   return first ? first.pages[0].path : "/observe/overview";
+}
+
+/**
+ * Which nav path is the active one for a given location: the LONGEST nav path that the location
+ * sits under, matched on segment boundaries.
+ *
+ * <p>Why not NavLink's own `isActive`. It matches by prefix, so "/admin-area" lit up for
+ * "/admin-area/scopes" and "/admin-area/onboard" too - two highlighted items at once. Passing
+ * `end` to every item would fix that and break the drill: Organizations lives at "/admin-area" and
+ * MUST stay lit while you are at "/admin-area/orgs/{id}/apps/{id}/users", which is its own subtree
+ * and has no nav entry of its own.
+ *
+ * <p>Longest-match satisfies both. A location under a deeper nav path belongs to that path; a
+ * location under only the shallow one still belongs to the shallow one.
+ */
+export function activeNavPath(pathname: string, paths: string[]): string | null {
+  let best: string | null = null;
+  for (const path of paths) {
+    const under = pathname === path
+      || pathname.startsWith(path.endsWith("/") ? path : path + "/");
+    if (under && (best === null || path.length > best.length)) best = path;
+  }
+  return best;
 }

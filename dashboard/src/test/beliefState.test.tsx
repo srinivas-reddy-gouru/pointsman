@@ -9,7 +9,7 @@
  *    overlapping ones read "still exploring", one arm makes no convergence claim.
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Me } from "@/lib/api";
@@ -62,12 +62,12 @@ beforeEach(() => {
 
 // ── the convergence rule (the unit) ────────────────────────────────────────────────
 
-describe("convergence — derived from the belief, not decoration", () => {
+describe("convergence - derived from the belief, not decoration", () => {
   it("a clear leader over a beaten rival reads 'converged'", () => {
     expect(convergence([{ alpha: 31, beta: 8 }, { alpha: 7, beta: 13 }]).state).toBe("converged");
   });
 
-  it("overlapping, barely-observed arms read 'still exploring' — a big mean gap is NOT enough when both are uncertain", () => {
+  it("overlapping, barely-observed arms read 'still exploring' - a big mean gap is NOT enough when both are uncertain", () => {
     // means .57 vs .43 but only ~7 observations each: the curves still overlap heavily
     expect(convergence([{ alpha: 4, beta: 3 }, { alpha: 3, beta: 4 }]).state).toBe("exploring");
   });
@@ -84,17 +84,17 @@ describe("convergence — derived from the belief, not decoration", () => {
 // ── M-THREE-STATES-DISTINCT ────────────────────────────────────────────────────────
 
 describe("the three states stay distinct", () => {
-  it("bandit OFF renders its own panel — a config truth, not a failed learner", async () => {
+  it("bandit OFF renders its own panel - a config truth, not a failed learner", async () => {
     stateMock.mockResolvedValue(base({ enabled: false, fetched: false, version: null, workloads: [], age_seconds: null }));
     renderPage();
     expect(await screen.findByText(/Bandit routing is switched off/i)).toBeInTheDocument();
-    expect(screen.queryByText(/hasn’t arrived yet/i)).toBeNull();
+    expect(screen.queryByText(/hasn't arrived yet/i)).toBeNull();
   });
 
-  it("enabled but NEVER FETCHED renders the 'learning hasn’t arrived' panel", async () => {
+  it("enabled but NEVER FETCHED renders the 'learning hasn't arrived' panel", async () => {
     stateMock.mockResolvedValue(base({ enabled: true, fetched: false, version: null, workloads: [], age_seconds: null }));
     renderPage();
-    expect(await screen.findByText(/Learning hasn’t arrived yet/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Learning hasn't arrived yet/i)).toBeInTheDocument();
     expect(screen.queryByText(/switched off/i)).toBeNull();
   });
 
@@ -102,7 +102,7 @@ describe("the three states stay distinct", () => {
     stateMock.mockResolvedValue(base({ workloads: [] }));
     renderPage();
     expect(await screen.findByText(/No bandit-routed workloads yet/i)).toBeInTheDocument();
-    expect(screen.queryByText(/hasn’t arrived yet/i)).toBeNull();
+    expect(screen.queryByText(/hasn't arrived yet/i)).toBeNull();
     expect(screen.queryByText(/switched off/i)).toBeNull();
   });
 });
@@ -110,12 +110,49 @@ describe("the three states stay distinct", () => {
 // ── the populated view ─────────────────────────────────────────────────────────────
 
 describe("the populated belief view", () => {
-  it("renders a card per workload with the legend and the current favorite", async () => {
+  it("leads each workload with a sentence that names the favoured model, before any chart", async () => {
+    // The card used to open on a density overlay whose only statement of the leader was a "most
+    // favored" chip in the legend. It now opens on a sentence, which is the thing a reader can act
+    // on without decoding anything - and the sentence is derived from the same alpha and beta the
+    // chart is, so the two cannot disagree.
     stateMock.mockResolvedValue(base({}));
     renderPage();
     expect(await screen.findByText("code")).toBeInTheDocument();
-    expect(screen.getByText("current favorite")).toBeInTheDocument();
-    expect(screen.getByText("claude-sonnet-4-6")).toBeInTheDocument();
+    const reading = screen.getByTestId("reading-code");
+    expect(reading.textContent).toContain("claude-sonnet-4-6");
+    expect(reading.textContent).toMatch(/settled on/i);
+    // and never the verdict Ruling E forbids
+    expect(reading.textContent).not.toMatch(/\bbest\b/i);
+  });
+
+  it("shows the scores with their margins by default, and the distributions only on request", async () => {
+    // Progressive disclosure, not simplification: an interval is the form a non-statistical reader
+    // has already been trained on by polls and trial results, so it leads; the Beta densities say
+    // something the interval cannot (the SHAPE of a belief) and stay one click away.
+    stateMock.mockResolvedValue(base({}));
+    renderPage();
+    expect(await screen.findByTestId("scoreline-row-claude-sonnet-4-6")).toBeInTheDocument();
+    expect(screen.queryByText("most favored")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("toggle-curves-code"));
+    expect(screen.getByText("most favored")).toBeInTheDocument();
+    expect(screen.queryByTestId("scoreline-row-claude-sonnet-4-6")).not.toBeInTheDocument();
+  });
+
+  it("teaches where the numbers come from with a demonstration, marked as not the reader's data", async () => {
+    // "How is this graph generated" was the question asked of this page, and it is not answerable
+    // in prose: the answer is two counters going up. The panel is interactive so the reader can
+    // watch that happen, and labelled twice so a screenshot of it can never pass for live traffic.
+    stateMock.mockResolvedValue(base({}));
+    renderPage();
+    const demo = await screen.findByTestId("how-it-learns");
+    expect(demo.textContent).toContain("a demonstration, not your traffic");
+    expect(screen.getByTestId("demo-count").textContent).toContain("0 calls sent");
+
+    fireEvent.click(screen.getByTestId("demo-step-25"));
+    expect(screen.getByTestId("demo-count").textContent).toContain("25 calls sent");
+    // 25 calls is deliberately not enough to separate models 10 points apart - the demo's lesson
+    expect(screen.getByTestId("demo-narration").textContent).toMatch(/too early|cannot tell/i);
   });
 
   it("states the snapshot ceiling rather than inventing a trajectory chart", async () => {
@@ -189,7 +226,12 @@ describe("warm-start disclosure", () => {
       }],
     }));
     renderPage();
-    expect(await screen.findByText("seeded 10")).toBeInTheDocument();
+    // The legend moved behind the curves toggle when the teaching-copy work made plain scores the
+    // default view, so the badge is reached rather than immediate. The claim is unchanged: an arm
+    // warm-started from offline data says so, and an untouched arm stays silent.
+    await screen.findByTestId("toggle-curves-mmlu");
+    fireEvent.click(screen.getByTestId("toggle-curves-mmlu"));
+    expect(screen.getByText("seeded 10")).toBeInTheDocument();
     expect(screen.queryByText("seeded 0")).not.toBeInTheDocument();
   });
 });

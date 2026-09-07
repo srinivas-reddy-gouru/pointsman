@@ -18,9 +18,13 @@ const MEMBER: Me = { accountId: "c", username: "m", role: "VIEWER", orgId: "o1",
 const connect = NAV_SECTIONS.find((s) => s.key === "connect")!;
 const labels = (me: Me) => visiblePages(connect, me).map((p) => p.label);
 
-describe("D1 — registry nav items are ADMIN-only", () => {
+describe("D1 - registry nav items are ADMIN-only", () => {
   it("ADMIN sees Providers, Models, and API keys", () => {
-    expect(labels(ADMIN)).toEqual(["Providers", "Models", "API keys", "Import"]);
+    // Model catalog is the consumer-facing view and is NOT admin-gated, unlike the two
+    // registry editors above it - a member who cannot configure a model still needs to
+    // find one.
+    expect(labels(ADMIN)).toEqual(
+      ["Providers", "Models", "Model catalog", "Playground", "API keys", "Import"]);
   });
 
   it("a TENANT_ADMIN does NOT see Providers/Models but DOES see API keys", () => {
@@ -41,6 +45,7 @@ describe("D1 — registry nav items are ADMIN-only", () => {
     // visibleSections trims pages but keeps Connect because API keys survives
     const connectForMember = visibleSections(MEMBER).find((s) => s.key === "connect");
     expect(connectForMember).toBeTruthy();
-    expect(connectForMember!.pages.map((p) => p.label)).toEqual(["API keys"]);
+    expect(connectForMember!.pages.map((p) => p.label))
+      .toEqual(["Model catalog", "Playground", "API keys"]);
   });
 });

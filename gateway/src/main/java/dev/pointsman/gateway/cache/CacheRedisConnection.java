@@ -37,12 +37,53 @@ public class CacheRedisConnection implements AutoCloseable {
 
     private volatile StatefulRedisConnection<String, byte[]> connection;
 
+    /** The one-time cold-path budget. See {@link #runBootstrap}. */
+    private final Duration bootstrapTimeout;
+
     public CacheRedisConnection(RedisClient client, Duration opTimeout,
                                 String maxMemory, String maxMemoryPolicy) {
+        this(client, opTimeout, maxMemory, maxMemoryPolicy, Duration.ofSeconds(5));
+    }
+
+    public CacheRedisConnection(RedisClient client, Duration opTimeout,
+                                String maxMemory, String maxMemoryPolicy, Duration bootstrapTimeout) {
         this.client = client;
         this.opTimeout = opTimeout;
         this.maxMemory = maxMemory;
         this.maxMemoryPolicy = maxMemoryPolicy;
+        this.bootstrapTimeout = bootstrapTimeout;
+    }
+
+    /**
+     * Run a ONE-TIME cold-path command under its own budget instead of the request-path one.
+     *
+     * <p>The request-path budget ({@code pointsman.cache.l2.op-timeout-ms}, 50ms) is right for what
+     * it is for: a lookup that must not delay a request, and an uncached read roughly doubles the
+     * control plane's measured overhead, so it stays exactly where it is. It is the wrong number
+     * for a one-time index creation on a JIT-cold JVM, and using it there produced a warning
+     * claiming Redis was unreachable when Redis was fine - twice on an idle host, which ruled out
+     * load. Boot work gets seconds; request work keeps its milliseconds.
+     *
+     * <p>Synchronized with {@link #connectOnce} and the timeout restored in a finally, so the
+     * widened window cannot outlive the bootstrap call. Nothing serves traffic while this runs:
+     * the callers are bean construction, which completes before the web server accepts a request.
+     */
+    /** The cold-path budget, for a message that has to name it. */
+    public Duration bootstrapTimeout() {
+        return bootstrapTimeout;
+    }
+
+    public synchronized <T> T runBootstrap(java.util.function.Function<RedisCommands<String, byte[]>, T> work) {
+        StatefulRedisConnection<String, byte[]> conn = connection;
+        if (conn == null) {
+            conn = connectOnce();
+        }
+        conn.setTimeout(bootstrapTimeout);
+        try {
+            return work.apply(conn.sync());
+        } finally {
+            conn.setTimeout(opTimeout);   // back to the request-path budget, always
+        }
     }
 
     /** The shared sync command interface; connects on first use. Throws while Redis is down. */
@@ -60,8 +101,13 @@ public class CacheRedisConnection implements AutoCloseable {
         }
         StatefulRedisConnection<String, byte[]> conn =
                 client.connect(RedisCodec.of(StringCodec.UTF8, ByteArrayCodec.INSTANCE));
-        conn.setTimeout(opTimeout);              // no L2 op may ever wait past the budget
+        // The eviction CONFIG SET pair is cold-path work too - the SECOND caller that was sharing
+        // the request-path budget, and it would have failed the same way for the same reason. It
+        // runs under the bootstrap budget and the request budget is applied after, so every op
+        // after this line is back on 50ms.
+        conn.setTimeout(bootstrapTimeout);
         applyEvictionConfig(conn);
+        conn.setTimeout(opTimeout);              // no L2 op may ever wait past the budget
         connection = conn;
         log.info("Cache Redis connected (Lettuce, command timeout {}ms)", opTimeout.toMillis());
         return conn;

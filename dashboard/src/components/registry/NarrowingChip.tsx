@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { cn } from "@/lib/utils";
+import { ChevronRight } from "lucide-react";
+import { formatNarrowing } from "@/lib/narrowing";
 
 /**
  * N-2b — the successor-narrowing annotation, bound to the `warnings` wire N-2a exposes (one
@@ -19,36 +21,6 @@ import { cn } from "@/lib/utils";
  * kind tag for the panel, and FALLS BACK TO THE VERBATIM STRING for anything it doesn't recognize —
  * a new warning shape added server-side renders raw rather than disappearing.
  */
-
-export type NarrowingKind = "modality" | "feature" | "window" | "other";
-
-export interface FormattedNarrowing {
-  /** Short display text (e.g. "image (input)", "max output 8192 → 4096"); verbatim on fallback. */
-  text: string;
-  kind: NarrowingKind;
-}
-
-const INPUT_MODALITY = /^successor lacks input modality '(.+)'$/;
-const OUTPUT_MODALITY = /^successor lacks output modality '(.+)'$/;
-const FEATURE = /^successor lacks feature '(.+)'$/;
-const STREAMING_LOST = /^streaming lost \(successor declares no_streaming\)$/;
-const WINDOW_NARROWED = /^(max_input|max_output) narrowed: (\d+) → (\d+)$/;
-const WINDOW_DROPPED = /^(max_input|max_output) guarantee dropped \(was (\d+)\)$/;
-
-export function formatNarrowing(warning: string): FormattedNarrowing {
-  let m = warning.match(INPUT_MODALITY);
-  if (m) return { text: `${m[1]} (input)`, kind: "modality" };
-  m = warning.match(OUTPUT_MODALITY);
-  if (m) return { text: `${m[1]} (output)`, kind: "modality" };
-  m = warning.match(FEATURE);
-  if (m) return { text: m[1].replace(/_/g, " "), kind: "feature" };
-  if (STREAMING_LOST.test(warning)) return { text: "streaming", kind: "feature" };
-  m = warning.match(WINDOW_NARROWED);
-  if (m) return { text: `${m[1].replace("_", " ")} narrowed: ${m[2]} → ${m[3]}`, kind: "window" };
-  m = warning.match(WINDOW_DROPPED);
-  if (m) return { text: `${m[1].replace("_", " ")} guarantee dropped (was ${m[2]})`, kind: "window" };
-  return { text: warning, kind: "other" };   // never drop information — verbatim fallback
-}
 
 const INLINE_CAP = 3;
 
@@ -70,7 +42,7 @@ export function NarrowingChip({ warnings, open, onToggle, capped = true }: {
       <span className="font-medium">successor narrows: {shown.join(", ")}</span>
       {extra > 0 && <span className="opacity-80">+{extra} more</span>}
       {onToggle && (
-        <span aria-hidden className={cn("text-[10px] transition-transform", open && "rotate-90")}>▸</span>
+        <ChevronRight aria-hidden className={cn("size-3 transition-transform", open && "rotate-90")} />
       )}
     </>
   );
@@ -97,7 +69,7 @@ export function NarrowingPanel({ warnings, successor }: { warnings: string[]; su
       <div>
         {rows.map((r, i) => (
           <div key={i} className="flex items-baseline gap-2 py-0.5 text-[12.5px] text-ink">
-            <span aria-hidden className="text-[#8a5300]">•</span>
+            <span aria-hidden className="text-[#8a5300]">-</span>
             <span>{r.text}</span>
             <span className="ml-auto whitespace-nowrap text-[10.5px] text-ink-faint">{r.kind}</span>
           </div>
@@ -105,7 +77,7 @@ export function NarrowingPanel({ warnings, successor }: { warnings: string[]; su
       </div>
       <p className="mt-2 text-[11px] leading-relaxed text-ink-faint">
         Derived from the capability delta at the edge. The write that set this successor{" "}
-        <em>succeeded</em> — this is a standing property of the registry, not a rejection.
+        <em>succeeded</em> - this is a standing property of the registry, not a rejection.
       </p>
     </div>
   );

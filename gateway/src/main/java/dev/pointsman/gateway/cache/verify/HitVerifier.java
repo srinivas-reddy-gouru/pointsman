@@ -34,4 +34,13 @@ public interface HitVerifier {
     default boolean requiresQueryText() {
         return false;
     }
+
+    /**
+     * Short stable name for disclosure surfaces (the admin pair-probe reports which verifier judged
+     * the pair). The shipped verifiers use their config-selector values ({@code none} / {@code
+     * lexical}); anything else defaults to {@code custom} rather than leaking a class name.
+     */
+    default String id() {
+        return "custom";
+    }
 }

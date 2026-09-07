@@ -43,6 +43,7 @@ public class GuardrailTenantSettings {
      * apply one team's tightening to the whole organisation.
      */
     private final AtomicReference<Map<UUID, Map<String, Override>>> byScope = new AtomicReference<>(Map.of());
+    private final Object reloadLock = new Object();
 
     private final GuardrailTenantSettingRepository repo;
 
@@ -63,21 +64,23 @@ public class GuardrailTenantSettings {
     /** One DB read → one atomic swap. Called at boot and after each committed tenant write. */
     @Transactional(readOnly = true)
     public void reload() {
-        Map<UUID, Map<String, Override>> fresh = new LinkedHashMap<>();
-        Map<UUID, Map<String, Override>> freshByScope = new LinkedHashMap<>();
-        for (GuardrailTenantSetting row : repo.findAll()) {
-            Override override = new Override(row.isEnabled(),
-                    GuardrailMode.parse(row.getMode()), row.getParams());
-            // the org map answers "the org's OWN override" - a group row must never shadow it
-            if (row.isTenantRow()) {
-                fresh.computeIfAbsent(row.getOrgId(), k -> new LinkedHashMap<>())
-                     .put(row.getRuleKey(), override);
+        synchronized (reloadLock) {   // serialized: a stale read never overtakes a fresh one (slice B)
+            Map<UUID, Map<String, Override>> fresh = new LinkedHashMap<>();
+            Map<UUID, Map<String, Override>> freshByScope = new LinkedHashMap<>();
+            for (GuardrailTenantSetting row : repo.findAll()) {
+                Override override = new Override(row.isEnabled(),
+                        GuardrailMode.parse(row.getMode()), row.getParams());
+                // the org map answers "the org's OWN override" - a group row must never shadow it
+                if (row.isTenantRow()) {
+                    fresh.computeIfAbsent(row.getOrgId(), k -> new LinkedHashMap<>())
+                         .put(row.getRuleKey(), override);
+                }
+                freshByScope.computeIfAbsent(row.getScopeId(), k -> new LinkedHashMap<>())
+                        .put(row.getRuleKey(), override);
             }
-            freshByScope.computeIfAbsent(row.getScopeId(), k -> new LinkedHashMap<>())
-                    .put(row.getRuleKey(), override);
+            snapshot.set(deepImmutable(fresh));
+            byScope.set(deepImmutable(freshByScope));
         }
-        snapshot.set(deepImmutable(fresh));
-        byScope.set(deepImmutable(freshByScope));
     }
 
     private static Map<UUID, Map<String, Override>> deepImmutable(Map<UUID, Map<String, Override>> in) {

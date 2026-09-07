@@ -193,6 +193,23 @@ public class GatewayTracing {
     }
 
     /**
+     * Rebuilds a trace context from ids that travelled off this process - the decision envelope's
+     * need (M-2): a rating correlated on a DIFFERENT instance still parents its reward span to the
+     * originating request's trace, because the envelope carried the ids. Null when tracing is off
+     * or the ids are absent, which is the same "untraced" the capture returns.
+     */
+    public TraceContext contextFrom(String traceId, String spanId, boolean sampled) {
+        if (tracer == null || traceId == null || spanId == null) {
+            return null;
+        }
+        try {
+            return tracer.traceContextBuilder().traceId(traceId).spanId(spanId).sampled(sampled).build();
+        } catch (RuntimeException unusable) {
+            return null;   // a tracer that cannot rebuild is an untraced reward, never a failed one
+        }
+    }
+
+    /**
      * Emits a span parented to a PREVIOUSLY captured context — the reward span's mechanism: the
      * context is captured on the request thread at enqueue time, the span is created on the
      * dispatch thread at delivery time, and it lands in the originating request's trace. No-op

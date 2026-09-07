@@ -22,7 +22,7 @@ export function CredentialChip({
     <Badge variant="ok" data-testid="credential-chip-ok">env set</Badge>
   ) : (
     <Badge variant="warn" data-testid="credential-chip-missing">
-      env missing — <span className="font-data">{credentialRef}</span>
+      env missing - <span className="font-data">{credentialRef}</span>
     </Badge>
   );
 }

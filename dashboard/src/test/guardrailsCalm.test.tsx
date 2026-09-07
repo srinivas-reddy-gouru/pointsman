@@ -131,7 +131,7 @@ describe("M-STATE-AGE (ruling A): no state-age claim, ever", () => {
     expect(document.body.textContent).not.toMatch(/monitoring for/i);
   });
 
-  it("zero flags in window → 'no flags yet in this window', never a fabricated date", async () => {
+  it("zero flags in window -> 'no flags yet in this window', never a fabricated date", async () => {
     healthMock.mockResolvedValue(health([healthRule({ name: "prompt-injection-heuristic", order: 220 })]));
     renderPage();
     const user = userEvent.setup();
@@ -157,13 +157,13 @@ describe("M-ATTRIBUTION (ruling B): attribution as data, judgment stays the oper
 });
 
 describe("M-EXACT-FOOTER: conditional exactness, keyed off the wire", () => {
-  it("exact:true → the exact wording", async () => {
+  it("exact:true -> the exact wording", async () => {
     renderPage();
     const footer = await screen.findByTestId("exactness-footer");
     expect(footer).toHaveTextContent(/exact \(audit-backed\)/i);
   });
 
-  it("exact:false → estimates wording naming the rate; 'exact' absent", async () => {
+  it("exact:false -> estimates wording naming the rate; 'exact' absent", async () => {
     healthMock.mockResolvedValue(health([MONITOR_HEALTH], { audit_sample_rate: 0.25, exact: false }));
     renderPage();
     const footer = await screen.findByTestId("exactness-footer");
@@ -187,7 +187,7 @@ describe("M-SERVER-TEACH: the GUARDS map is dead", () => {
 });
 
 describe("M-CHAIN-OFF-LOUD: the master kill switch cannot be silent", () => {
-  it("chain disabled → the banner renders: nothing below is running", async () => {
+  it("chain disabled -> the banner renders: nothing below is running", async () => {
     effectiveMock.mockResolvedValue({
       ...EFFECTIVE,
       guardrails: [
@@ -202,7 +202,7 @@ describe("M-CHAIN-OFF-LOUD: the master kill switch cannot be silent", () => {
     expect(banner).toHaveTextContent(/set in gateway config/i);
   });
 
-  it("chain enabled → the banner's copy is absent everywhere (silence = normal, the N-2b rule)", async () => {
+  it("chain enabled -> the banner's copy is absent everywhere (silence = normal, the N-2b rule)", async () => {
     renderPage();
     await screen.findByTestId("section-enf");
     expect(screen.queryByTestId("chain-off-banner")).toBeNull();
@@ -214,6 +214,6 @@ describe("the monitoring row's figure", () => {
   it("monitoring rows show flags (input+output of ONE action; the split lives in the detail)", async () => {
     renderPage();
     const mon = await screen.findByTestId("section-mon");
-    expect(within(mon).getAllByTestId("rule-row")[0]).toHaveTextContent("34 flags · 7d");
+    expect(within(mon).getAllByTestId("rule-row")[0]).toHaveTextContent("34 flags | 7d");
   });
 });

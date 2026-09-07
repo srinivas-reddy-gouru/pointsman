@@ -177,6 +177,28 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
             return servedProviderCredential;
         }
 
+        /** Whether a provider's stream was actually subscribed for this request. */
+        private volatile boolean providerStreamStarted;
+
+        /**
+         * Records that this request got as far as subscribing to a provider's stream - the moment
+         * after which the vendor may have begun generating, and been paid for it.
+         *
+         * <p>The reconcile needs this to tell two empty streams apart. A stream that ends with
+         * nothing accumulated is either a request that never reached a provider (an exhausted
+         * ladder, an eliminated arm) or one where the provider was generating and the gateway
+         * could not observe it (a client that went away, a stream that broke before its first
+         * chunk was surfaced). The first must be refunded and the second must not, and the
+         * signal type alone cannot separate them: both arrive as ON_ERROR.
+         */
+        public void providerStreamStarted() {
+            this.providerStreamStarted = true;
+        }
+
+        public boolean didStartProviderStream() {
+            return providerStreamStarted;
+        }
+
         /** Records the conversation key for this request (null when unidentifiable). */
         public void conversationKey(String key) {
             this.conversationKey = key;

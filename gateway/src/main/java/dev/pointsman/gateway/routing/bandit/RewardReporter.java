@@ -94,6 +94,10 @@ public class RewardReporter implements SmartLifecycle {
 
     private final ArrayBlockingQueue<PendingReward> queue;
     private final Cache<String, CorrelationMemo> recentDecisions;
+    /** M-2: verifies a rating that arrived at an instance which did not make the decision.
+     *  Setter-injected (the M-1 door precedent) so the six hand-built fixtures stay untouched;
+     *  absent means memo-only correlation, which is exactly the pre-M-2 behaviour. */
+    private volatile DecisionEnvelopeSeal envelopeSeal;
     private final Retry retry;
     private final long drainTimeoutMs;
 
@@ -288,17 +292,46 @@ public class RewardReporter implements SmartLifecycle {
                 null, true, tracing.captureContext()));
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setEnvelopeSeal(DecisionEnvelopeSeal envelopeSeal) {
+        this.envelopeSeal = envelopeSeal;
+    }
+
+    /** The envelope for a decision this instance just made, for the caller to send back with a
+     *  rating (M-2). Empty when there is no owner, no pepper, or no bandit decision. */
+    public java.util.Optional<String> sealDecision(RoutingOutcome outcome, java.util.UUID ownerKeyId) {
+        DecisionEnvelopeSeal seal = envelopeSeal;
+        if (seal == null || outcome == null || outcome.decisionId() == null) {
+            return java.util.Optional.empty();
+        }
+        io.micrometer.tracing.TraceContext trace = tracing.captureContext();
+        return seal.seal(new DecisionEnvelope(outcome.decisionId(), outcome.samplingKey(),
+                outcome.armId(), outcome.provenance(),
+                trace == null ? null : trace.traceId(), trace == null ? null : trace.spanId(),
+                trace != null && Boolean.TRUE.equals(trace.sampled()),
+                System.currentTimeMillis()), ownerKeyId);
+    }
+
     /**
-     * Correlates late feedback to a remembered decision and enqueues a self-describing quality
-     * reward. Returns false (and counts) when the decision id is unknown or expired.
+     * Correlates late feedback and enqueues a self-describing quality reward. Returns false (and
+     * counts) when the rating cannot be attributed.
+     *
+     * <p><b>Two routes, and which wins (M-2).</b> The local memo is consulted FIRST and wins
+     * whenever it hits: it is this instance's own record of what it decided, written at decision
+     * time, and it holds the live {@code TraceContext} object rather than ids that must be rebuilt.
+     * The envelope is the fallback for the N-1 instances that did not decide - which, behind a
+     * round-robin balancer, is where a rating lands with probability (N-1)/N. The two cannot
+     * disagree: both are copies of the same facts taken at the same moment. The decision id read
+     * off an unverified envelope is used ONLY to look in the memo, whose own ownership check is
+     * authoritative, so a forged payload naming a real decision gains nothing.
      */
-    public boolean reportFeedback(String decisionId, double score, java.util.UUID submitterKeyId) {
+    public boolean reportFeedback(String submitted, double score, java.util.UUID submitterKeyId) {
+        String decisionId = DecisionEnvelope.looksLikeEnvelope(submitted)
+                ? DecisionEnvelope.unverifiedDecisionId(submitted).orElse(submitted)
+                : submitted;
         CorrelationMemo memo = recentDecisions.getIfPresent(decisionId);
         if (memo == null) {
-            uncorrelatedFeedback.increment();
-            log.debug("[feedback] uncorrelated decisionId={} (unknown or older than the memory TTL)",
-                    decisionId);
-            return false;
+            return correlateByEnvelope(submitted, decisionId, score, submitterKeyId);
         }
         // NEW-1: only the KEY that made the decision may reward it. An anonymous decision (null owner) and
         // an anonymous submitter (null key) NEVER influence learning — an anon caller has no stable identity
@@ -315,6 +348,39 @@ public class RewardReporter implements SmartLifecycle {
                 memo.armId(), memo.provenance(), 0L, null, null, null, score, null, false,
                 memo.traceContext()));   // the ORIGINATING request's trace, not the feedback call's
         return true;
+    }
+
+    /** The memo missed: another instance decided this. Verify what the rating carried (M-2). */
+    private boolean correlateByEnvelope(String submitted, String decisionId, double score,
+                                        java.util.UUID submitterKeyId) {
+        DecisionEnvelopeSeal seal = envelopeSeal;
+        DecisionEnvelopeSeal.Opened opened = seal == null
+                ? new DecisionEnvelopeSeal.Opened(DecisionEnvelopeSeal.Verdict.NOT_AN_ENVELOPE, null)
+                : seal.open(submitted, submitterKeyId);
+        switch (opened.verdict()) {
+            case OK -> {
+                DecisionEnvelope envelope = opened.envelope();
+                SamplingKey key = SamplingKey.parse(envelope.samplingKey());
+                offer(new PendingReward(envelope.decisionId(), key.tenant(), key.taskType(),
+                        key.composition(), envelope.armId(), envelope.provenance(), 0L, null, null,
+                        null, score, null, false,
+                        tracing.contextFrom(envelope.traceId(), envelope.spanId(), envelope.sampled())));
+                return true;
+            }
+            case BAD_SIGNATURE -> {
+                // Cannot prove the submitter made this decision: the NEW-1 refusal, by signature.
+                unauthorizedFeedback.increment();
+                log.debug("[feedback] rejected decisionId={}: envelope does not verify for the submitting key",
+                        decisionId);
+                return false;
+            }
+            default -> {
+                // Unknown id, an expired envelope, or a malformed one: nothing to attribute.
+                uncorrelatedFeedback.increment();
+                log.debug("[feedback] uncorrelated decisionId={} ({})", decisionId, opened.verdict());
+                return false;
+            }
+        }
     }
 
     private void offer(PendingReward reward) {

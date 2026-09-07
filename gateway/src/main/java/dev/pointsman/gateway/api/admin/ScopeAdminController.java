@@ -256,8 +256,9 @@ public class ScopeAdminController {
         // itself). A delegation refusal is a teaching surface - the words must reach the wire.
         if (!Authz.mayGrant(actor.principal(), actor.grants(), targetPath, role, Instant.now())) {
             throw new AdminException(HttpStatus.FORBIDDEN, "permission_error",
-                    "Access denied: you may grant only a role at or below "
-                    + "your own strongest role at this scope, and only at a scope on your own path");
+                    "Access denied: you may grant only a role strictly below your own strongest "
+                    + "role at this scope (an OWNER may grant any role), and only at a scope on your "
+                    + "own path");
         }
         UUID grantId;
         try {
@@ -275,7 +276,7 @@ public class ScopeAdminController {
                 row.expiresAt(), row.grantedBy(), row.createdAt());
     }
 
-    /** Revocation is delegation too: you may revoke exactly what you could have granted. */
+    /** Revocation is delegation too: you may revoke what you could grant - or what you granted (8.20). */
     @DeleteMapping("/grants/{grantId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void revoke(@PathVariable UUID grantId) {
@@ -284,9 +285,11 @@ public class ScopeAdminController {
         ScopePath path = store.loadPath(row.scopeId())
                 .orElseThrow(() -> AdminException.notFound("the grant's scope no longer exists"));
         Actor actor = requireActor();
-        if (!Authz.mayGrant(actor.principal(), actor.grants(), path, row.role(), Instant.now())) {
+        if (!Authz.mayRevoke(actor.principal(), actor.grants(), path, row.role(), row.grantedBy(),
+                Instant.now())) {
             throw new AdminException(HttpStatus.FORBIDDEN, "permission_error",
-                    "Access denied: revoking a role requires the same standing as granting it");
+                    "Access denied: revoking a role requires the standing to grant it, unless you "
+                    + "granted it yourself");
         }
         store.revokeGrant(grantId, Instant.now());
         auditor.record("grant.revoke", "SCOPE", row.scopeId(),
@@ -490,7 +493,7 @@ public class ScopeAdminController {
         }
         auditor.record("policy.create", "SCOPE", id, java.util.Map.of(
                 "key", key.wireName(), "subject_kind", subjectKind.wireName()));
-        policySnapshot.reload();   // the shadow reads the snapshot; a committed write swaps it
+        policyChanged();   // the shadow reads the snapshot; a committed write swaps it - on every instance (M-1)
         return PolicyResponse.from(store.findPolicyValue(created).orElseThrow());
     }
 
@@ -511,10 +514,27 @@ public class ScopeAdminController {
         store.deletePolicyValue(policyId);
         auditor.record("policy.delete", "SCOPE", id, java.util.Map.of(
                 "policy_id", policyId.toString(), "key", row.policy().key().wireName()));
-        policySnapshot.reload();
+        policyChanged();
     }
 
     // -- the policy preview ----------------------------------------------------------------
+
+    /** M-1: the control-plane change seam; the store's methods commit on their own, so this runs
+     *  with no transaction active and settles immediately. Null in hand-built fixtures. */
+    private dev.pointsman.gateway.control.ControlPlaneChange controlChange;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setControlChange(dev.pointsman.gateway.control.ControlPlaneChange controlChange) {
+        this.controlChange = controlChange;
+    }
+
+    private void policyChanged() {
+        if (controlChange != null) {
+            controlChange.changed();
+        } else {
+            policySnapshot.reload();
+        }
+    }
 
     public record PolicyPreviewLevel(@JsonProperty("scope_id") UUID scopeId, String name,
                                      String kind,

@@ -29,13 +29,13 @@ export default function ControlBudgets() {
         <h1 className="text-2xl font-semibold tracking-tight text-ink">Budgets &amp; limits</h1>
         <p className="mt-1 max-w-2xl text-sm text-ink-soft">
           Three layers: engine-wide ceilings (gateway config), per-organization limits
-          (editable here — they're database truth), and per-key limits
+          (editable here - they're database truth), and per-key limits
           (on <Link to="/connect/keys" className="font-medium text-primary-deep hover:underline">API keys</Link>).
           A request must clear all three.
         </p>
       </header>
 
-      <ConfigCard title="Organization limits — the editable layer">
+      <ConfigCard title="Organization limits - the editable layer">
         {!orgList.data ? <div className="h-16" aria-busy="true" /> : (
           <RegistryTable head={
             <><Th>Organization</Th><Th className="text-right">RPM</Th><Th className="text-right">TPM</Th>
@@ -60,7 +60,7 @@ export default function ControlBudgets() {
         )}
       </ConfigCard>
 
-      <ConfigCard title="Engine globals — gateway config" entries={q.data.budgets} />
+      <ConfigCard title="Engine globals - gateway config" entries={q.data.budgets} />
 
       {editing && (
         <LimitsEditor level="org" id={editing.id} name={editing.name}

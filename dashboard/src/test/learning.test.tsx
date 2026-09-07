@@ -37,7 +37,10 @@ function decision(over: Partial<Decision>): Decision {
     decision_id: "d-1", ts: "2026-07-18T14:32:07Z", tenant: "org-a", task_type: "code",
     strategy: "bandit", provenance: "posterior", action: "claude-sonnet-4-6",
     served_arm: null, candidates: null, candidate_count: 3, propensity: null,
-    posteriors: [{ arm: "claude-sonnet-4-6", a: 28, b: 7 }, { arm: "gpt-4o", a: 6, b: 11 }],
+    // The shape DecisionLogger.logBandit actually writes: an object keyed by arm id, whose values
+    // are ThompsonSampling.Beta records. The old fixture used an array the server never sends,
+    // which is why this suite stayed green through the crash - see posteriors.test.tsx.
+    posteriors: { "claude-sonnet-4-6": { alpha: 28, beta: 7 }, "gpt-4o": { alpha: 6, beta: 11 } },
     params_version: 412, reward: 0.81, latency_ms: 900, cost_usd: 0.01, feedback_score: null,
     reward_at: "2026-07-18T14:33:00Z", reward_components: { latency: 0.9, cost: 0.4 },
     weights: { latency: 0.3, cost: 0.2 }, ...over,
@@ -63,10 +66,10 @@ beforeEach(() => {
 
 // ── M-REWARD-PENDING-NOT-ZERO (the unit) ──────────────────────────────────────────
 
-describe("RewardCell — pending is never zero", () => {
-  it("a null reward renders '—' + pending, never a 0", () => {
+describe("RewardCell - pending is never zero", () => {
+  it("a null reward renders '-' + pending, never a 0", () => {
     render(<RewardCell reward={null} settled={false} />);
-    expect(screen.getByText("—")).toBeInTheDocument();
+    expect(screen.getByText("-")).toBeInTheDocument();
     expect(screen.getByText("pending")).toBeInTheDocument();
     expect(screen.queryByText("0.00")).toBeNull();
   });

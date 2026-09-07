@@ -71,7 +71,7 @@ export function ValueView({ value }: { value: unknown }) {
         {entries.map(([k, v]) => (
           <span key={k} className="text-xs">
             <span className="text-ink-faint">{k}: </span>
-            {v == null ? "—" : typeof v === "object" ? JSON.stringify(v) : String(v)}
+            {v == null ? "-" : typeof v === "object" ? JSON.stringify(v) : String(v)}
           </span>
         ))}
       </span>

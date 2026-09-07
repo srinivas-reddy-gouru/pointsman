@@ -1,13 +1,16 @@
 import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   Area, AreaChart, CartesianGrid, Line, LineChart, ReferenceArea, ResponsiveContainer, XAxis, YAxis,
 } from "recharts";
-import { AlertTriangle, CircleDot, Hourglass, Info } from "lucide-react";
+import { AlertTriangle, CircleDot, CircleSlash, Hourglass, Info } from "lucide-react";
 import { Banner } from "@/components/observe/banners";
+import { ReadingGuide, Term } from "@/components/observe/ReadingGuide";
 import { ChartBoundary } from "@/components/ErrorBoundary";
 import { useAuth } from "@/auth/AuthContext";
 import { cn } from "@/lib/utils";
+import { plainSpread, spreadInWords, type PlainReading } from "@/lib/plainLearning";
 import {
   convergence, isSettling, shareConvergence, shareEntropy,
   CONVERGED_BELOW, NARROWING_DROP, SETTLING_ABOVE,
@@ -57,15 +60,22 @@ export default function Convergence() {
   return (
     <div className="mx-auto max-w-[860px]">
       <div className="mb-1 flex items-center gap-1.5 text-[12.5px] text-ink-faint">
-        Observe <span aria-hidden>›</span> <span className="font-medium text-ink">Convergence</span>
+        Observe <span aria-hidden>/</span> <span className="font-medium text-ink">Convergence</span>
       </div>
       <div className="mb-1 flex items-baseline gap-2.5 flex-wrap">
         <h1 className="text-[23px] font-semibold tracking-tight text-ink">Convergence</h1>
         <span className="font-data text-[12px] text-ink-faint">GET /admin/ops/convergence</span>
       </div>
-      <p className="mb-3 max-w-[68ch] text-[13.5px] leading-relaxed text-ink-soft">
-        How routing evolves per workload — which arm the router increasingly favors, and how the
-        outcomes score along the way.
+      <p className="mb-3 max-w-[68ch] text-[15px] font-medium leading-relaxed text-ink">
+        Whether the router is making up its mind, and how long that took.
+      </p>
+      <p className="mb-3 max-w-[68ch] text-[13px] leading-relaxed text-ink-soft">
+        <Link to="/observe/belief" className="text-primary underline-offset-2 hover:underline">Belief
+        state</Link> shows what the router thinks right now. This is the same story over time: at
+        the start it splits the work fairly evenly because it has no reason to prefer anything, and
+        as the scores separate it sends more and more to one model. That narrowing is what
+        "converging" means here - it is a description of where traffic went, not a claim that the
+        router picked the right model.
         {isOperator ? " Cross-tenant for an operator." : " Scoped to your organization."}
       </p>
 
@@ -93,14 +103,51 @@ export default function Convergence() {
         <Disclosures sampleRate={data.disclosures.sample_rate} dropped={data.disclosures.dropped_total} />
       )}
 
+      <ReadingGuide summary="The words on this page, in plain terms">
+        <Term label="Share of traffic">
+          is the top chart: what fraction of this workload's calls each model served in each bucket.
+          One colour widening until it fills the chart is what learning looks like here. It is a
+          record of where the work went, not a scorecard.
+        </Term>
+        <Term label="How spread out">
+          compresses that chart to one phrase so two workloads can be compared at a glance. Split
+          evenly means the router has no preference yet; almost entirely on one model means it has
+          settled. Watch the phrase change between the start of the window and the end - that
+          movement is the whole point of the page.
+        </Term>
+        <Term label="Average score">
+          is the second chart: how the calls each model served actually scored, between 0 and 1.
+          Only calls whose outcome has come back are counted, which is why this chart can lag the
+          one above it.
+        </Term>
+        <Term label="The shaded tail">
+          marks recent buckets where most of the outcomes have not come back yet. Those averages
+          rest on a handful of finished calls, so they are drawn dashed and they will move. Reading
+          a trend into the dashed part is reading noise.
+        </Term>
+        <Term label="Explore, exploit, cold start">
+          in the last chart are the three reasons a call went where it did. Exploit took the model
+          the router currently favours. Explore deliberately tried another one anyway. Cold start
+          had nothing to go on yet. A healthy router never drops explore to zero - that trickle is
+          how it would notice a model that has quietly got worse.
+        </Term>
+        <Term label="If you want the number behind the phrase">
+          the spread is normalised Shannon entropy over the per-model share:
+          <span className="font-data"> H = −Σ pᵢ log pᵢ / log k</span> for k models, so it lands on
+          [0,1] whatever the model count and two workloads with different numbers of models stay
+          comparable. 1.0 is the even split; 0 is all traffic on one model. It is shown beside the
+          phrase on every card.
+        </Term>
+      </ReadingGuide>
+
       {/* the no-regret framing — an observation, never a verdict (Ruling E) */}
       <div className="mb-3 flex items-start gap-2.5 rounded-(--radius-control) bg-surface px-3.5 py-3 text-[12.5px] leading-relaxed text-ink-soft">
         <Info aria-hidden className="mt-0.5 size-4 flex-none opacity-70" />
         <p>
-          Convergence here is <em>share-shift</em> — the router routing an arm more and more for a
+          Convergence here is <em>share-shift</em> - the router routing an arm more and more for a
           workload. That is an observation, not a verdict: it says which arm the router increasingly
           favors, not which arm is objectively best. No regret is shown, because that would need a
-          counterfactual this data doesn’t hold.
+          counterfactual this data doesn't hold.
         </p>
       </div>
 
@@ -129,12 +176,14 @@ interface Workload {
   entropyLast: number;
   finalShare: Record<string, number>;
   state: ShareConvergence;
+  /** The card's plain-language reading, derived from the same numbers the chip and charts use. */
+  reading: PlainReading;
 }
 
 function groupWorkloads(items: ConvergenceBucket[]): Workload[] {
   const byTask = new Map<string, ConvergenceBucket[]>();
   for (const it of items) {
-    const key = it.task_type ?? "—";
+    const key = it.task_type ?? "-";
     (byTask.get(key) ?? byTask.set(key, []).get(key)!).push(it);
   }
 
@@ -187,10 +236,19 @@ function groupWorkloads(items: ConvergenceBucket[]): Workload[] {
     const lastShares = buckets.length ? sharesAt(buckets.length - 1) : [];
     const finalShare = Object.fromEntries(arms.map((a, i) => [a, lastShares[i] ?? 0]));
 
+    const state = shareConvergence(entropyFirst, entropyLast);
+    const topArm = arms.length
+      ? [...arms].sort((x, y) => (finalShare[y] ?? 0) - (finalShare[x] ?? 0))[0]
+      : null;
+
     return {
       taskType, arms, buckets, shareRows, rewardRows, settlingFrom,
-      entropyFirst, entropyLast, finalShare,
-      state: shareConvergence(entropyFirst, entropyLast),
+      entropyFirst, entropyLast, finalShare, state,
+      reading: plainSpread({
+        entropyFirst, entropyLast, state, topArm,
+        topShare: topArm ? (finalShare[topArm] ?? 0) : 0,
+        arms: arms.length,
+      }),
     };
   }).sort((a, b) => a.taskType.localeCompare(b.taskType));
 }
@@ -208,13 +266,26 @@ function WorkloadCard({ w, granularity }: { w: Workload; granularity: "hour" | "
       <header className="mb-1 flex items-start justify-between gap-3">
         <span className="text-[14px] font-medium text-ink">{w.taskType}</span>
         <span className={cn("inline-flex flex-none items-center rounded-md px-2 py-0.5 text-[11.5px] font-medium", chip.cls)}
-          title={`share entropy ${w.entropyFirst.toFixed(2)} → ${w.entropyLast.toFixed(2)} · converged below ${CONVERGED_BELOW}, narrowing on a fall ≥ ${NARROWING_DROP}`}>
+          title={`traffic spread ${w.entropyFirst.toFixed(2)} then ${w.entropyLast.toFixed(2)}; converged below ${CONVERGED_BELOW}, narrowing on a fall ≥ ${NARROWING_DROP}`}>
           {chip.label}
         </span>
       </header>
 
+      {/*
+        Same argument as the belief card: the claim a reader can act on comes before the picture
+        they would otherwise have to decode, and it is derived from the same entropy the chip is,
+        so the two cannot disagree. Ruling E again - "favours" and "sends", never "chose correctly".
+      */}
+      <div className="mb-2.5" data-testid={`spread-reading-${w.taskType}`}>
+        <p className="text-[13.5px] font-medium leading-snug text-ink">{w.reading.headline}</p>
+        <p className="mt-0.5 max-w-[78ch] text-[12.5px] leading-relaxed text-ink-soft">{w.reading.because}</p>
+        {w.reading.caution && (
+          <p className="mt-1 max-w-[78ch] text-[12.5px] leading-relaxed text-ink-faint">{w.reading.caution}</p>
+        )}
+      </div>
+
       <div className="mb-0.5 text-[11px] tracking-[0.02em] text-ink-faint">
-        share of traffic over time — convergence reads as one band widening
+        share of traffic over time - one colour widening is the router making up its mind
       </div>
       <ChartBoundary height={170}>
       <ResponsiveContainer width="100%" height={170}>
@@ -240,12 +311,16 @@ function WorkloadCard({ w, granularity }: { w: Workload; granularity: "hour" | "
           </span>
         ))}
       </div>
-      <div className="mt-1 text-[11px] text-ink-faint">
-        share entropy {w.entropyFirst.toFixed(2)} → {w.entropyLast.toFixed(2)} (1.0 = evenly split, 0 = one arm)
+      <div className="mt-1 text-[11px] text-ink-faint" data-testid={`spread-${w.taskType}`}>
+        started {spreadInWords(w.entropyFirst)}, now {spreadInWords(w.entropyLast)}
+        {" "}<span className="font-data" title={"Normalised share entropy: 1.0 is an even split across "
+          + "the models, 0 is all traffic on one. The phrase beside it is the same number in words."}>
+          ({w.entropyFirst.toFixed(2)} then {w.entropyLast.toFixed(2)})
+        </span>
       </div>
 
       <div className="mt-3.5 mb-0.5 text-[11px] tracking-[0.02em] text-ink-faint">
-        mean reward per arm — settled decisions only
+        average score per model - only calls whose outcome has come back
       </div>
       <ChartBoundary height={130}>
       <ResponsiveContainer width="100%" height={130}>
@@ -273,11 +348,12 @@ function WorkloadCard({ w, granularity }: { w: Workload; granularity: "hour" | "
       </ChartBoundary>
       {hasSettlingTail && (
         <div className="mt-1 flex items-start gap-1.5 text-[11px] leading-relaxed text-ink-faint">
-          <span aria-hidden>┊</span>
+          <span aria-hidden>|</span>
           <span>
-            shaded tail = recent buckets still settling: more than {Math.round(SETTLING_ABOVE * 100)}%
-            of rewards are pending (<span className="font-data">reward_at IS NULL</span>), so those
-            means sit on a small denominator and are drawn dashed, never as if final
+            The shaded part is not settled yet: more than {Math.round(SETTLING_ABOVE * 100)}% of
+            those calls have not been scored back (<span className="font-data">reward_at IS NULL</span>),
+            so the averages there rest on a small number of finished calls. They are drawn dashed
+            because they will move - never read a trend off them.
           </span>
         </div>
       )}
@@ -323,9 +399,9 @@ function MixCard({ items, granularity }: { items: ConvergenceBucket[]; granulari
       </ResponsiveContainer>
       </ChartBoundary>
       <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[12px]">
-        <LegendSwatch color={MIX_COLOR.exploit} label="exploit (posterior)" />
-        <LegendSwatch color={MIX_COLOR.explore} label="explore (exploration floor)" />
-        <LegendSwatch color={MIX_COLOR.cold_start} label="cold-start (uniform prior)" />
+        <LegendSwatch color={MIX_COLOR.exploit} label="exploit - took the model it currently favours" />
+        <LegendSwatch color={MIX_COLOR.explore} label="explore - tried another one anyway" />
+        <LegendSwatch color={MIX_COLOR.cold_start} label="cold start - nothing to go on yet" />
       </div>
     </section>
   );
@@ -347,7 +423,7 @@ function Disclosures({ sampleRate, dropped }: { sampleRate: number; dropped: num
     <div className="mb-3 flex flex-wrap gap-2">
       {sampled && (
         <Banner tone="warn" icon={<CircleDot className="size-3.5" />}>
-          {Math.round(sampleRate * 100)}% sample · shares and counts are estimates
+          {Math.round(sampleRate * 100)}% sample | shares and counts are estimates
         </Banner>
       )}
       {dropped > 0 && (
@@ -366,12 +442,12 @@ function Disclosures({ sampleRate, dropped }: { sampleRate: number; dropped: num
 function EmptyState({ isOperator }: { isOperator: boolean }) {
   return (
     <div className="rounded-(--radius-card) border border-hairline bg-surface px-6 py-16 text-center">
-      <div aria-hidden className="text-[22px] text-ink-faint">∅</div>
+      <CircleSlash aria-hidden className="mx-auto size-5 text-ink-faint" />
       <h3 className="mt-2 text-lg font-semibold text-ink">Nothing to converge on yet</h3>
       <p className="mx-auto mt-1.5 max-w-md text-[13px] leading-relaxed text-ink-soft">
         {isOperator
-          ? "No bandit-routed decisions have been logged, so there is nothing to chart. This view covers learning-routed traffic — switch a route to a bandit strategy to populate it."
-          : "Your traffic uses a static strategy, so there are no bandit-routed decisions to chart. This view covers learning-routed traffic — switch a route to a bandit strategy to populate it."}
+          ? "No bandit-routed decisions have been logged, so there is nothing to chart. This view covers learning-routed traffic - switch a route to a bandit strategy to populate it."
+          : "Your traffic uses a static strategy, so there are no bandit-routed decisions to chart. This view covers learning-routed traffic - switch a route to a bandit strategy to populate it."}
       </p>
     </div>
   );

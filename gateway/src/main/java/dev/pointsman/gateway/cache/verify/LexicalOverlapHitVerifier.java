@@ -40,6 +40,11 @@ public class LexicalOverlapHitVerifier implements HitVerifier {
     }
 
     @Override
+    public String id() {
+        return "lexical";
+    }
+
+    @Override
     public boolean accept(ContentPart queryPart, VectorIndex.VectorHit hit) {
         if (!(queryPart instanceof ContentPart.TextPart(String text))) {
             return true; // non-text part: nothing to compare lexically, defer to the embedder

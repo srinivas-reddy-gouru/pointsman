@@ -8,6 +8,7 @@ import {
 } from "@/lib/importer";
 import { cn } from "@/lib/utils";
 import { NarrowingChip } from "@/components/registry/NarrowingChip";
+import { AlertTriangle, Check, Pencil, Plus, X } from "lucide-react";
 
 /**
  * Connect › Import — the wizard over C1's proven pipeline (the approved reference:
@@ -65,7 +66,7 @@ export default function Import() {
       setStep(2);
     } catch (e) {
       // a parse-level 400: the server's own message IS the malformed-YAML experience
-      setStepOneError(e instanceof ImportParseError ? e.message : "Import check failed — try again.");
+      setStepOneError(e instanceof ImportParseError ? e.message : "Import check failed - try again.");
     } finally {
       setBusy(false);
     }
@@ -86,7 +87,7 @@ export default function Import() {
         setStep(2);
       }
     } catch (e) {
-      setStepOneError(e instanceof ImportParseError ? e.message : "Apply failed — try again.");
+      setStepOneError(e instanceof ImportParseError ? e.message : "Apply failed - try again.");
       setStep(1);
     } finally {
       setBusy(false);
@@ -107,8 +108,8 @@ export default function Import() {
         <div className="flex items-end justify-between pb-2 pt-9">
           <div>
             <h1 className="text-[26px] font-semibold tracking-[-0.02em] text-ink">Import</h1>
-            <p className="mt-1 text-[13.5px] text-ink-soft">
-              A whole registry from one file — reviewed line by line before anything applies.
+            <p className="mt-1 max-w-[62ch] text-[13.5px] text-ink-soft">
+              Providers and models from one file - reviewed line by line before anything applies.
             </p>
           </div>
           <div className="flex gap-2.5">
@@ -202,7 +203,7 @@ function Rail({ step }: { step: Step }) {
                   ? { background: "linear-gradient(135deg, var(--color-primary), var(--color-aurora-violet))",
                       boxShadow: "0 4px 14px -4px rgb(53 101 240 / .55)" }
                   : undefined}>
-                {done ? "✓" : node.n}
+                {done ? <Check aria-hidden className="size-3.5" /> : node.n}
               </span>
               {node.label}
             </span>
@@ -223,10 +224,10 @@ function StepProvide({ raw, setRaw, error, busy, onFile, onCheck, fileRef }: {
   return (
     <div className="rounded-[14px] border border-hairline bg-white/70 p-6 shadow-(--shadow-card) backdrop-blur-lg">
       <div className="flex items-center justify-between">
-        <p className="text-sm text-ink-soft">
-          Upload a config file or paste it below — JSON or YAML, the API's own shapes.
+        <p className="max-w-[58ch] text-sm text-ink-soft">
+          Upload a config file or paste it below - JSON or YAML, the API's own shapes.
         </p>
-        <GlassButton onClick={() => fileRef.current?.click()}>Choose file…</GlassButton>
+        <GlassButton onClick={() => fileRef.current?.click()}>Choose file...</GlassButton>
         <input ref={fileRef} type="file" accept=".json,.yaml,.yml,.txt" className="hidden"
           data-testid="import-file"
           onChange={async (e) => {
@@ -234,11 +235,39 @@ function StepProvide({ raw, setRaw, error, busy, onFile, onCheck, fileRef }: {
             if (f) onFile(f.name, await f.text());
           }} />
       </div>
+      <ul data-testid="import-scope" className="mt-3 space-y-1 text-[12px] leading-relaxed text-ink-soft">
+        <li>
+          <b className="font-medium text-ink">Covers providers and models</b> - the registry the
+          router picks from. Two top-level keys, <code className="font-data">providers</code> and{" "}
+          <code className="font-data">models</code>.
+        </li>
+        <li>
+          <b className="font-medium text-ink">Does not cover organizations, apps, users or API
+          keys.</b> Those are created under Admin and Connect, one at a time; there is no bulk
+          import for them.
+        </li>
+        <li>
+          <b className="font-medium text-ink">Never deletes.</b> An import creates and updates. A
+          row absent from your file is left exactly as it is, so this file is not a desired-state
+          declaration and pruning is always a deliberate act elsewhere.
+        </li>
+        <li>
+          <b className="font-medium text-ink">All or nothing.</b> One error entry and the whole
+          import applies nothing - you get the plan back to fix, with the registry untouched.
+        </li>
+        <li>
+          <b className="font-medium text-ink">Secrets are references, never values.</b>{" "}
+          <code className="font-data">credential_ref: env:YOUR_VAR</code>. An export redacts header
+          values for the same reason, so an exported file that carried one cannot be re-imported
+          without re-entering it.
+        </li>
+      </ul>
+
       <textarea
         value={raw}
         onChange={(e) => setRaw(e.target.value)}
         spellCheck={false}
-        placeholder={"providers:\n  - name: openai\n    adapter_type: openai\n    enabled: true\nmodels:\n  - provider_name: openai\n    model_id: gpt-4o\n    …"}
+        placeholder={"providers:\n  - name: openai\n    adapter_type: openai\n    enabled: true\nmodels:\n  - provider_name: openai\n    model_id: gpt-4o\n    ..."}
         className="mt-4 h-64 w-full resize-y rounded-(--radius-control) border border-hairline bg-ground p-3 font-data text-xs leading-relaxed text-ink outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
         aria-label="Config file content" />
       {error && (
@@ -250,7 +279,7 @@ function StepProvide({ raw, setRaw, error, busy, onFile, onCheck, fileRef }: {
         <button onClick={onCheck} disabled={busy || raw.trim() === ""}
           className="rounded-[11px] px-5 py-2 text-sm font-semibold text-white disabled:opacity-60"
           style={{ background: "linear-gradient(135deg, var(--color-primary), var(--color-aurora-violet))" }}>
-          {busy ? "Checking…" : "Check file"}
+          {busy ? "Checking..." : "Check file"}
         </button>
       </div>
     </div>
@@ -272,7 +301,7 @@ function StepReview({ plan, source, busy, onChangeFile, onRecheck, onApply }: {
     <>
       {/* source summary */}
       <div className="mb-5 flex items-center gap-2.5 rounded-xl border border-hairline bg-white/70 px-4 py-2.5 text-[13px] text-ink-soft shadow-(--shadow-card) backdrop-blur-lg">
-        <b className="font-medium text-ink">{source.name}</b> · {source.entries} entries · {source.format}
+        <b className="font-medium text-ink">{source.name}</b> | {source.entries} entries | {source.format}
         <button onClick={onChangeFile} className="ml-auto text-[12.5px] font-medium text-primary-deep">
           Change file
         </button>
@@ -290,7 +319,7 @@ function StepReview({ plan, source, busy, onChangeFile, onRecheck, onApply }: {
         </div>
         {/* the no-delete truth line — where a decK-trained eye parks */}
         <p data-testid="no-delete-line" className="mt-2 text-[12.5px] text-ink-soft">
-          Imports create and update — they never delete. Remove models from the Models page.
+          Imports create and update - they never delete. Remove models from the Models page.
         </p>
       </div>
 
@@ -304,12 +333,12 @@ function StepReview({ plan, source, busy, onChangeFile, onRecheck, onApply }: {
         <span className="text-[12.5px] text-ink-soft">
           {plan.errors > 0 ? (
             <><b className="font-semibold text-[#c4373d]">{plan.errors} error{plan.errors === 1 ? "" : "s"}</b>
-              {" "}— imports apply all-or-nothing; fix the file and re-check.</>
+              {" "}- imports apply all-or-nothing; fix the file and re-check.</>
           ) : changes === 0 ? (
-            <>Everything matches — nothing to apply.</>
+            <>Everything matches - nothing to apply.</>
           ) : (
             <><b className="font-medium text-ink">{changes} change{changes === 1 ? "" : "s"} ready</b>
-              {" "}— {plan.creates} create · {plan.updates} update</>
+              {" "}- {plan.creates} create | {plan.updates} update</>
           )}
         </span>
         <span className="flex-1" />
@@ -317,8 +346,8 @@ function StepReview({ plan, source, busy, onChangeFile, onRecheck, onApply }: {
             when none do (silence is the all-clear, same rule as the row chip). */}
         {narrowing > 0 && (
           <span data-testid="narrowing-gate" className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8a5300]">
-            <span aria-hidden>⚠</span>
-            {narrowing} {narrowing === 1 ? "entry narrows" : "entries narrow"} capability — review before applying
+            <AlertTriangle aria-hidden className="size-3.5" />
+            {narrowing} {narrowing === 1 ? "entry narrows" : "entries narrow"} capability - review before applying
           </span>
         )}
         <span data-testid="nothing-changed-line" className="text-xs text-ink-faint">
@@ -333,7 +362,7 @@ function StepReview({ plan, source, busy, onChangeFile, onRecheck, onApply }: {
               ? "linear-gradient(135deg, #8ea8f7, #b9a4f2)"
               : "linear-gradient(135deg, var(--color-primary), var(--color-aurora-violet))",
           }}>
-          {busy ? "Applying…" : `Apply ${changes} change${changes === 1 ? "" : "s"}`}
+          {busy ? "Applying..." : `Apply ${changes} change${changes === 1 ? "" : "s"}`}
         </button>
       </div>
     </>
@@ -395,7 +424,7 @@ function PlanRow({ entry }: { entry: PlanEntry }) {
             <div key={field}>
               <div className="border-b border-hairline bg-surface px-3 py-1.5 text-[10.5px] tracking-[0.05em] text-ink-faint">{field}</div>
               <div className="flex gap-2.5 bg-[#fff5f5] px-3 py-[5px] text-[#a3383d]">
-                <span className="w-2.5 flex-none text-[#d4696d]">−</span>{field}: {fmt(change.from)}
+                <span className="w-2.5 flex-none text-[#d4696d]">-</span>{field}: {fmt(change.from)}
               </div>
               <div className="flex gap-2.5 bg-[#f0fbf7] px-3 py-[5px] text-[#0b7a5c]">
                 <span className="w-2.5 flex-none text-[#2bb890]">+</span>{field}: {fmt(change.to)}
@@ -411,7 +440,7 @@ function PlanRow({ entry }: { entry: PlanEntry }) {
           <div className="bg-danger/10 px-3.5 py-2 font-medium text-[#c4373d]">{entry.message}</div>
           {entry.suggestion && (
             <div className="border-t border-[#f6e7cf] bg-[#fffdf7] px-3.5 py-2 text-ink-soft">
-              <span className="font-semibold text-[#b57717]">→ fix: </span>{entry.suggestion}
+              <span className="font-semibold text-[#b57717]">-&gt; fix: </span>{entry.suggestion}
             </div>
           )}
         </div>
@@ -424,14 +453,14 @@ function Chip({ action, fieldCount }: { action: PlanEntry["action"]; fieldCount:
   const shape = "inline-flex items-center gap-1 justify-self-end rounded-full px-3 py-1 text-[11.5px] font-semibold";
   switch (action) {
     case "CREATE":
-      return <span className={cn(shape, "bg-ok/10 text-[#0c8a67] shadow-[0_2px_10px_-4px_rgb(23_179_137/.5)]")}>✚ create</span>;
+      return <span className={cn(shape, "bg-ok/10 text-[#0c8a67] shadow-[0_2px_10px_-4px_rgb(23_179_137/.5)]")}><Plus aria-hidden className="inline size-3" /> create</span>;
     case "UPDATE":
       return <span className={cn(shape, "bg-primary-wash text-primary-deep shadow-[0_2px_10px_-4px_rgb(53_101_240/.5)]")}>
-        ✎ update{fieldCount > 0 && ` · ${fieldCount} field${fieldCount === 1 ? "" : "s"}`}</span>;
+        <Pencil aria-hidden className="inline size-3" /> update{fieldCount > 0 && ` | ${fieldCount} field${fieldCount === 1 ? "" : "s"}`}</span>;
     case "UNCHANGED":
-      return <span className={cn(shape, "bg-surface font-medium text-ink-faint")}>＝ unchanged</span>;
+      return <span className={cn(shape, "bg-surface font-medium text-ink-faint")}>= unchanged</span>;
     case "ERROR":
-      return <span className={cn(shape, "bg-danger/10 text-[#c4373d] shadow-[0_2px_10px_-4px_rgb(229_72_77/.5)]")}>✖ error</span>;
+      return <span className={cn(shape, "bg-danger/10 text-[#c4373d] shadow-[0_2px_10px_-4px_rgb(229_72_77/.5)]")}><X aria-hidden className="inline size-3" /> error</span>;
   }
 }
 
@@ -443,14 +472,14 @@ function StepDone({ res }: { res: ImportResponse }) {
       <div className="flex flex-col items-center px-8 py-14 text-center">
         <span className="inline-flex size-12 items-center justify-center rounded-full text-xl font-bold text-white"
           style={{ background: "linear-gradient(135deg, var(--color-aurora-mint), #3fd4ab)",
-            boxShadow: "0 8px 24px -8px rgb(23 179 137 / .6)" }}>✓</span>
+            boxShadow: "0 8px 24px -8px rgb(23 179 137 / .6)" }}><Check aria-hidden className="size-4" /></span>
         <h2 className="mt-4 text-xl font-semibold tracking-tight text-ink">Registry updated</h2>
         <p data-testid="apply-summary" className="mt-2 font-data text-sm text-ink-soft">
-          {res.plan.creates} created · {res.plan.updates} updated · registry v{res.registry_version}
+          {res.plan.creates} created | {res.plan.updates} updated | registry v{res.registry_version}
         </p>
         <div className="mt-6 flex gap-3">
           <Link to="/connect/providers" className="text-sm font-medium text-primary-deep hover:underline">Providers</Link>
-          <span className="text-hairline">·</span>
+          <span className="text-hairline">|</span>
           <Link to="/connect/models" className="text-sm font-medium text-primary-deep hover:underline">Models</Link>
         </div>
       </div>
@@ -469,7 +498,7 @@ function GlassButton({ children, onClick, disabled, asChild }: {
 }
 
 function fmt(v: unknown): string {
-  if (v == null) return "—";
+  if (v == null) return "-";
   if (typeof v === "object") return JSON.stringify(v);
   return String(v);
 }

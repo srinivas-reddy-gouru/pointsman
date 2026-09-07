@@ -29,7 +29,7 @@ const LIVE_PLAN = {
         diff: { output_per1k: { from: 0.0015, to: 0.0009 } }, message: null, suggestion: null },
       { kind: "model", key: "mockai/mock-demo", action: "CREATE", diff: null, message: null, suggestion: null },
       { kind: "model", key: "grok/grok-beta", action: "ERROR", diff: null,
-        message: "unknown provider_name 'grok' — must name an existing providers row (register the provider first)",
+        message: "unknown provider_name 'grok' - must name an existing providers row (register the provider first)",
         suggestion: "add a provider entry to this file, or create the provider first" },
     ],
     creates: 1, updates: 1, unchanged: 1, errors: 1,
@@ -77,10 +77,25 @@ describe("the Import wizard", () => {
     renderWizard();
     await checkWith("providers: []");
 
-    expect(await screen.findByTestId("plan-row-unchanged")).toHaveTextContent("＝ unchanged");
-    expect(screen.getByTestId("plan-row-create")).toHaveTextContent("✚ create");
-    expect(screen.getByTestId("plan-row-update")).toHaveTextContent("✎ update · 1 field");
-    expect(screen.getByTestId("plan-row-error")).toHaveTextContent("✖ error");
+    expect(await screen.findByTestId("plan-row-unchanged")).toHaveTextContent("= unchanged");
+    expect(screen.getByTestId("plan-row-create")).toHaveTextContent("create");
+    expect(screen.getByTestId("plan-row-update")).toHaveTextContent("update | 1 field");
+    expect(screen.getByTestId("plan-row-error")).toHaveTextContent("error");
+  });
+
+  it("states its scope up front: registry only, never deletes, all-or-nothing", async () => {
+    // Validated against the backend contract rather than against the page's own history:
+    // RegistryImportService.ImportDocument is {providers, models} and nothing else, apply() is
+    // atomic, and no writer in it deletes. Operators arrive here expecting a general bulk-import
+    // door (users, keys), and finding out otherwise by writing a rejected file is a bad way to
+    // learn it.
+    renderWizard();
+    const scope = await screen.findByTestId("import-scope");
+    expect(scope).toHaveTextContent(/Covers providers and models/i);
+    expect(scope).toHaveTextContent(/Does not cover organizations, apps, users or API keys/i);
+    expect(scope).toHaveTextContent(/Never deletes/i);
+    expect(scope).toHaveTextContent(/All or nothing/i);
+    expect(scope).toHaveTextContent(/credential_ref: env:/);
   });
 
   it("M-APPLY-OPEN's target: Apply is DISABLED whenever the plan has errors", async () => {
@@ -98,7 +113,7 @@ describe("the Import wizard", () => {
     renderWizard();
     await checkWith("providers: []");
     expect(await screen.findByTestId("apply-button")).toBeDisabled();
-    expect(screen.getByText(/everything matches — nothing to apply/i)).toBeInTheDocument();
+    expect(screen.getByText(/everything matches - nothing to apply/i)).toBeInTheDocument();
   });
 
   it("a clean plan enables Apply and the dock reads the ready line", async () => {
@@ -122,7 +137,7 @@ describe("the Import wizard", () => {
     renderWizard();
     await checkWith("providers: []");
     expect(await screen.findByTestId("no-delete-line"))
-        .toHaveTextContent(/imports create and update — they never delete/i);
+        .toHaveTextContent(/imports create and update - they never delete/i);
   });
 
   it("the diff panel renders from/to exactly", async () => {
@@ -130,7 +145,7 @@ describe("the Import wizard", () => {
     renderWizard();
     await checkWith("providers: []");
     const update = await screen.findByTestId("plan-row-update");
-    expect(update).toHaveTextContent(/−\s*output_per1k: 0.0015/);
+    expect(update).toHaveTextContent(/-\s*output_per1k: 0.0015/);
     expect(update).toHaveTextContent(/\+\s*output_per1k: 0.0009/);
   });
 
@@ -140,18 +155,18 @@ describe("the Import wizard", () => {
     await checkWith("providers: []");
     const callout = await screen.findByTestId("error-callout");
     expect(callout).toHaveTextContent("unknown provider_name 'grok'");
-    expect(callout).toHaveTextContent("→ fix:");
+    expect(callout).toHaveTextContent("-> fix:");
     expect(callout).toHaveTextContent("add a provider entry to this file");
   });
 
-  it("malformed JSON is blocked CLIENT-side — no request leaves the browser", async () => {
+  it("malformed JSON is blocked CLIENT-side - no request leaves the browser", async () => {
     renderWizard();
     await checkWith("{ this is not json");
     expect(await screen.findByTestId("step1-error")).toHaveTextContent(/isn't valid JSON/i);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("malformed YAML surfaces the SERVER's unparseable message on step 1 (the §6 ruling)", async () => {
+  it("malformed YAML surfaces the SERVER's unparseable message on step 1 (the section 6 ruling)", async () => {
     fetchMock.mockResolvedValueOnce(json(400,
       { error: { message: "unparseable import document: mapping values are not allowed here", type: "invalid_request_error" } }));
     renderWizard();
@@ -183,7 +198,7 @@ describe("the Import wizard", () => {
     await user.click(await screen.findByTestId("apply-button"));
     expect(await screen.findByText("Registry updated")).toBeInTheDocument();
     expect(screen.getByTestId("apply-summary"))
-        .toHaveTextContent("1 created · 1 updated · registry v14");
+        .toHaveTextContent("1 created | 1 updated | registry v14");
     expect(screen.getByRole("link", { name: "Providers" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Models" })).toBeInTheDocument();
   });

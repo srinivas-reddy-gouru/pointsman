@@ -39,15 +39,43 @@ export function fullUsd(n: number): string {
   return `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 8 })}`;
 }
 
-/** 141.4 → "141 ms" · null → "—" (pre-V14 rows: absent, never zero). */
-export function ms(n: number | null | undefined): string {
-  return n == null ? "—" : `${Math.round(n)} ms`;
+/**
+ * A duration, in the unit a reader can hold in their head.
+ *
+ * <p>Milliseconds up to a second, then seconds, then minutes. Everything on these screens used to
+ * be milliseconds whatever the magnitude, which produced "1.2K ms" on the p95 card - a number that
+ * has to be converted in your head before it means anything, and one that reads as a count rather
+ * than a duration.
+ *
+ * <p>Precision falls as the magnitude rises, which is how people actually read time: two decimals
+ * under ten seconds so 1.24 s is not rounded to 1 s, one above it, none for minutes.
+ *
+ * <p>Null renders as an em-free dash, NEVER as zero. Absent latency is a real state here - a bucket
+ * with no measured calls, or a guardrail never invoked on this instance - and a fabricated 0 would
+ * read as "instant".
+ */
+export function msParts(n: number | null | undefined): { value: string; unit: string } | null {
+  if (n == null || !Number.isFinite(n)) return null;
+  const abs = Math.abs(n);
+  if (abs < 1000) return { value: String(Math.round(n)), unit: "ms" };
+  if (abs < 10_000) return { value: (n / 1000).toFixed(2), unit: "s" };
+  if (abs < 60_000) return { value: (n / 1000).toFixed(1), unit: "s" };
+  return { value: (n / 60_000).toFixed(1), unit: "min" };
 }
 
-/** Axis-safe compact milliseconds: 1200 → "1.2K ms" (the space is load-bearing — "1.2Kms"
- *  is the bug this kills), 912 → "912 ms", null → "—". */
+/** 141.4 -> "141 ms", 1240 -> "1.24 s", null -> "-". */
+export function ms(n: number | null | undefined): string {
+  const p = msParts(n);
+  return p == null ? "-" : `${p.value} ${p.unit}`;
+}
+
+/**
+ * The axis-safe spelling. Identical to {@link ms} now that a four-digit millisecond value becomes
+ * seconds on its own - the compaction that produced "1.2K ms" was only ever needed because the
+ * unit never changed. Kept as its own name so axis call sites keep reading as axis call sites.
+ */
 export function compactMs(n: number | null | undefined): string {
-  return n == null ? "—" : `${compactNumber(Math.round(n))} ms`;
+  return ms(n);
 }
 
 /** The delta vs a prior value: null when unrenderable (no prior / prior 0 — never "+∞%"). */

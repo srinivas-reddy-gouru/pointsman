@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
+import { ChevronRight, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -42,7 +42,7 @@ export default function OrganizationsRoster() {
     { key: "created", label: "Created", sortKey: "created_at",
       render: (o) => <span className="text-[12.5px] text-ink-soft">{o.created_at.slice(0, 10)}</span> },
     { key: "status", label: "Status", render: (o) => <StatusChip status={o.status} /> },
-    { key: "drill", label: "", align: "right", render: () => <span className="text-ink-faint">›</span> },
+    { key: "drill", label: "", align: "right", render: () => <ChevronRight aria-hidden className="size-3.5 text-ink-faint" /> },
   ];
 
   return (
@@ -63,7 +63,7 @@ export default function OrganizationsRoster() {
         columns={columns}
         rowKey={(o) => o.id}
         onRowClick={(o) => nav(`/admin-area/orgs/${o.id}/apps`)}
-        search={search} onSearch={setSearch} searchPlaceholder="Search organizations by name or id…"
+        search={search} onSearch={setSearch} searchPlaceholder="Search organizations by name or id..."
         sort={sort} onSort={setSort}
         page={page} onPage={setPage}
         noun="organizations"
@@ -71,7 +71,7 @@ export default function OrganizationsRoster() {
           <div className="px-6 py-16 text-center">
             <h3 className="text-lg font-semibold text-ink">No organizations yet</h3>
             <p className="mx-auto mt-1.5 max-w-sm text-sm leading-relaxed text-ink-soft">
-              An organization is a tenant boundary — apps, users, and keys live under it. Create the first to begin.
+              An organization is a tenant boundary - apps, users, and keys live under it. Create the first to begin.
             </p>
             <Button className="mx-auto mt-4" onClick={() => setCreating(true)}><Plus aria-hidden /> New organization</Button>
           </div>
@@ -107,7 +107,7 @@ function CreateOrgDialog({ open, onOpenChange, onCreated }: {
           </label>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={!name.trim() || create.isPending}>{create.isPending ? "Creating…" : "Create"}</Button>
+            <Button type="submit" disabled={!name.trim() || create.isPending}>{create.isPending ? "Creating..." : "Create"}</Button>
           </div>
         </form>
       </DialogContent>
