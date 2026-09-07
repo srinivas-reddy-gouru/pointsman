@@ -54,6 +54,16 @@ class DecisionLogIntegrationTest {
         registry.add("pointsman.bandit.enabled", () -> "true");
         registry.add("pointsman.bandit.policy-service-url", wm::baseUrl);
         registry.add("pointsman.bandit.params-poll-ms", () -> "200");
+        // THE FLOOR IS A THIRD PROVENANCE, AND THIS TEST IS ABOUT THE OTHER TWO.
+        // BanditStrategy computes posterior-or-uniform and then, with probability
+        // pointsman.bandit.exploration.floor (0.05 by default since 2026-08-30), RETURNS EARLY
+        // with a uniform-random pick logged as exploration_floor instead. So roughly one run in
+        // twenty, the single request the uniform_prior phase fires below logs the third
+        // provenance and its orElseThrow blows up - a coin flip that has been latent since the
+        // floor shipped, four days after this test was last edited, and that reds any tier-3
+        // gate on any branch. The floor is a separate mechanism with its own provenance and its
+        // own pins; pinned to zero here so this test asserts the SHAPES it is about.
+        registry.add("pointsman.bandit.exploration.floor", () -> "0");
         registry.add("spring.ai.openai.base-url", wm::baseUrl);
         registry.add("spring.ai.anthropic.base-url", wm::baseUrl);
         registry.add("pointsman.routing.groups.chat-bandit.strategy", () -> "bandit");
@@ -109,7 +119,11 @@ class DecisionLogIntegrationTest {
     @Test
     void everyDecisionShapeProducesItsCorrectRow() {
         // ── Thompson, posterior provenance: snapshot + version, propensity NULL ──
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+        // A MARGIN, not a budget: this loop fires a request per attempt and waits for the
+        // parameters poll to land, and under estate load the whole class has been observed
+        // taking a quarter of an hour of wall time. Ten seconds was enough on a quiet host and
+        // nothing else; the assertion is unchanged, only the room it is given.
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
             fire("chat-bandit", "Hello there");
             // Assertion-only inside the await: until the params poll lands, decisions are
             // uniform_prior — assertThat(...).isPresent() keeps awaitility retrying.
