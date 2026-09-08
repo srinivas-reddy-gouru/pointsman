@@ -204,7 +204,7 @@ public final class SoakScenario {
                 Map.of("name", "load-org-" + System.currentTimeMillis(), "max_budget", 10_000), 201);
         String orgId = org.get("id").asText();
         JsonNode key = postJson(GATEWAY_A + "/admin/organizations/" + orgId + "/keys", auth,
-                Map.of("label", "soak", "budget_usd", 5_000,
+                Map.of("label", "soak", "kind", "service", "budget_usd", 5_000,
                        "rate_limit_rpm", 1_000_000, "rate_limit_tpm", 1_000_000_000), 201);
         apiKey = key.get("key").asText();
         // The registry becomes DB-truth (version ≥ 1) — the soak runs the snapshot path, not the

@@ -230,7 +230,6 @@ public final class OverheadScenario {
                 Map.entry("output_per1k", new BigDecimal("0.0006")),
                 Map.entry("context_window", 128_000),
                 Map.entry("capabilities", Map.of()),
-                Map.entry("routing_patterns", List.of("^bench-")),
                 Map.entry("enabled", true)), 201);
         Thread.sleep(1_500);
 

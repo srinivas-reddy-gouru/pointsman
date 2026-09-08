@@ -236,9 +236,17 @@ public class RequestAdmission {
         // RESOLVED model, never the requested name - the same ruling REQ-S3-11 made for pricing.
         // A RouteSet has no single resolved model at decision time; those requests carry no model
         // attribute (the absent-attribute ruling), and per-arm governance belongs to the ladder.
-        LimitRuleEngine.Count ruleCount = limitRuleEngine.attempt(bundle, scopePath,
-                estPrompt + estOutput, estCost,
-                outcome instanceof ResolutionOutcome.Target ? routeKey : null, null, sessionId);
+        // Priced as its own stage: the reservation is one atomic multi-counter write to the shared
+        // store and it sits on the request path, but it had no seam - so it was time inside the
+        // dispatch bucket that no number accounted for.
+        final ResolutionOutcome reserveOutcome = outcome;
+        final String reserveRouteKey = routeKey;
+        final BigDecimal reserveCost = estCost;   // estCost is reassigned by the degrade re-entry
+        LimitRuleEngine.Count ruleCount = tracing.in("ratelimit.reserve", span ->
+                limitRuleEngine.attempt(bundle, scopePath,
+                        estPrompt + estOutput, reserveCost,
+                        reserveOutcome instanceof ResolutionOutcome.Target ? reserveRouteKey : null,
+                        null, sessionId));
         // THE RESERVATION IS OPEN FROM HERE TO EVERY EXIT (review finding 8.3). Every throw
         // between here and the return must give back what it took; that is what this catch does,
         // through the one abandon() the caller also uses. One implementation, never one release
@@ -274,9 +282,16 @@ public class RequestAdmission {
                 routeKey = routeKeyOf(substituted, allowSet, null);
                 outcome = substituted;
                 estCost = costOf(routeKey, estPrompt, estOutput);
-                ruleCount = limitRuleEngine.attempt(bundle, scopePath, estPrompt + estOutput, estCost,
-                        substituted instanceof ResolutionOutcome.Target ? routeKey : null, spentRule,
-                        sessionId);   // the substitute is still the same session
+                // The degrade re-entry reserves AGAIN, against the substitute's price. Its own
+                // stage name for the same reason "resolve-degrade" has one: a request that
+                // degraded pays this twice, and one bucket would hide the second.
+                final ResolutionOutcome degradeOutcome = substituted;
+                final String degradeRouteKey = routeKey;
+                final BigDecimal degradeCost = estCost;   // the substitute's price, not the pick's
+                ruleCount = tracing.in("ratelimit.reserve-degrade", span ->
+                        limitRuleEngine.attempt(bundle, scopePath, estPrompt + estOutput, degradeCost,
+                                degradeOutcome instanceof ResolutionOutcome.Target ? degradeRouteKey : null,
+                                spentRule, sessionId));   // the substitute is still the same session
                 degradedFrom = from;
                 degradedTo = routeKey;
                 degradeExhausted = ruleCount.degradeExhausted();
@@ -704,8 +719,17 @@ public class RequestAdmission {
             if (bundle == null || servedModel == null) {
                 return;
             }
-            usageRecorder.recordNewPath(bundle, servedModel, usage, cost, cacheHit, traceId,
-                    latencyMs, providerCredentialId);
+            // Priced as a stage, with a caveat worth knowing before reading the number:
+            // recordNewPath is @Async, so what this measures is the HANDOFF to the executor on the
+            // request thread - which is exactly the part that sits in the dispatch bucket - and not
+            // the database write, which happens off-thread and is not on any request's critical
+            // path. A near-zero here is the correct answer, and a non-zero one means the executor's
+            // queue is backing up, which is worth its own alarm.
+            tracing.in("ledger.write", span -> {
+                usageRecorder.recordNewPath(bundle, servedModel, usage, cost, cacheHit, traceId,
+                        latencyMs, providerCredentialId);
+                return null;
+            });
         }
 
         /**

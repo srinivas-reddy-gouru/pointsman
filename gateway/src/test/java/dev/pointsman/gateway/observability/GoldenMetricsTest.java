@@ -236,4 +236,23 @@ class GoldenMetricsTest {
                         "messages", List.of(Map.of("role", "user", "content", content))), headers),
                 String.class);
     }
+
+    /**
+     * The per-stage timer, end to end. The unit fixture proves the mechanism records; this proves
+     * the SEAMS ARE WHERE THEY SAY THEY ARE - a real served request has to move resolve, the rate
+     * limit reservation and the ledger handoff, the last two of which had no seam at all and were
+     * time inside the dispatch bucket that no number accounted for.
+     */
+    @Test
+    void aServedRequestPricesEveryStageItPassesThrough() {
+        chat("gpt-4o-mini", "golden stage " + UUID.randomUUID(), false);
+
+        for (String stage : List.of("resolve", "ratelimit.reserve", "ledger.write")) {
+            io.micrometer.core.instrument.Timer timer =
+                    meters.find("gateway.stage").tag("stage", stage).timer();
+            assertThat(timer).as("no timer for stage %s: the seam is missing or misnamed", stage)
+                    .isNotNull();
+            assertThat(timer.count()).as("stage %s recorded no sample", stage).isGreaterThan(0L);
+        }
+    }
 }

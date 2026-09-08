@@ -49,7 +49,7 @@ class BudgetSpanEventsTest {
                 public io.micrometer.tracing.Tracer getIfAvailable() {
                     return new OtelTracer(sdk.get("test"), new OtelCurrentTraceContext(), event -> { });
                 }
-            }, true);
+            }, new io.micrometer.core.instrument.simple.SimpleMeterRegistry(), true);
 
     private final AffordabilityFilter affordability = mock(AffordabilityFilter.class);
     private final RegistrySnapshot snapshot = mock(RegistrySnapshot.class);

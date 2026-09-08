@@ -66,7 +66,7 @@ class GuardrailServiceTest {
                 @Override public io.micrometer.tracing.Tracer getIfAvailable() { return null; }
                 @Override public io.micrometer.tracing.Tracer getIfUnique() { return null; }
                 @Override public io.micrometer.tracing.Tracer getObject() { return null; }
-            }, false);
+            }, new io.micrometer.core.instrument.simple.SimpleMeterRegistry(), false);
         }
 
         @Override

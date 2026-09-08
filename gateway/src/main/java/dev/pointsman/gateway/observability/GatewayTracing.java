@@ -1,11 +1,16 @@
 package dev.pointsman.gateway.observability;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.tracing.Span;
 import io.micrometer.tracing.TraceContext;
 import io.micrometer.tracing.Tracer;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -21,14 +26,35 @@ import java.util.function.Function;
  * thread. The provider span is deliberately NOT created here — it is Spring AI's own ChatModel
  * observation (verified by {@code SpanTreeShapeTest}); this class only adds the gateway-owned
  * seams around it.
+ *
+ * <h2>Per-stage timing, and what it costs the "off" arm</h2>
+ * Every {@link #in} and {@link #begin} also records a {@code gateway.stage} timer tagged with the
+ * seam name, WITH OR WITHOUT a tracer. That is deliberate and it changes a property this class used
+ * to have: the paragraph above once claimed that with tracing off this was a bundle of null-checks
+ * that never allocated, making the benchmark's "off" arm a true zero. It is not that any more. A
+ * timer sample is taken on both paths, because a per-stage number that only exists when tracing is
+ * enabled measures a configuration nobody ships - the point is to price the stages of the SHIPPED
+ * configuration, and the price has to include itself. What the off arm still avoids is span
+ * allocation, scope entry and export; what it now pays is one sample and one timer record per seam.
+ *
+ * <p>The timers are looked up once per seam name and cached, because {@code Timer.builder(...)
+ * .register(...)} per call allocates a builder and a tag list on the request path to arrive at a
+ * meter that already exists. Seam names are code constants, so the map is bounded by the source.
  */
 @Component
 public class GatewayTracing {
 
     private final Tracer tracer;   // null ⇔ tracing off (no bean)
 
+    /** Null means no timing (a fixture that passed none); every timing site is guarded on it. */
+    private final MeterRegistry meters;
+
+    /** One {@link Timer} per seam name. Bounded by the source: seam names are code constants. */
+    private final Map<String, Timer> stageTimers = new ConcurrentHashMap<>();
+
     @org.springframework.beans.factory.annotation.Autowired
     public GatewayTracing(ObjectProvider<Tracer> tracer,
+                          MeterRegistry meters,
                           @org.springframework.beans.factory.annotation.Value(
                                   "${pointsman.observability.otel.enabled:true}") boolean enabled) {
         // The flag gates THIS facade directly, not just the bean graph: Boot 3.5's
@@ -37,19 +63,31 @@ public class GatewayTracing {
         // 3.5.0 actuator autoconfig — only propagation/exporter configs carry
         // @ConditionalOnEnabledTracing). Our seams must be a literal null-check when off,
         // whatever beans exist.
-        this(enabled ? tracer.getIfAvailable() : null);
+        this(enabled ? tracer.getIfAvailable() : null, meters);
     }
 
+    /** The pre-timing fixture constructor: kept so hand-built fixtures compile unchanged, and
+     *  given its own simple registry so the timing path they exercise is the shipped one. */
     GatewayTracing(Tracer tracer) {
+        this(tracer, new SimpleMeterRegistry());
+    }
+
+    GatewayTracing(Tracer tracer, MeterRegistry meters) {
         // Boot's TEST support injects Tracer.NOOP into otel-off test contexts (its
         // NoopTracerAutoConfiguration keeps injection points satisfied). Normalize: NOOP counts
         // as disabled, so test-off == prod-off exactly.
         this.tracer = tracer == Tracer.NOOP ? null : tracer;
+        this.meters = meters;
     }
 
-    /** A no-op instance for unit fixtures (the same behavior as tracing-off production). */
+    /**
+     * A no-op instance for unit fixtures (the same behavior as tracing-off production). It carries
+     * a {@link SimpleMeterRegistry} rather than null so fixtures run the same timing code the
+     * gateway runs; a fixture that wants neither can use {@code new GatewayTracing(null, null)},
+     * which is the only way to get no timing at all.
+     */
     public static GatewayTracing disabled() {
-        return new GatewayTracing((Tracer) null);
+        return new GatewayTracing((Tracer) null, new SimpleMeterRegistry());
     }
 
     public boolean enabled() {
@@ -62,18 +100,50 @@ public class GatewayTracing {
      * ended. With tracing off the body runs with a null span (tag helpers below are null-safe).
      */
     public <T> T in(String name, Function<Span, T> body) {
-        if (tracer == null) {
-            return body.apply(null);
-        }
-        Span span = tracer.nextSpan().name(name);
-        try (Tracer.SpanInScope ignored = tracer.withSpan(span.start())) {
-            return body.apply(span);
-        } catch (RuntimeException | Error e) {
-            span.error(e);
-            throw e;
+        // The sample starts OUTSIDE the tracer branch and stops in the outer finally, so the stage
+        // is priced identically whether or not a span was created - including the throw path, where
+        // a stage that failed still consumed the time it took to fail.
+        Timer.Sample sample = startSample();
+        try {
+            if (tracer == null) {
+                return body.apply(null);
+            }
+            Span span = tracer.nextSpan().name(name);
+            try (Tracer.SpanInScope ignored = tracer.withSpan(span.start())) {
+                return body.apply(span);
+            } catch (RuntimeException | Error e) {
+                span.error(e);
+                throw e;
+            } finally {
+                span.end();
+            }
         } finally {
-            span.end();
+            stopSample(sample, name);
         }
+    }
+
+    /** Null when no registry was given; {@link #stopSample} is the matching guard. */
+    private Timer.Sample startSample() {
+        return meters == null ? null : Timer.start(meters);
+    }
+
+    private void stopSample(Timer.Sample sample, String name) {
+        if (sample != null) {
+            sample.stop(stageTimer(name));
+        }
+    }
+
+    /**
+     * The timer for one seam, created once. A percentile histogram rather than client-side
+     * quantiles because these are aggregated across instances: pre-computed quantiles cannot be
+     * summed, and a per-stage p99 that is wrong the moment you run two gateways is worse than none.
+     */
+    private Timer stageTimer(String name) {
+        return stageTimers.computeIfAbsent(name, stage -> Timer.builder("gateway.stage")
+                .tag("stage", stage)
+                .description("wall time inside one gateway pipeline stage, tracing on or off")
+                .publishPercentileHistogram()
+                .register(meters));
     }
 
     /** Null-safe span tag (for spans handed out by {@link #in}). */
@@ -116,23 +186,30 @@ public class GatewayTracing {
      * every method is a no-op — the benchmark's "off" arm stays a true zero.
      */
     public SpanHandle begin(String name) {
+        // No shared NOOP handle any more: each begin() carries its OWN sample, so a singleton
+        // would have every concurrent caller stopping the same one.
+        Timer.Sample sample = startSample();
+        Timer timer = meters == null ? null : stageTimer(name);
         if (tracer == null) {
-            return SpanHandle.NOOP;
+            return new SpanHandle(null, null, sample, timer);
         }
         Span span = tracer.nextSpan().name(name);
-        return new SpanHandle(span, tracer.withSpan(span.start()));
+        return new SpanHandle(span, tracer.withSpan(span.start()), sample, timer);
     }
 
     /** The {@link #begin} handle: a span + its scope, closed together. All methods null-safe. */
     public static final class SpanHandle implements AutoCloseable {
-        static final SpanHandle NOOP = new SpanHandle(null, null);
 
         private final Span span;
         private final Tracer.SpanInScope scope;
+        private final Timer.Sample sample;
+        private final Timer timer;
 
-        private SpanHandle(Span span, Tracer.SpanInScope scope) {
+        private SpanHandle(Span span, Tracer.SpanInScope scope, Timer.Sample sample, Timer timer) {
             this.span = span;
             this.scope = scope;
+            this.sample = sample;
+            this.timer = timer;
         }
 
         /** The underlying span (null when tracing is off) — for the static {@code tag}/{@code event}. */
@@ -161,6 +238,10 @@ public class GatewayTracing {
             }
             if (span != null) {
                 span.end();
+            }
+            // Last, so the stage's time covers the span's own end() the way in()'s finally does.
+            if (sample != null && timer != null) {
+                sample.stop(timer);
             }
         }
     }

@@ -62,7 +62,7 @@ class CardinalityGateTest {
             "mode",         // learned/static, enforce/monitor — enums
             "source",       // cache tiers: HIT-L1 / HIT-L2
             "reason",       // drop reasons — code constants
-            "stage",        // guardrail stage: input/output
+            "stage",        // guardrail stage input/output, AND the gateway.stage seam names
             "name",         // guardrail rule names — configuration-bounded
             "op",           // cache L2 op names — code constants
             "dimension",    // rate-limit dimensions — enum

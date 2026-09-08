@@ -252,7 +252,6 @@ public final class Phase2ChurnScenario {
                 Map.entry("output_per1k", new java.math.BigDecimal("0.0006")),
                 Map.entry("context_window", 128_000),
                 Map.entry("capabilities", Map.of()),
-                Map.entry("routing_patterns", List.of("^dyn-")),
                 Map.entry("enabled", true)), 201);
         Thread.sleep(1_500);   // let registry.changed reach both instances
 
