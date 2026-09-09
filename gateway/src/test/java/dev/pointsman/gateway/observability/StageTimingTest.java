@@ -36,13 +36,13 @@ class StageTimingTest {
     void inRecordsWithoutATracer() {
         GatewayTracing tracing = tracingOff();
 
-        String out = tracing.in("resolve", span -> {
+        String out = tracing.in("model.resolve", span -> {
             assertThat(span).as("no tracer means no span, and the body still runs").isNull();
             return "done";
         });
 
         assertThat(out).isEqualTo("done");
-        assertThat(stageCount("resolve"))
+        assertThat(stageCount("model.resolve"))
                 .as("the stage is priced whether or not a span was created")
                 .isEqualTo(1);
     }
@@ -64,13 +64,13 @@ class StageTimingTest {
     void beginRecordsOnClose() {
         GatewayTracing tracing = tracingOff();
 
-        var handle = tracing.begin("attempt");
-        assertThat(stageCount("attempt"))
+        var handle = tracing.begin("provider.attempt");
+        assertThat(stageCount("provider.attempt"))
                 .as("still open: a stage that has not finished has no duration to report")
                 .isZero();
         handle.close();
 
-        assertThat(stageCount("attempt")).isEqualTo(1);
+        assertThat(stageCount("provider.attempt")).isEqualTo(1);
     }
 
     @Test
@@ -81,13 +81,13 @@ class StageTimingTest {
         // Two handles open at once, closed in the order they were NOT opened. A shared no-op
         // handle - which is what begin() returned before it had to carry a sample - would make
         // these two the same object and one close would answer for both.
-        var first = tracing.begin("attempt");
-        var second = tracing.begin("attempt");
+        var first = tracing.begin("provider.attempt");
+        var second = tracing.begin("provider.attempt");
         assertThat(first).isNotSameAs(second);
         second.close();
         first.close();
 
-        assertThat(stageCount("attempt")).isEqualTo(2);
+        assertThat(stageCount("provider.attempt")).isEqualTo(2);
     }
 
     @Test
@@ -95,11 +95,11 @@ class StageTimingTest {
     void stagesAreSeparateSeriesAndTimersAreCached() {
         GatewayTracing tracing = tracingOff();
 
-        tracing.in("resolve", span -> null);
-        tracing.in("resolve", span -> null);
+        tracing.in("model.resolve", span -> null);
+        tracing.in("model.resolve", span -> null);
         tracing.in("ledger.write", span -> null);
 
-        assertThat(stageCount("resolve")).isEqualTo(2);
+        assertThat(stageCount("model.resolve")).isEqualTo(2);
         assertThat(stageCount("ledger.write")).isEqualTo(1);
         assertThat(meters.find("gateway.stage").timers())
                 .as("one timer per seam name, looked up once and cached")
@@ -111,9 +111,9 @@ class StageTimingTest {
     void aNullRegistryIsTolerated() {
         GatewayTracing tracing = new GatewayTracing((Tracer) null, null);
 
-        String ran = tracing.in("resolve", span -> "ran");
+        String ran = tracing.in("model.resolve", span -> "ran");
         assertThat(ran).isEqualTo("ran");
-        try (var handle = tracing.begin("attempt")) {
+        try (var handle = tracing.begin("provider.attempt")) {
             assertThat(handle.span()).isNull();
         }
     }
@@ -124,7 +124,7 @@ class StageTimingTest {
         GatewayTracing tracing = GatewayTracing.disabled();
 
         assertThat(tracing.enabled()).isFalse();
-        String ran = tracing.in("resolve", span -> "ran");
+        String ran = tracing.in("model.resolve", span -> "ran");
         assertThat(ran).isEqualTo("ran");
     }
 }

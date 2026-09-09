@@ -109,18 +109,18 @@ class SpanTreeShapeTest {
         assertThat(spans).allSatisfy(s -> assertThat(s.getTraceId()).isEqualTo(server.getTraceId()));
 
         // The gateway seams, present as named spans in the tree.
-        one(spans, named("auth"));
+        one(spans, named("identity.auth"));
         one(spans, named("guardrail.input"));
         one(spans, named("guardrail.output"));
         SpanData cacheLookup = one(spans, named("cache.lookup"));
         assertThat(str(cacheLookup, "pointsman.cache")).isEqualTo("MISS");
-        SpanData route = one(spans, named("route"));
+        SpanData route = one(spans, named("router.select"));
         assertThat(str(route, "pointsman.strategy")).isNotNull();
         assertThat(str(route, "pointsman.arm")).isEqualTo("openai:gpt-4o-mini");
 
         // O-1 (G-A): the RESOLVE span — the requested→resolved story with its reason and the E(r)
         // events. This is the span a support engineer reads to answer "why did it resolve there?".
-        SpanData resolve = one(spans, named("resolve"));
+        SpanData resolve = one(spans, named("model.resolve"));
         assertThat(str(resolve, "gen_ai.request.model")).isEqualTo("gpt-4o-mini");
         assertThat(str(resolve, "pointsman.model.resolved")).isEqualTo("gpt-4o-mini");   // O-2: the ONE name
         assertThat(str(resolve, "pointsman.resolution.reason")).isEqualTo("exact");
@@ -129,7 +129,7 @@ class SpanTreeShapeTest {
         assertThat(str(resolve, "pointsman.eligible.size")).isNotNull();
 
         // O-1 (G-C): the serving ATTEMPT span wraps the provider span — one per ladder attempt.
-        SpanData attempt = one(spans, named("attempt"));
+        SpanData attempt = one(spans, named("provider.attempt"));
         assertThat(str(attempt, "pointsman.arm")).isEqualTo("openai:gpt-4o-mini");
         assertThat(str(attempt, "pointsman.served")).isEqualTo("true");
 

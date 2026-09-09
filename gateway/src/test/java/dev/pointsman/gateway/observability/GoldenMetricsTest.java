@@ -247,7 +247,7 @@ class GoldenMetricsTest {
     void aServedRequestPricesEveryStageItPassesThrough() {
         chat("gpt-4o-mini", "golden stage " + UUID.randomUUID(), false);
 
-        for (String stage : List.of("resolve", "ratelimit.reserve", "ledger.write")) {
+        for (String stage : List.of("model.resolve", "ratelimit.reserve", "ledger.write")) {
             io.micrometer.core.instrument.Timer timer =
                     meters.find("gateway.stage").tag("stage", stage).timer();
             assertThat(timer).as("no timer for stage %s: the seam is missing or misnamed", stage)

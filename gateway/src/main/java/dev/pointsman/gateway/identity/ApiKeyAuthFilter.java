@@ -80,7 +80,7 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
         // chain runs OUTSIDE it, so cache/route/provider spans are siblings under the server span,
         // never nested inside "auth". Rejections write their error inside the span (the outcome IS
         // the auth work); acceptance continues the chain after the span has closed.
-        IdentityBundle identity = tracing.in("auth", span -> {
+        IdentityBundle identity = tracing.in("identity.auth", span -> {
             String rawKey = extractBearer(request.getHeader(HttpHeaders.AUTHORIZATION));
 
             // ── No credential ────────────────────────────────────────────────────

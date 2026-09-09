@@ -130,7 +130,7 @@ class TraceTruthTest {
                 s -> s.getName().startsWith("http post /v1"), Duration.ofSeconds(5));
 
         // ── Q1 — the trace shows BOTH attempts; the serving one names the model that ANSWERED ──
-        List<SpanData> attempts = spans.stream().filter(s -> s.getName().equals("attempt"))
+        List<SpanData> attempts = spans.stream().filter(s -> s.getName().equals("provider.attempt"))
                 .sorted(Comparator.comparing(SpanData::getStartEpochNanos)).toList();
         assertThat(attempts).as("both fallback attempts appear").hasSize(2);
         SpanData failed = attempts.get(0);

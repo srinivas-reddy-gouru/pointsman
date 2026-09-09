@@ -107,7 +107,7 @@ class BanditRewardSpanTest {
 
         SpanData server = spans.stream().filter(s -> s.getName().startsWith("http post /v1"))
                 .findFirst().orElseThrow();
-        SpanData route = spans.stream().filter(s -> s.getName().equals("route"))
+        SpanData route = spans.stream().filter(s -> s.getName().equals("router.select"))
                 .findFirst().orElseThrow();
         SpanData reward = spans.stream().filter(s -> s.getName().equals("bandit.reward"))
                 .findFirst().orElseThrow();

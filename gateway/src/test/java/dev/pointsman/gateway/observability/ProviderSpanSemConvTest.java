@@ -137,7 +137,7 @@ class ProviderSpanSemConvTest {
 
         // O-2 completion: the gateway-owned attempt spans carry the v1.37 provider name
         // (gen_ai.provider.name — gen_ai.system above is the deprecated predecessor Spring AI emits).
-        List<SpanData> attempts = spans.stream().filter(s -> s.getName().equals("attempt"))
+        List<SpanData> attempts = spans.stream().filter(s -> s.getName().equals("provider.attempt"))
                 .sorted(Comparator.comparing(SpanData::getStartEpochNanos)).toList();
         assertThat(attempts).hasSize(2);
         assertThat(str(attempts.get(0), "gen_ai.provider.name")).isEqualTo("openai");

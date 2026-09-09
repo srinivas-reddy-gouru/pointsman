@@ -39,14 +39,66 @@ counter-exactness; raise for cache-hit soaks, which changes the cost arithmetic 
 
 ## Overhead benchmark (gateway-only latency)
 
-Isolates the gateway's own added latency against a ZERO-delay stub — direct-vs-through percentile
-deltas, flag-realistic (auth/budgets/cache/rate-limits ON). See `docs/benchmarks.md` for
-methodology and recorded runs.
+Isolates the gateway's own added latency against a ZERO-delay stub: direct-vs-through percentile
+deltas. See `docs/benchmarks.md` for methodology and recorded runs.
 
 ```bash
 RPS=50 WARMUP_SEC=60 MEASURE_MIN=5 JAVA_HOME=$(/usr/libexec/java_home -v 21) \
   mvn -q compile exec:java -Dexec.mainClass=dev.pointsman.loadtest.OverheadScenario
 ```
+
+### Arms: label the run, or the number is not reusable
+
+Every knob defaults to the SHIPPED value, so the command above is unchanged. `ARM` labels the run
+and is recorded verbatim in both the markdown block and the CSV, next to a flag line derived from
+the same env the launcher read, so no block can claim a feature set it did not run with.
+
+```bash
+# the comparable-to-competitors arm: forwarding only
+ARM="1-forwarding" AUTH_ENABLED=false SEND_AUTH=false REDIS_ENABLED=false \
+  GUARDRAILS_ENABLED=false CACHE_ENABLED=false ./run-gateways.sh
+```
+
+| env | property it sets | default |
+|---|---|---|
+| `AUTH_ENABLED` | `pointsman.auth.require-virtual-key` | `true` |
+| `SEND_AUTH` | (harness) whether the scenario sends a bearer key at all | `true` |
+| `REDIS_ENABLED` | `pointsman.redis.enabled` | `true` |
+| `GUARDRAILS_ENABLED` | `pointsman.guardrails.enabled` | `true` |
+| `CACHE_ENABLED` | `pointsman.cache.enabled` | `true` |
+
+`REDIS_ENABLED=false` removes rate limits AND budgets AND live concurrency together: they are each
+`@ConditionalOnProperty(pointsman.redis.enabled)` and there is no separate rate-limit flag. An arm
+that turns it off must be labelled as buying all three, which the ladder's rung does.
+
+An arm with `CACHE_ENABLED=false` has no cache-HIT leg: it is skipped rather than measured as zero,
+because a zeroed row reads as "hits are free" instead of "there were none".
+
+## Feature-cost ladder
+
+The same benchmark five times, adding one subsystem per run, so each feature's cost is the
+difference between consecutive rows rather than a guess. Results append to
+`results/overhead.csv`.
+
+```bash
+./run-ladder.sh                          # forwarding, +auth, +limits, +guardrails, +cache
+RUNGS="forwarding cache" ./run-ladder.sh # a subset, same labels
+```
+
+## Session overhead (multi-turn, the agentic shape)
+
+Per-request overhead is the wrong unit for a workload that takes thirty turns to finish one task.
+This runs a 30-turn conversation against the lognormal-delay stub (median 250 ms) and reports added
+wall time per SESSION, plus the share of session time that is gateway.
+
+```bash
+SESSIONS=30 TURNS=30 ARM="5-cache (shipped)" JAVA_HOME=$(/usr/libexec/java_home -v 21) \
+  mvn -q compile exec:java -Dexec.mainClass=dev.pointsman.loadtest.SessionOverheadScenario
+```
+
+A fresh conversation does not hit the cache by design: the default context mode folds every earlier
+turn into the key byte-exactly. `REPEAT_SESSIONS=true` replays one conversation, which is the shape
+that does hit; the gap between the two arms is what the cache buys a multi-turn workload.
 
 ## Scenarios 2–6 (built on demand, in this priority order)
 

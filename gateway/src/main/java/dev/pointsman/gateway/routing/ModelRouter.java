@@ -317,7 +317,7 @@ public class ModelRouter {
             // the serving attempt side by side, each wrapping Spring AI's provider span. try-with-resources
             // (not in()'s lambda) because the loop body's continue/return/throw must keep working verbatim;
             // with tracing off begin() returns the no-op handle and allocates nothing.
-            try (dev.pointsman.gateway.observability.GatewayTracing.SpanHandle attempt = tracing.begin("attempt")) {
+            try (dev.pointsman.gateway.observability.GatewayTracing.SpanHandle attempt = tracing.begin("provider.attempt")) {
             attempt.tag("pointsman.arm", candidate.id());
             attempt.tag("pointsman.fallback.rung", String.valueOf(ladder.attempts()));
             // O-2: the SemConv v1.37 provider name (gen_ai.system on Spring AI's span is the deprecated
@@ -831,7 +831,7 @@ public class ModelRouter {
     private Routed route(ChatCompletionRequest request, ResolvedGroup group,
                          RoutingOutcome.Capture outcome, PipelineContext pipeline,
                          dev.pointsman.gateway.api.RouteDirectives directives, BudgetGate budgetGate) {
-        return tracing.in("route", span -> {
+        return tracing.in("router.select", span -> {
             List<RouteCandidate> filtered =
                     filterChain.apply(group.candidates(),
                             new RouteContext(request, request.model(), pipeline, directives));

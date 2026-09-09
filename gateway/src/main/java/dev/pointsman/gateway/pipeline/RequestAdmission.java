@@ -173,7 +173,7 @@ public class RequestAdmission {
         // legible in the trace. REQ-S2-01 unchanged: every decision reads THIS snapshot ─────────────
         record ResolvedStages(RegistrySnapshot snapshot, EffectiveAllowSet allowSet,
                               ResolutionOutcome outcome, String routeKey) { }
-        ResolvedStages stages = tracing.in("resolve", span -> {
+        ResolvedStages stages = tracing.in("model.resolve", span -> {
             GatewayTracing.tag(span, "gen_ai.request.model", requestedModel);
             RegistrySnapshot snapshot = modelRegistry.snapshot();
             EffectiveAllowSet allowSet = effectiveAllowSet(chain, scopePath, snapshot);
@@ -270,7 +270,7 @@ public class RequestAdmission {
                 final String from = routeKey;
                 final String target = ruleCount.degradeTo();
                 java.util.UUID spentRule = ruleCount.degradeRuleId();
-                ResolutionOutcome substituted = tracing.in("resolve-degrade", span -> {
+                ResolutionOutcome substituted = tracing.in("model.resolve-degrade", span -> {
                     GatewayTracing.tag(span, "pointsman.degrade.from", from);
                     GatewayTracing.tag(span, "pointsman.degrade.to", target);
                     return modelResolver.resolve(

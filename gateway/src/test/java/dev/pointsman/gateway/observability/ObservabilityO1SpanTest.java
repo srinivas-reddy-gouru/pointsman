@@ -161,7 +161,7 @@ class ObservabilityO1SpanTest {
         List<SpanData> spans = OtelTestSpanConfig.awaitSpan(
                 s -> s.getName().startsWith("http post /v1"), Duration.ofSeconds(5));
         List<SpanData> attempts = spans.stream()
-                .filter(s -> s.getName().equals("attempt"))
+                .filter(s -> s.getName().equals("provider.attempt"))
                 .sorted(Comparator.comparing(SpanData::getStartEpochNanos))
                 .toList();
 
@@ -192,8 +192,8 @@ class ObservabilityO1SpanTest {
         assertThat(res.getStatusCode().value()).as("body: %s", res.getBody()).isEqualTo(403);
 
         List<SpanData> spans = OtelTestSpanConfig.awaitSpan(
-                s -> s.getName().equals("resolve"), Duration.ofSeconds(5));
-        SpanData resolve = spans.stream().filter(s -> s.getName().equals("resolve"))
+                s -> s.getName().equals("model.resolve"), Duration.ofSeconds(5));
+        SpanData resolve = spans.stream().filter(s -> s.getName().equals("model.resolve"))
                 .findFirst().orElseThrow();
         assertThat(resolve.getStatus().getStatusCode())
                 .as("a DENIED resolution error-marks the resolve span").isEqualTo(StatusCode.ERROR);

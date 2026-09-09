@@ -15,8 +15,9 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * The gateway's null-safe tracing seam. Every gateway span — {@code auth}, {@code guardrail.*},
- * {@code cache.lookup}, {@code route}, {@code bandit.reward} — goes through this facade instead of
+ * The gateway's null-safe tracing seam. Every gateway span - {@code identity.auth},
+ * {@code guardrail.*}, {@code cache.lookup}, {@code router.select}, {@code bandit.reward} - goes
+ * through this facade instead of
  * touching the {@link Tracer} directly, because the Tracer bean only exists when
  * {@code pointsman.observability.otel.enabled=true}: with tracing off this class is a bundle of
  * null-checks that never allocates a span, which is what makes the benchmark's "off" arm a true
@@ -26,6 +27,16 @@ import java.util.function.Function;
  * thread. The provider span is deliberately NOT created here — it is Spring AI's own ChatModel
  * observation (verified by {@code SpanTreeShapeTest}); this class only adds the gateway-owned
  * seams around it.
+ *
+ * <h2>Seam names are {@code domain.action}, and they are BOTH the span name and the metric label</h2>
+ * One vocabulary, not two. A seam name becomes the span name AND the {@code stage} tag on
+ * {@code gateway.stage}, so an operator who sees a slow stage on a dashboard searches traces for
+ * the same string. The names read as {@code domain.action} - {@code identity.auth},
+ * {@code model.resolve}, {@code router.select}, {@code provider.attempt}, {@code ratelimit.reserve},
+ * {@code cache.lookup}, {@code guardrail.input}, {@code ledger.write} - because both places they
+ * land are FLAT namespaces: a Prometheus label and a Tempo span-name search have no tree to give a
+ * bare {@code route} or {@code attempt} its meaning. The tree gives it back at read time; the name
+ * has to carry it on its own.
  *
  * <h2>Per-stage timing, and what it costs the "off" arm</h2>
  * Every {@link #in} and {@link #begin} also records a {@code gateway.stage} timer tagged with the
