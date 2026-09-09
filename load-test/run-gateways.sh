@@ -19,10 +19,18 @@ COMMON_ENV=(
   OPENAI_API_KEY=sk-load-dummy
   POINTSMAN_ADMIN_USERNAME=loadadmin
   POINTSMAN_ADMIN_PASSWORD=loadpass123
+  # ApiKeyFactory REFUSES to start without a pepper, so without this line the harness cannot launch
+  # a gateway from a clean shell at all - it only ever worked in a shell that already had
+  # POINTSMAN_AUTH_PEPPER exported, which is exactly the invisible-prerequisite class the estate
+  # gate bans. A fixed literal is correct here for the same reason the dummy key and admin password
+  # above are: Postgres runs on tmpfs, every run starts with an empty key table, and nothing this
+  # harness issues outlives the run. It is NOT a secret and must never be reused anywhere real.
+  POINTSMAN_AUTH_PEPPER=${AUTH_PEPPER:-load-test-pepper-not-a-secret}
   POINTSMAN_OBSERVABILITY_OTEL_ENABLED=${OTEL_ENABLED:-true}
   POINTSMAN_CACHE_VECTOR_BACKEND=${VECTOR_BACKEND:-redis}
   POINTSMAN_CACHE_EMBEDDER=${CACHE_EMBEDDER:-hashing}          # determinism: no model download, no network
   POINTSMAN_INTAKE_MAX_IN_FLIGHT=${INTAKE_MAX:-256}   # scenario 7 drives a small ceiling to force sheds
+  POINTSMAN_GC=${GC:-g1}                              # recorded in the arm; see GC_FLAGS below
   # THE FEATURE KNOBS, for labelled arms and the cost ladder. Every one defaults to the SHIPPED
   # value, so a bare ./run-gateways.sh is byte-identical to what it was before they existed.
   #
@@ -66,13 +74,33 @@ if [ "${REDIS_ENABLED:-true}" = "false" ]; then
   echo "         and there is no way to remove them individually." >&2
 fi
 
+# THE COLLECTOR, as an arm rather than an accident.
+#
+# DEFAULT IS G1, and the reason is comparability, not preference: every number recorded so far -
+# the 157-173 MB post-GC floors, the pause totals, the six-hour heap stability - came from a JVM
+# launched with no collector flag, which on this JDK is G1. Defaulting to zgc would silently make
+# the next run incomparable with every row already in benchmarks.md. The SHIPPED image runs ZGC
+# (docker/gateway.Dockerfile), so g1 here is deliberately NOT what production runs; that gap is the
+# thing the zgc arm exists to measure, and it is why the collector is now recorded in every row.
+#
+# NativeMemoryTracking rides along on every arm: the load-test JVMs only, never the image, because
+# it costs a few percent of footprint and some overhead to maintain. It is what turns "RSS was a
+# few hundred MB above heap" into a decomposition.
+case "${GC:-g1}" in
+  g1)  GC_FLAGS=(-XX:+UseG1GC) ;;
+  zgc) GC_FLAGS=(-XX:+UseZGC -XX:+ZGenerational) ;;   # exactly what gateway.Dockerfile ships
+  *)   echo "unknown GC='${GC}'; use g1 or zgc" >&2; exit 2 ;;
+esac
+NMT_FLAGS=(-XX:NativeMemoryTracking=summary)
+
 mkdir -p out
 : > .gateway-pids
 for PORT in 8080 8081; do
   echo "-- starting gateway :$PORT --"
   env "${COMMON_ENV[@]}" SERVER_PORT=$PORT \
     "${JAVA_HOME:-$(dirname $(dirname $(command -v java)))}/bin/java" \
-      -Xmx512m -Xms256m -Xlog:gc:file=out/gc-$PORT.log -XX:+ExitOnOutOfMemoryError -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=out/ \
+      -Xmx"${HEAP_MAX:-512m}" -Xms"${HEAP_MIN:-256m}" "${GC_FLAGS[@]}" "${NMT_FLAGS[@]}" \
+      -Xlog:gc:file=out/gc-$PORT.log -XX:+ExitOnOutOfMemoryError -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=out/ \
       -jar "$JAR" > out/gateway-$PORT.log 2>&1 &
   echo $! >> .gateway-pids
 done
@@ -90,4 +118,4 @@ done
 echo "PIDs: $(tr '\n' ' ' < .gateway-pids)"
 # The flag line the scenario also records. Printed here so a run's console log carries it even if
 # the scenario never gets far enough to write a result.
-echo "ARM=${ARM:-(unlabelled)} auth=${AUTH_ENABLED:-true} limits+budgets=${REDIS_ENABLED:-true} guardrails=${GUARDRAILS_ENABLED:-true} cache=${CACHE_ENABLED:-true} otel=${OTEL_ENABLED:-true}"
+echo "ARM=${ARM:-(unlabelled)} gc=${GC:-g1} heap=${HEAP_MIN:-256m}-${HEAP_MAX:-512m} auth=${AUTH_ENABLED:-true} limits+budgets=${REDIS_ENABLED:-true} guardrails=${GUARDRAILS_ENABLED:-true} cache=${CACHE_ENABLED:-true} otel=${OTEL_ENABLED:-true}"

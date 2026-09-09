@@ -68,6 +68,44 @@ ARM="1-baseline (limits active, no auth/guardrails/cache)" \
 | `GUARDRAILS_ENABLED` | `pointsman.guardrails.enabled` | `true` |
 | `CACHE_ENABLED` | `pointsman.cache.enabled` | `true` |
 
+### The JVM itself: collector, heap, native memory
+
+The gateway JVMs are launched by `run-gateways.sh`, so the collector and the heap are knobs of this
+harness, not of the gateway. Both are recorded in the arm's flag line and in the CSV, because a
+latency tail without its collector is not a reusable number.
+
+| env | flag it sets | default |
+|---|---|---|
+| `GC` | `-XX:+UseG1GC` (`g1`) or `-XX:+UseZGC -XX:+ZGenerational` (`zgc`) | `g1` |
+| `HEAP_MAX` | `-Xmx` | `512m` |
+| `HEAP_MIN` | `-Xms` | `256m` |
+
+`g1` is deliberately NOT what production runs: `docker/gateway.Dockerfile` ships
+`-XX:+UseZGC -XX:+ZGenerational`. The default here is G1 because every number already in
+`docs/benchmarks.md` came from a JVM launched with no collector flag, which on this JDK is G1;
+defaulting to `zgc` would silently make the next run incomparable with all of them. Measuring that
+gap is what the `zgc` arm is for, and the two arms must differ in the collector flag and nothing
+else, or the difference is not attributable to the collector.
+
+```bash
+GC=zgc HEAP_MAX=512m HEAP_MIN=256m ARM="gc-zgc (shipped features)" ./run-gateways.sh
+```
+
+**Native memory tracking is on for every arm** (`-XX:NativeMemoryTracking=summary`), on the
+load-test JVMs only and never in the shipped image, where it would cost a few percent of footprint
+permanently. It is what turns "peak RSS sat a few hundred MB above the heap" into a decomposition
+instead of a shrug. `RunFacts.nativeMemoryCommittedKb` runs `jcmd <pid> VM.native_memory summary` at
+report time and records committed KB per category into the `nmt_committed_kb` CSV column, alongside
+`unaccounted_mb`: peak RSS minus the JVM's own committed total. The residual is named as a residual
+on purpose. It is what the JVM does not account for (direct byte buffers, the allocator's retained
+pages, mapped files), not something the harness has measured.
+
+One thing that residual is NOT, on any run from this harness: the ONNX arena. `run-gateways.sh`
+pins `POINTSMAN_CACHE_EMBEDDER=hashing` for determinism, so the benchmark JVMs never load the MiniLM
+model at all. The shipped image defaults to `embedder: auto` and does load it, which means the
+image's footprint is above every figure recorded here by whatever that model costs, and this harness
+has not measured it.
+
 ### Limits cannot be turned off, and Redis cannot be turned off either
 
 There is no `pointsman.ratelimit.enabled`. The only `pointsman.ratelimit.*` properties are window

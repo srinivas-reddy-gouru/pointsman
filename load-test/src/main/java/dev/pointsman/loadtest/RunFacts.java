@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
@@ -118,6 +119,121 @@ final class RunFacts {
         } catch (RuntimeException unparsable) {
             return -1;
         }
+    }
+
+    /**
+     * The JVM's own account of its native memory, from {@code jcmd VM.native_memory summary}.
+     *
+     * <p>Every benchmark so far reported peak RSS a few hundred MB above the heap and could say
+     * nothing about what that was. This replaces the guess with the JVM's own decomposition -
+     * heap, metaspace, code cache, thread stacks, GC structures, compiler, internal - so the part
+     * that is genuinely unaccounted for is a SUBTRACTION rather than the whole gap.
+     *
+     * <p>Returns reserved and committed KB per category. COMMITTED is the number that matters
+     * against RSS; reserved is address space and is routinely far larger, which is why quoting
+     * reserved as "memory used" overstates a JVM's footprint. Empty when the flag is absent (the
+     * shipped image does not carry it) or jcmd cannot reach the process, which is a missing fact
+     * rather than a failed run.
+     */
+    static Map<String, Long> nativeMemoryCommittedKb(long pid) {
+        return parseNativeMemory(exec("jcmd", String.valueOf(pid), "VM.native_memory", "summary"));
+    }
+
+    /**
+     * The parse, split from the {@code jcmd} call so it can be checked against a SAVED dump rather
+     * than only against whatever JVM happens to be alive. That split is not decoration: the first
+     * version of this pattern required the parenthesis to close immediately after {@code committed},
+     * and silently dropped every line carrying a third field - which is how "Shared class space"
+     * read as absent rather than as 12 MB.
+     */
+    static Map<String, Long> parseNativeMemory(String out) {
+        Map<String, Long> byCategory = new LinkedHashMap<>();
+        if (out.isBlank() || !out.contains("Total:")) {
+            return byCategory;
+        }
+        // Lines look like: "-                 Java Heap (reserved=524288KB, committed=524288KB)"
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("-\\s*([A-Za-z ]+?)\\s*\\(reserved=(\\d+)KB, committed=(\\d+)KB[^)]*\\)")
+                .matcher(out);
+        while (m.find()) {
+            byCategory.merge(m.group(1).trim(), Long.parseLong(m.group(3)), Long::sum);
+        }
+        java.util.regex.Matcher total = java.util.regex.Pattern
+                .compile("Total: reserved=(\\d+)KB, committed=(\\d+)KB").matcher(out);
+        if (total.find()) {
+            byCategory.put("Total", Long.parseLong(total.group(2)));
+        }
+        return byCategory;
+    }
+
+    /** The categories worth a column, in the order an operator reads them. */
+    static final List<String> NMT_CATEGORIES = List.of(
+            "Java Heap", "Metaspace", "Class", "Thread", "Code", "GC", "Symbol",
+            "Shared class space", "Compiler", "Internal", "Other", "Total");
+
+    /** "Java Heap=524288 Class=61440 ..." for one CSV cell; empty when tracking is off. */
+    static String nativeMemorySummary(Map<String, Long> committedKb) {
+        if (committedKb.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String category : NMT_CATEGORIES) {
+            Long kb = committedKb.get(category);
+            if (kb != null) {
+                if (sb.length() > 0) {
+                    sb.append(' ');
+                }
+                sb.append(category.replace(' ', '_')).append('=').append(kb);
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * RSS minus everything the JVM accounts for, in MB, or -1 when either side is unknown.
+     *
+     * <p>THIS IS THE POINT OF THE EXERCISE. What is left after the JVM's own categories is the
+     * part no Java flag explains: the ONNX runtime's arena when the MiniLM embedder is loaded,
+     * direct byte buffers, the allocator's own retained pages, and mapped files. Naming it as a
+     * residual keeps it honest - it is what we have not explained, not a thing we have measured.
+     */
+    static long unaccountedMb(long peakRssMb, Map<String, Long> committedKb) {
+        Long totalKb = committedKb.get("Total");
+        if (peakRssMb < 0 || totalKb == null) {
+            return -1;
+        }
+        return peakRssMb - (totalKb / 1024);
+    }
+
+    /**
+     * The residual as a CELL, with its reason when there is not one.
+     *
+     * <p>The subtraction only means something where the RSS side is a true PEAK and where committed
+     * pages are actually resident. On Linux both hold: VmHWM is the high-water mark. On macOS
+     * NEITHER does - there is no VmHWM, so {@link #peakRssMb} falls back to {@code ps rss}, which is
+     * CURRENT resident size, and the JVM's committed total routinely exceeds what the OS keeps
+     * resident. Measured on this host: 410 MB resident against 849 MB committed, a residual of
+     * MINUS 439.
+     *
+     * <p>That negative used to render as an empty cell, which reads as "tracking was off" - the
+     * opposite of the truth, since tracking worked and it was the RSS side that could not support
+     * the subtraction. It now says so.
+     */
+    static String unaccountedCell(long peakRssMb, Map<String, Long> committedKb) {
+        Long totalKb = committedKb.get("Total");
+        if (totalKb == null) {
+            return "not tracked (NativeMemoryTracking off)";
+        }
+        if (peakRssMb < 0) {
+            return "unknown (no RSS reading on this host)";
+        }
+        long residual = peakRssMb - (totalKb / 1024);
+        if (residual < 0) {
+            return "n/a: RSS " + peakRssMb + " MB is BELOW the JVM's committed " + (totalKb / 1024)
+                    + " MB, so there is nothing to attribute. This host reports current RSS rather"
+                    + " than a peak, and does not hold committed pages resident.";
+        }
+        return residual + " MB";
     }
 
     /** The gateway PIDs the launcher recorded, or empty when the file is absent. */

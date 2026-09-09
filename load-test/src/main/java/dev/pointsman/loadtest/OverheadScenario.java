@@ -315,17 +315,28 @@ public final class OverheadScenario {
         String flags = flagLine();
         long peakRss = -1;
         double cpuSecs = -1;
+        java.util.Map<String, Long> nmt = java.util.Map.of();
         for (long pid : RunFacts.gatewayPids()) {
-            peakRss = Math.max(peakRss, RunFacts.peakRssMb(pid));
+            long rss = RunFacts.peakRssMb(pid);
+            if (rss > peakRss) {
+                // Take the native-memory picture from the SAME process the peak came from, or the
+                // residual would be one JVM's RSS minus another JVM's accounting.
+                peakRss = rss;
+                nmt = RunFacts.nativeMemoryCommittedKb(pid);
+            }
             double secs = RunFacts.cpuSeconds(pid);
             if (secs >= 0) {
                 cpuSecs = Math.max(cpuSecs, secs);
             }
         }
-        long gatewayRequests = gwMiss.sent() + gwHit.sent();
+        String unaccounted = RunFacts.unaccountedCell(peakRss, nmt);
+        // gwHit is null on every cache-off arm, which is the ladder's first three rungs. This
+        // line dereferenced it unguarded: the arm would run its full 18 minutes and then die
+        // at report time with the measurement already taken and nothing written.
+        long gatewayRequests = gwMiss.sent() + (gwHit == null ? 0 : gwHit.sent());
         double cpuPerK = (cpuSecs >= 0 && gatewayRequests > 0)
                 ? cpuSecs / (gatewayRequests / 1000.0) : -1;
-        writeCsv(direct, gwMiss, gwHit, pass, sha, host, cpu, flags, peakRss, cpuPerK);
+        writeCsv(direct, gwMiss, gwHit, pass, sha, host, cpu, flags, peakRss, cpuPerK, nmt, unaccounted);
 
         log("------------ OVERHEAD RESULT ------------");
         log("overhead (gateway MISS minus direct): p50 %+.2fms p99 %+.2fms p99.9 %+.2fms".formatted(
@@ -351,8 +362,10 @@ public final class OverheadScenario {
         | arm | `%s` |
         | gateway commit | `%s` |
         | host | %s, %s, %d cores, harness JVM %s |
-        | gateway JVMs | Java 21, `-Xmx512m -Xms256m`, single instance targeted (%s) |
+        | gateway JVMs | Java 21, two local JVMs, single instance targeted (%s); heap and collector are in the flags row |
         | gateway JVM cost | peak RSS %s, CPU %s per 1000 gateway requests |
+        | native memory (committed, jcmd) | %s |
+        | unaccounted (peak RSS minus the JVM's own committed total) | %s |
         | provider stub | WireMock `/instant/...`, ZERO injected delay |
         | load | open-loop %d RPS, %d s warmup discarded, %d min measured per leg, back-to-back legs |
         | flags | %s |
@@ -376,12 +389,15 @@ public final class OverheadScenario {
 
         Sanity: %s. Statuses: direct %s, miss %s, hit %s.
         """.formatted(
-                Instant.now(), RunFacts.ARM, sha,
+                Instant.now(), RunFacts.ARM, RunFacts.ARM, sha,
                 host, cpu,
                 Runtime.getRuntime().availableProcessors(), System.getProperty("java.version"),
                 GATEWAY_A,
                 peakRss < 0 ? "unavailable on this host" : peakRss + " MB",
                 cpuPerK < 0 ? "unavailable on this host" : "%.2f s".formatted(cpuPerK),
+                nmt.isEmpty() ? "not tracked (NativeMemoryTracking off)"
+                        : RunFacts.nativeMemorySummary(nmt) + " (KB)",
+                unaccounted,
                 RPS, WARMUP_SEC, MEASURE_MIN, flags,
                 direct.sent(), ms(direct.latencies(), 50), ms(direct.latencies(), 99),
                 ms(direct.latencies(), 99.9), direct.latencies().getMaxValue() / 1000.0,
@@ -406,7 +422,9 @@ public final class OverheadScenario {
      * true the day it was written and silently wrong for any arm that turned something off.
      */
     static String flagLine() {
-        return "auth=" + env("AUTH_ENABLED", "true")
+        return "gc=" + env("GC", "g1")
+                + ", heap=" + env("HEAP_MIN", "256m") + "-" + env("HEAP_MAX", "512m")
+                + ", auth=" + env("AUTH_ENABLED", "true")
                 + " (key sent: " + SEND_AUTH + ")"
                 + ", limits+budgets=" + env("REDIS_ENABLED", "true")
                 + ", guardrails=" + env("GUARDRAILS_ENABLED", "true")
@@ -424,7 +442,8 @@ public final class OverheadScenario {
      * produces one table rather than a pile of fragments.
      */
     static void writeCsv(Leg direct, Leg gwMiss, Leg gwHit, boolean pass, String sha,
-                         String host, String cpu, String flags, long peakRssMb, double cpuPerK)
+                         String host, String cpu, String flags, long peakRssMb, double cpuPerK,
+                         java.util.Map<String, Long> nmt, String unaccountedMb)
             throws IOException {
         Path dir = Path.of(env("RESULTS_DIR", "results"));
         Files.createDirectories(dir);
@@ -437,6 +456,7 @@ public final class OverheadScenario {
                 + "overhead_miss_p50_ms,overhead_miss_p99_ms,overhead_miss_p999_ms,"
                 + "overhead_hit_p50_ms,overhead_hit_p99_ms,overhead_hit_p999_ms,"
                 + "peak_rss_mb,cpu_seconds_per_1k_gateway_requests,"
+                + "nmt_committed_kb,unaccounted_mb,"
                 + "stages_miss,stages_hit\n";
         String row = String.join(",",
                 Instant.now().toString(), q(RunFacts.ARM), q(sha), q(host), q(cpu), q(flags),
@@ -449,6 +469,8 @@ public final class OverheadScenario {
                 gwHit == null ? "" : delta(gwHit, direct, 99.9),
                 peakRssMb < 0 ? "" : String.valueOf(peakRssMb),
                 cpuPerK < 0 ? "" : "%.4f".formatted(cpuPerK),
+                q(RunFacts.nativeMemorySummary(nmt)),
+                q(unaccountedMb),
                 q(stages(gwMiss)), q(gwHit == null ? "" : stages(gwHit))) + "\n";
         if (fresh) {
             Files.writeString(csv, header, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
