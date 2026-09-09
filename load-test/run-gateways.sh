@@ -32,17 +32,39 @@ COMMON_ENV=(
   #   cache       pointsman.cache.enabled
   #   limits      pointsman.redis.enabled              <- see the warning below
   #
-  # LIMITS AND BUDGETS SHARE ONE GATE, and it is not a rate-limit flag. There is no
-  # pointsman.ratelimit.enabled: every strategy, the concurrency dimension and the
-  # LedgerBudgetOracle are each @ConditionalOnProperty(pointsman.redis.enabled). Turning it off
-  # removes rate limits AND budgets AND live concurrency AND the identity L2 AND the cross-instance
-  # channels in one move. That is honest for a "no counter store" arm and it is NOT a way to price
-  # rate limiting alone - the ladder's +limits rung buys all of them together and says so.
+  # THERE IS NO WAY TO TURN LIMITS OFF. Confirmed by reading the config, not assumed: the only
+  # pointsman.ratelimit.* properties are window sizes, the strategy name and global ceilings. Every
+  # strategy bean, the concurrency dimension and the LedgerBudgetOracle are each
+  # @ConditionalOnProperty(pointsman.redis.enabled), so the ONLY switch is the whole Redis layer.
+  #
+  # And that switch does not work either, with the shipped vector-backend. RedisProperties is
+  # published by @EnableConfigurationProperties on RedisConfig, which is itself conditional on
+  # pointsman.redis.enabled - so turning Redis off removes the RedisProperties BEAN, while
+  # CacheBackendConfig.cacheRedisClient(RedisProperties) is conditional on
+  # pointsman.cache.vector-backend=redis (the default) and unconditional otherwise. The context
+  # then fails to start, whatever pointsman.cache.enabled says. The guard below refuses that
+  # combination up front rather than letting it surface as an unexplained boot failure.
   POINTSMAN_AUTH_REQUIRE_VIRTUAL_KEY=${AUTH_ENABLED:-true}
   POINTSMAN_GUARDRAILS_ENABLED=${GUARDRAILS_ENABLED:-true}
   POINTSMAN_CACHE_ENABLED=${CACHE_ENABLED:-true}
   POINTSMAN_REDIS_ENABLED=${REDIS_ENABLED:-true}
 )
+
+# The combination that cannot boot, refused where it is readable rather than 90 seconds later in a
+# health-check timeout. Redis off with the memory vector backend is a legitimate pairing and is
+# allowed through with a warning, because it is the only way this flag is usable at all.
+if [ "${REDIS_ENABLED:-true}" = "false" ]; then
+  if [ "${VECTOR_BACKEND:-redis}" = "redis" ]; then
+    echo "REFUSED: REDIS_ENABLED=false with VECTOR_BACKEND=redis cannot start." >&2
+    echo "  Turning Redis off removes the RedisProperties bean, and the redis vector backend's" >&2
+    echo "  cacheRedisClient requires it, so the application context fails regardless of" >&2
+    echo "  CACHE_ENABLED. Either keep Redis on, or pair REDIS_ENABLED=false with" >&2
+    echo "  VECTOR_BACKEND=memory." >&2
+    exit 2
+  fi
+  echo "WARNING: Redis is off. Rate limits, budgets and live concurrency are absent with it," >&2
+  echo "         and there is no way to remove them individually." >&2
+fi
 
 mkdir -p out
 : > .gateway-pids

@@ -54,9 +54,10 @@ and is recorded verbatim in both the markdown block and the CSV, next to a flag 
 the same env the launcher read, so no block can claim a feature set it did not run with.
 
 ```bash
-# the comparable-to-competitors arm: forwarding only
-ARM="1-forwarding" AUTH_ENABLED=false SEND_AUTH=false REDIS_ENABLED=false \
-  GUARDRAILS_ENABLED=false CACHE_ENABLED=false ./run-gateways.sh
+# the leanest arm the configuration can actually deliver
+ARM="1-baseline (limits active, no auth/guardrails/cache)" \
+  AUTH_ENABLED=false SEND_AUTH=false GUARDRAILS_ENABLED=false CACHE_ENABLED=false \
+  ./run-gateways.sh
 ```
 
 | env | property it sets | default |
@@ -67,9 +68,23 @@ ARM="1-forwarding" AUTH_ENABLED=false SEND_AUTH=false REDIS_ENABLED=false \
 | `GUARDRAILS_ENABLED` | `pointsman.guardrails.enabled` | `true` |
 | `CACHE_ENABLED` | `pointsman.cache.enabled` | `true` |
 
-`REDIS_ENABLED=false` removes rate limits AND budgets AND live concurrency together: they are each
-`@ConditionalOnProperty(pointsman.redis.enabled)` and there is no separate rate-limit flag. An arm
-that turns it off must be labelled as buying all three, which the ladder's rung does.
+### Limits cannot be turned off, and Redis cannot be turned off either
+
+There is no `pointsman.ratelimit.enabled`. The only `pointsman.ratelimit.*` properties are window
+sizes, the strategy name and global ceilings; every strategy bean, the concurrency dimension and
+the `LedgerBudgetOracle` are each `@ConditionalOnProperty(pointsman.redis.enabled)`.
+
+And that flag cannot be used with the shipped vector backend. `RedisProperties` is published by
+`@EnableConfigurationProperties` on `RedisConfig`, which is conditional on the same flag, while
+`CacheBackendConfig.cacheRedisClient(RedisProperties)` is conditional only on
+`pointsman.cache.vector-backend=redis` (the default). Turning Redis off therefore removes a bean
+the cache graph requires and the context fails to start, whatever `pointsman.cache.enabled` says.
+`run-gateways.sh` refuses that pairing up front; `REDIS_ENABLED=false` is only usable with
+`VECTOR_BACKEND=memory`.
+
+The consequence for the ladder: **rate limiting and budgets are active on every rung**, so the
+leanest arm is a floor WITH limits rather than a forwarding-only figure, and it is labelled that
+way. Pricing rate limiting needs a code change, not a different env var.
 
 An arm with `CACHE_ENABLED=false` has no cache-HIT leg: it is skipped rather than measured as zero,
 because a zeroed row reads as "hits are free" instead of "there were none".
@@ -81,9 +96,13 @@ difference between consecutive rows rather than a guess. Results append to
 `results/overhead.csv`.
 
 ```bash
-./run-ladder.sh                          # forwarding, +auth, +limits, +guardrails, +cache
-RUNGS="forwarding cache" ./run-ladder.sh # a subset, same labels
+./run-ladder.sh                        # baseline, +auth, +guardrails, +cache
+RUNGS="baseline cache" ./run-ladder.sh # a subset, same labels
 ```
+
+Redis stays connected on every rung. Rung 1 is "limits active, no auth/guardrails/cache", which is
+what the configuration can deliver, and the arm label says so, so no row can be read as a
+limits-free measurement.
 
 ## Session overhead (multi-turn, the agentic shape)
 
