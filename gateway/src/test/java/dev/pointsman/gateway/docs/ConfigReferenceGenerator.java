@@ -28,6 +28,17 @@ public final class ConfigReferenceGenerator {
 
     private record Setting(String name, String value, boolean required) { }
 
+    /**
+     * The value that marks a CONDITIONALLY required setting in {@code .env.example}: one the
+     * gateway refuses to start without once the feature it belongs to is selected, and ignores
+     * otherwise. Such a setting cannot be an uncommented line (that would inject an empty value
+     * into every deployment, selected or not) and cannot carry a placeholder like {@code 0} (the
+     * page would then say "defaults to 0" about the one value guaranteed to fail the boot - which
+     * is exactly what it said about the hosted embedder's window until 2026-09-10). So the file
+     * declares it, and this page renders the declaration rather than guessing.
+     */
+    static final String REQUIRED_MARKER = "<required>";
+
     private record Block(List<String> prose, List<Setting> settings) { }
 
     public static String generate(Path envExample) throws IOException {
@@ -162,6 +173,9 @@ public final class ConfigReferenceGenerator {
                     out.append(" - no default; you supply this.");
                 } else if (s.required()) {
                     out.append(" - shipped as `").append(s.value()).append("`.");
+                } else if (REQUIRED_MARKER.equals(s.value())) {
+                    out.append(" - no default; required once the feature above is selected, and the "
+                            + "gateway refuses to start without it. Ignored otherwise.");
                 } else if (s.value().isEmpty()) {
                     out.append(" - defaults to empty.");
                 } else {
@@ -180,16 +194,25 @@ public final class ConfigReferenceGenerator {
                 + "     Regenerate: ./mvnw test -Dtest=ConfigReferenceTest -Dpointsman.docs.write=true\n"
                 + "     Guarded by ConfigReferenceTest, which fails the build when this page and\n"
                 + "     the file disagree. -->\n\n"
-                + "**Every setting the gateway reads, with its shipped default** (the learner's follow,\n"
-                + "from its own file, at the end of the page). This page is\n"
+                + "**Every setting the gateway binds with `@Value`, with its shipped default** (the\n"
+                + "learner's follow, from its own file, at the end of the page). This page is\n"
                 + "generated from `docker/.env.example`, the file you actually edit, so the two\n"
-                + "cannot drift apart. If a setting is missing here it is missing there too, and\n"
-                + "`EnvExampleCoverageTest` fails the build for exactly that.\n\n"
+                + "cannot drift apart. If a `@Value` setting is missing here it is missing there too,\n"
+                + "and `EnvExampleCoverageTest` fails the build for exactly that.\n\n"
+                + "**What is NOT on this page.** Settings bound through `@ConfigurationProperties`\n"
+                + "types, and the few the code reads straight from the `Environment`, are not\n"
+                + "enumerated here: the coverage test does not see them, so this page cannot promise\n"
+                + "them. Their defaults live on the types themselves; most also have a line and a\n"
+                + "comment in `gateway/src/main/resources/application.yml`, and some have only the\n"
+                + "type. Until they are generated from those types, there is no complete reference\n"
+                + "for them, and this page does not pretend to be one.\n\n"
                 + "**How to read a default.** A setting shown with a default is already set to that\n"
                 + "value, and you only need a line in your `.env` to change it. A setting marked\n"
                 + "required has no default on purpose: the gateway refuses to start rather than\n"
                 + "inventing one, because a quiet default for the key-hash pepper or the key\n"
-                + "environment would be worse than a startup error.\n\n"
+                + "environment would be worse than a startup error. A setting marked required\n"
+                + "once a feature is selected is the same refusal, scoped: leave it alone unless\n"
+                + "you turn that feature on, and then it has to be set.\n\n"
                 + "**Where defaults actually live.** In Java, at the `@Value` site or on the\n"
                 + "`@ConfigurationProperties` type. This page and `.env.example` both restate them,\n"
                 + "which is why the restatement is generated and tested rather than typed.\n\n";

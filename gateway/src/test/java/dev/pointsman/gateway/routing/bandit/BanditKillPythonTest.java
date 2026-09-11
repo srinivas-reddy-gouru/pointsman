@@ -42,16 +42,16 @@ import static org.awaitility.Awaitility.await;
 /**
  * WP3 1b's SPOF-REMOVAL gate, suite level: the routing decision is sampled in-process from the
  * parameter snapshot, so the Python policy service is a background learner the hot path never
- * calls — killing it stalls learning, never routing.
+ * calls - killing it stalls learning, never routing.
  *
  * <ol>
  *   <li><b>Learner up:</b> parameters are polled and picked up, requests route by the published
  *       posteriors, {@code /policy/decide} is <b>never called</b> (the canary stub records zero
- *       hits), and the reward wire is SELF-DESCRIBING — (tenant, task_type, arm) name the arm
+ *       hits), and the reward wire is SELF-DESCRIBING - (tenant, task_type, arm) name the arm
  *       that actually served (the reward-attribution invariant, verified on the wire).</li>
  *   <li><b>Learner killed mid-life:</b> every {@code /policy/*} endpoint starts resetting
  *       connections; concurrent traffic keeps succeeding on the stale snapshot with zero request
- *       failures, the params-age gauge climbs, and the fetch-failure counter counts — stale
+ *       failures, the params-age gauge climbs, and the fetch-failure counter counts - stale
  *       routing, not broken routing.</li>
  * </ol>
  */
@@ -80,6 +80,12 @@ class BanditKillPythonTest {
         registry.add("pointsman.bandit.enabled", () -> "true");
         registry.add("pointsman.bandit.policy-service-url", wm::baseUrl);
         registry.add("pointsman.bandit.params-poll-ms", () -> "200");
+        // The R4 exploration floor (0.05 by default) returns a uniform-random pick with that
+        // probability, bypassing the posteriors this class relies on to make openai a near-
+        // certain pick. Half of those floor picks land on anthropic, no ladder walks, and the
+        // served-by-the-ladder scene reds on X-Attempted-Models: a 2.5 percent coin per run.
+        // Same pin cde3bfb6 gave DecisionLogIntegrationTest; this class never got it.
+        registry.add("pointsman.bandit.exploration.floor", () -> "0");
         registry.add("spring.ai.openai.base-url", wm::baseUrl);
         registry.add("spring.ai.anthropic.base-url", wm::baseUrl);
         registry.add("pointsman.routing.groups.chat-bandit.strategy", () -> "bandit");
@@ -115,7 +121,7 @@ class BanditKillPythonTest {
     private ResponseEntity<String> fireRequest() {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        // Unique prompt per request: the semantic cache is live in the test profile — an exact
+        // Unique prompt per request: the semantic cache is live in the test profile - an exact
         // HIT would serve without routing, and this test is about the ROUTING path.
         return rest.postForEntity("http://localhost:" + port + "/v1/chat/completions",
                 new HttpEntity<>("""
@@ -142,13 +148,13 @@ class BanditKillPythonTest {
         wm.verify(0, postRequestedFor(urlPathEqualTo("/policy/decide")));
 
         // THE reward-attribution invariant, on the wire: self-describing (tenant, task_type, arm)
-        // naming the arm that actually served — no pending-map correlation anywhere.
+        // naming the arm that actually served - no pending-map correlation anywhere.
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
                 wm.verify(WireMock.moreThanOrExactly(1), postRequestedFor(urlPathEqualTo("/policy/reward"))
                         .withRequestBody(WireMock.containing("\"tenant\":\"_anon\""))
                         .withRequestBody(WireMock.containing("\"task_type\":\"chat\""))
                         .withRequestBody(WireMock.containing("\"arm\":\"" + OPENAI_ARM + "\""))
-                        // 1c: the learner knows each reward's ORIGIN — these were learned decisions.
+                        // 1c: the learner knows each reward's ORIGIN - these were learned decisions.
                         .withRequestBody(WireMock.containing("\"decision_provenance\":\"posterior\""))));
     }
 
@@ -255,7 +261,7 @@ class BanditKillPythonTest {
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
                 assertThat(meters.get("gateway.bandit.params.version").gauge().value()).isEqualTo(42.0));
 
-        // ── kill -9, WireMock style: every /policy/* call now dies at the socket ──
+        // -- kill -9, WireMock style: every /policy/* call now dies at the socket --
         wm.resetAll();
         stubProvider();   // the provider (a different upstream entirely) stays alive
         wm.stubFor(get(urlPathEqualTo("/policy/parameters"))
@@ -274,7 +280,7 @@ class BanditKillPythonTest {
             for (Future<ResponseEntity<String>> f : futures) {
                 ResponseEntity<String> resp = f.get();
                 assertThat(resp.getStatusCode().value())
-                        .as("Python is DOWN — requests must still succeed on the stale snapshot")
+                        .as("Python is DOWN - requests must still succeed on the stale snapshot")
                         .isEqualTo(200);
                 assertThat(resp.getBody()).contains("\"model\":\"gpt-4o-mini\"");   // stale posteriors still routing
             }

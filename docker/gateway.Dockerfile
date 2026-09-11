@@ -40,4 +40,31 @@ EXPOSE 8080
 # environment (POINTSMAN_KEY_ENVIRONMENT - declared, never defaulted, or production would mint
 # test-marked keys), provider API keys, database and Redis coordinates, and the bootstrap
 # admin credentials. All arrive from the environment; see docker/.env.example.
-ENTRYPOINT ["java", "-XX:+UseZGC", "-XX:+ZGenerational", "-jar", "app.jar"]
+# WHY MaxDirectMemorySize IS PINNED, since the next person to read this line will want to delete it.
+#
+# When this flag is absent the JVM does not pick a fixed default: it sets the direct-buffer ceiling
+# EQUAL TO THE MAX HEAP. The max heap here is itself implicit (MaxRAMPercentage=25 of whatever the
+# container limit is), so the direct-buffer ceiling silently tracks the container size. Raise the
+# limit from 2 GB to 4 GB and the heap goes 512m -> 1g and this ceiling follows it to 1g, without
+# anything being written down. Pinning it decouples the two, so a limit change moves one number
+# instead of two.
+#
+# 512m is a GUARD, not a saving, and the distinction was measured rather than assumed. On Linux
+# (Ubuntu 24.04, cgroup v2, ZGC, MiniLM embedder, 15,000 cache-miss requests at 50 RPS) actual
+# direct-buffer use plateaued at 199-213 MB and did NOT track the heap: 68 MB at a 256m heap,
+# 169 MB at 512m, 203 MB at 1024m. Capping at 1024m-with-256m-cap moved total committed memory by
+# 15 MB, which is noise. So this flag frees nothing on Linux; what it does is stop an unbounded
+# ceiling from following the heap, and bound the blast radius of a direct-buffer leak.
+#
+# 512m rather than 256m deliberately. Measured peak use was 213 MB at only 50 RPS, which is 83
+# percent of a 256m cap - too close to a hard OutOfMemoryError("Direct buffer memory") for a
+# ceiling that has to hold at concurrencies nobody has measured. 512m leaves about 2.4x headroom
+# over the observed peak and equals what the JVM already chooses at a 2 GB limit, so adopting it
+# changes nothing about today's behaviour and only prevents tomorrow's drift.
+#
+# (An earlier macOS measurement showed this flag saving 529 MB. It does not reproduce on Linux -
+# macOS was committing direct buffers in proportion to the ceiling. Do not restore that claim.)
+ENTRYPOINT ["java", \
+            "-XX:+UseZGC", "-XX:+ZGenerational", \
+            "-XX:MaxDirectMemorySize=512m", \
+            "-jar", "app.jar"]

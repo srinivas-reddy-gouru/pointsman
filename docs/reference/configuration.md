@@ -5,17 +5,27 @@
      Guarded by ConfigReferenceTest, which fails the build when this page and
      the file disagree. -->
 
-**Every setting the gateway reads, with its shipped default** (the learner's follow,
-from its own file, at the end of the page). This page is
+**Every setting the gateway binds with `@Value`, with its shipped default** (the
+learner's follow, from its own file, at the end of the page). This page is
 generated from `docker/.env.example`, the file you actually edit, so the two
-cannot drift apart. If a setting is missing here it is missing there too, and
-`EnvExampleCoverageTest` fails the build for exactly that.
+cannot drift apart. If a `@Value` setting is missing here it is missing there too,
+and `EnvExampleCoverageTest` fails the build for exactly that.
+
+**What is NOT on this page.** Settings bound through `@ConfigurationProperties`
+types, and the few the code reads straight from the `Environment`, are not
+enumerated here: the coverage test does not see them, so this page cannot promise
+them. Their defaults live on the types themselves; most also have a line and a
+comment in `gateway/src/main/resources/application.yml`, and some have only the
+type. Until they are generated from those types, there is no complete reference
+for them, and this page does not pretend to be one.
 
 **How to read a default.** A setting shown with a default is already set to that
 value, and you only need a line in your `.env` to change it. A setting marked
 required has no default on purpose: the gateway refuses to start rather than
 inventing one, because a quiet default for the key-hash pepper or the key
-environment would be worse than a startup error.
+environment would be worse than a startup error. A setting marked required
+once a feature is selected is the same refusal, scoped: leave it alone unless
+you turn that feature on, and then it has to be set.
 
 **Where defaults actually live.** In Java, at the `@Value` site or on the
 `@ConfigurationProperties` type. This page and `.env.example` both restate them,
@@ -252,12 +262,12 @@ Local embedder artifacts. Blank downloads on first use.
 - `POINTSMAN_CACHE_MINILM_MODEL_URI` - defaults to empty.
 - `POINTSMAN_CACHE_MINILM_TOKENIZER_URI` - defaults to empty.
 
-A hosted embedder instead of the local one. All four are needed together; api-key-env names the variable holding the key, never the key itself.
+A hosted embedder instead of the local MiniLM, for an operator running a larger embedding model behind an OpenAI-compatible /v1/embeddings endpoint. Selected with POINTSMAN_CACHE_EMBEDDER=hosted. Three settings are then REQUIRED and the gateway refuses to start without any of them: base-url, model and max-input-tokens. api-key-env is optional; it names the variable holding the key, never the key itself, and a named-but-empty variable only warns (calls go out unauthenticated). timeout-ms has a real default. max-input-tokens has no safe default because no embeddings API discloses its context window: declare the provider's real input limit and the cache skips prompts longer than it. Declaring MORE than the real limit lets the provider truncate silently, which is worse than skipping. The window is part of the L2 fingerprint, so changing it starts the semantic tier cold. Details: docs/semantic-cache.md, "Hosting your own embedding model".
 
-- `POINTSMAN_CACHE_HOSTED_BASE_URL` - defaults to empty.
-- `POINTSMAN_CACHE_HOSTED_MODEL` - defaults to empty.
+- `POINTSMAN_CACHE_HOSTED_BASE_URL` - no default; required once the feature above is selected, and the gateway refuses to start without it. Ignored otherwise.
+- `POINTSMAN_CACHE_HOSTED_MODEL` - no default; required once the feature above is selected, and the gateway refuses to start without it. Ignored otherwise.
 - `POINTSMAN_CACHE_HOSTED_API_KEY_ENV` - defaults to empty.
-- `POINTSMAN_CACHE_HOSTED_MAX_INPUT_TOKENS` - defaults to `0`.
+- `POINTSMAN_CACHE_HOSTED_MAX_INPUT_TOKENS` - no default; required once the feature above is selected, and the gateway refuses to start without it. Ignored otherwise.
 - `POINTSMAN_CACHE_HOSTED_TIMEOUT_MS` - defaults to `2000`.
 
 How often a hosted embedder that failed its probe tries again (it starts NOT READY and the semantic tier misses until it answers). Compiled in at 30s until 2026-09-02.
@@ -330,10 +340,10 @@ The four rules that ship enabled. Each takes enabled and mode (enforce | monitor
 - `POINTSMAN_GUARDRAILS_RULES_MAX_RESPONSE_TOKENS_MODE` - defaults to `enforce`.
 - `POINTSMAN_GUARDRAILS_RULES_MAX_RESPONSE_TOKENS_MAX` - defaults to `32768`.
 
-PII detection engine: the built-in regex, or a Presidio service you run. Presidio unreachable under enforce fails CLOSED.
+PII detection engine: the built-in regex, or a Presidio service you run. Selecting presidio makes the analyzer URL REQUIRED: the gateway refuses to start with engine=presidio and no url, rather than quietly falling back to regex while you believe Presidio is classifying. api-key is optional. Presidio unreachable under enforce fails CLOSED.
 
 - `POINTSMAN_GUARDRAILS_PII_ENGINE` - defaults to `regex`.
-- `POINTSMAN_GUARDRAILS_PII_PRESIDIO_URL` - defaults to empty.
+- `POINTSMAN_GUARDRAILS_PII_PRESIDIO_URL` - no default; required once the feature above is selected, and the gateway refuses to start without it. Ignored otherwise.
 - `POINTSMAN_GUARDRAILS_PII_PRESIDIO_API_KEY` - defaults to empty.
 - `POINTSMAN_GUARDRAILS_PII_PRESIDIO_API_KEY_HEADER` - defaults to `X-API-Key`.
 - `POINTSMAN_GUARDRAILS_PII_PRESIDIO_TIMEOUT_MS` - defaults to `3000`.

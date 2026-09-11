@@ -44,6 +44,10 @@ pointsman:
     # Every Spring test context needs A pepper (the factory refuses to start without one) - the
     # value is meaningless in tests, only its presence and stability within a run matter.
     pepper: test-pepper-not-a-secret
+    # And every context needs a key ENVIRONMENT: the format refuses to start without one, so a
+    # deployment that omits it cannot silently mint test-marked keys. 'test' here is what the
+    # code used to assume when the property was absent; now it has to be said.
+    key-environment: test
     # Existing /v1 tests send no key and must keep working as the "_anon" tenant. Auth-specific tests
     # opt back into enforcement with @SpringBootTest(properties = "pointsman.auth.require-virtual-key=true").
     require-virtual-key: false

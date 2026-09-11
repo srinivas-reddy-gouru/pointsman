@@ -35,7 +35,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * rate-limit window in the controller's Caffeine cache, preventing cross-test bleed.
  */
 @org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability   // the intake gate (a Filter component in this slice) needs a MeterRegistry
-@WebMvcTest(FeedbackController.class)
+// KeyFormat is imported as a bean below and this slice does not load the test profile, so the
+// key environment has to arrive here the way the pepper does elsewhere: as a property. Without
+// it the format refuses to start, which is the behaviour a deployment that forgot it gets.
+@WebMvcTest(value = FeedbackController.class, properties = "pointsman.auth.key-environment=test")
 @Import({dev.pointsman.gateway.config.SecurityConfig.class, dev.pointsman.gateway.identity.KeyFormat.class})
 class FeedbackControllerTest {
 
@@ -65,9 +68,9 @@ class FeedbackControllerTest {
         });
     }
 
-    // ── helpers ───────────────────────────────────────────────────────────────
+    // -- helpers ---------------------------------------------------------------
 
-    /** Each call produces a unique UUID token → independent rate-limit window in the controller. */
+    /** Each call produces a unique UUID token -> independent rate-limit window in the controller. */
     private static String freshToken() {
         // V35: the filter parses the format before the mocked resolve - the token must be real
         return dev.pointsman.gateway.identity.TestTokens.token(UUID.randomUUID().toString());
@@ -79,7 +82,7 @@ class FeedbackControllerTest {
                """.formatted(decisionId, rating).strip();
     }
 
-    // ── happy path ────────────────────────────────────────────────────────────
+    // -- happy path ------------------------------------------------------------
 
     @Test
     void thumbsUpReturns202() throws Exception {
@@ -110,7 +113,7 @@ class FeedbackControllerTest {
                 .content(body(decisionId, 1)))
                .andExpect(status().isAccepted());
 
-        // WP3 1d: dispatch is synchronous ENQUEUE into the reporter's bounded queue — the
+        // WP3 1d: dispatch is synchronous ENQUEUE into the reporter's bounded queue - the
         // controller's contract is "hand the score to the reporter", verified directly.
         verify(rewardReporter).reportFeedback(eq(decisionId), eq(1.0), any());
     }
@@ -127,7 +130,7 @@ class FeedbackControllerTest {
         verify(rewardReporter).reportFeedback(eq(decisionId), eq(0.0), any());
     }
 
-    // ── input validation ──────────────────────────────────────────────────────
+    // -- input validation ------------------------------------------------------
 
     @Test
     void ratingZeroReturns400() throws Exception {
@@ -180,11 +183,11 @@ class FeedbackControllerTest {
                .andExpect(status().isBadRequest());
     }
 
-    // ── rate limiting ─────────────────────────────────────────────────────────
+    // -- rate limiting ---------------------------------------------------------
 
     @Test
     void sixthFeedbackCallReturns429() throws Exception {
-        // Single token → same keyId → shared rate-limit window across all 6 calls
+        // Single token -> same keyId -> shared rate-limit window across all 6 calls
         String token = freshToken();
         String content = body("dec-rl", 1);
 
@@ -227,7 +230,7 @@ class FeedbackControllerTest {
                .andExpect(status().isAccepted());
     }
 
-    // ── guard: bad input never reaches the reward queue ───────────────────────
+    // -- guard: bad input never reaches the reward queue -----------------------
 
     @Test
     void invalidRatingDoesNotReachTheRewardQueue() throws Exception {

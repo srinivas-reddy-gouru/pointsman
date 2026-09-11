@@ -23,9 +23,22 @@ README when it was replaced. Neither is discoverable from configuration referenc
 
 The semantic cache's default embedder is **semantic-when-possible**: MiniLM
 (`all-MiniLM-L6-v2` ONNX) auto-loads at startup, and **the first boot downloads `model.onnx`
-(~90 MB) and `tokenizer.json` from the Spring AI GitHub repository**. In the container image
-these land on the `model_cache` volume (`~/.djl.ai`), so restarts do not re-download; without a
-volume they land in `${java.io.tmpdir}` and do not survive a temp cleanup.
+(~90 MB) and `tokenizer.json` from the Spring AI GitHub repository**.
+
+**The `model_cache` volume does not prevent that re-download**, though this note used to say it
+did. Three separate locations are in play, and only one of them is on a volume:
+
+| what | where | survives a rebuild? |
+|---|---|---|
+| `model.onnx` (~87 MB) + `tokenizer.json` | `${java.io.tmpdir}/spring-ai-onnx-generative` | **no** - inside the container |
+| DJL native runtime (PyTorch engine, tokenizers) | `~/.djl.ai`, the `model_cache` volume | yes |
+| ONNX Runtime JNI library | `${java.io.tmpdir}/onnxruntime-java*` | no - re-extracted per boot |
+
+So every `up --build` re-fetches about 87 MB from GitHub. Measured on this host: a 9 second
+download inside a 28 second boot, before the health check passed, so it costs boot time and an
+air-gapped host a hard failure, but it is outside every steady-state memory figure.
+`docker/docker-compose.yml` states the same thing at the volume declaration; this note was the one
+that disagreed.
 
 If the model cannot load, the cache **falls back to the lexical hashing embedder loudly** — a
 boot WARN plus the `gateway.cache.embedder.semantic` gauge at 0. Lexical hashing is
@@ -41,6 +54,90 @@ equivalent:
 **Offline, air-gapped, or deterministic deployments:** bake the two artifacts into the image and
 point `pointsman.cache.minilm.model-uri` and `pointsman.cache.minilm.tokenizer-uri` at `file:`
 or `classpath:` resources. Those are used as-is, with no network access attempted.
+
+## Set a memory limit, or the heap flags mean nothing
+
+The image sets no `-Xmx`, so the JVM uses `MaxRAMPercentage=25` against **whatever memory it can
+see**. Without a container limit that is the whole host: on an 8 GB machine, a 2 GB heap chosen by
+accident. The estate's test fork ran at exactly that default and spent 11,014 of 12,000 seconds in
+stop-the-world collection across 3,359 Full GCs; capping it turned a 200 minute run into 15.
+**The flag was never the hazard. The absent limit was.**
+
+`docker-compose.yml` now sets `mem_limit: 2g` on the gateway. (`docker-compose.minimal.yml` defines
+only postgres and redis-stack, with no gateway service, so there is nothing there to limit.)
+
+### What 2 GB buys, measured under a real cgroup
+
+Ubuntu 24.04, cgroup v2, the shipped entrypoint unmodified, MiniLM embedder, 15,000 cache-miss
+requests at 50 RPS:
+
+| | 2g limit | 3g limit |
+|---|---|---|
+| max heap the JVM chose | 512 MB | 768 MB |
+| NMT committed | 1139 MB | 1456 MB |
+| peak RSS (`VmHWM`) | 1796 MB | 2217 MB |
+| `memory.peak` | 2048 MB (the limit) | 2733 MB |
+| OOM-killed | no | no |
+| p99 / p99.9 | 45.18 / 55.90 ms | 45.28 / 55.26 ms |
+
+The JVM picked exactly 25 percent of the limit, as documented. Latency at 2g is
+indistinguishable from 3g, so the smaller limit costs nothing.
+
+### Read `memory.peak` carefully
+
+At 2g it sits exactly on the limit, which looks alarming and is not. Page cache expands to fill
+whatever is available and is handed back on demand. The number that actually constrains a container
+is **anonymous** memory, which cannot be reclaimed. Measured at a 3g limit, mid-load:
+
+```
+anon  1378 MB     heap, native, direct buffers, metaspace, thread stacks
+file  1308 MB     page cache: the jar, the ONNX model, DJL native libraries
+```
+
+So the real margin at a 2 GB limit is 2048 minus 1378, about **670 MB**, not the zero that
+`memory.peak` implies. Raising the limit is safe; lowering it is not. Below roughly 1.6 GB the
+anonymous floor stops fitting and the container is OOM-killed rather than merely slowed.
+
+### Direct buffers are pinned, and it is a guard rather than a saving
+
+When `MaxDirectMemorySize` is unset the JVM sets the direct-buffer ceiling **equal to the max
+heap**. Since the max heap is itself implicit here, that ceiling silently tracks the container
+limit: move the limit from 2 GB to 4 GB and the ceiling goes from 512m to 1g with nothing written
+down. The Dockerfile now pins it at `512m` so a limit change moves one number instead of two.
+
+It does not free memory on Linux. Measured direct-buffer USE plateaus and does not track the heap:
+
+| max heap | direct buffers in use |
+|---|---|
+| 256m | 68 MB |
+| 512m | 169 MB |
+| 1024m | 203 MB |
+
+Adding a 256m cap at a 1024m heap moved total committed memory by 15 MB, which is noise. **512m
+rather than 256m** because measured peak use reached 213 MB at only 50 RPS - 83 percent of a 256m
+cap, too close to a hard `OutOfMemoryError: Direct buffer memory` for a ceiling that must hold at
+concurrencies nobody has measured. 512m leaves about 2.4x headroom and equals what the JVM already
+chooses at a 2 GB limit, so it changes nothing today and prevents drift tomorrow.
+
+### Leave MaxRAMPercentage alone
+
+The default 25 is correct once a limit exists, and it was confirmed under the cgroup above. It is
+the least valuable of the three settings to change, and the one most likely to be changed for the
+wrong reason.
+
+### A warning about numbers measured on macOS
+
+An earlier pass measured all of this on macOS as bare processes and produced a tidy model,
+`total = 1.73 x heap + 539 MB`, together with a table of supportable percentages. **It did not
+survive Linux and has been removed rather than corrected**, because two of its inputs were platform
+artifacts:
+
+- macOS committed direct buffers in proportion to the ceiling (`Other` grew 94 -> 291 -> 579 MB
+  with the heap); Linux does not (68 -> 169 -> 203 MB, plateauing).
+- macOS committed full thread stacks: 167 MB against Linux's 9 MB for the same workload.
+
+The mechanism (an unset ceiling defaulting to the heap) is real on both. The magnitude was not.
+Size against the cgroup numbers above, not against a model fitted on a developer laptop.
 
 ## Run the counter Redis with AOF persistence
 

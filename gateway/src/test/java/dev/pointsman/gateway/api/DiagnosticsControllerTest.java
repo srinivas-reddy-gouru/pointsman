@@ -19,13 +19,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *
  * <p>Exercises {@code GET /internal/thread-info} and asserts:
  * <ul>
- *   <li>HTTP 200 (the endpoint is open — no auth required).</li>
+ *   <li>HTTP 200 (the endpoint is open - no auth required).</li>
  *   <li>Response contains the four required keys.</li>
  *   <li>Thread state is {@code "RUNNABLE"} during the test execution.</li>
  * </ul>
  */
 @org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability   // the intake gate (a Filter component in this slice) needs a MeterRegistry
-@WebMvcTest(DiagnosticsController.class)
+// KeyFormat is imported as a bean below and this slice does not load the test profile, so the
+// key environment has to arrive here the way the pepper does elsewhere: as a property. Without
+// it the format refuses to start, which is the behaviour a deployment that forgot it gets.
+@WebMvcTest(value = DiagnosticsController.class, properties = "pointsman.auth.key-environment=test")
 @Import({dev.pointsman.gateway.config.SecurityConfig.class, dev.pointsman.gateway.identity.KeyFormat.class})
 class DiagnosticsControllerTest {
 

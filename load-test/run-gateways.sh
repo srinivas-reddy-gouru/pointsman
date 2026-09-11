@@ -4,10 +4,42 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-echo "-- building gateway jar (tests skipped; the suite runs separately) --"
-(cd ../gateway && JAVA_HOME="${JAVA_HOME:-$(dirname $(dirname $(command -v java)))}" ./mvnw -q -DskipTests package)
+# THE STALE-JAR HOLE, and why this is a clean build.
+#
+# `mvn package` prints nothing and exits 0 while leaving the jar untouched: maven-jar-plugin skips
+# recreating the archive when the jar is NEWER than target/classes (forceCreation defaults to
+# false). This is not theoretical - four memory arms were measured against a jar built 22 hours
+# earlier, and the console said "building gateway jar" every time. The code happened to match, but
+# nothing in the output could have told you either way.
+#
+# So: clean by default, and PROVE it afterwards. REUSE_JAR=true skips the build for a series of
+# arms that are deliberately running identical code, and says loudly that it did.
+BUILD_STARTED=$(date +%s)
+if [ "${REUSE_JAR:-false}" = "true" ]; then
+  echo "-- REUSE_JAR=true: NOT rebuilding. The jar below may predate your edits. --"
+else
+  echo "-- building gateway jar, clean (tests skipped; the suite runs separately) --"
+  (cd ../gateway && JAVA_HOME="${JAVA_HOME:-$(dirname $(dirname $(command -v java)))}" \
+      ./mvnw -q -DskipTests -Djar.forceCreation=true clean package)
+fi
 JAR=$(ls ../gateway/target/gateway-*.jar 2>/dev/null | grep -v sources | head -1)
 [ -n "$JAR" ] || { echo "gateway jar not found"; exit 1; }
+
+# The provenance line. A benchmark that cannot say which code it ran is not a benchmark, and the
+# only way to know is to print it rather than infer it from a build that may have done nothing.
+JAR_EPOCH=$(stat -c %Y "$JAR" 2>/dev/null || stat -f %m "$JAR")
+JAR_BUILT=$(date -d "@$JAR_EPOCH" -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null \
+            || date -r "$JAR_EPOCH" -u +"%Y-%m-%dT%H:%M:%SZ")
+GIT_SHA=$(git -C .. rev-parse --short HEAD 2>/dev/null || echo unknown)
+GIT_DIRTY=$(git -C .. status --porcelain 2>/dev/null | grep -q . && echo " +uncommitted-changes" || echo "")
+echo "-- jar: $JAR"
+echo "-- jar built: $JAR_BUILT   commit: ${GIT_SHA}${GIT_DIRTY}"
+if [ "${REUSE_JAR:-false}" != "true" ] && [ "$JAR_EPOCH" -lt "$BUILD_STARTED" ]; then
+  echo "REFUSED: the build left the jar untouched (mtime $JAR_BUILT predates this run)." >&2
+  echo "  That is the maven-jar-plugin skip this script exists to prevent. Measuring would be" >&2
+  echo "  measuring unknown code. Investigate before benchmarking." >&2
+  exit 3
+fi
 
 COMMON_ENV=(
   POSTGRES_PORT=5434

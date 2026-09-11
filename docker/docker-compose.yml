@@ -100,6 +100,27 @@ services:
       context: ..
       dockerfile: docker/gateway.Dockerfile
     restart: unless-stopped
+    # WITHOUT THIS LINE THE HEAP FLAGS MEAN NOTHING. The image sets no -Xmx, so the JVM uses
+    # MaxRAMPercentage=25 against whatever memory it can SEE - and with no limit that is the whole
+    # host. On an 8 GB machine that is a 2 GB heap chosen by accident; the estate's test fork ran
+    # at exactly that default and spent 11,014 of 12,000 seconds in stop-the-world collection
+    # across 3,359 Full GCs. The flag was never the hazard. The absent limit was.
+    #
+    # 2 GB is measured, not guessed. On Ubuntu 24.04 under cgroup v2, this image's configuration
+    # (ZGC, MiniLM embedder) at a 2g limit: the JVM chose a 512 MB heap exactly as 25 percent
+    # predicts, served 15,000 cache-miss requests with zero errors, and was NOT OOM-killed.
+    # Latency was indistinguishable from the same run at a 3g limit (p99 45.18 ms against
+    # 45.28 ms), so the smaller limit costs nothing.
+    #
+    # Read memory.peak at 2g carefully if you go looking: it sits at the limit. That is page cache
+    # expanding to fill what is available, not distress. The number that constrains is ANONYMOUS
+    # memory, which cannot be reclaimed, and that measured 1378 MB - heap, native, direct buffers,
+    # metaspace. The other 1308 MB was file cache the kernel gives back on demand. So the real
+    # margin here is 2048 minus 1378, about 670 MB, not the 0 MB that memory.peak implies.
+    #
+    # Raising this is safe; lowering it is not. Below roughly 1.6 GB the anonymous floor stops
+    # fitting and the container will be OOM-killed rather than merely slowed.
+    mem_limit: 2g
     # THE DOOR. Everything in docker/.env reaches the container, which is what
     # makes docker/.env.example an actual configuration interface rather than a
     # list of names. Before this line, compose read .env only to interpolate

@@ -127,6 +127,48 @@ way. Pricing rate limiting needs a code change, not a different env var.
 An arm with `CACHE_ENABLED=false` has no cache-HIT leg: it is skipped rather than measured as zero,
 because a zeroed row reads as "hits are free" instead of "there were none".
 
+## Footprint (what the JVM costs, per heap size and per embedder)
+
+`OverheadScenario` answers a latency question and pays for three legs to do it, two of which tell a
+memory question nothing - the direct leg never enters the gateway. Sizing needs several heap points
+under one configuration, and paying 18 minutes per point is how a sizing model ends up resting on a
+single measurement. This runs ONE leg and captures the footprint twice.
+
+```bash
+GC=zgc CACHE_EMBEDDER=minilm HEAP_MAX=512m HEAP_MIN=256m ARM="minilm 512m" ./run-gateways.sh
+GC=zgc CACHE_EMBEDDER=minilm HEAP_MAX=512m HEAP_MIN=256m ARM="minilm 512m" \
+  mvn -q -o compile exec:java -Dexec.mainClass=dev.pointsman.loadtest.FootprintScenario
+```
+
+Two captures, because they answer different questions. **boot** is taken once health is UP and
+before any load; MiniLM loads eagerly at bean construction, so the model is already resident and
+its download (when the artifact is not cached) has already happened inside the boot wait - outside
+every measured number. **loaded** is after a fixed count of cache-MISS requests.
+
+Results append to `results/footprint.csv`, two rows per run.
+
+### Read the delta, not the residual
+
+The CSV carries a `residual_mb` column (peak footprint minus the JVM's committed total). **It is a
+diagnostic, not a measurement**, because the two sides count different things: committed is what
+the JVM asked the OS for, footprint is what is actually backed. A JVM commits pages it never
+touches, so committed can exceed footprint and the subtraction goes negative with nothing wrong -
+measured at 1193 MB committed against a 1024 MB peak. Pulling the other way, the ONNX arena lives
+outside the JVM entirely and raises footprint without raising committed.
+
+To price something, hold everything else constant and take a difference. The ONNX cost is
+`minilm` minus `hashing` at the same heap and collector; the per-heap-MB cost is the slope across
+heap sizes.
+
+### The peak is a real peak now
+
+`RunFacts.bestPeakMb` takes Linux's `VmHWM` where it exists and macOS's
+`vmmap -summary` "Physical footprint (peak)" otherwise, falling back to `ps -o rss=` only as a last
+resort. The CSV records which, in `peak_source`, because a peak and a current reading are not the
+same measurement and were once reported as though they were. Note that `vmmap` prints three
+significant figures, so a GB-scale peak is quantised to about 50 MB - fine for a 500 MB delta, too
+coarse to fit a line against.
+
 ## Feature-cost ladder
 
 The same benchmark five times, adding one subsystem per run, so each feature's cost is the

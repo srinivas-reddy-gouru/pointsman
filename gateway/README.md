@@ -70,6 +70,8 @@ export REDIS_PORT=6379
 
 ```bash
 cd gateway
+# The gateway refuses to start without POINTSMAN_AUTH_PEPPER and POINTSMAN_KEY_ENVIRONMENT;
+# the `source .env` form further down supplies them.
 ./mvnw spring-boot:run
 ```
 

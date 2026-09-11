@@ -20,6 +20,17 @@ class ApiKeyFactoryTest {
     private static final KeyFormat FORMAT = new KeyFormat("test");
     private final ApiKeyFactory factory = new ApiKeyFactory("test-pepper", FORMAT);
 
+    @org.junit.jupiter.api.Test
+    @org.junit.jupiter.api.DisplayName("a blank or absent pepper refuses at construction, naming the property and the variable")
+    void aBlankPepperRefuses() {
+        for (String pepper : new String[] {null, "", "   "}) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> new ApiKeyFactory(pepper, FORMAT))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("pointsman.auth.pepper")
+                    .hasMessageContaining("POINTSMAN_AUTH_PEPPER");
+        }
+    }
+
     @Test
     void aGeneratedKeyCarriesEnvironmentCredentialIdAndAValidChecksum() {
         ApiKeyFactory.GeneratedKey k = factory.newKey();

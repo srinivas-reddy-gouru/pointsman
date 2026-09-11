@@ -88,6 +88,55 @@ too long gives up and calls the provider itself.
   `GET /admin/observe/analytics/cache`; per-response verdicts ride the `X-Cache-*` headers
   ([the full vocabulary](reference/response-headers.md)).
 
+### Hosting your own embedding model
+
+MiniLM is the default because it runs in-process with no key and no network. An operator with a
+larger embedding model - self-hosted, or a provider's - can put it behind the cache instead, as
+long as it speaks the OpenAI-compatible `/v1/embeddings` shape:
+
+```
+POINTSMAN_CACHE_EMBEDDER=hosted
+POINTSMAN_CACHE_HOSTED_BASE_URL=https://embeddings.internal      # required
+POINTSMAN_CACHE_HOSTED_MODEL=my-embedding-model                  # required
+POINTSMAN_CACHE_HOSTED_MAX_INPUT_TOKENS=8191                     # required, see below
+POINTSMAN_CACHE_HOSTED_API_KEY_ENV=EMBEDDINGS_API_KEY            # optional: the VARIABLE's name
+```
+
+The vector dimension is not configured: the boot probe embeds one string and reads the width
+off the answer. If the probe fails, the gateway still starts, the semantic tier misses (the
+`gateway.cache.embedder.semantic` gauge reads 0) and the embedder re-probes every 30 seconds
+until the endpoint answers.
+
+**`max-input-tokens` is mandatory, and the gateway refuses to start without it.** No embeddings
+API discloses its context window, so there is no value the gateway could safely assume. What you
+declare here becomes the cache's skip threshold: a prompt estimated to be longer than the window
+is not embedded and not cached, and the response says so (`X-Cache-Semantic: skipped-window`).
+This is
+the setting to raise when a large model should be caching long prompts that MiniLM never could.
+
+**The threshold is an estimate.** The guard is `text.length() / 4 <= maxInputTokens` - four
+characters per token, the same divisor the rest of the gateway uses for character-based token
+estimates. Dense code or non-Latin text tokenises heavier than that, so a prompt the guard admits
+can still exceed the provider's real limit by a margin. Declare the real window, not a rounder
+number above it.
+
+**Declaring more than the provider's real window is worse than declaring less.** Under-declare
+and long prompts are skipped: safe, and visible. Over-declare and the provider receives prompts
+longer than it accepts. Most truncate silently, and a truncated prompt produces a vector of a
+FRAGMENT that is stored as if it were the whole - under the same fingerprint as every honest
+vector, indistinguishable from them, and matchable by a later query that shares the fragment but
+asks something else. That is the defect MiniLM derives its own window to prevent - a tokenizer
+artifact that silently capped input at 128 tokens once produced exactly such fragment vectors,
+and full-window queries matched them with wrong answers - arriving by another door. The
+fingerprint cannot catch it, because nothing changed on the gateway's side.
+
+**Changing the window repartitions L2.** The declared window is part of the embedder fingerprint
+(`text:hosted-<model>:<dim>:w<window>`), alongside the model name and the probed dimension. Change
+any of the three and the semantic tier starts cold: old entries are unreachable under the new
+scope and age out by their TTL. That is deliberate - vectors computed under one window are not
+comparable with vectors computed under another - and it means a window change costs one cache
+warm-up, not one silent mismatch.
+
 ## What is deliberately not here yet
 
 The tiers and key namespaces are modality-agnostic - the design carries seams for image,

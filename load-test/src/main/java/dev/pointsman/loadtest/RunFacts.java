@@ -92,6 +92,62 @@ final class RunFacts {
         return rss.isBlank() ? -1 : Long.parseLong(rss.trim()) / 1024;
     }
 
+    /**
+     * A TRUE PEAK footprint in MB, or -1 where the host cannot give one.
+     *
+     * <p>{@link #peakRssMb} degrades to {@code ps -o rss=} off Linux, which is CURRENT resident
+     * size - not a peak, and on macOS deflated by memory compression. That produced the nonsense
+     * the last run had to report: 410 MB "peak" against a JVM that had committed 849 MB.
+     *
+     * <p>macOS does keep a high-water mark, just not where Linux does. {@code vmmap -summary}
+     * reports "Physical footprint (peak)", which is the task's phys_footprint_peak - the number
+     * Activity Monitor calls Memory, counting compressed pages at their real cost. That makes the
+     * residual (footprint minus the JVM's own committed total) meaningful on this host for the
+     * first time, and the residual is the ONLY way to see the ONNX arena: it is native memory
+     * allocated outside the JVM, so NMT does not account for it under any category.
+     */
+    static long physFootprintPeakMb(long pid) {
+        String out = exec("vmmap", "-summary", String.valueOf(pid));
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("Physical footprint \\(peak\\):\\s*([0-9.]+)([KMG])")
+                .matcher(out);
+        if (!m.find()) {
+            return -1;
+        }
+        double value = Double.parseDouble(m.group(1));
+        return switch (m.group(2)) {
+            case "K" -> Math.round(value / 1024);
+            case "M" -> Math.round(value);
+            case "G" -> Math.round(value * 1024);
+            default -> -1;
+        };
+    }
+
+    /**
+     * The best peak this host can give: Linux's VmHWM via {@link #peakRssMb}, else macOS's
+     * phys_footprint_peak. Named so the caller cannot forget which it got - the CSV records the
+     * source, because a peak and a current reading are not the same measurement and were once
+     * reported as though they were.
+     */
+    static String peakSource() {
+        return Files.exists(Path.of("/proc/self/status")) ? "VmHWM"
+                : (exec("sh", "-c", "command -v vmmap").isBlank() ? "ps rss (CURRENT, not a peak)"
+                                                                 : "vmmap phys_footprint_peak");
+    }
+
+    /** The peak this host can actually stand behind, in MB, or -1. */
+    static long bestPeakMb(long pid) {
+        String value = firstProcValue("/proc/" + pid + "/status", "VmHWM");
+        if (value != null) {
+            String digits = value.replaceAll("[^0-9]", "");
+            if (!digits.isEmpty()) {
+                return Long.parseLong(digits) / 1024;
+            }
+        }
+        long viaVmmap = physFootprintPeakMb(pid);
+        return viaVmmap >= 0 ? viaVmmap : peakRssMb(pid);
+    }
+
     /** CPU seconds consumed by a gateway JVM so far, or -1 where it cannot be read. */
     static double cpuSeconds(long pid) {
         try {
@@ -291,6 +347,100 @@ final class RunFacts {
             // No scrape (actuator off, gateway gone): an empty map, and the CSV column says so.
         }
         return byStage;
+    }
+
+    /**
+     * {@code gateway_stage_seconds} HISTOGRAM BUCKETS per stage: {@code le} upper bound to
+     * cumulative count.
+     *
+     * <p>The count series alone answers "how often did this stage run", which is a coverage
+     * question. The publishable question is "how long did it take", and that needs the buckets:
+     * the timer is registered with {@code publishPercentileHistogram()}, so Prometheus carries
+     * {@code gateway_stage_seconds_bucket} and a percentile can be interpolated from it. There is
+     * no {@code quantile} series to read instead - the timer publishes a histogram, not
+     * pre-computed client-side percentiles.
+     */
+    static Map<String, java.util.TreeMap<Double, Double>> stageBuckets(String gatewayBase) {
+        Map<String, java.util.TreeMap<Double, Double>> byStage = new LinkedHashMap<>();
+        try {
+            HttpResponse<String> res = SoakScenario.HTTP.send(
+                    HttpRequest.newBuilder(URI.create(gatewayBase + "/actuator/prometheus"))
+                            .timeout(java.time.Duration.ofSeconds(10)).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            if (res.statusCode() != 200) {
+                return byStage;
+            }
+            java.util.regex.Pattern line = java.util.regex.Pattern.compile(
+                    "^gateway_stage_seconds_bucket\\{.*?stage=\"([^\"]+)\".*?le=\"([^\"]+)\"\\}\\s+([0-9.eE+]+)$");
+            try (Stream<String> lines = res.body().lines()) {
+                lines.forEach(l -> {
+                    java.util.regex.Matcher m = line.matcher(l);
+                    if (!m.matches()) {
+                        return;
+                    }
+                    double le = m.group(2).equals("+Inf") ? Double.MAX_VALUE
+                            : Double.parseDouble(m.group(2));
+                    byStage.computeIfAbsent(m.group(1), k -> new java.util.TreeMap<>())
+                            .merge(le, Double.parseDouble(m.group(3)), Double::sum);
+                });
+            }
+        } catch (Exception degraded) {
+            // No scrape: an empty map, and the table says the stage is unavailable.
+        }
+        return byStage;
+    }
+
+    /** Bucket-wise end minus start, so a leg's percentiles describe that leg's traffic only. */
+    static Map<String, java.util.TreeMap<Double, Double>> bucketDelta(
+            Map<String, java.util.TreeMap<Double, Double>> before,
+            Map<String, java.util.TreeMap<Double, Double>> after) {
+        Map<String, java.util.TreeMap<Double, Double>> delta = new LinkedHashMap<>();
+        after.forEach((stage, endBuckets) -> {
+            java.util.TreeMap<Double, Double> startBuckets =
+                    before.getOrDefault(stage, new java.util.TreeMap<>());
+            java.util.TreeMap<Double, Double> d = new java.util.TreeMap<>();
+            endBuckets.forEach((le, end) -> d.put(le, end - startBuckets.getOrDefault(le, 0.0)));
+            double total = d.isEmpty() ? 0 : d.lastEntry().getValue();
+            if (total > 0) {
+                delta.put(stage, d);
+            }
+        });
+        return delta;
+    }
+
+    /**
+     * Interpolate a quantile out of cumulative buckets, in MILLISECONDS, or -1 when it cannot be
+     * bounded.
+     *
+     * <p>This is the same linear interpolation Prometheus's {@code histogram_quantile} does, with
+     * the same limitation: the answer can only be as precise as the bucket edges. A value landing
+     * in the top open bucket has no upper bound at all and is reported as -1 rather than guessed.
+     */
+    static double stageQuantileMs(java.util.TreeMap<Double, Double> cumulative, double q) {
+        if (cumulative == null || cumulative.isEmpty()) {
+            return -1;
+        }
+        double total = cumulative.lastEntry().getValue();
+        if (total <= 0) {
+            return -1;
+        }
+        double target = q * total;
+        double prevLe = 0.0;
+        double prevCount = 0.0;
+        for (Map.Entry<Double, Double> e : cumulative.entrySet()) {
+            if (e.getValue() >= target) {
+                if (e.getKey() == Double.MAX_VALUE) {
+                    return -1;   // in the +Inf bucket: unbounded above, so do not invent a number
+                }
+                double span = e.getKey() - prevLe;
+                double within = e.getValue() - prevCount;
+                double frac = within <= 0 ? 0 : (target - prevCount) / within;
+                return (prevLe + span * frac) * 1000.0;
+            }
+            prevLe = e.getKey();
+            prevCount = e.getValue();
+        }
+        return -1;
     }
 
     /** end - start per stage, dropping stages that did not move. */

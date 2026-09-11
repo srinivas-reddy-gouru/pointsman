@@ -77,7 +77,8 @@ public final class OverheadScenario {
     /** {@code stageDelta} is this leg's OWN stage counts: the scrape at the end minus the scrape at
      *  the start, because gateway_stage_seconds is cumulative across legs and across runs. */
     record Leg(String name, Histogram latencies, Map<Integer, AtomicLong> statuses,
-               Map<String, AtomicLong> cacheHeaders, long sent, Map<String, Double> stageDelta) { }
+               Map<String, AtomicLong> cacheHeaders, long sent, Map<String, Double> stageDelta,
+               Map<String, double[]> stageMs) { }
 
     /** Whether the arm sends a key at all. An arm measuring "no auth" must not send one: a valid
      *  key is still resolved when require-virtual-key is false, so leaving the header on would
@@ -211,9 +212,11 @@ public final class OverheadScenario {
 
         Thread.sleep(Duration.ofSeconds(WARMUP_SEC));
         stagesBefore = RunFacts.stageCounts(GATEWAY_A);
+        Map<String, java.util.TreeMap<Double, Double>> bucketsBefore = RunFacts.stageBuckets(GATEWAY_A);
         recording[0] = true;
         Thread.sleep(Duration.ofMinutes(MEASURE_MIN));
         Map<String, Double> stagesAfter = RunFacts.stageCounts(GATEWAY_A);
+        Map<String, java.util.TreeMap<Double, Double>> bucketsAfter = RunFacts.stageBuckets(GATEWAY_A);
         ticker.shutdownNow();
         long deadline = System.currentTimeMillis() + 30_000;
         while (inFlight.get() > 0 && System.currentTimeMillis() < deadline) Thread.sleep(100);
@@ -229,7 +232,21 @@ public final class OverheadScenario {
         if (!stageDelta.isEmpty()) {
             log("%s stages: %s".formatted(name, stageDelta));
         }
-        return new Leg(name, copy, statuses, cacheHeaders, copy.getTotalCount(), stageDelta);
+        // Per-stage p50 and p99 for THIS leg's traffic, interpolated from the bucket delta. The
+        // subtraction matters as much here as it does for the counts: the histogram is cumulative,
+        // so an end-only read would describe warmup and every earlier leg too.
+        Map<String, double[]> stageMs = new java.util.LinkedHashMap<>();
+        RunFacts.bucketDelta(bucketsBefore, bucketsAfter).forEach((stage, buckets) ->
+                stageMs.put(stage, new double[] {
+                        RunFacts.stageQuantileMs(buckets, 0.50),
+                        RunFacts.stageQuantileMs(buckets, 0.99) }));
+        if (!stageMs.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            stageMs.forEach((stage, q) -> sb.append("%s p50=%.2fms p99=%.2fms  "
+                    .formatted(stage, q[0], q[1])));
+            log("%s stage latency: %s".formatted(name, sb.toString().trim()));
+        }
+        return new Leg(name, copy, statuses, cacheHeaders, copy.getTotalCount(), stageDelta, stageMs);
     }
 
     static double ms(Histogram h, double pct) {
@@ -456,7 +473,7 @@ public final class OverheadScenario {
                 + "overhead_miss_p50_ms,overhead_miss_p99_ms,overhead_miss_p999_ms,"
                 + "overhead_hit_p50_ms,overhead_hit_p99_ms,overhead_hit_p999_ms,"
                 + "peak_rss_mb,cpu_seconds_per_1k_gateway_requests,"
-                + "nmt_committed_kb,unaccounted_mb,"
+                + "nmt_committed_kb,unaccounted_mb,stages_miss_ms,stages_hit_ms,"
                 + "stages_miss,stages_hit\n";
         String row = String.join(",",
                 Instant.now().toString(), q(RunFacts.ARM), q(sha), q(host), q(cpu), q(flags),
@@ -471,7 +488,24 @@ public final class OverheadScenario {
                 cpuPerK < 0 ? "" : "%.4f".formatted(cpuPerK),
                 q(RunFacts.nativeMemorySummary(nmt)),
                 q(unaccountedMb),
+                q(stageMs(gwMiss)), q(gwHit == null ? "" : stageMs(gwHit)),
                 q(stages(gwMiss)), q(gwHit == null ? "" : stages(gwHit))) + "\n";
+        // SCHEMA DRIFT, which this file produced once and will not again. The header is written
+        // only when the CSV is new, so adding a column and appending to an existing file yields
+        // rows with more fields than the header names - and every reader that zips header to row
+        // then mislabels every column after the insertion point. Rather than silently append,
+        // rotate: the old file keeps its own header and its own rows, and the new schema starts a
+        // new file.
+        if (!fresh) {
+            String existing = Files.readAllLines(csv).isEmpty() ? "" : Files.readAllLines(csv).get(0);
+            if (!existing.equals(header.strip())) {
+                Path rotated = dir.resolve("overhead-" + System.currentTimeMillis() + ".csv");
+                Files.move(csv, rotated);
+                log("CSV SCHEMA CHANGED: previous rows moved to " + rotated.getFileName()
+                        + " so the header keeps matching its rows");
+                fresh = true;
+            }
+        }
         if (fresh) {
             Files.writeString(csv, header, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         }
@@ -515,6 +549,21 @@ public final class OverheadScenario {
 
     private static String delta(Leg gateway, Leg direct, double pct) {
         return "%.3f".formatted(ms(gateway.latencies(), pct) - ms(direct.latencies(), pct));
+    }
+
+    /** This leg's OWN per-stage p50/p99 in ms, as "stage=p50/p99" inside one quoted CSV cell. */
+    private static String stageMs(Leg leg) {
+        if (leg == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        leg.stageMs().forEach((stage, q) -> {
+            if (sb.length() > 0) {
+                sb.append(' ');
+            }
+            sb.append(stage).append('=').append("%.2f/%.2f".formatted(q[0], q[1]));
+        });
+        return sb.toString();
     }
 
     /** This leg's OWN stage counts, as "stage=count stage=count" inside one quoted CSV cell. */

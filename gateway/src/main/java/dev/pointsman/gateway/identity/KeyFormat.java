@@ -36,8 +36,20 @@ public class KeyFormat {
 
     private final String environment;
 
-    public KeyFormat(@Value("${pointsman.auth.key-environment:test}") String environment) {
-        if (environment == null || !ENV.matcher(environment).matches()) {
+    public KeyFormat(@Value("${pointsman.auth.key-environment:}") String environment) {
+        // No default, on purpose. This used to be ':test', and four documents said the property was
+        // never defaulted while the code quietly was: a deployment that omitted the variable minted
+        // pointsman_test_... keys. Through compose the variable arrived present-and-empty and the
+        // pattern check refused it; through a bare JVM or a manifest that left it out, nothing did.
+        if (environment == null || environment.isBlank()) {
+            throw new IllegalStateException("pointsman.auth.key-environment must be set (env "
+                    + "POINTSMAN_KEY_ENVIRONMENT): 'live' for production, 'test' otherwise. Every key "
+                    + "carries this segment (pointsman_live_..., pointsman_test_...) and a gateway refuses "
+                    + "keys minted for the other environment, so starting without it would have to guess - "
+                    + "and a production gateway that guessed 'test' would mint test-marked keys that no "
+                    + "live gateway will ever accept");
+        }
+        if (!ENV.matcher(environment).matches()) {
             throw new IllegalStateException("pointsman.auth.key-environment must be 1-12 of [a-z0-9]"
                     + " (e.g. 'live', 'test'); was: '" + environment + "'");
         }
