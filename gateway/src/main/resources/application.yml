@@ -466,7 +466,10 @@ pointsman:
 
   # ── Two-tier semantic cache (see docs/semantic-cache.md) ──
   # L2 backend and text embedder are swappable behind the VectorIndex / ContentEmbedder seams.
-  #   vector-backend: memory (default) | redis → RedisVectorIndex (RediSearch HNSW)
+  #   vector-backend: redis (SHIPPED, set below) | memory. The CODE's fallback when the key is absent
+  #             is memory (CacheBackendConfig, matchIfMissing; the test profile also sets it); what ships is
+  #             redis, and redis is the faster one: the in-memory index is a brute-force cosine scan
+  #             (InMemoryVectorIndex) and measured 10 ms slower at miss p50 (docs/benchmarks.md).
   #   embedder: unset/auto (DEFAULT) → try MiniLM (semantic, all-MiniLM-L6-v2 ONNX; first boot
   #             downloads ~90 MB from the Spring AI GitHub repo into
   #             ${java.io.tmpdir}/spring-ai-onnx-generative), FALL BACK to lexical hashing if the
@@ -570,6 +573,11 @@ pointsman:
     # knob: cache volatile models briefly and stable ones longer.
     model-ttl-hours: {}                 # e.g. { gpt-4o: 1, claude-haiku-4-5: 48 }
     l1:
+      # ENTRIES, not bytes (Caffeine maximumSize). Each entry is one whole ChatCompletionResponse
+      # object, so the heap L1 can hold is roughly max-size x your average response size (with
+      # Java's per-object and UTF-16 overhead, budget 2-3x the JSON bytes). 10,000 entries of a
+      # 2 KB response is ~50 MB; 10,000 entries of a 40 KB long-form response is ~1 GB, more than
+      # the shipped 512 MB max heap. Sizing consequence in docs/operating-notes.md.
       max-size: 10000
       ttl-minutes: 15
     l2:

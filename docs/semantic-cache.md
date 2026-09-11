@@ -10,7 +10,8 @@ is preserved at [project/design/semantic-cache-design.md](project/design/semanti
 
 ## Two tiers, two questions
 
-- **L1** is exact: an in-process map (10,000 entries, 15 minutes) answering "has *this tenant*
+- **L1** is exact: an in-process map (10,000 entries, not bytes, so its heap cost is entries
+  times your average response size; sized in `docs/operating-notes.md`; 15 minutes) answering "has *this tenant*
   sent *these bytes* before?" It is consulted first, costs microseconds, and its hits read
   `X-Cache: HIT-L1`.
 - **L2** is semantic: a Redis vector index answering "has this tenant asked *this question in

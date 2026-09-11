@@ -96,7 +96,8 @@ neighbours, and it is the reason lowering the threshold is survivable at all.
 
 ## Lifetimes
 
-L1 holds up to 10,000 exact entries for 15 minutes. L2 entries live 24 hours by default, a hit
+L1 holds up to 10,000 exact entries for 15 minutes (entries, not bytes: a long-form workload
+can put a gigabyte behind that number; see the sizing table in the operating notes). L2 entries live 24 hours by default, a hit
 extends an entry's life (`refresh-on-hit`), and `max-age-hours` (168) caps how long popular
 entries can keep themselves warm. Two levers worth knowing:
 

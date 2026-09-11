@@ -473,7 +473,7 @@ public final class OverheadScenario {
                 + "overhead_miss_p50_ms,overhead_miss_p99_ms,overhead_miss_p999_ms,"
                 + "overhead_hit_p50_ms,overhead_hit_p99_ms,overhead_hit_p999_ms,"
                 + "peak_rss_mb,cpu_seconds_per_1k_gateway_requests,"
-                + "nmt_committed_kb,unaccounted_mb,stages_miss_ms,stages_hit_ms,"
+                + "nmt_committed_kb,unaccounted_mb,miss_2xx,miss_other,stages_miss_ms,stages_hit_ms,"
                 + "stages_miss,stages_hit\n";
         String row = String.join(",",
                 Instant.now().toString(), q(RunFacts.ARM), q(sha), q(host), q(cpu), q(flags),
@@ -488,6 +488,9 @@ public final class OverheadScenario {
                 cpuPerK < 0 ? "" : "%.4f".formatted(cpuPerK),
                 q(RunFacts.nativeMemorySummary(nmt)),
                 q(unaccountedMb),
+                // The served/shed split, so a throughput sweep is chart-traceable from the CSV alone;
+                // the first sweep had to read it back out of console logs.
+                String.valueOf(statusCount(gwMiss, true)), String.valueOf(statusCount(gwMiss, false)),
                 q(stageMs(gwMiss)), q(gwHit == null ? "" : stageMs(gwHit)),
                 q(stages(gwMiss)), q(gwHit == null ? "" : stages(gwHit))) + "\n";
         // SCHEMA DRIFT, which this file produced once and will not again. The header is written
@@ -549,6 +552,13 @@ public final class OverheadScenario {
 
     private static String delta(Leg gateway, Leg direct, double pct) {
         return "%.3f".formatted(ms(gateway.latencies(), pct) - ms(direct.latencies(), pct));
+    }
+
+    /** Requests in this leg with (or without) a 2xx status. */
+    private static long statusCount(Leg leg, boolean twoXx) {
+        return leg.statuses().entrySet().stream()
+                .filter(e -> (e.getKey() >= 200 && e.getKey() < 300) == twoXx)
+                .mapToLong(e -> e.getValue().get()).sum();
     }
 
     /** This leg's OWN per-stage p50/p99 in ms, as "stage=p50/p99" inside one quoted CSV cell. */

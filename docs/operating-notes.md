@@ -139,6 +139,53 @@ artifacts:
 The mechanism (an unset ceiling defaulting to the heap) is real on both. The magnitude was not.
 Size against the cgroup numbers above, not against a model fitted on a developer laptop.
 
+## Size the L1 cache in bytes, because the setting counts entries
+
+`pointsman.cache.l1.max-size` (10,000 by default) is an ENTRY count, not a byte budget:
+`CaffeineResponseStore` builds `Caffeine.maximumSize(maxSize)`, and each entry is a whole
+`ChatCompletionResponse` object held on the heap. So the memory L1 can take scales with your
+average response size, and nothing in the gateway measures or bounds it in bytes. Budget it
+yourself:
+
+    L1 heap  ~=  max-size  x  average response bytes  x  2 to 3
+
+The multiplier is Java's per-object overhead plus UTF-16 strings, and it is the right order
+for responses that are mostly text. Worked examples at the shipped 10,000 entries:
+
+| average response | L1 at capacity | against the shipped 512 MB max heap |
+|---|---|---|
+| 2 KB (short chat turns) | about 50 MB | fine |
+| 10 KB (typical assistant answers) | about 250 MB | half the heap; watch GC |
+| 40 KB (long-form, code, tool results) | about 1 GB | does not fit; lower max-size or raise the heap |
+
+L1 is per instance and exact-match only, so the entries a tenant hits repeatedly are the ones
+worth holding; a busy long-form workload does better with a smaller L1 and the shared L2 (which
+lives in Redis, off the heap) doing the work. The 15-minute TTL bounds age, not size. The
+setting is a `@ConfigurationProperties` leaf, so it is not on the generated configuration
+reference; the comment above it in `application.yml` says the same thing this section does.
+
+## What to alert on when the counter store fails open
+
+Rate limits fail open when Redis is unreachable; budgets fail closed onto the ledger
+(`docs/gateway-controls.md`, "When Redis is down"). Two things exist to see it happen today,
+and one thing does not:
+
+- `pointsman_limits_engine_errors_total{stage="attempt"}` increments once per request that
+  reached the reservation and got no verdict from the store. Its rate is the fail-open rate.
+  The name says "errors", not "fail open", which is why it is easy to miss.
+- The `counterStore` health indicator reports DEGRADED with `consequence: rate limits fail
+  open`, and logs the transition once per state change. It probes only when `/actuator/health`
+  is read.
+- There is NO gauge that says "failing open right now". The budget side's
+  `pointsman_budget_failclosed_active` is, despite its name, a counter of requests admitted on
+  the ledger, so it cannot be alerted on as a state either. The clean signal would be a 0/1
+  gauge on `RedisBreaker`'s open state, which is what actually decides fast-failing; it is
+  proposed, not built, in `docs/project/record/launch-checklist.md` (A6). Until then, alert on
+  the rate of the errors counter above.
+- The Lettuce connection pools (commons-pool2, `pointsman.redis.pool.*`) register no metrics;
+  pool exhaustion shows up only as `RedisConnectionFailureException` in the same errors counter.
+  Micrometer's `CommonsObjectPool2Metrics` binder would expose them once the pools are JMX-enabled.
+
 ## Run the counter Redis with AOF persistence
 
 The counter store holds rate and budget counters. Running it with **AOF persistence** bounds

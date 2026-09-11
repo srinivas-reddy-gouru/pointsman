@@ -350,7 +350,7 @@ PII detection engine: the built-in regex, or a Presidio service you run. Selecti
 
 ## RATE LIMITS AND BUDGET
 
-The RPM/TPM window algorithm. Budget is always fixed-window.
+The RPM/TPM window algorithm. Budget is always fixed-window. What the default means for a caller: a token bucket whose CAPACITY is the limit's count (an RPM of 600 is a bucket of 600 requests; a TPM of 100000 is a bucket of 100000 tokens), REFILLED continuously at count per window (600 per minute is 10 per second, credited fractionally per millisecond), and a NEW bucket STARTS FULL. So the burst a caller can push through is the whole count at once from idle, after which admission runs at the refill rate; a caller who pauses for one full window has the whole burst back. TPM buckets consume the ESTIMATED tokens at admission and are reconciled to real usage at the exit (a capped refund or an extra debit). The alternatives: sliding-window (at most count per rolling window, estimated from the current and previous window's counters, so no burst beyond count and two Redis keys per limit) and fixed-window (count per tumbling window; up to 2x count can pass across a boundary). Budget windows are calendar windows and never bucket.
 
 - `POINTSMAN_RATELIMIT_STRATEGY` - defaults to `token-bucket`.
 

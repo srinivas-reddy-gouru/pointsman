@@ -162,17 +162,47 @@ provider call, which is where nearly all the latency and all of the money live. 
 project, but most of what the gateway does on any request is decide whether it is allowed
 and what it costs.
 
+### The dashboard
+
+Everything above has a screen. The stack's `dashboard` service serves a React control plane
+at [localhost:3001](http://localhost:3001); sign in with the `POINTSMAN_ADMIN_USERNAME` and
+`POINTSMAN_ADMIN_PASSWORD` you exported. It is the same-origin front for the gateway's
+`/admin` API (nginx proxies it, so the session cookie stays first-party) and it holds no
+state of its own. Four areas:
+
+- **Connect**: providers, the model catalogue, virtual keys, an import wizard for a whole
+  configuration, and a playground that sends a first request through the gateway and shows
+  the headers coming back. (Credential pools are API-only today; the provider form takes a
+  single credential reference.)
+- **Control**: routing rules with a what-if view of the fallback ladder, budgets and limit
+  gates per organisation, team and key, guardrails (global, per tenant, per team), cache
+  settings and retention.
+- **Observe**: request-by-request truth from the usage ledger, analytics, budget usage,
+  guardrail health, and the learning pages: the router's belief state per model, how it is
+  converging, and which decisions came from a posterior, a cold prior or the exploration
+  floor.
+- **Admin**: organisations and the people in them.
+
+For development, `npm run dev` in `dashboard/` serves it at `localhost:5173` against a
+running gateway. There is no screenshot in this repository yet; the pages are real and one
+is worth taking.
+
 ## Known limits, and where each one stands
 Stated plainly, because you will find out anyway and it is better if you find out here.
 Ordered by how likely each is to move, not by date.
 
-**There is no trustworthy overhead number right now.** Figures previously published here
-measured a contaminated path in one harness and a drifting host floor in another, and a
-number nobody should trust is worse than none. The harnesses now carry per-leg cache
-composition gates that fail a run measuring the wrong thing, and fresh numbers are being
-re-established on dedicated hardware. What is known, including the correction history and
-the reproduce-it commands: [benchmarks.md](docs/benchmarks.md). Not a roadmap item: a
-measurement waiting on hardware, not on code.
+**The gateway adds about 23 ms at p50 to a request that misses the cache, and about 3 ms
+to one that hits.** Measured on 2026-09-10 on a dedicated 16-core Linux host, shipped
+configuration (auth, budgets, rate limits, guardrails and the semantic cache all on), against
+a zero-delay provider stub: miss +23.02 ms p50 / +43.67 ms p99, hit +3.21 ms p50 / +5.35 ms
+p99. Two disclosures the number needs. The miss figure is gateway work PLUS one extra
+gateway-to-stub HTTP hop, because a miss forwards and the direct leg does not; a real
+deployment pays that hop to its provider anyway. And two thirds of the miss cost is the
+semantic cache itself, a 384-dimension embedding of every unseen prompt; auth and guardrails
+together are under 2 ms. Figures published here before 2026-09-10 measured a contaminated
+path and were withdrawn; the harness now fails a run that measures the wrong thing. The
+method, the feature-by-feature ladder, the throughput ceiling and the reproduce-it commands:
+[benchmarks.md](docs/benchmarks.md).
 
 **Chat completions only.** `/v1/chat/completions`, `/v1/models`, `/v1/feedback`. No
 embeddings endpoint, no Responses API, no audio, no rerank, no batch. The clearest boundary
