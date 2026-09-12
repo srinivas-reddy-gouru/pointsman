@@ -130,12 +130,16 @@ public class OllamaProvider implements LlmProvider {
     }
 
     private Message toAiMessage(ChatMessage msg) {
-        // A null role takes the default branch (review slice 3): a switch on a null String throws,
-        // the role is not validated at intake, and an unknown role has always read as a user turn.
+        // A null role is a user turn (review slice 3: a switch on a null String throws). Since the
+        // September 2026 review (G07) developer is the instruction class, like system, and an
+        // unknown role is refused rather than read as a user turn; the door refuses it first with
+        // a 400 naming the role (MessageRoles), this is the adapter's own guarantee.
         return switch (msg.role()) {
-            case "system"       -> new SystemMessage(msg.content());
-            case "assistant"    -> new AssistantMessage(msg.content());
-            case null, default  -> new UserMessage(msg.content());
+            case "system", "developer" -> new SystemMessage(msg.content());
+            case "assistant"           -> new AssistantMessage(msg.content());
+            case "user", "tool"        -> new UserMessage(msg.content());
+            case null                  -> new UserMessage(msg.content());   // no role at all: a user turn
+            default -> throw new dev.pointsman.gateway.exception.UnknownMessageRoleException(msg.role());
         };
     }
 

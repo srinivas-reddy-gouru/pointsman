@@ -135,11 +135,20 @@ final class OpenAiDtoMapper {
     }
 
     static Message toAiMessage(ChatMessage msg) {
+        // G07 (September 2026 review): developer is the instruction class, like system - the
+        // cache key and session affinity already treated it so, while this switch sent it as the
+        // end user's text. The systemRole:developer quirk still rewrites the wire role for the
+        // providers that want it. An unknown role is REFUSED, never demoted: silently reading an
+        // unknown role as user is how the developer case stayed invisible. The door refuses it
+        // first (MessageRoles, a 400 naming the role); this is the adapter's own guarantee. A null
+        // role stays a user turn (review slice 3's ruling; NullRoleMessageTest).
         return switch (msg.role()) {
-            case "system"       -> new SystemMessage(msg.content());
-            case "assistant"    -> toAssistantMessage(msg);
-            case "tool"         -> toToolResponseMessage(msg);
-            case null, default  -> toUserMessage(msg);           // "user", unknown, or no role at all
+            case "system", "developer" -> new SystemMessage(msg.content());
+            case "assistant"           -> toAssistantMessage(msg);
+            case "tool"                -> toToolResponseMessage(msg);
+            case "user"                -> toUserMessage(msg);
+            case null                  -> toUserMessage(msg);   // no role at all: a user turn
+            default -> throw new dev.pointsman.gateway.exception.UnknownMessageRoleException(msg.role());
         };
     }
 

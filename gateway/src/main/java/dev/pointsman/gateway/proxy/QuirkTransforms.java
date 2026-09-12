@@ -64,13 +64,20 @@ final class QuirkTransforms {
     // ── systemRole: prepend_user ──────────────────────────────────────────────
 
     /**
-     * For providers with NO system-message support: folds every system message's text into the
-     * first user message ({@code "<system>\n\n<user>"}), preserving order among the rest. If no
-     * user message exists, the system text becomes one.
+     * For providers with NO system-message support: folds every instruction-class message's text
+     * ({@code system} and, since G07, {@code developer}) into the first user message
+     * ({@code "<system>\n\n<user>"}), preserving order among the rest. If no user message exists,
+     * the system text becomes one. The first user message keeps every other component
+     * ({@code withContent}): a text-plus-image first turn keeps its image.
      */
+    /** The instruction class: what the adapters map to the system message (G07). */
+    private static boolean isInstruction(ChatMessage m) {
+        return "system".equals(m.role()) || "developer".equals(m.role());
+    }
+
     static List<ChatMessage> foldSystemIntoFirstUser(List<ChatMessage> messages) {
         List<String> systemTexts = messages.stream()
-                .filter(m -> "system".equals(m.role()))
+                .filter(QuirkTransforms::isInstruction)
                 .map(ChatMessage::content)
                 .filter(c -> c != null && !c.isBlank())
                 .toList();
@@ -81,12 +88,11 @@ final class QuirkTransforms {
         List<ChatMessage> folded = new ArrayList<>();
         boolean prepended = false;
         for (ChatMessage m : messages) {
-            if ("system".equals(m.role())) {
+            if (isInstruction(m)) {
                 continue;                                   // absorbed into the preamble
             }
             if (!prepended && "user".equals(m.role())) {
-                folded.add(new ChatMessage("user", preamble + "\n\n" + nullToEmpty(m.content()),
-                        m.contentParts()));
+                folded.add(m.withContent(preamble + "\n\n" + nullToEmpty(m.content())));   // G08
                 prepended = true;
             } else {
                 folded.add(m);

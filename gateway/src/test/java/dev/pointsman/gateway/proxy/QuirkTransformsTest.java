@@ -80,6 +80,30 @@ class QuirkTransformsTest {
     }
 
     @Test
+    void foldTreatsDeveloperAsAnInstructionAndKeepsTheFirstUserTurnWhole() {
+        // G07: developer is the instruction class, so a provider with no system role gets it
+        // folded like system, not sent as a bare system message it cannot accept. G08: the first
+        // user turn keeps its image and name when its text gains the preamble.
+        ChatMessage firstUser = new ChatMessage("user", "What is this?",
+                List.of(dev.pointsman.gateway.api.dto.ContentPart.text("What is this?"),
+                        dev.pointsman.gateway.api.dto.ContentPart.image("https://x/a.png")),
+                null, null, null, "alice");
+        List<ChatMessage> folded = QuirkTransforms.foldSystemIntoFirstUser(List.of(
+                new ChatMessage("developer", "Answer in French."),
+                firstUser,
+                new ChatMessage("assistant", "Un chat.")));
+
+        assertThat(folded).extracting(ChatMessage::role).containsExactly("user", "assistant");
+        assertThat(folded.get(0).content()).isEqualTo("Answer in French.\n\nWhat is this?");
+        assertThat(folded.get(0).hasImage()).as("the image survives the fold").isTrue();
+        assertThat(folded.get(0).name()).isEqualTo("alice");
+        assertThat(folded.get(0).contentParts().stream().filter(p -> "text".equals(p.type())).toList())
+                .as("the text is carried in exactly one text part, the folded one")
+                .hasSize(1).first().extracting(dev.pointsman.gateway.api.dto.ContentPart::text)
+                .isEqualTo("Answer in French.\n\nWhat is this?");
+    }
+
+    @Test
     void foldLeavesSystemFreeConversationsUntouched() {
         List<ChatMessage> messages = List.of(new ChatMessage("user", "Hi"));
         assertThat(QuirkTransforms.foldSystemIntoFirstUser(messages)).isSameAs(messages);

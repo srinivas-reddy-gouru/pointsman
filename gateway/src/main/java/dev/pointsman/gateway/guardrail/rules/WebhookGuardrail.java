@@ -16,6 +16,8 @@ import dev.pointsman.gateway.guardrail.GuardrailDecision;
 import dev.pointsman.gateway.guardrail.GuardrailMode;
 import dev.pointsman.gateway.guardrail.GuardrailOutcome;
 import dev.pointsman.gateway.guardrail.Stage;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
@@ -40,7 +42,12 @@ import java.util.Set;
  *
  * <p>Response: {@code {verdict: boolean, data?: {message?, count?}, transformed?:
  * {messages?: [{role,content}], choices?: [string]}}} — unknown fields ignored. A malformed
- * response body is "the check couldn't run" (the GR-1 path), NEVER a pass.
+ * response body is "the check couldn't run" (the GR-1 path), NEVER a pass. A transform is
+ * positional and text-only (G08, September 2026 review): {@code messages[i].content} replaces the
+ * text of the request's message {@code i} and every other component of that message survives;
+ * the returned {@code role} is ignored, a message the webhook did not return is kept, and one it
+ * returned beyond the request's length is dropped with a WARN, because an external service can
+ * change text but not roles or the number of turns.
  *
  * <h2>The disciplines</h2>
  * <ul>
@@ -65,6 +72,8 @@ import java.util.Set;
  */
 @Component
 public class WebhookGuardrail extends ExternalGuardrail {
+
+    private static final Logger log = LoggerFactory.getLogger(WebhookGuardrail.class);
 
     /** {@code pointsman.guardrails.rules.webhook}. */
     @ConfigurationProperties("pointsman.guardrails.rules.webhook")
@@ -214,11 +223,31 @@ public class WebhookGuardrail extends ExternalGuardrail {
                 "webhook_reason", mode(), java.util.Map.of("reason", reason));
     }
 
-    /** Step 0: withMessages — an external service must not strip untouched components. */
+    /**
+     * Step 0: withMessages — an external service must not strip untouched components. And since
+     * G08, positional: the webhook's text is applied to the ORIGINAL message at the same index
+     * through {@code withContent}, so images, tool calls, ids, names and reasoning survive; a
+     * message the webhook did not return is kept as it was, and a message the webhook returned
+     * beyond the request's length is ignored (an external service can change text, not invent
+     * turns), and its role field is ignored for the same reason.
+     */
     private ChatCompletionRequest withTransformedMessages(ChatCompletionRequest request, JsonNode messages) {
-        List<ChatMessage> out = new ArrayList<>(messages.size());
-        for (JsonNode m : messages) {
-            out.add(new ChatMessage(m.path("role").asText("user"), m.path("content").asText("")));
+        List<ChatMessage> originals = request.messages();
+        if (messages.size() != originals.size()) {
+            log.warn("webhook guardrail '{}' returned {} messages for a request of {}: transforms are "
+                    + "positional, extras are ignored and missing ones keep the original text",
+                    name(), messages.size(), originals.size());
+        }
+        List<ChatMessage> out = new ArrayList<>(originals.size());
+        for (int i = 0; i < originals.size(); i++) {
+            ChatMessage orig = originals.get(i);
+            if (i < messages.size()) {
+                JsonNode m = messages.get(i);
+                // the webhook's own role field is ignored: an external service changes text, not roles
+                out.add(orig.withContent(m.path("content").asText("")));
+            } else {
+                out.add(orig);
+            }
         }
         return request.withMessages(out);
     }
@@ -230,7 +259,7 @@ public class WebhookGuardrail extends ExternalGuardrail {
             ChatChoice orig = response.choices().get(i);
             if (i < contents.size() && orig.message() != null) {
                 out.add(new ChatChoice(orig.index(),
-                        new ChatMessage(orig.message().role(), contents.get(i).asText("")),
+                        orig.message().withContent(contents.get(i).asText("")),   // G08
                         orig.finishReason()));
             } else {
                 out.add(orig);

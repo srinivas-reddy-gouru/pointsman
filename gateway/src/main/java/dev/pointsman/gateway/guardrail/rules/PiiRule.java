@@ -127,16 +127,19 @@ public class PiiRule extends AbstractGuardrail {
                         + "request is refused rather than corrupted");
             }
             PiiPatterns.RedactionResult r = engine.redact(m.content(), live);
-            redacted.add(r.changed() ? new ChatMessage(m.role(), r.text()) : m);
+            redacted.add(r.changed() ? m.withContent(r.text()) : m);   // G08: everything else kept
             changed |= r.changed();
             entities += r.count();
         }
         if (!changed) {
             return GuardrailDecision.ALLOW;
         }
-        // Step 0: withMessages, never a positional rebuild — every untouched component survives by
-        // construction (the 5-arg rebuild here silently dropped service_tier; preservation pinned
-        // reflectively in MutatorFieldPreservationTest).
+        // Step 0: withMessages, never a positional rebuild — every untouched component of the
+        // REQUEST survives by construction (the 5-arg rebuild here silently dropped service_tier;
+        // pinned reflectively in MutatorFieldPreservationTest). The same guarantee holds one level
+        // down since G08: withContent above keeps every untouched component of the MESSAGE (pinned
+        // in MessageFieldPreservationTest); the two-argument rebuild it replaced dropped images,
+        // tool calls, the tool call id, the name and the reasoning.
         return GuardrailDecision.Redact.request(request.withMessages(redacted), entities);
     }
 }

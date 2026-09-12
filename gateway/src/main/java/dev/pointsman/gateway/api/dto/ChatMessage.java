@@ -15,7 +15,9 @@ import java.util.List;
  * <p>Used in both directions:
  * <ul>
  *   <li><strong>Request</strong> — the conversation history the client sends
- *       (roles: {@code system}, {@code user}, {@code assistant}, {@code tool})</li>
+ *       (roles: {@code system}, {@code developer} - instructions, the same class as system -
+ *       {@code user}, {@code assistant}, {@code tool}; an unknown role is refused at the door
+ *       with a 400 naming it, never demoted to user - September 2026 review, G07)</li>
  *   <li><strong>Response</strong> — the assistant's reply produced by whichever
  *       upstream provider (OpenAI, Anthropic, Ollama) handled the request</li>
  * </ul>
@@ -128,6 +130,37 @@ public record ChatMessage(String role, String content, @JsonIgnore List<ContentP
         }
         return new ChatMessage(role, text.toString(), parts, reasoningContent,
                 toolCalls, toolCallId, name);
+    }
+
+    /**
+     * This message with its TEXT changed and every other component kept: role, the non-text
+     * content parts (an image stays an image), {@code reasoning_content}, {@code tool_calls},
+     * {@code tool_call_id} and {@code name}. The message-level twin of the request's
+     * {@code withMessages} and the response's {@code withChoices}: six guardrail sites used to
+     * rebuild a changed message with the two-argument constructor, which zeroes the other five
+     * components, so input PII redaction dropped a request's images, output redaction dropped
+     * valid tool calls while leaving {@code finish_reason} at {@code tool_calls}, and a redacted
+     * tool result lost the call id that made it valid upstream (September 2026 review, G08).
+     *
+     * <p>The text parts are REPLACED by one part carrying the new text (the flattened
+     * {@code content} is a join of them, so they cannot be mapped back one to one); an original
+     * unredacted text part is never kept beside a redacted string. Non-text parts keep their
+     * order, and a message that had no text part gains none.
+     */
+    public ChatMessage withContent(String newContent) {
+        List<ContentPart> parts = new ArrayList<>(contentParts.size());
+        boolean textPlaced = false;
+        for (ContentPart p : contentParts) {
+            if (p.isText()) {
+                if (!textPlaced) {
+                    parts.add(ContentPart.text(newContent == null ? "" : newContent));
+                    textPlaced = true;
+                }
+            } else {
+                parts.add(p);
+            }
+        }
+        return new ChatMessage(role, newContent, parts, reasoningContent, toolCalls, toolCallId, name);
     }
 
     /** Whether any content part is an image — the signal the constraint filter uses to require vision. */

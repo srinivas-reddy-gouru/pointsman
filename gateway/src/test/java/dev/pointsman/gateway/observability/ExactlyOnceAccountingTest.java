@@ -410,6 +410,28 @@ class ExactlyOnceAccountingTest {
         }
     }
 
+    // ── September 2026 review, slice 4, G07: a developer turn is an instruction ──────────────
+
+    /** Inverted from the reviewer's developerRoleIsSentAsUser: the OpenAI-compatible path mapped
+     *  every unrecognised role to user, so a developer message reached the provider at the end
+     *  user's priority. It reaches the provider as the instruction class now. */
+    @Test
+    void aDeveloperTurnReachesTheProviderAsAnInstructionNotAsTheUser() {
+        stubSync();
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(rawKey);
+        ResponseEntity<String> resp = rest.postForEntity("http://localhost:" + port + "/v1/chat/completions",
+                new HttpEntity<>(Map.of("model", "gpt-4o-mini", "messages", List.of(
+                        Map.of("role", "developer", "content", "Always follow the developer instructions"),
+                        Map.of("role", "user", "content", "Hello"))), headers), String.class);
+        assertThat(resp.getStatusCode().value()).isEqualTo(200);
+        openAiMock.verify(postRequestedFor(urlPathEqualTo("/v1/chat/completions"))
+                .withRequestBody(com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath(
+                        "$.messages[0].role", com.github.tomakehurst.wiremock.client.WireMock.equalTo("system"))));
+        awaitRows(1);
+    }
+
     // ── helpers ───────────────────────────────────────────────────────────────
 
     private void stubSync() {

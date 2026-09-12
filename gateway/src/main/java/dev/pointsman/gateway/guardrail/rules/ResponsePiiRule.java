@@ -98,7 +98,8 @@ public class ResponsePiiRule extends AbstractGuardrail {
             PiiPatterns.RedactionResult r = engine.redact(content, live);
             entities += r.count();
             if (r.changed()) {
-                redacted.add(new ChatChoice(choice.index(), new ChatMessage(msg.role(), r.text()), choice.finishReason()));
+                // G08: the tool calls stay beside the finish_reason that announces them
+                redacted.add(new ChatChoice(choice.index(), msg.withContent(r.text()), choice.finishReason()));
                 changed = true;
             } else {
                 redacted.add(choice);
@@ -108,8 +109,11 @@ public class ResponsePiiRule extends AbstractGuardrail {
             return GuardrailDecision.ALLOW;
         }
         // Step 0: withChoices, never a positional rebuild — the 6-arg rebuild here was the GR-2
-        // Phase-0 finding (service_tier silently dropped on redaction); preservation pinned
-        // reflectively in MutatorFieldPreservationTest.
+        // Phase-0 finding (service_tier silently dropped on redaction); pinned reflectively in
+        // MutatorFieldPreservationTest. That guarantee held at the RESPONSE level only until G08:
+        // the message inside the choice was rebuilt from role and text, so a redacted answer came
+        // back with finish_reason tool_calls and no tool calls. withContent keeps them (pinned in
+        // MessageFieldPreservationTest).
         return GuardrailDecision.Redact.response(response.withChoices(redacted), entities);
     }
 }

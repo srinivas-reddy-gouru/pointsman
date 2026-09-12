@@ -97,8 +97,8 @@ public final class MutatorRules {
                     out.add(m);
                     continue;
                 }
-                out.add(new ChatMessage(m.role(), pattern.matcher(m.content())
-                        .replaceAll(Matcher.quoteReplacement(replacement))));
+                out.add(m.withContent(pattern.matcher(m.content())
+                        .replaceAll(Matcher.quoteReplacement(replacement))));   // G08
                 replaced += hits;
                 changed = true;
             }
@@ -168,7 +168,7 @@ public final class MutatorRules {
                 boolean applied = false;
                 for (ChatMessage m : msgs) {
                     if (!applied && "user".equals(m.role())) {
-                        out.add(new ChatMessage(m.role(), content + (m.content() == null ? "" : m.content())));
+                        out.add(m.withContent(content + (m.content() == null ? "" : m.content())));   // G08: a text-plus-image first turn keeps its image
                         applied = true;
                     } else {
                         out.add(m);

@@ -303,6 +303,7 @@ public class ChatCompletionsController {
         // parsing and they live with their siblings, so a future contributor who makes one strict
         // cannot reopen the window. What the parses PRODUCE is consumed after admission, where it
         // always was (the MDC put rides to strategy-select unchanged).
+        MessageRoles.validate(request);   // G07: an unknown role is a 400 here, never a demotion later
         final String taskTypeHint = dev.pointsman.gateway.routing.bandit.TaskTypeClassifier.parseHint(taskTypeHeader);
         final TemperatureMode tempMode = TemperatureMode.parse(temperatureModeHeader);
         final ContextMode ctxMode = ContextMode.parse(contextModeHeader);
