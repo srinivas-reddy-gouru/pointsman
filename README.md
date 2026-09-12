@@ -203,11 +203,11 @@ together are under 2 ms. Figures published here before 2026-09-10 measured a con
 path and were withdrawn. Two qualifications the current figures still need. The load
 generator ran on the same machine as the gateway; every arm carries a direct leg as its own
 control, which is what makes the delta usable, but a co-located generator is not the
-standard a published number should meet. And the harness's own sanity gates are being
-repaired: today it refuses a hit leg that was not served from the cache, but it does not
-yet prove that a miss leg was misses or that a transport failure counts against a run. A
-rerun with the generator on a separate host, after those gates land, is what makes these
-numbers publishable rather than indicative. The method, the feature-by-feature ladder, the
+standard a published number should meet. And the harness's sanity gates were repaired after
+these numbers were taken: the run they came from proved its hit leg was hits, but did not
+yet prove its miss leg was misses or count a transport failure against the run; both gates
+exist now. A rerun under those gates with the generator on a separate host is what makes
+these numbers publishable rather than indicative. The method, the feature-by-feature ladder, the
 throughput ceiling and the reproduce-it commands: [benchmarks.md](docs/benchmarks.md).
 
 **Chat completions only.** `/v1/chat/completions`, `/v1/models`, `/v1/feedback`. No

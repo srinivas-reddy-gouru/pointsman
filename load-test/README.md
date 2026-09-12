@@ -42,6 +42,16 @@ counter-exactness; raise for cache-hit soaks, which changes the cost arithmetic 
 Isolates the gateway's own added latency against a ZERO-delay stub: direct-vs-through percentile
 deltas. See `docs/benchmarks.md` for methodology and recorded runs.
 
+Four legs per arm: direct, gateway miss, gateway no-cache (`X-Cache-Control: no-cache`;
+`NO_CACHE_LEG=false` skips it) and gateway hit (skipped on a cache-off arm). Four sanity gates fail
+the run rather than record garbage, and each counts what it claims: 99.9% 2xx of every attempt the
+window OFFERED (timeouts, refused connections, outstanding requests and dropped ticks all count
+against the run); 99% `X-Cache: MISS` with `X-Cache-Semantic` proving the cache was consulted, or
+disabled on a cache-off rung; 99% `X-Cache-Semantic: bypassed` on the no-cache leg; 95% hits on
+the hit leg. The per-leg population by outcome and the header composition are CSV columns, and
+`latency_basis` says the percentiles cover completed responses only (timeouts are censored). The
+gates are unit-tested: `mvn -q test` in this directory.
+
 ```bash
 RPS=50 WARMUP_SEC=60 MEASURE_MIN=5 JAVA_HOME=$(/usr/libexec/java_home -v 21) \
   mvn -q compile exec:java -Dexec.mainClass=dev.pointsman.loadtest.OverheadScenario

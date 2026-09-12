@@ -50,8 +50,14 @@ import static dev.pointsman.loadtest.SoakScenario.log;
  * never averaged; both distributions are reported and the delta is the percentile-wise difference
  * (overhead p99 := gwP99 minus directP99), stated as such in the doc.
  *
- * <p>Same box, same RPS, back-to-back legs, warmup discarded per leg. Sanity gates (99.9% 2xx per
- * leg; hit leg 95% X-Cache hits) fail the run loudly rather than record garbage.
+ * <p>Same box, same RPS, back-to-back legs, warmup discarded per leg. Sanity gates fail the run
+ * loudly rather than record garbage, and since the September 2026 review (F06, F07) they count
+ * what they claim to count: at least 99.9% 2xx of every attempt the window OFFERED (a timeout or
+ * a refused connection is an attempt that failed, not a sample that never happened); at least 99%
+ * {@code X-Cache: MISS} on the miss leg, with {@code X-Cache-Semantic} proving the cache was
+ * consulted (or, on a cache-off arm, disabled); at least 99% {@code X-Cache-Semantic: bypassed}
+ * on the no-cache leg; at least 95% hits on the hit leg. Latency percentiles are computed over
+ * COMPLETED responses only, and the timeouts they exclude are reported beside them as censored.
  *
  * <p><b>ARMS.</b> The feature set is no longer fixed. {@code ARM} labels the run and
  * {@link #flagLine()} records what was actually on, both in the markdown block and in the CSV
@@ -77,8 +83,48 @@ public final class OverheadScenario {
     /** {@code stageDelta} is this leg's OWN stage counts: the scrape at the end minus the scrape at
      *  the start, because gateway_stage_seconds is cumulative across legs and across runs. */
     record Leg(String name, Histogram latencies, Map<Integer, AtomicLong> statuses,
-               Map<String, AtomicLong> cacheHeaders, long sent, Map<String, Double> stageDelta,
-               Map<String, double[]> stageMs) { }
+               Map<String, AtomicLong> cacheHeaders, Map<String, AtomicLong> semanticHeaders,
+               Attempts attempts, Map<String, Double> stageDelta,
+               Map<String, double[]> stageMs) {
+        /** The number of responses that produced a latency sample: the histogram's population. */
+        long sent() {
+            return latencies.getTotalCount();
+        }
+    }
+
+    /**
+     * Every request the measured window offered, by what became of it (F06). {@code offered} is
+     * the ticks the generator fired inside the window; {@code started} the ones whose HTTP call
+     * began; {@code completed} received a response of any status (and only those enter the
+     * latency histogram); {@code timedOut} hit the client's 10 s timeout (reported as CENSORED,
+     * never given an invented latency); {@code transportFailed} raised anything else (a refused
+     * connection, a reset); {@code outstanding} were still in flight when the drain deadline
+     * passed. {@code dropped()} is offered minus started: ticks the generator could not launch.
+     * The success gate's denominator is {@code offered}, the whole population, not the histogram.
+     */
+    record Attempts(long offered, long started, long completed, long timedOut,
+                    long transportFailed, long outstanding) {
+        long dropped() {
+            return offered - started;
+        }
+
+        /** Shorthand for a leg whose every attempt completed: the shape most unit tests want. */
+        static Attempts allCompleted(long n) {
+            return new Attempts(n, n, n, 0, 0, 0);
+        }
+
+        @Override
+        public String toString() {
+            return "offered=%d started=%d completed=%d timed_out=%d transport_failed=%d outstanding=%d dropped=%d"
+                    .formatted(offered, started, completed, timedOut, transportFailed, outstanding, dropped());
+        }
+    }
+
+    /** The gate thresholds, in per-mille and per-cent, named so the doc and the code agree. */
+    static final int OK_PER_MILLE = 999;
+    static final int MISS_PER_CENT = Integer.parseInt(env("MISS_MIN_PCT", "99"));
+    static final int BYPASS_PER_CENT = Integer.parseInt(env("BYPASS_MIN_PCT", "99"));
+    static final int HIT_PER_CENT = 95;
 
     /** Whether the arm sends a key at all. An arm measuring "no auth" must not send one: a valid
      *  key is still resolved when require-virtual-key is false, so leaving the header on would
@@ -87,6 +133,11 @@ public final class OverheadScenario {
 
     /** Whether this arm has a cache at all; drives whether a HIT leg exists to measure. */
     static final boolean CACHE_ON = Boolean.parseBoolean(env("CACHE_ENABLED", "true"));
+
+    /** Whether to run the no-cache leg ({@code X-Cache-Control: no-cache}, the apples-to-apples
+     *  arm docs/benchmarks.md describes). It costs one more measured window per arm; set
+     *  NO_CACHE_LEG=false to skip it. Meaningless on a cache-off arm, where it is never run. */
+    static final boolean NO_CACHE_LEG = Boolean.parseBoolean(env("NO_CACHE_LEG", "true"));
 
     public static void main(String[] args) throws Exception {
         log("overhead config: RPS=%d warmup=%ds measure=%dmin hitSet=%d gateway=%s"
@@ -99,6 +150,16 @@ public final class OverheadScenario {
         // paths: same box state progression for all three.
         Leg direct = runLeg("direct (WireMock, no gateway)", OverheadScenario::directRequest);
         Leg gwMiss = runLeg("gateway (full path, cache MISS)", OverheadScenario::gatewayMissRequest);
+        // The no-cache leg: the same path with the cache block skipped by the caller's own
+        // header, which is the only leg comparable to a gateway that has no cache at all. Its
+        // gate reads X-Cache-Semantic, so a leg that claims to bypass proves it did.
+        Leg gwNoCache = null;
+        if (CACHE_ON && NO_CACHE_LEG) {
+            gwNoCache = runLeg("gateway (no-cache, bypassed)", OverheadScenario::gatewayNoCacheRequest);
+        } else {
+            log(CACHE_ON ? "NO_CACHE_LEG=false: the no-cache leg is skipped"
+                         : "cache is OFF for this arm: the no-cache leg is meaningless and skipped");
+        }
         // A cache-off arm has no hit leg. Running one would drive the hit-rate sanity gate to fail
         // on an arm that is CORRECT to have no hits, turning an honest configuration into a red
         // run - and a zeroed hit row would read as "cache hits cost nothing" rather than "there
@@ -111,8 +172,10 @@ public final class OverheadScenario {
             log("cache is OFF for this arm: the HIT leg is skipped, not zeroed");
         }
 
-        boolean pass = sane(direct) & sane(gwMiss) & (gwHit == null || saneHits(gwHit));
-        report(direct, gwMiss, gwHit, pass);
+        boolean pass = sane(direct) & sane(gwMiss) & saneMisses(gwMiss, CACHE_ON)
+                & (gwNoCache == null || (sane(gwNoCache) & saneBypass(gwNoCache)))
+                & (gwHit == null || saneHits(gwHit));
+        report(direct, gwMiss, gwNoCache, gwHit, pass);
         System.exit(pass ? 0 : 1);
     }
 
@@ -123,6 +186,17 @@ public final class OverheadScenario {
         return HttpRequest.newBuilder(URI.create(INSTANT_DIRECT))
                 .timeout(Duration.ofSeconds(10))
                 .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body("bench-model", uniquePrompt(n))))
+                .build();
+    }
+
+    /** The full path with the cache block skipped by the caller: unique prompts, no lookup, no
+     *  store, so the only difference from the miss leg is the cache's own work. */
+    static HttpRequest gatewayNoCacheRequest(long n) {
+        return withAuth(HttpRequest.newBuilder(URI.create(GATEWAY_CHAT))
+                .timeout(Duration.ofSeconds(10))
+                .header("Content-Type", "application/json")
+                .header("X-Cache-Control", "no-cache"))
                 .POST(HttpRequest.BodyPublishers.ofString(body("bench-model", uniquePrompt(n))))
                 .build();
     }
@@ -178,8 +252,18 @@ public final class OverheadScenario {
         Map<String, Double> stagesBefore;
         Map<Integer, AtomicLong> statuses = new ConcurrentHashMap<>();
         Map<String, AtomicLong> cacheHeaders = new ConcurrentHashMap<>();
+        Map<String, AtomicLong> semanticHeaders = new ConcurrentHashMap<>();
         AtomicLong sent = new AtomicLong();
         AtomicLong inFlight = new AtomicLong();
+        // The window's own population, by outcome (F06). Membership is decided by the flag the
+        // TICK captured, so a request started inside the window and finished after it still
+        // belongs to the window, and one ticked after the window never does.
+        AtomicLong offered = new AtomicLong();
+        AtomicLong started = new AtomicLong();
+        AtomicLong completed = new AtomicLong();
+        AtomicLong timedOut = new AtomicLong();
+        AtomicLong transportFailed = new AtomicLong();
+        AtomicLong inFlightRecorded = new AtomicLong();
         // Volatile-via-array flag the ticker lambda can see; flipped after warmup.
         boolean[] recording = { false };
 
@@ -188,8 +272,13 @@ public final class OverheadScenario {
         ticker.scheduleAtFixedRate(() -> {
             long n = sent.incrementAndGet();
             boolean record = recording[0];
+            if (record) offered.incrementAndGet();
             vthreads.submit(() -> {
                 inFlight.incrementAndGet();
+                if (record) {
+                    started.incrementAndGet();
+                    inFlightRecorded.incrementAndGet();
+                }
                 long start = System.nanoTime();
                 try {
                     HttpResponse<String> res = HTTP.send(requestFor.apply(n), HttpResponse.BodyHandlers.ofString());
@@ -198,14 +287,29 @@ public final class OverheadScenario {
                         synchronized (latencies) {
                             latencies.recordValue(Math.min(micros, latencies.getHighestTrackableValue()));
                         }
+                        completed.incrementAndGet();
                         statuses.computeIfAbsent(res.statusCode(), k -> new AtomicLong()).incrementAndGet();
                         cacheHeaders.computeIfAbsent(res.headers().firstValue("X-Cache").orElse("(absent)"),
                                 k -> new AtomicLong()).incrementAndGet();
+                        semanticHeaders.computeIfAbsent(
+                                res.headers().firstValue("X-Cache-Semantic").orElse("(absent)"),
+                                k -> new AtomicLong()).incrementAndGet();
+                    }
+                } catch (java.net.http.HttpTimeoutException e) {
+                    // CENSORED, not measured: the histogram must not carry an invented latency for
+                    // a response that never came, and the gate must still see the attempt.
+                    if (record) {
+                        timedOut.incrementAndGet();
+                        statuses.computeIfAbsent(-1, k -> new AtomicLong()).incrementAndGet();
                     }
                 } catch (Exception e) {
-                    if (record) statuses.computeIfAbsent(-1, k -> new AtomicLong()).incrementAndGet();
+                    if (record) {
+                        transportFailed.incrementAndGet();
+                        statuses.computeIfAbsent(-1, k -> new AtomicLong()).incrementAndGet();
+                    }
                 } finally {
                     inFlight.decrementAndGet();
+                    if (record) inFlightRecorded.decrementAndGet();
                 }
             });
         }, 0, 1_000_000_000L / RPS, TimeUnit.NANOSECONDS);
@@ -213,21 +317,36 @@ public final class OverheadScenario {
         Thread.sleep(Duration.ofSeconds(WARMUP_SEC));
         stagesBefore = RunFacts.stageCounts(GATEWAY_A);
         Map<String, java.util.TreeMap<Double, Double>> bucketsBefore = RunFacts.stageBuckets(GATEWAY_A);
+        // The measured window ends on a MONOTONIC deadline, and the flag flips before anything
+        // else happens, so a slow scrape or a stalled ticker cannot stretch the population.
+        long windowEnd = System.nanoTime() + TimeUnit.MINUTES.toNanos(MEASURE_MIN);
         recording[0] = true;
-        Thread.sleep(Duration.ofMinutes(MEASURE_MIN));
+        while (System.nanoTime() < windowEnd) {
+            Thread.sleep(Math.max(1, Math.min(1_000, TimeUnit.NANOSECONDS.toMillis(windowEnd - System.nanoTime()))));
+        }
+        recording[0] = false;
         Map<String, Double> stagesAfter = RunFacts.stageCounts(GATEWAY_A);
         Map<String, java.util.TreeMap<Double, Double>> bucketsAfter = RunFacts.stageBuckets(GATEWAY_A);
         ticker.shutdownNow();
+        // Await every attempt the window accepted before reading its counters: the client
+        // timeout is 10 s, so 30 s is enough for each of them to complete, time out or fail.
+        // Whatever is still in flight after that is counted as OUTSTANDING and fails the gate,
+        // rather than vanishing from a population that claims to be complete.
         long deadline = System.currentTimeMillis() + 30_000;
-        while (inFlight.get() > 0 && System.currentTimeMillis() < deadline) Thread.sleep(100);
+        while (inFlightRecorded.get() > 0 && System.currentTimeMillis() < deadline) Thread.sleep(100);
+        long outstanding = Math.max(0, inFlightRecorded.get());
         vthreads.shutdownNow();
+        Attempts attempts = new Attempts(offered.get(), started.get(), completed.get(),
+                timedOut.get(), transportFailed.get(), outstanding);
 
         Histogram copy;
         synchronized (latencies) { copy = latencies.copy(); }
-        log("%s: %d samples, p50=%.2fms p99=%.2fms p99.9=%.2fms max=%.2fms, statuses=%s, X-Cache=%s"
+        log("%s: %d completed samples, p50=%.2fms p99=%.2fms p99.9=%.2fms max=%.2fms (latency over "
+                + "completed responses only; %d timed out, censored), attempts: %s, statuses=%s, "
+                + "X-Cache=%s, X-Cache-Semantic=%s"
                 .formatted(name, copy.getTotalCount(),
                         ms(copy, 50), ms(copy, 99), ms(copy, 99.9), copy.getMaxValue() / 1000.0,
-                        statuses, cacheHeaders));
+                        attempts.timedOut(), attempts, statuses, cacheHeaders, semanticHeaders));
         Map<String, Double> stageDelta = RunFacts.stageDelta(stagesBefore, stagesAfter);
         if (!stageDelta.isEmpty()) {
             log("%s stages: %s".formatted(name, stageDelta));
@@ -246,7 +365,7 @@ public final class OverheadScenario {
                     .formatted(stage, q[0], q[1])));
             log("%s stage latency: %s".formatted(name, sb.toString().trim()));
         }
-        return new Leg(name, copy, statuses, cacheHeaders, copy.getTotalCount(), stageDelta, stageMs);
+        return new Leg(name, copy, statuses, cacheHeaders, semanticHeaders, attempts, stageDelta, stageMs);
     }
 
     static double ms(Histogram h, double pct) {
@@ -307,25 +426,88 @@ public final class OverheadScenario {
 
     // -- sanity gates ------------------------------------------------
 
+    /**
+     * The success gate (F06): at least 99.9% of every attempt the window OFFERED came back 2xx.
+     * The denominator is the whole population - a timeout, a refused connection, a request
+     * still outstanding at the drain deadline and a tick the generator could not launch are all
+     * attempts that did not succeed - never the histogram, which holds completed responses only.
+     * Compared as {@code ok * 1000 >= offered * 999} so integer division cannot lend a request.
+     */
     static boolean sane(Leg leg) {
-        long ok = leg.statuses().getOrDefault(200, new AtomicLong()).get();
-        boolean pass = leg.sent() > 0 && ok >= leg.sent() * 999 / 1000;
-        if (!pass) log("SANITY FAIL on %s: only %d/%d 2xx".formatted(leg.name(), ok, leg.sent()));
+        long offered = leg.attempts().offered();
+        long ok = statusCount(leg, true);
+        boolean pass = offered > 0 && ok * 1000 >= offered * OK_PER_MILLE;
+        if (!pass) {
+            log("SANITY FAIL on %s: %d/%d attempts 2xx (%s; statuses %s)"
+                    .formatted(leg.name(), ok, offered, leg.attempts(), leg.statuses()));
+        }
         return pass;
     }
 
+    /**
+     * The miss gate (F07): at least 99% of the completed responses carried {@code X-Cache: MISS},
+     * and {@code X-Cache-Semantic} proves the cache did what the arm claims - consulted on a
+     * cache-on arm, disabled on a cache-off one. A miss leg served from L2 (which happened once:
+     * 498 of 500 requests never reached a provider) fails here and says what it saw.
+     */
+    static boolean saneMisses(Leg leg, boolean cacheOn) {
+        long completed = leg.attempts().completed();
+        long misses = count(leg.cacheHeaders(), "MISS");
+        String expectedSemantic = cacheOn ? "consulted" : "disabled";
+        long proved = count(leg.semanticHeaders(), expectedSemantic);
+        boolean pass = completed > 0
+                && misses * 100 >= completed * MISS_PER_CENT
+                && proved * 100 >= completed * MISS_PER_CENT;
+        if (!pass) {
+            log("SANITY FAIL on %s: %d/%d X-Cache MISS, %d/%d X-Cache-Semantic %s; composition X-Cache=%s X-Cache-Semantic=%s"
+                    .formatted(leg.name(), misses, completed, proved, completed, expectedSemantic,
+                            leg.cacheHeaders(), leg.semanticHeaders()));
+        }
+        return pass;
+    }
+
+    /** The no-cache gate (F07): at least 99% {@code X-Cache-Semantic: bypassed}. */
+    static boolean saneBypass(Leg leg) {
+        long completed = leg.attempts().completed();
+        long bypassed = count(leg.semanticHeaders(), "bypassed");
+        boolean pass = completed > 0 && bypassed * 100 >= completed * BYPASS_PER_CENT;
+        if (!pass) {
+            log("SANITY FAIL on %s: %d/%d X-Cache-Semantic bypassed; composition X-Cache=%s X-Cache-Semantic=%s"
+                    .formatted(leg.name(), bypassed, completed, leg.cacheHeaders(), leg.semanticHeaders()));
+        }
+        return pass;
+    }
+
+    /** The hit gate: at least 95% of completed responses were served from the cache. */
     static boolean saneHits(Leg leg) {
+        long completed = leg.attempts().completed();
         long hits = leg.cacheHeaders().entrySet().stream()
                 .filter(e -> e.getKey().toUpperCase().contains("HIT"))
                 .mapToLong(e -> e.getValue().get()).sum();
-        boolean pass = sane(leg) && hits >= leg.sent() * 95 / 100;
-        if (!pass) log("SANITY FAIL on %s: only %d/%d cache hits".formatted(leg.name(), hits, leg.sent()));
+        boolean pass = sane(leg) && completed > 0 && hits * 100 >= completed * HIT_PER_CENT;
+        if (!pass) {
+            log("SANITY FAIL on %s: %d/%d cache hits; composition X-Cache=%s"
+                    .formatted(leg.name(), hits, completed, leg.cacheHeaders()));
+        }
         return pass;
+    }
+
+    private static long count(Map<String, AtomicLong> composition, String value) {
+        AtomicLong n = composition.get(value);
+        return n == null ? 0 : n.get();
+    }
+
+    /** A composition map as one stable cell: {@code MISS=15000 HIT-L2=3}, sorted by key. */
+    static String composition(Map<String, AtomicLong> map) {
+        return map == null ? "" : map.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .map(e -> e.getKey() + "=" + e.getValue().get())
+                .reduce((a, b) -> a + " " + b).orElse("");
     }
 
     // -- report ------------------------------------------------------
 
-    static void report(Leg direct, Leg gwMiss, Leg gwHit, boolean pass) throws Exception {
+    static void report(Leg direct, Leg gwMiss, Leg gwNoCache, Leg gwHit, boolean pass) throws Exception {
         String sha = RunFacts.gitSha();
         String cpu = RunFacts.cpuModel();
         String host = RunFacts.hostKind();
@@ -350,16 +532,23 @@ public final class OverheadScenario {
         // gwHit is null on every cache-off arm, which is the ladder's first three rungs. This
         // line dereferenced it unguarded: the arm would run its full 18 minutes and then die
         // at report time with the measurement already taken and nothing written.
-        long gatewayRequests = gwMiss.sent() + (gwHit == null ? 0 : gwHit.sent());
+        long gatewayRequests = gwMiss.sent() + (gwHit == null ? 0 : gwHit.sent())
+                + (gwNoCache == null ? 0 : gwNoCache.sent());
         double cpuPerK = (cpuSecs >= 0 && gatewayRequests > 0)
                 ? cpuSecs / (gatewayRequests / 1000.0) : -1;
-        writeCsv(direct, gwMiss, gwHit, pass, sha, host, cpu, flags, peakRss, cpuPerK, nmt, unaccounted);
+        writeCsv(direct, gwMiss, gwNoCache, gwHit, pass, sha, host, cpu, flags, peakRss, cpuPerK, nmt, unaccounted);
 
         log("------------ OVERHEAD RESULT ------------");
         log("overhead (gateway MISS minus direct): p50 %+.2fms p99 %+.2fms p99.9 %+.2fms".formatted(
                 ms(gwMiss.latencies(), 50) - ms(direct.latencies(), 50),
                 ms(gwMiss.latencies(), 99) - ms(direct.latencies(), 99),
                 ms(gwMiss.latencies(), 99.9) - ms(direct.latencies(), 99.9)));
+        if (gwNoCache != null) {
+            log("overhead (gateway no-cache minus direct): p50 %+.2fms p99 %+.2fms p99.9 %+.2fms".formatted(
+                    ms(gwNoCache.latencies(), 50) - ms(direct.latencies(), 50),
+                    ms(gwNoCache.latencies(), 99) - ms(direct.latencies(), 99),
+                    ms(gwNoCache.latencies(), 99.9) - ms(direct.latencies(), 99.9)));
+        }
         if (gwHit != null) {
             log("overhead (gateway HIT minus direct):  p50 %+.2fms p99 %+.2fms p99.9 %+.2fms".formatted(
                     ms(gwHit.latencies(), 50) - ms(direct.latencies(), 50),
@@ -388,23 +577,30 @@ public final class OverheadScenario {
         | flags | %s |
         | serving path | row-backed provider (registry Phase 2 dynamic adapter), no quirks |
 
-        | leg | samples | p50 | p99 | p99.9 | max | X-Cache |
-        |---|---|---|---|---|---|---|
-        | direct (no gateway) | %d | %.2f ms | %.2f ms | %.2f ms | %.2f ms | n/a |
-        | gateway, cache MISS | %d | %.2f ms | %.2f ms | %.2f ms | %.2f ms | %s |
+        | leg | completed samples | p50 | p99 | p99.9 | max | X-Cache | X-Cache-Semantic |
+        |---|---|---|---|---|---|---|---|
+        | direct (no gateway) | %d | %.2f ms | %.2f ms | %.2f ms | %.2f ms | n/a | n/a |
+        | gateway, cache MISS | %d | %.2f ms | %.2f ms | %.2f ms | %.2f ms | %s | %s |
+        %s
         %s
 
-        **Overhead (percentile-wise delta, gateway minus direct):**
+        Latency percentiles are over COMPLETED responses; timeouts are censored and counted in the
+        attempts line below, never given a latency.
+
+        **Overhead (percentile-wise delta of the two distributions, gateway minus direct; a p99
+        difference, not the p99 of per-request added time):**
 
         | path | p50 | p99 | p99.9 |
         |---|---|---|---|
         | full path (miss + provider hop) | %+.2f ms | %+.2f ms | %+.2f ms |
         %s
+        %s
 
         Per-stage counts for this run's measured windows (deltas, not cumulative):
         miss %s; hit %s.
 
-        Sanity: %s. Statuses: direct %s, miss %s, hit %s.
+        Sanity: %s. Attempts: direct (%s); miss (%s); no-cache (%s); hit (%s).
+        Statuses: direct %s, miss %s, no-cache %s, hit %s.
         """.formatted(
                 Instant.now(), RunFacts.ARM, RunFacts.ARM, sha,
                 host, cpu,
@@ -419,15 +615,22 @@ public final class OverheadScenario {
                 direct.sent(), ms(direct.latencies(), 50), ms(direct.latencies(), 99),
                 ms(direct.latencies(), 99.9), direct.latencies().getMaxValue() / 1000.0,
                 gwMiss.sent(), ms(gwMiss.latencies(), 50), ms(gwMiss.latencies(), 99),
-                ms(gwMiss.latencies(), 99.9), gwMiss.latencies().getMaxValue() / 1000.0, gwMiss.cacheHeaders(),
+                ms(gwMiss.latencies(), 99.9), gwMiss.latencies().getMaxValue() / 1000.0,
+                composition(gwMiss.cacheHeaders()), composition(gwMiss.semanticHeaders()),
+                noCacheRow(gwNoCache),
                 hitRow(gwHit),
                 ms(gwMiss.latencies(), 50) - ms(direct.latencies(), 50),
                 ms(gwMiss.latencies(), 99) - ms(direct.latencies(), 99),
                 ms(gwMiss.latencies(), 99.9) - ms(direct.latencies(), 99.9),
+                noCacheDeltaRow(gwNoCache, direct),
                 hitDeltaRow(gwHit, direct),
                 stages(gwMiss), gwHit == null ? "n/a (cache off)" : stages(gwHit),
                 pass ? "PASS" : "FAIL",
+                direct.attempts(), gwMiss.attempts(),
+                gwNoCache == null ? "not run" : gwNoCache.attempts().toString(),
+                gwHit == null ? "not run (cache off)" : gwHit.attempts().toString(),
                 direct.statuses(), gwMiss.statuses(),
+                gwNoCache == null ? "not run" : gwNoCache.statuses().toString(),
                 gwHit == null ? "n/a (cache off)" : gwHit.statuses().toString());
         Files.writeString(BENCHMARKS_MD, md, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         log("appended to " + BENCHMARKS_MD);
@@ -447,7 +650,11 @@ public final class OverheadScenario {
                 + ", guardrails=" + env("GUARDRAILS_ENABLED", "true")
                 + ", cache=" + env("CACHE_ENABLED", "true")
                 + ", otel=" + env("OTEL_ENABLED", "true")
-                + ", embedder=" + env("CACHE_EMBEDDER", "hashing");
+                + ", embedder=" + env("CACHE_EMBEDDER", "hashing")
+                // The gate thresholds in force, so a row marked PASS under a relaxed gate is
+                // distinguishable from an honest one: a configured gate belongs on the record.
+                + ", gates=2xx>=" + OK_PER_MILLE + "/1000 miss>=" + MISS_PER_CENT + "% bypass>="
+                + BYPASS_PER_CENT + "% hit>=" + HIT_PER_CENT + "%";
     }
 
     /**
@@ -458,7 +665,7 @@ public final class OverheadScenario {
      * values as data. The header is written once, on creation, so appending arms across days
      * produces one table rather than a pile of fragments.
      */
-    static void writeCsv(Leg direct, Leg gwMiss, Leg gwHit, boolean pass, String sha,
+    static void writeCsv(Leg direct, Leg gwMiss, Leg gwNoCache, Leg gwHit, boolean pass, String sha,
                          String host, String cpu, String flags, long peakRssMb, double cpuPerK,
                          java.util.Map<String, Long> nmt, String unaccountedMb)
             throws IOException {
@@ -474,7 +681,16 @@ public final class OverheadScenario {
                 + "overhead_hit_p50_ms,overhead_hit_p99_ms,overhead_hit_p999_ms,"
                 + "peak_rss_mb,cpu_seconds_per_1k_gateway_requests,"
                 + "nmt_committed_kb,unaccounted_mb,miss_2xx,miss_other,stages_miss_ms,stages_hit_ms,"
-                + "stages_miss,stages_hit\n";
+                + "stages_miss,stages_hit,"
+                // September 2026 review, F06/F07: the population by outcome per leg, the cache
+                // composition per leg and the no-cache leg, so the evidence a gate reads is the
+                // evidence the CSV records - not a console log. latency_basis says what the
+                // percentiles are conditioned on.
+                + "nocache_samples,nocache_p50_ms,nocache_p99_ms,nocache_p999_ms,nocache_max_ms,"
+                + "overhead_nocache_p50_ms,overhead_nocache_p99_ms,overhead_nocache_p999_ms,"
+                + attemptHeader("direct") + attemptHeader("miss") + attemptHeader("nocache") + attemptHeader("hit")
+                + "miss_x_cache,miss_x_cache_semantic,nocache_x_cache,nocache_x_cache_semantic,"
+                + "hit_x_cache,hit_x_cache_semantic,latency_basis\n";
         String row = String.join(",",
                 Instant.now().toString(), q(RunFacts.ARM), q(sha), q(host), q(cpu), q(flags),
                 pass ? "PASS" : "FAIL", String.valueOf(RPS), String.valueOf(MEASURE_MIN),
@@ -492,7 +708,18 @@ public final class OverheadScenario {
                 // the first sweep had to read it back out of console logs.
                 String.valueOf(statusCount(gwMiss, true)), String.valueOf(statusCount(gwMiss, false)),
                 q(stageMs(gwMiss)), q(gwHit == null ? "" : stageMs(gwHit)),
-                q(stages(gwMiss)), q(gwHit == null ? "" : stages(gwHit))) + "\n";
+                q(stages(gwMiss)), q(gwHit == null ? "" : stages(gwHit)),
+                gwNoCache == null ? emptyLegCells() : legCells(gwNoCache),
+                gwNoCache == null ? "" : delta(gwNoCache, direct, 50),
+                gwNoCache == null ? "" : delta(gwNoCache, direct, 99),
+                gwNoCache == null ? "" : delta(gwNoCache, direct, 99.9),
+                attemptCells(direct), attemptCells(gwMiss), attemptCells(gwNoCache), attemptCells(gwHit),
+                q(composition(gwMiss.cacheHeaders())), q(composition(gwMiss.semanticHeaders())),
+                q(gwNoCache == null ? "" : composition(gwNoCache.cacheHeaders())),
+                q(gwNoCache == null ? "" : composition(gwNoCache.semanticHeaders())),
+                q(gwHit == null ? "" : composition(gwHit.cacheHeaders())),
+                q(gwHit == null ? "" : composition(gwHit.semanticHeaders())),
+                q(LATENCY_BASIS)) + "\n";
         // SCHEMA DRIFT, which this file produced once and will not again. The header is written
         // only when the CSV is new, so adding a column and appending to an existing file yields
         // rows with more fields than the header names - and every reader that zips header to row
@@ -516,15 +743,56 @@ public final class OverheadScenario {
         log("appended a row to " + csv.toAbsolutePath());
     }
 
+    /** What every percentile in this file is conditioned on; written into the CSV, not implied. */
+    static final String LATENCY_BASIS =
+            "completed responses only; timeouts censored at the 10 s client timeout and counted in *_timed_out";
+
+    /** The seven attempt columns for one leg. */
+    private static String attemptHeader(String leg) {
+        return leg + "_offered," + leg + "_started," + leg + "_completed," + leg + "_2xx,"
+                + leg + "_timed_out," + leg + "_transport_failed," + leg + "_outstanding,";
+    }
+
+    private static String attemptCells(Leg leg) {
+        if (leg == null) {
+            return ",,,,,,";
+        }
+        Attempts a = leg.attempts();
+        return String.join(",", String.valueOf(a.offered()), String.valueOf(a.started()),
+                String.valueOf(a.completed()), String.valueOf(statusCount(leg, true)),
+                String.valueOf(a.timedOut()), String.valueOf(a.transportFailed()),
+                String.valueOf(a.outstanding()));
+    }
+
     /** The hit leg's table row, or a row that says plainly why there is not one. */
     private static String hitRow(Leg gwHit) {
         if (gwHit == null) {
-            return "| gateway, cache HIT | n/a | n/a | n/a | n/a | n/a | cache off on this arm |";
+            return "| gateway, cache HIT | n/a | n/a | n/a | n/a | n/a | cache off on this arm | n/a |";
         }
-        return "| gateway, cache HIT | %d | %.2f ms | %.2f ms | %.2f ms | %.2f ms | %s |".formatted(
+        return "| gateway, cache HIT | %d | %.2f ms | %.2f ms | %.2f ms | %.2f ms | %s | %s |".formatted(
                 gwHit.sent(), ms(gwHit.latencies(), 50), ms(gwHit.latencies(), 99),
                 ms(gwHit.latencies(), 99.9), gwHit.latencies().getMaxValue() / 1000.0,
-                gwHit.cacheHeaders());
+                composition(gwHit.cacheHeaders()), composition(gwHit.semanticHeaders()));
+    }
+
+    private static String noCacheRow(Leg gwNoCache) {
+        if (gwNoCache == null) {
+            return "| gateway, no-cache (bypassed) | n/a | n/a | n/a | n/a | n/a | not run | n/a |";
+        }
+        return "| gateway, no-cache (bypassed) | %d | %.2f ms | %.2f ms | %.2f ms | %.2f ms | %s | %s |".formatted(
+                gwNoCache.sent(), ms(gwNoCache.latencies(), 50), ms(gwNoCache.latencies(), 99),
+                ms(gwNoCache.latencies(), 99.9), gwNoCache.latencies().getMaxValue() / 1000.0,
+                composition(gwNoCache.cacheHeaders()), composition(gwNoCache.semanticHeaders()));
+    }
+
+    private static String noCacheDeltaRow(Leg gwNoCache, Leg direct) {
+        if (gwNoCache == null) {
+            return "| no-cache (bypass + provider hop) | n/a | n/a | n/a |";
+        }
+        return "| no-cache (bypass + provider hop) | %+.2f ms | %+.2f ms | %+.2f ms |".formatted(
+                ms(gwNoCache.latencies(), 50) - ms(direct.latencies(), 50),
+                ms(gwNoCache.latencies(), 99) - ms(direct.latencies(), 99),
+                ms(gwNoCache.latencies(), 99.9) - ms(direct.latencies(), 99.9));
     }
 
     private static String hitDeltaRow(Leg gwHit, Leg direct) {
