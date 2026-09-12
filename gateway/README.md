@@ -769,7 +769,9 @@ On `/actuator/prometheus`: `gateway_cache_requests_total`, `gateway_cache_hits_t
 
 ### Grafana dashboard
 
-`docker compose up` auto-provisions a **Semantic Cache** dashboard (`docker/grafana/provisioning/`) at Grafana → `localhost:3000` (admin/admin): live **hit-rate gauge** (30/70 thresholds), L1-vs-L2 split, hits/misses rate, **provider calls & tokens saved**, and average L2 similarity - all from the `gateway_cache_*` Prometheus metrics.
+`docker compose up` auto-provisions a **Semantic Cache** dashboard (`docker/grafana/provisioning/`) at Grafana (admin/admin). Grafana is compose-network only by default since the September 2026
+review (F05); bring it back on `localhost:3000` with the dev overlay,
+`-f docker/docker-compose.yml -f docker/docker-compose.dev.yml`: live **hit-rate gauge** (30/70 thresholds), L1-vs-L2 split, hits/misses rate, **provider calls & tokens saved**, and average L2 similarity - all from the `gateway_cache_*` Prometheus metrics.
 
 ---
 

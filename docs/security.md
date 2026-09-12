@@ -118,6 +118,87 @@ happens.
 
 ---
 
+## What the stack publishes
+
+The quick start is a deployment. Until the September 2026 review it was also the widest hole in
+the project, and the reason is worth stating plainly rather than as a changelog line: every
+control this gateway enforces is enforced **in Java, against Redis and Postgres**. Reaching those
+stores directly does not defeat the controls; it walks around them. A client on the Redis port
+can reset a rate-limit counter, read another tenant's cached answers, or drop the budget keys,
+and no Java code is involved in any of it.
+
+`docker/docker-compose.yml` published Postgres, Redis and RedisInsight with mappings that named
+no bind address (`"${POINTSMAN_PG_HOST_PORT:-5432}:5432"` and its siblings), which Docker
+publishes on **every** host address, not on loopback. The Postgres
+password was the sample from the file, Redis had no `--requirepass` at all, and RedisInsight is a
+full administrative UI over the same data with no login. On a laptop behind a router that is
+survivable. On a cloud VM, a shared office network, or any host whose ports are reachable, the
+sample password was the whole authentication story.
+
+**What the default stack publishes now**
+
+| Published by default | Not published |
+|---|---|
+| the gateway, `8080` | Postgres, Redis, RedisInsight |
+| the dashboard, `3001` | Prometheus, Grafana |
+| | the learner (already unpublished) |
+
+The two that remain are the two a person came to use, and both authenticate, with one stated
+exception: the gateway refuses a `/v1/**` request without a virtual key and an `/admin/**`
+request without a session or HTTP Basic, and the dashboard proxies both to it same-origin. The
+exception is four actuator paths that are `permitAll` on the same port by design - `health`,
+`health/**`, `info` and `prometheus` - because an orchestrator probes unauthenticated and a 401
+probe reads as a dead instance. So un-publishing Prometheus withholds its query API and its
+history, not the current series: anyone who can reach `8080` can scrape them. They carry model
+names, volumes, latencies and error rates, and no tenant tag. If that matters in your
+deployment, put the gateway behind something that authenticates `/actuator/prometheus`, or
+scrape it over a network only the collector can reach.
+
+Everything else reaches everything else over the compose network, where `postgres:5432` and
+`redis-stack:6379` resolve without any host port existing.
+
+Opt-in profiles are loopback-bound rather than unqualified for the same reason: the tracing
+collector (`4317`, `4318`), Tempo (`3200`) and the demo's WireMock arms (`8089`) publish on
+`127.0.0.1` only. An OTLP receiver open to the network accepts spans from anyone, and a
+programmable HTTP stub open to the network is a programmable HTTP stub open to anyone.
+
+**Getting a host port back when you want one.** The dev overlay republishes the stores and the
+observability pair on `127.0.0.1`:
+
+```bash
+docker-compose -f docker/docker-compose.yml -f docker/docker-compose.dev.yml up -d
+```
+
+It is a separate file rather than a Compose profile because profiles gate whole services and
+these services must always run; the question is only whether the host can reach them. (Binding
+everything to `127.0.0.1` in the base file would have been the one-file alternative; publishing
+nothing at all is the stronger default, so that is what the base file does.) The
+`POINTSMAN_*_HOST_PORT` variables still choose the port. `ComposeExposureGuardTest` fails the
+build if a port in the base file is neither loopback-bound nor one of the two authenticated
+ingress ports, so this ruling regresses loudly rather than silently. `docker/docker-compose.minimal.yml`
+keeps its ports, because running the gateway yourself against those two containers is the entire
+purpose of that file, and binds them to `127.0.0.1` too.
+
+**The false comfort this replaces.** `docker/gateway.Dockerfile` runs the gateway as a non-root
+user, which is correct and which protects nothing here. Container hardening addresses what a
+compromised process can do inside its own container. It has no bearing on a backing service
+published to the network, because the attacker never touches the gateway process at all. The two
+are unrelated defences and only one of them was in place.
+
+**What is still yours to do before this faces anything.** The sample credentials are still
+samples, and two of the three are now knobs rather than instructions: set `POSTGRES_PASSWORD`
+and `GF_SECURITY_ADMIN_PASSWORD` in `docker/.env` and both take effect, with the Postgres value
+read by the database and the gateway from the same variable so they cannot drift apart.
+
+Redis is the honest exception. `REDIS_ARGS` sets no `--requirepass`, and adding one would not
+work on its own, because the gateway has no Redis password setting to match it - nothing in
+`application.yml` binds `spring.data.redis.password`. So Redis is protected by network placement
+alone, which is a defensible v0.x posture only for as long as the port stays unpublished. Adding
+the setting is filed in `docs/project/process/findings.md`.
+
+Not publishing a port is a default that stops an accident; it is not a substitute for a
+credential, and this section is the list of the credentials it is not substituting for.
+
 ## The supply-chain question, briefly
 
 The gateway is a Maven artifact on a JVM. A Maven dependency has no install-time code execution,

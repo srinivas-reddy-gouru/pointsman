@@ -1,0 +1,48 @@
+# Local development overlay: republishes the backing services on the host, on 127.0.0.1 ONLY.
+#
+#   docker-compose -f docker/docker-compose.yml -f docker/docker-compose.dev.yml up -d
+#
+# WHY THIS IS A SEPARATE FILE AND NOT A PROFILE. Compose profiles gate whole SERVICES, not
+# individual port mappings, and these services must run in every configuration - the question is
+# only whether the host can reach them. An override file merged with -f appends to each service's
+# ports list, which is the mechanism Compose provides for exactly this. Nothing else about the
+# stack changes; the base file stays the safe default (September 2026 review, F05).
+#
+# WHAT THIS TRADES. Every port below is a service with sample credentials or none at all:
+# Postgres on the password in the base file, Redis with no --requirepass, RedisInsight and
+# Prometheus with no login, Grafana on admin/admin. That is acceptable on loopback on a machine
+# you control and is not acceptable anywhere else. 127.0.0.1 is written explicitly on every line
+# rather than left to the reader: an unqualified "5432:5432" publishes on EVERY host address,
+# which is the defect this overlay exists to avoid re-introducing.
+#
+# NOTE FOR DOCKER DESKTOP AND COLIMA USERS. "127.0.0.1" here is the loopback of the machine
+# running the Docker daemon. On a Linux host that is your machine. On Docker Desktop or colima
+# the daemon runs in a VM and the port is forwarded to your host's loopback, so the effect is the
+# same for you - but if you have configured that VM's networking to be reachable by other
+# machines, check it rather than assuming.
+#
+# The POINTSMAN_*_HOST_PORT variables still choose the host port, exactly as before.
+#
+# ONE THING TO KNOW IF YOU EDIT THE BASE FILE. Compose APPENDS these ports to whatever the base
+# declares; it does not replace them. That is fine today because the base file declares none for
+# these four services. If a port is ever added back there, this overlay would bind the same
+# container port twice and the second bind fails at runtime - use the `!override` tag on the
+# ports list here rather than deleting a line from this file.
+
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${POINTSMAN_PG_HOST_PORT:-5432}:5432"
+
+  redis-stack:
+    ports:
+      - "127.0.0.1:${POINTSMAN_REDIS_HOST_PORT:-6379}:6379"           # Redis
+      - "127.0.0.1:${POINTSMAN_REDISINSIGHT_HOST_PORT:-8001}:8001"    # RedisInsight (no login)
+
+  prometheus:
+    ports:
+      - "127.0.0.1:${POINTSMAN_PROMETHEUS_HOST_PORT:-9090}:9090"
+
+  grafana:
+    ports:
+      - "127.0.0.1:${POINTSMAN_GRAFANA_HOST_PORT:-3000}:3000"         # admin / admin

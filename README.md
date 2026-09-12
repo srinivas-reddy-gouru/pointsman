@@ -79,6 +79,17 @@ export OPENAI_API_KEY=sk-...
 docker compose -f docker/docker-compose.yml up -d
 ```
 
+This publishes the gateway on `8080` and the dashboard on `3001`, and nothing else. Postgres,
+Redis, RedisInsight, Prometheus and Grafana run on the compose network where the stack reaches
+them by name, because they carry sample credentials or none at all and an unqualified port
+mapping publishes on every host address rather than on loopback
+([security.md](docs/security.md#what-the-stack-publishes)). When you want `psql` or a Grafana
+tab, add the dev overlay, which republishes them on `127.0.0.1`:
+
+```bash
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.dev.yml up -d
+```
+
 The two required values are refused rather than defaulted on purpose: keys are stored as
 keyed hashes, so the pepper must exist before the first key does, and every key carries an
 environment segment (`pointsman_test_...` / `pointsman_live_...`) so a production key pasted

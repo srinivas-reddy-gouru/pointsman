@@ -7,11 +7,23 @@ services:
     environment:
       POSTGRES_DB: pointsman
       POSTGRES_USER: pointsman
-      POSTGRES_PASSWORD: pointsman
+      # A SAMPLE, and a knob: set POSTGRES_PASSWORD in docker/.env before this stack sits
+      # anywhere with an address other people can reach. The gateway reads the same variable
+      # below, so the two cannot drift apart.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pointsman}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-    ports:
-      - "${POINTSMAN_PG_HOST_PORT:-5432}:5432"
+    # NOT PUBLISHED (September 2026 review, F05). This database holds every tenant, key hash,
+    # budget and usage row, and the password three lines up is a SAMPLE that the quick start
+    # tells you to keep. An unqualified "5432:5432" publishes on every host address, so on any
+    # machine whose ports are reachable - a cloud VM, a shared office network, a laptop on
+    # hotel wifi - that sample password is the whole authentication story. The gateway reaches
+    # it over the compose network as postgres:5432, which needs no host publish.
+    #
+    # To reach it from the host (psql, a GUI, a migration you are debugging), add the dev
+    # overlay, which republishes it on 127.0.0.1 only:
+    #   docker-compose -f docker/docker-compose.yml -f docker/docker-compose.dev.yml up -d
+    # POINTSMAN_PG_HOST_PORT still chooses the host port there.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U pointsman -d pointsman"]
       interval: 5s
@@ -33,9 +45,19 @@ services:
       REDIS_ARGS: "--save 60 1 --loglevel warning"
     volumes:
       - redis_data:/data
-    ports:
-      - "${POINTSMAN_REDIS_HOST_PORT:-6379}:6379"           # Redis
-      - "${POINTSMAN_REDISINSIGHT_HOST_PORT:-8001}:8001"    # RedisInsight
+    # NOT PUBLISHED, and this one matters most (September 2026 review, F05). Redis holds the
+    # semantic cache AND the rate-limit and budget counters. Every limit this gateway enforces
+    # is enforced in Java against these keys, so a client that can reach Redis directly does
+    # not need to defeat the Java controls - it can reset a counter, read another tenant's
+    # cached answers, or delete the lot. REDIS_ARGS above sets no --requirepass, so reaching
+    # the port IS the authentication. RedisInsight (8001) is a full admin UI over the same
+    # data with no login at all.
+    #
+    # A non-root gateway container does not help here: the exposure is the port, not the
+    # process. See docs/security.md, "What the stack publishes".
+    #
+    # For redis-cli or RedisInsight from the host, add the dev overlay (127.0.0.1 only):
+    #   docker-compose -f docker/docker-compose.yml -f docker/docker-compose.dev.yml up -d
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -172,7 +194,7 @@ services:
       POSTGRES_PORT: "5432"   # the yml's default is the DEV port 5433 - in-network it is 5432
       POSTGRES_DB: pointsman
       POSTGRES_USER: pointsman
-      POSTGRES_PASSWORD: pointsman
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pointsman}
       # TWO connections by design (cache + counters, splittable to two hosts for memory
       # isolation) - the old compose's REDIS_HOST matched nothing and the gateway dialed
       # localhost; found by running the image.
@@ -245,7 +267,14 @@ services:
       redis-stack:
         condition: service_healthy
       policy-service:
-        condition: service_healthy
+        # STARTED, not HEALTHY (September 2026 review, R11). The gateway does not need the
+        # learner to serve: with no parameters it routes from uniform priors and says so
+        # (invariant 1, decision provenance "uniform_prior"). Requiring health here meant a
+        # learner that was down, slow, or merely slow to pass its probe stopped the gateway
+        # from starting at all - the same mistake the health slice already ruled against for
+        # liveness, where depending on a dependency turns one blip into a fleet-wide restart.
+        # The ORDERING stays, so the learner still comes up first when it can.
+        condition: service_started
     healthcheck:
       # READINESS, deliberately - "is this instance able to serve?" gates depends_on and the
       # operator's docker ps view. Liveness (/actuator/health/liveness) is for restart
@@ -295,8 +324,13 @@ services:
     volumes:
       - ./grafana/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./grafana/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro   # S8 REQ-S8-02 invariant alerts
-    ports:
-      - "9090:9090"
+    # NOT PUBLISHED (F05). Prometheus has no authentication of its own and its query API will
+    # answer anyone who asks: request volumes, model names, error rates, latency distributions
+    # and the retention window behind them. (Not per-tenant: no meter in the gateway carries a
+    # tenant tag today. The gateway's own /actuator/prometheus is public by design and carries
+    # the same series without the query API or the history.) It
+    # scrapes the gateway over the compose network and Grafana reads it the same way, so
+    # nothing in the stack needs a host port. The dev overlay republishes it on 127.0.0.1.
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.retention.time=7d"
@@ -304,13 +338,15 @@ services:
   grafana:
     image: grafana/grafana:latest
     environment:
-      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD:-admin}
       GF_USERS_ALLOW_SIGN_UP: "false"
     volumes:
       - grafana_data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning
-    ports:
-      - "3000:3000"
+    # NOT PUBLISHED (F05). GF_SECURITY_ADMIN_PASSWORD above is the literal string "admin", and
+    # a Grafana reachable on every interface with admin/admin is a data-plane console for
+    # whoever finds it. The dev overlay republishes it on 127.0.0.1, where admin/admin is a
+    # convenience rather than a door. Change that password before you publish this anywhere.
     depends_on:
       - prometheus
 
@@ -327,9 +363,12 @@ services:
     command: ["--config=/etc/otelcol/config.yml"]
     volumes:
       - ./otel/otel-collector.yml:/etc/otelcol/config.yml:ro
+    # Loopback-bound (F05): the gateway exports to the collector over the compose network, so
+    # these host ports exist only for a local client you run yourself. An OTLP receiver open to
+    # the network accepts spans from anyone, which is a way to poison what your traces say.
     ports:
-      - "4318:4318"   # OTLP/HTTP — the gateway's management.otlp.tracing.endpoint
-      - "4317:4317"   # OTLP/gRPC
+      - "127.0.0.1:4318:4318"   # OTLP/HTTP — the gateway's management.otlp.tracing.endpoint
+      - "127.0.0.1:4317:4317"   # OTLP/gRPC
     depends_on:
       - tempo
 
@@ -341,7 +380,8 @@ services:
       - ./otel/tempo.yml:/etc/tempo/tempo.yml:ro
       - tempo_data:/var/tempo
     ports:
-      - "3200:3200"   # Tempo query API (the Grafana datasource target)
+      # Loopback-bound (F05); Grafana reads Tempo over the compose network, not through this.
+      - "127.0.0.1:3200:3200"   # Tempo query API (the Grafana datasource target)
 
   # The learning demo's stub providers (scripts/demo-learning.sh): three OpenAI-shaped arms
   # with deliberately designed latency and answer profiles. Opt-in via --profile demo; the
@@ -352,7 +392,10 @@ services:
     volumes:
       - ../scripts/demo/wiremock:/home/wiremock
     ports:
-      - "${POINTSMAN_DEMO_ARMS_HOST_PORT:-8089}:8080"
+      # Loopback-bound (F05). scripts/overhead-harness.sh dials localhost:8089, which this
+      # still serves; what it no longer does is offer an unauthenticated, fully programmable
+      # HTTP stub to the rest of the network.
+      - "127.0.0.1:${POINTSMAN_DEMO_ARMS_HOST_PORT:-8089}:8080"
 
 volumes:
   model_cache:

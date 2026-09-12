@@ -1,5 +1,14 @@
 # Load-test infrastructure. The two gateway instances run as LOCAL JVMs (run-gateways.sh) so heap
 # and GC are directly observable; only the stateful deps and the fake provider live in Docker.
+#
+# THIS IS A LAB FIXTURE, NOT A TEMPLATE (September 2026 review, F05). Everything here is
+# throwaway: the Postgres data lives in tmpfs and is destroyed with the container, the credentials
+# are postgres/postgres, and the WireMock accepts any stub anyone posts to it. The ports below are
+# published on every host interface deliberately, because a benchmark is sometimes driven from a
+# second machine. Postgres and Redis sit on dedicated ports (5434, 6380) so a soak can never reach
+# the dev stack's data; the WireMock shares 8089 with the dev stack's demo arms, which holds no
+# data but does mean the two cannot run at once. Run it on a host you control and do not copy this file's port shapes into
+# docker/docker-compose.yml, which is the one an operator actually deploys.
 services:
   postgres:
     image: postgres:16
