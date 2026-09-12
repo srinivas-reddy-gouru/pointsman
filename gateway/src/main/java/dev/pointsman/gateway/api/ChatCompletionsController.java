@@ -290,6 +290,22 @@ public class ChatCompletionsController {
                     "pointsman.route.preference", directives.preference().name().toLowerCase(Locale.ROOT));
         }
 
+        // EVERY HEADER THAT CAN REFUSE IS PARSED HERE, BEFORE ADMISSION (September 2026 review,
+        // G05; X-Guardrails, X-Cache-Control and X-Routing-Mode are parsed later and fall back on
+        // unknown input rather than throwing, and they sit inside the guard). X-Task-Type
+        // is validated at the door with the X-Route-Mode contract - an unknown value 400s with the
+        // menu - and until this slice that parse sat AFTER admit() had acquired the concurrency
+        // slot and opened the reservation, and BEFORE the try whose catch releases them: the 400
+        // escaped the guard, the slot sat in the gauge until the ten-minute eviction and the
+        // estimate stayed burned for the window, repeatable by any caller with a typo. The two
+        // mode parsers return null on unknown input rather than throwing, but they are header
+        // parsing and they live with their siblings, so a future contributor who makes one strict
+        // cannot reopen the window. What the parses PRODUCE is consumed after admission, where it
+        // always was (the MDC put rides to strategy-select unchanged).
+        final String taskTypeHint = dev.pointsman.gateway.routing.bandit.TaskTypeClassifier.parseHint(taskTypeHeader);
+        final TemperatureMode tempMode = TemperatureMode.parse(temperatureModeHeader);
+        final ContextMode ctxMode = ContextMode.parse(contextModeHeader);
+
         // ── ADMISSION (dev.pointsman.gateway.pipeline.RequestAdmission) ────────────────────
         // Scope path, A*, resolution, the reservation, the DEGRADE re-entry, the concurrency slot,
         // the throttle hold and the budget gate are ONE sequence, and it lives in one place so a
@@ -313,63 +329,63 @@ public class ChatCompletionsController {
                             + (hopSpent ? " refused: a second degrade crossed and the hop is spent" : ""));
                     emitDisclosure(servletResponse, atIntake.withModel(to), substituted, routingModeHeader);
                 });
-        RegistrySnapshot snapshot = admission.snapshot();
-        EffectiveAllowSet allowSet = admission.allowSet();
-        ResolutionOutcome outcome = admission.outcome();
-        String routeKey = admission.routeKey();
-        dev.pointsman.gateway.core.scope.ScopePath scopePath = admission.scopePath();
-        dev.pointsman.gateway.ratelimit.LimitRuleEngine.Count ruleCount = admission.ruleCount();
-        emitDisclosure(servletResponse, request, admission.resolvedOutcome(), routingModeHeader);
-        // Boundary adapter (REQ-S3-10): downstream byte-consumers (cache keys, admission pricing,
-        // provider bodies) read the OUTCOME-DERIVED name — the raw string lives only in
-        // outcome.disclosure(); no later stage can re-read the original field.
-        request = routeKey.equals(request.model()) ? request : request.withModel(routeKey);
-
-        // The post-resolution route on the SERVER span — the trace twin of X-Resolved-Model.
-        tracing.tagCurrent("pointsman.model.resolved", routeKey);
-        tracing.tagCurrent("pointsman.allowset.size", Integer.toString(allowSet.size()));
-
-        auditLogger.logRequest(request);
-
-        if ("true".equalsIgnoreCase(includeReasoningHeader)) {
-            // Reasoning pass-through opt-in (providers with the reasoningField quirk) — rides MDC
-            // like PREFERRED_PROVIDER; RequestCorrelationFilter clears it with the rest.
-            MDC.put(ModelRouter.INCLUDE_REASONING, "true");
-        }
-
-        // X-Session-Id also rides MDC to strategy-select, for session affinity: a declared session
-        // IS the conversation, and it beats the body-derived identity because it stays stable
-        // across an edited or branched history. Absent is the common case (the OpenAI wire has no
-        // session concept), and affinity then identifies the conversation from the body instead.
-        if (sessionHeader != null && !sessionHeader.isBlank()) {
-            MDC.put(ModelRouter.SESSION_ID, sessionHeader);
-        }
-
-        // X-Task-Type: validated at the door (unknown values 400 with the menu), then rides MDC
-        // to strategy-select like INCLUDE_REASONING. Absent = the classifier decides, as today.
-        String taskTypeHint = dev.pointsman.gateway.routing.bandit.TaskTypeClassifier.parseHint(taskTypeHeader);
-        if (taskTypeHint != null) {
-            MDC.put(ModelRouter.TASK_TYPE, taskTypeHint);
-        }
-
-        // Per-request overrides (null → configured defaults): how temperature > 0 is cached, and how
-        // multi-turn conversation context is embedded/scoped.
-        TemperatureMode tempMode = TemperatureMode.parse(temperatureModeHeader);
-        ContextMode ctxMode = ContextMode.parse(contextModeHeader);
-
-        // Emit remaining-quota headers SYNCHRONOUSLY now (reserve-time values), BEFORE any streaming
-        // response commits and regardless of response path — so streaming / cache-hit / replay / sync
-        // all carry them (avoids LiteLLM #27748, where a post-call hook dropped them on streaming).
-        // The numbers are the rule counters' own; MAX (no rule spoke) is suppressed by the emitter.
-        if (bundle != null) {
-            emitRemainingHeaders(servletResponse, admission.rpmRemaining(), admission.tpmRemaining());
-        }
-        // THE RESERVATION IS OPEN FROM HERE TO EVERY EXIT (review finding 8.3). The seam released
-        // what it acquired for a throw raised inside admit; from here the refund is the caller's,
-        // through the SAME single implementation - Admission.abandon(), idempotent by the engine's
-        // once-guard and the slot's. One implementation, never one release per site: a site added
-        // later is covered by construction.
+        // THE RESERVATION IS OPEN FROM HERE TO EVERY EXIT (review finding 8.3), AND "HERE" IS THE
+        // LINE AFTER admit() RETURNS. The seam released what it acquired for a throw raised inside
+        // admit; from here the refund is the caller's, through the SAME single implementation -
+        // Admission.abandon(), idempotent by the engine's once-guard and the slot's. One
+        // implementation, never one release per site: a site added later is covered by
+        // construction. That sentence used to be true only from fifty-seven lines further down:
+        // the disclosure, the audit line, the MDC puts, the remaining-limit headers and the
+        // X-Task-Type parse all sat between the acquisition and this guard, and the parse threw
+        // (September 2026 review, G05). Nothing sits between them now, so an Error or a header
+        // write on a committed response in the moved region is covered by the same catch that
+        // was written for them.
         try {
+            RegistrySnapshot snapshot = admission.snapshot();
+            EffectiveAllowSet allowSet = admission.allowSet();
+            ResolutionOutcome outcome = admission.outcome();
+            String routeKey = admission.routeKey();
+            dev.pointsman.gateway.core.scope.ScopePath scopePath = admission.scopePath();
+            dev.pointsman.gateway.ratelimit.LimitRuleEngine.Count ruleCount = admission.ruleCount();
+            emitDisclosure(servletResponse, request, admission.resolvedOutcome(), routingModeHeader);
+            // Boundary adapter (REQ-S3-10): downstream byte-consumers (cache keys, admission pricing,
+            // provider bodies) read the OUTCOME-DERIVED name — the raw string lives only in
+            // outcome.disclosure(); no later stage can re-read the original field.
+            request = routeKey.equals(request.model()) ? request : request.withModel(routeKey);
+
+            // The post-resolution route on the SERVER span — the trace twin of X-Resolved-Model.
+            tracing.tagCurrent("pointsman.model.resolved", routeKey);
+            tracing.tagCurrent("pointsman.allowset.size", Integer.toString(allowSet.size()));
+
+            auditLogger.logRequest(request);
+
+            if ("true".equalsIgnoreCase(includeReasoningHeader)) {
+                // Reasoning pass-through opt-in (providers with the reasoningField quirk) — rides MDC
+                // like PREFERRED_PROVIDER; RequestCorrelationFilter clears it with the rest.
+                MDC.put(ModelRouter.INCLUDE_REASONING, "true");
+            }
+
+            // X-Session-Id also rides MDC to strategy-select, for session affinity: a declared session
+            // IS the conversation, and it beats the body-derived identity because it stays stable
+            // across an edited or branched history. Absent is the common case (the OpenAI wire has no
+            // session concept), and affinity then identifies the conversation from the body instead.
+            if (sessionHeader != null && !sessionHeader.isBlank()) {
+                MDC.put(ModelRouter.SESSION_ID, sessionHeader);
+            }
+
+            // X-Task-Type, parsed before admission above, rides MDC to strategy-select like
+            // INCLUDE_REASONING. Absent = the classifier decides, as today.
+            if (taskTypeHint != null) {
+                MDC.put(ModelRouter.TASK_TYPE, taskTypeHint);
+            }
+
+            // Emit remaining-quota headers SYNCHRONOUSLY now (reserve-time values), BEFORE any streaming
+            // response commits and regardless of response path — so streaming / cache-hit / replay / sync
+            // all carry them (avoids LiteLLM #27748, where a post-call hook dropped them on streaming).
+            // The numbers are the rule counters' own; MAX (no rule spoke) is suppressed by the emitter.
+            if (bundle != null) {
+                emitRemainingHeaders(servletResponse, admission.rpmRemaining(), admission.tpmRemaining());
+            }
             final PipelineContext pipeline = new PipelineContext(snapshot, allowSet, requirements, outcome);
             final BudgetGate budgetGate = admission.budgetGate();
 

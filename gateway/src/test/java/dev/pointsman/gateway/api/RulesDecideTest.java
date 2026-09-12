@@ -696,4 +696,80 @@ class RulesDecideTest {
         assertThat(slotsHeld(subject))
                 .as("the concurrency slot is released on the throttled-refusal exit").isZero();
     }
+
+    // ── Review finding G05 (September 2026): the window between admit() and its guard ────────
+
+    private ResponseEntity<String> chatWithHeaders(String key, String content, Map<String, String> extra) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(key);
+        extra.forEach(headers::set);
+        return rest.postForEntity("http://localhost:" + port + "/v1/chat/completions",
+                new HttpEntity<>(Map.of("model", "m-decide",
+                        "messages", List.of(Map.of("role", "user", "content", content))), headers),
+                String.class);
+    }
+
+    /**
+     * Inverted from the reviewer's ReviewGatewayLaunchTest#invalidTaskTypeLeavesAcquiredSlotUnreleased,
+     * in this class's idiom (the Redis gauge and the remaining-limit headers, not a mocked slot).
+     * admit() returned at the top of the method and the try whose catch calls abandon() opened
+     * fifty-seven lines later, with X-Task-Type parsed in between: an unknown value threw its 400 from outside
+     * the guard, so the slot sat in the gauge until the ten-minute eviction and the token estimate
+     * stayed burned for the window. The parse now happens before admission, beside X-Route-Mode,
+     * which already worked this way - so a malformed header costs nothing, not even the request
+     * burn, exactly as a malformed X-Route-Mode never did.
+     */
+    @Test
+    @DisplayName("G05: an invalid X-Task-Type is refused with nothing acquired: no slot held, no tokens burned")
+    void invalidTaskTypeHoldsNoSlotAndBurnsNoReservation() {
+        Tenant control = tenantWithEveryLimit();
+        ResponseEntity<String> baseline = chatContent(control.key(), ALLOWED_PROMPT);
+        assertThat(baseline.getStatusCode()).isEqualTo(HttpStatus.OK);
+        long requestsAfterOne = header(baseline, "X-RateLimit-Remaining-Requests");
+        long tokensAfterOne = header(baseline, "X-RateLimit-Remaining-Tokens");
+
+        Tenant subject = tenantWithEveryLimit();
+        ResponseEntity<String> refused = chatWithHeaders(subject.key(), ALLOWED_PROMPT,
+                Map.of("X-Task-Type", "not-a-real-task"));
+        assertThat(refused.getStatusCode().value())
+                .as("an unknown task type is a 400 with the menu: %s", refused.getBody()).isEqualTo(400);
+        assertThat(refused.getBody()).contains("X-Task-Type");
+        assertThat(slotsHeld(subject))
+                .as("the concurrency slot is not held after the invalid-header refusal").isZero();
+
+        ResponseEntity<String> after = chatContent(subject.key(), ALLOWED_PROMPT);
+        assertThat(after.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(header(after, "X-RateLimit-Remaining-Tokens"))
+                .as("a refused header leaves no tokens burned")
+                .isBetween(tokensAfterOne - 1, tokensAfterOne + 1);
+        assertThat(header(after, "X-RateLimit-Remaining-Requests"))
+                .as("a malformed header is refused before admission, so it is not a counted request "
+                        + "(the X-Route-Mode precedent)")
+                .isEqualTo(requestsAfterOne);
+    }
+
+    /**
+     * The same window, pinned as behaviour-preserving for the two parsers that moved with the
+     * task-type parse: an unknown X-Temperature-Mode or X-Context-Mode is null (the configured
+     * default), never a throw, and the request settles normally - slot released, reservation
+     * reconciled to what was served.
+     */
+    @Test
+    @DisplayName("G05: malformed X-Temperature-Mode and X-Context-Mode still fall back to the defaults and settle")
+    void malformedModeHeadersStillFallBackAndSettle() {
+        Tenant control = tenantWithEveryLimit();
+        ResponseEntity<String> baseline = chatContent(control.key(), ALLOWED_PROMPT);
+        long tokensAfterOne = header(baseline, "X-RateLimit-Remaining-Tokens");
+        long requestsAfterOne = header(baseline, "X-RateLimit-Remaining-Requests");
+
+        Tenant subject = tenantWithEveryLimit();
+        ResponseEntity<String> served = chatWithHeaders(subject.key(), ALLOWED_PROMPT,
+                Map.of("X-Temperature-Mode", "lukewarm", "X-Context-Mode", "vibes"));
+        assertThat(served.getStatusCode()).as(served.getBody()).isEqualTo(HttpStatus.OK);
+        assertThat(slotsHeld(subject)).as("a served request gives its slot back").isZero();
+        assertThat(header(served, "X-RateLimit-Remaining-Tokens"))
+                .isBetween(tokensAfterOne - 1, tokensAfterOne + 1);
+        assertThat(header(served, "X-RateLimit-Remaining-Requests")).isEqualTo(requestsAfterOne);
+    }
 }
