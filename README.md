@@ -200,9 +200,15 @@ gateway-to-stub HTTP hop, because a miss forwards and the direct leg does not; a
 deployment pays that hop to its provider anyway. And two thirds of the miss cost is the
 semantic cache itself, a 384-dimension embedding of every unseen prompt; auth and guardrails
 together are under 2 ms. Figures published here before 2026-09-10 measured a contaminated
-path and were withdrawn; the harness now fails a run that measures the wrong thing. The
-method, the feature-by-feature ladder, the throughput ceiling and the reproduce-it commands:
-[benchmarks.md](docs/benchmarks.md).
+path and were withdrawn. Two qualifications the current figures still need. The load
+generator ran on the same machine as the gateway; every arm carries a direct leg as its own
+control, which is what makes the delta usable, but a co-located generator is not the
+standard a published number should meet. And the harness's own sanity gates are being
+repaired: today it refuses a hit leg that was not served from the cache, but it does not
+yet prove that a miss leg was misses or that a transport failure counts against a run. A
+rerun with the generator on a separate host, after those gates land, is what makes these
+numbers publishable rather than indicative. The method, the feature-by-feature ladder, the
+throughput ceiling and the reproduce-it commands: [benchmarks.md](docs/benchmarks.md).
 
 **Chat completions only.** `/v1/chat/completions`, `/v1/models`, `/v1/feedback`. No
 embeddings endpoint, no Responses API, no audio, no rerank, no batch. The clearest boundary
@@ -211,7 +217,11 @@ plan, v0.2 under the operational surface; the rest are deliberately unplanned un
 needs them ([roadmap](docs/ROADMAP.md#deliberately-not-planned)).
 
 **No MCP gateway.** Tool-calling pass-through ships - definitions, `tool_choice`, and
-`parallel_tool_calls` cross the wire and the gateway never executes a tool - but tool
+`parallel_tool_calls` cross the wire and the gateway never executes a tool - with one
+limitation a streaming client will notice: a streamed tool call arrives as one assembled
+chunk when it is complete, not progressively as the provider generates it, because the
+model layer buffers the fragments before the gateway sees them ([KI-5](docs/known-issues.md),
+accepted by ruling rather than re-fragmented into a shape that never was on the wire). Tool
 *traffic* is not governed: nothing polices which tools a key may offer or what a tool
 returns. That is a different product surface rather than a missing feature of this one, and
 it is on the roadmap's deliberately-not-planned list with that reason.

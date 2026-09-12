@@ -92,8 +92,19 @@ The fast counters live in Redis, and the failure posture is split on purpose:
 - **Rate limits fail open** - requests are admitted uncounted. A rate limit protects a
   provider from bursts; refusing all traffic because the limiter's store died is a worse
   outage than the burst it prevents.
-- **Budgets fail closed onto the ledger** - spend checks fall back to the durable record in
-  Postgres and keep being enforced. Money does not get a fail-open.
+- **Budgets fall back to the ledger, and the fallback is soft** - spend checks read the
+  durable record in Postgres (`usage_events`) instead of the counters. What that enforces,
+  precisely: cost caps keyed by credential, by user, by the app scope or by the org scope,
+  each answered by a sum over committed ledger rows. What it cannot enforce, because the
+  ledger does not carry the dimension: a cost cap on an authored deep scope, the platform
+  ceiling, a per-model cap or a per-session cap. Each such cap is skipped rather than
+  enforced, and every skip increments `pointsman.budget.oracle.unanswerable`, so an operator
+  can see during the outage how many admissions went past a cap nobody could read. And the
+  ledger read does not reserve: concurrent requests at the boundary of an answerable cap
+  each read the same committed sum, so several can be admitted against the last dollar at
+  once. Overshoot during a Redis outage is therefore possible; it is bounded by the length
+  of the outage and by the traffic that arrives during it, and the counter above is its
+  measure. There is no strict mode that refuses what it cannot prove.
 
 Running more than one gateway instance changes none of this but adds sharing questions -
 which counters are shared, which are per-instance, and what a Redis Cluster deployment can and

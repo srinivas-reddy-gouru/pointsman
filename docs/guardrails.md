@@ -106,9 +106,17 @@ forgotten. The workspace-wide view of what is effective where:
 ## What a fire leaves behind
 
 Every fire writes a row to the guardrail audit trail (`guardrail_events`: rule, stage,
-action, mode), an enforcing block appears in the request ledger as its own error type
-(`guardrail_violation`, zero tokens, zero cost - blocked before any provider was called),
-and refusal messages name the rule but never echo the matched content, because a refusal
+action, mode), and an enforcing block appears in the request ledger as its own error type,
+`guardrail_violation`. What that row carries depends on the stage. An input-stage block
+happened before any provider was called, so the row has zero tokens and zero cost. An
+output-stage block happened after the provider answered and billed for it, so the row
+settles the provider's tokens and cost against the key that made the request; the caller
+still receives the 400, and the request still counts against the key's request rate. The
+money was spent either way, and the ledger says so rather than recording a free request.
+<!-- SLICE-2 MARKER: the output-stage settlement described above lands with the accounting
+     slice of the September review (ruling R2). Before it, an output-stage block was
+     recorded with zero tokens and cost. Delete this marker when the slice is in. -->
+Refusal messages name the rule but never echo the matched content, because a refusal
 that quotes your blocklist teaches a probing caller its contents one word at a time.
 
 ## What this cannot do
