@@ -204,7 +204,8 @@ public class GatewayExceptionHandler {
                 HttpStatus.resolve(ex.getHttpStatus()),
                 ex.getMessage(),
                 ex.getErrorType(),
-                null,
+                // R5: a refused control names its field where OpenAI's SDKs look for it
+                ex instanceof dev.pointsman.gateway.exception.UnsupportedRequestControlException u ? u.field() : null,
                 ex.getCode());   // each typed exception declares its own (ErrorCodes), possibly null
         // Base-type mechanism, header enrichment (V-8 amended): still the ONE handler entry —
         // subtype-specific response headers ride an instanceof, never a second @ExceptionHandler.

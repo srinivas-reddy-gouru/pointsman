@@ -13,5 +13,14 @@ import com.fasterxml.jackson.databind.JsonNode;
  * which is the property a pass-through actually owes its callers.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
-public record FunctionDefinition(String name, String description, JsonNode parameters) {
+public record FunctionDefinition(String name, String description, JsonNode parameters,
+                                 /** OpenAI structured-output strictness for this tool's schema
+                                  *  (ruling R5): forwarded to OpenAI-compatible adapters, refused
+                                  *  by an adapter that cannot honour it, never silently rewritten. */
+                                 Boolean strict) {
+
+    /** Pre-R5 shape: no strict flag. */
+    public FunctionDefinition(String name, String description, JsonNode parameters) {
+        this(name, description, parameters, null);
+    }
 }

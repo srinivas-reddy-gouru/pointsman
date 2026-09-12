@@ -140,8 +140,26 @@ public class AnthropicProvider implements LlmProvider {
         if (req.temperature() != null) {
             opts.temperature(req.temperature());
         }
+        // R5: what this adapter can send, sent; what it cannot, refused by name (400), never dropped
+        dev.pointsman.gateway.api.RequestControls.refuseUnsupported(req, "anthropic", UNSUPPORTED_CONTROLS);
+        java.util.List<String> stop = req.stopSequences();
+        if (stop != null && !stop.isEmpty()) {
+            opts.stopSequences(stop);
+        }
+        if (req.topP() != null) {
+            opts.topP(req.topP());
+        }
 
         return new Prompt(messages, opts.build());
+    }
+
+    /** The controls Anthropic's message API has no field for (ruling R5): refused, not dropped. */
+    public static final java.util.Set<String> UNSUPPORTED_CONTROLS = java.util.Set.of("seed", "presence_penalty",
+            "frequency_penalty", "logit_bias", "logprobs", "top_logprobs", "tools[].function.strict");
+
+    @Override
+    public java.util.Set<String> unsupportedRequestControls() {
+        return UNSUPPORTED_CONTROLS;
     }
 
     private Message toAiMessage(ChatMessage msg) {

@@ -64,7 +64,14 @@ class CopyMethodPreservationTest {
                 List.of(new ToolDefinition("function",
                         new FunctionDefinition("get_weather", "first fixture", NODES.objectNode()))),
                 choice,
-                Boolean.TRUE);
+                Boolean.TRUE,
+                // R5 (September 2026 review): the request controls, every one populated and
+                // distinct from second()'s, so each copy method is pinned to carry them
+                256, NODES.arrayNode().add("END"), 0.9, 42, 0.1, 0.2, java.util.Map.of("1", 1),
+                Boolean.TRUE, 3,
+                NODES.objectNode().put("type", "json_object"), 1,
+                NODES.objectNode().put("voice", "alloy"), NODES.arrayNode().add("text"),
+                NODES.objectNode().put("type", "content"), NODES.objectNode().put("search_context_size", "low"));
     }
 
     /** The same shape with every single component different — the source of replacement values. */
@@ -79,7 +86,12 @@ class CopyMethodPreservationTest {
                 List.of(new ToolDefinition("function",
                         new FunctionDefinition("send_email", "second fixture", NODES.objectNode()))),
                 NODES.textNode("required"),
-                Boolean.FALSE);
+                Boolean.FALSE,
+                512, NODES.textNode("STOP"), 0.5, 7, 0.3, 0.4, java.util.Map.of("2", -1),
+                Boolean.FALSE, 1,
+                NODES.objectNode().put("type", "text"), 2,
+                NODES.objectNode().put("voice", "echo"), NODES.arrayNode().add("audio"),
+                NODES.objectNode().put("type", "other"), NODES.objectNode().put("search_context_size", "high"));
     }
 
     @Test

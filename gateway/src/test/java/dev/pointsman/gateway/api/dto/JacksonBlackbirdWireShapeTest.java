@@ -49,7 +49,8 @@ class JacksonBlackbirdWireShapeTest {
     @DisplayName("the OpenAI wire shape round-trips through a Blackbird mapper unchanged")
     void wireShapeRoundTripsThroughBlackbird() throws Exception {
         // The production semantics: FAIL_ON_UNKNOWN_PROPERTIES off (the leniency the request
-        // javadoc promises), plus Blackbird - the thing under test.
+        // javadoc promises for tolerated metadata; the answer-affecting controls are declared
+        // since ruling R5), plus Blackbird - the thing under test.
         ObjectMapper mapper = new ObjectMapper()
                 .registerModule(new BlackbirdModule())
                 .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);

@@ -75,7 +75,20 @@ class MutatorFieldPreservationTest {
                 List.of(new ToolDefinition("function", new FunctionDefinition(
                         "lookup_customer", "find a customer", JsonNodeFactory.instance.objectNode()))),
                 JsonNodeFactory.instance.textNode("auto"),
-                Boolean.TRUE);
+                Boolean.TRUE,
+                // R5 (September 2026 review): the request controls, every one populated so this
+                // pin covers them; the refused ones too, since a mutator must not drop them before
+                // the door has said its 400 (the door runs first in production, but the pin is
+                // about the copy, not the order)
+                256,
+                JsonNodeFactory.instance.arrayNode().add("END"),
+                0.9, 42, 0.1, 0.2, java.util.Map.of("50256", -100), Boolean.TRUE, 3,
+                JsonNodeFactory.instance.objectNode().put("type", "json_object"),
+                1,
+                JsonNodeFactory.instance.objectNode().put("voice", "alloy"),
+                JsonNodeFactory.instance.arrayNode().add("text"),
+                JsonNodeFactory.instance.objectNode().put("type", "content"),
+                JsonNodeFactory.instance.objectNode());
     }
 
     private static ChatCompletionResponse populatedResponse() {

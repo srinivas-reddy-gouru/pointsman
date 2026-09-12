@@ -119,6 +119,34 @@ final class OpenAiDtoMapper {
         if (req.parallelToolCalls() != null) {
             optBuilder.parallelToolCalls(req.parallelToolCalls());
         }
+        // R5 (September 2026 review): the sampling controls the OpenAI wire carries, forwarded
+        // verbatim. This adapter honours every implemented control; the code-backed adapters
+        // refuse what they cannot send (RequestControls.refuseUnsupported).
+        java.util.List<String> stop = req.stopSequences();
+        if (stop != null && !stop.isEmpty()) {
+            optBuilder.stop(stop);
+        }
+        if (req.topP() != null) {
+            optBuilder.topP(req.topP());
+        }
+        if (req.seed() != null) {
+            optBuilder.seed(req.seed());
+        }
+        if (req.presencePenalty() != null) {
+            optBuilder.presencePenalty(req.presencePenalty());
+        }
+        if (req.frequencyPenalty() != null) {
+            optBuilder.frequencyPenalty(req.frequencyPenalty());
+        }
+        if (req.logitBias() != null && !req.logitBias().isEmpty()) {
+            optBuilder.logitBias(req.logitBias());
+        }
+        if (req.logprobs() != null) {
+            optBuilder.logprobs(req.logprobs());
+        }
+        if (req.topLogprobs() != null) {
+            optBuilder.topLogprobs(req.topLogprobs());
+        }
 
         OpenAiChatOptions options = optBuilder.build();
         if (streaming && quirks.streamUsage() == QuirkSet.StreamUsage.STREAM_OPTIONS) {
@@ -207,7 +235,7 @@ final class OpenAiDtoMapper {
                         fn == null ? null : fn.description(),
                         fn == null ? null : fn.name(),
                         parameters,
-                        null));
+                        fn == null ? null : fn.strict()));   // R5: the caller's strictness, verbatim
     }
 
 

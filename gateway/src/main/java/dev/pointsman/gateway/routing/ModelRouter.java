@@ -1200,11 +1200,11 @@ public class ModelRouter {
         return new ResolvedGroup(requestedModel, candidates, PriorityStrategy.NAME, null, null);
     }
 
-    /** Creates a copy of {@code req} with only the model field replaced (V-14: carries service_tier). */
+    /** Creates a copy of {@code req} with only the model field replaced. Delegates to the DTO's
+     *  own copy (V-14): this twin rebuilt six fields by hand and dropped the tools and, since
+     *  R5, every request control on the hop. */
     private static ChatCompletionRequest withModel(ChatCompletionRequest req, String model) {
-        return new ChatCompletionRequest(
-                model, req.messages(), req.maxTokens(), req.temperature(), req.stream(),
-                req.serviceTier());
+        return req.withModel(model);
     }
 
     // ── Resilience4j wrappers ──────────────────────────────────────────────────

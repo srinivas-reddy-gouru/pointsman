@@ -142,8 +142,9 @@ class RequirementsExtractorTest {
 
         assertThat(r.tools()).isTrue();
         assertThat(r.structuredOutput())
-                .as("same shape, not yet done: the wire DTO carries no response_format field and "
-                        + "structured output has its own capability and its own registry audit")
+                .as("same shape, not yet done: since ruling R5 the DTO carries response_format only so "
+                        + "the door refuses it with a 400 (RequestControlsTest); the extractor never sees "
+                        + "one and structured output keeps its own capability and registry audit")
                 .isFalse();
     }
 }

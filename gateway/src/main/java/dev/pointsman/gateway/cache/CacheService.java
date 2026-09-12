@@ -633,7 +633,10 @@ public class CacheService {
         // the deterministic 0.0 it used to be normalised to. contractScope() renders it the same way.
         String keyFields = modelKey(request)
                 + "|temp=" + temperatureKey(request)
-                + toolScope(request);
+                + toolScope(request)
+                // R5: a sampling control that changes the answer changes the key (G02's rule);
+                // max_tokens stays out (a ceiling, see above)
+                + "|controls=" + dev.pointsman.gateway.api.RequestControls.cacheKey(request);
         return CacheKeys.composite(tenantId, props.version(), keyFields, prints);
     }
 
@@ -700,6 +703,7 @@ public class CacheService {
                 "ctx=" + contextScopeKey,
                 "tail=" + extractor.conversationSuffix(request),   // G02: turns after the question
                 "media=" + extractor.imageIdentities(request),      // G02: which picture, as a partition
+                "controls=" + dev.pointsman.gateway.api.RequestControls.cacheKey(request),   // R5
                 "emb=" + l2.embedderFingerprint());
         return CacheKeys.hex(CacheKeys.sha256(contract));
     }

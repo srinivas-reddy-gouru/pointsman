@@ -25,8 +25,10 @@ import java.util.Set;
  * <p>{@code tools}: LIVE. A request carrying a non-empty {@code tools} array requires
  * {@code Feature.TOOLS}, and {@code CapabilityFilter} drops models that do not declare it — see
  * the note at that line for why the resulting refusal is correct behaviour rather than a bug.
- * {@code structuredOutput}: still {@code false}, because the wire DTO carries no
- * {@code response_format} field; same shape, separate feature, its own registry audit still owed.
+ * {@code structuredOutput}: still {@code false}. Since ruling R5 (September 2026 review) the
+ * wire DTO DOES carry {@code response_format}, but only so the door can refuse it with a 400
+ * naming the field; a request carrying it never reaches this extractor. When structured output
+ * is implemented, this is where it becomes a requirement; its registry audit is still owed.
  */
 @Component
 public class RequirementsExtractor {
@@ -70,10 +72,11 @@ public class RequirementsExtractor {
                 // until CapabilityVector.parse learned to read the catalog's `params` list.
                 request.tools() != null && !request.tools().isEmpty(),
                 // response_format: SAME SHAPE, NOT YET DONE. Structured output is a separate
-                // feature with its own capability and its own registry audit still owed - the
-                // wire DTO carries no response_format field, so this stays false. Left explicit
-                // rather than in the original wording, which read as "neither is possible yet"
-                // and would now be misleading sitting next to a flipped sibling.
+                // feature with its own capability and its own registry audit still owed. Since
+                // ruling R5 the DTO carries the field ONLY so the door refuses it with a 400
+                // naming it (RequestControls); a request that reaches this line never has one,
+                // so this stays false and is not read from the request. Left explicit rather than
+                // in the original wording, which read as "neither is possible yet".
                 false,
                 request.isStreaming(),
                 contextFloor,

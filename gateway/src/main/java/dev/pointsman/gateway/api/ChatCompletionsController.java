@@ -304,6 +304,7 @@ public class ChatCompletionsController {
         // cannot reopen the window. What the parses PRODUCE is consumed after admission, where it
         // always was (the MDC put rides to strategy-select unchanged).
         MessageRoles.validate(request);   // G07: an unknown role is a 400 here, never a demotion later
+        RequestControls.validate(request); // G06: a recognised control is implemented or refused, never dropped
         final String taskTypeHint = dev.pointsman.gateway.routing.bandit.TaskTypeClassifier.parseHint(taskTypeHeader);
         final TemperatureMode tempMode = TemperatureMode.parse(temperatureModeHeader);
         final ContextMode ctxMode = ContextMode.parse(contextModeHeader);

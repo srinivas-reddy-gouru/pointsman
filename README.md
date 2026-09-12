@@ -210,9 +210,20 @@ exist now. A rerun under those gates with the generator on a separate host is wh
 these numbers publishable rather than indicative. The method, the feature-by-feature ladder, the
 throughput ceiling and the reproduce-it commands: [benchmarks.md](docs/benchmarks.md).
 
-**Chat completions only.** `/v1/chat/completions`, `/v1/models`, `/v1/feedback`. No
-embeddings endpoint, no Responses API, no audio, no rerank, no batch. The clearest boundary
-in the project and the one most likely to matter to you first. Embeddings is the one with a
+**Chat completions only, and a stated subset of its controls.** `/v1/chat/completions`,
+`/v1/models`, `/v1/feedback`. No embeddings endpoint, no Responses API, no audio, no rerank,
+no batch. Of the chat request's controls, `max_tokens` / `max_completion_tokens`,
+`temperature`, `stop`, `top_p`, `seed`, `presence_penalty`, `frequency_penalty`,
+`logit_bias`, `logprobs`, `top_logprobs`, `tools` (with `strict`), `tool_choice`,
+`parallel_tool_calls`, `service_tier` and `stream` are implemented; `response_format`, `n`
+other than 1, `audio`, `modalities`, `prediction` and `web_search_options` are refused with a
+400 naming the field rather than accepted and dropped; `user`, `metadata`, `store`,
+`prompt_cache_key`, `safety_identifier` and `stream_options` are tolerated metadata. Which
+adapter honours which control is a table in
+[the providers page](docs/explanation/modules/providers.md#request-controls-by-adapter). Until
+the September 2026 review a control the gateway did not know was accepted with a 200 and never
+sent upstream. The clearest boundary in the project and the one most likely to matter to you
+first. Embeddings is the one with a
 plan, v0.2 under the operational surface; the rest are deliberately unplanned until someone
 needs them ([roadmap](docs/ROADMAP.md#deliberately-not-planned)).
 

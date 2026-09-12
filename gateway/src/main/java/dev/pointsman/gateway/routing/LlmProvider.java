@@ -65,4 +65,15 @@ public interface LlmProvider {
     default dev.pointsman.gateway.registry.AdapterCapabilities capabilities() {
         return dev.pointsman.gateway.registry.AdapterCapabilities.UNCONSTRAINED;
     }
+
+    /**
+     * The request controls (by OpenAI wire name, ruling R5) this adapter has no way to forward.
+     * Read BEFORE the ladder by {@link RequestControlFilter}, so a candidate that cannot honour
+     * the request is never attempted and a hop never lands on it; the adapter also refuses at
+     * prompt build as the last line. Empty for the OpenAI-compatible adapters, which carry every
+     * implemented control.
+     */
+    default java.util.Set<String> unsupportedRequestControls() {
+        return java.util.Set.of();
+    }
 }

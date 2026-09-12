@@ -28,7 +28,9 @@ class ToolWireShapeTest {
     /**
      * Configured the way the application's mapper is, which for Spring Boot means
      * {@code FAIL_ON_UNKNOWN_PROPERTIES} is OFF — the leniency {@link ChatCompletionRequest}'s
-     * javadoc promises newer clients.
+     * javadoc promises newer clients for TOLERATED metadata and for fields nobody has named
+     * yet; since ruling R5 the answer-affecting controls are declared and either forwarded or
+     * refused by name, no longer dropped.
      *
      * <p>It matters here for a reason worth writing down: {@code isStreaming()} is a derived
      * convenience accessor, but it is ALSO getter-shaped, so Jackson serializes a phantom

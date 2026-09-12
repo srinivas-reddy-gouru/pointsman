@@ -125,8 +125,35 @@ public class OllamaProvider implements LlmProvider {
         if (req.temperature() != null) {
             opts.temperature(req.temperature());
         }
+        // R5: what this adapter can send, sent; what it cannot, refused by name (400), never dropped
+        dev.pointsman.gateway.api.RequestControls.refuseUnsupported(req, "ollama", UNSUPPORTED_CONTROLS);
+        java.util.List<String> stop = req.stopSequences();
+        if (stop != null && !stop.isEmpty()) {
+            opts.stop(stop);
+        }
+        if (req.topP() != null) {
+            opts.topP(req.topP());
+        }
+        if (req.seed() != null) {
+            opts.seed(req.seed());
+        }
+        if (req.presencePenalty() != null) {
+            opts.presencePenalty(req.presencePenalty());
+        }
+        if (req.frequencyPenalty() != null) {
+            opts.frequencyPenalty(req.frequencyPenalty());
+        }
 
         return new Prompt(messages, opts.build());
+    }
+
+    /** The controls Ollama's options have no field for (ruling R5): refused, not dropped. */
+    public static final java.util.Set<String> UNSUPPORTED_CONTROLS = java.util.Set.of("logit_bias", "logprobs",
+            "top_logprobs", "tools[].function.strict");
+
+    @Override
+    public java.util.Set<String> unsupportedRequestControls() {
+        return UNSUPPORTED_CONTROLS;
     }
 
     private Message toAiMessage(ChatMessage msg) {

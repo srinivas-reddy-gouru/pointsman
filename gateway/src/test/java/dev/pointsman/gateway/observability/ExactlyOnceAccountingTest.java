@@ -432,6 +432,79 @@ class ExactlyOnceAccountingTest {
         awaitRows(1);
     }
 
+    // ── G06 (September 2026 review, ruling R5): a control is implemented or refused, never
+    //    dropped. Split from ReviewGatewayLaunchTest#structuredOutputAndModernTokenLimitAre-
+    //    SilentlyDropped, one test per field, each asserting the PROVIDER payload (a gateway
+    //    response snapshot cannot say whether a field was forwarded) or a 400 naming the field.
+
+    private ResponseEntity<String> chat(Map<String, Object> body) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(rawKey);
+        return rest.postForEntity("http://localhost:" + port + "/v1/chat/completions",
+                new HttpEntity<>(body, headers), String.class);
+    }
+
+    private String upstreamBody() {
+        var events = openAiMock.getAllServeEvents();
+        assertThat(events).as("one provider call").hasSize(1);
+        return events.get(0).getRequest().getBodyAsString();
+    }
+
+    @Test
+    void maxCompletionTokensReachesTheProviderAsTheOutputCap() {
+        stubSync();
+        Map<String, Object> body = new java.util.HashMap<>(Map.of("model", "gpt-4o-mini",
+                "messages", List.of(Map.of("role", "user", "content", "Return a result")),
+                "max_completion_tokens", 10));
+        assertThat(chat(body).getStatusCode().value()).isEqualTo(200);
+        com.fasterxml.jackson.databind.JsonNode sent;
+        try {
+            sent = new com.fasterxml.jackson.databind.ObjectMapper().readTree(upstreamBody());
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+        com.fasterxml.jackson.databind.JsonNode cap = sent.hasNonNull("max_completion_tokens")
+                ? sent.get("max_completion_tokens") : sent.get("max_tokens");
+        assertThat(cap).as("the cap reached the provider under one of its two wire names: " + sent).isNotNull();
+        assertThat(cap.asInt()).isEqualTo(10);
+        awaitRows(1);
+    }
+
+    @Test
+    void stopSequencesReachTheProvider() {
+        stubSync();
+        assertThat(chat(Map.of("model", "gpt-4o-mini",
+                "messages", List.of(Map.of("role", "user", "content", "Return a result")),
+                "stop", List.of("END"))).getStatusCode().value()).isEqualTo(200);
+        openAiMock.verify(postRequestedFor(urlPathEqualTo("/v1/chat/completions"))
+                .withRequestBody(com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath(
+                        "$.stop[0]", com.github.tomakehurst.wiremock.client.WireMock.equalTo("END"))));
+        awaitRows(1);
+    }
+
+    @Test
+    void responseFormatIsRefusedByNameUntilImplemented() {
+        stubSync();
+        ResponseEntity<String> resp = chat(Map.of("model", "gpt-4o-mini",
+                "messages", List.of(Map.of("role", "user", "content", "Return a result")),
+                "response_format", Map.of("type", "json_object")));
+        assertThat(resp.getStatusCode().value()).as(resp.getBody()).isEqualTo(400);
+        assertThat(resp.getBody()).contains("response_format");
+        assertThat(openAiMock.getAllServeEvents()).as("never forwarded").isEmpty();
+    }
+
+    @Test
+    void nOtherThanOneIsRefusedByName() {
+        stubSync();
+        ResponseEntity<String> resp = chat(Map.of("model", "gpt-4o-mini",
+                "messages", List.of(Map.of("role", "user", "content", "Return a result")),
+                "n", 3));
+        assertThat(resp.getStatusCode().value()).as(resp.getBody()).isEqualTo(400);
+        assertThat(resp.getBody()).contains("'n'");
+        assertThat(openAiMock.getAllServeEvents()).isEmpty();
+    }
+
     // ── helpers ───────────────────────────────────────────────────────────────
 
     private void stubSync() {
