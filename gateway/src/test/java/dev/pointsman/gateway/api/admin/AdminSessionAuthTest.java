@@ -210,7 +210,14 @@ class AdminSessionAuthTest {
 
     @Test
     void theSameMutationOverHttpBasicNeedsNoCsrfToken() {
-        // No browser-attached credential → nothing to forge → no token demanded (the asymmetry).
+        // No token demanded of a Basic request (the asymmetry). The REASON changed in September
+        // 2026 (review finding G11) and the assertion did not: it used to be "a browser never
+        // attaches a Basic credential", which Spring Security's own manual contradicts. It now
+        // rests on two things SecurityConfig enforces - the chain does not challenge, so no
+        // browser acquires the credential, and ControlPlaneOriginFilter refuses a cross-origin
+        // mutation whatever it authenticated with. This request is same-process, sends neither
+        // Sec-Fetch-Site nor Origin, and is therefore the automation path that must keep working.
+        // See AdminCrossOriginAuthTest for the cases that pin the new reason.
         assertThat(rest.withBasicAuth("admin", "pw")
                 .postForEntity(url("/admin/organizations"), Map.of("name", "Basic Co"), Map.class)
                 .getStatusCode()).isEqualTo(HttpStatus.CREATED);

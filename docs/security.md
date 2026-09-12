@@ -118,6 +118,51 @@ happens.
 
 ---
 
+## How the admin chain is authenticated, and what that costs
+
+The control plane accepts two credentials and treats them differently, on purpose. A browser
+signs in at `/admin/auth/login` and gets an `HttpOnly`, `SameSite=Strict` session cookie plus a
+readable `XSRF-TOKEN`; every mutating request that carries a session id must echo that token.
+Automation sends HTTP Basic and is exempt from the token, because there is no token to fetch
+without a browser round trip and a machine client cannot be made to forge a request.
+
+**What that exemption used to rest on, and why it was wrong.** The reason recorded in the code
+was that a Basic request carries no browser-attached credential. Spring Security's own reference
+manual says the opposite: applications using basic authentication are vulnerable to CSRF. The
+default entry point sent `WWW-Authenticate: Basic` on a 401, so an administrator who opened an
+`/admin` URL directly got the browser's native dialog; from that point the browser attached the
+credential to every request in that path scope automatically, and none of the SameSite rules
+that protect the cookie apply to it. The token check did not fire either, because it keys on a
+session id and a Basic request has none. There is a 9.6-severity CVE published this year with
+exactly this root cause in another project.
+
+**Two layers now, and the second is the load-bearing one.** Neither chain challenges: a 401
+carries the standard JSON envelope and no `WWW-Authenticate`, so no browser newly caches a Basic
+credential. That alone would not be enough, because it does nothing about a credential cached
+before the change, a `user:pass@host` URL, or credentials set by script. So every mutating
+control-plane request also passes an origin check, whatever it authenticated with:
+`Sec-Fetch-Site: cross-site` is refused; if that header is absent an `Origin` naming another
+host is refused; if neither is present the request is allowed, because it did not come from a
+browser and has no ambient credential to ride. That last rule is what keeps curl, CI and the
+load-test harness working, and it is the standard treatment rather than a concession.
+
+The check covers `/admin/**` and, on the other chain, `/actuator/refresh`, `/actuator/env` and
+`/internal/**` — which had CSRF disabled entirely and Basic enabled, and where `POST
+/actuator/refresh` takes no body and no content type at all, making it the cleanest cross-site
+target in the tree. The data plane is deliberately excluded: a bearer key is not ambient, and
+calling `/v1/**` from a web app on another origin is an ordinary way to use a gateway.
+
+**The visible cost.** An operator can no longer authenticate to `/admin` by typing the URL into
+a browser and filling in the native dialog. That is the point, not a regression: the dashboard's
+login form is the browser path and Basic is the automation path. Stated here so the first person
+who tries it knows it was decided rather than broken.
+
+**Where this is still short of the industry's direction.** Jenkins exempts API tokens from its
+CSRF check while still demanding one for a real password, which is structurally sound rather
+than defence in depth; Grafana, Kibana and Kubernetes have all moved their machine callers to
+tokens and away from Basic. A control-plane machine token is the shape to aim at, and it is not
+in v0.1.
+
 ## What the stack publishes
 
 The quick start is a deployment. Until the September 2026 review it was also the widest hole in

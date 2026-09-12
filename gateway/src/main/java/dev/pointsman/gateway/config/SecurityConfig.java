@@ -18,6 +18,10 @@ import org.springframework.security.config.annotation.web.configurers.AbstractHt
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import dev.pointsman.gateway.api.ErrorEnvelope;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
@@ -65,8 +69,32 @@ public class SecurityConfig {
      * check applies precisely to requests that RIDE ON A SESSION ({@link #ridesOnSession}): a
      * mutating request carrying a session id must present the {@code X-XSRF-TOKEN} header matching
      * the {@code XSRF-TOKEN} cookie ({@link CookieCsrfTokenRepository}, readable by the SPA).
-     * HTTP Basic requests carry no browser-attached credential — nothing to forge — and skip the
-     * token check; the data plane ({@code /v1/**}, key-auth, chain 2) keeps CSRF off entirely.
+     * HTTP Basic requests skip the token check; the data plane ({@code /v1/**}, key-auth, chain 2)
+     * keeps CSRF off entirely.
+     *
+     * <p><b>What that exemption rests on, corrected September 2026 (review finding G11).</b> Until
+     * this change the reason given here was "HTTP Basic requests carry no browser-attached
+     * credential - nothing to forge". That was false, and Spring Security's own reference manual
+     * says so: applications using basic authentication are vulnerable to CSRF. The default entry
+     * point sent {@code WWW-Authenticate: Basic} on a 401, so an administrator who opened an
+     * {@code /admin} URL directly got the browser's native dialog, and from then on that browser
+     * attached the credential automatically within the path scope (RFC 7617 section 2.2) - where
+     * SameSite does not apply and {@link #ridesOnSession} does not fire, because a Basic request
+     * has no session id.
+     *
+     * <p>The exemption now rests on facts this configuration ENFORCES rather than a claim about
+     * browsers, and there are two of them:
+     * <ol>
+     *   <li>neither chain challenges - {@link #noChallengeEntryPoint} returns the standard JSON
+     *       401 without {@code WWW-Authenticate}, so no browser newly caches a Basic credential;
+     *       and</li>
+     *   <li>{@link ControlPlaneOriginFilter} refuses a cross-origin mutating control-plane request
+     *       whatever it authenticated with, which is the layer that still holds for a credential
+     *       cached before this change, a {@code user:pass@host} URL, or credentials set by
+     *       script.</li>
+     * </ol>
+     * Breaking either one re-opens G11. The token check remains the primary defence for session
+     * traffic; the origin check is what covers the Basic path.
      */
     @Bean
     @Order(1)
@@ -80,7 +108,12 @@ public class SecurityConfig {
             // IF_REQUIRED: only the login endpoint creates a session; Basic requests stay sessionless.
             // The cookie itself is HttpOnly + SameSite=Strict (server.servlet.session.cookie.*).
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
-            .httpBasic(Customizer.withDefaults())
+            .httpBasic(basic -> basic.authenticationEntryPoint(noChallengeEntryPoint(objectMapper)))
+            // G11: every mutating /admin/** request passes the cross-origin gate, whatever it
+            // authenticated with. Before the CSRF filter so a forged request is refused for the
+            // honest reason rather than for a missing token it was never going to carry.
+            .addFilterBefore(new ControlPlaneOriginFilter(objectMapper, request -> true),
+                    org.springframework.security.web.csrf.CsrfFilter.class)
             // 403s (CSRF + authorization) are WRITTEN DIRECTLY as the standard JSON envelope —
             // never via sendError: the servlet ERROR dispatch would re-enter the filter chain at
             // /error, which belongs to chain 2 (session-blind), and the anonymous 401 there would
@@ -107,6 +140,45 @@ public class SecurityConfig {
      * safe-method exclusion is re-stated here.)
      */
     private static final Set<String> CSRF_SAFE_METHODS = Set.of("GET", "HEAD", "TRACE", "OPTIONS");
+
+    /**
+     * A 401 that does NOT challenge (G11). {@code Customizer.withDefaults()} installs
+     * {@code BasicAuthenticationEntryPoint}, whose {@code WWW-Authenticate: Basic} is what makes a
+     * browser prompt and then remember. Automation is unaffected: curl, k6 and every HTTP client
+     * send {@code Authorization} pre-emptively and are never asked. The body is written DIRECTLY
+     * rather than through {@code sendError} for the same reason the access-denied handler is: the
+     * ERROR dispatch re-enters the chain at {@code /error}, where the anonymous 401 would
+     * overwrite this one.
+     *
+     * <p>The visible cost, stated so it does not read as a bug: an operator can no longer
+     * authenticate to {@code /admin} by typing the URL into a browser and filling in the native
+     * dialog. The dashboard's login form is the browser path; Basic is the automation path.
+     */
+    private static AuthenticationEntryPoint noChallengeEntryPoint(ObjectMapper objectMapper) {
+        return (request, response, authException) -> {
+            response.setStatus(HttpStatus.UNAUTHORIZED.value());
+            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+            objectMapper.writeValue(response.getWriter(), ErrorEnvelope.of(
+                    "Authentication required.", "authentication_error", null, "unauthorized"));
+        };
+    }
+
+    /**
+     * Chain 2's control-plane surfaces, as an EXCLUSION list (the review pass's correction).
+     * Naming the guarded paths meant that exposing another actuator endpoint - adding
+     * {@code loggers} or {@code caches} to {@code management.endpoints.web.exposure.include} -
+     * would silently create an authenticated mutation with no origin check. Everything on this
+     * chain is guarded except the data plane, where a bearer key is not ambient and a
+     * cross-origin browser call is an ordinary way to use a gateway, and the four scrape paths
+     * that are {@code permitAll} by design and safe-method anyway.
+     */
+    private static final Set<String> UNGUARDED_PREFIXES = Set.of("/v1/", "/actuator/health", "/actuator/info",
+            "/actuator/prometheus");
+
+    static boolean isControlPlanePath(HttpServletRequest request) {
+        String path = request.getServletPath();
+        return UNGUARDED_PREFIXES.stream().noneMatch(path::startsWith);
+    }
 
     static boolean ridesOnSession(HttpServletRequest request) {
         // LOGIN IS NEVER CSRF-GATED. getRequestedSessionId() is whatever cookie the client SENT —
@@ -196,9 +268,17 @@ public class SecurityConfig {
         http
             .csrf(AbstractHttpConfigurer::disable)
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-            // HTTP Basic for the control plane (/admin/**). The DaoAuthenticationProvider is
-            // auto-wired from the AdminUserDetailsService + PasswordEncoder beans (bcrypt).
-            .httpBasic(Customizer.withDefaults())
+            // HTTP Basic for the ADMIN-gated surfaces on this chain. The DaoAuthenticationProvider
+            // is auto-wired from the AdminUserDetailsService + PasswordEncoder beans (bcrypt).
+            .httpBasic(basic -> basic.authenticationEntryPoint(noChallengeEntryPoint(objectMapper)))
+            // G11, one chain over. This chain has CSRF disabled entirely and Basic enabled, and it
+            // guards POST /actuator/refresh - which takes NO body and no content type, so it is a
+            // cleaner cross-site target than anything on /admin/**, where JSON @RequestBody and the
+            // resulting preflight have been refusing forged form posts by accident. The gate covers
+            // the ADMIN-gated paths only: /v1/** is the data plane, where a bearer key is not
+            // ambient and a cross-origin browser call is an ordinary way to use the gateway.
+            .addFilterBefore(new ControlPlaneOriginFilter(objectMapper, SecurityConfig::isControlPlanePath),
+                    UsernamePasswordAuthenticationFilter.class)
             .addFilterBefore(dataPlaneAuthFilter, UsernamePasswordAuthenticationFilter.class)
             .authorizeHttpRequests(auth -> auth
                 // Actuator health/info/prometheus — open (Prometheus scrapes these)
