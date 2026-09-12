@@ -122,9 +122,12 @@ class CacheL2ArmorTest {
         storeBlocked.countDown();
     }
 
+    /** temperature 0 on purpose (ruling R4, September 2026 review): an ABSENT temperature is a
+     *  sampled request that the default exact-only mode keeps off the semantic tier, and these
+     *  scenes are about the semantic tier's armour. Until this slice the null read as 0.0. */
     private static ChatCompletionRequest req(String content) {
         return new ChatCompletionRequest("gpt-4o-mini",
-                List.of(new ChatMessage("user", content)), null, null, null);
+                List.of(new ChatMessage("user", content)), null, 0.0, null);
     }
 
     private static ChatCompletionResponse resp(String content) {

@@ -92,8 +92,15 @@ This is the only time the full key is ever shown - the gateway stores a hash.
 curl -si localhost:8080/v1/chat/completions \
   -H "Authorization: Bearer $KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Say hello in exactly five words."}]}'
+  -d '{"model":"gpt-4o-mini","temperature":0,"messages":[{"role":"user","content":"Say hello in exactly five words."}]}'
 ```
+
+`temperature: 0` is there on purpose. A request that names no temperature is sampled at the
+provider's default, so the gateway treats it as a sampled request: the exact tier still serves a
+byte-identical retry, but the semantic tier and request coalescing stay out of it unless you run
+the cache in `full` or `probabilistic` mode (ruling R4 of the September 2026 review; before it
+an absent temperature was silently treated as zero). Step 5 relies on the semantic tier, which
+is why the request says zero.
 
 The body is a standard OpenAI-shaped response - any OpenAI SDK pointed at
 `http://localhost:8080/v1` with your new key just works. The headers are the gateway talking

@@ -62,7 +62,8 @@ public class TemperatureCachePolicy {
 
     /**
      * Whether the semantic (L2) layer may be read/written for this temperature under {@code mode}.
-     * Deterministic requests ({@code temperature} null or {@code <= 0}) are always eligible; otherwise
+     * Deterministic requests ({@code temperature <= 0}; an ABSENT temperature is NOT deterministic,
+     * ruling R4) are always eligible; otherwise
      * only {@link TemperatureMode#FULL} and {@link TemperatureMode#PROBABILISTIC} allow L2 (so a
      * paraphrase can match), while {@link TemperatureMode#EXACT_ONLY} restricts non-deterministic
      * requests to the exact L1 layer.
@@ -90,8 +91,11 @@ public class TemperatureCachePolicy {
      * Draws once against {@link #skipProbability(double)}.
      */
     public boolean shouldSkipRead(TemperatureMode mode, Double temperature) {
-        if (mode != TemperatureMode.PROBABILISTIC || temperature == null) {
+        if (mode != TemperatureMode.PROBABILISTIC) {
             return false;
+        }
+        if (temperature == null) {
+            temperature = PROVIDER_DEFAULT_TEMPERATURE;   // R4: absent samples at the provider's default
         }
         double p = skipProbability(temperature);
         return p > 0.0 && random.getAsDouble() < p;
@@ -113,7 +117,12 @@ public class TemperatureCachePolicy {
         return 1.0 / (1.0 + Math.exp(1.0 / temperature));
     }
 
+    /** What a provider samples at when the request names no temperature (OpenAI's default). An
+     *  ABSENT temperature is a sampled request, not a deterministic one (ruling R4, September
+     *  2026 review): until this slice it was treated as 0.0 and cached as deterministic. */
+    static final double PROVIDER_DEFAULT_TEMPERATURE = 1.0;
+
     private static boolean isDeterministic(Double temperature) {
-        return temperature == null || temperature <= 0.0;
+        return temperature != null && temperature <= 0.0;
     }
 }

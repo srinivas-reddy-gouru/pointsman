@@ -461,14 +461,21 @@ public class ChatCompletionsController {
                 // it used to ride the same null and, with the flag off, every streamed request was
                 // refunded in full, ledgered nowhere and rewarded never (review finding 8.1).
                 if (streamingCacheEnabled) {
-                    CacheResult cached = cacheService.lookup(req, tenantId, cc, tempMode, ctxMode);
+                    CacheResult cached = replayable(cacheService.lookup(req, tenantId, cc, tempMode, ctxMode),
+                            allowSet);
                     if (cached.hit()) {
                         setCacheHeaders(servletResponse, cached);
-                        auditLogger.logResponse(req, cached.response(), 0);
+                        // G01's second defect: this replay ran with NO output guardrails. The cached
+                        // copy was guarded when it was stored, but rules change; the sync hit path
+                        // re-applies them and this one now does too, before the first byte.
+                        ChatCompletionResponse guarded = guardrailService.applyOutput(
+                                cached.response(), req, tenantId, scopePath, gOverride, gOutcome);
+                        emitGuardrailDisclosure(servletResponse, gOutcome);
+                        auditLogger.logResponse(req, guarded, 0);
                         // synchronous exit (cache hit) → reconcile + release + record (cost 0, no provider spend)
-                        admission.settle(ExecutionResult.cache(cached.response().model(),
-                                cached.response().usage()), null, elapsedSinceReceipt());
-                        return streamReplayer.replay(cached.response());
+                        admission.settle(ExecutionResult.cache(guarded.model(), guarded.usage()),
+                                null, elapsedSinceReceipt());
+                        return streamReplayer.replay(guarded);
                     }
                     setCacheHeaders(servletResponse, cached);
                 }
@@ -609,7 +616,8 @@ public class ChatCompletionsController {
                                       BudgetGate budgetGate,
                                       GuardrailOutcome gOutcome,
                                       java.util.concurrent.atomic.AtomicReference<ExecutionResult> billed) {
-        CacheResult cached = cacheService.lookup(req, tenantId, cc, tempMode, ctxMode);
+        CacheResult cached = replayable(cacheService.lookup(req, tenantId, cc, tempMode, ctxMode),
+                pipeline.allowSet());
         if (cached.hit()) {
             setCacheHeaders(servletResponse, cached);
             ChatCompletionResponse guarded = guardrailService.applyOutput(
@@ -621,9 +629,7 @@ public class ChatCompletionsController {
         // leader's Execution and their capture stays empty (no decision was made for them, so no
         // reward), the same semantics the ThreadLocal had, now by explicit construction. (The GR-2
         // outcome is the leader's own; a follower's accumulator honestly reflects only ITS input walk.)
-        dev.pointsman.gateway.cache.SingleFlight.Shared<Execution> shared = cacheService.computeWithSingleFlight(
-                req, tenantId, cc, tempMode, ctxMode,
-                () -> {
+        java.util.function.Supplier<Execution> ownCall = () -> {
                     ChatCompletionResponse raw = router.complete(req, requestHeaders, routing, pipeline,
                             directives, budgetGate);
                     // THE VALUE IS BUILT HERE, before the output stage sees the answer: the provider
@@ -635,13 +641,45 @@ public class ChatCompletionsController {
                     ChatCompletionResponse guarded = guardrailService.applyOutput(
                             raw, req, tenantId, scopePath, gOverride, gOutcome);
                     return new Execution(guarded, upstream);
-                },
-                Execution::response);
+                };
+        dev.pointsman.gateway.cache.SingleFlight.Shared<Execution> shared = cacheService.computeWithSingleFlight(
+                req, tenantId, cc, tempMode, ctxMode, ownCall, Execution::response);
         if (shared.coalesced()) {
+            // G03, the sharing half: execution sharing keys on the same composite key as exact
+            // replay, and that key describes the REQUEST TEXT, not the caller. Before the leader's
+            // answer is handed over, this follower proves it may use the served model and that the
+            // answer fits its own output cap; otherwise it computes on its own behalf (and pays its
+            // own way: an UPSTREAM result of its own), rather than receiving an answer that
+            // violates the request it made. Chosen over widening the single-flight key because
+            // the servable rule is finish-reason-aware and cannot be expressed as key equality.
+            if (!dev.pointsman.gateway.cache.CacheReplayPolicy.shareable(
+                    pipeline.allowSet(), shared.value().response(), req.maxTokens())) {
+                meters.counter("gateway.cache.share_refused", "reason", "allow_set").increment();
+                return ownCall.get();
+            }
             // R1: a follower's row is a delivery against the leader's attempt, never a call of its own.
             return new Execution(shared.value().response(), shared.value().result().asCoalesced());
         }
         return shared.value();
+    }
+
+    /**
+     * G01: a cache hit is served only when THIS caller may use the model in the cached body; an
+     * entry written for a caller with a wider allow set (a group route, or a fallback-served
+     * entry under a concrete model's key) is a MISS for this one, disclosed as such on
+     * {@code X-Cache-Semantic}, and the request routes normally. The exact and semantic tiers
+     * both pass through here; single-flight followers have their own check above.
+     */
+    private CacheResult replayable(CacheResult cached, EffectiveAllowSet allowSet) {
+        if (!cached.hit()) {
+            return cached;
+        }
+        if (dev.pointsman.gateway.cache.CacheReplayPolicy.permits(allowSet, cached.response())) {
+            return cached;
+        }
+        meters.counter("gateway.cache.replay_refused").increment();
+        log.debug("cache hit refused: served model {} is outside this caller's allow set", cached.response().model());
+        return CacheResult.miss(CacheResult.SemanticOutcome.REPLAY_REFUSED);
     }
 
     /**

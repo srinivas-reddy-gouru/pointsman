@@ -7,6 +7,8 @@ import dev.pointsman.gateway.api.dto.ChatMessage;
 import dev.pointsman.gateway.api.dto.FunctionDefinition;
 import dev.pointsman.gateway.api.dto.ToolDefinition;
 import dev.pointsman.gateway.api.dto.Usage;
+import dev.pointsman.gateway.api.dto.FunctionCall;
+import dev.pointsman.gateway.api.dto.ToolCall;
 import dev.pointsman.gateway.cache.content.ContentExtractor;
 import dev.pointsman.gateway.cache.embed.ContentEmbedder;
 import dev.pointsman.gateway.cache.embed.HashingTextEmbedder;
@@ -109,8 +111,12 @@ class CacheServiceTest {
                 Map.of());
     }
 
+    /** temperature 0 on purpose: since ruling R4 (September 2026 review) an ABSENT temperature is a
+     *  sampled request that the default exact-only mode keeps off the semantic tier, and these
+     *  scenes are about the tiers. The absent case has its own pins (anAbsentTemperatureIsItsOwnKeyValue_R4
+     *  and the matrix). Until this slice the fixture passed null and the null was read as 0.0. */
     private static ChatCompletionRequest req(String content) {
-        return req(content, null);
+        return req(content, 0.0);
     }
 
     private static ChatCompletionRequest req(String content, Double temperature) {
@@ -196,7 +202,7 @@ class CacheServiceTest {
     private static ChatCompletionRequest reqSys(String system, String content) {
         return new ChatCompletionRequest("gpt-4o-mini",
                 List.of(new ChatMessage("system", system), new ChatMessage("user", content)),
-                256, null, false);
+                256, 0.0, false);
     }
 
     @Test
@@ -230,7 +236,7 @@ class CacheServiceTest {
         svc.awaitStores();   // drain the async L2 writer before asserting
 
         ChatCompletionRequest otherModel = new ChatCompletionRequest("gpt-4o",
-                List.of(new ChatMessage("user", PARAPHRASE_PUNCT)), 256, null, false);
+                List.of(new ChatMessage("user", PARAPHRASE_PUNCT)), 256, 0.0, false);
         assertThat(svc.lookup(otherModel, "_anon", DEFAULT).hit()).isFalse();
     }
 
@@ -242,12 +248,12 @@ class CacheServiceTest {
 
         // Larger cap → the complete short answer fits under it → reused (the finish-reason-aware win).
         ChatCompletionRequest larger = new ChatCompletionRequest("gpt-4o-mini",
-                List.of(new ChatMessage("user", PARAPHRASE_PUNCT)), 4096, null, false);
+                List.of(new ChatMessage("user", PARAPHRASE_PUNCT)), 4096, 0.0, false);
         assertThat(svc.lookup(larger, "_anon", DEFAULT).source()).isEqualTo("HIT-L2");
 
         // Cap smaller than the answer's length → serving it would exceed the cap → miss.
         ChatCompletionRequest tiny = new ChatCompletionRequest("gpt-4o-mini",
-                List.of(new ChatMessage("user", PARAPHRASE_PUNCT)), 3, null, false);
+                List.of(new ChatMessage("user", PARAPHRASE_PUNCT)), 3, 0.0, false);
         assertThat(svc.lookup(tiny, "_anon", DEFAULT).hit()).isFalse();
     }
 
@@ -255,13 +261,13 @@ class CacheServiceTest {
     void truncatedAnswerIsReusedOnlyAtTheSameCap() {
         CacheService svc = newService();
         ChatCompletionRequest capped = new ChatCompletionRequest("gpt-4o-mini",
-                List.of(new ChatMessage("user", LONG_PROMPT)), 100, null, false);
+                List.of(new ChatMessage("user", LONG_PROMPT)), 100, 0.0, false);
         svc.store(capped, respTruncated("A partial, cut-off answer that hit the cap…", 100), "_anon", DEFAULT);
         svc.awaitStores();   // drain the async L2 writer before asserting
 
         // A larger cap wants the full (untruncated) answer → must NOT be served the truncated one.
         ChatCompletionRequest more = new ChatCompletionRequest("gpt-4o-mini",
-                List.of(new ChatMessage("user", LONG_PROMPT)), 500, null, false);
+                List.of(new ChatMessage("user", LONG_PROMPT)), 500, 0.0, false);
         assertThat(svc.lookup(more, "_anon", DEFAULT).hit()).isFalse();
 
         // The same cap that produced it → the truncated answer is exactly what they'd get → reused.
@@ -483,7 +489,7 @@ class CacheServiceTest {
 
         // Turn 3: ...context..., asks LONG_PROMPT, answered "Paris."
         ChatCompletionRequest turn3 = new ChatCompletionRequest("gpt-4o-mini",
-                List.of(ctxUser, ctxAsst, new ChatMessage("user", LONG_PROMPT)), 256, null, false);
+                List.of(ctxUser, ctxAsst, new ChatMessage("user", LONG_PROMPT)), 256, 0.0, false);
         svc.store(turn3, resp("Paris."), "_anon", DEFAULT);
         svc.awaitStores();   // drain the async L2 writer before asserting
 
@@ -492,7 +498,7 @@ class CacheServiceTest {
         ChatCompletionRequest turn4 = new ChatCompletionRequest("gpt-4o-mini",
                 List.of(ctxUser, ctxAsst, new ChatMessage("user", LONG_PROMPT),
                         new ChatMessage("assistant", "Paris."),
-                        new ChatMessage("user", LONG_PROMPT)), 256, null, false);
+                        new ChatMessage("user", LONG_PROMPT)), 256, 0.0, false);
         assertThat(svc.lookup(turn4, "_anon", DEFAULT).hit()).isFalse();
     }
 
@@ -503,14 +509,14 @@ class CacheServiceTest {
         ChatMessage ctxAsst = new ChatMessage("assistant", "Sure, happy to help with geography.");
 
         ChatCompletionRequest first = new ChatCompletionRequest("gpt-4o-mini",
-                List.of(ctxUser, ctxAsst, new ChatMessage("user", LONG_PROMPT)), 256, null, false);
+                List.of(ctxUser, ctxAsst, new ChatMessage("user", LONG_PROMPT)), 256, 0.0, false);
         svc.store(first, resp("Paris."), "_anon", DEFAULT);
         svc.awaitStores();   // drain the async L2 writer before asserting
 
         // Identical prior conversation + a paraphrase of the final question → same scope, high
         // last-turn similarity → a correct semantic hit.
         ChatCompletionRequest second = new ChatCompletionRequest("gpt-4o-mini",
-                List.of(ctxUser, ctxAsst, new ChatMessage("user", PARAPHRASE_PUNCT)), 256, null, false);
+                List.of(ctxUser, ctxAsst, new ChatMessage("user", PARAPHRASE_PUNCT)), 256, 0.0, false);
         assertThat(svc.lookup(second, "_anon", DEFAULT).source()).isEqualTo("HIT-L2");
     }
 
@@ -522,7 +528,7 @@ class CacheServiceTest {
         ChatCompletionRequest aboutGermany = new ChatCompletionRequest("gpt-4o-mini", List.of(
                 new ChatMessage("user", "I am planning a long trip to Germany"),
                 new ChatMessage("assistant", "Germany is a great choice."),
-                new ChatMessage("user", followUp)), 256, null, false);
+                new ChatMessage("user", followUp)), 256, 0.0, false);
         svc.store(aboutGermany, resp("Berlin."), "_anon", DEFAULT);
         svc.awaitStores();   // drain the async L2 writer before asserting
 
@@ -530,7 +536,7 @@ class CacheServiceTest {
         ChatCompletionRequest aboutFrance = new ChatCompletionRequest("gpt-4o-mini", List.of(
                 new ChatMessage("user", "I am planning a long trip to France"),
                 new ChatMessage("assistant", "France is a great choice."),
-                new ChatMessage("user", followUp)), 256, null, false);
+                new ChatMessage("user", followUp)), 256, 0.0, false);
         assertThat(svc.lookup(aboutFrance, "_anon", DEFAULT).hit()).isFalse();
     }
 
@@ -542,7 +548,7 @@ class CacheServiceTest {
         ChatCompletionRequest germany = new ChatCompletionRequest("gpt-4o-mini", List.of(
                 new ChatMessage("user", "I am planning a long trip to Germany"),
                 new ChatMessage("assistant", "Germany is a great choice."),
-                new ChatMessage("user", followUp)), 256, null, false);
+                new ChatMessage("user", followUp)), 256, 0.0, false);
         // store under a LAST_TURN per-request override → only the final turn is embedded, no prefix scope
         svc.store(germany, resp("Berlin."), "_anon", DEFAULT, null, ContextMode.LAST_TURN);
         svc.awaitStores();   // drain the async L2 writer before asserting
@@ -550,7 +556,7 @@ class CacheServiceTest {
         ChatCompletionRequest france = new ChatCompletionRequest("gpt-4o-mini", List.of(
                 new ChatMessage("user", "I am planning a long trip to France"),
                 new ChatMessage("assistant", "France is a great choice."),
-                new ChatMessage("user", followUp)), 256, null, false);
+                new ChatMessage("user", followUp)), 256, 0.0, false);
         // LAST_TURN deliberately ignores the differing context → same final turn → a hit (the fuzzy
         // trade-off; this is the case exact-prefix correctly refuses above).
         assertThat(svc.lookup(france, "_anon", DEFAULT, null, ContextMode.LAST_TURN).source())
@@ -645,7 +651,7 @@ class CacheServiceTest {
     private static ChatCompletionRequest reqWithTools(String content, ToolDefinition... tools) {
         return new ChatCompletionRequest("gpt-4o-mini",
                 List.of(new ChatMessage("user", content)),
-                256, null, false, null, List.of(tools), null, null);
+                256, 0.0, false, null, List.of(tools), null, null);
     }
 
     @Test
@@ -888,5 +894,184 @@ class CacheServiceTest {
         CacheService svc = newService();   // no fan-out set: the single-instance deployment
         svc.invalidateAll();
         svc.invalidateTenant("acme");      // must not throw for want of a publisher
+    }
+
+    // ── September 2026 review, slice 3: the key describes the request (R3, R4) and a share ─────
+    // ── satisfies the request it is shared with. Inverted from ReviewCacheProbe. ───────────
+
+    private static ChatCompletionRequest reqOf(List<ChatMessage> messages, int cap, Double temperature) {
+        return new ChatCompletionRequest("gpt-4o-mini", messages, cap, temperature, false);
+    }
+
+    private static ChatCompletionResponse answer(int completionTokens) {
+        return new ChatCompletionResponse("x", "chat.completion", 0, "gpt-4o-mini",
+                List.of(new ChatChoice(0, new ChatMessage("assistant", "cached answer"), "stop")),
+                new Usage(10, completionTokens, 10 + completionTokens));
+    }
+
+    @Test
+    void indentationIsPartOfTheExactKey_R3() {
+        CacheService svc = newService();
+        var a = reqOf(List.of(new ChatMessage("user", "if x:\n    print('yes')\nprint('done')")), 100, 0.0);
+        var b = reqOf(List.of(new ChatMessage("user", "if x:\n    print('yes')\n    print('done')")), 100, 0.0);
+        svc.store(a, answer(20), "whitespace", CacheService.CacheControl.DEFAULT);
+        // R3 rules the EXACT tier: the reindented program is not an exact match. The semantic tier
+        // is a different optimisation with its own threshold, and a lexical embedder scores two
+        // texts that differ only in whitespace as near-identical; whether the semantic tier should
+        // decline code is a separate decision (recorded in the night report), not R3.
+        assertThat(svc.lookup(b, "whitespace", CacheService.CacheControl.DEFAULT).source())
+                .as("two programs that differ only in indentation are not an EXACT match")
+                .isNotEqualTo("HIT-L1");
+        assertThat(svc.lookup(a, "whitespace", CacheService.CacheControl.DEFAULT).source())
+                .as("the byte-identical retry still hits the exact tier").isEqualTo("HIT-L1");
+    }
+
+    @Test
+    void toolCallArgumentsArePartOfTheExactKey() {
+        CacheService svc = newService();
+        var toolA = new ChatMessage("assistant", null, List.of(), null,
+                List.of(new ToolCall("c", "function", new FunctionCall("lookup", "{\"city\":\"Paris\"}"))), null, null);
+        var toolB = new ChatMessage("assistant", null, List.of(), null,
+                List.of(new ToolCall("c", "function", new FunctionCall("lookup", "{\"city\":\"London\"}"))), null, null);
+        svc.store(reqOf(List.of(new ChatMessage("user", "Use the lookup result"), toolA), 100, 0.0),
+                answer(20), "tools", CacheService.CacheControl.DEFAULT);
+        assertThat(svc.lookup(reqOf(List.of(new ChatMessage("user", "Use the lookup result"), toolB), 100, 0.0),
+                "tools", CacheService.CacheControl.DEFAULT).hit())
+                .as("a conversation whose tool call asked about London is not one that asked about Paris").isFalse();
+    }
+
+    @Test
+    void anAbsentTemperatureIsItsOwnKeyValue_R4() {
+        CacheService svc = newService();
+        var text = List.of(new ChatMessage("user", "Explain temperature defaults in this model"));
+        svc.store(reqOf(text, 100, null), answer(20), "temp", CacheService.CacheControl.DEFAULT);
+        assertThat(svc.lookup(reqOf(text, 100, 0.0), "temp", CacheService.CacheControl.DEFAULT).hit())
+                .as("absent temperature samples at the provider's default; explicit zero does not").isFalse();
+        assertThat(svc.lookup(reqOf(text, 100, null), "temp", CacheService.CacheControl.DEFAULT).hit())
+                .as("the identical absent-temperature retry still hits L1").isTrue();
+    }
+
+    @Test
+    void aFollowerWithASmallerCapDoesNotReceiveTheLeadersLongAnswer() throws Exception {
+        CacheService svc = newService();
+        var text = List.of(new ChatMessage("user", "Explain temperature defaults in this model"));
+        var leaderEntered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var leader = executor.submit(() -> svc.computeWithSingleFlight(reqOf(text, 100, 0.0), "flight",
+                    CacheService.CacheControl.DEFAULT, () -> {
+                        leaderEntered.countDown();
+                        try { release.await(); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                        return answer(80);
+                    }));
+            leaderEntered.await();
+            java.util.concurrent.atomic.AtomicBoolean followerComputed = new java.util.concurrent.atomic.AtomicBoolean();
+            var follower = executor.submit(() -> svc.computeWithSingleFlight(reqOf(text, 10, 0.0), "flight",
+                    CacheService.CacheControl.DEFAULT, () -> {
+                        followerComputed.set(true);
+                        return answer(8);
+                    }));
+            Thread.sleep(150);
+            release.countDown();
+            ChatCompletionResponse got = follower.get();
+            leader.get();
+            assertThat(got.usage().completionTokens())
+                    .as("a caller capped at 10 output tokens must not be handed an 80-token answer").isEqualTo(8);
+            assertThat(followerComputed).as("the follower computed on its own instead").isTrue();
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private static ChatMessage imageMessage(String text, String url) {
+        return new ChatMessage("user", text, List.of(
+                dev.pointsman.gateway.api.dto.ContentPart.text(text),
+                dev.pointsman.gateway.api.dto.ContentPart.image(url)));
+    }
+
+    private static final String RED_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    private static final String BLUE_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+    @Test
+    void aDifferentImageIsADifferentRequest() {
+        CacheService svc = newService();
+        var red = reqOf(List.of(imageMessage("Describe this picture precisely", RED_PNG)), 100, 0.0);
+        var blue = reqOf(List.of(imageMessage("Describe this picture precisely", BLUE_PNG)), 100, 0.0);
+        svc.store(red, answer(20), "images", CacheService.CacheControl.DEFAULT);
+        assertThat(svc.lookup(blue, "images", CacheService.CacheControl.DEFAULT).hit())
+                .as("identical text, different image bytes: a miss").isFalse();
+        assertThat(svc.lookup(red, "images", CacheService.CacheControl.DEFAULT).hit())
+                .as("the same image bytes hit").isTrue();
+    }
+
+    @Test
+    void aRemoteImageUrlIsCacheIneligibleBecauseItsBytesCanChange() {
+        CacheService svc = newService();
+        var remote = reqOf(List.of(imageMessage("Describe this picture precisely", "https://example.com/red.png")), 100, 0.0);
+        svc.store(remote, answer(20), "images", CacheService.CacheControl.DEFAULT);
+        CacheResult r = svc.lookup(remote, "images", CacheService.CacheControl.DEFAULT);
+        assertThat(r.hit()).isFalse();
+        assertThat(r.semantic()).isEqualTo(CacheResult.SemanticOutcome.SKIPPED_MUTABLE_IMAGE);
+    }
+
+    /**
+     * THE MUTATION MATRIX: change each meaningful field on its own and assert a miss where a miss
+     * is correct and a hit where a hit is correct. This is what keeps the key-describes-the-request
+     * class of defect closed: the fourth omitted field would fail here before it shipped.
+     */
+    @Test
+    void theExactKeyChangesForExactlyTheFieldsThatChangeTheRequest() {
+        CacheService svc = newService();
+        var tools = List.of(new ToolDefinition("function", new FunctionDefinition("lookup", "look it up", null)));
+        java.util.function.Supplier<ChatCompletionRequest> base = () -> new ChatCompletionRequest(
+                "gpt-4o-mini",
+                List.of(new ChatMessage("system", "Be terse"),
+                        imageMessage("Describe this picture precisely", RED_PNG),
+                        new ChatMessage("assistant", null, List.of(), null,
+                                List.of(new ToolCall("c", "function", new FunctionCall("lookup", "{\"city\":\"Paris\"}"))), null, null),
+                        new ChatMessage("tool", "sunny", List.of(), null, null, "c", "lookup"),
+                        new ChatMessage("user", "and tomorrow?")),
+                100, 0.0, false, null, tools, null, null);
+        svc.store(base.get(), answer(20), "org-a", CacheService.CacheControl.DEFAULT);
+        assertThat(svc.lookup(base.get(), "org-a", CacheService.CacheControl.DEFAULT).hit()).as("unchanged: hit").isTrue();
+
+        java.util.function.Function<List<ChatMessage>, ChatCompletionRequest> withMessages = ms ->
+                new ChatCompletionRequest("gpt-4o-mini", ms, 100, 0.0, false, null, tools, null, null);
+        List<ChatMessage> m = base.get().messages();
+        // text
+        assertThat(svc.lookup(withMessages.apply(List.of(m.get(0), m.get(1), m.get(2), m.get(3), new ChatMessage("user", "and the day after?"))),
+                "org-a", CacheService.CacheControl.DEFAULT).hit()).as("changed text: miss").isFalse();
+        // image
+        assertThat(svc.lookup(withMessages.apply(List.of(m.get(0), imageMessage("Describe this picture precisely", BLUE_PNG), m.get(2), m.get(3), m.get(4))),
+                "org-a", CacheService.CacheControl.DEFAULT).hit()).as("changed image: miss").isFalse();
+        // tool call arguments
+        assertThat(svc.lookup(withMessages.apply(List.of(m.get(0), m.get(1),
+                new ChatMessage("assistant", null, List.of(), null,
+                        List.of(new ToolCall("c", "function", new FunctionCall("lookup", "{\"city\":\"London\"}"))), null, null),
+                m.get(3), m.get(4))), "org-a", CacheService.CacheControl.DEFAULT).hit()).as("changed tool arguments: miss").isFalse();
+        // tool result correlation
+        assertThat(svc.lookup(withMessages.apply(List.of(m.get(0), m.get(1), m.get(2),
+                new ChatMessage("tool", "sunny", List.of(), null, null, "other-call", "lookup"), m.get(4))),
+                "org-a", CacheService.CacheControl.DEFAULT).hit()).as("changed tool_call_id: miss").isFalse();
+        // tool definitions
+        assertThat(svc.lookup(new ChatCompletionRequest("gpt-4o-mini", m, 100, 0.0, false, null,
+                List.of(new ToolDefinition("function", new FunctionDefinition("other", "other", null))), null, null),
+                "org-a", CacheService.CacheControl.DEFAULT).hit()).as("changed tool definitions: miss").isFalse();
+        // temperature presence and value
+        assertThat(svc.lookup(new ChatCompletionRequest("gpt-4o-mini", m, 100, null, false, null, tools, null, null),
+                "org-a", CacheService.CacheControl.DEFAULT).hit()).as("absent temperature: miss (R4)").isFalse();
+        assertThat(svc.lookup(new ChatCompletionRequest("gpt-4o-mini", m, 100, 0.7, false, null, tools, null, null),
+                "org-a", CacheService.CacheControl.DEFAULT).hit()).as("changed temperature: miss").isFalse();
+        // max_tokens: a ceiling, not identity - a larger cap still hits, a cap below the answer misses
+        assertThat(svc.lookup(new ChatCompletionRequest("gpt-4o-mini", m, 500, 0.0, false, null, tools, null, null),
+                "org-a", CacheService.CacheControl.DEFAULT).hit()).as("larger cap: hit").isTrue();
+        assertThat(svc.lookup(new ChatCompletionRequest("gpt-4o-mini", m, 5, 0.0, false, null, tools, null, null),
+                "org-a", CacheService.CacheControl.DEFAULT).hit()).as("cap below the answer: miss").isFalse();
+        // model
+        assertThat(svc.lookup(new ChatCompletionRequest("gpt-4o", m, 100, 0.0, false, null, tools, null, null),
+                "org-a", CacheService.CacheControl.DEFAULT).hit()).as("changed model: miss").isFalse();
+        // organisation
+        assertThat(svc.lookup(base.get(), "org-b", CacheService.CacheControl.DEFAULT).hit()).as("another org: miss").isFalse();
     }
 }

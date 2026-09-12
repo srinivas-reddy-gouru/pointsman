@@ -48,6 +48,12 @@ public record CacheResult(
         SKIPPED_TOOLS("skipped-tools"),
         /** The temperature mode refused semantic serving for this temperature. */
         SKIPPED_TEMPERATURE("skipped-temperature"),
+        /** The request carries an image by remote URL, whose bytes can change under the cache
+         *  (September 2026 review, G02): not looked up, not stored. */
+        SKIPPED_MUTABLE_IMAGE("skipped-mutable-image"),
+        /** An entry existed but its served model is outside THIS caller's allow set (G01): served
+         *  as a miss and routed normally. The exact and semantic tiers both report it this way. */
+        REPLAY_REFUSED("replay-refused"),
         /** Below the min-prompt-chars guard. */
         SKIPPED_SHORT("skipped-short"),
         /** No ready embedder for the request's modality (warming, absent, or modality off). */

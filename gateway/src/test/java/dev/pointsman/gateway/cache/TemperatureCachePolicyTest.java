@@ -82,9 +82,21 @@ class TemperatureCachePolicyTest {
     void deterministicTemperaturesAreAlwaysSemanticEligible() {
         TemperatureCachePolicy p = policy(new MockEnvironment(), false);
         for (TemperatureMode mode : TemperatureMode.values()) {
-            assertThat(p.semanticEligibleForTemperature(mode, null)).isTrue();
             assertThat(p.semanticEligibleForTemperature(mode, 0.0)).isTrue();
         }
+    }
+
+    /** Ruling R4 (September 2026 review): an ABSENT temperature is not deterministic - the
+     *  provider samples at its own default for it - so it follows the same policy as any
+     *  temperature above zero. Until this slice this class pinned null as always eligible. */
+    @Test
+    void anAbsentTemperatureFollowsTheSampledPolicy_R4() {
+        TemperatureCachePolicy p = policy(new MockEnvironment(), false);
+        assertThat(p.semanticEligibleForTemperature(TemperatureMode.EXACT_ONLY, null)).isFalse();
+        assertThat(p.semanticEligibleForTemperature(TemperatureMode.FULL, null)).isTrue();
+        assertThat(p.semanticEligibleForTemperature(TemperatureMode.PROBABILISTIC, null)).isTrue();
+        assertThat(p.coalesceEligibleForTemperature(TemperatureMode.EXACT_ONLY, null)).isFalse();
+        assertThat(p.coalesceEligibleForTemperature(TemperatureMode.FULL, null)).isTrue();
     }
 
     @Test
@@ -125,8 +137,12 @@ class TemperatureCachePolicyTest {
 
         // deterministic temperatures never skip even in PROBABILISTIC (P = 0)
         assertThat(policy(new MockEnvironment(), false, () -> 0.0)
-                .shouldSkipRead(TemperatureMode.PROBABILISTIC, null)).isFalse();
-        assertThat(policy(new MockEnvironment(), false, () -> 0.0)
                 .shouldSkipRead(TemperatureMode.PROBABILISTIC, 0.0)).isFalse();
+        // R4: an ABSENT temperature samples at the provider's default (1.0, P(skip) ~ 0.27): a draw
+        // of 0.10 skips, 0.90 does not. Until this slice null never skipped.
+        assertThat(policy(new MockEnvironment(), false, () -> 0.10)
+                .shouldSkipRead(TemperatureMode.PROBABILISTIC, null)).isTrue();
+        assertThat(policy(new MockEnvironment(), false, () -> 0.90)
+                .shouldSkipRead(TemperatureMode.PROBABILISTIC, null)).isFalse();
     }
 }

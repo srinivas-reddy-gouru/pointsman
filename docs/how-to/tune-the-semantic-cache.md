@@ -17,6 +17,14 @@ X-Cache-Threshold: 0.92
 ```
 
 `X-Cache` is `MISS`, `HIT-L1` (exact match, in-process) or `HIT-L2` (semantic match, shared).
+The semantic tier is consulted for deterministic requests only in the default `exact-only`
+mode, and a request that names NO temperature is not deterministic: providers sample at their
+own default for it, so since ruling R4 (September 2026 review) it is its own key value and the
+exact tier alone serves its retries. Send `temperature: 0` for semantic reuse, or run `full` /
+`probabilistic`; `X-Cache-Semantic: skipped-temperature` is the tell. Two more values that
+header can carry: `replay-refused` (an entry existed but its served model is outside your key's
+allow set; served as a miss and routed) and `skipped-mutable-image` (an image by remote URL,
+whose bytes can change, is never cached).
 `X-Cache-Semantic` says why the semantic tier did or did not run, and `X-Cache-Threshold` is
 the similarity floor currently in force - the dial this page is about. The aggregate view is:
 

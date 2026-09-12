@@ -38,9 +38,14 @@ class ContentExtractorTest {
     }
 
     @Test
-    void whitespaceIsCollapsedButCaseAndPunctuationPreserved() {
+    void whitespaceIsTrimmedAtTheEndsOnlyAndEverythingInsideIsExact_R3() {
+        // Until the September 2026 review this pinned "  Hello   World!  " -> "user: Hello World!":
+        // every inner run of whitespace collapsed, so two programs differing only in indentation
+        // shared a cache entry. Ruling R3: L1 is exact; trim the ends, change nothing inside.
         var parts = extractor.extract(req(new ChatMessage("user", "  Hello   World!  ")));
-        assertThat(((ContentPart.TextPart) parts.get(0)).text()).isEqualTo("user: Hello World!");
+        assertThat(((ContentPart.TextPart) parts.get(0)).text()).isEqualTo("user: Hello   World!");
+        var indented = extractor.extract(req(new ChatMessage("user", "if x:\n    print('yes')")));
+        assertThat(((ContentPart.TextPart) indented.get(0)).text()).isEqualTo("user: if x:\n    print('yes')");
     }
 
     @Test

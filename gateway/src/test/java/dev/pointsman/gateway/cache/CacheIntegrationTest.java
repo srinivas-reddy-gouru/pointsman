@@ -29,6 +29,7 @@ import java.util.Map;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -205,17 +206,43 @@ class CacheIntegrationTest {
 
     // ── helpers ──────────────────────────────────────────────────────────────────
 
+    /** temperature 0 on purpose: since ruling R4 (September 2026 review) an ABSENT temperature is
+     *  a sampled request and the default exact-only mode keeps it off the semantic tier; these
+     *  scenes are about the tiers, so they ask deterministically. The absent case has its own pin. */
     private static Object chat(String userContent) {
+        return Map.of(
+                "model", "gpt-4o-mini",
+                "messages", List.of(Map.of("role", "user", "content", userContent)),
+                "temperature", 0.0,
+                "stream", false);
+    }
+
+    private static Object chatWithoutTemperature(String userContent) {
         return Map.of(
                 "model", "gpt-4o-mini",
                 "messages", List.of(Map.of("role", "user", "content", userContent)),
                 "stream", false);
     }
 
+    @org.junit.jupiter.api.Test
+    void anAbsentTemperatureIsSampledSoTheSemanticTierIsSkippedButTheExactRetryStillHits_R4() {
+        stubOpenAi();
+        Object body = chatWithoutTemperature("Summarise the plot of Hamlet in three sentences please");
+        var miss = exchange(body, null).getHeaders();
+        assertThat(miss.getFirst("X-Cache")).isEqualTo("MISS");
+        assertThat(miss.getFirst("X-Cache-Semantic"))
+                .as("absent temperature samples at the provider's default: not a deterministic request")
+                .isEqualTo("skipped-temperature");
+        assertThat(exchange(body, null).getHeaders().getFirst("X-Cache"))
+                .as("the byte-identical retry still hits the exact tier").isEqualTo("HIT-L1");
+        openAiMock.verify(1, postRequestedFor(urlEqualTo("/v1/chat/completions")));
+    }
+
     private static Object streamChat(String userContent) {
         return Map.of(
                 "model", "gpt-4o-mini",
                 "messages", List.of(Map.of("role", "user", "content", userContent)),
+                "temperature", 0.0,   // R4: deterministic on purpose, see chat()
                 "stream", true);
     }
 

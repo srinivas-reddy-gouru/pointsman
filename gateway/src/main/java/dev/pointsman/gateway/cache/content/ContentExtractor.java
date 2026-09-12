@@ -6,28 +6,33 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.Locale;
-import java.util.regex.Pattern;
+import dev.pointsman.gateway.cache.CacheKeys;
 
 /**
  * Flattens a {@link ChatCompletionRequest} into the list of {@link ContentPart}s the
  * cache operates on.
  *
- * <h2>v0.1 behaviour (text-only)</h2>
- * <p>{@code ChatMessage.content} is a plain {@code String}, so the whole conversation
- * canonicalises into a <strong>single</strong> {@link ContentPart.TextPart}: each message
- * rendered as {@code "<role>: <normalised-content>"}, joined by newlines, in order.
- * Role and order are part of the key (a changed system prompt correctly misses — see
- * {@code docs/semantic-cache.md} E5).
+ * <h2>What the canonical form contains (September 2026 review, slice 3)</h2>
+ * <p>The whole conversation canonicalises into a <strong>single</strong>
+ * {@link ContentPart.TextPart}: each message rendered as one line, joined by newlines, in
+ * order. A line carries EVERYTHING that makes the message what it is: the role; the text,
+ * trimmed at the ends and otherwise byte-exact (ruling R3: L1 is exact, and a program that
+ * differs only in indentation is a different program - until this slice every run of
+ * whitespace collapsed to one space); the identity of every image part, in order (a data URI
+ * by its hash, a remote URL by the URL itself - and a remote URL makes the request
+ * cache-INELIGIBLE, see {@link #hasMutableImage}, because its content can change under the
+ * cache); the tool calls an assistant turn made (id, type, name and arguments); and a tool
+ * turn's {@code tool_call_id} and {@code name}. Until this slice image parts and tool-call
+ * history were not in the key at all, so a changed image or changed tool arguments shared an
+ * entry.
  *
- * <h2>Future (multimodal)</h2>
- * <p>When the DTO grows a {@code content[]} array, a single message can emit a
- * {@code TextPart} plus an {@code ImagePart}/{@code AudioPart}/{@code DocumentPart}; this
- * class is the one place that mapping changes — nothing downstream assumes a single part.
+ * <p>Role and order are part of the key (a changed system prompt correctly misses, see
+ * {@code docs/semantic-cache.md} E5). The DTO's {@code contentParts} carry the image parts
+ * (vision shipped on the OpenAI-compatible path); this class is the one place the mapping to
+ * cache identity lives, and nothing downstream assumes a single part.
  */
 @Component
 public class ContentExtractor {
-
-    private static final Pattern WS = Pattern.compile("\\s+");
 
     /**
      * @return one or more parts; never empty for a valid request. v0.1 always returns
@@ -36,10 +41,23 @@ public class ContentExtractor {
     public List<ContentPart> extract(ChatCompletionRequest request) {
         StringBuilder sb = new StringBuilder();
         for (ChatMessage m : request.messages()) {
-            String role = m.role() == null ? "" : m.role().trim();
-            sb.append(role).append(": ").append(normalise(m.content())).append('\n');
+            sb.append(render(m)).append('\n');
         }
         return List.of(new ContentPart.TextPart(sb.toString().strip()));
+    }
+
+    /** Whether any message carries an image by REMOTE URL, whose bytes can change under the
+     *  cache: such a request is cache-ineligible (a data URI is hashed into the key instead). */
+    public static boolean hasMutableImage(ChatCompletionRequest request) {
+        for (ChatMessage m : request.messages()) {
+            for (dev.pointsman.gateway.api.dto.ContentPart p : m.contentParts()) {
+                if (p.isImage() && p.imageUrl() != null && p.imageUrl().url() != null
+                        && !p.imageUrl().url().startsWith("data:")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -55,8 +73,40 @@ public class ContentExtractor {
     public List<ContentPart> extractQuery(ChatCompletionRequest request) {
         List<ChatMessage> msgs = request.messages();
         int last = lastUserIndex(msgs);
-        String text = last < 0 ? "" : render(msgs.get(last));
+        // The question is the TEXT: an image identity is not a paraphrasable word, so it goes to
+        // the contract scope (imageIdentities) rather than into the vector, where a wordpiece
+        // embedder would score two hashes as noise on identical text.
+        String text = last < 0 ? "" : render(msgs.get(last), false);
         return List.of(new ContentPart.TextPart(text.strip()));
+    }
+
+    /**
+     * Every image identity in the conversation, in order (G02): a data URI by its hash, a remote
+     * URL by the URL (such a request is cache-ineligible anyway, see {@link #hasMutableImage}).
+     * Folded into the L2 contract scope so a paraphrase of the same question about a DIFFERENT
+     * picture lands in a different partition rather than matching by text.
+     */
+    public String imageIdentities(ChatCompletionRequest request) {
+        StringBuilder sb = new StringBuilder();
+        for (ChatMessage m : request.messages()) {
+            for (dev.pointsman.gateway.api.dto.ContentPart p : m.contentParts()) {
+                if (p.isImage()) {
+                    if (sb.length() > 0) {
+                        sb.append(' ');
+                    }
+                    sb.append(imageIdentity(p));
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String imageIdentity(dev.pointsman.gateway.api.dto.ContentPart p) {
+        String url = p.imageUrl() == null ? null : p.imageUrl().url();
+        if (url == null) {
+            return "none";
+        }
+        return url.startsWith("data:") ? "sha256=" + CacheKeys.hex(CacheKeys.sha256(url)) : "url=" + url;
     }
 
     /**
@@ -84,6 +134,30 @@ public class ContentExtractor {
                 sb.append('\n');
             }
             sb.append(render(m));
+        }
+        return sb.toString();
+    }
+
+    /**
+     * The turns AFTER the latest user turn - an assistant tool call awaiting its result, a tool
+     * result awaiting the model's next move. They are not the question (the semantic tier embeds
+     * the latest user turn) and they were in no scope at all until the September 2026 review
+     * (G02): two conversations that asked the same question and then received different tool
+     * results shared a semantic entry. Folded into the L2 contract scope beside the prefix.
+     * Empty when the user turn is the last message, which is the common case.
+     */
+    public String conversationSuffix(ChatCompletionRequest request) {
+        List<ChatMessage> msgs = request.messages();
+        int last = lastUserIndex(msgs);
+        if (last < 0 || last == msgs.size() - 1) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = last + 1; i < msgs.size(); i++) {
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            sb.append(render(msgs.get(i)));
         }
         return sb.toString();
     }
@@ -143,10 +217,46 @@ public class ContentExtractor {
         return -1;
     }
 
-    /** Render one message as {@code "<role>: <normalised-content>"} (the canonical line form). */
+    /**
+     * Render one message as its canonical line: {@code "<role>: <content>"} followed, when
+     * present, by the image identities, the tool calls and the tool-turn correlation - every
+     * field that makes two messages different requests. The suffixes are absent when the fields
+     * are, so a plain text conversation renders exactly as it always did (apart from R3).
+     */
     private static String render(ChatMessage m) {
+        return render(m, true);
+    }
+
+    /** {@code withMedia} false renders the text and tool fields only: the embedded question. */
+    private static String render(ChatMessage m, boolean withMedia) {
         String role = m.role() == null ? "" : m.role().trim();
-        return role + ": " + normalise(m.content());
+        StringBuilder sb = new StringBuilder(role).append(": ").append(normalise(m.content()));
+        for (dev.pointsman.gateway.api.dto.ContentPart p : m.contentParts()) {
+            if (p.isImage()) {
+                if (withMedia) {
+                    sb.append(" [image:").append(imageIdentity(p)).append(']');
+                }
+            } else if (!p.isText()) {
+                sb.append(" [").append(p.type()).append(']');
+            }
+        }
+        if (m.toolCalls() != null && !m.toolCalls().isEmpty()) {
+            sb.append(" [tool_calls:");
+            for (dev.pointsman.gateway.api.dto.ToolCall call : m.toolCalls()) {
+                var fn = call.function();
+                sb.append(' ').append(call.id()).append(':').append(call.type()).append(':')
+                  .append(fn == null ? "" : fn.name()).append(':')
+                  .append(fn == null || fn.arguments() == null ? "" : fn.arguments()).append(';');
+            }
+            sb.append(']');
+        }
+        if (m.toolCallId() != null) {
+            sb.append(" [tool_call_id:").append(m.toolCallId()).append(']');
+        }
+        if (m.name() != null) {
+            sb.append(" [name:").append(m.name()).append(']');
+        }
+        return sb.toString();
     }
 
     /** OpenAI uses {@code system}; newer models use {@code developer} for the same role. */
@@ -160,11 +270,11 @@ public class ContentExtractor {
         return role.equals("user");
     }
 
-    /** Trim and collapse internal whitespace; preserve case and punctuation (L1 is exact). */
+    /** Trim the ends only (ruling R3): inside the text every byte stays, so L1 is exact. */
     static String normalise(String s) {
         if (s == null || s.isBlank()) {
             return "";
         }
-        return WS.matcher(s.trim()).replaceAll(" ");
+        return s.strip();
     }
 }

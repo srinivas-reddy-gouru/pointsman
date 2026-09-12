@@ -241,6 +241,11 @@ public class CacheService {
                 return CacheResult.miss(CacheResult.SemanticOutcome.SKIPPED_TEMPERATURE);
             }
 
+            if (ContentExtractor.hasMutableImage(request)) {
+                // G02: a remote image URL is an identity the cache cannot hold still.
+                metrics.counter("gateway.cache.misses").increment();
+                return CacheResult.miss(CacheResult.SemanticOutcome.SKIPPED_MUTABLE_IMAGE);
+            }
             List<ContentPart> parts = extractor.extract(request);
 
             // L1 — exact
@@ -316,7 +321,7 @@ public class CacheService {
         if (!props.enabled() || control == CacheControl.NO_STORE) {
             return;
         }
-        if (!isCacheable(response)) {
+        if (!isCacheable(response) || ContentExtractor.hasMutableImage(request)) {
             return;
         }
         TemperatureMode mode = temperaturePolicy.effectiveMode(temperatureOverride);
@@ -403,6 +408,7 @@ public class CacheService {
             return produced;
         };
         if (!singleFlightEnabled || !props.enabled() || control == CacheControl.NO_STORE
+                || ContentExtractor.hasMutableImage(request)   // G02: ineligible for every reuse, sharing included
                 || !temperaturePolicy.coalesceEligibleForTemperature(mode, request.temperature())) {
             return new SingleFlight.Shared<>(compute.get(), false);
         }
@@ -414,6 +420,17 @@ public class CacheService {
         }
         SingleFlight.Shared<T> shared = singleFlight.share(key, compute);
         if (shared.coalesced()) {
+            // G03, the sharing half: execution sharing keys on the composite key, which omits
+            // max_tokens on purpose (a ceiling, not identity). The read path guards that with the
+            // finish-reason-aware servable check; the share path did not, so a follower asking for
+            // at most 10 output tokens received the leader's 80-token answer. A follower whose cap
+            // the leader's answer does not fit computes on its own behalf (without storing: the
+            // leader's complete answer is the better entry). The allow-set half of the same rule
+            // needs the caller's identity and lives in the controller (CacheReplayPolicy).
+            if (!servableForMaxTokens(responseOf.apply(shared.value()), request.maxTokens())) {
+                metrics.counter("gateway.cache.share_refused", "reason", "max_tokens").increment();
+                return new SingleFlight.Shared<>(provider.get(), false);
+            }
             metrics.counter("gateway.cache.coalesced").increment();
         }
         return shared;
@@ -611,9 +628,11 @@ public class CacheService {
         // Fold temperature into the key (different sampling → different expected output). max_tokens is
         // deliberately NOT in the key — it's a ceiling, not part of the answer's identity — so a
         // complete cached answer can be reused across caps via the finish-reason-aware servability
-        // check (see servableForMaxTokens). null temp is normalised to 0.0 as contractScope() does.
+        // check (see servableForMaxTokens). An ABSENT temperature is its own key value (ruling R4,
+        // September 2026 review): the provider samples at its own default for it, so it is not
+        // the deterministic 0.0 it used to be normalised to. contractScope() renders it the same way.
         String keyFields = modelKey(request)
-                + "|temp=" + (request.temperature() == null ? 0.0 : request.temperature())
+                + "|temp=" + temperatureKey(request)
                 + toolScope(request);
         return CacheKeys.composite(tenantId, props.version(), keyFields, prints);
     }
@@ -626,7 +645,7 @@ public class CacheService {
      * When token counts are unavailable (e.g. Ollama) we fall back to "reuse only a complete answer",
      * which still serves identical-cap repeats while never serving a half-finished one.
      */
-    static boolean servableForMaxTokens(ChatCompletionResponse cached, Integer requestMaxTokens) {
+    public static boolean servableForMaxTokens(ChatCompletionResponse cached, Integer requestMaxTokens) {
         boolean truncated = cached.choices() != null && !cached.choices().isEmpty()
                 && "length".equals(cached.choices().get(0).finishReason());
         Integer completion = cached.usage() == null ? null : cached.usage().completionTokens();
@@ -657,8 +676,13 @@ public class CacheService {
      * "semantic recall + exact contract filter" pattern as a pre-filter partition (GPTCache scoped-key
      * / Portkey namespace style); see {@code docs/semantic-cache.md} §3.4.
      */
+    /** The temperature as key text: the number when given, {@code absent} when not (R4). */
+    static String temperatureKey(ChatCompletionRequest request) {
+        return request.temperature() == null ? "absent" : String.valueOf(request.temperature());
+    }
+
     private String contractScope(ChatCompletionRequest request, String contextScopeKey) {
-        double temperature = request.temperature() == null ? 0.0 : request.temperature();
+        String temperature = temperatureKey(request);
         // max_tokens is intentionally absent here — it's enforced by the finish-reason-aware
         // servability check, not by partitioning the namespace (so larger-cap requests can reuse a
         // complete short answer). The context scope key (from ContextResolver) pins the prior
@@ -674,6 +698,8 @@ public class CacheService {
                 "temp=" + temperature,
                 "sys=" + extractor.systemText(request),
                 "ctx=" + contextScopeKey,
+                "tail=" + extractor.conversationSuffix(request),   // G02: turns after the question
+                "media=" + extractor.imageIdentities(request),      // G02: which picture, as a partition
                 "emb=" + l2.embedderFingerprint());
         return CacheKeys.hex(CacheKeys.sha256(contract));
     }

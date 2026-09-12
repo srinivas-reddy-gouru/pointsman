@@ -8,9 +8,9 @@ import org.springframework.stereotype.Component;
 /**
  * Text L1 fingerprinter: SHA-256 of the (already canonicalised) text.
  *
- * <p>The text arriving here has been trimmed and whitespace-collapsed by
- * {@link dev.pointsman.gateway.cache.content.ContentExtractor}; case and punctuation are
- * preserved so L1 is a true exact match.
+ * <p>The text arriving here has been canonicalised by
+ * {@link dev.pointsman.gateway.cache.content.ContentExtractor}: trimmed at the ends only, every
+ * inner byte, image identity and tool call preserved (ruling R3), so L1 is a true exact match.
  */
 @Component
 public class TextFingerprinter implements Fingerprinter {

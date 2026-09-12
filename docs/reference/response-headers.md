@@ -20,8 +20,13 @@ from a running gateway.
   shared semantic one.
 - `X-Cache-Threshold` - the similarity a semantic hit needs, `0.92` by default. Present when a
   semantic tier is configured for the request's modality; absent when none is.
-- `X-Cache-Semantic` - why the semantic tier did or did not run: `not-consulted` when the exact
-  tier already answered, `skipped-short` when the prompt is too short for a meaningful embedding.
+- `X-Cache-Semantic` - why the semantic tier did or did not run: `consulted`, `not-consulted`
+  when the exact tier already answered, `skipped-short` when the prompt is too short for a
+  meaningful embedding, `skipped-temperature` when the request is sampled (an explicit
+  temperature above zero, or no temperature at all, under the default `exact-only` mode),
+  `skipped-tools`, `skipped-window`, `skipped-mutable-image` (an image by remote URL is never
+  cached), `replay-refused` (an entry existed but its served model is outside your key's allow
+  set: served as a miss and routed), `bypassed`, `disabled`, `unready`, `error`.
 
 ## The ones that appear only when something happened
 

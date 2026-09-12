@@ -163,8 +163,11 @@ class CacheReplayBenchmarkTest {
                 Map.of());
     }
 
+    /** temperature 0 on purpose (ruling R4, September 2026 review): the corpus measures the
+     *  semantic tier, which the default mode consults for deterministic requests only; a corpus
+     *  that named no temperature would now measure the exact tier alone and clear nothing. */
     private static ChatCompletionRequest request(String text) {
-        return new ChatCompletionRequest("gpt-4o-mini", List.of(new ChatMessage("user", text)), 256, null, false);
+        return new ChatCompletionRequest("gpt-4o-mini", List.of(new ChatMessage("user", text)), 256, 0.0, false);
     }
 
     private static String answerContent(String topicId) {

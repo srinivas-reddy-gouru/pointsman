@@ -164,6 +164,41 @@ class CacheHitBudgetRefundTest {
         }
     }
 
+    // ---- September 2026 review, G01: a hit is replayed only to a caller allowed its model ----
+
+    private static final String CACHED_BY_A_FALLBACK = """
+            {"id":"c2","object":"chat.completion","created":1700000000,"model":"gpt-4o",
+             "choices":[{"index":0,"message":{"role":"assistant","content":"served by the fallback"},"finish_reason":"stop"}],
+             "usage":{"prompt_tokens":40,"completion_tokens":60,"total_tokens":100}}""";
+
+    /**
+     * The fallback-served variant of G01 at the controller seam: a request for gpt-4o-mini was once
+     * served by the ladder's fallback gpt-4o and cached under gpt-4o-mini's key with gpt-4o in the
+     * body. A key allowed ONLY gpt-4o-mini now asks the same question: the exact tier answers, and
+     * before this slice the controller replayed gpt-4o's completion to a caller who may not use
+     * gpt-4o. Now the hit is refused as a MISS, disclosed on X-Cache-Semantic, and the request
+     * routes (the routing seam is mocked to throw, which is enough to prove it was reached and the
+     * cached body was not served).
+     */
+    @Test
+    void aHitServedByAModelOutsideTheCallersAllowSetIsRefusedAndRouted() throws Exception {
+        IdentityBundle bundle = dev.pointsman.gateway.identity.TestBundles.bundle(KEY_ID, true, null, null, null,
+                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                IdentityBundle.Limits.NONE, List.of("gpt-4o-mini"));
+        when(identityResolver.resolve(anyString())).thenReturn(Optional.of(bundle));
+        ChatCompletionResponse cached = objectMapper.readValue(CACHED_BY_A_FALLBACK, ChatCompletionResponse.class);
+        when(cacheService.lookup(any(), any(), any(), any(), any())).thenReturn(CacheResult.l1(cached));
+        when(cacheService.computeWithSingleFlight(any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("routed instead of replayed"));
+
+        ResponseEntity<String> r = chat(false);
+        assertThat(r.getStatusCode().is2xxSuccessful()).as("the cached gpt-4o answer was NOT served").isFalse();
+        assertThat(r.getBody()).doesNotContain("served by the fallback");
+        assertThat(r.getHeaders().getFirst("X-Cache")).as("a refused replay is a miss").isEqualTo("MISS");
+        assertThat(r.getHeaders().getFirst("X-Cache-Semantic")).isEqualTo("replay-refused");
+        org.mockito.Mockito.verify(cacheService).computeWithSingleFlight(any(), any(), any(), any(), any(), any(), any());
+    }
+
     // ---- M-7: the anti-poisoning bound is fleet-wide ------------------------------------
 
     @org.springframework.beans.factory.annotation.Autowired
