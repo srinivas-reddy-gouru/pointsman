@@ -7,9 +7,20 @@ rewards (the gateway samples in-process and tells us which arm served — there 
 of the LinUCB ``/decide`` flow).
 
 The registry is the single source of truth the gateway polls via ``GET /policy/parameters``:
-every update bumps a monotonic ``version`` and persists through :class:`BanditStore`'s
-``arm_state`` table, so posteriors survive restarts and the version regressing after a
-restart is benign (state reloads from SQLite).
+every update bumps a monotonic ``version`` and persists through :class:`BanditStore`, so
+posteriors survive restarts. Since the September 2026 review the version itself is persisted
+too (``schema_meta``), so it no longer regresses after a restart.
+
+THE EVIDENCE CHAIN (September 2026 review, F02 + F04, ruling R6). Every reward is an EVENT
+with an identity, ``decision_id + signal_kind + revision``, recorded in ``reward_events`` with
+the delta it contributed. ``update`` builds the proposed transition first, commits the event
+row, both algorithms' state and the version counter in ONE transaction on ONE connection, and
+only then mutates memory - so memory is never ahead of what is durable, and a failure in the
+middle leaves both exactly where they were. A duplicate identity with the same payload returns
+the original acknowledgement and moves nothing; the same identity with a different payload is
+a conflict; a later revision of the same (decision, signal) subtracts the recorded delta of the
+revision it replaces and applies its own. The binarisation draw is seeded from the event
+identity, so a replay of a failed attempt is the same draw rather than a new coin flip.
 
 R1.2 persisted-state decision: rows accumulated under the pre-R1 FRACTIONAL update rule
 (alpha += r) are reinterpreted IN PLACE — they carry a valid posterior mean, their excess
@@ -19,17 +30,36 @@ harmless (pseudo-counts either way). The 1c ``uniform_pulls`` receipts are untou
 """
 from __future__ import annotations
 
+import copy
+import hashlib
+import json
 import logging
 import threading
+import uuid
+from collections.abc import Callable
+
+import numpy as np
+from numpy.random import default_rng
+from numpy.typing import NDArray
 
 from ..settings import LearnerSettings
 from .lints import LinTSSampler
-from .linucb import build_feature_vector
+from .linucb import D, build_feature_vector
 from .page_hinkley import PageHinkley
-from .store import BanditStore
+from .store import VERSION_META_KEY, BanditStore, RewardEventRow
 from .thompson import ThompsonSampler
 
 logger = logging.getLogger(__name__)
+
+
+class EventConflict(Exception):
+    """The same event identity was posted with a different payload (R6): rejected, not applied."""
+
+
+def payload_hash(material: dict[str, object]) -> str:
+    """A canonical hash of everything an update reads, so two posts can be told apart."""
+    canonical = json.dumps(material, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 class ThompsonRegistry:
@@ -41,17 +71,19 @@ class ThompsonRegistry:
         self._lock = threading.Lock()
         self._samplers: dict[str, ThompsonSampler] = {}
         self._uniform_pulls: dict[tuple[str, str], int] = {}
-        #: R7: how much of each arm's alpha+beta came from an OFFLINE prior, so the belief can be
-        #: decomposed into "N observations of a bake-off, M of your traffic" on any surface.
-        self._seeded: dict[tuple[str, str], float] = {}
+        #: R7 / R8: the strength each arm was seeded with ORIGINALLY (pseudo-observations). It is
+        #: provenance, not a share of current belief: the R4 discount and cap shrink alpha+beta
+        #: while this stays what it was on the day of the seed. Published as
+        #: ``original_seed_strength``; renamed from ``seeded`` by the September 2026 review (F11).
+        self._original_seed_strength: dict[tuple[str, str], float] = {}
         self._version = 0
-        # ── R4 non-stationarity config (research defaults; per-tenant JSON overrides) ──
+        # ── R4 non-stationarity config (research defaults; per-tenant typed overrides) ──
         self._gamma_default = s.bandit_decay_gamma
         self._cap_default = s.bandit_posterior_cap
         self._changepoint_default = s.bandit_changepoint_enabled
         self._ph_delta = s.bandit_changepoint_delta
         self._ph_lambda = s.bandit_changepoint_lambda
-        self._tenants = s.tenant_overrides()
+        self._tenants = s.tenant_settings()
         # R7: the seed strength used when /policy/seed names none. Read here, per process, like
         # every other knob; until 2026-09-02 it was captured at import, which was harmless on
         # every launch path and inconsistent with its siblings.
@@ -84,16 +116,18 @@ class ThompsonRegistry:
         return key[:cut] if cut > 0 else key
 
     def _gamma_for(self, key: str) -> float:
-        override = self._tenants.get(self._tenant_of(key), {}).get("gamma")
-        return float(override) if override is not None else self._gamma_default
+        override = self._tenants.get(self._tenant_of(key))
+        return override.gamma if override is not None and override.gamma is not None else self._gamma_default
 
     def _cap_for(self, key: str) -> float:
-        override = self._tenants.get(self._tenant_of(key), {}).get("cap")
-        return float(override) if override is not None else self._cap_default
+        override = self._tenants.get(self._tenant_of(key))
+        return override.cap if override is not None and override.cap is not None else self._cap_default
 
     def _changepoint_for(self, key: str) -> bool:
-        override = self._tenants.get(self._tenant_of(key), {}).get("changepoint")
-        return bool(override) if override is not None else self._changepoint_default
+        override = self._tenants.get(self._tenant_of(key))
+        if override is not None and override.changepoint is not None:
+            return override.changepoint
+        return self._changepoint_default
 
     def _new_sampler(self, key: str) -> ThompsonSampler:
         return ThompsonSampler(arms=[], gamma=self._gamma_for(key), cap=self._cap_for(key))
@@ -123,19 +157,26 @@ class ThompsonRegistry:
         return key
 
     def _load_persisted(self) -> None:
+        loaded_keys = 0
         for arm_key, arms in self._store.load_all().items():
             sampler = self._new_sampler(arm_key)
-            for model, (alpha, beta, pulls, uniform_pulls, seeded_pulls) in arms.items():
+            for model, (alpha, beta, pulls, uniform_pulls, seed_strength) in arms.items():
                 sampler._ensure_arm(model)
                 sampler._alpha[model] = alpha
                 sampler._beta[model] = beta
                 sampler._pulls[model] = pulls
                 self._uniform_pulls[(arm_key, model)] = uniform_pulls
-                if seeded_pulls:
-                    self._seeded[(arm_key, model)] = seeded_pulls
+                if seed_strength:
+                    self._original_seed_strength[(arm_key, model)] = seed_strength
             self._samplers[arm_key] = sampler
-            self._version += 1
+            loaded_keys += 1
             logger.info("Loaded Thompson state: key=%s arms=%s", arm_key, list(arms.keys()))
+        # The persisted counter wins when present; a file from before it was persisted starts
+        # at its key count, exactly as the version used to reload.
+        stored = self._store.get_meta(VERSION_META_KEY)
+        self._version = max(int(stored) if stored else 0, loaded_keys)
+
+    # ── The one transaction ──────────────────────────────────────────────────
 
     def update(
         self, tenant: str, task_type: str, arm: str, reward: float,
@@ -143,8 +184,15 @@ class ThompsonRegistry:
         log_prompt_length: float | None = None,
         weight: float = 1.0,
         composition: str | None = None,
-    ) -> None:
-        """Self-describing reward: attribute ``reward`` to ``arm`` under the key's posterior.
+        *,
+        decision_id: str | None = None,
+        signal_kind: str = "completion",
+        revision: int = 0,
+        event_hash: str | None = None,
+    ) -> dict[str, object]:
+        """Self-describing reward: attribute ``reward`` to ``arm`` under the key's posterior, as
+        ONE EVENT with an identity, committed before memory moves. Returns the acknowledgement
+        (``accepted``, ``applied``, ``version``); a duplicate returns the original one.
 
         WP3 1c provenance decision: the POSTERIOR UPDATE IS IDENTICAL for "posterior" and
         "uniform_prior" rewards — a Beta update conditions on (arm pulled, reward observed), and
@@ -153,43 +201,154 @@ class ThompsonRegistry:
         must NOT lose is the ability to tell blind-period data apart later: ``uniform_pulls`` is
         persisted per arm, so a future policy (down-weighting, exclusion, decay) can be applied
         retroactively-informed without a schema change.
+
+        A call without a ``decision_id`` (the registry's own tests, an operator script) mints one
+        that can never collide, so every update goes through the same ledger and the same
+        transaction; nothing has a second path.
         """
         key = self._key(tenant, task_type, composition)
+        if decision_id is None:
+            decision_id = f"unkeyed:{uuid.uuid4()}"
+        if event_hash is None:
+            event_hash = payload_hash({
+                "reward": reward, "weight": weight, "arm": arm, "tenant": tenant,
+                "task_type": task_type, "reward_composition": composition or "",
+                "decision_provenance": provenance,
+                "log_prompt_length": None if log_prompt_length is None else round(log_prompt_length, 9),
+            })
+        identity = f"{decision_id}|{signal_kind}|{revision}"
+        # The draw is a function of the event, not of when it arrives (F04): a replay after a
+        # failed commit binarises identically.
+        rng = default_rng(int.from_bytes(hashlib.sha256(f"{identity}|{event_hash}".encode()).digest()[:8], "big"))
+
         with self._lock:
-            sampler = self._samplers.get(key)
-            if sampler is None:
-                sampler = self._samplers.setdefault(key, self._new_sampler(key))
-            # R4 change-point (config-gated OFF): Page-Hinkley on the RAW reward stream,
-            # one-sided downward. Detection resets the ARM to the prior for a fast re-learn.
-            if self._changepoint_for(key):
-                detector = self._detectors.setdefault((key, arm),
-                        PageHinkley(self._ph_delta, self._ph_lambda))
-                if detector.observe(reward):
-                    sampler._ensure_arm(arm)
-                    sampler._alpha[arm] = 1.0
-                    sampler._beta[arm] = 1.0
-                    self._detectors[(key, arm)] = PageHinkley(self._ph_delta, self._ph_lambda)
-                    self._change_points += 1
-                    logger.warning(
-                        "CHANGE-POINT detected: key=%s arm=%s — posterior RESET to the prior "
-                        "(a provider may have changed; Page-Hinkley downward shift)", key, arm)
-            sampler.update(arm, reward, weight)
-            # R5: LinTS state learns from the same reward when the context is buildable.
-            # (Delta documented in §R5: the learner trains on provider-reported prompt tokens,
-            # the gateway samples with its decision-time estimate — both normalised+clamped.)
-            if log_prompt_length is not None:
-                x = build_feature_vector({"log_prompt_length": log_prompt_length}, task_type)
-                lints = self._lints.setdefault(key, LinTSSampler())
-                lints.update(arm, x, reward)
-                self._store.save_lints_arm(key, arm, lints._A[arm], lints._b[arm])
-            if provenance == "uniform_prior":
-                self._uniform_pulls[(key, arm)] = self._uniform_pulls.get((key, arm), 0) + 1
-            self._version += 1
-            self._store.save_arm(
-                key, arm, sampler._alpha[arm], sampler._beta[arm], sampler._pulls[arm],
-                self._uniform_pulls.get((key, arm), 0),
-                self._seeded.get((key, arm), 0.0),
-            )
+            with self._store.transaction() as conn:
+                existing = self._store.find_event(decision_id, signal_kind, revision, conn)
+                if existing is not None:
+                    if existing.payload_hash != event_hash:
+                        raise EventConflict(
+                            f"event {identity} was already applied with a different payload")
+                    # The ORIGINAL acknowledgement, verbatim: `applied` says whether the event
+                    # ever moved the state, not whether this particular post did.
+                    return {"accepted": True, "applied": existing.applied, "version": existing.ack_version}
+
+                prior = self._store.latest_applied_event(decision_id, signal_kind, conn)
+                if prior is not None and prior.revision > revision:
+                    # An older revision arriving after a newer one was applied: recorded so its
+                    # duplicates are recognised, never applied over the newer contribution.
+                    self._store.insert_event(RewardEventRow(
+                        decision_id, signal_kind, revision, event_hash, key, arm,
+                        0.0, 0.0, 0, 0, None, None, self._version, applied=False), conn)
+                    return {"accepted": True, "applied": False, "version": self._version}
+
+                after_commit: list[Callable[[], None]] = []
+                # A key's first event configures its sampler; the sampler is installed after the
+                # commit, with the committed values, by the install loop below.
+                sampler = self._samplers.get(key) or self._new_sampler(key)
+
+                # Proposed per-(key, arm) Thompson state, chained so a reversal and the new
+                # application on the same arm compose; committed values, then installed.
+                proposed: dict[tuple[str, str], tuple[float, float, int]] = {}
+                uniform: dict[tuple[str, str], int] = {}
+
+                def current(k: str, a: str) -> tuple[float, float, int]:
+                    if (k, a) in proposed:
+                        return proposed[(k, a)]
+                    s = self._samplers.get(k)
+                    return s.state(a) if s is not None else (1.0, 1.0, 0)
+
+                lints_proposed: dict[tuple[str, str], tuple[NDArray[np.float64], NDArray[np.float64]]] = {}
+
+                def lints_current(k: str, a: str) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+                    if (k, a) in lints_proposed:
+                        return lints_proposed[(k, a)]
+                    s = self._lints.get(k)
+                    if s is not None and a in s._A:
+                        return s._A[a].copy(), s._b[a].copy()
+                    return np.eye(D, dtype=np.float64), np.zeros(D, dtype=np.float64)
+
+                if prior is not None:
+                    # R6: a revision REPLACES its predecessor's contribution.
+                    p_alpha, p_beta, p_pulls = current(prior.arm_key, prior.model)
+                    proposed[(prior.arm_key, prior.model)] = ThompsonSampler.reverse(
+                        p_alpha, p_beta, p_pulls, prior.delta_alpha, prior.delta_alpha + prior.delta_beta)
+                    uniform[(prior.arm_key, prior.model)] = max(
+                        uniform.get((prior.arm_key, prior.model),
+                                    self._uniform_pulls.get((prior.arm_key, prior.model), 0))
+                        - prior.delta_uniform, 0)
+                    if prior.lints_x is not None and prior.lints_reward is not None:
+                        a_m, b_v = lints_current(prior.arm_key, prior.model)
+                        x_p = np.asarray(prior.lints_x, dtype=np.float64)
+                        lints_proposed[(prior.arm_key, prior.model)] = (
+                            a_m - np.outer(x_p, x_p), b_v - prior.lints_reward * x_p)
+                    self._store.mark_superseded(prior.decision_id, prior.signal_kind, prior.revision, conn)
+
+                # R4 change-point (config-gated OFF): Page-Hinkley on the RAW reward stream,
+                # one-sided downward. Detection resets the ARM to the prior for a fast re-learn.
+                # The detector is advanced on a COPY and installed after the commit.
+                alpha0, beta0, pulls0 = current(key, arm)
+                if self._changepoint_for(key):
+                    detector = copy.deepcopy(self._detectors.get((key, arm))
+                                             or PageHinkley(self._ph_delta, self._ph_lambda))
+                    fired = detector.observe(reward)
+                    if fired:
+                        alpha0, beta0 = 1.0, 1.0
+                        installed = PageHinkley(self._ph_delta, self._ph_lambda)
+                        after_commit.append(lambda: self._detectors.__setitem__((key, arm), installed))
+                        after_commit.append(lambda: setattr(self, "_change_points", self._change_points + 1))
+                        logger.warning(
+                            "CHANGE-POINT detected: key=%s arm=%s — posterior RESET to the prior "
+                            "(a provider may have changed; Page-Hinkley downward shift)", key, arm)
+                    else:
+                        advanced = detector
+                        after_commit.append(lambda: self._detectors.__setitem__((key, arm), advanced))
+
+                b, w = ThompsonSampler.propose(reward, weight, rng)
+                proposed[(key, arm)] = ThompsonSampler.project(
+                    alpha0, beta0, pulls0, b, w, sampler._gamma, sampler._cap)
+                delta_uniform = 1 if provenance == "uniform_prior" else 0
+                uniform[(key, arm)] = uniform.get(
+                    (key, arm), self._uniform_pulls.get((key, arm), 0)) + delta_uniform
+
+                # R5: LinTS state learns from the same reward when the context is buildable.
+                # (Delta documented in §R5: the learner trains on provider-reported prompt tokens,
+                # the gateway samples with its decision-time estimate — both normalised+clamped.)
+                lints_x: list[float] | None = None
+                if log_prompt_length is not None:
+                    x = build_feature_vector({"log_prompt_length": log_prompt_length}, task_type)
+                    a_m, b_v = lints_current(key, arm)
+                    lints_proposed[(key, arm)] = (a_m + np.outer(x, x), b_v + reward * x)
+                    lints_x = [float(v) for v in x]
+
+                new_version = self._version + 1
+                for (k, a), (alpha, beta, pulls) in proposed.items():
+                    self._store.save_arm(k, a, alpha, beta, pulls, uniform.get((k, a), 0),
+                                         self._original_seed_strength.get((k, a), 0.0), conn=conn)
+                for (k, a), (a_m, b_v) in lints_proposed.items():
+                    self._store.save_lints_arm(k, a, a_m, b_v, conn=conn)
+                self._store.insert_event(RewardEventRow(
+                    decision_id, signal_kind, revision, event_hash, key, arm,
+                    b, w - b, 1, delta_uniform, lints_x, reward if lints_x is not None else None,
+                    new_version, applied=True), conn)
+                self._store.set_meta(VERSION_META_KEY, str(new_version), conn=conn)
+
+            # COMMITTED. Only now does memory move, and it moves to exactly what is durable.
+            for install in after_commit:
+                install()
+            for (k, a), (alpha, beta, pulls) in proposed.items():
+                target = self._samplers.get(k)
+                if target is None:
+                    target = self._samplers.setdefault(k, self._new_sampler(k))
+                target.set_state(a, alpha, beta, pulls)
+            for (k, a), n in uniform.items():
+                self._uniform_pulls[(k, a)] = n
+            for (k, a), (a_m, b_v) in lints_proposed.items():
+                lints = self._lints.setdefault(k, LinTSSampler())
+                lints._ensure_arm(a)
+                lints._A[a] = a_m
+                lints._b[a] = b_v
+            self._version = new_version
+            return {"accepted": True, "applied": True, "version": new_version}
 
     #: R7: the RULED shipped default for how many live observations an offline prior is WORTH.
     #: See seed() for the four reasons. The per-process value is BANDIT_SEED_STRENGTH.
@@ -243,6 +402,8 @@ class ThompsonRegistry:
         It is deliberately not a boot-time behaviour. A gateway that silently pre-loads beliefs
         from a file on startup is a gateway whose routing cannot be explained: the operator did
         not choose it, cannot see when it happened, and cannot tell it from learning.
+
+        Like ``update``, the whole seed commits in one transaction before memory moves.
         """
         n = self._seed_strength if strength is None else float(strength)
         if n <= 0:
@@ -250,18 +411,17 @@ class ThompsonRegistry:
 
         seeded: list[dict[str, object]] = []
         refused: list[dict[str, object]] = []
+        proposed: dict[tuple[str, str], tuple[float, float, int]] = {}
         with self._lock:
             for key, arms in keys.items():
                 sampler = self._samplers.get(key)
-                if sampler is None:
-                    sampler = self._samplers.setdefault(key, self._new_sampler(key))
                 for arm, prior_mean in arms.items():
                     if not 0.0 <= prior_mean <= 1.0:
                         refused.append({"key": key, "arm": arm,
                                         "reason": f"prior_mean {prior_mean} is outside [0,1]"})
                         continue
-                    sampler._ensure_arm(arm)
-                    evidence = sampler._alpha[arm] + sampler._beta[arm] - 2.0
+                    alpha0, beta0, pulls0 = sampler.state(arm) if sampler is not None else (1.0, 1.0, 0)
+                    evidence = alpha0 + beta0 - 2.0
                     if evidence > 1e-9 and not force:
                         refused.append({
                             "key": key, "arm": arm,
@@ -269,21 +429,27 @@ class ThompsonRegistry:
                                       "seeding would overwrite learned belief (pass force=true "
                                       "only if that is what you mean)"})
                         continue
-                    sampler._alpha[arm] = 1.0 + n * prior_mean
-                    sampler._beta[arm] = 1.0 + n * (1.0 - prior_mean)
-                    self._seeded[(key, arm)] = n
-                    self._store.save_arm(key, arm, sampler._alpha[arm], sampler._beta[arm],
-                                         sampler._pulls[arm],
-                                         self._uniform_pulls.get((key, arm), 0), n)
+                    proposed[(key, arm)] = (1.0 + n * prior_mean, 1.0 + n * (1.0 - prior_mean), pulls0)
                     seeded.append({"key": key, "arm": arm, "prior_mean": prior_mean,
-                                   "alpha": sampler._alpha[arm], "beta": sampler._beta[arm]})
+                                   "alpha": proposed[(key, arm)][0], "beta": proposed[(key, arm)][1]})
+            new_version = self._version + 1 if seeded else self._version
             if seeded:
-                self._version += 1
+                with self._store.transaction() as conn:
+                    for (key, arm), (alpha, beta, pulls) in proposed.items():
+                        self._store.save_arm(key, arm, alpha, beta, pulls,
+                                             self._uniform_pulls.get((key, arm), 0), n, conn=conn)
+                    self._store.set_meta(VERSION_META_KEY, str(new_version), conn=conn)
+                for (key, arm), (alpha, beta, pulls) in proposed.items():
+                    target = self._samplers.get(key)
+                    if target is None:
+                        target = self._samplers.setdefault(key, self._new_sampler(key))
+                    target.set_state(arm, alpha, beta, pulls)
+                    self._original_seed_strength[(key, arm)] = n
+                self._version = new_version
         logger.info(
             "SEEDED %d arm(s) across %d key(s) at strength %.1f from source=%r; %d refused. "
-            "This is an offline prior, not evidence: it is recorded per arm as seeded_pulls and "
-            "published as 'seeded' so any surface can say which part of a belief is measured "
-            "traffic.",
+            "This is an offline prior, not evidence: it is recorded per arm and published as "
+            "'original_seed_strength' so any surface can say what an arm was seeded with.",
             len(seeded), len({s["key"] for s in seeded}), n, source, len(refused),
         )
         return {"strength": n, "source": source, "seeded": seeded, "refused": refused,
@@ -296,9 +462,9 @@ class ThompsonRegistry:
                 key: {
                     "arms": {
                         arm: {"alpha": sampler._alpha[arm], "beta": sampler._beta[arm],
-                              # R7: the offline share of this belief. Additive on the wire - an
-                              # older gateway ignores it, exactly as it ignores change_points.
-                              "seeded": self._seeded.get((key, arm), 0.0)}
+                              # R8: what the arm was seeded with originally, not a share of the
+                              # current belief. Additive on the wire.
+                              "original_seed_strength": self._original_seed_strength.get((key, arm), 0.0)}
                         for arm in sampler._alpha
                     }
                 }

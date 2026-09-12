@@ -33,8 +33,29 @@ public record PolicyRewardRequest(
         // one-hots the task type: a tag inside either half would silently break both. Empty (or
         // absent, for an older gateway) means the default additive shape, and the learner then
         // composes exactly the key it always did.
-        @JsonProperty("reward_composition") String rewardComposition
+        @JsonProperty("reward_composition") String rewardComposition,
+        // THE EVENT'S IDENTITY, with decision_id (ruling R6, September 2026 review): a completion
+        // observation, a failure and an explicit rating legitimately share a decision id, and
+        // signal_kind is what keeps the learner from reading the second as a duplicate of the
+        // first. A retry re-sends this object unchanged, which the learner answers with the
+        // original acknowledgement and applies nothing; a rating re-submitted later carries a
+        // higher revision and REPLACES its predecessor's contribution rather than counting again.
+        @JsonProperty("signal_kind") String signalKind,
+        @JsonProperty("revision") long revision
 ) {
+    public static final String SIGNAL_COMPLETION = "completion";
+    public static final String SIGNAL_FAILURE = "failure";
+    public static final String SIGNAL_FEEDBACK = "feedback";
+
+    /** Pre-R6 shape (no event identity beyond the decision id): a completion, revision 0. */
+    public PolicyRewardRequest(String decisionId, double reward, long latencyMs, double costUsd,
+                               Double qualityScore, String tenant, String taskType, String arm,
+                               String decisionProvenance, double weight, Double logPromptLength,
+                               String rewardComposition) {
+        this(decisionId, reward, latencyMs, costUsd, qualityScore, tenant, taskType, arm,
+                decisionProvenance, weight, logPromptLength, rewardComposition, SIGNAL_COMPLETION, 0L);
+    }
+
     /** Pre-R5 shape (no LinTS context). */
     public PolicyRewardRequest(String decisionId, double reward, long latencyMs, double costUsd,
                                Double qualityScore, String tenant, String taskType, String arm,

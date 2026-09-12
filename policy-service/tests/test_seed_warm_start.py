@@ -55,7 +55,7 @@ def test_the_prior_is_exactly_n_pseudo_observations_at_the_stated_mean(tmp_path)
     arm = r.parameters_doc()["keys"]["t:mmlu"]["arms"]["grok"]
     assert arm["alpha"] == pytest.approx(1 + 10 * 0.9)
     assert arm["beta"] == pytest.approx(1 + 10 * 0.1)
-    assert arm["seeded"] == 10.0
+    assert arm["original_seed_strength"] == 10.0
     assert mean(r, "t:mmlu", "grok") == pytest.approx(10 / 12)
 
 
@@ -178,23 +178,25 @@ def test_a_non_positive_strength_is_refused(tmp_path) -> None:
         r.seed({"t:chat": {"a": 0.5}}, strength=0, source="test")
 
 
-# ── the offline share stays visible ───────────────────────────────────────────
+# ── the original seed strength stays visible ─────────────────────────────────
 
 def test_the_seeded_share_is_recorded_published_and_survives_a_restart(tmp_path) -> None:
-    """A belief you cannot decompose is a belief an operator cannot argue with. The offline share
-    is stored per arm, published in the parameters document, and reloaded on restart - so a
-    surface can always say which part of alpha+beta is measured traffic."""
+    """A belief you cannot decompose is a belief an operator cannot argue with. The strength an
+    arm was seeded with is stored per arm, published in the parameters document as
+    original_seed_strength, and reloaded on restart. It is what the operator seeded, not a share
+    of the current belief (R8, September 2026 review): under the R4 discount alpha+beta shrinks
+    while this number stays; test_review_f11_seed_strength pins that case under gamma 0.5."""
     db = str(tmp_path / "t.db")
     r = ThompsonRegistry(BanditStore(db))
     r.seed({"t:chat": {"a": 0.9}}, strength=10, source="bakeoff-2026-08-24")
     observe(r, "t", "chat", "a", rate=1.0, n=4)
 
     arm = r.parameters_doc()["keys"]["t:chat"]["arms"]["a"]
-    assert arm["seeded"] == 10.0
+    assert arm["original_seed_strength"] == 10.0
     assert arm["alpha"] + arm["beta"] - 2 == pytest.approx(14.0)   # 10 prior + 4 live
 
     reloaded = ThompsonRegistry(BanditStore(db))
-    assert reloaded.parameters_doc()["keys"]["t:chat"]["arms"]["a"]["seeded"] == 10.0
+    assert reloaded.parameters_doc()["keys"]["t:chat"]["arms"]["a"]["original_seed_strength"] == 10.0
 
 
 def test_seeding_bumps_the_version_so_the_gateway_picks_it_up(tmp_path) -> None:
@@ -230,7 +232,7 @@ def test_the_seed_endpoint_is_an_explicit_operation(tmp_path, monkeypatch) -> No
         assert body["strength"] == 10.0
 
         published = client.get("/policy/parameters").json()["keys"]["t:mmlu"]["arms"]
-        assert published["grok:grok-4.3"]["seeded"] == 10.0
+        assert published["grok:grok-4.3"]["original_seed_strength"] == 10.0
         grok = published["grok:grok-4.3"]
         deepseek = published["deepseek:deepseek-chat"]
         assert (grok["alpha"] / (grok["alpha"] + grok["beta"])

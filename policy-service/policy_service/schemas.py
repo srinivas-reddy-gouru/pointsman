@@ -1,6 +1,23 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+#: The longest identifier the learner keys on. Tenants, task types, arms and composition tags
+#: become SQLite keys and log lines; nothing legitimate is anywhere near this.
+IDENTIFIER_MAX = 256
+
+
+def _identifier(value: str | None, name: str) -> str | None:
+    """An identifier is one non-empty token: no whitespace, no control characters, bounded."""
+    if value is None:
+        return None
+    if not value or len(value) > IDENTIFIER_MAX:
+        raise ValueError(f"{name} must be 1 to {IDENTIFIER_MAX} characters")
+    if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+        raise ValueError(f"{name} must not contain whitespace or control characters")
+    return value
 
 
 class DecideRequest(BaseModel):
@@ -21,11 +38,26 @@ class DecideResponse(BaseModel):
 
 
 class RewardRequest(BaseModel):
+    """One reward EVENT. Its identity is ``decision_id`` + ``signal_kind`` + ``revision`` (ruling R6,
+    September 2026 review): a completion observation, a failure and an explicit rating legitimately
+    share a decision id, and ``signal_kind`` keeps them distinct; a re-submitted rating is a new
+    ``revision`` that REPLACES its predecessor's contribution rather than counting again. The same
+    identity posted twice with the same payload is a duplicate and returns the original
+    acknowledgement; the same identity with a different payload is a conflict (409).
+
+    Every field is bounded here, at the boundary, so the store and the log lines never see an
+    unbounded or non-finite value (F10's second half).
+    """
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
     decision_id: str
+    signal_kind: Literal["completion", "failure", "feedback"] = "completion"
+    revision: int = Field(default=0, ge=0)
     reward: float = Field(ge=0.0, le=1.0)
-    latency_ms: int
-    cost_usd: float
-    quality_score: float | None = None  # thumbs-up/down or LLM-as-judge; None = default 0.5
+    latency_ms: int = Field(ge=0)
+    cost_usd: float = Field(ge=0.0)
+    quality_score: float | None = Field(default=None, ge=0.0, le=1.0)  # thumbs-up/down or LLM-as-judge
     # WP3 1b — SELF-DESCRIBING rewards (gateway samples in-process, decision_id is
     # gateway-minted): all three present → the Thompson posterior for (tenant, task_type)
     # updates arm directly, no _pending lookup. Absent → legacy LinUCB /decide correlation.
@@ -44,7 +76,7 @@ class RewardRequest(BaseModel):
     weight: float = Field(default=1.0, ge=0.0, le=100.0)
     # R5: raw ln(prompt tokens) so the learner can build the LinTS feature vector for this
     # reward (normalised learner-side; absent → LinTS state simply doesn't update).
-    log_prompt_length: float | None = None
+    log_prompt_length: float | None = Field(default=None, ge=0.0, le=64.0)
     # The reward COMPOSITION this scalar was computed under. It is the THIRD part of the
     # posterior key, not metadata: a Beta posterior is a belief about one reward definition, and
     # blending two definitions into one distribution is worse than either. Absent or empty is the
@@ -56,15 +88,57 @@ class RewardRequest(BaseModel):
     # the LinTS feature vector, so a tag inside either would silently corrupt both.
     reward_composition: str | None = None
 
+    @field_validator("decision_id", "tenant", "task_type", "arm", "decision_provenance")
+    @classmethod
+    def _bounded_identifier(cls, value: str | None, info: object) -> str | None:
+        name = getattr(info, "field_name", "identifier")
+        return _identifier(value, name)
+
+    @field_validator("reward_composition")
+    @classmethod
+    def _empty_composition_is_the_default(cls, value: str | None) -> str | None:
+        # The gateway sends "" for the default additive composition (RewardComposition.wireTag),
+        # and the docstring above promises "absent or empty is the default": an empty string is
+        # None here, never a refused identifier. (The first cut of this validator refused it and
+        # would have answered every ordinary reward 422; caught in review before it shipped.)
+        if value is None or value == "":
+            return None
+        return _identifier(value, "reward_composition")
+
+    def payload_hash_material(self) -> dict[str, object]:
+        """The fields that make two posts of one identity the SAME event: exactly what the
+        registry's update reads, in the same shape the registry hashes when it is called without
+        a request (``ThompsonRegistry.update``), so one event hashes identically on both paths.
+        Delivery facts (latency, cost, the raw quality score) are not in the update and not here."""
+        return {
+            "reward": self.reward, "weight": self.weight, "arm": self.arm, "tenant": self.tenant,
+            "task_type": self.task_type, "reward_composition": self.reward_composition or "",
+            "decision_provenance": self.decision_provenance,
+            "log_prompt_length": None if self.log_prompt_length is None
+            else round(self.log_prompt_length, 9),
+        }
+
+
+class RewardAck(BaseModel):
+    """What /policy/reward answers, and what a duplicate of the same event answers AGAIN."""
+    accepted: bool = True
+    #: Whether this EVENT ever moved the state. A duplicate post repeats the original
+    #: acknowledgement verbatim, so this stays True for a retry of an applied event; it is False
+    #: only for an event that was superseded by a later revision before it arrived.
+    applied: bool
+    #: The registry version after this event was first applied; a duplicate repeats it.
+    version: int
+
 
 class ArmPosterior(BaseModel):
     alpha: float
     beta: float
-    # R7: how much of alpha+beta is an OFFLINE prior rather than observed traffic. Additive on
-    # the wire (an older gateway ignores it, exactly as it ignores change_points below), and it
-    # exists so a belief can be DECOMPOSED on a surface: "10 observations of a bake-off and 4 of
-    # your traffic" is an explanation, "alpha=8.2 beta=6.8" is not.
-    seeded: float = 0.0
+    # R7 / R8: the strength the operator seeded this arm with ORIGINALLY, in pseudo-observations.
+    # Renamed from ``seeded`` (September 2026 review, F11): the old name was read as a share of
+    # the CURRENT belief, which it never was - the R4 discount and cap shrink alpha+beta while
+    # this number stays what it was on the day of the seed. It is provenance, not evidence.
+    # Additive on the wire (an older gateway ignores it, exactly as it ignores change_points).
+    original_seed_strength: float = 0.0
 
 
 class KeyPosteriors(BaseModel):

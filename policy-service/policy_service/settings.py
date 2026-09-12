@@ -7,7 +7,14 @@ described. ``pydantic-settings`` was already a declared dependency; it had simpl
 adopted.
 
 Every default is exactly the literal it replaced. A value outside its range refuses the boot
-with the field named, rather than being floored or applied as nonsense.
+with the field named, rather than being floored or applied as nonsense. That includes the
+per-tenant map: until the September 2026 review (F10) ``BANDIT_TENANT_CONFIG`` was parsed as
+JSON and its values cast at first use, so ``{"gamma": -1, "cap": 0, "changepoint": "false"}``
+reached the registry as gamma -1.0, cap 0.0 and changepoint True (a non-empty string is
+truthy). The map is now parsed into :class:`TenantBanditSettings` at construction, under the
+same bounds as the globals, and an invalid override refuses the boot naming the tenant and the
+field. Unparseable JSON refuses too, because a config that was silently dropped whole is the
+same defect class as a value silently cast.
 
 Two things are deliberately not knobs here: the worker count is read (``WEB_CONCURRENCY``) only
 so the service can REFUSE more than one worker (invariant 7), and the LinTS width the live path
@@ -21,12 +28,36 @@ import json
 import logging
 from typing import Any
 
-from pydantic import Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    StrictBool,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_DB_PATH = "bandit_state.db"
+
+
+class TenantBanditSettings(BaseModel):
+    """One tenant's overrides of the R4 knobs, bounded exactly as the globals are.
+
+    ``changepoint`` is a STRICT boolean: a JSON ``true``/``false``, never a string, because the
+    string ``"false"`` is truthy and was accepted as an enabled detector. An unknown key is
+    refused rather than ignored, so a typo cannot read as "no override".
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    gamma: float | None = Field(default=None, gt=0.0, le=1.0, allow_inf_nan=False)
+    cap: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
+    changepoint: StrictBool | None = None
 
 
 class LearnerSettings(BaseSettings):
@@ -51,7 +82,8 @@ class LearnerSettings(BaseSettings):
     bandit_seed_strength: float = Field(default=10.0, gt=0.0)
 
     #: Per-tenant overrides of gamma, cap and changepoint as a JSON map - the one map that CAN
-    #: be set from the environment, because the learner parses it itself.
+    #: be set from the environment, because the learner parses it itself. Parsed and bounded at
+    #: construction (see the module docstring); the typed result is ``tenant_settings()``.
     bandit_tenant_config: str = ""
 
     #: DORMANT: govern only the retired /policy/decide path (LinUCB). They reach the process
@@ -62,6 +94,8 @@ class LearnerSettings(BaseSettings):
     #: Not a knob. Read so the service can refuse more than one worker.
     web_concurrency: int = Field(default=1, ge=1)
 
+    _tenant_settings: dict[str, TenantBanditSettings] = PrivateAttr(default_factory=dict)
+
     @field_validator("bandit_db_path", mode="before")
     @classmethod
     def _empty_path_is_the_default(cls, value: Any) -> Any:
@@ -71,17 +105,18 @@ class LearnerSettings(BaseSettings):
             return DEFAULT_DB_PATH
         return value
 
+    @model_validator(mode="after")
+    def _parse_tenant_config(self) -> LearnerSettings:
+        self._tenant_settings = _parse_tenant_config(self.bandit_tenant_config)
+        return self
+
+    def tenant_settings(self) -> dict[str, TenantBanditSettings]:
+        """The typed per-tenant overrides, validated at construction."""
+        return dict(self._tenant_settings)
+
     def tenant_overrides(self) -> dict[str, dict[str, Any]]:
-        """The parsed per-tenant map; invalid JSON is ignored with a warning, never half-applied."""
-        raw = self.bandit_tenant_config
-        if not raw.strip():
-            return {}
-        try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError:
-            logger.warning("BANDIT_TENANT_CONFIG is not valid JSON - ignoring per-tenant overrides")
-            return {}
-        return parsed if isinstance(parsed, dict) else {}
+        """The per-tenant map as plain values (only the keys a tenant actually set)."""
+        return {tenant: s.model_dump(exclude_none=True) for tenant, s in self._tenant_settings.items()}
 
     def describe(self) -> str:
         """One line for the startup log, so arrival can be read back from the process."""
@@ -89,7 +124,32 @@ class LearnerSettings(BaseSettings):
             f"gamma={self.bandit_decay_gamma} cap={self.bandit_posterior_cap} "
             f"changepoint={'on' if self.bandit_changepoint_enabled else 'off'} "
             f"delta={self.bandit_changepoint_delta} lambda={self.bandit_changepoint_lambda} "
-            f"seed_strength={self.bandit_seed_strength} tenants={len(self.tenant_overrides())} "
+            f"seed_strength={self.bandit_seed_strength} tenants={len(self._tenant_settings)} "
             f"db={self.bandit_db_path} "
             f"(dormant: linucb_alpha={self.linucb_alpha} pending_ttl={self.bandit_pending_ttl_secs})"
         )
+
+
+def _parse_tenant_config(raw: str) -> dict[str, TenantBanditSettings]:
+    """Parse BANDIT_TENANT_CONFIG or refuse, naming the tenant and the field that is wrong."""
+    if not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"BANDIT_TENANT_CONFIG is not valid JSON: {e.msg} at position {e.pos}") from e
+    if not isinstance(parsed, dict):
+        raise ValueError("BANDIT_TENANT_CONFIG must be a JSON object mapping tenant to overrides")
+    result: dict[str, TenantBanditSettings] = {}
+    for tenant, overrides in parsed.items():
+        if not isinstance(overrides, dict):
+            raise ValueError(
+                f"BANDIT_TENANT_CONFIG: tenant {tenant!r}: overrides must be a JSON object")
+        try:
+            result[str(tenant)] = TenantBanditSettings.model_validate(overrides)
+        except ValidationError as e:
+            problems = "; ".join(
+                f"{'.'.join(str(p) for p in err['loc']) or '(root)'}: {err['msg']}"
+                for err in e.errors())
+            raise ValueError(f"BANDIT_TENANT_CONFIG: tenant {tenant!r}: {problems}") from e
+    return result

@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 
 from .bandits.registry import BanditRegistry
-from .bandits.thompson_registry import ThompsonRegistry
+from .bandits.thompson_registry import EventConflict, ThompsonRegistry, payload_hash
 from .context import ContextDepsMissing
 from .context import process as process_context
 from .schemas import (
@@ -20,6 +20,7 @@ from .schemas import (
     DecideResponse,
     HealthResponse,
     ParametersResponse,
+    RewardAck,
     RewardRequest,
     SeedRequest,
     SeedResponse,
@@ -131,8 +132,14 @@ async def decide(req: DecideRequest) -> DecideResponse:
     return response
 
 
+# THE LEARNER'S ENDPOINTS ARE PLAIN `def` (September 2026 review, F09), so FastAPI runs them in
+# its threadpool: `update` holds the registry lock across the SQLite transaction and
+# `parameters_doc` holds it while publish_state inverts and factorises a matrix per LinTS arm.
+# As `async def` both ran on the event loop, and a 250 ms store stall held health, rewards and
+# parameter polling together (a 10 ms timer fired at 255 ms). /context/process had the comment
+# and the shape already; these two now match it.
 @app.get("/policy/parameters", response_model=ParametersResponse)
-async def parameters() -> ParametersResponse:
+def parameters() -> ParametersResponse:
     """WP3 1b: the gateway polls this and samples IN-PROCESS — /policy/decide is no longer
     on the gateway's hot path. This service is the background learner publishing its state."""
     if thompson_registry is None:
@@ -141,7 +148,7 @@ async def parameters() -> ParametersResponse:
 
 
 @app.post("/policy/seed", response_model=SeedResponse)
-async def seed(req: SeedRequest) -> SeedResponse:
+def seed(req: SeedRequest) -> SeedResponse:
     """R7 warm start: replace Beta(1,1) cold-start priors with offline measurements.
 
     Deliberately an ENDPOINT and not a startup step. An operator decides to seed, with what data,
@@ -163,23 +170,36 @@ async def seed(req: SeedRequest) -> SeedResponse:
 
 
 @app.post("/policy/reward", status_code=202)
-async def reward(req: RewardRequest) -> dict[str, bool]:
+def reward(req: RewardRequest) -> dict[str, object]:
     # WP3 1b self-describing path: the gateway decided in-process and names the arm that
     # actually served — attribution is structural, no _pending correlation to go stale.
     if req.tenant is not None and req.task_type is not None and req.arm is not None:
         if thompson_registry is None:
             raise HTTPException(status_code=503, detail="Thompson registry not initialized")
-        thompson_registry.update(req.tenant, req.task_type, req.arm, req.reward,
-                                 provenance=req.decision_provenance,
-                                 log_prompt_length=req.log_prompt_length,
-                                 weight=req.weight,
-                                 composition=req.reward_composition)
+        # R6: the event's identity is decision_id + signal_kind + revision; the payload hash is
+        # what tells a retry (same event, answered again) from a conflict (same identity, other
+        # payload, refused). The gateway's bounded retry re-sends the identical request object,
+        # which is exactly the duplicate case.
+        try:
+            ack = thompson_registry.update(
+                req.tenant, req.task_type, req.arm, req.reward,
+                provenance=req.decision_provenance,
+                log_prompt_length=req.log_prompt_length,
+                weight=req.weight,
+                composition=req.reward_composition,
+                decision_id=req.decision_id,
+                signal_kind=req.signal_kind,
+                revision=req.revision,
+                event_hash=payload_hash(req.payload_hash_material()),
+            )
+        except EventConflict as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
         logger.debug(
-            "reward(self-describing): key=%s:%s composition=%s arm=%s reward=%.3f",
+            "reward(self-describing): key=%s:%s composition=%s arm=%s reward=%.3f event=%s/%s/%d applied=%s",
             req.tenant, req.task_type, req.reward_composition or "additive",
-            req.arm, req.reward,
+            req.arm, req.reward, req.decision_id, req.signal_kind, req.revision, ack["applied"],
         )
-        return {"accepted": True}
+        return RewardAck.model_validate(ack).model_dump()
 
     if bandit_registry is None:
         raise HTTPException(status_code=503, detail="Bandit registry not initialized")

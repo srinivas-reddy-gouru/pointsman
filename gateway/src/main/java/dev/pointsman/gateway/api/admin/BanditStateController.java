@@ -140,10 +140,10 @@ public class BanditStateController {
 
         List<ArmBelief> beliefs = arms.entrySet().stream()
                 .map(e -> {
-                    double seeded = params.seededFor(samplingKey, e.getKey());
+                    double originalSeed = params.originalSeedStrengthFor(samplingKey, e.getKey());
                     double evidence = e.getValue().alpha() + e.getValue().beta() - 2.0;
                     return new ArmBelief(e.getKey(), e.getValue().alpha(), e.getValue().beta(),
-                            mean(e.getValue()), seeded, Math.max(0.0, evidence - seeded));
+                            mean(e.getValue()), originalSeed, Math.max(0.0, evidence - originalSeed));
                 })
                 .sorted(Comparator.comparingDouble(ArmBelief::mean).reversed())
                 .toList();
@@ -176,15 +176,23 @@ public class BanditStateController {
      *
      * <p><b>And since R7 some of it may not be traffic at all.</b> A warm-started arm carries an
      * OFFLINE PRIOR - a bake-off measurement worth N pseudo-observations - inside the same
-     * alpha+beta. That is why {@code seeded_observations} and {@code live_observations} are here:
-     * without them an operator cannot tell "this arm is favoured because we watched it work"
-     * from "this arm is favoured because someone seeded it", and those are different facts that
-     * warrant different actions. {@code live_observations} is a FLOOR rather than an exact count,
-     * for the same reason the paragraph above gives - a weighted late signal counts as several -
-     * so read it as "at least this much of this belief is your traffic".
+     * alpha+beta. {@code seeded_observations} is the strength the operator seeded the arm with
+     * ORIGINALLY (the learner publishes it as {@code original_seed_strength} since R8, the
+     * September 2026 review): it is provenance, not a share of the current belief, because the
+     * learner's discount and cap shrink alpha+beta while this number stays what it was on the
+     * day of the seed. It is here so an operator can tell "this arm is favoured because we
+     * watched it work" from "this arm is favoured because someone seeded it", which are
+     * different facts that warrant different actions. {@code live_observations} is
+     * alpha+beta-2 minus that original strength, floored at zero: a FLOOR on the live share, for
+     * two reasons - a weighted late signal counts as several observations, and whatever remains
+     * of the original prior after decay can only be smaller than the original - so read it as
+     * "at least this much of this belief is your traffic".
+     *
+     * <p>The wire name {@code seeded_observations} is kept: the dashboard reads it, and the
+     * dashboard is owned elsewhere. What the number MEANS is stated above and in the learner.
      */
     public record ArmBelief(String arm, double alpha, double beta, double mean,
-                           @JsonProperty("seeded_observations") double seededObservations,
+                           @JsonProperty("seeded_observations") double originalSeedStrength,
                            @JsonProperty("live_observations") double liveObservations) { }
 
     /**

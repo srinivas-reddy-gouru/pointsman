@@ -1,7 +1,7 @@
 """Bernoulli Thompson Sampling with Beta(α, β) posteriors per arm."""
 from __future__ import annotations
 
-from numpy.random import default_rng
+from numpy.random import Generator, default_rng
 
 
 class ThompsonSampler:
@@ -99,21 +99,66 @@ class ThompsonSampler:
         per-decision state in this service, which is exactly what the self-describing design
         removed and what the single-worker invariant exists around.
         """
-        self._ensure_arm(arm)
+        b, w = self.propose(reward, weight, self._rng)
+        self.apply(arm, b, w)
+
+    @staticmethod
+    def propose(reward: float, weight: float, rng: Generator) -> tuple[float, float]:
+        """The binarised delta (b successes out of w) this event would contribute, drawn from
+        ``rng`` and NOT applied. Split out (September 2026 review, F04) so the registry can draw
+        deterministically from the event identity, commit, and only then mutate: a replay of a
+        failed attempt is then the same draw, not a new coin flip."""
         whole, frac = divmod(max(weight, 0.0), 1.0)
-        b = sum(1.0 if self._rng.random() < reward else 0.0 for _ in range(int(whole)))
+        b = sum(1.0 if rng.random() < reward else 0.0 for _ in range(int(whole)))
         if frac > 0.0:
-            b += frac * (1.0 if self._rng.random() < reward else 0.0)
-        w = whole + frac
-        self._alpha[arm] = self._gamma * self._alpha[arm] + b
-        self._beta[arm] = self._gamma * self._beta[arm] + (w - b)
-        if self._cap is not None:
-            total = self._alpha[arm] + self._beta[arm]
-            if total > self._cap:
-                scale = self._cap / total
-                self._alpha[arm] *= scale
-                self._beta[arm] *= scale
-        self._pulls[arm] += 1
+            b += frac * (1.0 if rng.random() < reward else 0.0)
+        return b, whole + frac
+
+    @staticmethod
+    def project(alpha0: float, beta0: float, pulls0: int, b: float, w: float,
+                gamma: float, cap: float | None) -> tuple[float, float, int]:
+        """The R1.1 + R4 update rule as a pure function of the starting state: (alpha, beta,
+        pulls) AFTER applying (b, w). ``apply`` is this on the live dicts; the registry uses it on
+        proposed values so a reversal and an application can chain before anything is committed."""
+        alpha = gamma * alpha0 + b
+        beta = gamma * beta0 + (w - b)
+        if cap is not None:
+            total = alpha + beta
+            if total > cap:
+                scale = cap / total
+                alpha *= scale
+                beta *= scale
+        return alpha, beta, pulls0 + 1
+
+    #: The smallest alpha or beta a reversal may leave. A reversal under decay is approximate (the
+    #: contribution being removed has itself been discounted since it was applied), so the floor
+    #: keeps the posterior a valid Beta rather than trusting the arithmetic to.
+    REVERSAL_FLOOR = 1e-3
+
+    @staticmethod
+    def reverse(alpha0: float, beta0: float, pulls0: int, b: float, w: float) -> tuple[float, float, int]:
+        """(alpha, beta, pulls) after REMOVING a previously applied (b, w) - R6's revision
+        replacement. Exact under gamma 1 and no cap; approximate otherwise, and floored."""
+        alpha = max(alpha0 - b, ThompsonSampler.REVERSAL_FLOOR)
+        beta = max(beta0 - (w - b), ThompsonSampler.REVERSAL_FLOOR)
+        return alpha, beta, max(pulls0 - 1, 0)
+
+    def state(self, arm: str) -> tuple[float, float, int]:
+        """(alpha, beta, pulls) for ``arm``, the prior if the arm is unknown; never creates it."""
+        return self._alpha.get(arm, 1.0), self._beta.get(arm, 1.0), self._pulls.get(arm, 0)
+
+    def apply(self, arm: str, b: float, w: float) -> None:
+        """Apply a proposed delta: the R1.1 + R4 update rule, exactly as ``update`` always did."""
+        self._ensure_arm(arm)
+        alpha0, beta0, pulls0 = self.state(arm)
+        self._alpha[arm], self._beta[arm], self._pulls[arm] = self.project(
+            alpha0, beta0, pulls0, b, w, self._gamma, self._cap)
+
+    def set_state(self, arm: str, alpha: float, beta: float, pulls: int) -> None:
+        """Install committed values (the registry mutates memory only after the store committed)."""
+        self._alpha[arm] = alpha
+        self._beta[arm] = beta
+        self._pulls[arm] = pulls
 
     def posterior_means(self) -> dict[str, float]:
         return {arm: self._alpha[arm] / (self._alpha[arm] + self._beta[arm]) for arm in self._alpha}

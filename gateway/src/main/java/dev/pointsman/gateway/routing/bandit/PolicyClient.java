@@ -106,22 +106,22 @@ public class PolicyClient {
                 return Optional.empty();
             }
             Map<String, Map<String, ThompsonSampling.Beta>> keys = new HashMap<>();
-            // R7: the offline share rides ALONGSIDE the posterior, never inside it - the sampler
-            // draws from Beta(α,β) whatever produced them, and nothing on the sampling path
-            // branches on how much of the evidence was seeded.
-            Map<String, Map<String, Double>> seeded = new HashMap<>();
+            // R7: the original seed strength rides ALONGSIDE the posterior, never inside it - the
+            // sampler draws from Beta(α,β) whatever produced them, and nothing on the sampling
+            // path branches on how an arm was seeded.
+            Map<String, Map<String, Double>> originalSeedStrength = new HashMap<>();
             doc.keys().forEach((key, arms) -> {
                 Map<String, ThompsonSampling.Beta> byArm = new HashMap<>();
-                Map<String, Double> seededByArm = new HashMap<>();
+                Map<String, Double> strengthByArm = new HashMap<>();
                 arms.arms().forEach((arm, b) -> {
                     byArm.put(arm, new ThompsonSampling.Beta(b.alpha(), b.beta()));
-                    if (b.seeded() > 0) {
-                        seededByArm.put(arm, b.seeded());
+                    if (b.originalSeedStrength() > 0) {
+                        strengthByArm.put(arm, b.originalSeedStrength());
                     }
                 });
                 keys.put(key, Map.copyOf(byArm));
-                if (!seededByArm.isEmpty()) {
-                    seeded.put(key, Map.copyOf(seededByArm));
+                if (!strengthByArm.isEmpty()) {
+                    originalSeedStrength.put(key, Map.copyOf(strengthByArm));
                 }
             });
             Map<String, Map<String, LinTSSampling.Arm>> lints = new HashMap<>();
@@ -139,7 +139,7 @@ public class PolicyClient {
                 });
             }
             return Optional.of(new BanditParameters(doc.version(), Map.copyOf(keys),
-                    System.currentTimeMillis(), Map.copyOf(lints), Map.copyOf(seeded)));
+                    System.currentTimeMillis(), Map.copyOf(lints), Map.copyOf(originalSeedStrength)));
         } catch (Exception e) {
             log.debug("PolicyClient.fetchParameters failed (registry stays on last snapshot): {}",
                     e.getMessage());
@@ -152,10 +152,13 @@ public class PolicyClient {
                          @com.fasterxml.jackson.annotation.JsonProperty("lints_keys")
                          Map<String, LinTSKeyDto> lintsKeys) {
         record KeyArms(Map<String, BetaDto> arms) { }
-        // `seeded` is ADDITIVE and defaults to 0 when a learner does not publish it (Jackson
-        // leaves a missing primitive at 0, and unknown-property failure is off), so an older
-        // learner and a newer gateway keep working - the same posture as `change_points`.
-        record BetaDto(double alpha, double beta, double seeded) { }
+        // `original_seed_strength` (the learner's name since R8; it was `seeded` until the
+        // September 2026 review) is ADDITIVE and defaults to 0 when a learner does not publish
+        // it (Jackson leaves a missing primitive at 0, and unknown-property failure is off), so
+        // an older learner and a newer gateway keep working - the same posture as `change_points`.
+        record BetaDto(double alpha, double beta,
+                       @com.fasterxml.jackson.annotation.JsonProperty("original_seed_strength")
+                       double originalSeedStrength) { }
         record LinTSKeyDto(Map<String, LinTSArmDto> arms) { }
         record LinTSArmDto(java.util.List<Double> theta, java.util.List<java.util.List<Double>> chol) { }
     }

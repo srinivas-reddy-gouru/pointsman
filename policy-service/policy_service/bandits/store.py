@@ -3,10 +3,20 @@
 Thompson Sampling: stores scalar alpha, beta, pulls per arm (``arm_state``).
 LinTS:            stores A matrix (d x d) and b vector (d) as JSON per arm (``lints_state``).
 LinUCB:           same shape, for the dormant /policy/decide path (``linucb_state``).
-schema_meta:      key/value schema bookkeeping.
+reward_events:    every reward EVENT the registry applied, keyed by its identity
+                  (decision_id, signal_kind, revision), with the payload hash and the
+                  sufficient-statistic delta it contributed - the idempotency ledger (R6).
+schema_meta:      key/value schema bookkeeping, including the persisted version counter.
 
-``_init_db`` creates all four tables; they coexist so a rollback to Thompson is possible
-without data loss. (Until 2026-09-03 this header said two tables; the count is four.)
+``_init_db`` creates all five tables; they coexist so a rollback to Thompson is possible
+without data loss.
+
+ONE TRANSACTION. Until the September 2026 review (F04) every writer opened its own connection,
+so a reward that touched Thompson and LinTS was two transactions and a failure between them
+left the two disagreeing on disk, with memory already ahead of both. ``transaction()`` yields
+one connection under ``BEGIN IMMEDIATE``; every writer takes an optional ``conn`` and, given
+one, executes on it without committing. The registry commits the event row, both algorithms'
+state and the version counter together, and only then mutates memory.
 """
 from __future__ import annotations
 
@@ -14,18 +24,43 @@ import contextlib
 import json
 import logging
 import sqlite3
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
 logger = logging.getLogger(__name__)
 
+VERSION_META_KEY = "registry_version"
+
+
+@dataclass(frozen=True)
+class RewardEventRow:
+    """One applied (or superseded) reward event, as the ledger recorded it."""
+
+    decision_id: str
+    signal_kind: str
+    revision: int
+    payload_hash: str
+    arm_key: str
+    model: str
+    delta_alpha: float
+    delta_beta: float
+    delta_pulls: int
+    delta_uniform: int
+    lints_x: list[float] | None
+    lints_reward: float | None
+    ack_version: int
+    applied: bool
+
 
 class BanditStore:
-    """Thread-safe SQLite store.  Writes are infrequent - one or two per reward update
-    (``save_arm`` always; ``save_lints_arm`` too when the reward carries log_prompt_length,
-    see ``ThompsonRegistry.update``) and one ``save_arm`` per arm on a seed - so the
-    synchronous sqlite3 driver is fine for v0.1; upgrade to aiosqlite when needed."""
+    """Thread-safe SQLite store.  Writes are infrequent - one transaction per reward update
+    and one per seed - so the synchronous sqlite3 driver is fine for v0.1; upgrade to aiosqlite
+    when needed. The endpoints that call this run in FastAPI's threadpool (F09), never on the
+    event loop."""
 
     def __init__(self, db_path: str = "bandit_state.db") -> None:
         self._db_path = db_path
@@ -34,6 +69,21 @@ class BanditStore:
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self._db_path, check_same_thread=False)
 
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """One connection, one ``BEGIN IMMEDIATE`` ... ``COMMIT``; any exception rolls back."""
+        conn = sqlite3.connect(self._db_path, check_same_thread=False, isolation_level=None)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
+        finally:
+            conn.close()
+
     def _init_db(self) -> None:
         with self._connect() as conn:
             # WAL mode allows concurrent reads alongside the single writer, preventing
@@ -41,13 +91,14 @@ class BanditStore:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS arm_state (
-                    arm_key       TEXT NOT NULL,
-                    model         TEXT NOT NULL,
-                    alpha         REAL NOT NULL DEFAULT 1.0,
-                    beta          REAL NOT NULL DEFAULT 1.0,
-                    pulls         INTEGER NOT NULL DEFAULT 0,
-                    uniform_pulls INTEGER NOT NULL DEFAULT 0,
-                    updated_at    TEXT DEFAULT CURRENT_TIMESTAMP,
+                    arm_key                TEXT NOT NULL,
+                    model                  TEXT NOT NULL,
+                    alpha                  REAL NOT NULL DEFAULT 1.0,
+                    beta                   REAL NOT NULL DEFAULT 1.0,
+                    pulls                  INTEGER NOT NULL DEFAULT 0,
+                    uniform_pulls          INTEGER NOT NULL DEFAULT 0,
+                    original_seed_strength REAL NOT NULL DEFAULT 0,
+                    updated_at             TEXT DEFAULT CURRENT_TIMESTAMP,
                     PRIMARY KEY (arm_key, model)
                 )
             """)
@@ -55,13 +106,14 @@ class BanditStore:
             # the ALTER failing means the column is already there).
             with contextlib.suppress(sqlite3.OperationalError):
                 conn.execute("ALTER TABLE arm_state ADD COLUMN uniform_pulls INTEGER NOT NULL DEFAULT 0")
-            # R7 warm start: how much of this arm's alpha+beta came from an OFFLINE prior rather
-            # than from live traffic. Same additive shape as uniform_pulls above, and the same
-            # reason: the posterior update does not depend on it, but the ability to say later
-            # "this belief is N observations of a bake-off and M of your traffic" does, and a
-            # belief you cannot decompose is a belief an operator cannot argue with.
-            with contextlib.suppress(sqlite3.OperationalError):
-                conn.execute("ALTER TABLE arm_state ADD COLUMN seeded_pulls REAL NOT NULL DEFAULT 0")
+            # R7 warm start, renamed by R8 (September 2026 review, F11): the strength an arm was
+            # seeded with ORIGINALLY. A file from before the rename carries ``seeded_pulls``; one
+            # from before R7 carries neither. Same additive posture as uniform_pulls above.
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(arm_state)")}
+            if "seeded_pulls" in columns and "original_seed_strength" not in columns:
+                conn.execute("ALTER TABLE arm_state RENAME COLUMN seeded_pulls TO original_seed_strength")
+            elif "original_seed_strength" not in columns:
+                conn.execute("ALTER TABLE arm_state ADD COLUMN original_seed_strength REAL NOT NULL DEFAULT 0")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS lints_state (
                     arm_key    TEXT NOT NULL,
@@ -90,20 +142,42 @@ class BanditStore:
                     PRIMARY KEY (arm_key, model)
                 )
             """)
+            # R6: the event ledger. The identity is the primary key; the delta columns are what
+            # a later revision subtracts; ack_version is what a duplicate is answered with.
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS reward_events (
+                    decision_id   TEXT NOT NULL,
+                    signal_kind   TEXT NOT NULL,
+                    revision      INTEGER NOT NULL,
+                    payload_hash  TEXT NOT NULL,
+                    arm_key       TEXT NOT NULL,
+                    model         TEXT NOT NULL,
+                    delta_alpha   REAL NOT NULL DEFAULT 0,
+                    delta_beta    REAL NOT NULL DEFAULT 0,
+                    delta_pulls   INTEGER NOT NULL DEFAULT 0,
+                    delta_uniform INTEGER NOT NULL DEFAULT 0,
+                    lints_x       TEXT,
+                    lints_reward  REAL,
+                    ack_version   INTEGER NOT NULL,
+                    applied       INTEGER NOT NULL DEFAULT 1,
+                    applied_at    TEXT DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (decision_id, signal_kind, revision)
+                )
+            """)
         logger.info("BanditStore initialised at %s", self._db_path)
 
     # ── Thompson Sampling persistence ─────────────────────────────────────────
 
     def load_all(self) -> dict[str, dict[str, tuple[float, float, int, int, float]]]:
-        """Returns {arm_key: {model: (alpha, beta, pulls, uniform_pulls, seeded_pulls)}}."""
+        """Returns {arm_key: {model: (alpha, beta, pulls, uniform_pulls, original_seed_strength)}}."""
         result: dict[str, dict[str, tuple[float, float, int, int, float]]] = {}
         with self._connect() as conn:
-            for arm_key, model, alpha, beta, pulls, uniform_pulls, seeded_pulls in conn.execute(
-                "SELECT arm_key, model, alpha, beta, pulls, uniform_pulls, seeded_pulls"
+            for arm_key, model, alpha, beta, pulls, uniform_pulls, seed_strength in conn.execute(
+                "SELECT arm_key, model, alpha, beta, pulls, uniform_pulls, original_seed_strength"
                 " FROM arm_state ORDER BY arm_key, model"
             ):
                 result.setdefault(arm_key, {})[model] = (
-                    alpha, beta, int(pulls), int(uniform_pulls), float(seeded_pulls))
+                    alpha, beta, int(pulls), int(uniform_pulls), float(seed_strength))
         return result
 
     def get_meta(self, key: str) -> str | None:
@@ -111,23 +185,27 @@ class BanditStore:
             row = conn.execute("SELECT value FROM schema_meta WHERE key = ?", (key,)).fetchone()
             return row[0] if row else None
 
-    def set_meta(self, key: str, value: str) -> None:
-        with self._connect() as conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)", (key, value)
-            )
+    def set_meta(self, key: str, value: str, conn: sqlite3.Connection | None = None) -> None:
+        if conn is not None:
+            conn.execute("INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)", (key, value))
+            return
+        with self._connect() as own:
+            own.execute("INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)", (key, value))
 
     def save_lints_arm(
         self, arm_key: str, model: str,
         A: NDArray[np.float64], b: NDArray[np.float64],  # noqa: N803 — math notation
+        conn: sqlite3.Connection | None = None,
     ) -> None:
-        with self._connect() as conn:
-            conn.execute(
-                """INSERT OR REPLACE INTO lints_state
-                       (arm_key, model, d, a_matrix, b_vector, updated_at)
-                   VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)""",
-                (arm_key, model, A.shape[0], json.dumps(A.tolist()), json.dumps(b.tolist())),
-            )
+        sql = """INSERT OR REPLACE INTO lints_state
+                     (arm_key, model, d, a_matrix, b_vector, updated_at)
+                 VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)"""
+        params = (arm_key, model, A.shape[0], json.dumps(A.tolist()), json.dumps(b.tolist()))
+        if conn is not None:
+            conn.execute(sql, params)
+            return
+        with self._connect() as own:
+            own.execute(sql, params)
 
     def load_lints_all(self) -> dict[str, dict[str, tuple[NDArray[np.float64], NDArray[np.float64]]]]:
         """Returns {arm_key: {model: (A, b)}} for the LinTS state (R5)."""
@@ -147,15 +225,70 @@ class BanditStore:
 
     def save_arm(
         self, arm_key: str, model: str, alpha: float, beta: float, pulls: int,
-        uniform_pulls: int = 0, seeded_pulls: float = 0.0,
+        uniform_pulls: int = 0, original_seed_strength: float = 0.0,
+        conn: sqlite3.Connection | None = None,
     ) -> None:
-        with self._connect() as conn:
-            conn.execute(
-                """INSERT OR REPLACE INTO arm_state
-                       (arm_key, model, alpha, beta, pulls, uniform_pulls, seeded_pulls, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)""",
-                (arm_key, model, alpha, beta, pulls, uniform_pulls, seeded_pulls),
-            )
+        sql = """INSERT OR REPLACE INTO arm_state
+                     (arm_key, model, alpha, beta, pulls, uniform_pulls, original_seed_strength, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)"""
+        params = (arm_key, model, alpha, beta, pulls, uniform_pulls, original_seed_strength)
+        if conn is not None:
+            conn.execute(sql, params)
+            return
+        with self._connect() as own:
+            own.execute(sql, params)
+
+    # ── The reward-event ledger (R6) ──────────────────────────────────────────
+
+    @staticmethod
+    def _row(row: tuple[Any, ...]) -> RewardEventRow:
+        (decision_id, signal_kind, revision, payload_hash, arm_key, model, d_alpha, d_beta,
+         d_pulls, d_uniform, lints_x, lints_reward, ack_version, applied) = row
+        return RewardEventRow(
+            str(decision_id), str(signal_kind), int(revision), str(payload_hash),
+            str(arm_key), str(model), float(d_alpha), float(d_beta),
+            int(d_pulls), int(d_uniform),
+            None if lints_x is None else [float(v) for v in json.loads(str(lints_x))],
+            None if lints_reward is None else float(lints_reward),
+            int(ack_version), bool(applied))
+
+    _EVENT_COLUMNS = ("decision_id, signal_kind, revision, payload_hash, arm_key, model, "
+                      "delta_alpha, delta_beta, delta_pulls, delta_uniform, lints_x, "
+                      "lints_reward, ack_version, applied")
+
+    def find_event(self, decision_id: str, signal_kind: str, revision: int,
+                   conn: sqlite3.Connection) -> RewardEventRow | None:
+        row = conn.execute(
+            f"SELECT {self._EVENT_COLUMNS} FROM reward_events"
+            " WHERE decision_id = ? AND signal_kind = ? AND revision = ?",
+            (decision_id, signal_kind, revision)).fetchone()
+        return None if row is None else self._row(row)
+
+    def latest_applied_event(self, decision_id: str, signal_kind: str,
+                             conn: sqlite3.Connection) -> RewardEventRow | None:
+        """The revision of this (decision, signal) whose contribution is currently in the state."""
+        row = conn.execute(
+            f"SELECT {self._EVENT_COLUMNS} FROM reward_events"
+            " WHERE decision_id = ? AND signal_kind = ? AND applied = 1"
+            " ORDER BY revision DESC LIMIT 1",
+            (decision_id, signal_kind)).fetchone()
+        return None if row is None else self._row(row)
+
+    def insert_event(self, event: RewardEventRow, conn: sqlite3.Connection) -> None:
+        conn.execute(
+            f"INSERT INTO reward_events ({self._EVENT_COLUMNS}, applied_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+            (event.decision_id, event.signal_kind, event.revision, event.payload_hash,
+             event.arm_key, event.model, event.delta_alpha, event.delta_beta, event.delta_pulls,
+             event.delta_uniform, None if event.lints_x is None else json.dumps(event.lints_x),
+             event.lints_reward, event.ack_version, 1 if event.applied else 0))
+
+    def mark_superseded(self, decision_id: str, signal_kind: str, revision: int,
+                        conn: sqlite3.Connection) -> None:
+        conn.execute(
+            "UPDATE reward_events SET applied = 0"
+            " WHERE decision_id = ? AND signal_kind = ? AND revision = ?",
+            (decision_id, signal_kind, revision))
 
     # ── LinUCB persistence ────────────────────────────────────────────────────
 

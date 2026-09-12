@@ -72,6 +72,10 @@ public class RewardReporter implements SmartLifecycle {
                                  String provenance, long latencyMs, String model, Usage usage,
                                  String finishReason, Double feedbackScore,
                                  java.util.List<String> candidateArms, boolean failed,
+                                 // R6: a rating's revision, so a re-submitted rating REPLACES its
+                                 // predecessor at the learner instead of counting twice; the
+                                 // request-time observation and a failure are revision 0.
+                                 long revision,
                                  io.micrometer.tracing.TraceContext traceContext) {
         boolean isFeedback() {
             return feedbackScore != null;
@@ -272,7 +276,7 @@ public class RewardReporter implements SmartLifecycle {
         offer(new PendingReward(outcome.decisionId(), key.tenant(), key.taskType(),
                 key.composition(), outcome.armId(),
                 outcome.provenance(), latencyMs, model, usage, finishReason, null,
-                outcome.candidateArms(), false, trace));
+                outcome.candidateArms(), false, 0L, trace));
     }
 
     /**
@@ -289,7 +293,7 @@ public class RewardReporter implements SmartLifecycle {
         offer(new PendingReward(outcome.decisionId(), key.tenant(), key.taskType(),
                 key.composition(),
                 outcome.armId(), outcome.provenance(), 0L, null, null, null, null,
-                null, true, tracing.captureContext()));
+                null, true, 0L, tracing.captureContext()));
     }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -346,6 +350,7 @@ public class RewardReporter implements SmartLifecycle {
         SamplingKey key = SamplingKey.parse(memo.samplingKey());
         offer(new PendingReward(decisionId, key.tenant(), key.taskType(), key.composition(),
                 memo.armId(), memo.provenance(), 0L, null, null, null, score, null, false,
+                feedbackRevision(),
                 memo.traceContext()));   // the ORIGINATING request's trace, not the feedback call's
         return true;
     }
@@ -363,7 +368,7 @@ public class RewardReporter implements SmartLifecycle {
                 SamplingKey key = SamplingKey.parse(envelope.samplingKey());
                 offer(new PendingReward(envelope.decisionId(), key.tenant(), key.taskType(),
                         key.composition(), envelope.armId(), envelope.provenance(), 0L, null, null,
-                        null, score, null, false,
+                        null, score, null, false, feedbackRevision(),
                         tracing.contextFrom(envelope.traceId(), envelope.spanId(), envelope.sampled())));
                 return true;
             }
@@ -381,6 +386,22 @@ public class RewardReporter implements SmartLifecycle {
                 return false;
             }
         }
+    }
+
+    /**
+     * The revision of a rating (R6): the wall clock at submission, in milliseconds. It has to be
+     * comparable ACROSS instances, because behind a balancer the second rating of a decision lands
+     * on a different instance than the first with probability (N-1)/N, and a per-instance counter
+     * would make every instance's first rating "revision 1". Two ratings of one decision in the
+     * same millisecond with different scores are the one shape this cannot order; the learner
+     * refuses the second as a conflict and the bounded retry drops it, counted.
+     *
+     * <p>The memo is deliberately NOT invalidated after a rating: a re-submitted rating is a
+     * revision that replaces the earlier one at the learner, and invalidating the memo would make
+     * a change of mind from the deciding instance uncorrelatable for a bare decision id.
+     */
+    private static long feedbackRevision() {
+        return System.currentTimeMillis();
     }
 
     private void offer(PendingReward reward) {
@@ -490,7 +511,7 @@ public class RewardReporter implements SmartLifecycle {
             return new PolicyRewardRequest(p.decisionId(), p.feedbackScore(), 0L, 0.0,
                     p.feedbackScore(), p.tenant(), p.taskType(), p.arm(), p.provenance(),
                     rewardComputer.lateExplicitWeight(p.taskType()), null,
-                    p.composition());
+                    p.composition(), PolicyRewardRequest.SIGNAL_FEEDBACK, p.revision());
         }
         if (p.failed()) {
             RewardComputer.RewardBreakdown floor = rewardComputer.compute(
@@ -501,7 +522,7 @@ public class RewardReporter implements SmartLifecycle {
             }
             return new PolicyRewardRequest(p.decisionId(), floor.reward(), 0L, 0.0,
                     null, p.tenant(), p.taskType(), p.arm(), p.provenance(), 1.0, null,
-                    p.composition());
+                    p.composition(), PolicyRewardRequest.SIGNAL_FAILURE, 0L);
         }
         int prompt     = p.usage() != null ? p.usage().promptTokens()     : 0;
         int completion = p.usage() != null ? p.usage().completionTokens() : 0;
@@ -562,7 +583,7 @@ public class RewardReporter implements SmartLifecycle {
         return new PolicyRewardRequest(p.decisionId(), breakdown.reward(), p.latencyMs(),
                 cost.doubleValue(), null, p.tenant(), p.taskType(), p.arm(), p.provenance(),
                 1.0,   // the request-time reward IS the composition - it carries no extra weight
-                logPromptLength, p.composition());
+                logPromptLength, p.composition(), PolicyRewardRequest.SIGNAL_COMPLETION, 0L);
     }
 
     // ── Lifecycle: graceful, bounded drain ────────────────────────────────────

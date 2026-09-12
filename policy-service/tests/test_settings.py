@@ -71,10 +71,15 @@ def test_an_empty_db_path_means_the_default_not_a_broken_store(monkeypatch):
     assert LearnerSettings().bandit_db_path == "bandit_state.db"
 
 
-def test_an_invalid_tenant_map_is_ignored_loudly(monkeypatch, caplog):
+def test_an_invalid_tenant_map_refuses_the_boot(monkeypatch):
+    # Until the September 2026 review (F10) this was "ignored loudly": a warning, and every
+    # per-tenant override silently dropped. A config that cannot be parsed is refused now, like a
+    # value out of range, because a whole map dropped on the floor is the same defect class as
+    # a value cast to nonsense - and it names the variable.
     monkeypatch.setenv("BANDIT_TENANT_CONFIG", "{not json")
-    assert LearnerSettings().tenant_overrides() == {}
-    assert any("BANDIT_TENANT_CONFIG" in r.getMessage() for r in caplog.records)
+    with pytest.raises(ValidationError) as e:
+        LearnerSettings()
+    assert "BANDIT_TENANT_CONFIG" in str(e.value)
 
 
 def test_seed_strength_is_read_per_process_not_per_import(monkeypatch, tmp_path):
