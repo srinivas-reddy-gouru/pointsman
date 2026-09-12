@@ -188,7 +188,19 @@ public record RegistrySnapshot(
 
             /** Per-1k rate for prompt tokens written INTO the provider's cache, normally a premium
              *  over input. NULL means UNDECLARED and prices at {@code inputPer1k}. */
-            BigDecimal cacheWritePer1k) {
+            BigDecimal cacheWritePer1k,
+
+            /** A separate input ceiling below the shared window, where the provider publishes one
+             *  (V49). NULL means none is KNOWN, never that none exists, and it is deliberately not
+             *  derived from {@code contextWindow - maxOutput}: most models publish no such ceiling
+             *  and deriving one would invent a limit for every one of them. */
+            Integer maxInput,
+
+            /** What the PROVIDER does when input plus requested output exceeds the shared window
+             *  (V49). Declared on the row rather than inferred from the adapter, because the same
+             *  adapter serves models of both kinds. NULL reads as {@link ContextOverflow#REFUSE},
+             *  the assumption that cannot admit something the provider will reject. */
+            ContextOverflow contextOverflow) {
 
         public ModelEntry {
             capabilities = capabilities == null ? Map.of() : Map.copyOf(capabilities);
@@ -197,6 +209,13 @@ public record RegistrySnapshot(
             capabilityVector = capabilityVector == null
                     ? CapabilityVector.parse(capabilities, contextWindow, maxOutput)
                     : capabilityVector;
+            contextOverflow = contextOverflow == null ? ContextOverflow.REFUSE : contextOverflow;
+        }
+
+        /** The largest input this model will accept: its own ceiling when it declares one, else
+         *  the shared window. Null only when the window is unknown too. */
+        public Integer effectiveMaxInput() {
+            return maxInput != null ? maxInput : contextWindow;
         }
 
         /** Pre-cache-pricing shape: cache rates undeclared, so cached tokens price as input. */
@@ -208,7 +227,7 @@ public record RegistrySnapshot(
                           CapabilityVector capabilityVector) {
             this(provider, modelId, inputPer1k, outputPer1k, contextWindow, maxOutput, capabilities,
                     fallbackModel, deprecatedAt, tags, lifecycle, retirementDate, successorModel,
-                    family, capabilityVector, null, null);
+                    family, capabilityVector, null, null, null, null);
         }
 
         /**
@@ -240,6 +259,21 @@ public record RegistrySnapshot(
             return cacheReadPer1k != null || cacheWritePer1k != null;
         }
 
+        /** Pre-V49 shape: no separate input ceiling, and the provider is assumed to REFUSE an
+         *  over-ask rather than truncate. Every caller that predates the context-semantics
+         *  change, the yaml seed and the fixtures included. */
+        public ModelEntry(String provider, String modelId, BigDecimal inputPer1k,
+                          BigDecimal outputPer1k, Integer contextWindow, Integer maxOutput,
+                          Map<String, Object> capabilities, String fallbackModel,
+                          Instant deprecatedAt, List<String> tags, Lifecycle lifecycle,
+                          Instant retirementDate, String successorModel, String family,
+                          CapabilityVector capabilityVector, BigDecimal cacheReadPer1k,
+                          BigDecimal cacheWritePer1k) {
+            this(provider, modelId, inputPer1k, outputPer1k, contextWindow, maxOutput, capabilities,
+                    fallbackModel, deprecatedAt, tags, lifecycle, retirementDate, successorModel,
+                    family, capabilityVector, cacheReadPer1k, cacheWritePer1k, null, null);
+        }
+
         /** Pre-V11 shape (yaml seed + existing tests): ACTIVE lifecycle, vector parsed from the
          *  legacy capabilities map, family/successor absent. */
         public ModelEntry(String provider, String modelId, BigDecimal inputPer1k,
@@ -248,7 +282,7 @@ public record RegistrySnapshot(
                           Instant deprecatedAt, List<String> tags) {
             this(provider, modelId, inputPer1k, outputPer1k, contextWindow, maxOutput, capabilities,
                     fallbackModel, deprecatedAt, tags, Lifecycle.ACTIVE, null, null, null, null,
-                    null, null);
+                    null, null, null, null);
         }
 
         /** The one-hop successor edge, or empty (REQ-REG-01: the LIFECYCLE edge, never fallback). */

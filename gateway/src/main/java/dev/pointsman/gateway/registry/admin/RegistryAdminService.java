@@ -36,6 +36,30 @@ import java.util.stream.Collectors;
 public class RegistryAdminService {
 
     /** Permissive enough for real ids (dots, colons, slashes); no whitespace, no leading symbol. */
+    /**
+     * V49: the row says what the provider does with an over-ask. Refused at the door rather than
+     * coerced, on the same reasoning as the quirk flags: a value the operator believes is active
+     * while the gateway reads something else is worse than a rejected write. Null and blank are
+     * "not declared", which the reader takes as REFUSE.
+     */
+    private static String normaliseOverflow(String declared) {
+        if (declared == null || declared.isBlank()) {
+            return null;
+        }
+        String upper = declared.trim().toUpperCase(java.util.Locale.ROOT);
+        try {
+            return dev.pointsman.gateway.registry.ContextOverflow.valueOf(upper).name();
+        } catch (IllegalArgumentException unknown) {
+            throw new dev.pointsman.gateway.tenancy.AdminException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "invalid_request_error",
+                    "context_overflow must be 'REFUSE' or 'TRUNCATE' (or absent, which reads as "
+                    + "REFUSE); got '" + declared + "'. TRUNCATE says the provider accepts an "
+                    + "over-ask and stops at the window, which is what lets provider-compatible "
+                    + "admission pass a request the gateway would otherwise refuse - so it is not "
+                    + "a value to guess at.");
+        }
+    }
+
     private static final Pattern MODEL_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:/\\-]{0,199}$");
 
     private final RegistryModelRepository models;
@@ -340,6 +364,8 @@ public class RegistryAdminService {
         row.setOutputPer1k(req.outputPer1k());
         row.setContextWindow(req.contextWindow());
         row.setMaxOutput(req.maxOutput());
+        row.setMaxInput(req.maxInput());
+        row.setContextOverflow(normaliseOverflow(req.contextOverflow()));
         row.setCapabilities(req.capabilities());
         row.setFallbackModel(req.fallbackModel());
         row.setEnabled(req.enabled());

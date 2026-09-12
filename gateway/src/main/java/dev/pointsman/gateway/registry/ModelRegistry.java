@@ -254,12 +254,24 @@ public class ModelRegistry {
                 vector = CapabilityVector.NONE;
             }
             vector = honouredByAdapter(provider, row.getModelId(), vector);
+            ContextOverflow overflow = null;
+            if (row.getContextOverflow() != null && !row.getContextOverflow().isBlank()) {
+                // the CHECK constraint on V49 already refused anything else at the door; a value
+                // that still fails here is a hand-edited row, and REFUSE is the safe reading
+                try {
+                    overflow = ContextOverflow.valueOf(row.getContextOverflow().trim().toUpperCase(java.util.Locale.ROOT));
+                } catch (IllegalArgumentException unknown) {
+                    log.warn("model '{}' declares context_overflow '{}', which is not REFUSE or "
+                            + "TRUNCATE; reading it as REFUSE", row.getModelId(), row.getContextOverflow());
+                }
+            }
             RegistrySnapshot.ModelEntry entry = new RegistrySnapshot.ModelEntry(
                     provider.getName(), row.getModelId(), row.getInputPer1k(), row.getOutputPer1k(),
                     row.getContextWindow(), row.getMaxOutput(), row.getCapabilities(),
                     row.getFallbackModel(), row.getDeprecatedAt(), row.getTags(),
                     row.getLifecycle(), row.getRetirementDate(), row.getSuccessorModel(),
-                    row.getFamily(), vector, row.getCacheReadPer1k(), row.getCacheWritePer1k());
+                    row.getFamily(), vector, row.getCacheReadPer1k(), row.getCacheWritePer1k(),
+                    row.getMaxInput(), overflow);
             if (byId.put(row.getModelId(), entry) != null) {
                 throw new IllegalStateException("duplicate model_id across providers: '"
                         + row.getModelId() + "' — the registry requires globally unique model ids");

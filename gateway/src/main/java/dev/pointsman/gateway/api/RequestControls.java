@@ -66,6 +66,15 @@ public final class RequestControls {
                     "max_tokens and max_completion_tokens are one cap under two names and were sent with "
                             + "different values (" + request.maxTokens() + " and " + request.maxCompletionTokens() + ")");
         }
+        // An explicit cap is treated as a contract the gateway will not shrink, so a cap of zero
+        // or less is a request for no answer at all. It reached the provider before because
+        // nothing range-checked it and the context arithmetic reads an explicit cap as given.
+        Integer cap = request.maxCompletionTokens() != null ? request.maxCompletionTokens() : request.maxTokens();
+        if (cap != null && cap < 1) {
+            throw new UnsupportedRequestControlException(
+                    request.maxCompletionTokens() != null ? "max_completion_tokens" : "max_tokens",
+                    "must be at least 1; " + cap + " asks the model to produce nothing");
+        }
         validateStop(request.stop());
         if (request.messages() != null) {
             for (int i = 0; i < request.messages().size(); i++) {

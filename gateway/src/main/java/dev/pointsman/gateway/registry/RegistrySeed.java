@@ -81,7 +81,15 @@ public class RegistrySeed {
                     capabilitiesOf(meta),                   // family/tier/modality/params ride capabilities
                     null,                                   // per-model fallback has no yaml source
                     null,
-                    meta != null ? meta.tags() : List.of()));
+                    meta != null ? meta.tags() : List.of(),
+                    Lifecycle.ACTIVE, null, null,
+                    meta != null ? meta.family() : null,
+                    null, null, null,
+                    // V49: a yaml-seeded deployment must be able to declare these too. The tools
+                    // capability audit is the precedent - a fact the registry reader consults and
+                    // the yaml seed cannot express is a fact half the deployments cannot state.
+                    meta != null ? meta.maxInput() : null,
+                    meta != null ? meta.contextOverflow() : null));
         }
 
         // routing.yml's rules block is RETIRED: nothing has consumed per-model/per-provider

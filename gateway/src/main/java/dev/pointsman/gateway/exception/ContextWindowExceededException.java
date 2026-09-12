@@ -18,9 +18,12 @@ public class ContextWindowExceededException extends GatewayException {
     /** Pre-flight: all candidates in {@code groupName} have insufficient context windows. */
     public ContextWindowExceededException(String groupName, int estimated, int maxAvailable) {
         super(
-            "Estimated prompt size (" + estimated + " tokens) exceeds the context window of all "
-            + "candidates in group '" + groupName + "' (largest available: " + maxAvailable + " tokens). "
-            + "Shorten the prompt or request a model with a larger context window.",
+            "This request does not fit any candidate in group '" + groupName + "': its estimated "
+            + estimated + " prompt tokens, plus the output it reserves, exceed every candidate's "
+            + "context window (largest available: " + maxAvailable + " tokens). The window is "
+            + "shared between input and output, so a prompt smaller than the window can still "
+            + "fail once the requested max_tokens is added. Shorten the prompt, lower max_tokens, "
+            + "or route to a model with a larger window.",
             "gateway", groupName, 422, "context_window_exceeded", ErrorCodes.CONTEXT_LENGTH_EXCEEDED, null);
     }
 

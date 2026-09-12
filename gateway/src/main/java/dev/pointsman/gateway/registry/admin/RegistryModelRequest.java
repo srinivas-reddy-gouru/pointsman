@@ -56,7 +56,32 @@ public record RegistryModelRequest(
          *  prices cached tokens at the input rate and CachePricingObserver announces it). */
         BigDecimal cacheReadPer1k,
         /** Declared prompt-cache WRITE rate per 1k tokens - the read rate's twin. */
-        BigDecimal cacheWritePer1k) {
+        BigDecimal cacheWritePer1k,
+        /** A separate input ceiling BELOW the shared {@code context_window}, where the provider
+         *  publishes one (V49). Null means none is known, and the window is the ceiling. It is
+         *  never derived from {@code context_window - max_output}: most models publish no such
+         *  limit, and deriving one would invent a ceiling for every one of them. */
+        Integer maxInput,
+        /** What the PROVIDER does when input plus requested output exceeds the shared window
+         *  (V49): {@code REFUSE} or {@code TRUNCATE}. Null reads as REFUSE, the assumption that
+         *  cannot admit something the provider will reject. Declared per row because the same
+         *  adapter serves models of both kinds. */
+        String contextOverflow) {
+
+    /** Pre-V49 shape: no separate input ceiling, and the provider is assumed to REFUSE an
+     *  over-ask rather than truncate. Every caller that predates the context-semantics change. */
+    public RegistryModelRequest(String providerName, String modelId, List<String> aliases,
+                                BigDecimal inputPer1k, BigDecimal outputPer1k, Integer contextWindow,
+                                Integer maxOutput, Map<String, Object> capabilities, String fallbackModel,
+                                List<String> routingPatterns, boolean enabled, Instant deprecatedAt,
+                                List<String> tags, Lifecycle lifecycle, Instant retirementDate,
+                                String successorModel, String family, boolean noSuccessorAck,
+                                BigDecimal cacheReadPer1k, BigDecimal cacheWritePer1k) {
+        this(providerName, modelId, aliases, inputPer1k, outputPer1k, contextWindow, maxOutput,
+                capabilities, fallbackModel, routingPatterns, enabled, deprecatedAt, tags,
+                lifecycle, retirementDate, successorModel, family, noSuccessorAck,
+                cacheReadPer1k, cacheWritePer1k, null, null);
+    }
 
     /** Pre-V11 shape (existing callers/tests): ACTIVE lifecycle, no successor/family/ack. */
     public RegistryModelRequest(String providerName, String modelId, List<String> aliases,
@@ -66,7 +91,7 @@ public record RegistryModelRequest(
                                 List<String> tags) {
         this(providerName, modelId, aliases, inputPer1k, outputPer1k, contextWindow, maxOutput,
                 capabilities, fallbackModel, routingPatterns, enabled, deprecatedAt, tags,
-                null, null, null, null, false, null, null);
+                null, null, null, null, false, null, null, null, null);
     }
 
     /** The effective lifecycle: absent reads as ACTIVE (the column default). */

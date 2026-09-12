@@ -127,6 +127,8 @@ public class ChatCompletionsController {
     private final ObjectProvider<ConcurrencyDimension> concurrencyDimension;   // empty when Redis disabled
     private final dev.pointsman.gateway.ratelimit.LimitRuleEngine limitRuleEngine;
     private final TokenEstimator         tokenEstimator;
+    /** The context rule every hop of this request is judged under (September 2026 review). */
+    private final dev.pointsman.gateway.routing.ContextAdmissionPolicy admissionPolicy;
     private final ModelRegistry          modelRegistry;      // per-model rates via the snapshot
     private final BigDecimal             pricePer1kTokens;   // flat fallback for models with no configured rate
     private final dev.pointsman.gateway.observability.GatewayTracing tracing;
@@ -166,6 +168,7 @@ public class ChatCompletionsController {
                                      ObjectProvider<ConcurrencyDimension> concurrencyDimension,
                                      dev.pointsman.gateway.ratelimit.LimitRuleEngine limitRuleEngine,
                                      TokenEstimator tokenEstimator,
+                                     dev.pointsman.gateway.routing.ContextAdmissionPolicy admissionPolicy,
                                      ModelRegistry modelRegistry,
                                      dev.pointsman.gateway.observability.GatewayTracing tracing,
                                      dev.pointsman.gateway.identity.EffectiveAllowSetCalculator allowSetCalculator,
@@ -202,6 +205,7 @@ public class ChatCompletionsController {
         this.concurrencyDimension  = concurrencyDimension;
         this.limitRuleEngine       = limitRuleEngine;
         this.tokenEstimator        = tokenEstimator;
+        this.admissionPolicy       = admissionPolicy;
         this.modelRegistry         = modelRegistry;
         this.tracing               = tracing;
         this.allowSetCalculator    = allowSetCalculator;
@@ -397,7 +401,8 @@ public class ChatCompletionsController {
             if (bundle != null) {
                 emitRemainingHeaders(servletResponse, admission.rpmRemaining(), admission.tpmRemaining());
             }
-            final PipelineContext pipeline = new PipelineContext(snapshot, allowSet, requirements, outcome);
+            final PipelineContext pipeline = new PipelineContext(snapshot, allowSet, requirements,
+                    outcome, admissionPolicy, tokenEstimator.defaultOutputTokens());
             final BudgetGate budgetGate = admission.budgetGate();
 
             // Per-request guardrail skip list (X-Guardrails). resolveOverride gates it behind the operator

@@ -47,7 +47,11 @@ public record RegistryModelResponse(
          *  (silence-on-superset is a hard requirement — no cry-wolf). Mirrors the D-S2-4
          *  key-write warnings shape. */
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
-        List<String> warnings) {
+        List<String> warnings,
+        /** A separate input ceiling below the shared window, where the row declares one (V49). */
+        Integer maxInput,
+        /** REFUSE or TRUNCATE: what the provider does with an over-ask (V49). Null reads REFUSE. */
+        String contextOverflow) {
 
     static RegistryModelResponse of(RegistryModel m, String providerName, List<String> warnings) {
         return new RegistryModelResponse(m.getId(), providerName, m.getModelId(), m.getAliases(),
@@ -55,6 +59,7 @@ public record RegistryModelResponse(
                 m.getCapabilities(), m.getFallbackModel(), m.isEnabled(),
                 m.getDeprecatedAt(), m.getTags(), m.getLifecycle(), m.getRetirementDate(),
                 m.getSuccessorModel(), m.getFamily(), m.getCreatedAt(), m.getUpdatedAt(),
-                m.getCacheReadPer1k(), m.getCacheWritePer1k(), warnings);
+                m.getCacheReadPer1k(), m.getCacheWritePer1k(), warnings,
+                m.getMaxInput(), m.getContextOverflow());
     }
 }

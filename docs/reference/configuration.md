@@ -116,6 +116,10 @@ Host port remaps for compose itself. The gateway publishes a RANGE so `--scale g
 - `POINTSMAN_POLICY_HOST_PORT` - defaults to `8081`.
 - `POINTSMAN_GATEWAY_HOST_PORTS` - defaults to `8080`.
 
+What the gateway requires of the context arithmetic before admitting a request (September 2026 review). provider-compatible (the default) admits what the selected model's provider would accept, which includes an over-ask on a model whose row declares that its provider truncates at the window instead of refusing. reserve-output requires room for the whole requested output even there. Neither ever shrinks a cap the caller sent. See docs/gateway-controls.md.
+
+- `POINTSMAN_CONTEXT_ADMISSION_POLICY` - defaults to `provider-compatible`.
+
 What the budget does when Redis is down and an applicable spend cap cannot be read from the usage ledger (September 2026 review, G10). deny (the default) refuses with a retryable 503 rather than admitting spend it cannot verify; allow admits, which is the behaviour before that review. It bites only when a cap actually applies, so traffic with no budget configured is unaffected either way. See docs/gateway-controls.md.
 
 - `POINTSMAN_BUDGET_FAILURE_MODE` - defaults to `deny`.

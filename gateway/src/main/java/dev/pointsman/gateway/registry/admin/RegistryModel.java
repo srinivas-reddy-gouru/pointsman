@@ -74,6 +74,16 @@ public class RegistryModel {
     @Column(name = "max_output")
     private Integer maxOutput;
 
+    /** A separate input ceiling below the shared window, where a provider publishes one (V49).
+     *  Null means none is known - never derived from the window minus the output cap. */
+    @Column(name = "max_input")
+    private Integer maxInput;
+
+    /** What the PROVIDER does when input plus requested output exceeds the window (V49):
+     *  {@code REFUSE} (the reading assumed when null) or {@code TRUNCATE}. */
+    @Column(name = "context_overflow")
+    private String contextOverflow;
+
     /** e.g. {@code {"vision": true, "tools": false}}. Native JSONB on Postgres. */
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "capabilities", nullable = false)
@@ -137,6 +147,8 @@ public class RegistryModel {
     public BigDecimal getOutputPer1k()         { return outputPer1k; }
     public Integer getContextWindow()          { return contextWindow; }
     public Integer getMaxOutput()              { return maxOutput; }
+    public Integer getMaxInput()               { return maxInput; }
+    public String  getContextOverflow()        { return contextOverflow; }
     public Map<String, Object> getCapabilities() { return capabilities; }
     public String getFallbackModel()           { return fallbackModel; }
     public boolean isEnabled()                 { return enabled; }
@@ -159,6 +171,8 @@ public class RegistryModel {
     public void setOutputPer1k(BigDecimal outputPer1k) { this.outputPer1k = outputPer1k; }
     public void setContextWindow(Integer contextWindow){ this.contextWindow = contextWindow; }
     public void setMaxOutput(Integer maxOutput)        { this.maxOutput = maxOutput; }
+    public void setMaxInput(Integer maxInput)  { this.maxInput = maxInput; }
+    public void setContextOverflow(String o)   { this.contextOverflow = o; }
     public void setCapabilities(Map<String, Object> capabilities) {
         this.capabilities = capabilities == null ? Map.of() : capabilities;
     }

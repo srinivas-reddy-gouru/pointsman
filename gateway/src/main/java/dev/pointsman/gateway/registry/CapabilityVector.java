@@ -39,6 +39,13 @@ public record CapabilityVector(
         Set<Modality> input,
         Set<Modality> output,
         Set<Feature> features,
+        /** NAMED maxInput and holding the SHARED window: the vector is built with
+         *  {@code contextWindow}, so its check is "input alone fits the window", which is weaker
+         *  than the real rule and never stricter. The real rule, including a row's declared
+         *  {@code max_input} and the input-plus-output sum, is
+         *  {@link dev.pointsman.gateway.routing.ContextFit}, applied by both gates. This field is
+         *  left as it is deliberately: narrowing it here would duplicate that rule in a third
+         *  place, which is the defect the September 2026 review found in the first two. */
         Integer maxInput,
         Integer maxOutput) {
 

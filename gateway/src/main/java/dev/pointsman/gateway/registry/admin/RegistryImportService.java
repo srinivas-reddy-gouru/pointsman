@@ -369,7 +369,9 @@ public class RegistryImportService {
                         // a RETIRED row without a successor can only re-import with the explicit ack
                         m.getLifecycle() == dev.pointsman.gateway.registry.Lifecycle.RETIRED
                                 && m.getSuccessorModel() == null,
-                        m.getCacheReadPer1k(), m.getCacheWritePer1k()))
+                        m.getCacheReadPer1k(), m.getCacheWritePer1k(),
+                        // V49: the export is the import's round trip, so the context facts ride it
+                        m.getMaxInput(), m.getContextOverflow()))
                 .toList();
         return new ImportDocument(providerOut, modelOut);
     }
@@ -407,6 +409,13 @@ public class RegistryImportService {
         put(diff, "retirement_date", row.getRetirementDate(), req.retirementDate());
         put(diff, "successor_model", row.getSuccessorModel(), req.successorModel());
         put(diff, "family", row.getFamily(), req.family());
+        // V49, and the two cache rates that were already missing here. Apply is gated on this
+        // diff, so a field the diff cannot see is a field an import silently refuses to change
+        // while reporting no change - the export carries them, so a round trip was half-wired.
+        put(diff, "max_input", row.getMaxInput(), req.maxInput());
+        put(diff, "context_overflow", row.getContextOverflow(), req.contextOverflow());
+        putDecimal(diff, "cache_read_per1k", row.getCacheReadPer1k(), req.cacheReadPer1k());
+        putDecimal(diff, "cache_write_per1k", row.getCacheWritePer1k(), req.cacheWritePer1k());
         return diff;
     }
 

@@ -35,8 +35,26 @@ public class ConstraintFilter implements RouteFilter {
 
     private final ModelCatalog catalog;
 
-    public ConstraintFilter(ModelCatalog catalog) {
+    private final dev.pointsman.gateway.ratelimit.TokenEstimator estimator;
+
+    private final ContextAdmissionPolicy admissionPolicy;
+
+    /** Pre-review shape, FIXTURES ONLY: the shipped default policy, and an estimator carrying the
+     *  shipped default reservation. Package-private so no production path can build one and
+     *  quietly disagree with the configured pointsman.ratelimit.tpm.default-output-estimate. */
+    ConstraintFilter(ModelCatalog catalog) {
+        this(catalog, new dev.pointsman.gateway.ratelimit.TokenEstimator(4096),
+                ContextAdmissionPolicy.PROVIDER_COMPATIBLE);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ConstraintFilter(ModelCatalog catalog,
+                     dev.pointsman.gateway.ratelimit.TokenEstimator estimator,
+                     ContextAdmissionPolicy admissionPolicy) {
         this.catalog = catalog;
+        this.estimator = estimator;
+        this.admissionPolicy = admissionPolicy == null
+                ? ContextAdmissionPolicy.PROVIDER_COMPATIBLE : admissionPolicy;
     }
 
     @Override
@@ -75,9 +93,14 @@ public class ConstraintFilter implements RouteFilter {
         }
 
         // ── Gate 2: context window ────────────────────────────────────────────
-        int estimated = RequestProfile.of(context.request()).estimatedTokens();
+        // ONE accounting result, the same one the budget reserves against (September 2026
+        // review). This used to call RequestProfile directly, which counts message text and not
+        // tool definitions, so a tool-heavy request was measured here at a third of what it was
+        // charged for at reservation and could be admitted by one and refused by the other.
+        dev.pointsman.gateway.ratelimit.TokenAccount account = estimator.account(context.request());
+        int estimated = (int) Math.min(Integer.MAX_VALUE, account.promptTokens());
         List<RouteCandidate> withinWindow = capable.stream()
-                .filter(c -> fitsContextWindow(c.model(), estimated))
+                .filter(c -> fitsContextWindow(c.model(), account))
                 .toList();
         if (withinWindow.size() < capable.size()) {
             if (withinWindow.isEmpty()) {
@@ -107,10 +130,40 @@ public class ConstraintFilter implements RouteFilter {
      * Returns true when the candidate's declared context window is sufficient for the request, or
      * when the window is unspecified (unknown beats wrong — never exclude on a guess).
      */
-    private boolean fitsContextWindow(String model, int estimated) {
-        return catalog.metadata(model)
-                .map(m -> m.context() == null || estimated <= m.context())
-                .orElse(true);   // uncatalogued → unknown; keep it
+    /**
+     * Whether this model can hold the request AND the output it reserved.
+     *
+     * <h2>The defect this replaces</h2>
+     * Input was compared against the window and the output cap was checked separately against the
+     * model's output ceiling, so 120,000 input tokens with a 16,384 cap passed both halves of a
+     * 128,000 window and the provider refused what the gateway had admitted. The window is shared:
+     * input and output are drawn from it together, which is what V49 makes the column say.
+     *
+     * <h2>Two ceilings, not one</h2>
+     * Some providers publish a maximum input BELOW the shared window (GPT-5.6 Sol: 922,000 inside
+     * 1,050,000). Where a row declares one it is checked on its own, because a request can satisfy
+     * the shared sum and still exceed it. Where a row declares none, {@code effectiveMaxInput}
+     * falls back to the window rather than inventing a ceiling by subtraction.
+     *
+     * <h2>Where the policy bites</h2>
+     * {@code PROVIDER_COMPATIBLE} skips the combined check for a model whose row declares that its
+     * provider TRUNCATES at the boundary, because there the over-ask is documented behaviour and
+     * refusing it would be the gateway inventing a limit its provider does not have.
+     * {@code RESERVE_OUTPUT} requires the room regardless. Neither shrinks the caller's cap.
+     *
+     * <p>An uncatalogued model, or one with no declared window, is UNKNOWN and is kept: refusing
+     * on a limit nobody declared would be inventing one.
+     */
+    private boolean fitsContextWindow(String model,
+                                      dev.pointsman.gateway.ratelimit.TokenAccount account) {
+        var meta = catalog.metadata(model);
+        if (meta.isEmpty()) {
+            return true;                                   // uncatalogued → unknown, keep it
+        }
+        return ContextFit.violation(account.promptTokens(),
+                account.outputExplicit() ? (int) account.reservedOutput() : null,
+                account.reservedOutput(), meta.get().context(), meta.get().maxInput(),
+                meta.get().contextOverflow(), admissionPolicy) == null;
     }
 
     /** The non-text input modalities the request requires. Today: {@code image}, when any message carries one. */

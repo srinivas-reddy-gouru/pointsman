@@ -122,7 +122,8 @@ public class ModelCatalog {
             return null;
         }
         return new ModelMetadata(entry.provider(), family, tier, costPer1k, modality,
-                entry.contextWindow(), params, entry.tags());
+                entry.contextWindow(), params, entry.tags(),
+                entry.maxInput(), entry.contextOverflow());
     }
 
     /** Whether {@code name} is a recognised model id or group name (exact match). */

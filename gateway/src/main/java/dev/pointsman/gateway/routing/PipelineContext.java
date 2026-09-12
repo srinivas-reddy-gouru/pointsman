@@ -19,7 +19,20 @@ public record PipelineContext(
         RegistrySnapshot snapshot,
         EffectiveAllowSet allowSet,
         Requirements requirements,
-        ResolutionOutcome outcome) {
+        ResolutionOutcome outcome,
+        /** The context rule this request is admitted under, so every fallback hop is judged the
+         *  same way the initial candidate set was (September 2026 review). */
+        ContextAdmissionPolicy admissionPolicy,
+        /** The output reservation to assume when the caller sent no cap - the same number the
+         *  budget reserves, so the two cannot drift. */
+        long assumedOutputTokens) {
+
+    /** Pre-review shape (unit fixtures and the explain service): the shipped policy and default. */
+    public PipelineContext(RegistrySnapshot snapshot, EffectiveAllowSet allowSet,
+                           Requirements requirements, ResolutionOutcome outcome) {
+        this(snapshot, allowSet, requirements, outcome,
+                ContextAdmissionPolicy.PROVIDER_COMPATIBLE, 4096);
+    }
 
     /** Whether {@code modelId} is dispatchable under this context — THE Gate-2 predicate
      *  (∈ A\* ∧ lifecycle ≠ RETIRED ∧ satisfies(requires)), also used by the E(r) filter so both
@@ -45,6 +58,16 @@ public record PipelineContext(
         if (!entry.capabilityVector().satisfies(requirements)) {
             return "does not satisfy requires(r): missing "
                     + entry.capabilityVector().missing(requirements);
+        }
+        // THE SAME context rule the initial filter applied. Without this the fallback ladder -
+        // which reaches dispatch through this predicate and never through the filter chain -
+        // could hop onto a smaller model carrying a request the filter had already sized against
+        // a larger one, and the provider refused what the gateway had admitted.
+        String contextGap = ContextFit.violation(requirements.contextFloor(),
+                requirements.outputFloor(), assumedOutputTokens, entry.contextWindow(),
+                entry.maxInput(), entry.contextOverflow(), admissionPolicy);
+        if (contextGap != null) {
+            return contextGap;
         }
         return null;
     }

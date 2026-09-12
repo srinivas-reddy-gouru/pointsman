@@ -128,6 +128,65 @@ The fast counters live in Redis, and the failure posture is split on purpose:
   Helicone inside one worker. `deny` bites only when a cap actually applies and cannot be
   proved, so a deployment with no cost caps configured is never refused by it.
 
+## The context window
+
+A model's context window is ONE budget that input and output are drawn from together. Until the
+September 2026 review the gateway did not treat it that way: it compared the input estimate
+against the window, checked the requested output against the model's output ceiling separately,
+and never added them. So 120,000 input tokens with a 16,384 output cap passed both halves of a
+128,000-token window, and the provider refused what the gateway had admitted.
+
+Three things changed.
+
+**One count, not two.** The context filter now counts what the budget reservation charges for.
+They used to disagree: the filter counted message text, the reservation counted text plus tool
+definitions, and on a request carrying a large tool schema the two differed by a factor of
+three, so whether the request was admitted depended on which check happened to look. Both now
+go through the same estimator, and the result carries what it covers and how far it can be
+trusted, because a bare integer cannot tell a caller an exact count from a guess. Precisely:
+they agree because they call the same code, not because one value is threaded between them.
+
+**Input plus reserved output must fit, and on every gate.** With one exception, below. A separate
+input ceiling is checked on its own where a provider publishes one (GPT-5.6 Sol allows 922,000
+of input inside a 1,050,000 window); where none is published, none is invented, and the window
+is the ceiling. The rule lives in one place and both gates call it: the filter that narrows the
+initial candidate set, and the predicate every FALLBACK HOP passes through. A rule written only
+in the filter would leave the ladder admitting what the filter refuses, which is how the
+original request reached a provider at all.
+
+  Read the scope honestly. When the caller sent `max_tokens`, that number is required in full
+  and the sum can fail. When the caller sent none, the assumed reservation is clamped to the room
+  left, so the sum cannot fail and the only refusal is a prompt that fills the window outright.
+  A capless request is therefore checked for input fit, not for answer size, and the budget still
+  reserves its flat default rather than the clamped figure. Making the reservation reserve the
+  same number it admitted on is the next change.
+
+**A cap the caller chose is never quietly shrunk.** If a request that asked for 16,384 output
+tokens does not fit, it is refused rather than served with a smaller cap than it asked for. A cap
+the GATEWAY assumed, because the caller sent none, is bounded by what the model could actually
+produce: reserving a flat 4,096 against a model whose entire window is 1,000 was arithmetic
+nobody meant.
+
+**The exception, and the knob** (`pointsman.context.admission-policy`). Providers disagree about
+an over-ask. The OpenAI-compatible APIs refuse it. Claude 4.5 and later accept it and stop
+generating when the window is reached, reporting a distinct stop reason. So:
+
+| Value | What it requires |
+|---|---|
+| `provider-compatible` (default) | What the selected model's provider would accept. On a model whose row declares `context_overflow: TRUNCATE`, an over-ask is admitted, because refusing it would be the gateway inventing a limit its provider does not have. |
+| `reserve-output` | Room for the whole requested output, on every model. Stricter on purpose: for callers who would rather be refused up front than receive a reply that stops mid-sentence. |
+
+Truncation is a property of the model ROW and is never inferred from the adapter, because the
+same adapter serves models of both kinds. A row that has not declared it has not promised it, and
+both policies refuse the over-ask there.
+
+**What this does NOT yet fix.** The count is still a `chars/4` estimate, and the change above is
+about consistency and arithmetic rather than accuracy. The estimate over-counts ordinary English
+and under-counts code, JSON and every non-Latin script, by a wide margin in the last case, and it
+does not count the provider's per-message framing or an image's own cost at all. So the admission
+arithmetic is now honest about a number that is not yet reliable. Treat context enforcement as a
+guard against obvious overflow, not as a guarantee, until the counter itself is replaced.
+
 Running more than one gateway instance changes none of this but adds sharing questions -
 which counters are shared, which are per-instance, and what a Redis Cluster deployment can and
 cannot do - all catalogued in [multi-instance.md](multi-instance.md).

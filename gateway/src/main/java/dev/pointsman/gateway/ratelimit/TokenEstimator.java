@@ -41,6 +41,27 @@ public class TokenEstimator {
         return promptEstimate(request) + outputEstimate(request);
     }
 
+    /**
+     * THE one accounting result for a request (September 2026 review). Everything that must agree
+     * about a request's size reads this, rather than each recomputing a number from whichever
+     * inputs it happened to know about: before this existed the context filter counted message
+     * text and the reservation counted text plus tool definitions, and on a tool-heavy request
+     * they differed threefold.
+     *
+     * <p>The kind is ESTIMATE and says so. It covers TEXT and TOOLS; it does not cover the
+     * provider's per-message framing, and it does not cover images beyond the text beside them.
+     * Both omissions are under-counts, which is the unsafe direction, and both are named here
+     * rather than left for a reader to discover. Making this EXACT_FOR_TOKENIZER is the next
+     * change and is deliberately not this one.
+     */
+    public TokenAccount account(ChatCompletionRequest request) {
+        return new TokenAccount(promptEstimate(request), outputEstimate(request),
+                request.maxTokens() != null,
+                TokenAccount.Kind.ESTIMATE,
+                java.util.Set.of(TokenAccount.Component.TEXT, TokenAccount.Component.TOOLS),
+                "chars/" + RequestProfile.charsPerToken());
+    }
+
     /** The counted-prompt half of {@link #estimate} — needed separately for per-model input pricing. */
     public long promptEstimate(ChatCompletionRequest request) {
         return RequestProfile.of(request).estimatedTokens() + toolDefinitionTokens(request);

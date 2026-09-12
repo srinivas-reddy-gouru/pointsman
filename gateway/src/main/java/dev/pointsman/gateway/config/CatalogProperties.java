@@ -60,12 +60,29 @@ public record CatalogProperties(Map<String, ModelMetadata> models) {
      */
     public record ModelMetadata(String provider, String family, String tier,
                                 BigDecimal costPer1k, List<String> modality, Integer context,
-                                List<String> params, List<String> tags) {
+                                List<String> params, List<String> tags,
+                                /** A separate input ceiling below the shared {@code context}
+                                 *  window, where the provider publishes one (V49). Null means none
+                                 *  is known and the window is the ceiling. */
+                                Integer maxInput,
+                                /** Whether the provider REFUSES an over-ask or TRUNCATEs at the
+                                 *  boundary (V49). Null reads as REFUSE. */
+                                dev.pointsman.gateway.registry.ContextOverflow contextOverflow) {
+
+        /** Pre-V49 shape: the yaml catalog and every existing fixture. No separate input ceiling,
+         *  and the provider is assumed to refuse an over-ask rather than truncate. */
+        public ModelMetadata(String provider, String family, String tier, BigDecimal costPer1k,
+                             List<String> modality, Integer context, List<String> params,
+                             List<String> tags) {
+            this(provider, family, tier, costPer1k, modality, context, params, tags, null, null);
+        }
 
         public ModelMetadata {
             modality = modality == null ? List.of() : List.copyOf(modality);
             params = params == null ? List.of() : List.copyOf(params);
             tags = tags == null ? List.of() : List.copyOf(tags);
+            contextOverflow = contextOverflow == null
+                    ? dev.pointsman.gateway.registry.ContextOverflow.REFUSE : contextOverflow;
         }
 
         /** Whether modality is declared at all (vs. unspecified — which the constraint filter treats as unknown). */
