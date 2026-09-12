@@ -22,6 +22,33 @@ import java.util.Optional;
 public interface BudgetOracle {
 
     /**
+     * What the ledger was able to establish (September 2026 review, G10, ruling R9).
+     *
+     * <p>{@code withinAnswerable} is the pre-existing answer: no cap the ledger could READ is over
+     * its ceiling. {@code unanswerable} is the half that used to be invisible - caps that apply to
+     * this request and that the ledger has no query behind, which are skipped rather than
+     * enforced. The two together are the difference between "you are under your cap" and "no cap
+     * I can read says you are over", and that difference is the whole finding: with every cap
+     * unanswerable, {@code withinAnswerable} is true and nothing was checked at all.
+     */
+    record Proof(boolean withinAnswerable, int unanswerable) {
+        /** True only when a cap that applies was actually checked, or none applies. */
+        public boolean proved() {
+            return withinAnswerable && unanswerable == 0;
+        }
+    }
+
+    /**
+     * The default is the conservative reading for a non-ledger implementation: whatever it says
+     * about the budget, it reports nothing unanswerable, so strict mode treats its answer as
+     * final rather than refusing traffic it has no reason to refuse.
+     */
+    default Proof prove(IdentityBundle bundle, dev.pointsman.gateway.core.scope.ScopePath path,
+                        String model, BigDecimal additionalCost) {
+        return new Proof(withinBudget(bundle, path, model, additionalCost), 0);
+    }
+
+    /**
      * Whether {@code bundle} is still under its budget cap if {@code additionalCost} were charged, read
      * against the durable ledger. Implementations that cannot reach the ledger either must return
      * {@code false} (hard fail-closed — deny when neither Redis nor the ledger is available).

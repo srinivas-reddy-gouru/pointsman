@@ -60,7 +60,7 @@ public class LedgerBudgetOracle implements BudgetOracle {
      * {@link LimitResolver} the engine uses, so a rule the engine would enforce is a rule this
      * finds, by construction rather than by two functions being kept in step.
      */
-    private java.util.List<Cap> costCaps(IdentityBundle bundle,
+    private Caps costCaps(IdentityBundle bundle,
             dev.pointsman.gateway.core.scope.ScopePath enginePath, String model) {
         // THE PATH IS THE CALLER'S, never re-derived here. This read used to prefer
         // bundle.resolvedPath() - the credential's STORED path - while the engine walked the
@@ -102,6 +102,7 @@ public class LedgerBudgetOracle implements BudgetOracle {
         }
 
         java.util.List<Cap> caps = new java.util.ArrayList<>(4);
+        int skipped = 0;
         for (var counter : dev.pointsman.gateway.core.limit.LimitResolver.resolve(
                 path, attributes, id -> byScope.getOrDefault(id, java.util.List.of()))) {
             if (counter.identity().amount() != dev.pointsman.gateway.core.limit.LimitAmount.COST) {
@@ -119,12 +120,16 @@ public class LedgerBudgetOracle implements BudgetOracle {
                 // here exactly as before - narrowing that is a separate decision (KI-6), and it
                 // wants a schema change rather than a lookup change.
                 unanswerable.increment();
+                skipped++;
                 continue;
             }
             caps.add(new Cap(counter.budget(), since, spent));
         }
-        return caps;
+        return new Caps(caps, skipped);
     }
+
+    /** The caps the ledger could read, and how many applied that it could not. */
+    private record Caps(java.util.List<Cap> readable, int unanswerable) { }
 
     /** The ledger sum that answers for a counter, or null when the ledger cannot answer at all. */
     private java.util.function.Supplier<BigDecimal> spentFor(
@@ -153,14 +158,25 @@ public class LedgerBudgetOracle implements BudgetOracle {
     @Override
     public boolean withinBudget(IdentityBundle bundle, dev.pointsman.gateway.core.scope.ScopePath path,
             String model, BigDecimal additionalCost) {
+        // UNCHANGED by the September 2026 review, deliberately: this is the SOFT answer, and
+        // LedgerBudgetOracleTest#theDeepPathShowsTheCapAndCountsItUnanswerable pins it.
+        return prove(bundle, path, model, additionalCost).withinAnswerable();
+    }
+
+    @Override
+    public Proof prove(IdentityBundle bundle, dev.pointsman.gateway.core.scope.ScopePath path,
+            String model, BigDecimal additionalCost) {
         BigDecimal cost = additionalCost != null ? additionalCost : BigDecimal.ZERO;
+        Caps caps = costCaps(bundle, path, model);
         // Deny if ANY resolved cap would be exceeded over its own calendar period.
-        for (Cap cap : costCaps(bundle, path, model)) {
+        for (Cap cap : caps.readable()) {
             if (cap.spent().get().add(cost).compareTo(cap.value()) > 0) {
-                return false;
+                return new Proof(false, caps.unanswerable());
             }
         }
-        return true;   // every cap the ledger can answer for is under its ceiling
+        // Every cap the ledger CAN answer for is under its ceiling. Whether that means the spend
+        // is proved depends on how many applied that it could not answer - see Proof.
+        return new Proof(true, caps.unanswerable());
     }
 
     /**
@@ -173,7 +189,7 @@ public class LedgerBudgetOracle implements BudgetOracle {
     public java.util.Optional<BigDecimal> tightestRemaining(IdentityBundle bundle,
             dev.pointsman.gateway.core.scope.ScopePath path) {
         BigDecimal tightest = null;
-        for (Cap cap : costCaps(bundle, path, null)) {
+        for (Cap cap : costCaps(bundle, path, null).readable()) {
             tightest = min(tightest, cap.value().subtract(cap.spent().get()));
         }
         // Floor at zero: an over-cap level reads $0 remaining, never a negative that would let cost through.

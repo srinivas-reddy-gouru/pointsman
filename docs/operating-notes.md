@@ -177,8 +177,10 @@ and one thing does not:
   open`, and logs the transition once per state change. It probes only when `/actuator/health`
   is read.
 - There is NO gauge that says "failing open right now". The budget side's
-  `pointsman_budget_failclosed_active` is, despite its name, a counter of requests admitted on
-  the ledger, so it cannot be alerted on as a state either. The clean signal would be a 0/1
+  `pointsman_budget_failclosed_active` is, despite its name, a counter of requests that REACHED
+  the ledger fallback - since the September 2026 review that is admissions under
+  `failure-mode=allow` plus refusals under `deny`, so it is neither a state nor an admission
+  count. `pointsman.budget.unverifiable_refusals` is the refusal half on its own. The clean signal would be a 0/1
   gauge on `RedisBreaker`'s open state, which is what actually decides fast-failing; it is
   proposed, not built, in `docs/project/record/launch-checklist.md` (A6). Until then, alert on
   the rate of the errors counter above.

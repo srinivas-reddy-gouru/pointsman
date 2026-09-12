@@ -119,9 +119,13 @@ all traffic because the limiter is down is a worse outage than the burst. Money 
 
 One qualification. The ledger records the identity chain only, so a cost rule it cannot answer
 from that chain - one counted by an authored tree scope, a platform ceiling, a model or a session
-rule - is skipped rather than enforced during the outage, and each skip increments
-`pointsman.budget.oracle.unanswerable`. Budgets set on an organization, app, user or key are
-answered. See [KI-6](../known-issues.md) for the history and the residual gap.
+rule - cannot be read at all, and each one increments `pointsman.budget.oracle.unanswerable`.
+What happens next is `pointsman.budget.failure-mode`: under the default, `deny`, the request is
+refused with a 503 and the code `budget_unverifiable` rather than admitted against a cap nobody
+could read; under `allow` it is skipped and admitted, which was the behaviour before the
+September 2026 review. Budgets set on an organization, app, user or key are answered from the
+ledger and are enforced in both modes. See [KI-6](../known-issues.md) for the history and the
+residuals that remain in both.
 
 See [multi-instance.md](../multi-instance.md) for the full failure posture.
 

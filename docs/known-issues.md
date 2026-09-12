@@ -348,3 +348,26 @@ their own scope with no applies_when, a key's pinning the credential.
 `pointsman.budget.oracle.unanswerable` - so a deployment that has them can see that it does,
 instead of the caps being silently absent. Closing that one needs a schema change and is a separate
 decision.
+
+**Amended 2026-09-12 (September review, G10, ruling R9).** Skipping such a cap is no longer the
+only posture. `pointsman.budget.failure-mode` defaults to `deny`, under which a request whose
+applicable cap cannot be read from the ledger is refused with a 503 (`budget_unverifiable`)
+rather than admitted; `allow` is the behaviour described above. The schema change is still what
+would let those caps be ENFORCED during an outage rather than merely refused, so KI-6 stays open.
+
+**Two residuals that `deny` does NOT close, stated rather than implied.**
+
+1. *Concurrency at the boundary of a readable cap.* The ledger read is a sum over committed
+   `usage_events` rows, not a reservation, so several concurrent requests at the last dollar of
+   an ANSWERABLE cap each read the same remaining balance and each pass. `deny` refuses what
+   cannot be read; it does not serialise what can. Closing it needs a lock held during exactly
+   the outage that removed the counter store, which is a slice of its own and was deliberately
+   not attempted here.
+2. *A store error that begins BETWEEN admission and an arm's reserve.* A store error present at
+   admission routes through the ledger fallback, where a model-keyed cap is unanswerable and
+   `deny` refuses. But the per-arm model-keyed recheck has its own posture: when THAT call
+   store-errors it yields no verdict and fails open, admitting the arm without consulting the
+   oracle at all (`RequestBudgetGate`, the `modelCount.storeErrored()` branch). The window is
+   narrow - Redis has to fail after admission passed and before the arm reserves - and the
+   posture matches the rate side's, which is why it was left alone rather than changed inside a
+   budget commit. It is nonetheless a way a model-keyed cap goes unenforced under `deny`.

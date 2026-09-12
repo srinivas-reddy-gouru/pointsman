@@ -106,13 +106,24 @@ Tracing exports default OFF. Without the collector (the opt-in tracing profile) 
 - `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` - defaults to `http://localhost:4318/v1/traces`.
 - `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` - defaults to `http://localhost:4318/v1/logs`.
 
-Host port remaps for compose itself. Defaults suit a clean host; override when a dev stack already holds them. The gateway publishes a RANGE so `--scale gateway=2` just works.
+Host port remaps for compose itself. The gateway publishes a RANGE so `--scale gateway=2` just works. Since the September 2026 review (F05) the DEFAULT stack publishes only the gateway and the dashboard; the stores and the observability pair are compose-network only. So the four store and observability variables below remap nothing on their own - they take effect under the dev overlay (-f docker/docker-compose.yml -f docker/docker-compose.dev.yml) or in docker-compose.minimal.yml, both of which bind to 127.0.0.1. Override them when something on your host already holds the port.
 
 - `POINTSMAN_PG_HOST_PORT` - defaults to `5432`.
 - `POINTSMAN_REDIS_HOST_PORT` - defaults to `6379`.
 - `POINTSMAN_REDISINSIGHT_HOST_PORT` - defaults to `8001`.
+- `POINTSMAN_PROMETHEUS_HOST_PORT` - defaults to `9090`.
+- `POINTSMAN_GRAFANA_HOST_PORT` - defaults to `3000`.
 - `POINTSMAN_POLICY_HOST_PORT` - defaults to `8081`.
 - `POINTSMAN_GATEWAY_HOST_PORTS` - defaults to `8080`.
+
+What the budget does when Redis is down and an applicable spend cap cannot be read from the usage ledger (September 2026 review, G10). deny (the default) refuses with a retryable 503 rather than admitting spend it cannot verify; allow admits, which is the behaviour before that review. It bites only when a cap actually applies, so traffic with no budget configured is unaffected either way. See docs/gateway-controls.md.
+
+- `POINTSMAN_BUDGET_FAILURE_MODE` - defaults to `deny`.
+
+Sample credentials, and the two that are knobs. Set these before the stack sits anywhere with an address other people can reach (docs/security.md, "What the stack publishes").
+
+- `POSTGRES_PASSWORD` - defaults to `pointsman`.
+- `GF_SECURITY_ADMIN_PASSWORD` - defaults to `admin`.
 
 Ad-hoc boot config as a JSON blob (the learning demo injects its routing group this way). Boot-scoped: it leaves on the next re-up.
 

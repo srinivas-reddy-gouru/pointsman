@@ -33,4 +33,4 @@ groups:
           severity: warning
         annotations:
           summary: "Budget admission is in fail-closed (ledger) mode"
-          description: "The counter store is unreachable: rate limits fail open and budget is enforced estimate-only against the usage ledger, where concurrent requests can overshoot. Restore Redis; see the counterStore health component."
+          description: "The counter store is unreachable: rate limits fail open and budget falls back to the usage ledger. Under pointsman.budget.failure-mode=deny (the default) a cap the ledger cannot read refuses the request with 503 budget_unverifiable; under allow it is skipped and admitted. Either way an answerable cap is a read of committed history, not a reservation, so concurrent requests at its boundary can overshoot. Restore Redis; see the counterStore health component."

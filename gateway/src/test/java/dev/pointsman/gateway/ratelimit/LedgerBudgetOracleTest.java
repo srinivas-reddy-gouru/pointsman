@@ -1,6 +1,7 @@
 package dev.pointsman.gateway.ratelimit;
 
 import dev.pointsman.gateway.identity.IdentityBundle;
+import dev.pointsman.gateway.identity.TestBundles;
 import dev.pointsman.gateway.identity.IdentityBundle.Limits;
 import dev.pointsman.gateway.tenancy.UsageEvent;
 import dev.pointsman.gateway.tenancy.UsageEventRepository;
@@ -333,5 +334,39 @@ class LedgerBudgetOracleTest {
                 .as("unanswerable caps are skipped, not enforced - admit").isTrue();
         assertThat(unanswerable())
                 .as("the skip must be counted").isEqualTo(1.0);
+    }
+
+    // ── G10 (September 2026 review, ruling R9): soft admits, strict refuses ──────────────
+    // The oracle's own half. withinBudget() is UNCHANGED and so is the test above that pins it;
+    // what is new is that the oracle can now say whether it was able to ANSWER, which is the
+    // difference between "you are under your cap" and "no cap I can read says you are over".
+
+    @Test
+    void proveSeparatesUnderTheCapFromCouldNotTell() {
+        DeepWorld w = deepWorldOverCap();
+        BudgetOracle.Proof proof = oracle.prove(w.bundle(), w.deepPath(), "gpt-4", new BigDecimal("0.10"));
+
+        assertThat(proof.withinAnswerable())
+                .as("nothing the ledger could read was over its ceiling - which is what withinBudget returns")
+                .isTrue();
+        assertThat(proof.unanswerable())
+                .as("the authored deep scope's cap has no ledger query behind it")
+                .isEqualTo(1);
+        assertThat(proof.proved())
+                .as("so the spend is NOT proved: soft admits on this, strict refuses on this")
+                .isFalse();
+        assertThat(oracle.withinBudget(w.bundle(), w.deepPath(), "gpt-4", new BigDecimal("0.10")))
+                .as("the pre-existing contract is untouched")
+                .isTrue();
+    }
+
+    @Test
+    void anIdentityWithNoCapAtAllIsProved() {
+        // The bound that makes deny shippable as a default: a request nobody put a budget on is
+        // not refused during an outage, because there is nothing about it that cannot be proved.
+        IdentityBundle bare = TestBundles.expiringAt(null);
+        BudgetOracle.Proof proof = oracle.prove(bare, null, "gpt-4", new BigDecimal("0.10"));
+        assertThat(proof.unanswerable()).isZero();
+        assertThat(proof.proved()).as("no cap applies, so there is nothing to prove").isTrue();
     }
 }

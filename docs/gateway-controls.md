@@ -92,19 +92,41 @@ The fast counters live in Redis, and the failure posture is split on purpose:
 - **Rate limits fail open** - requests are admitted uncounted. A rate limit protects a
   provider from bursts; refusing all traffic because the limiter's store died is a worse
   outage than the burst it prevents.
-- **Budgets fall back to the ledger, and the fallback is soft** - spend checks read the
+- **Budgets fall back to the ledger, and the posture is yours to choose**
+  (`pointsman.budget.failure-mode`, default `deny`) - spend checks read the
   durable record in Postgres (`usage_events`) instead of the counters. What that enforces,
   precisely: cost caps keyed by credential, by user, by the app scope or by the org scope,
   each answered by a sum over committed ledger rows. What it cannot enforce, because the
   ledger does not carry the dimension: a cost cap on an authored deep scope, the platform
   ceiling, a per-model cap or a per-session cap. Each such cap is skipped rather than
   enforced, and every skip increments `pointsman.budget.oracle.unanswerable`, so an operator
-  can see during the outage how many admissions went past a cap nobody could read. And the
-  ledger read does not reserve: concurrent requests at the boundary of an answerable cap
-  each read the same committed sum, so several can be admitted against the last dollar at
-  once. Overshoot during a Redis outage is therefore possible; it is bounded by the length
-  of the outage and by the traffic that arrives during it, and the counter above is its
-  measure. There is no strict mode that refuses what it cannot prove.
+  can see during the outage how many caps nobody could read were met. What HAPPENS at such a
+  cap is the mode below: refused by default, skipped under `allow`. And the ledger read does
+  not reserve: concurrent requests at the boundary of an ANSWERABLE cap each read the same
+  committed sum, so several can be admitted against the last dollar at once. Overshoot during
+  a Redis outage is therefore possible in BOTH modes; it is bounded by the length of the
+  outage and by the traffic that arrives during it, and the counter above is its measure.
+
+  **The two modes, and what each guarantees.** `deny` is the default: when the counter store
+  is down and an applicable cap cannot be read from the ledger, the request is refused with a
+  **503** and the error code `budget_unverifiable`. That is deliberately not the budget's 402 -
+  a 402 says you are over your cap, and this says the gateway cannot currently tell. It is a
+  distinct code so a caller can tell it from provider unavailability. `allow` restores the
+  behaviour described above, in which an unreadable cap is skipped and the request admitted.
+
+  **What `deny` does and does not buy.** It refuses what cannot be READ. It does not make the
+  answerable caps into reservations, so the concurrency overshoot in the paragraph above
+  survives in both modes: several requests at the boundary of a readable cap still see the same
+  committed sum. Closing that needs a lock taken during exactly the outage that removed the
+  counter store, and it is not in this release
+  ([known-issues.md](known-issues.md), KI-6).
+
+  **Why `deny` is the default, given that rate limits above fail open.** The asymmetry is the
+  point. Over-admitting on a rate limit is bounded - one window, per instance - and repairs
+  itself when the store returns. Over-admitting on a spend cap is unbounded and cannot be
+  repaid. The same split is shipped by Envoy as opposite defaults in one codebase, and by
+  Helicone inside one worker. `deny` bites only when a cap actually applies and cannot be
+  proved, so a deployment with no cost caps configured is never refused by it.
 
 Running more than one gateway instance changes none of this but adds sharing questions -
 which counters are shared, which are per-instance, and what a Redis Cluster deployment can and

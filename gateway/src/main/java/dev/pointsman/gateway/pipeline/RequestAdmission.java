@@ -80,6 +80,9 @@ public class RequestAdmission {
     private final ModelResolver modelResolver;
     private final ModelRegistry modelRegistry;
     private final LimitRuleEngine limitRuleEngine;
+
+    /** R9: the budget's posture when spend cannot be proved during a counter-store outage. */
+    private final dev.pointsman.gateway.ratelimit.BudgetFailureMode budgetFailureMode;
     private final ObjectProvider<ConcurrencyDimension> concurrencyDimension;
     private final ObjectProvider<BudgetOracle> budgetOracle;
     private final ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> redisExecutor;
@@ -112,7 +115,17 @@ public class RequestAdmission {
                             // parses to it (Phase 1, one truth).
                             @Value("${pointsman.resolution.unknown-model:}") String unknownModel,
                             @Value("${pointsman.resolution.on-denied:}") String onDenied,
-                            @Value("${pointsman.ratelimit.budget.price-per-1k-tokens:0.0}") BigDecimal pricePer1kTokens) {
+                            @Value("${pointsman.ratelimit.budget.price-per-1k-tokens:0.0}") BigDecimal pricePer1kTokens,
+                            // R9 (September 2026 review, G10): what the budget does when the
+                            // counter store is down and an applicable cap cannot be proved from
+                            // the ledger. Blank parses to the enum's shipped default, DENY, so the
+                            // default lives once. UNLIKE the two placeholders above, a value that
+                            // is not a member REFUSES THE BOOT rather than falling back: this one
+                            // decides whether money is protected during an outage, and an
+                            // operator who typed "denied" must not silently get "allow"'s
+                            // behaviour under a name they believe means the opposite.
+                            @Value("${pointsman.budget.failure-mode:}") String budgetFailureMode) {
+        this.budgetFailureMode = parseFailureMode(budgetFailureMode);
         this.allowSetCalculator = allowSetCalculator;
         this.allowSetShadow = allowSetShadow;
         this.modelResolver = modelResolver;
@@ -489,6 +502,22 @@ public class RequestAdmission {
      * straight path and after a degrade, not assumed: the estimator reads messages, tools and
      * max_tokens, and {@code withModel} changes only the model.
      */
+    /** See the constructor: blank is the default, anything unrecognised refuses the boot by name. */
+    static dev.pointsman.gateway.ratelimit.BudgetFailureMode parseFailureMode(String configured) {
+        if (configured == null || configured.isBlank()) {
+            return dev.pointsman.gateway.ratelimit.BudgetFailureMode.DENY;
+        }
+        try {
+            return dev.pointsman.gateway.ratelimit.BudgetFailureMode.valueOf(
+                    configured.trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException notAMember) {
+            throw new IllegalStateException("pointsman.budget.failure-mode must be 'allow' or 'deny' "
+                    + "(or absent for the default, 'deny'); got '" + configured + "'. This decides "
+                    + "whether spend that cannot be verified during a counter-store outage is "
+                    + "admitted, so it is refused rather than guessed.", notAMember);
+        }
+    }
+
     private BudgetGate buildBudgetGate(IdentityBundle bundle, Requirements requirements,
                                        RegistrySnapshot snapshot, String routeKey,
                                        long estPrompt, long estOutput,
@@ -511,7 +540,8 @@ public class RequestAdmission {
         String admissionModel = outcome instanceof ResolutionOutcome.Target t ? t.modelId() : null;
         return new RequestBudgetGate(affordabilityFilter, meters, bundle, requirements, snapshot,
                 estPrompt, estOutput, tightest, tracing, ruleCount.costVerdict(),
-                ruleCount.storeErrored(), oracle, limitRuleEngine, scopePath, admissionModel, sessionId);
+                ruleCount.storeErrored(), oracle, limitRuleEngine, scopePath, admissionModel, sessionId,
+                budgetFailureMode);
     }
 
     // ── pricing (moved from the controller: one chokepoint for counter, ledger and trace) ──────
