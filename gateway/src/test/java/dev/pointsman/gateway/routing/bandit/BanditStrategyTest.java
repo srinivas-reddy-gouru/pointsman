@@ -61,6 +61,47 @@ class BanditStrategyTest {
         assertThat(decisions("uniform_prior")).isZero();
     }
 
+    /**
+     * F08 (September 2026 review): a known deprecation weight is recovered FROM THE LOG under
+     * simulated traffic, and every decision carries the context it was made with (F03).
+     */
+    @Test
+    void aKnownDeprecationWeightIsRecoveredFromTheLog() throws Exception {
+        java.util.List<dev.pointsman.gateway.routing.DecisionLogEntry> rows =
+                new java.util.concurrent.CopyOnWriteArrayList<>();
+        dev.pointsman.gateway.routing.DecisionLogRepository repo =
+                mock(dev.pointsman.gateway.routing.DecisionLogRepository.class);
+        org.mockito.Mockito.doAnswer(inv -> { rows.add(inv.getArgument(0)); return inv.getArgument(0); })
+                .when(repo).save(org.mockito.ArgumentMatchers.any());
+        dev.pointsman.gateway.routing.DecisionLogger logger = new dev.pointsman.gateway.routing.DecisionLogger(
+                repo, new com.fasterxml.jackson.databind.ObjectMapper(), meters, 1.0, 1_000, 1_000);
+        BanditStrategy logged = new BanditStrategy(parameters, new WeightedRandomStrategy(), meters, logger,
+                new ExplorationProperties(0.0, null), 0.37);
+        RouteCandidate deprecated = new RouteCandidate(B.id(), B.providerName(), B.model(), 1, true);
+        try {
+            for (int i = 0; i < 50; i++) {
+                RoutingDecision d = logged.select(CTX, List.of(A, deprecated));
+                assertThat(d.context()).as("the decision carries its context").isNotNull();
+                assertThat(d.context().taskType()).isEqualTo("chat");
+                assertThat(d.context().x()).hasSize(LinTSFeatures.D);
+            }
+            logger.awaitIdle(java.time.Duration.ofSeconds(5));
+        } finally {
+            logger.stop();
+        }
+        assertThat(rows).hasSize(50);
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        for (var row : rows) {
+            var record = json.readTree(row.context());
+            assertThat(record.get("selection_weights").get(B.id()).asDouble())
+                    .as("the configured penalty, read back from the row").isEqualTo(0.37);
+            assertThat(record.get("selection_weights").get(A.id()).asDouble()).isEqualTo(1.0);
+            assertThat(record.get("candidates")).extracting(com.fasterxml.jackson.databind.JsonNode::asText)
+                    .containsExactly(A.id(), B.id());
+            assertThat(row.propensity()).as("cold start with a penalty: not 1/n").isNull();
+        }
+    }
+
     @Test
     void decisionIdsAreMintedFreshPerDecision() {
         parameters.swap(new BanditParameters(1, Map.of(

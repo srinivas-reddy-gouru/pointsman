@@ -23,17 +23,26 @@ import java.util.UUID;
  *                    never masquerades as a learned one.
  */
 public record RoutingDecision(RouteCandidate candidate, String decisionId, String strategy,
-                              String samplingKey, String provenance) {
+                              String samplingKey, String provenance,
+                              /** The context a learning strategy decided with (F03); null for
+                               *  the static strategies, which have none. */
+                              DecisionContext context) {
+
+    /** Pre-F03 learning shape: no decision context. */
+    public RoutingDecision(RouteCandidate candidate, String decisionId, String strategy,
+                           String samplingKey, String provenance) {
+        this(candidate, decisionId, strategy, samplingKey, provenance, null);
+    }
 
     /** Bandit shape without provenance (pre-1c call sites). */
     public RoutingDecision(RouteCandidate candidate, String decisionId, String strategy,
                            String samplingKey) {
-        this(candidate, decisionId, strategy, samplingKey, null);
+        this(candidate, decisionId, strategy, samplingKey, null, null);
     }
 
     /** Static-strategy shape: no sampling key, no provenance. */
     public RoutingDecision(RouteCandidate candidate, String decisionId, String strategy) {
-        this(candidate, decisionId, strategy, null, null);
+        this(candidate, decisionId, strategy, null, null, null);
     }
 
     /** Builds a decision with a freshly generated {@code decisionId}. */

@@ -215,6 +215,10 @@ class ThompsonRegistry:
                 "task_type": task_type, "reward_composition": composition or "",
                 "decision_provenance": provenance,
                 "log_prompt_length": None if log_prompt_length is None else round(log_prompt_length, 9),
+                # the request path's material carries the decision context (F03); without a
+                # request there is none, and the key must still be present so a context-less
+                # event hashes identically on both paths
+                "decision_context": None,
             })
         identity = f"{decision_id}|{signal_kind}|{revision}"
         # The draw is a function of the event, not of when it arrives (F04): a replay after a

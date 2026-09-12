@@ -37,6 +37,26 @@ class DecideResponse(BaseModel):
     exploration: bool  # True if bandit explored a non-greedy arm
 
 
+class DecisionContext(BaseModel):
+    """The context a decision was MADE with (September 2026 review, F03, the capture half): the
+    feature schema, the task type and the raw ``ln(estimated prompt tokens)`` the gateway sampled
+    with, carried unchanged on every event kind of that decision. It is accepted, bounded and
+    part of the event's payload identity here; what the learner DOES with it on a feedback or
+    failure event is R7 and unruled, so today it is carried and not consumed (``log_prompt_length``
+    remains the field the LinTS update reads, and those events leave it absent)."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, populate_by_name=True)
+
+    schema_version: Literal["lints-v1"] = Field(alias="schema")
+    task_type: str
+    log_prompt_length: float = Field(ge=0.0, le=64.0)
+
+    @field_validator("task_type")
+    @classmethod
+    def _task_type(cls, v: str) -> str:
+        return _identifier(v, "decision_context.task_type") or v
+
+
 class RewardRequest(BaseModel):
     """One reward EVENT. Its identity is ``decision_id`` + ``signal_kind`` + ``revision`` (ruling R6,
     September 2026 review): a completion observation, a failure and an explicit rating legitimately
@@ -77,6 +97,9 @@ class RewardRequest(BaseModel):
     # R5: raw ln(prompt tokens) so the learner can build the LinTS feature vector for this
     # reward (normalised learner-side; absent → LinTS state simply doesn't update).
     log_prompt_length: float | None = Field(default=None, ge=0.0, le=64.0)
+    # F03: the decision-time context, on every event kind; carried, not yet consumed (see
+    # DecisionContext). Absent from a pre-F03 gateway or a rating correlated only by envelope.
+    decision_context: DecisionContext | None = None
     # The reward COMPOSITION this scalar was computed under. It is the THIRD part of the
     # posterior key, not metadata: a Beta posterior is a belief about one reward definition, and
     # blending two definitions into one distribution is worse than either. Absent or empty is the
@@ -116,6 +139,13 @@ class RewardRequest(BaseModel):
             "decision_provenance": self.decision_provenance,
             "log_prompt_length": None if self.log_prompt_length is None
             else round(self.log_prompt_length, 9),
+            # part of the payload: a retry carries the same context, a different context is a
+            # different event and must not be answered as a duplicate
+            "decision_context": None if self.decision_context is None else {
+                "schema": self.decision_context.schema_version,
+                "task_type": self.decision_context.task_type,
+                "log_prompt_length": round(self.decision_context.log_prompt_length, 9),
+            },
         }
 
 

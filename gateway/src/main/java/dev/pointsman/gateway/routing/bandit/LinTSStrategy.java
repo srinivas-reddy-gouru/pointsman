@@ -30,8 +30,10 @@ import java.util.concurrent.ThreadLocalRandom;
  * state, {@code uniform_prior} when sampling the cold-start prior (θ̂=0, L=I — the learner's own
  * prior, one math). Decision-time θ̂/chol snapshots log to the decision_log (propensity NULL,
  * offline-reconstructable — the R2 pattern). Rewards flow self-describingly like every bandit
- * decision, carrying ln(prompt tokens) so the learner updates LinTS state (§R5 delta note:
- * decision-time estimate here vs provider-truth tokens there, both normalized).
+ * decision, carrying the DECISION-TIME ln(estimated prompt tokens) the arm was sampled with
+ * (F03, September 2026 review) so the learner updates LinTS state on the x that decided; the
+ * provider's count is an outcome measure and no longer replaces it. The decision record in
+ * the log carries the exact vector, its schema and the penalty's multipliers (F08).
  */
 @Component
 @ConditionalOnProperty(name = "pointsman.bandit.enabled", havingValue = "true")
@@ -115,13 +117,21 @@ public class LinTSStrategy implements RoutingStrategy {
 
             // The decision-time context: the gateway's token ESTIMATE (§R5 documented delta).
             int tokens = TaskTypeClassifier.estimateTokens(context.messages());
-            double[] x = LinTSFeatures.vector(taskType, Math.log(Math.max(1, tokens)));
+            // F03/F08: captured once, carried into the decision record and every reward event
+            dev.pointsman.gateway.routing.strategy.DecisionContext decisionContext =
+                    dev.pointsman.gateway.routing.strategy.DecisionContext.of(taskType, tokens);
+            double[] x = decisionContext.x();
 
             List<String> armIds = candidates.stream().map(RouteCandidate::id).toList();
             // REQ-S7-02: DEPRECATED arms carry a selection penalty (additive in log-space for the
             // unbounded LinTS score) applied AROUND the parity-tested draw — the state is never touched.
-            String chosenId = LinTSSampling.select(rng.get(), armIds, published, x, v,
-                    DeprecationPenalty.selectionWeight(candidates, deprecatedPenalty));
+            java.util.function.Function<String, Double> selectionWeight =
+                    DeprecationPenalty.selectionWeight(candidates, deprecatedPenalty);
+            Map<String, Double> weights = new LinkedHashMap<>();
+            for (RouteCandidate c : candidates) {
+                weights.put(c.id(), selectionWeight.apply(c.id()));
+            }
+            String chosenId = LinTSSampling.select(rng.get(), armIds, published, x, v, selectionWeight);
             RouteCandidate chosen = candidates.stream()
                     .filter(c -> c.id().equals(chosenId))
                     .findFirst()
@@ -138,11 +148,11 @@ public class LinTSStrategy implements RoutingStrategy {
                             : Map.of("theta", arm.theta(), "chol", arm.chol()));
                 }
                 decisionLogger.logLints(decisionId, samplingKey, candidates, chosen, provenance,
-                        snapshot, params == null ? null : params.version());
+                        snapshot, params == null ? null : params.version(), weights, decisionContext);
             }
             log.debug("[lints] key={} chose={} provenance={} decisionId={}",
                     samplingKey, chosen.id(), provenance, decisionId);
-            return new RoutingDecision(chosen, decisionId, NAME, samplingKey, provenance);
+            return new RoutingDecision(chosen, decisionId, NAME, samplingKey, provenance, decisionContext);
 
         } catch (Exception e) {
             log.warn("[lints] unexpected error in select — falling back: {}", e.getMessage());

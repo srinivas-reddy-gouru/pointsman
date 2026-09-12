@@ -120,7 +120,8 @@ class DecisionLogWriterTest {
                         CANDIDATES.get(1).id(), new dev.pointsman.gateway.routing.bandit.ThompsonSampling.Beta(5, 50))),
                 System.currentTimeMillis());
         logger.logBandit("d-floor", "t:chat", CANDIDATES, CANDIDATES.get(1),
-                dev.pointsman.gateway.routing.bandit.BanditStrategy.PROVENANCE_EXPLORATION_FLOOR, params);
+                dev.pointsman.gateway.routing.bandit.BanditStrategy.PROVENANCE_EXPLORATION_FLOOR, params,
+                DecisionLogger.unitWeights(CANDIDATES), 0.05, null);
         logger.awaitIdle(Duration.ofSeconds(5));
 
         // R4: a floor pick is a uniform draw — propensity EXACTLY 1/n for OPE…

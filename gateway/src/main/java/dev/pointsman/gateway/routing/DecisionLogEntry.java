@@ -46,13 +46,21 @@ public class DecisionLogEntry {
     @Column(nullable = false)
     private String candidates;
 
-    /** JSON of what the strategy actually had (post-1b Thompson: the sampling key). */
+    /** JSON of what the strategy actually had: since the September 2026 review (F08) the
+     *  versioned decision record - ordered candidates, selection multipliers, exploration floor,
+     *  sampler version, snapshot id, decision-time feature vector and schema; before it, only
+     *  the sampling key. The column is TEXT in Postgres (V8); the length here is for the
+     *  H2-backed contexts that build the schema from this entity, where the JPA default of 255
+     *  silently refused every v2 record (the writer swallows a failed insert as analytics). */
+    @Column(length = 8192)
     private String context;
 
-    /** Null for Thompson posterior-provenance rows — reconstruct offline from {@link #posteriors}. */
+    /** Null for posterior-provenance rows and for weighted cold-start draws - reconstruct
+     *  offline from {@link #posteriors} together with the multipliers in {@link #context}. */
     private Double propensity;
 
     /** JSON of the decision-time Beta(α,β) per candidate (bandit rows only). */
+    @Column(length = 8192)   // a LinTS snapshot (theta + chol per arm) never fit 255 either
     private String posteriors;
 
     @Column(name = "params_version")

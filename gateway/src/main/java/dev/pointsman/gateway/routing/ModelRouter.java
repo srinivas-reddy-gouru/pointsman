@@ -940,7 +940,7 @@ public class ModelRouter {
             return decision;
         }
         return new RoutingDecision(decision.candidate(), decision.decisionId(),
-                decision.strategy(), decision.samplingKey(), advised.provenance());
+                decision.strategy(), decision.samplingKey(), advised.provenance(), decision.context());
     }
 
     /** R2: log non-bandit decisions (the bandit logs its own, with its exact posterior snapshot). */

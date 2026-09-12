@@ -14,6 +14,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -173,19 +174,30 @@ public class BanditStrategy implements RoutingStrategy {
             // untouched); distinct provenance, propensity exactly 1/n in the decision log.
             RouteCandidate chosen;
             String tenant = context.tenantId();
-            if (exploration != null
-                    && rng.get().nextDouble() < exploration.floorFor(tenant)) {
+            // F03/F08: the decision-time context and the policy in force, captured ONCE here and
+            // carried into the decision record and every reward event of this decision.
+            dev.pointsman.gateway.routing.strategy.DecisionContext decisionContext =
+                    dev.pointsman.gateway.routing.strategy.DecisionContext.of(taskType,
+                            TaskTypeClassifier.estimateTokens(context.messages()));
+            java.util.function.Function<String, Double> selectionWeight =
+                    DeprecationPenalty.selectionWeight(candidates, deprecatedPenalty);
+            Map<String, Double> weights = new java.util.LinkedHashMap<>();
+            for (RouteCandidate c : candidates) {
+                weights.put(c.id(), selectionWeight.apply(c.id()));
+            }
+            Double floor = exploration == null ? null : exploration.floorFor(tenant);
+            if (floor != null && rng.get().nextDouble() < floor) {
                 chosen = candidates.get(rng.get().nextInt(candidates.size()));
                 floorDecisions.increment();
                 String decisionId = UUID.randomUUID().toString();
                 if (decisionLogger != null) {
                     decisionLogger.logBandit(decisionId, samplingKey, candidates, chosen,
-                            PROVENANCE_EXPLORATION_FLOOR, params);
+                            PROVENANCE_EXPLORATION_FLOOR, params, weights, floor, decisionContext);
                 }
                 log.debug("[bandit] key={} chose={} provenance={} decisionId={}",
                         samplingKey, chosen.id(), PROVENANCE_EXPLORATION_FLOOR, decisionId);
                 return new RoutingDecision(chosen, decisionId, NAME, samplingKey,
-                        PROVENANCE_EXPLORATION_FLOOR);
+                        PROVENANCE_EXPLORATION_FLOOR, decisionContext);
             }
 
             List<String> armIds = candidates.stream().map(RouteCandidate::id).toList();
@@ -194,7 +206,7 @@ public class BanditStrategy implements RoutingStrategy {
             ThompsonSampling.Selection selection = ThompsonSampling.select(
                     rng.get(), armIds,
                     arm -> params == null ? Beta.UNIFORM : params.betaFor(samplingKey, arm),
-                    DeprecationPenalty.selectionWeight(candidates, deprecatedPenalty));
+                    selectionWeight);
 
             chosen = candidates.stream()
                     .filter(c -> c.id().equals(selection.armId()))
@@ -205,13 +217,14 @@ public class BanditStrategy implements RoutingStrategy {
             // R2 propensity log: pass the EXACT snapshot this decision sampled from (race-free —
             // never a re-read that a background poll could have swapped in between).
             if (decisionLogger != null) {
-                decisionLogger.logBandit(decisionId, samplingKey, candidates, chosen, provenance, params);
+                decisionLogger.logBandit(decisionId, samplingKey, candidates, chosen, provenance, params,
+                        weights, floor, decisionContext);
             }
             log.debug("[bandit] key={} chose={} explore={} provenance={} paramsVersion={} decisionId={}",
                     samplingKey, chosen.id(), selection.exploration(), provenance,
                     params == null ? -1 : params.version(), decisionId);
 
-            return new RoutingDecision(chosen, decisionId, NAME, samplingKey, provenance);
+            return new RoutingDecision(chosen, decisionId, NAME, samplingKey, provenance, decisionContext);
 
         } catch (Exception e) {
             log.warn("[bandit] unexpected error in select — falling back: {}", e.getMessage());

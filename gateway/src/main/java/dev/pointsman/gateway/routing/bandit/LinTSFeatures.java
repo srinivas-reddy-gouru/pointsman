@@ -5,8 +5,10 @@ package dev.pointsman.gateway.routing.bandit;
  * {@code build_feature_vector} (R1.4 scaling): raw ln(estimated tokens) normalized by
  * ln(128 000) clamped at 1, plus the mutually-exclusive task one-hots. Lockstep with Python is
  * tested implicitly by the LinTS parity fixture, whose contexts are RAW so each side runs its
- * own build. Documented delta (§R5): the gateway samples with its DECISION-TIME token estimate
- * while the learner trains on provider-reported prompt tokens — same signal, both normalized.
+ * own build. Since the September 2026 review (F03) the learner trains on the same
+ * DECISION-TIME estimate the gateway sampled with: the completion event carries it, and the
+ * provider's prompt count is an outcome measure that no longer replaces it (the pre-review
+ * "same signal, both normalized" delta is retired).
  */
 public final class LinTSFeatures {
 

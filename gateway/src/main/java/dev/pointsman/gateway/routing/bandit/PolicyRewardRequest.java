@@ -41,8 +41,33 @@ public record PolicyRewardRequest(
         // original acknowledgement and applies nothing; a rating re-submitted later carries a
         // higher revision and REPLACES its predecessor's contribution rather than counting again.
         @JsonProperty("signal_kind") String signalKind,
-        @JsonProperty("revision") long revision
+        @JsonProperty("revision") long revision,
+        // F03 (September 2026 review), the capture half: the context this decision was MADE
+        // with - feature schema, task type, raw ln(estimated prompt tokens) - carried unchanged
+        // on every event kind. Distinct from log_prompt_length, which is what the learner's
+        // LinTS update reads today: a feedback or failure event carries the context but leaves
+        // log_prompt_length null, so the learner's handling of those events is unchanged until
+        // R7 rules whether a late signal corrects the earlier reward or trains its own predictor.
+        @JsonProperty("decision_context") DecisionContextDto decisionContext
 ) {
+    /** The wire shape of {@link dev.pointsman.gateway.routing.strategy.DecisionContext}. */
+    public record DecisionContextDto(@JsonProperty("schema") String schema,
+                                     @JsonProperty("task_type") String taskType,
+                                     @JsonProperty("log_prompt_length") double logPromptLength) {
+        public static DecisionContextDto of(dev.pointsman.gateway.routing.strategy.DecisionContext c) {
+            return c == null ? null : new DecisionContextDto(c.schema(), c.taskType(), c.logPromptLength());
+        }
+    }
+
+    /** Pre-F03 shape: no decision context. */
+    public PolicyRewardRequest(String decisionId, double reward, long latencyMs, double costUsd,
+                               Double qualityScore, String tenant, String taskType, String arm,
+                               String decisionProvenance, double weight, Double logPromptLength,
+                               String rewardComposition, String signalKind, long revision) {
+        this(decisionId, reward, latencyMs, costUsd, qualityScore, tenant, taskType, arm,
+                decisionProvenance, weight, logPromptLength, rewardComposition, signalKind, revision, null);
+    }
+
     public static final String SIGNAL_COMPLETION = "completion";
     public static final String SIGNAL_FAILURE = "failure";
     public static final String SIGNAL_FEEDBACK = "feedback";

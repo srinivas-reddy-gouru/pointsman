@@ -38,7 +38,16 @@ import dev.pointsman.gateway.routing.strategy.RoutingDecision;
  */
 public record RoutingOutcome(String decisionId, long callStartMs, String armId, String strategy,
                              String samplingKey, String provenance,
-                             java.util.List<String> candidateArms) {
+                             java.util.List<String> candidateArms,
+                             /** F03: the decision-time context, carried into every reward event
+                              *  of this decision; null for static strategies and pre-F03 shapes. */
+                             dev.pointsman.gateway.routing.strategy.DecisionContext decisionContext) {
+
+    /** Pre-F03 shape: no decision context. */
+    public RoutingOutcome(String decisionId, long callStartMs, String armId, String strategy,
+                          String samplingKey, String provenance, java.util.List<String> candidateArms) {
+        this(decisionId, callStartMs, armId, strategy, samplingKey, provenance, candidateArms, null);
+    }
 
     /**
      * Derives the outcome from a strategy's decision. The bandit is the only strategy whose
@@ -62,13 +71,14 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
                 decision.strategy(),
                 decision.samplingKey(),
                 decision.provenance(),
-                candidateArms);
+                candidateArms,
+                decision.context());
     }
 
     /** The same decision with the arm that ACTUALLY served — used when fallback re-routed. */
     public RoutingOutcome withArm(String servedArmId) {
         return new RoutingOutcome(decisionId, callStartMs, servedArmId, strategy, samplingKey,
-                provenance, candidateArms);
+                provenance, candidateArms, decisionContext);
     }
 
     /**
@@ -79,7 +89,7 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
      */
     public RoutingOutcome withArm(String servedArmId, java.util.List<String> servingCandidateArms) {
         return new RoutingOutcome(decisionId, callStartMs, servedArmId, strategy, samplingKey,
-                provenance, servingCandidateArms);
+                provenance, servingCandidateArms, decisionContext);
     }
 
     /**

@@ -38,10 +38,19 @@ import java.util.concurrent.atomic.AtomicLong;
  *       logged candidate set);</li>
  *   <li>random → 1/n;</li>
  *   <li>Thompson posterior-provenance → propensity NULL, the decision-time α/β snapshot per
- *       candidate is logged instead (+ params version) — exact-reconstructable offline to any
- *       precision, zero hot-path cost (preferred by the authority over online Monte Carlo);</li>
- *   <li>Thompson uniform_prior-provenance → exactly 1/n (posteriors logged as the implied
- *       Beta(1,1));</li>
+ *       candidate is logged instead (+ params version), and since the September 2026 review
+ *       (F08) the context column carries the versioned DECISION RECORD: the eligible candidates
+ *       in order, each one's selection multiplier (the deprecation weight the draw was
+ *       multiplied by), the exploration floor in force, the sampler version, the parameter
+ *       snapshot id and the decision-time feature vector with its schema. With the multipliers
+ *       logged the reconstruction in {@code policy_service/ope.py} is exact to any precision
+ *       (before, it reconstructed the unweighted argmax: 0.50 where the true probability was
+ *       0.25); zero hot-path cost (preferred by the authority over online Monte Carlo);</li>
+ *   <li>exploration-floor provenance → exactly 1/n: the pick ignored the posteriors;</li>
+ *   <li>Thompson uniform_prior-provenance → exactly 1/n when every multiplier is 1 (posteriors
+ *       logged as the implied Beta(1,1)); with a deprecated candidate the draw is weighted and
+ *       the propensity is NULL, reconstructable from the implied priors and the logged
+ *       multipliers, rather than the 1/n it is not;</li>
  *   <li>every deterministic-given-state strategy (priority, round-robin, latency, least-busy,
  *       cost, family-preference, …) → 1.0. Honestly noted: deterministic policies produce no
  *       counterfactual signal for OPE — an argument for stochastic defaults.</li>
@@ -128,8 +137,14 @@ public class DecisionLogger implements SmartLifecycle {
      * strategy passes the object it used, not a re-read). Posterior provenance → α/β per
      * candidate + version, propensity NULL; uniform provenance → 1/n + implied Beta(1,1).
      */
+    /** The decision-record shape (F08): the multipliers the draw was weighted with, the
+     *  exploration floor in force and the decision-time context ride the context column. There
+     *  is deliberately no shape without them: a record that assumed unit multipliers would log
+     *  1/n for a weighted draw, the defect this slice removed. */
     public void logBandit(String decisionId, String samplingKey, List<RouteCandidate> candidates,
-                          RouteCandidate chosen, String provenance, BanditParameters params) {
+                          RouteCandidate chosen, String provenance, BanditParameters params,
+                          Map<String, Double> selectionWeights, Double explorationFloor,
+                          dev.pointsman.gateway.routing.strategy.DecisionContext context) {
         if (sampledOut()) {
             return;
         }
@@ -152,33 +167,112 @@ public class DecisionLogger implements SmartLifecycle {
         for (RouteCandidate c : candidates) {
             snapshot.put(c.id(), snapshotAvailable ? params.betaFor(samplingKey, c.id()) : Beta.UNIFORM);
         }
+        Long paramsVersion = snapshotAvailable ? params.version() : null;
         offer(new Op.Insert(entry(decisionId, tenant, taskType, BanditStrategy.NAME, provenance,
-                chosen.id(), candidates, "{\"sampling_key\":" + json(samplingKey) + "}",
-                posterior ? null : 1.0 / candidates.size(),
+                chosen.id(), candidates,
+                decisionRecord(samplingKey, candidates, selectionWeights, explorationFloor,
+                        SAMPLER_THOMPSON, paramsVersion, context),
+                loggedPropensity(provenance, candidates, selectionWeights),
                 json(snapshot),
-                snapshotAvailable ? params.version() : null)));
+                paramsVersion)));
+    }
+
+    /** The sampler versions a decision record names; bump when the draw's arithmetic changes. */
+    public static final String SAMPLER_THOMPSON = "thompson-v1";
+    public static final String SAMPLER_LINTS = "lints-v1";
+    /** The decision record's own version, in the context column's {@code v} field. */
+    public static final int DECISION_RECORD_VERSION = 2;
+
+    /**
+     * The honest propensity: a posterior draw is NULL (reconstructed offline from the snapshot
+     * and the multipliers); a floor pick is exactly 1/n (it ignored the posteriors); a cold-start
+     * draw is 1/n only when every multiplier is 1, otherwise NULL, because a weighted argmax of
+     * identical priors is not uniform and a logged 1/n would be wrong (the review's cold-start
+     * note), while the implied Beta(1,1) plus the multipliers reconstruct it exactly.
+     */
+    static Double loggedPropensity(String provenance, List<RouteCandidate> candidates,
+                                   Map<String, Double> selectionWeights) {
+        if (BanditStrategy.PROVENANCE_POSTERIOR.equals(provenance)) {
+            return null;
+        }
+        if (BanditStrategy.PROVENANCE_EXPLORATION_FLOOR.equals(provenance)) {
+            return 1.0 / candidates.size();
+        }
+        boolean allUnit = selectionWeights == null
+                || selectionWeights.values().stream().allMatch(w -> w != null && w == 1.0);
+        return allUnit ? 1.0 / candidates.size() : null;
+    }
+
+    static Map<String, Double> unitWeights(List<RouteCandidate> candidates) {
+        Map<String, Double> weights = new LinkedHashMap<>();
+        for (RouteCandidate c : candidates) {
+            weights.put(c.id(), 1.0);
+        }
+        return weights;
     }
 
     /**
-     * Logs a LinTS decision (R5): propensity NULL for posterior provenance (reconstructable
-     * offline from the θ̂/chol snapshot, the R2 Thompson pattern), 1/n for prior-only cold
-     * start; the snapshot JSON self-describes its sampler type in the posteriors column.
+     * The decision record (F08): everything an offline reader needs to reproduce the policy
+     * that was deployed for this row, versioned so a later field change is a new {@code v}, not
+     * a silent reinterpretation. Candidates in their ELIGIBLE ORDER, each one's selection
+     * multiplier, the exploration floor in force (a Thompson row always has one, 0.0 when the
+     * floor is disabled; a LinTS row has none and logs null), the sampler
+     * version, the parameter snapshot id and the decision-time feature vector with its schema
+     * (null for a decision that had none).
      */
+    String decisionRecord(String samplingKey, List<RouteCandidate> candidates,
+                          Map<String, Double> selectionWeights, Double explorationFloor,
+                          String sampler, Long paramsVersion,
+                          dev.pointsman.gateway.routing.strategy.DecisionContext context) {
+        Map<String, Object> record = new LinkedHashMap<>();
+        record.put("v", DECISION_RECORD_VERSION);
+        record.put("sampling_key", samplingKey);
+        record.put("candidates", candidates.stream().map(RouteCandidate::id).toList());
+        record.put("selection_weights", selectionWeights == null ? unitWeights(candidates) : selectionWeights);
+        record.put("exploration_floor", explorationFloor);
+        record.put("sampler", sampler);
+        record.put("params_version", paramsVersion);
+        if (context != null) {
+            Map<String, Object> features = new LinkedHashMap<>();
+            features.put("schema", context.schema());
+            features.put("task_type", context.taskType());
+            features.put("log_prompt_length", context.logPromptLength());
+            features.put("x", context.x());
+            record.put("features", features);
+        } else {
+            record.put("features", null);
+        }
+        return json(record);
+    }
+
+    /**
+     * Logs a LinTS decision (R5): propensity NULL for posterior provenance, reconstructable
+     * offline from the θ̂/chol snapshot ONLY together with the feature vector and the additive
+     * penalty's multipliers, which the decision record carries since F08 (before it, the
+     * snapshot alone could not reproduce the draw and {@code ope.py} had no LinTS path at all;
+     * it now refuses such rows explicitly rather than answering with a Thompson-shaped number);
+     * 1/n for a prior-only cold start with unit multipliers; the snapshot JSON self-describes
+     * its sampler type in the posteriors column.
+     */
+    /** The decision-record shape (F08): the additive {@code ln(w)} penalty's multipliers and the
+     *  exact feature vector the arm was sampled with ride the context column (no shape without
+     *  them, for the reason given at {@link #logBandit}). */
     public void logLints(String decisionId, String samplingKey, List<RouteCandidate> candidates,
                          RouteCandidate chosen, String provenance, Map<String, Object> snapshot,
-                         Long paramsVersion) {
+                         Long paramsVersion, Map<String, Double> selectionWeights,
+                         dev.pointsman.gateway.routing.strategy.DecisionContext context) {
         if (sampledOut()) {
             return;
         }
         dev.pointsman.gateway.routing.bandit.SamplingKey parsed =
                 dev.pointsman.gateway.routing.bandit.SamplingKey.parse(samplingKey);
-        boolean posterior = BanditStrategy.PROVENANCE_POSTERIOR.equals(provenance);
         offer(new Op.Insert(entry(decisionId,
                 parsed.tenant(),
                 parsed.taskType(),
                 "lints", provenance, chosen.id(), candidates,
-                "{\"sampling_key\":" + json(samplingKey) + "}",
-                posterior ? null : 1.0 / candidates.size(),
+                decisionRecord(samplingKey, candidates, selectionWeights, null, SAMPLER_LINTS,
+                        paramsVersion, context),
+                loggedPropensity(provenance, candidates, selectionWeights),
                 json(snapshot), paramsVersion)));
     }
 

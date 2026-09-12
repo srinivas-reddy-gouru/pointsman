@@ -76,7 +76,10 @@ public class RewardReporter implements SmartLifecycle {
                                  // predecessor at the learner instead of counting twice; the
                                  // request-time observation and a failure are revision 0.
                                  long revision,
-                                 io.micrometer.tracing.TraceContext traceContext) {
+                                 io.micrometer.tracing.TraceContext traceContext,
+                                 // F03: the context the decision was MADE with; null for a
+                                 // pre-F03 outcome or a rating correlated only by envelope
+                                 dev.pointsman.gateway.routing.strategy.DecisionContext decisionContext) {
         boolean isFeedback() {
             return feedbackScore != null;
         }
@@ -86,7 +89,8 @@ public class RewardReporter implements SmartLifecycle {
      *  makes even a minutes-late feedback reward land in the ORIGINATING request's trace. */
     private record CorrelationMemo(String samplingKey, String armId, String provenance,
                                    java.util.UUID ownerKeyId,   // NEW-1: the key that MADE this decision
-                                   io.micrometer.tracing.TraceContext traceContext) { }
+                                   io.micrometer.tracing.TraceContext traceContext,
+                                   dev.pointsman.gateway.routing.strategy.DecisionContext decisionContext) { }
 
     private final PolicyClient     policyClient;
     private final RewardComputer   rewardComputer;
@@ -271,12 +275,12 @@ public class RewardReporter implements SmartLifecycle {
         io.micrometer.tracing.TraceContext trace = tracing.captureContext();
         recentDecisions.put(outcome.decisionId(),
                 new CorrelationMemo(outcome.samplingKey(), outcome.armId(), outcome.provenance(),
-                        ownerKeyId, trace));
+                        ownerKeyId, trace, outcome.decisionContext()));
 
         offer(new PendingReward(outcome.decisionId(), key.tenant(), key.taskType(),
                 key.composition(), outcome.armId(),
                 outcome.provenance(), latencyMs, model, usage, finishReason, null,
-                outcome.candidateArms(), false, 0L, trace));
+                outcome.candidateArms(), false, 0L, trace, outcome.decisionContext()));
     }
 
     /**
@@ -293,7 +297,7 @@ public class RewardReporter implements SmartLifecycle {
         offer(new PendingReward(outcome.decisionId(), key.tenant(), key.taskType(),
                 key.composition(),
                 outcome.armId(), outcome.provenance(), 0L, null, null, null, null,
-                null, true, 0L, tracing.captureContext()));
+                null, true, 0L, tracing.captureContext(), outcome.decisionContext()));
     }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -351,7 +355,8 @@ public class RewardReporter implements SmartLifecycle {
         offer(new PendingReward(decisionId, key.tenant(), key.taskType(), key.composition(),
                 memo.armId(), memo.provenance(), 0L, null, null, null, score, null, false,
                 feedbackRevision(),
-                memo.traceContext()));   // the ORIGINATING request's trace, not the feedback call's
+                memo.traceContext(),     // the ORIGINATING request's trace, not the feedback call's
+                memo.decisionContext()));   // F03: the context it was decided with
         return true;
     }
 
@@ -369,7 +374,10 @@ public class RewardReporter implements SmartLifecycle {
                 offer(new PendingReward(envelope.decisionId(), key.tenant(), key.taskType(),
                         key.composition(), envelope.armId(), envelope.provenance(), 0L, null, null,
                         null, score, null, false, feedbackRevision(),
-                        tracing.contextFrom(envelope.traceId(), envelope.spanId(), envelope.sampled())));
+                        tracing.contextFrom(envelope.traceId(), envelope.spanId(), envelope.sampled()),
+                        // the v1 envelope carries no context; a rating landing on an instance that
+                        // did not decide arrives without it (F03 capture half, recorded as a gap)
+                        null));
                 return true;
             }
             case BAD_SIGNATURE -> {
@@ -511,7 +519,10 @@ public class RewardReporter implements SmartLifecycle {
             return new PolicyRewardRequest(p.decisionId(), p.feedbackScore(), 0L, 0.0,
                     p.feedbackScore(), p.tenant(), p.taskType(), p.arm(), p.provenance(),
                     rewardComputer.lateExplicitWeight(p.taskType()), null,
-                    p.composition(), PolicyRewardRequest.SIGNAL_FEEDBACK, p.revision());
+                    p.composition(), PolicyRewardRequest.SIGNAL_FEEDBACK, p.revision(),
+                    // F03: the context arrives; log_prompt_length stays null so the learner's
+                    // LinTS handling of a rating is unchanged until R7 is ruled
+                    PolicyRewardRequest.DecisionContextDto.of(p.decisionContext()));
         }
         if (p.failed()) {
             RewardComputer.RewardBreakdown floor = rewardComputer.compute(
@@ -522,7 +533,8 @@ public class RewardReporter implements SmartLifecycle {
             }
             return new PolicyRewardRequest(p.decisionId(), floor.reward(), 0L, 0.0,
                     null, p.tenant(), p.taskType(), p.arm(), p.provenance(), 1.0, null,
-                    p.composition(), PolicyRewardRequest.SIGNAL_FAILURE, 0L);
+                    p.composition(), PolicyRewardRequest.SIGNAL_FAILURE, 0L,
+                    PolicyRewardRequest.DecisionContextDto.of(p.decisionContext()));   // F03, same rule
         }
         int prompt     = p.usage() != null ? p.usage().promptTokens()     : 0;
         int completion = p.usage() != null ? p.usage().completionTokens() : 0;
@@ -577,13 +589,24 @@ public class RewardReporter implements SmartLifecycle {
             decisionLogger.recordReward(p.decisionId(), breakdown.reward(), p.latencyMs(),
                     cost.doubleValue(), breakdown.components(), p.arm());
         }
-        // R5: ship raw ln(prompt tokens) so the learner can update LinTS state (provider-truth
-        // tokens; the decision-time-estimate delta is documented in §R5).
-        Double logPromptLength = prompt > 0 ? Math.log(prompt) : null;
+        // R5: ship raw ln(prompt tokens) so the learner can update LinTS state. Since F03 this
+        // is the DECISION-TIME estimate the arm was sampled with, when the decision carried one;
+        // the provider's prompt count is an outcome measure (tokenizers, formatting and
+        // truncation make it differ) and must not silently replace the context. A pre-F03
+        // outcome, which carries no context, still falls back to the provider count.
+        Double logPromptLength;
+        if (p.decisionContext() != null) {
+            logPromptLength = p.decisionContext().logPromptLength();
+        } else {
+            // not a ternary: a primitive branch beside a null one unboxes the null (an NPE
+            // that dropped every context-less reward with no usage, caught by the wire pins)
+            logPromptLength = prompt > 0 ? Math.log(prompt) : null;
+        }
         return new PolicyRewardRequest(p.decisionId(), breakdown.reward(), p.latencyMs(),
                 cost.doubleValue(), null, p.tenant(), p.taskType(), p.arm(), p.provenance(),
                 1.0,   // the request-time reward IS the composition - it carries no extra weight
-                logPromptLength, p.composition(), PolicyRewardRequest.SIGNAL_COMPLETION, 0L);
+                logPromptLength, p.composition(), PolicyRewardRequest.SIGNAL_COMPLETION, 0L,
+                PolicyRewardRequest.DecisionContextDto.of(p.decisionContext()));
     }
 
     // ── Lifecycle: graceful, bounded drain ────────────────────────────────────
