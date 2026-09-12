@@ -381,32 +381,42 @@ public class CacheService {
                                                           CacheControl control, TemperatureMode temperatureOverride,
                                                           ContextMode contextOverride,
                                                           Supplier<ChatCompletionResponse> provider) {
+        return computeWithSingleFlight(request, tenantId, control, temperatureOverride, contextOverride,
+                provider, java.util.function.Function.identity()).value();
+    }
+
+    /**
+     * The sharing shape (September 2026 review, R1): the supplier produces any {@code T} that
+     * carries the response, {@code responseOf} projects the response to store, and the caller
+     * learns whether it was a FOLLOWER and receives the leader's whole {@code T} - so the
+     * controller's settlement value (attempt id, usage, cost) travels with the answer and a
+     * follower can record a delivery against the leader's attempt rather than a call of its own.
+     */
+    public <T> SingleFlight.Shared<T> computeWithSingleFlight(
+            ChatCompletionRequest request, String tenantId, CacheControl control,
+            TemperatureMode temperatureOverride, ContextMode contextOverride,
+            Supplier<T> provider, java.util.function.Function<T, ChatCompletionResponse> responseOf) {
         TemperatureMode mode = temperaturePolicy.effectiveMode(temperatureOverride);
+        Supplier<T> compute = () -> {
+            T produced = provider.get();
+            store(request, responseOf.apply(produced), tenantId, control, temperatureOverride, contextOverride);
+            return produced;
+        };
         if (!singleFlightEnabled || !props.enabled() || control == CacheControl.NO_STORE
                 || !temperaturePolicy.coalesceEligibleForTemperature(mode, request.temperature())) {
-            return computeAndStore(request, tenantId, control, temperatureOverride, contextOverride, provider);
+            return new SingleFlight.Shared<>(compute.get(), false);
         }
         String key;
         try {
             key = compositeKey(request, tenantId, extractor.extract(request));
         } catch (RuntimeException e) {
-            return computeAndStore(request, tenantId, control, temperatureOverride, contextOverride, provider);
+            return new SingleFlight.Shared<>(compute.get(), false);
         }
-        SingleFlight.Outcome outcome = singleFlight.run(key,
-                () -> computeAndStore(request, tenantId, control, temperatureOverride, contextOverride, provider));
-        if (outcome.coalesced()) {
+        SingleFlight.Shared<T> shared = singleFlight.share(key, compute);
+        if (shared.coalesced()) {
             metrics.counter("gateway.cache.coalesced").increment();
         }
-        return outcome.response();
-    }
-
-    private ChatCompletionResponse computeAndStore(ChatCompletionRequest request, String tenantId,
-                                                   CacheControl control, TemperatureMode temperatureOverride,
-                                                   ContextMode contextOverride,
-                                                   Supplier<ChatCompletionResponse> provider) {
-        ChatCompletionResponse response = provider.get();
-        store(request, response, tenantId, control, temperatureOverride, contextOverride);
-        return response;
+        return shared;
     }
 
     // ── Invalidation (admin API) ────────────────────────────────────────────────

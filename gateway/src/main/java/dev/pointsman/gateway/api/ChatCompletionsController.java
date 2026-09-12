@@ -16,6 +16,7 @@ import dev.pointsman.gateway.exception.MissingModelException;
 import dev.pointsman.gateway.exception.NoCapableModelException;
 import dev.pointsman.gateway.identity.EffectiveAllowSet;
 import dev.pointsman.gateway.registry.RegistrySnapshot;
+import dev.pointsman.gateway.pipeline.ExecutionResult;
 import dev.pointsman.gateway.routing.PipelineContext;
 import dev.pointsman.gateway.routing.Requirements;
 import dev.pointsman.gateway.routing.ResolutionOutcome;
@@ -321,6 +322,14 @@ public class ChatCompletionsController {
         // refusal leaves admission by throwing - so a header written from the returned value
         // would be missing on precisely the path that most needs it.
         final ChatCompletionRequest atIntake = request;   // effectively-final for the lambda
+        // R2: the settlement value of a provider call that COMPLETED, captured before the output
+        // stage runs, so a throw after the bill (an enforcing output guardrail is the designed
+        // case, anything later the same) settles what was billed rather than refunding it. Null
+        // until a provider call completes; a single-flight follower never sets it, because it
+        // made no call. Declared here so the admission catch below can read it for EVERY throw.
+        final java.util.concurrent.atomic.AtomicReference<ExecutionResult> billed =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final RoutingOutcome.Capture billedRouting = new RoutingOutcome.Capture();
         RequestAdmission.Admission admission = requestAdmission.admit(bundle, tenantId,
                 request.model(), requirements, estPrompt, estOutput, sessionHeader, routingModeHeader,
                 request,   // the resolver's blank-model rungs read this; a null switches them off
@@ -408,7 +417,7 @@ public class ChatCompletionsController {
             // The request's routing↔reward correlation carrier: the router records the RoutingOutcome
             // at decision time; reward reporting reads decisionId/callStartMs off it after the response.
             // Explicit and request-owned — the replacement for BanditStrategy's ThreadLocal side-channel.
-            final RoutingOutcome.Capture routing = new RoutingOutcome.Capture();
+            final RoutingOutcome.Capture routing = billedRouting;
 
             if (req.isStreaming()) {
                 log.debug("streaming request model={}", req.model());
@@ -419,25 +428,25 @@ public class ChatCompletionsController {
                 // buffer the full (guarded) response and replay it as SSE instead of streaming live.
                 if (guardrailService.requiresStreamBuffering(gOverride, tenantId, scopePath)) {
                     log.debug("enforcing output guardrail active → buffer-and-replay this stream");
-                    ChatCompletionResponse full;
+                    Execution executed;
                     try {
-                        full = completeGuarded(req, tenantId, scopePath, cc, tempMode, ctxMode,
+                        executed = completeGuarded(req, tenantId, scopePath, cc, tempMode, ctxMode,
                                 servletResponse, gOverride, allHeaders, routing, pipeline, directives, budgetGate,
-                                gOutcome);
+                                gOutcome, billed);
                     } catch (RuntimeException e) {
                         reportAttemptFailures(routing);   // REQ-S9-07: each FAILED arm, never a bystander
-                        throw e;
+                        throw e;                          // the admission catch settles a bill, else refunds
                     }
+                    ChatCompletionResponse full = executed.response();
                     auditLogger.logResponse(req, full, 0);
                     reportAttemptFailures(routing);       // hops that failed before the serving arm
-                    reportReward(routing.get(), full, wasCacheHit(servletResponse), bundle);
+                    reportReward(routing.get(), full, executed.result().upstream(), bundle);
                     decorateServe(servletResponse, routing, snapshot, full.model(), full, outcome, bundle);
                     // GR-2: buffered replay knows BOTH stages before the first byte — the header covers
                     // input AND output outcomes (the pin the live stream can't match).
                     emitGuardrailDisclosure(servletResponse, gOutcome);
-                    // synchronous exit (buffered replay) → reconcile + release + record now
-                    admission.settle(full.model(), full.usage(), wasCacheHit(servletResponse),
-                            routing.servedProviderCredential(), routing.get(), elapsedSinceReceipt());
+                    // synchronous exit (buffered replay) → reconcile + release + record, from the value
+                    admission.settle(executed.result(), routing.get(), elapsedSinceReceipt());
                     return streamReplayer.replay(full);
                 }
 
@@ -457,8 +466,8 @@ public class ChatCompletionsController {
                         setCacheHeaders(servletResponse, cached);
                         auditLogger.logResponse(req, cached.response(), 0);
                         // synchronous exit (cache hit) → reconcile + release + record (cost 0, no provider spend)
-                        admission.settle(cached.response().model(), cached.response().usage(), true,
-                                null, null, elapsedSinceReceipt());
+                        admission.settle(ExecutionResult.cache(cached.response().model(),
+                                cached.response().usage()), null, elapsedSinceReceipt());
                         return streamReplayer.replay(cached.response());
                     }
                     setCacheHeaders(servletResponse, cached);
@@ -470,29 +479,28 @@ public class ChatCompletionsController {
 
             log.debug("sync request model={}", req.model());
             long start = System.currentTimeMillis();
-            ChatCompletionResponse response;
+            Execution executed;
             try {
-                response = completeGuarded(req, tenantId, scopePath, cc, tempMode, ctxMode,
+                executed = completeGuarded(req, tenantId, scopePath, cc, tempMode, ctxMode,
                         servletResponse, gOverride, allHeaders, routing, pipeline, directives, budgetGate,
-                        gOutcome);
+                        gOutcome, billed);
             } catch (RuntimeException e) {
                 reportAttemptFailures(routing);   // REQ-S9-07: each FAILED arm, never a bystander
-                throw e;                          // the admission catch below refunds and releases
+                throw e;                          // the admission catch settles a bill, else refunds
             }
+            ChatCompletionResponse response = executed.response();
             long elapsed = System.currentTimeMillis() - start;
             auditLogger.logResponse(req, response, elapsed);
             reportAttemptFailures(routing);       // hops that failed before the serving arm
-            reportReward(routing.get(), response, wasCacheHit(servletResponse), bundle);
+            reportReward(routing.get(), response, executed.result().upstream(), bundle);
             decorateServe(servletResponse, routing, snapshot, response.model(), response, outcome, bundle);
-            boolean hit = wasCacheHit(servletResponse);       // a cache hit drew no provider tokens/cost
-            // The synchronous SUCCESS exit, through the ONE settlement: reconcile to the real
-            // usage, release the slot, write the ledger row at the same cost, tag the span.
+            // The synchronous SUCCESS exit, through the ONE settlement, from the ONE value: reconcile
+            // to its truth, release the slot, write the ledger row at the same cost, tag the span.
             // Recorded whether or not rate limiting ran (Redis-off runs auth without it) — usage
-            // accounting must not depend on the budget backend. Arc G: the outbound key that
-            // served is read off the per-request Capture rather than MDC, the same reason the
-            // trace id is read on this thread rather than inside the @Async write.
-            admission.settle(response.model(), response.usage(), hit,
-                    routing.servedProviderCredential(), routing.get(), elapsedSinceReceipt());
+            // accounting must not depend on the budget backend. The value carries the outbound key
+            // that served (read off the per-request Capture at the call, never MDC) and whether
+            // this request's call was its own, a cache hit, or a follower's share.
+            admission.settle(executed.result(), routing.get(), elapsedSinceReceipt());
             // GR-2: disclose LAST — after audit/reward/accounting saw the un-augmented response, and
             // after the cache stored its copy (outcomes are per-request, never cached).
             emitGuardrailDisclosure(servletResponse, gOutcome);
@@ -501,6 +509,11 @@ public class ChatCompletionsController {
             }
             return response;
         } catch (RuntimeException | Error e) {
+            // R2 first, 8.3 second: if a provider call completed and billed before this throw,
+            // settle that bill at the client's outcome; abandon() then finds the once-guarded
+            // reconcile and the slot already done and refunds nothing. If nothing was billed,
+            // abandon() is the whole story: the estimate comes back, the request burn stands.
+            settleWhatWasBilled(admission, billed, billedRouting, e);
             admission.abandon();
             throw e;
         }
@@ -578,32 +591,86 @@ public class ChatCompletionsController {
      * changed since it was stored). Returns the final response; throws {@link
      * dev.pointsman.gateway.guardrail.GuardrailViolationException} if an enforcing output guardrail blocks.
      */
-    private ChatCompletionResponse completeGuarded(ChatCompletionRequest req, String tenantId,
-                                                   dev.pointsman.gateway.core.scope.ScopePath scopePath,
-                                                   CacheService.CacheControl cc, TemperatureMode tempMode,
-                                                   ContextMode ctxMode,
-                                                   jakarta.servlet.http.HttpServletResponse servletResponse,
-                                                   GuardrailOverride gOverride,
-                                                   Map<String, String> requestHeaders,
-                                                   RoutingOutcome.Capture routing,
-                                                   PipelineContext pipeline,
-                                                   RouteDirectives directives,
-                                                   BudgetGate budgetGate,
-                                                   GuardrailOutcome gOutcome) {
+    /** What a completed request carries to its exit: the answer for the client and the settlement
+     *  value for every consumer of what it cost. Shared whole through single-flight, so a follower
+     *  receives the leader's value and labels its own row as a coalesced delivery. */
+    private record Execution(ChatCompletionResponse response, ExecutionResult result) { }
+
+    private Execution completeGuarded(ChatCompletionRequest req, String tenantId,
+                                      dev.pointsman.gateway.core.scope.ScopePath scopePath,
+                                      CacheService.CacheControl cc, TemperatureMode tempMode,
+                                      ContextMode ctxMode,
+                                      jakarta.servlet.http.HttpServletResponse servletResponse,
+                                      GuardrailOverride gOverride,
+                                      Map<String, String> requestHeaders,
+                                      RoutingOutcome.Capture routing,
+                                      PipelineContext pipeline,
+                                      RouteDirectives directives,
+                                      BudgetGate budgetGate,
+                                      GuardrailOutcome gOutcome,
+                                      java.util.concurrent.atomic.AtomicReference<ExecutionResult> billed) {
         CacheResult cached = cacheService.lookup(req, tenantId, cc, tempMode, ctxMode);
         if (cached.hit()) {
             setCacheHeaders(servletResponse, cached);
-            return guardrailService.applyOutput(cached.response(), req, tenantId, scopePath, gOverride, gOutcome);
+            ChatCompletionResponse guarded = guardrailService.applyOutput(
+                    cached.response(), req, tenantId, scopePath, gOverride, gOutcome);
+            return new Execution(guarded, ExecutionResult.cache(guarded.model(), guarded.usage()));
         }
         setCacheHeaders(servletResponse, cached);
         // Under single-flight coalescing only the LEADER runs this supplier — followers share the
-        // leader's response and their capture stays empty (no decision was made for them, so no
+        // leader's Execution and their capture stays empty (no decision was made for them, so no
         // reward), the same semantics the ThreadLocal had, now by explicit construction. (The GR-2
         // outcome is the leader's own; a follower's accumulator honestly reflects only ITS input walk.)
-        return cacheService.computeWithSingleFlight(req, tenantId, cc, tempMode, ctxMode,
-                () -> guardrailService.applyOutput(
-                        router.complete(req, requestHeaders, routing, pipeline, directives, budgetGate),
-                        req, tenantId, scopePath, gOverride, gOutcome));
+        dev.pointsman.gateway.cache.SingleFlight.Shared<Execution> shared = cacheService.computeWithSingleFlight(
+                req, tenantId, cc, tempMode, ctxMode,
+                () -> {
+                    ChatCompletionResponse raw = router.complete(req, requestHeaders, routing, pipeline,
+                            directives, budgetGate);
+                    // THE VALUE IS BUILT HERE, before the output stage sees the answer: the provider
+                    // has billed, and whatever applyOutput decides, that bill is what settles.
+                    ExecutionResult upstream = ExecutionResult.upstream(raw.model(),
+                            routing.servedProviderCredential(), java.util.UUID.randomUUID(), raw.usage(),
+                            requestAdmission.costOf(raw.model(), raw.usage()));
+                    billed.set(upstream);
+                    ChatCompletionResponse guarded = guardrailService.applyOutput(
+                            raw, req, tenantId, scopePath, gOverride, gOutcome);
+                    return new Execution(guarded, upstream);
+                },
+                Execution::response);
+        if (shared.coalesced()) {
+            // R1: a follower's row is a delivery against the leader's attempt, never a call of its own.
+            return new Execution(shared.value().response(), shared.value().result().asCoalesced());
+        }
+        return shared.value();
+    }
+
+    /**
+     * R2: the provider was paid before something after the call threw - an enforcing output
+     * guardrail is the designed case, any later failure the same. Settle what was billed at the
+     * client's outcome, and mark the request so the exception handler's failure-row hook does not
+     * add a zero row on top. The admission catch's {@code abandon()} that follows finds the
+     * once-guarded reconcile and the released slot already done.
+     */
+    private void settleWhatWasBilled(RequestAdmission.Admission admission,
+                                     java.util.concurrent.atomic.AtomicReference<ExecutionResult> billed,
+                                     RoutingOutcome.Capture routing, Throwable cause) {
+        ExecutionResult result = billed.get();
+        if (result == null || admission.isSettled()) {
+            return;   // nothing reached a provider, a follower shared a leader's answer, or the
+                      // success exit already settled and something threw after it: abandon() is right
+        }
+        int status = 500;
+        String errorType = "internal_error";
+        if (cause instanceof dev.pointsman.gateway.exception.GatewayException ge) {
+            status = ge.getHttpStatus();
+            errorType = ge.getCode() != null ? ge.getCode() : ge.getErrorType();
+        }
+        admission.settleBilled(result, routing.get(), status, errorType, elapsedSinceReceipt());
+        var attrs = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+        if (attrs != null) {
+            attrs.setAttribute(RequestAdmission.SETTLED_ATTRIBUTE, Boolean.TRUE,
+                    org.springframework.web.context.request.RequestAttributes.SCOPE_REQUEST);
+        }
     }
 
     /** GR-2: the {@code X-Guardrail-Result} write — ABSENT when the chain was clean (silence = clean,
@@ -756,20 +823,22 @@ public class ChatCompletionsController {
     }
 
     private void reportReward(RoutingOutcome outcome,
-                               ChatCompletionResponse response, boolean cacheHit, IdentityBundle bundle) {
+                               ChatCompletionResponse response, boolean servedUpstream, IdentityBundle bundle) {
         if (outcome == null) {
             return;
         }
-        reportReward(outcome, System.currentTimeMillis() - outcome.callStartMs(), response, cacheHit, bundle);
+        reportReward(outcome, System.currentTimeMillis() - outcome.callStartMs(), response, servedUpstream, bundle);
     }
 
     /**
      * Overload that accepts a pre-computed latency (streaming path where elapsed is already known).
      */
     private void reportReward(RoutingOutcome outcome, long latencyMs,
-                               ChatCompletionResponse response, boolean cacheHit, IdentityBundle bundle) {
+                               ChatCompletionResponse response, boolean servedUpstream, IdentityBundle bundle) {
+        // Only this request's OWN provider call teaches the learner: a cache hit and a coalesced
+        // share made no decision, and the flag comes off the settlement value, never a header.
         if (rewardReporter == null || outcome == null || outcome.decisionId() == null
-                || cacheHit || response == null) {
+                || !servedUpstream || response == null) {
             return;
         }
         // NEW-1: the OWNER of this decision is the key that made the request (null for anonymous) —
@@ -782,13 +851,8 @@ public class ChatCompletionsController {
                 ownerKeyId);
     }
 
-    /** Whether the response was served from the semantic cache, read back from the {@code X-Cache} header. */
-    private static boolean wasCacheHit(jakarta.servlet.http.HttpServletResponse servletResponse) {
-        String header = servletResponse.getHeader("X-Cache");
-        return header != null && header.startsWith("HIT");
-    }
-
     // ── New rate-limit path helpers (active only when ApiKeyAuthentication is present) ──────────────
+
 
 
 
@@ -853,32 +917,6 @@ public class ChatCompletionsController {
                 promptTokens, completionTokens);
     }
 
-
-    /** Persists the durable {@code usage_events} row for a new-path request (async, fail-safe). {@code cost}
-     *  is the SAME value the budget counter was reconciled with — passed in, never recomputed — so the
-     *  ledger oracle and the live counter agree by construction. {@code traceId} (null when tracing is off)
-     *  is computed by the CALLER on the thread that still holds the span — the @Async recorder thread has
-     *  no trace context. No-op on the legacy path (null bundle). */
-    private void recordNewPathUsage(IdentityBundle bundle, ChatCompletionResponse response,
-                                    BigDecimal cost, boolean cacheHit, String traceId,
-                                    java.util.UUID providerCredentialId) {
-        recordNewPathUsage(bundle, response, cost, cacheHit, traceId, elapsedSinceReceipt(),
-                providerCredentialId);
-    }
-
-    /** The explicit-latency shape: the STREAMING path computes its latency from a receipt stamp
-     *  captured on the request thread (see {@code receiptStartMs} in the emitter builder),
-     *  because this write runs in doFinally on a Reactor thread where the request-bound
-     *  ThreadLocal below is empty - the streamTraceId pattern applied to the timestamp. */
-    private void recordNewPathUsage(IdentityBundle bundle, ChatCompletionResponse response,
-                                    BigDecimal cost, boolean cacheHit, String traceId, Long latencyMs,
-                                    java.util.UUID providerCredentialId) {
-        if (bundle == null || response == null) {
-            return;
-        }
-        usageRecorder.recordNewPath(bundle, response.model(), response.usage(), cost, cacheHit, traceId,
-                latencyMs, providerCredentialId);
-    }
 
     /** Phase A: the ledger's uniform latency - receipt (correlation-filter stamp) to now.
      *  Request-thread only: the ThreadLocal is empty on Reactor threads. */
@@ -955,6 +993,24 @@ public class ChatCompletionsController {
                 cost == null ? "0" : cost.toPlainString());
     }
 
+    /**
+     * The streaming settlement value: OBSERVED when the provider's usage chunk arrived, ESTIMATED
+     * (prompt from the request, output from what streamed including tool-call arguments) when it
+     * did not. Built once per stream, on completion or on the partial-stream exit, and read by
+     * every consumer. The attempt id is minted here because a stream's attempt completes here.
+     */
+    private ExecutionResult streamResult(ChatCompletionResponse assembled, ChatCompletionRequest request,
+                                         StreamAccumulator accumulator, RoutingOutcome.Capture routing) {
+        if (assembled.usage() != null) {
+            return ExecutionResult.upstream(assembled.model(), routing.servedProviderCredential(),
+                    java.util.UUID.randomUUID(), assembled.usage(), costOf(assembled));
+        }
+        long prompt = tokenEstimator.promptEstimate(request);
+        long completion = accumulator.estimatedCompletionTokens();
+        return ExecutionResult.estimated(assembled.model(), routing.servedProviderCredential(),
+                java.util.UUID.randomUUID(), prompt, completion, costOf(assembled.model(), prompt, completion));
+    }
+
     /** Per-model cost for the streaming settlement: DELEGATED, never a second implementation.
      *  Pricing is the chokepoint where the counter, the ledger and the trace must agree, so it
      *  lives once - in the admission seam - and this path asks it rather than repeating it. */
@@ -967,9 +1023,6 @@ public class ChatCompletionsController {
         return requestAdmission.costOf(model, promptTokens, completionTokens);
     }
 
-    private static long actualTokens(ChatCompletionResponse response) {
-        return response != null && response.usage() != null ? response.usage().totalTokens() : 0L;
-    }
 
 
 
@@ -1080,7 +1133,7 @@ public class ChatCompletionsController {
         // evaluation. Empty on abort/error — doFinally then computes the partial itself.
         final java.util.concurrent.atomic.AtomicReference<ChatCompletionResponse> assembledOnComplete =
                 new java.util.concurrent.atomic.AtomicReference<>();
-        final java.util.concurrent.atomic.AtomicReference<BigDecimal> costOnComplete =
+        final java.util.concurrent.atomic.AtomicReference<ExecutionResult> resultOnComplete =
                 new java.util.concurrent.atomic.AtomicReference<>();
 
         auditLogger.logStreamStart(request);
@@ -1122,8 +1175,15 @@ public class ChatCompletionsController {
                             ? assembledOnComplete.get()
                             : (accumulator.hasContent() || accumulator.hasUsage()
                                     ? accumulator.toResponse() : null);
-                    BigDecimal cost = costOnComplete.get() != null ? costOnComplete.get() : costOf(assembled);
-                    long tokens = actualTokens(assembled);
+                    // ONE settlement value for every consumer below (September 2026 review, slice
+                    // 2). On the clean path the onComplete callback built it and enriched the span
+                    // with it; on abort/error it is built here from the PARTIAL stream. A stream
+                    // that completed with content and no usage chunk is ESTIMATED - prompt from the
+                    // request, output from what streamed, priced at the model that served - and
+                    // every consumer (counters, budget, ledger) reads that one estimate. Until F01
+                    // only the budget gate saw it, and the ledger and counters settled at zero.
+                    ExecutionResult result = resultOnComplete.get() != null ? resultOnComplete.get()
+                            : assembled != null ? streamResult(assembled, request, accumulator, routing) : null;
                     // WHEN SETTLEMENT CANNOT HAPPEN, DO NOT REFUND. An empty stream is two different
                     // facts wearing the same face. If the provider completed and produced nothing,
                     // or the ladder never reached a provider at all, nothing was generated and the
@@ -1149,25 +1209,25 @@ public class ChatCompletionsController {
                                 + "provider was generating and no usage arrived, so the prompt "
                                 + "estimate stands charged rather than refunded", signalType);
                     } else {
-                        ruleCount.reconcile(tokens, cost);   // real usage on complete; partial on abort/error
+                        // real or estimated usage on complete; partial on abort/error; zero when nothing streamed
+                        ruleCount.reconcile(result == null ? 0L : result.totalTokens(),
+                                result == null ? BigDecimal.ZERO : result.cost());
                     }
                     if (slot != null) {
                         slot.release();
                     }
-                    // B-3: reconcile the SERVING attempt's budget with the real token tally. On a clean
-                    // finish that's the provider's usage; on an abort with no provider usage, tally the
-                    // partial stream locally (chars/4) so a truncated stream still charges — never free.
-                    if (assembled != null && assembled.usage() != null) {
-                        budgetGate.reconcileServing(assembled.usage().promptTokens(),
-                                assembled.usage().completionTokens());
+                    // B-3: reconcile the SERVING attempt's budget with the same value the counters and
+                    // the ledger settle on; with nothing assembled, the local tally (chars/4) of a
+                    // truncated stream still charges — never free.
+                    if (result != null) {
+                        budgetGate.reconcileServing(result.promptTokens(), result.completionTokens());
                     } else {
                         budgetGate.reconcileServing(tokenEstimator.promptEstimate(request),
                                 accumulator.estimatedCompletionTokens());
                     }
-                    if (assembled != null) {
-                        recordNewPathUsage(bundle, assembled, cost, false, streamTraceId,
-                                System.currentTimeMillis() - receiptMs,     // durable ledger write (async)
-                                routing.servedProviderCredential());        // Arc G: the key that paid
+                    if (result != null) {
+                        usageRecorder.record(bundle, result, 200, null, streamTraceId,
+                                System.currentTimeMillis() - receiptMs);   // durable ledger write (async)
                     }
                     // The outbound tally, the FOURTH consumer of this completion and the one nothing
                     // ever wired. Only the synchronous attempt recorded to the health registry, so
@@ -1254,8 +1314,9 @@ public class ChatCompletionsController {
                                 if (accumulator.hasContent() || accumulator.hasUsage()) {
                                     ChatCompletionResponse assembled = accumulator.toResponse();
                                     assembledOnComplete.set(assembled);
-                                    costOnComplete.set(costOf(assembled));
-                                    tagServing(serverSpan, routing.get(), costOnComplete.get());
+                                    ExecutionResult result = streamResult(assembled, request, accumulator, routing);
+                                    resultOnComplete.set(result);
+                                    tagServing(serverSpan, routing.get(), result.cost());
                                 }
                                 emitter.send(SseEmitter.event().data("[DONE]"));
                                 emitter.complete();
@@ -1287,7 +1348,7 @@ public class ChatCompletionsController {
                                     long banditLatency = System.currentTimeMillis()
                                             - (served != null && served.decisionId() != null
                                                     ? served.callStartMs() : startMs.get());
-                                    reportReward(served, banditLatency, assembledOnComplete.get(), false, bundle);
+                                    reportReward(served, banditLatency, assembledOnComplete.get(), true, bundle);
                                 }
                             } catch (IOException e) {
                                 log.debug("Could not send [DONE] marker: {}", e.getMessage());

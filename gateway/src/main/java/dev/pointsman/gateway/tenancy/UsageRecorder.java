@@ -2,6 +2,7 @@ package dev.pointsman.gateway.tenancy;
 
 import dev.pointsman.gateway.api.dto.Usage;
 import dev.pointsman.gateway.identity.IdentityBundle;
+import dev.pointsman.gateway.pipeline.ExecutionResult;
 import dev.pointsman.gateway.registry.ModelRegistry;
 import dev.pointsman.gateway.registry.RegistrySnapshot;
 import org.slf4j.Logger;
@@ -96,6 +97,35 @@ public class UsageRecorder {
     }
 
     /**
+     * THE write since the September 2026 review: one row from one {@link ExecutionResult}, the
+     * value built where the money was known. Origin, attempt and provenance come off the value;
+     * the spend is the value's cost only when the value is this request's own provider call (a
+     * cache hit and a coalesced follower carry zero, and say why in {@code origin}). {@code status}
+     * and {@code errorType} are the CLIENT's outcome, which can be a 400 on a row that still
+     * carries what the provider billed: an output-stage guardrail block (ruling R2).
+     */
+    @Async
+    public void record(IdentityBundle bundle, ExecutionResult result, int status, String errorType,
+                       String traceId, Long latencyMs) {
+        if (bundle == null || result == null) {
+            return;
+        }
+        try {
+            usageEvents.save(new UsageEvent(
+                    bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
+                    result.servedModel(),
+                    result.servedModel() == null ? null : providerName(result.servedModel()),
+                    result.promptTokens(), result.completionTokens(), (int) result.totalTokens(),
+                    result.upstream() ? result.cost() : BigDecimal.ZERO,
+                    result.origin() == ExecutionResult.Origin.CACHE, traceId,
+                    status, errorType, latencyMs, result.providerCredentialId(),
+                    result.origin().name(), result.attemptId(), result.provenance().name()));
+        } catch (Exception e) {
+            log.warn("Usage recording failed (non-fatal): {}", e.getMessage());
+        }
+    }
+
+    /**
      * Phase A: ONE row per terminally-FAILED client request — final status, the existing error
      * grammar (envelope code → type), the uniform latency. Tokens 0 and cost 0 (ruled: billed
      * amounts — a failure billed nothing; never invented usage). Same {@link Async @Async}
@@ -144,7 +174,8 @@ public class UsageRecorder {
                     bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
                     model, model == null ? null : providerName(model),
                     promptTokens, 0, promptTokens, cost, false, traceId,
-                    200, SETTLEMENT_UNAVAILABLE, latencyMs, providerCredentialId));
+                    200, SETTLEMENT_UNAVAILABLE, latencyMs, providerCredentialId,
+                    "UPSTREAM", null, "ESTIMATED"));   // V48: an estimate, and labelled as one
         } catch (Exception e) {
             log.warn("Unsettled-usage recording failed (non-fatal): {}", e.getMessage());
         }
@@ -161,7 +192,8 @@ public class UsageRecorder {
                     bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
                     model, model == null ? null : providerName(model),
                     0, 0, 0, BigDecimal.ZERO, false, traceId,
-                    status, errorType, latencyMs));
+                    status, errorType, latencyMs, null,
+                    "UPSTREAM", null, "UNKNOWN"));   // V48: nothing is known about what a failure billed
         } catch (Exception e) {
             log.warn("Failure recording failed (non-fatal): {}", e.getMessage());
         }

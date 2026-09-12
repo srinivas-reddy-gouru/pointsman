@@ -112,10 +112,9 @@ happened before any provider was called, so the row has zero tokens and zero cos
 output-stage block happened after the provider answered and billed for it, so the row
 settles the provider's tokens and cost against the key that made the request; the caller
 still receives the 400, and the request still counts against the key's request rate. The
-money was spent either way, and the ledger says so rather than recording a free request.
-<!-- SLICE-2 MARKER: the output-stage settlement described above lands with the accounting
-     slice of the September review (ruling R2). Before it, an output-stage block was
-     recorded with zero tokens and cost. Delete this marker when the slice is in. -->
+money was spent either way, and the ledger says so rather than recording a free request
+(ruling R2 of the September 2026 review; before it, an output-stage block was recorded with
+zero tokens and cost).
 Refusal messages name the rule but never echo the matched content, because a refusal
 that quotes your blocklist teaches a probing caller its contents one word at a time.
 

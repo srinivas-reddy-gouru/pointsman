@@ -136,14 +136,24 @@ public class StreamAccumulator {
     }
 
     /**
-     * B-3: a local completion-token tally for the budget reconcile when the provider reported NO stream
-     * usage (an abort before a usage-bearing chunk, or an adapter that doesn't map stream usage). The same
+     * B-3: a local completion-token tally for when the provider reported NO stream usage (an abort
+     * before a usage-bearing chunk, or an adapter that doesn't map stream usage). The same
      * chars/token heuristic {@code TokenEstimator}/{@code RequestProfile} use (one divisor,
-     * {@code pointsman.estimate.chars-per-token}), so a truncated stream still
-     * charges its partial output — never free. Only consulted when {@code usage == null}.
+     * {@code pointsman.estimate.chars-per-token}), over the visible content AND the tool-call
+     * arguments that streamed (a tool-call answer is output the provider generated and billed).
+     * Only consulted when {@code usage == null}.
+     *
+     * <p>Until the September 2026 review (F01) this fed the budget gate alone, while the ledger
+     * and the rate counters settled such a stream at ZERO; the "never free" this javadoc promised
+     * was true of one consumer in three. The controller now builds one ESTIMATED settlement value
+     * from this number and the prompt estimate, and every consumer reads it.
      */
     public long estimatedCompletionTokens() {
-        return content.length() / (long) dev.pointsman.gateway.routing.RequestProfile.charsPerToken();
+        long chars = content.length();
+        for (PartialToolCall call : toolCalls.values()) {
+            chars += call.arguments.length();
+        }
+        return chars / (long) dev.pointsman.gateway.routing.RequestProfile.charsPerToken();
     }
 
     /**
@@ -152,7 +162,8 @@ public class StreamAccumulator {
      * the final chunk's usage now - the OpenAI shapes since the tools arc, Anthropic/Ollama since
      * the stream-usage fix, pinned by {@code ProviderStreamUsageTest}); {@code null} only when the
      * provider genuinely reported none (usage not requested, or an abort before the final chunk),
-     * in which case the estimate fallback above still charges the budget - never free.
+     * in which case the estimate fallback above becomes the ESTIMATED settlement value for the
+     * budget, the counters and the ledger alike (F01).
      */
     /** The assembled calls in the SYNC shape: index dropped, because a complete tool_calls array
      *  does not carry one. Null rather than empty so NON_NULL keeps the key off ordinary answers. */

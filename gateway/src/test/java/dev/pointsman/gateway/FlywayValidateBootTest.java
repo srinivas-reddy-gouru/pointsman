@@ -140,7 +140,10 @@ class FlywayValidateBootTest {
                         //     re-homed from an authored deep home to the chain mirror, which is on
                         //     both walked paths by construction (the key door's admission rule)
                 "46",   // V46 EXPLICIT allow_policy is never empty: CHECK on all four tables (review 8.21)
-                "47"    // V47 control_version: the single-row counter behind control.changed (M-1)
+                "47",   // V47 control_version: the single-row counter behind control.changed (M-1)
+                "48"    // V48 usage_events.origin / attempt_id / usage_provenance (September 2026
+                        //     review, R1 + R2: a row says whether its cost is provider spend, which
+                        //     attempt it settles, and whether its counts were observed or estimated)
         );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.

@@ -12,27 +12,33 @@ import java.util.UUID;
  * Spring Data repository for the append-only {@link UsageEvent} stream, plus the per-scope spend
  * aggregates that drive fail-closed budget enforcement ({@code LedgerBudgetOracle}) and the admin
  * usage summary.
+ *
+ * <p>SPEND IS THE SUM OVER UPSTREAM ROWS (V48, ruling R1). A coalesced follower's row and a cache
+ * hit's row are deliveries, not provider calls, and both carry zero cost by construction; the
+ * {@code origin = 'UPSTREAM'} predicate on every spend sum says so in the query rather than
+ * relying on the zero, so a future row shape that carried a cost on a non-upstream row could
+ * not double-count silently.
  */
 public interface UsageEventRepository extends JpaRepository<UsageEvent, Long> {
 
     /** Total USD spent by one API key since {@code since} (0 when there are no events). */
     @Query("select coalesce(sum(u.costUsd), 0) from UsageEvent u "
-            + "where u.apiKeyId = :apiKeyId and u.createdAt >= :since")
+            + "where u.apiKeyId = :apiKeyId and u.createdAt >= :since and u.origin = 'UPSTREAM'")
     BigDecimal sumCostByApiKeyIdSince(@Param("apiKeyId") UUID apiKeyId, @Param("since") Instant since);
 
     /** Total USD spent by one user since {@code since}, across all their keys. */
     @Query("select coalesce(sum(u.costUsd), 0) from UsageEvent u "
-            + "where u.userId = :userId and u.createdAt >= :since")
+            + "where u.userId = :userId and u.createdAt >= :since and u.origin = 'UPSTREAM'")
     BigDecimal sumCostByUserIdSince(@Param("userId") UUID userId, @Param("since") Instant since);
 
     /** Total USD spent by one app since {@code since}, across all its users/keys. */
     @Query("select coalesce(sum(u.costUsd), 0) from UsageEvent u "
-            + "where u.appId = :appId and u.createdAt >= :since")
+            + "where u.appId = :appId and u.createdAt >= :since and u.origin = 'UPSTREAM'")
     BigDecimal sumCostByAppIdSince(@Param("appId") UUID appId, @Param("since") Instant since);
 
     /** Total USD spent by one organization since {@code since}, across all apps/users/keys beneath it. */
     @Query("select coalesce(sum(u.costUsd), 0) from UsageEvent u "
-            + "where u.orgId = :orgId and u.createdAt >= :since")
+            + "where u.orgId = :orgId and u.createdAt >= :since and u.origin = 'UPSTREAM'")
     BigDecimal sumCostByOrgIdSince(@Param("orgId") UUID orgId, @Param("since") Instant since);
 
     /**

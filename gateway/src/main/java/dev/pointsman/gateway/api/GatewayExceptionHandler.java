@@ -86,6 +86,10 @@ public class GatewayExceptionHandler {
             if (request == null || !request.getRequestURI().startsWith("/v1/")) {
                 return;
             }
+            if (Boolean.TRUE.equals(request.getAttribute(
+                    dev.pointsman.gateway.pipeline.RequestAdmission.SETTLED_ATTRIBUTE))) {
+                return;   // R2: the controller already settled what the provider billed; one row, not two
+            }
             var auth = org.springframework.security.core.context.SecurityContextHolder
                     .getContext().getAuthentication();
             if (!(auth instanceof dev.pointsman.gateway.identity.ApiKeyAuthentication apiKey)) {

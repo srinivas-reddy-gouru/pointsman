@@ -55,17 +55,20 @@ public class BudgetRollupService {
     private static final BigDecimal MICROS = new BigDecimal(1_000_000);
 
     // One UNION-ALL scan per level over the current window; portable across the test H2-in-PG-mode and PG.
+    // spend is the sum over UPSTREAM rows (V48, ruling R1: a coalesced follower and a cache hit are
+    // deliveries, not provider calls); cnt stays the count of every delivery. A CASE rather than a
+    // FILTER clause, for the H2 half of that portability.
     private static final String AGGREGATE_SQL = """
-            select 'ORG'  as entity_type, org_id     as entity_id, org_id, sum(cost_usd) as spend, count(*) as cnt
+            select 'ORG'  as entity_type, org_id     as entity_id, org_id, sum(case when origin = 'UPSTREAM' then cost_usd else 0 end) as spend, count(*) as cnt
               from usage_events where created_at >= ? and org_id     is not null group by org_id
             union all
-            select 'APP',  app_id,     org_id, sum(cost_usd), count(*)
+            select 'APP',  app_id,     org_id, sum(case when origin = 'UPSTREAM' then cost_usd else 0 end), count(*)
               from usage_events where created_at >= ? and app_id     is not null group by app_id, org_id
             union all
-            select 'USER', user_id,    org_id, sum(cost_usd), count(*)
+            select 'USER', user_id,    org_id, sum(case when origin = 'UPSTREAM' then cost_usd else 0 end), count(*)
               from usage_events where created_at >= ? and user_id    is not null group by user_id, org_id
             union all
-            select 'KEY',  api_key_id, org_id, sum(cost_usd), count(*)
+            select 'KEY',  api_key_id, org_id, sum(case when origin = 'UPSTREAM' then cost_usd else 0 end), count(*)
               from usage_events where created_at >= ? and api_key_id is not null group by api_key_id, org_id
             """;
 

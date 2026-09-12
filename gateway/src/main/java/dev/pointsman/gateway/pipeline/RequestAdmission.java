@@ -70,6 +70,11 @@ public class RequestAdmission {
 
     private static final Logger log = LoggerFactory.getLogger(RequestAdmission.class);
 
+    /** Request attribute set once a request that left by throwing has ALREADY settled what the
+     *  provider billed ({@link Admission#settleBilled}), so the exception handler's failure-row
+     *  hook does not add a zero row on top of it. One row per request, as the accounting gate pins. */
+    public static final String SETTLED_ATTRIBUTE = "pointsman.admission.settled";
+
     private final EffectiveAllowSetCalculator allowSetCalculator;
     private final AllowSetShadow allowSetShadow;
     private final ModelResolver modelResolver;
@@ -660,36 +665,77 @@ public class RequestAdmission {
         public boolean degradeExhausted() { return degradeExhausted; }
 
         /**
-         * Reconcile the rule counters to the response's real usage, release the slot, write the
-         * durable usage row, and tag the span. {@code cost} is computed ONCE here so the counter,
-         * the ledger and the trace agree by construction.
+         * The ONE settlement (September 2026 review, slice 2): reconcile the rule counters to the
+         * value's truth, release the slot, write the durable usage row from the same value, and tag
+         * the span. The value was built where the money was known - at the provider call, before
+         * any output transformation - so the counter, the ledger, the metrics and the trace agree
+         * by construction, and nothing here reads a response header or a capture's presence to
+         * decide what was spent.
          *
-         * <p>{@code latencyMs} is the caller's: the receipt stamp is a servlet attribute, and this
-         * class knows nothing about HTTP.
+         * <p>A cache hit and a coalesced follower reconcile to ZERO tokens and cost: no provider
+         * consumed anything on their behalf, so the reserve comes back; their rows still record
+         * the delivery, labelled by {@code origin}. {@code latencyMs} is the caller's: the receipt
+         * stamp is a servlet attribute, and this class knows nothing about HTTP.
          */
-        public void settle(String servedModel, Usage usage, boolean cacheHit,
-                           java.util.UUID providerCredentialId, RoutingOutcome servedOutcome,
-                           Long latencyMs) {
-            // A cache hit drew no provider tokens/cost → no TPM/budget draw: reconcile to zero,
-            // refunding the reserve. Keeps the live counter in step with the ledger row (also 0).
-            long tokens = cacheHit || usage == null ? 0L : usage.totalTokens();
-            BigDecimal cost = cacheHit ? BigDecimal.ZERO : costOf(servedModel, usage);
-            tagServing(tracing.currentSpan(), cacheHit ? null : servedOutcome, cost);
+        /** Settlement happens ONCE per admission, whichever of {@link #settle} and
+         *  {@link #settleBilled} gets there first: the counters and the slot are once-guarded on
+         *  their own, and this guards the ledger row and the metric the same way. */
+        private final java.util.concurrent.atomic.AtomicBoolean settled =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+
+        /** Whether this admission has already been settled (by either settlement). */
+        public boolean isSettled() {
+            return settled.get();
+        }
+
+        public void settle(ExecutionResult result, RoutingOutcome servedOutcome, Long latencyMs) {
+            if (!settled.compareAndSet(false, true)) {
+                return;
+            }
+            long tokens = result.upstream() ? result.totalTokens() : 0L;
+            BigDecimal cost = result.upstream() ? result.cost() : BigDecimal.ZERO;
+            tagServing(tracing.currentSpan(), result.upstream() ? servedOutcome : null, cost);
             ruleCount.reconcile(tokens, cost);
             if (slot != null) {
                 slot.release();
             }
-            recordUsage(servedModel, usage, cost, cacheHit, tracing.currentTraceId(), latencyMs,
-                    providerCredentialId);
-            recordGoldenSpend(cacheHit ? null : servedOutcome, servedModel, usage, cost, cacheHit);
+            recordUsage(result, 200, null, tracing.currentTraceId(), latencyMs);
+            recordGoldenSpend(result, servedOutcome);
         }
 
         /**
-         * The one exit for a request that leaves admission by THROWING (review finding 8.3):
-         * refund what was only ever an estimate, keep what was deliberately spent.
+         * The settlement for a request whose provider call COMPLETED AND BILLED and which then
+         * left by throwing - an enforcing output-stage guardrail is the designed case (ruling R2).
+         * The client's outcome is the refusal; the provider's is the bill. Tokens and cost
+         * reconcile to what was billed, the slot comes back, the row carries the client's status
+         * and error type with the provider's counts and cost, and the request count stays burned.
+         * Idempotent with the caller's later {@link #abandon()} by the same once-flags.
+         */
+        public void settleBilled(ExecutionResult result, RoutingOutcome servedOutcome,
+                                 int status, String errorType, Long latencyMs) {
+            if (!settled.compareAndSet(false, true)) {
+                return;
+            }
+            BigDecimal cost = result.upstream() ? result.cost() : BigDecimal.ZERO;
+            tagServing(tracing.currentSpan(), result.upstream() ? servedOutcome : null, cost);
+            ruleCount.reconcile(result.upstream() ? result.totalTokens() : 0L, cost);
+            if (slot != null) {
+                slot.release();
+            }
+            recordUsage(result, status, errorType, tracing.currentTraceId(), latencyMs);
+            recordGoldenSpend(result, servedOutcome);
+        }
+
+        /**
+         * The exit for a request that leaves admission by THROWING before anything reached a
+         * provider (review finding 8.3): refund what was only ever an estimate, keep what was
+         * deliberately spent. A request whose provider call completed and billed and which THEN
+         * threw is not this case: it goes through {@link #settleBilled} first (ruling R2), and this
+         * method's once-guarded reconcile then finds nothing left to do.
          *
-         * <p>{@code reconcile(0, ZERO)} moves the TOKENS and COST counters to the truth - nothing
-         * reached a provider - and touches the REQUESTS counters not at all, by construction.
+         * <p>{@code reconcile(0, ZERO)} moves the TOKENS and COST counters to the truth for the
+         * case this covers - nothing reached a provider - and touches the REQUESTS counters not at
+         * all, by construction.
          * That asymmetry is a ruling: a caller who is refused, blocked or errored has still made a
          * request; what they have not done is consume tokens or money. Anyone tempted to refund
          * the request count here is undoing the retry-storm defense (five-axis-plan N-3).
@@ -712,22 +758,21 @@ public class RequestAdmission {
             }
         }
 
-        /** Persists the durable {@code usage_events} row (async, fail-safe). No-op on a null
-         *  bundle (the legacy path) or a response with no usage to record. */
-        private void recordUsage(String servedModel, Usage usage, BigDecimal cost, boolean cacheHit,
-                                 String traceId, Long latencyMs, java.util.UUID providerCredentialId) {
-            if (bundle == null || servedModel == null) {
+        /** Persists the durable {@code usage_events} row (async, fail-safe) from the settlement
+         *  value. No-op on a null bundle (the legacy path) or a value with no served model. */
+        private void recordUsage(ExecutionResult result, int status, String errorType,
+                                 String traceId, Long latencyMs) {
+            if (bundle == null || result.servedModel() == null) {
                 return;
             }
             // Priced as a stage, with a caveat worth knowing before reading the number:
-            // recordNewPath is @Async, so what this measures is the HANDOFF to the executor on the
+            // record is @Async, so what this measures is the HANDOFF to the executor on the
             // request thread - which is exactly the part that sits in the dispatch bucket - and not
             // the database write, which happens off-thread and is not on any request's critical
             // path. A near-zero here is the correct answer, and a non-zero one means the executor's
             // queue is backing up, which is worth its own alarm.
             tracing.in("ledger.write", span -> {
-                usageRecorder.recordNewPath(bundle, servedModel, usage, cost, cacheHit, traceId,
-                        latencyMs, providerCredentialId);
+                usageRecorder.record(bundle, result, status, errorType, traceId, latencyMs);
                 return null;
             });
         }
@@ -738,26 +783,26 @@ public class RequestAdmission {
          * {@code model} + {@code provider} — never tenant/key/user.
          *
          * <p>A served request records its spend; a cache hit records the AVOIDED provider spend -
-         * the "does the cache pay for itself?" number. Both guard {@code > 0} so unpriced models
+         * the "does the cache pay for itself?" number. A coalesced follower records neither: its
+         * leader's row and counter carry the call. Both guard {@code > 0} so unpriced models
          * create no zero series.
          */
-        private void recordGoldenSpend(RoutingOutcome servingOutcome, String servedModel,
-                                       Usage usage, BigDecimal cost, boolean cacheHit) {
-            if (servedModel == null) {
+        private void recordGoldenSpend(ExecutionResult result, RoutingOutcome servingOutcome) {
+            if (result.servedModel() == null) {
                 return;
             }
-            if (cacheHit) {
-                BigDecimal saved = costOf(servedModel, usage);   // the provider call the hit avoided
+            if (result.origin() == ExecutionResult.Origin.CACHE) {
+                BigDecimal saved = costOf(result.servedModel(), result.usage());   // the provider call the hit avoided
                 if (saved.signum() > 0) {
-                    meters.counter("gateway.cache.cost_saved.usd", "model", servedModel)
+                    meters.counter("gateway.cache.cost_saved.usd", "model", result.servedModel())
                             .increment(saved.doubleValue());
                 }
                 return;
             }
-            if (cost != null && cost.signum() > 0) {
-                meters.counter("gateway.request.cost.usd", "model", servedModel,
+            if (result.upstream() && result.cost().signum() > 0) {
+                meters.counter("gateway.request.cost.usd", "model", result.servedModel(),
                                 "provider", providerLabel(servingOutcome))
-                        .increment(cost.doubleValue());
+                        .increment(result.cost().doubleValue());
             }
         }
     }

@@ -35,7 +35,13 @@ public class SingleFlight {
     /** Result of a coalesced compute: the response, and whether <em>this</em> caller was a follower. */
     public record Outcome(ChatCompletionResponse response, boolean coalesced) { }
 
-    private final ConcurrentMap<String, CompletableFuture<ChatCompletionResponse>> inFlight = new ConcurrentHashMap<>();
+    /** The generic shape of {@link Outcome}: whatever the leader computed, shared with the followers.
+     *  The controller shares its {@code Execution} (the response AND the settlement value), so a
+     *  follower learns the leader's attempt id and can write its row as COALESCED against it
+     *  (September 2026 review, R1) instead of pricing a call it never made. */
+    public record Shared<T>(T value, boolean coalesced) { }
+
+    private final ConcurrentMap<String, CompletableFuture<Object>> inFlight = new ConcurrentHashMap<>();
     private final long followerTimeoutMs;
 
     public SingleFlight(@Value("${pointsman.cache.single-flight.follower-timeout-ms:60000}") long followerTimeoutMs) {
@@ -47,27 +53,34 @@ public class SingleFlight {
      * wait for and share the leader's result (or compute themselves if the leader doesn't deliver).
      */
     public Outcome run(String key, Supplier<ChatCompletionResponse> work) {
-        CompletableFuture<ChatCompletionResponse> mine = new CompletableFuture<>();
-        CompletableFuture<ChatCompletionResponse> leader = inFlight.computeIfAbsent(key, k -> mine);
+        Shared<ChatCompletionResponse> shared = share(key, work);
+        return new Outcome(shared.value(), shared.coalesced());
+    }
+
+    /** {@link #run} for any value: the leader's {@code T} is what every follower receives. */
+    @SuppressWarnings("unchecked")
+    public <T> Shared<T> share(String key, Supplier<T> work) {
+        CompletableFuture<Object> mine = new CompletableFuture<>();
+        CompletableFuture<Object> leader = inFlight.computeIfAbsent(key, k -> mine);
 
         if (leader != mine) {
             // ── Follower: wait for the leader rather than calling the provider ──
             try {
-                return new Outcome(leader.get(followerTimeoutMs, TimeUnit.MILLISECONDS), true);
+                return new Shared<>((T) leader.get(followerTimeoutMs, TimeUnit.MILLISECONDS), true);
             } catch (TimeoutException | ExecutionException e) {
                 log.debug("single-flight leader did not deliver (computing locally): {}", e.toString());
-                return new Outcome(work.get(), false);
+                return new Shared<>(work.get(), false);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return new Outcome(work.get(), false);
+                return new Shared<>(work.get(), false);
             }
         }
 
         // ── Leader: compute once, publish to followers, always clean up ──
         try {
-            ChatCompletionResponse result = work.get();
+            T result = work.get();
             mine.complete(result);
-            return new Outcome(result, false);
+            return new Shared<>(result, false);
         } catch (RuntimeException e) {
             mine.completeExceptionally(e); // followers fall back to computing themselves
             throw e;

@@ -66,7 +66,7 @@ public class AnalyticsQueryService {
                 select date_trunc('%s', created_at) as bucket,
                        count(*) as requests,
                        count(*) filter (where status >= 400) as failures,
-                       coalesce(sum(cost_usd) filter (where status < 400), 0) as spend,
+                       coalesce(sum(cost_usd) filter (where origin = 'UPSTREAM'), 0) as spend,
                        coalesce(sum(total_tokens) filter (where status < 400), 0) as tokens,
                        coalesce(sum(prompt_tokens) filter (where status < 400), 0) as prompt_tokens,
                        coalesce(sum(completion_tokens) filter (where status < 400), 0) as completion_tokens,
@@ -101,7 +101,7 @@ public class AnalyticsQueryService {
         return jdbc.queryForObject("""
                 select count(*) as requests,
                        count(*) filter (where status >= 400) as failures,
-                       coalesce(sum(cost_usd) filter (where status < 400), 0) as spend,
+                       coalesce(sum(cost_usd) filter (where origin = 'UPSTREAM'), 0) as spend,
                        coalesce(sum(total_tokens) filter (where status < 400), 0) as tokens,
                        avg(latency_ms) filter (where latency_ms is not null) as mean_latency,
                        percentile_cont(0.95) within group (order by latency_ms)
@@ -157,7 +157,7 @@ public class AnalyticsQueryService {
                        count(*) filter (where status >= 400) as failures,
                        coalesce(sum(prompt_tokens) filter (where status < 400), 0) as prompt_tokens,
                        coalesce(sum(completion_tokens) filter (where status < 400), 0) as completion_tokens,
-                       coalesce(sum(cost_usd) filter (where status < 400), 0) as cost,
+                       coalesce(sum(cost_usd) filter (where origin = 'UPSTREAM'), 0) as cost,
                        avg(total_tokens) filter (where status < 400) as avg_tokens,
                        avg(latency_ms) filter (where latency_ms is not null) as mean_latency,
                        percentile_cont(0.95) within group (order by latency_ms)

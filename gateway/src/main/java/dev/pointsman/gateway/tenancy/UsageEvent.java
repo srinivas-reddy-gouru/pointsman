@@ -117,6 +117,19 @@ public class UsageEvent {
     @Column(name = "provider_credential_id", updatable = false)
     private UUID providerCredentialId;
 
+    /** V48: UPSTREAM (own provider call; cost_usd is spend) | COALESCED (shared a leader's answer;
+     *  cost 0; attempt_id is the leader's) | CACHE. See {@code ExecutionResult.Origin}. */
+    @Column(nullable = false, updatable = false)
+    private String origin = "UPSTREAM";
+
+    /** V48: the provider attempt this row settles; null on cache rows and pre-V48 rows. */
+    @Column(name = "attempt_id", updatable = false)
+    private UUID attemptId;
+
+    /** V48: OBSERVED | ESTIMATED | UNKNOWN - whether the counts are the provider's or this gateway's. */
+    @Column(name = "usage_provenance", nullable = false, updatable = false)
+    private String usageProvenance = "OBSERVED";
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -156,11 +169,30 @@ public class UsageEvent {
                 totalTokens, costUsd, cacheHit, traceId, status, errorType, latencyMs, null);
     }
 
-    /** Arc G: the same row, naming the OUTBOUND key that served it. */
+    /** Arc G: the same row, naming the OUTBOUND key that served it. Origin derives from the cache
+     *  flag and the counts read as observed; the V48 shape below says both explicitly. */
     public UsageEvent(UUID orgId, UUID appId, UUID userId, UUID apiKeyId, String model, String provider,
                       int promptTokens, int completionTokens, int totalTokens,
                       BigDecimal costUsd, boolean cacheHit, String traceId,
                       Integer status, String errorType, Long latencyMs, UUID providerCredentialId) {
+        this(orgId, appId, userId, apiKeyId, model, provider, promptTokens, completionTokens,
+                totalTokens, costUsd, cacheHit, traceId, status, errorType, latencyMs, providerCredentialId,
+                cacheHit ? "CACHE" : "UPSTREAM", null, "OBSERVED");
+    }
+
+    /**
+     * The V48 shape (September 2026 review, R1 + R2): the row says what it is a record OF
+     * ({@code origin}), which provider attempt it settles ({@code attemptId}) and whether its
+     * counts were observed or estimated ({@code usageProvenance}).
+     */
+    public UsageEvent(UUID orgId, UUID appId, UUID userId, UUID apiKeyId, String model, String provider,
+                      int promptTokens, int completionTokens, int totalTokens,
+                      BigDecimal costUsd, boolean cacheHit, String traceId,
+                      Integer status, String errorType, Long latencyMs, UUID providerCredentialId,
+                      String origin, UUID attemptId, String usageProvenance) {
+        this.origin = origin;
+        this.attemptId = attemptId;
+        this.usageProvenance = usageProvenance;
         this.providerCredentialId = providerCredentialId;
         this.orgId = orgId;
         this.appId = appId;
@@ -227,6 +259,18 @@ public class UsageEvent {
 
     public Short getPricingModelVersion() {
         return pricingModelVersion;
+    }
+
+    public String getOrigin() {
+        return origin;
+    }
+
+    public UUID getAttemptId() {
+        return attemptId;
+    }
+
+    public String getUsageProvenance() {
+        return usageProvenance;
     }
 
     public boolean isCacheHit() {
