@@ -280,7 +280,25 @@ public class AnthropicProvider implements LlmProvider {
      * "stop_sequence"   →  "stop"        (hit a stop sequence)
      * "max_tokens"      →  "length"      (token budget exhausted)
      * "tool_use"        →  "tool_calls"  (model invoked a tool — future)
+     * "model_context_window_exceeded" → "length"   (the window ran out mid-answer)
      * </pre>
+     *
+     * <p>The last one was added by the September 2026 review's token-accounting round, and it is
+     * the counterpart to making {@code provider-compatible} the default context policy. That
+     * policy lets a request through when the model's row declares the provider TRUNCATEs at the
+     * window instead of refusing, which is only defensible if the truncation is then reported in
+     * a shape the caller understands. It used to fall through the default branch and reach an
+     * OpenAI-shaped client verbatim, where it is not a legal {@code finish_reason} value: a
+     * client switching on {@code "length"} read a truncated answer as a complete one.
+     *
+     * <p>Anthropic itself calls this truncation, so {@code length} is the honest translation and
+     * not a convenience. The two truncations are deliberately indistinguishable to the caller:
+     * the remedy for both is the same, and a caller cannot act differently on them. What that
+     * costs, stated because it is a real loss: the usage ledger records the MAPPED reason, so a
+     * {@code length} row no longer says which of the two it was, and only the debug line below
+     * distinguishes them. A counter would be the fix and this adapter has no MeterRegistry to
+     * hang one on; filed rather than half-done. An unmapped reason is still passed through
+     * verbatim rather than guessed at.
      */
     private static String extractFinishReason(Generation g) {
         String raw = Optional.ofNullable(g)
@@ -295,6 +313,11 @@ public class AnthropicProvider implements LlmProvider {
         return switch (raw) {
             case "end_turn", "stop_sequence" -> "stop";
             case "max_tokens"                -> "length";
+            case "model_context_window_exceeded" -> {
+                log.debug("provider truncated at the context window (Anthropic stop_reason="
+                        + "model_context_window_exceeded); reported to the caller as finish_reason=length");
+                yield "length";
+            }
             case "tool_use"                  -> "tool_calls";
             default                          -> raw;
         };

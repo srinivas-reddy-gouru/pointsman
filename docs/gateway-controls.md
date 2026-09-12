@@ -180,6 +180,14 @@ Truncation is a property of the model ROW and is never inferred from the adapter
 same adapter serves models of both kinds. A row that has not declared it has not promised it, and
 both policies refuse the over-ask there.
 
+**When a truncation actually happens, the caller is told.** Admitting an over-ask is only
+defensible if the reply says it was cut short, so Anthropic's `model_context_window_exceeded`
+now reaches an OpenAI-shaped caller as `finish_reason: "length"`, on the streamed and the
+non-streamed path alike. It used to arrive verbatim, which is not a legal value in that field, so
+a client switching on `length` read a truncated answer as a complete one. The two truncations,
+yours and the window's, are indistinguishable to the caller by design; what that costs an
+operator is recorded in `known-issues.md`.
+
 **What this does NOT yet fix.** The count is still a `chars/4` estimate, and the change above is
 about consistency and arithmetic rather than accuracy. The estimate over-counts ordinary English
 and under-counts code, JSON and every non-Latin script, by a wide margin in the last case, and it
