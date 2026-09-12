@@ -216,6 +216,41 @@ class ApiKeyAuthFilterTest {
         assertThat(res.getHeader("X-Key-Rotation")).isNull();
     }
 
+    // ── G09 (September 2026 review): expiry is judged on every authentication ───────────
+    // The resolver hands back a bundle whose load-time verdict says ACTIVE (that is what a warm
+    // cache returns); the filter compares the bundle's own expires_at against ITS clock.
+
+    private ApiKeyAuthFilter filter(java.time.Clock clock) {
+        return new ApiKeyAuthFilter(resolver, json, true, null,
+                dev.pointsman.gateway.observability.GatewayTracing.disabled(), new KeyFormat("test"),
+                lastUsed, clock);
+    }
+
+    @Test
+    void anExpiredBundleIs401EvenThoughItsCachedVerdictSaysActive() throws Exception {
+        dev.pointsman.gateway.testkit.TestClock clock = dev.pointsman.gateway.testkit.TestClock.atDefault();
+        when(resolver.resolve(VALID_KEY)).thenReturn(Optional.of(
+                TestBundles.expiringAt(clock.instant().plusSeconds(2))));   // warmed 2s before expiry
+        MockFilterChain chain = new MockFilterChain();
+
+        assertThat(run(filter(clock), VALID_KEY, chain).getStatus())
+                .as("before the deadline: the chain runs").isEqualTo(200);
+
+        clock.advanceSeconds(3);                                               // the review's 2.3s, as time
+
+        MockHttpServletResponse res = run(filter(clock), VALID_KEY, new MockFilterChain());
+        assertThat(res.getStatus()).as("past the deadline, same cached bundle: 401").isEqualTo(401);
+        assertThat(res.getContentAsString()).contains("expired");
+        verify(lastUsed, org.mockito.Mockito.times(1)).record(any());          // a refusal is not a use
+    }
+
+    @Test
+    void aBundleWithNoDeadlineIsJudgedOnItsVerdictAlone() throws Exception {
+        when(resolver.resolve(VALID_KEY)).thenReturn(Optional.of(TestBundles.expiringAt(null)));
+        assertThat(run(filter(java.time.Clock.systemUTC()), VALID_KEY, new MockFilterChain()).getStatus())
+                .isEqualTo(200);
+    }
+
     private static IdentityBundle rotatingBundle(java.time.Instant windowEnd) {
         return new IdentityBundle(UUID.randomUUID(), true, null, null, null,
                 IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,

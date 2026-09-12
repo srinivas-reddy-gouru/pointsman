@@ -52,7 +52,8 @@ public class IdentityInvalidator {
      */
     public void invalidate(String keyHash) {
         // 1. Drop L2 so no instance can serve a stale bundle / negative marker from Redis.
-        redis.del(IdentityCacheKeys.META_PREFIX + keyHash, IdentityCacheKeys.INVALID_PREFIX + keyHash);
+        redis.del(IdentityCacheKeys.META_PREFIX + keyHash, IdentityCacheKeys.INVALID_PREFIX + keyHash,
+                IdentityCacheKeys.LEGACY_META_PREFIX + keyHash);   // a pre-G09 instance's entry, during a rollout
         // 2. Tell every instance (including this one) to evict its in-process L1 entry.
         redis.publish(IdentityCacheKeys.INVALIDATE_CHANNEL, keyHash);
     }
@@ -72,11 +73,12 @@ public class IdentityInvalidator {
         }
         for (int from = 0; from < keyHashes.size(); from += CHUNK) {
             List<String> chunk = keyHashes.subList(from, Math.min(from + CHUNK, keyHashes.size()));
-            String[] l2Keys = new String[chunk.size() * 2];
+            String[] l2Keys = new String[chunk.size() * 3];
             int i = 0;
             for (String sha : chunk) {
                 l2Keys[i++] = IdentityCacheKeys.META_PREFIX + sha;
                 l2Keys[i++] = IdentityCacheKeys.INVALID_PREFIX + sha;
+                l2Keys[i++] = IdentityCacheKeys.LEGACY_META_PREFIX + sha;   // see invalidate(String)
             }
             redis.del(l2Keys);                                              // L2 first — same order as single-sha
             redis.publishAll(IdentityCacheKeys.INVALIDATE_CHANNEL, chunk);  // then every instance's L1

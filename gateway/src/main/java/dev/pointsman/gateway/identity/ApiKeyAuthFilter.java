@@ -48,6 +48,8 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
     private static final String BEARER_PREFIX = "Bearer ";
 
     private final IdentityResolver resolver;
+
+    private final java.time.Clock clock;
     private final ObjectMapper objectMapper;
     private final boolean requireKey;
     private final IdentityBundle anonymousIdentity;   // used only when requireKey == false
@@ -55,10 +57,20 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
     private final KeyFormat keyFormat;                // format refusals happen HERE, before any lookup
     private final LastUsedRecorder lastUsed;          // coarse, accepted-requests-only (V37 semantics)
 
+    /** The no-Clock shape (hand-built in tests); production passes the Clock bean. */
     public ApiKeyAuthFilter(IdentityResolver resolver, ObjectMapper objectMapper,
                             boolean requireKey, IdentityBundle anonymousIdentity,
                             dev.pointsman.gateway.observability.GatewayTracing tracing,
                             KeyFormat keyFormat, LastUsedRecorder lastUsed) {
+        this(resolver, objectMapper, requireKey, anonymousIdentity, tracing, keyFormat, lastUsed,
+                java.time.Clock.systemUTC());
+    }
+
+    public ApiKeyAuthFilter(IdentityResolver resolver, ObjectMapper objectMapper,
+                            boolean requireKey, IdentityBundle anonymousIdentity,
+                            dev.pointsman.gateway.observability.GatewayTracing tracing,
+                            KeyFormat keyFormat, LastUsedRecorder lastUsed, java.time.Clock clock) {
+        this.clock = clock;
         this.resolver = resolver;
         this.objectMapper = objectMapper;
         this.requireKey = requireKey;
@@ -146,7 +158,11 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
                 return null;
             }
             IdentityBundle bundle = resolved.get();
-            if (!bundle.active()) {                     // revoked / expired / suspended-or-missing parent
+            // G09: expiry is judged HERE, on every authentication, against the clock - not read
+            // back as a boolean frozen when the bundle was built and cached. Revocation and a
+            // suspended parent still arrive through pub/sub invalidation, the instant path for
+            // events; the passage of time is not an event, so it is checked instead.
+            if (!bundle.usableAt(clock.instant())) {    // revoked / expired / suspended-or-missing parent
                 dev.pointsman.gateway.observability.GatewayTracing.tag(span, "pointsman.auth.outcome", "rejected_inactive_key");
                 writeErrorUnchecked(response, HttpStatus.UNAUTHORIZED, "authentication_error",
                         dev.pointsman.gateway.exception.ErrorCodes.INVALID_API_KEY,
@@ -159,7 +175,7 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
             // a rotation; gone after the window because the key itself is gone (401).
             if (bundle.rotationExpiresAt() != null) {
                 long remaining = Math.max(0,
-                        java.time.Duration.between(java.time.Instant.now(), bundle.rotationExpiresAt()).toSeconds());
+                        java.time.Duration.between(clock.instant(), bundle.rotationExpiresAt()).toSeconds());
                 response.setHeader("X-Key-Rotation-Remaining-Seconds", Long.toString(remaining));
                 response.setHeader("X-Key-Rotation",
                         "this key has been rotated; it stops working in " + remaining + " seconds - switch to the new key");

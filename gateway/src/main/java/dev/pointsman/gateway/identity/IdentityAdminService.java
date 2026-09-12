@@ -741,8 +741,9 @@ public class IdentityAdminService {
      * issuance contract). Only ACTIVE keys rotate: REVOKED (terminal) and SUSPENDED â 409, consistent
      * with the status model.
      *
-     * <p>Accepted precision: the old key's death at grace-end is TTL-bounded like all expiry â a bundle
-     * cached just before the deadline stays usable for up to the cache TTL (~L2 60s). The expiry-set
+     * <p>The old key's death at grace-end is exact (G09, September 2026 review): the bundle carries
+     * {@code expires_at} and the auth filter judges it against the clock on every authentication, so
+     * a bundle cached just before the deadline is refused at the deadline. The expiry-set
      * itself is pushed immediately via the single-sha invalidation ({@code expires_at} is a cached field).
      */
     @Transactional

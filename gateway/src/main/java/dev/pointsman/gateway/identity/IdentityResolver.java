@@ -66,20 +66,39 @@ public class IdentityResolver {
     private final long l2MetaTtlSec;
     private final long l2InvalidTtlSec;
     private final double jitterPct;
+    private final java.time.Clock clock;
 
     private final Cache<String, Optional<IdentityBundle>> l1;
 
+    /** The no-Clock shape every hand-built test resolver uses; production wires the Clock bean. */
     public IdentityResolver(
             ApiKeyRepository apiKeys, OrganizationRepository orgs, AppRepository apps, UserRepository users,
             dev.pointsman.gateway.tenancy.AdminAccountRepository adminAccounts,
             ApiKeyFactory keyFactory, Optional<AuthRedis> redis, ObjectMapper json,
             dev.pointsman.gateway.core.store.CoreStore coreStore,
+            long l1MaxSize, long l1TtlSeconds, long l1NegTtlSeconds, long l2MetaTtlSec,
+            long l2InvalidTtlSec, double jitterPct) {
+        this(apiKeys, orgs, apps, users, adminAccounts, keyFactory, redis, json, coreStore,
+                java.time.Clock.systemUTC(), l1MaxSize, l1TtlSeconds, l1NegTtlSeconds, l2MetaTtlSec,
+                l2InvalidTtlSec, jitterPct);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public IdentityResolver(
+            ApiKeyRepository apiKeys, OrganizationRepository orgs, AppRepository apps, UserRepository users,
+            dev.pointsman.gateway.tenancy.AdminAccountRepository adminAccounts,
+            ApiKeyFactory keyFactory, Optional<AuthRedis> redis, ObjectMapper json,
+            dev.pointsman.gateway.core.store.CoreStore coreStore,
+            // G09: the clock the bundle's expiry is judged against, and that bounds each cache
+            // entry's TTL by the nearest deadline. ClockConfig's bean; a TestClock in tests.
+            java.time.Clock clock,
             @Value("${pointsman.identity.l1-max-size:50000}") long l1MaxSize,
             @Value("${pointsman.identity.l1-ttl-seconds:10}") long l1TtlSeconds,
             @Value("${pointsman.identity.l1-negative-ttl-seconds:3}") long l1NegTtlSeconds,
             @Value("${pointsman.identity.l2-meta-ttl-seconds:60}") long l2MetaTtlSec,
             @Value("${pointsman.identity.l2-invalid-ttl-seconds:5}") long l2InvalidTtlSec,
             @Value("${pointsman.identity.ttl-jitter-pct:0.2}") double jitterPct) {
+        this.clock = clock;
         this.apiKeys = apiKeys;
         this.orgs = orgs;
         this.apps = apps;
@@ -100,13 +119,13 @@ public class IdentityResolver {
                 .expireAfter(new Expiry<String, Optional<IdentityBundle>>() {
                     @Override
                     public long expireAfterCreate(String key, Optional<IdentityBundle> value, long now) {
-                        return jitterNanos(value.isPresent() ? l1PosTtlMs : l1NegTtlMs);
+                        return boundedByDeadline(jitterNanos(value.isPresent() ? l1PosTtlMs : l1NegTtlMs), value);
                     }
 
                     @Override
                     public long expireAfterUpdate(String key, Optional<IdentityBundle> value, long now,
                                                   long currentDuration) {
-                        return jitterNanos(value.isPresent() ? l1PosTtlMs : l1NegTtlMs);
+                        return boundedByDeadline(jitterNanos(value.isPresent() ? l1PosTtlMs : l1NegTtlMs), value);
                     }
 
                     @Override
@@ -176,7 +195,8 @@ public class IdentityResolver {
         if (redis != null) {
             String js = toJson(bundle);
             if (js != null) {
-                redis.setEx(IdentityCacheKeys.META_PREFIX + sha, js, jitterSeconds(l2MetaTtlSec));
+                redis.setEx(IdentityCacheKeys.META_PREFIX + sha, js,
+                        boundedByDeadline(jitterSeconds(l2MetaTtlSec), bundle.expiresAt()));
             }
         }
         return Optional.of(bundle);
@@ -202,7 +222,7 @@ public class IdentityResolver {
                 key.getKind() == KeyKind.PERSONAL && key.getOwnerAccountId() != null
                         ? adminAccounts.findById(key.getOwnerAccountId()).orElse(null) : null;
 
-        boolean active = key.isActive(Instant.now())
+        boolean active = key.isActive(clock.instant())
                 && parentOk(key.getOrgId(), org == null ? null : org.getStatus())
                 && parentOk(key.getAppId(), app == null ? null : app.getStatus())
                 && parentOk(key.getUserId(), user == null ? null : user.getStatus())
@@ -234,7 +254,34 @@ public class IdentityResolver {
                 // Arc D2: the path itself, resolved ONCE here so the flip costs zero queries
                 // per request; failure/no-scope/unprojected all ride as null and degrade to
                 // the derivation, counted at the consumer
-                resolvePath(key));
+                resolvePath(key),
+                // G09: the deadline itself, judged on every authentication, not only here
+                key.getExpiresAt());
+    }
+
+    /**
+     * G09: a cache entry never outlives the key it describes. The TTL is the configured, jittered
+     * one OR the time left until the key's own expiry, whichever is nearer (never below one
+     * second, so a key expiring this instant is still cached long enough for the refusal to be
+     * cheap). A negative entry and a never-expiring key keep the configured TTL.
+     */
+    long boundedByDeadline(long ttlNanos, Optional<IdentityBundle> value) {
+        if (value.isEmpty() || value.get().expiresAt() == null) {
+            return ttlNanos;
+        }
+        // compared as Durations and only the winner converted: a conventional far-future
+        // expiry (9999-12-31) is ~292 years past what a long of nanos holds, and an overflow
+        // here would be thrown inside Caffeine's loader and read by the filter as a 503
+        return boundedByDeadline(Duration.ofNanos(ttlNanos), value.get().expiresAt()).toNanos();
+    }
+
+    Duration boundedByDeadline(Duration ttl, Instant expiresAt) {
+        if (expiresAt == null) {
+            return ttl;
+        }
+        Duration untilDeadline = Duration.between(clock.instant(), expiresAt);
+        Duration bounded = untilDeadline.compareTo(ttl) < 0 ? untilDeadline : ttl;
+        return bounded.compareTo(Duration.ofSeconds(1)) < 0 ? Duration.ofSeconds(1) : bounded;
     }
 
     /** The credential's resolved path (Arc D2): once per bundle build, null on any failure. */

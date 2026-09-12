@@ -242,7 +242,11 @@ public class ApiKey {
         }
     }
 
-    /** Usable iff ACTIVE and not past {@code expires_at}. Evaluated fresh on every auth (expiry is immediate). */
+    /** Usable iff ACTIVE and not past {@code expires_at}. Evaluated here on a cache MISS (the bundle
+     *  build); the cached bundle carries {@code expires_at} and the filter re-judges it against the
+     *  clock on every authentication (G09), so expiry is immediate whether or not the bundle was
+     *  warm. Until the September 2026 review this comment claimed "fresh on every auth" while the
+     *  cached path read a boolean frozen at build time. */
     public boolean isActive(Instant now) {
         if (status != KeyStatus.ACTIVE) {
             return false;

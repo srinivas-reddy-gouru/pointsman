@@ -170,6 +170,9 @@ public class SecurityConfig {
                                            // component-scanning observability/ — absent means auth-span off.
                                            org.springframework.beans.factory.ObjectProvider<
                                                    dev.pointsman.gateway.observability.GatewayTracing> tracing,
+                                           // G09: the clock key expiry is judged against on every
+                                           // authentication; ObjectProvider for the same reason as tracing
+                                           org.springframework.beans.factory.ObjectProvider<java.time.Clock> clock,
                                            @Value("${pointsman.auth.require-virtual-key:true}") boolean requireVirtualKey)
             throws Exception {
 
@@ -188,7 +191,7 @@ public class SecurityConfig {
                 identityResolver, objectMapper, requireVirtualKey,
                 anonIdentity(authProperties.defaultKey()),
                 tracing.getIfAvailable(dev.pointsman.gateway.observability.GatewayTracing::disabled),
-                keyFormat, lastUsedRecorder);
+                keyFormat, lastUsedRecorder, clock.getIfAvailable(java.time.Clock::systemUTC));
 
         http
             .csrf(AbstractHttpConfigurer::disable)

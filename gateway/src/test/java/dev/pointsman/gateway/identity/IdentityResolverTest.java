@@ -63,7 +63,12 @@ class IdentityResolverTest {
     @Autowired TestEntityManager em;
 
     private final ApiKeyFactory keyFactory = new ApiKeyFactory("test-pepper", new KeyFormat("test"));
-    private final JsonMapper json = JsonMapper.builder().addModule(new ParameterNamesModule()).build();
+    // JavaTimeModule since G09: production's mapper (Spring Boot's) has it; this fixture did not,
+    // so every bundle carrying an Instant - a rotation window, and now expires_at - failed to
+    // serialise and silently never reached L2 here. The rotation pin below passed without ever
+    // exercising the L2 round trip of its own field.
+    private final JsonMapper json = JsonMapper.builder().addModule(new ParameterNamesModule())
+            .addModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule()).build();
 
     private LettuceConnectionFactory redisFactory;
     private AuthRedis authRedis;
@@ -391,5 +396,112 @@ class IdentityResolverTest {
     private ApiKey reload(ApiKey key) {
         em.clear();
         return apiKeys.findById(key.getId()).orElseThrow();
+    }
+
+    // ── G09 (September 2026 review): expiry means expiry, warm cache or not ──────────────
+    // Inverted from ReviewGatewayLaunchTest#expiredKeyRemainsActiveInWarmCache, which warmed a
+    // key expiring in two seconds and slept 2.3: here the injected clock advances instead, and
+    // BOTH tiers are warm on purpose, since the tier that happened to be populated was the one
+    // the review measured. Caffeine's own ticker is real time, so the L1 entry is still present
+    // when the clock has moved: the bundle it returns is the frozen load-time verdict, and the
+    // assertion is on usableAt(now), the judgement the filter makes on every authentication.
+
+    private IdentityResolver clockedResolver(java.time.Clock clock) {
+        return new IdentityResolver(apiKeys, orgs, apps, users, adminAccounts, keyFactory,
+                Optional.of(authRedis), json, null /* CoreStore - no scopes in this slice */, clock,
+                50_000, 10, 3, 60, 5, 0.2);
+    }
+
+    private long l2TtlSeconds(String sha) {
+        try (var conn = redisFactory.getConnection()) {
+            Long ttl = conn.keyCommands().ttl((IdentityCacheKeys.META_PREFIX + sha).getBytes(StandardCharsets.UTF_8));
+            return ttl == null ? -1 : ttl;
+        }
+    }
+
+    @Test
+    void anExpiredKeyIsNotUsableFromAWarmL1OrL2_andNeitherTierOutlivesTheDeadline() {
+        dev.pointsman.gateway.testkit.TestClock clock = new dev.pointsman.gateway.testkit.TestClock(
+                java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+        java.time.Instant expiresAt = clock.instant().plusSeconds(30);
+        Organization org = orgs.save(orgWithConcurrency("Org", 1000));
+        ApiKeyFactory.GeneratedKey gk = keyFactory.newKey();
+        String sha = keyFactory.hash(gk.rawKey());
+        ApiKey key = new ApiKey(sha, gk.keyPrefix(), KeyKind.SERVICE, null);
+        key.setOrgId(org.getId());
+        key.setExpiresAt(expiresAt);
+        apiKeys.saveAndFlush(key);
+
+        IdentityResolver warm = clockedResolver(clock);
+        IdentityBundle fresh = warm.resolve(gk.rawKey()).orElseThrow();          // L1 and L2 now warm
+        assertThat(fresh.usableAt(clock.instant())).isTrue();
+        assertThat(fresh.expiresAt()).as("the deadline rides the bundle").isEqualTo(expiresAt);
+        assertThat(authRedis.get(IdentityCacheKeys.META_PREFIX + sha)).as("L2 warm").isPresent();
+        assertThat(l2TtlSeconds(sha)).as("the L2 entry is bounded by the deadline, not the 60s default")
+                .isBetween(1L, 30L);
+
+        clock.advanceSeconds(31);                                                   // the deadline passes
+
+        IdentityBundle fromL1 = warm.resolve(gk.rawKey()).orElseThrow();
+        assertThat(fromL1.active()).as("the cached verdict is the frozen one - this IS the warm path").isTrue();
+        assertThat(fromL1.usableAt(clock.instant()))
+                .as("a key past its expires_at must not authenticate from a warm L1").isFalse();
+
+        IdentityBundle fromL2 = clockedResolver(clock).resolve(gk.rawKey()).orElseThrow();   // cold L1, warm L2
+        assertThat(fromL2.active()).as("served from L2: Postgres would have said inactive").isTrue();
+        assertThat(fromL2.usableAt(clock.instant()))
+                .as("a key past its expires_at must not authenticate from a warm L2").isFalse();
+    }
+
+    @Test
+    void aRotationGraceEndingWhileWarmIsNotUsableEither() {
+        dev.pointsman.gateway.testkit.TestClock clock = new dev.pointsman.gateway.testkit.TestClock(
+                java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+        java.time.Instant graceEnd = clock.instant().plusSeconds(3600);
+        ApiKeyFactory.GeneratedKey gk = keyFactory.newKey();
+        String sha = keyFactory.hash(gk.rawKey());
+        ApiKey old = new ApiKey(sha, gk.keyPrefix(), KeyKind.SERVICE, null);
+        old.setExpiresAt(graceEnd);
+        old.setRotatedTo(UUID.randomUUID());
+        apiKeys.saveAndFlush(old);
+
+        IdentityResolver warm = clockedResolver(clock);
+        IdentityBundle inGrace = warm.resolve(gk.rawKey()).orElseThrow();
+        assertThat(inGrace.rotationExpiresAt()).isEqualTo(graceEnd);
+        assertThat(inGrace.usableAt(clock.instant())).isTrue();
+        assertThat(l2TtlSeconds(sha)).as("an hour away: the configured TTL stands").isBetween(1L, 72L);
+
+        clock.advanceSeconds(3601);
+
+        assertThat(warm.resolve(gk.rawKey()).orElseThrow().usableAt(clock.instant()))
+                .as("the grace window closed while the bundle was warm").isFalse();
+    }
+
+    @Test
+    void theL1TtlIsBoundedByTheDeadlineWithAOneSecondFloor() {
+        dev.pointsman.gateway.testkit.TestClock clock = dev.pointsman.gateway.testkit.TestClock.atDefault();
+        IdentityResolver r = clockedResolver(clock);
+        long tenSeconds = java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        assertThat(r.boundedByDeadline(tenSeconds, Optional.empty())).as("negative entry").isEqualTo(tenSeconds);
+        assertThat(r.boundedByDeadline(tenSeconds, Optional.of(TestBundles.expiringAt(null))))
+                .as("never expires").isEqualTo(tenSeconds);
+        assertThat(r.boundedByDeadline(tenSeconds, Optional.of(TestBundles.expiringAt(clock.instant().plusSeconds(3)))))
+                .as("three seconds away").isEqualTo(java.util.concurrent.TimeUnit.SECONDS.toNanos(3));
+        assertThat(r.boundedByDeadline(tenSeconds, Optional.of(TestBundles.expiringAt(clock.instant().minusSeconds(3)))))
+                .as("already past: one second, so the refusal is cheap but never immortal")
+                .isEqualTo(java.util.concurrent.TimeUnit.SECONDS.toNanos(1));
+        assertThat(r.boundedByDeadline(tenSeconds, Optional.of(TestBundles.expiringAt(java.time.Instant.parse("9999-12-31T00:00:00Z")))))
+                .as("a conventional far-future expiry must not overflow a long of nanos into a 503")
+                .isEqualTo(tenSeconds);
+    }
+
+    @Test
+    void invalidationDeletesThePreG09EntryToo_forTheOneRolloutThatSharesARedis() {
+        String sha = "rollout-sha";
+        authRedis.setEx(IdentityCacheKeys.LEGACY_META_PREFIX + sha, "{}", java.time.Duration.ofMinutes(1));
+        authRedis.setEx(IdentityCacheKeys.META_PREFIX + sha, "{}", java.time.Duration.ofMinutes(1));
+        new IdentityInvalidator(authRedis).invalidate(sha);
+        assertThat(authRedis.get(IdentityCacheKeys.META_PREFIX + sha)).isEmpty();
+        assertThat(authRedis.get(IdentityCacheKeys.LEGACY_META_PREFIX + sha)).isEmpty();
     }
 }

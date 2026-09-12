@@ -334,6 +334,63 @@ class IdentityAdminServiceTest {
         assertThat(apiKeys.findById(fresh.key().getId()).orElseThrow().getScopeId()).isEqualTo(mirror);
     }
 
+    // ── G09 (September 2026 review) ────────────────────────────────────────────────────
+    // ReviewGatewayLaunchTest#expiredKeyRemainsActiveInWarmCache, with the 2.3-second sleep
+    // replaced by the injected clock. zeroGraceExpiresTheOldKeyImmediately (below) looked like
+    // it covered this and did not: a FRESH resolver has a cold L1 and reads the row, so the
+    // cached path was never exercised. This one keeps the SAME resolver warm across the
+    // deadline. No Redis in this context, so this is the L1 tier; IdentityResolverTest proves
+    // both tiers against a real Redis.
+
+    private IdentityResolver clockedResolver(java.time.Clock clock) {
+        return new IdentityResolver(apiKeys, orgs, apps, users, adminAccounts, keyFactory,
+                Optional.empty(), new ObjectMapper(), null /* CoreStore - no scopes in this slice */, clock,
+                50_000L, 10L, 3L, 60L, 5L, 0.2);
+    }
+
+    @Test
+    void anExpiredKeyIsRefusedFromAWarmCache() {
+        dev.pointsman.gateway.testkit.TestClock clock = new dev.pointsman.gateway.testkit.TestClock(
+                java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+        // 60s, not the review's 2s: the L1 entry's REAL-time TTL is bounded by this deadline, and
+        // a GC pause between the two resolves must not be able to age it out (the clock is what
+        // moves here, not the wall)
+        IssuedKey expiring = admin.issueKey(new KeySpec("expiring", null, null, null, null, null,
+                clock.instant().plusSeconds(60), null, KeyKind.SERVICE, null));
+        IdentityResolver warm = clockedResolver(clock);
+        assertThat(warm.resolve(expiring.rawKey()).orElseThrow().usableAt(clock.instant())).isTrue();
+
+        clock.advanceSeconds(61);
+
+        IdentityBundle cached = warm.resolve(expiring.rawKey()).orElseThrow();
+        assertThat(cached.active()).as("still the warm bundle: this is the path the review measured").isTrue();
+        assertThat(cached.usableAt(clock.instant()))
+                .as("a key past its expires_at must not authenticate from a warm cache").isFalse();
+    }
+
+    @Test
+    void aSuspendedParentIsAnEventAndArrivesByInvalidationNotByTheClock() {
+        // The sibling the brief asks for, stated for what it is: a parent's status changes only
+        // through an admin write, and the write publishes the invalidation that evicts every
+        // instance's warm bundle. The clock has nothing to judge here, and nothing changes.
+        Organization org = admin.createOrganization("susp-warm-org", LimitSpec.NONE);
+        IssuedKey key = admin.issueKey(new KeySpec("under-susp", null, null, org.getId(), null, null,
+                null, null, KeyKind.SERVICE, null));
+        IdentityResolver warm = clockedResolver(java.time.Clock.systemUTC());
+        assertThat(warm.resolve(key.rawKey()).orElseThrow().usableAt(java.time.Instant.now())).isTrue();
+        recording.hashes.clear();
+
+        admin.suspendOrganization(org.getId());
+        TestTransaction.flagForCommit();
+        TestTransaction.end();
+        TestTransaction.start();
+
+        assertThat(recording.hashes).as("the write published the key's invalidation").contains(key.key().getKeyHash());
+        warm.evictLocal(key.key().getKeyHash());                         // what the listener does on receipt
+        assertThat(warm.resolve(key.rawKey()).orElseThrow().usableAt(java.time.Instant.now()))
+                .as("re-read after eviction: the suspended parent fails closed").isFalse();
+    }
+
     @Test
     void zeroGraceExpiresTheOldKeyImmediately() {
         IssuedKey old = admin.issueKey(new KeySpec("zero-grace", null, null, null, null, null, null, KeyKind.SERVICE, null));

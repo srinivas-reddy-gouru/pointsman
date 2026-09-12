@@ -68,7 +68,41 @@ public record IdentityBundle(
          *  THAT IMPLEMENTS RE-PARENTING INHERITS A HARD PRECONDITION: invalidate or version
          *  every cached bundle whose path contains a moved scope - this javadoc is the filed
          *  obligation. */
-        dev.pointsman.gateway.core.scope.ScopePath resolvedPath) {
+        dev.pointsman.gateway.core.scope.ScopePath resolvedPath,
+        /** The key's own {@code expires_at} (September 2026 review, G09): the one deadline the
+         *  passage of time crosses. {@code active} is the load-time verdict on status and the
+         *  parents' status - facts that change only through admin writes, which pub/sub
+         *  invalidation propagates instantly - while THIS instant is compared against the clock
+         *  on every authentication ({@link #usableAt}), so a bundle warmed just before expiry
+         *  cannot outlive it by a cache TTL. Null means the key never expires. Null also on a
+         *  pre-G09 serialized bundle, which the L2 prefix bump makes unreadable rather than
+         *  silently immortal. */
+        java.time.Instant expiresAt) {
+
+    /** The pre-G09 canonical shape: every existing caller, and the L2 JSON of that era. */
+    public IdentityBundle(UUID keyId, boolean active, UUID orgId, UUID appId, UUID userId,
+                          Limits keyLimits, Limits userLimits, Limits appLimits, Limits orgLimits,
+                          AllowPolicy orgAllow, AllowPolicy appAllow, AllowPolicy userAllow,
+                          AllowPolicy keyAllow, String defaultModel, String resolutionUnknownModel,
+                          String resolutionOnDenied, Boolean successorInheritsAllowlist,
+                          String fallbackMode, String routePreference,
+                          java.time.Instant rotationExpiresAt, UUID scopeId,
+                          dev.pointsman.gateway.core.scope.ScopePath resolvedPath) {
+        this(keyId, active, orgId, appId, userId, keyLimits, userLimits, appLimits, orgLimits,
+                orgAllow, appAllow, userAllow, keyAllow, defaultModel, resolutionUnknownModel,
+                resolutionOnDenied, successorInheritsAllowlist, fallbackMode, routePreference,
+                rotationExpiresAt, scopeId, resolvedPath, null);
+    }
+
+    /**
+     * Whether this identity may authenticate NOW: the load-time verdict on status and parents,
+     * AND the key's own expiry judged against the caller's clock. Until G09 the filter read the
+     * frozen boolean alone, so a key whose expires_at passed while its bundle was warm kept
+     * authenticating until the cache entry aged out (up to about 84 seconds with Redis).
+     */
+    public boolean usableAt(java.time.Instant now) {
+        return active && (expiresAt == null || expiresAt.isAfter(now));
+    }
 
     public IdentityBundle {
         // Defensive: a level is never null — absent means Inherit (keeps L2-deserialized and

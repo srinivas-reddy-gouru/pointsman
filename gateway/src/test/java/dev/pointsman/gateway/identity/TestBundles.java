@@ -24,4 +24,13 @@ public final class TestBundles {
                 : new AllowPolicy.Explicit(Set.copyOf(allowedModels));
         return new IdentityBundle(keyId, active, orgId, appId, userId, keyLimits, userLimits, appLimits, orgLimits, AllowPolicy.inherit(), AllowPolicy.inherit(), AllowPolicy.inherit(), keyAllow, null, null, null, null);
     }
+
+    /** G09: an ACTIVE, otherwise-empty bundle whose key expires at {@code expiresAt} (null: never). */
+    public static IdentityBundle expiringAt(java.time.Instant expiresAt) {
+        return new IdentityBundle(UUID.randomUUID(), true, null, null, null,
+                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                null, null, null, null, null, null, null, null, null, null,
+                null, null, null, expiresAt);
+    }
 }
