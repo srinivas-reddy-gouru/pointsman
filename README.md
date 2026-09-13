@@ -74,17 +74,17 @@ provider-specific limits.
 
 ## How a request moves through Pointsman
 
-![Pointsman components and their connections](docs/architecture.svg)
+![Eight stages inside Pointsman, with a cache-hit bypass and background learning](docs/architecture.svg)
 
-The HTTP entry filters apply intake and body bounds. The completion pipeline then
-authenticates the key, resolves access and models, reserves limits, checks input,
-consults the cache, routes a miss, checks output and reconciles usage. Streaming
-has its own lifecycle and cancellation handling.
+The gateway authenticates the caller, resolves access and models, reserves limits,
+checks input and consults the cache. A miss reaches local routing and a provider
+adapter. Response handling and settlement depend on whether the response is JSON,
+a guarded SSE replay or a live stream. A cache hit still passes gateway controls.
 
-A cache hit skips the provider call; it still passes gateway controls. The learning
-loop runs in the background. Read the [request flow](docs/explanation/modules/api.md),
-[component explanations](docs/explanation/modules/README.md), or the
-[C4 architecture](docs/explanation/c4-model.md) for the complete structure.
+The policy service learns in the background; model selection uses a local snapshot.
+See the [deployment view](docs/architecture-deployment.svg) for services and stores,
+the [architecture guide](docs/explanation/c4-model.md) for source-linked details, or
+open the [editable diagrams](docs/diagrams/pointsman.drawio) in draw.io.
 
 ## Measured behavior
 

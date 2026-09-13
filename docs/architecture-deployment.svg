@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1560" viewBox="0 0 1440 1560" role="img" aria-labelledby="title desc">
+<title id="title">Pointsman: Deployment and dependencies</title>
+<desc id="desc">Code-verified architecture. Read the adjacent architecture guide for descriptions, source links and limitations.</desc>
+<rect width="1440" height="100%" fill="#ffffff"/>
+<defs>
+<marker id="blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#315cd4"/></marker>
+<marker id="teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#087c76"/></marker>
+<marker id="muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#54647a"/></marker>
+</defs><g font-family="Arial, Helvetica, sans-serif">
+<path d="M255,320 L255,490" fill="none" stroke="#54647a" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#muted)"/>
+<rect x="267" y="391" width="146.20000000000002" height="26" rx="4" fill="#ffffff"/>
+<text x="275" y="410" font-size="17" fill="#54647a">Uses [HTTP(S)]</text>
+<path d="M720,320 L720,490" fill="none" stroke="#315cd4" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#blue)"/>
+<rect x="557" y="391" width="155.5" height="26" rx="4" fill="#ffffff"/>
+<text x="565" y="410" font-size="17" fill="#315cd4">/v1/* [HTTP(S)]</text>
+<path d="M430,565 L545,565" fill="none" stroke="#315cd4" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#blue)"/>
+<rect x="442" y="526" width="81.10000000000001" height="26" rx="4" fill="#ffffff"/>
+<text x="450" y="545" font-size="17" fill="#315cd4">HTTP(S)</text>
+<path d="M895,565 L1010,565" fill="none" stroke="#315cd4" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#blue)"/>
+<rect x="903" y="526" width="81.10000000000001" height="26" rx="4" fill="#ffffff"/>
+<text x="911" y="545" font-size="17" fill="#315cd4">HTTP(S)</text>
+<path d="M820,490 L820,390 L1185,390 L1185,320" fill="none" stroke="#54647a" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#muted)"/>
+<rect x="912" y="395" width="239.20000000000002" height="26" rx="4" fill="#ffffff"/>
+<text x="920" y="414" font-size="17" fill="#54647a">Optional calls [HTTP(S)]</text>
+<path d="M620,645 L620,725 L255,725 L255,820" fill="none" stroke="#54647a" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#muted)"/>
+<rect x="270" y="733" width="183.4" height="26" rx="4" fill="#ffffff"/>
+<text x="278" y="752" font-size="17" fill="#54647a">Read / write [SQL]</text>
+<path d="M820,645 L820,725 L1185,725 L1185,820" fill="none" stroke="#54647a" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#muted)"/>
+<rect x="874" y="733" width="229.9" height="26" rx="4" fill="#ffffff"/>
+<text x="882" y="752" font-size="17" fill="#54647a">Counters / cache [RESP]</text>
+<path d="M720,645 L720,1150" fill="none" stroke="#087c76" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#teal)" stroke-dasharray="7 6"/>
+<rect x="732" y="1016" width="285.70000000000005" height="26" rx="4" fill="#ffffff"/>
+<text x="740" y="1035" font-size="17" fill="#087c76">POST rewards / GET parameters</text>
+<path d="M895,1225 L1010,1225" fill="none" stroke="#087c76" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#teal)"/>
+<rect x="913" y="1187" width="81.10000000000001" height="26" rx="4" fill="#ffffff"/>
+<text x="921" y="1206" font-size="17" fill="#087c76">Persist</text>
+<path d="M545,600 L480,600 L480,685 L40,685 L40,1225 L80,1225" fill="none" stroke="#54647a" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#muted)" stroke-dasharray="7 6"/>
+<rect x="75" y="651" width="276.40000000000003" height="26" rx="4" fill="#ffffff"/>
+<text x="83" y="670" font-size="17" fill="#54647a">HTTP metrics / optional OTLP</text>
+<text x="64" y="56" font-size="16" fill="#315cd4" font-weight="700">POINTSMAN / ARCHITECTURE</text>
+<text x="64" y="110" font-size="40" fill="#17243a" font-weight="700">The deployment around it</text>
+<text x="64" y="148" font-size="19" fill="#54647a" font-weight="400">Services, stores and primary data exchanges. Gateway internals are in the companion view.</text>
+<rect x="545" y="210" width="350" height="110" rx="14" fill="#f5f6f8" stroke="#c5ccd6" stroke-width="1.5"/>
+<text x="567" y="244" font-size="23" font-weight="700" fill="#17243a">Your applications</text>
+<text x="567" y="272" font-size="18" fill="#54647a">SDKs / services / agent clients</text>
+<text x="567" y="297" font-size="18" fill="#54647a">Chat Completions + feedback</text>
+<rect x="80" y="210" width="350" height="110" rx="14" fill="#f5f6f8" stroke="#c5ccd6" stroke-width="1.5"/>
+<text x="102" y="244" font-size="23" font-weight="700" fill="#17243a">Operator</text>
+<text x="102" y="272" font-size="18" fill="#54647a">Configure providers, access,</text>
+<text x="102" y="297" font-size="18" fill="#54647a">budgets and routing</text>
+<rect x="1010" y="210" width="350" height="110" rx="14" fill="#f5f6f8" stroke="#c5ccd6" stroke-width="1.5"/>
+<text x="1032" y="244" font-size="23" font-weight="700" fill="#17243a">Optional endpoints</text>
+<text x="1032" y="272" font-size="18" fill="#54647a">ML guardrails · hosted embedder</text>
+<text x="1032" y="297" font-size="18" fill="#54647a">Called only when configured</text>
+<rect x="80" y="490" width="350" height="155" rx="14" fill="#eff4ff" stroke="#aac0f0" stroke-width="1.5"/>
+<text x="102" y="524" font-size="23" font-weight="700" fill="#17243a">Dashboard</text>
+<text x="102" y="552" font-size="18" fill="#54647a">React · browser + nginx</text>
+<text x="102" y="577" font-size="18" fill="#54647a">Operator sessions and CSRF</text>
+<text x="102" y="602" font-size="18" fill="#54647a">Also proxies Playground calls</text>
+<rect x="545" y="490" width="350" height="155" rx="14" fill="#eff4ff" stroke="#aac0f0" stroke-width="1.5"/>
+<text x="567" y="524" font-size="23" font-weight="700" fill="#17243a">Pointsman Gateway</text>
+<text x="567" y="552" font-size="18" fill="#54647a">Java 21 / Spring Boot</text>
+<text x="567" y="577" font-size="18" fill="#54647a">Request pipeline + admin API</text>
+<text x="567" y="602" font-size="18" fill="#54647a">Optional local usage journal</text>
+<rect x="1010" y="490" width="350" height="155" rx="14" fill="#f5f6f8" stroke="#c5ccd6" stroke-width="1.5"/>
+<text x="1032" y="524" font-size="23" font-weight="700" fill="#17243a">Model providers</text>
+<text x="1032" y="552" font-size="18" fill="#54647a">OpenAI / compatible endpoints</text>
+<text x="1032" y="577" font-size="18" fill="#54647a">Anthropic · Ollama</text>
+<text x="1032" y="602" font-size="18" fill="#54647a">Adapter-specific capabilities</text>
+<rect x="80" y="820" width="350" height="145" rx="14" fill="#eff4ff" stroke="#aac0f0" stroke-width="1.5"/>
+<text x="102" y="854" font-size="23" font-weight="700" fill="#17243a">PostgreSQL</text>
+<text x="102" y="882" font-size="18" fill="#54647a">Keys, scopes and configuration</text>
+<text x="102" y="907" font-size="18" fill="#54647a">Usage ledger · decision log</text>
+<text x="102" y="932" font-size="18" fill="#54647a">Admin audit + budget rollups</text>
+<rect x="1010" y="820" width="350" height="145" rx="14" fill="#eff4ff" stroke="#aac0f0" stroke-width="1.5"/>
+<text x="1032" y="854" font-size="23" font-weight="700" fill="#17243a">Redis / Redis Stack</text>
+<text x="1032" y="882" font-size="18" fill="#54647a">Atomic counters / reservations</text>
+<text x="1032" y="907" font-size="18" fill="#54647a">Semantic L2 cache + invalidation</text>
+<text x="1032" y="932" font-size="18" fill="#54647a">Separate controls / cache clients</text>
+<rect x="545" y="1150" width="350" height="155" rx="14" fill="#edf8f5" stroke="#9ccfc4" stroke-width="1.5"/>
+<text x="567" y="1184" font-size="23" font-weight="700" fill="#17243a">Policy service</text>
+<text x="567" y="1212" font-size="18" fill="#54647a">Python / FastAPI · single worker</text>
+<text x="567" y="1237" font-size="18" fill="#54647a">Learns from reward signals</text>
+<text x="567" y="1262" font-size="18" fill="#54647a">Publishes versioned parameters</text>
+<text x="740" y="1070" font-size="17" fill="#087c76" font-weight="400">Background HTTP; never a per-request decision call.</text>
+<rect x="1010" y="1150" width="350" height="155" rx="14" fill="#edf8f5" stroke="#9ccfc4" stroke-width="1.5"/>
+<text x="1032" y="1184" font-size="23" font-weight="700" fill="#17243a">Learner state</text>
+<text x="1032" y="1212" font-size="18" fill="#54647a">SQLite persistence</text>
+<text x="1032" y="1237" font-size="18" fill="#54647a">Parameter / reward state</text>
+<text x="1032" y="1262" font-size="18" fill="#54647a">Owned by the policy service</text>
+<rect x="80" y="1150" width="350" height="155" rx="14" fill="#f5f6f8" stroke="#c5ccd6" stroke-width="1.5"/>
+<text x="102" y="1184" font-size="23" font-weight="700" fill="#17243a">Observability stack</text>
+<text x="102" y="1212" font-size="18" fill="#54647a">Prometheus → Grafana</text>
+<text x="102" y="1237" font-size="18" fill="#54647a">OTel collector → Tempo (opt-in)</text>
+<text x="102" y="1262" font-size="18" fill="#54647a">Metrics / traces; not routing</text>
+<text x="80" y="1400" font-size="18" fill="#54647a" font-weight="400">Solid: request / storage exchanges. Dashed: background learning and telemetry.</text>
+<text x="80" y="1435" font-size="18" fill="#54647a" font-weight="400">Blue: Pointsman services / stores. Teal: learner. Gray: callers / supporting systems.</text>
+<text x="80" y="1490" font-size="17" fill="#54647a" font-weight="400">Arrows show primary exchanges. Prometheus pulls metrics; optional traces are pushed via OTLP.</text>
+</g></svg>
