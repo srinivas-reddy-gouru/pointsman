@@ -22,6 +22,11 @@ JAVA_HOME=$(/usr/libexec/java_home -v 21) mvn -q compile exec:java   # 2min warm
 Knobs (env): `RPS` (100), `WARMUP_MIN` (2), `SOAK_MIN` (13), `REPEAT_PCT` (0 - keep 0 for
 counter-exactness; raise for cache-hit soaks, which changes the cost arithmetic by design).
 
+A passing soak requires nonempty successful observed traffic, no failed/refused outcomes,
+no unfinished HTTP work and matching accounting. Empty or partially failed workloads cannot
+pass merely because their successful subset balances. These gates cover observed attempts;
+the overhead scenario additionally tracks the population of scheduled offers.
+
 ## What scenario 1 measures and asserts
 
 - **Latency** p50/p99/p99.9 from an **open-loop** fixed-arrival-rate generator (ticks fire on

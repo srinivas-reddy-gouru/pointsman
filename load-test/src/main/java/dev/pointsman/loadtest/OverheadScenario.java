@@ -344,9 +344,9 @@ public final class OverheadScenario {
 
         Histogram copy;
         synchronized (latencies) { copy = latencies.copy(); }
-        log("%s: %d completed samples, p50=%.2fms p99=%.2fms p99.9=%.2fms max=%.2fms (latency over "
+        log(("%s: %d completed samples, p50=%.2fms p99=%.2fms p99.9=%.2fms max=%.2fms (latency over "
                 + "completed responses only; %d timed out, censored), attempts: %s, statuses=%s, "
-                + "X-Cache=%s, X-Cache-Semantic=%s"
+                + "X-Cache=%s, X-Cache-Semantic=%s")
                 .formatted(name, copy.getTotalCount(),
                         ms(copy, 50), ms(copy, 99), ms(copy, 99.9), copy.getMaxValue() / 1000.0,
                         attempts.timedOut(), attempts, statuses, cacheHeaders, semanticHeaders));

@@ -375,6 +375,8 @@ public final class SoakScenario {
     static final class Report {
         final Instant soakStart; final long total2xx; final DrainResult drain; final LedgerSnapshot baseline;
         final long wfA, wfB, efA, efB; final boolean pass;
+        final boolean successfulTraffic;
+        final long unfinishedRequests;
         final BigDecimal expectedCost;
         final long rowsDelta; final BigDecimal costDelta; final long budgetDeltaMicros;
 
@@ -390,12 +392,17 @@ public final class SoakScenario {
                     && rowsDelta == total2xx
                     && costDelta.compareTo(expectedCost) == 0
                     && budgetDeltaMicros == expectedCost.movePointRight(6).longValueExact();
-            this.pass = exact;
+            long observed = statusCounts.values().stream().mapToLong(AtomicLong::get).sum();
+            this.successfulTraffic = total2xx > 0 && observed == total2xx;
+            this.unfinishedRequests = inFlight.get();
+            this.pass = exact && successfulTraffic && unfinishedRequests == 0;
         }
 
         void print() {
             Histogram h; synchronized (latencies) { h = latencies.copy(); }
             log("──────────── SOAK RESULT ────────────");
+            log("observed traffic successful=%s; unfinished requests=%d"
+                    .formatted(successfulTraffic, unfinishedRequests));
             log("requests recorded: %d  (2xx=%d, statuses=%s, X-Cache=%s)".formatted(
                     h.getTotalCount(), total2xx, statusCounts, cacheHeaderCounts));
             log("latency  p50=%.1fms  p99=%.1fms  p99.9=%.1fms  max=%.1fms".formatted(
