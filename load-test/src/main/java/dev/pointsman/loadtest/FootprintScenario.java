@@ -64,7 +64,11 @@ public final class FootprintScenario {
                 "gateway (full path, cache MISS)", OverheadScenario::gatewayMissRequest);
         Map<String, String> atLoad = capture("loaded");
 
-        report(arm, miss, atBoot, atLoad);
+        boolean pass = OverheadScenario.sane(miss)
+                & OverheadScenario.saneMisses(miss, OverheadScenario.CACHE_ON);
+        report(arm, miss, atBoot, atLoad, pass);
+        log("VERDICT: " + (pass ? "PASS" : "FAIL"));
+        System.exit(pass ? 0 : 1);
     }
 
     /** Footprint and NMT for the LARGEST gateway JVM, both read from the same process. */
@@ -101,7 +105,7 @@ public final class FootprintScenario {
     }
 
     private static void report(String arm, OverheadScenario.Leg miss,
-                              Map<String, String> atBoot, Map<String, String> atLoad) throws Exception {
+                              Map<String, String> atBoot, Map<String, String> atLoad, boolean pass) throws Exception {
         for (Map<String, String> row : java.util.List.of(atBoot, atLoad)) {
             log("[%s] peak %s MB (%s), nmt total %s MB = heap %s + nonheap %s (GC %s), residual %s MB"
                     .formatted(row.get("phase"), row.get("peak_mb"), row.get("peak_source"),
@@ -116,20 +120,22 @@ public final class FootprintScenario {
         Path csv = dir.resolve("footprint.csv");
         String header = "timestamp,arm,commit,embedder,gc,xmx,xms,requests,phase,peak_mb,"
                 + "peak_source,nmt_total_mb,heap_committed_mb,gc_committed_mb,"
-                + "nonheap_committed_mb,residual_mb,nmt_committed_kb\n";
+                + "nonheap_committed_mb,residual_mb,nmt_committed_kb,pass,statuses,x_cache,x_cache_semantic\n";
         if (!Files.exists(csv)) {
             Files.writeString(csv, header, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         }
         StringBuilder rows = new StringBuilder();
         for (Map<String, String> row : java.util.List.of(atBoot, atLoad)) {
-            rows.append("%s,%s,%s,%s,%s,%s,%s,%d,%s,%s,%s,%s,%s,%s,%s,%s,%s%n".formatted(
+            rows.append("%s,%s,%s,%s,%s,%s,%s,%d,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s%n".formatted(
                     Instant.now(), q(arm), RunFacts.gitSha(),
                     env("CACHE_EMBEDDER", "hashing"), env("GC", "g1"),
                     env("HEAP_MAX", "512m"), env("HEAP_MIN", "256m"), miss.sent(),
                     row.get("phase"), row.get("peak_mb"), q(row.get("peak_source")),
                     row.get("nmt_total_mb"), row.get("heap_committed_mb"),
                     row.get("gc_committed_mb"), row.get("nonheap_committed_mb"),
-                    row.get("residual_mb"), q(row.get("nmt_committed_kb"))));
+                    row.get("residual_mb"), q(row.get("nmt_committed_kb")), pass ? "PASS" : "FAIL",
+                    q(miss.statuses().toString()), q(OverheadScenario.composition(miss.cacheHeaders())),
+                    q(OverheadScenario.composition(miss.semanticHeaders()))));
         }
         Files.writeString(csv, rows.toString(), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         log("appended two rows to " + csv);

@@ -359,14 +359,12 @@ public final class Phase2ChurnScenario {
         double evictionsA = m1.get("A.evictions") - m0.get("A.evictions");
         double evictionsB = m1.get("B.evictions") - m0.get("B.evictions");
 
-        long rowsDelta = drain.end().rows() - baseline.rows();
-        var expectedCost = SoakScenario.COST_PER_CALL.multiply(java.math.BigDecimal.valueOf(total2xx))
-                .setScale(6, java.math.RoundingMode.HALF_UP);
-        var costDelta = drain.end().costSum().subtract(baseline.costSum());
-        long budgetDelta = drain.end().budgetKeyMicros() - baseline.budgetKeyMicros();
-        boolean exact = drain.converged() && rowsDelta == total2xx
-                && costDelta.compareTo(expectedCost) == 0
-                && budgetDelta == expectedCost.movePointRight(6).longValueExact();
+        var accounting = new SoakScenario.Report(soakStart, total2xx, drain, baseline,
+                wfA, wfB, efA, efB);
+        long rowsDelta = accounting.rowsDelta;
+        var expectedCost = accounting.expectedCost;
+        var costDelta = accounting.costDelta;
+        long budgetDelta = accounting.budgetDeltaMicros;
         // The churning verdict: every cycle evicted on BOTH instances, the cache NEVER holds more
         // than one generation, and after the post-churn rebuild probe exactly one live ChatModel
         // remains per instance — churn without accumulation, rebuild still healthy after N cycles.
@@ -379,10 +377,12 @@ public final class Phase2ChurnScenario {
         // still happening → a real routing problem, not a rig artifact.
         long ds = dynSent.get(), dm = dynMarker.get(), ep = endProbeTotal.get(), em = endProbeMarker.get();
         boolean dynServedByRow = ds > 0 && dm >= ds * 99 / 100 && (!churning || em == ep);
-        boolean pass = exact && evictionClean && dynServedByRow;
+        boolean pass = accounting.pass && evictionClean && dynServedByRow;
 
         String label = churning ? "churning (row update every " + CHURN_EVERY_SEC + "s)" : "static";
         log("──────────── PHASE 2 %s RESULT ────────────".formatted(label));
+        log("observed traffic successful=%s; unfinished requests=%d"
+                .formatted(accounting.successfulTraffic, accounting.unfinishedRequests));
         log("requests: %d 2xx (statuses=%s, X-Cache=%s)".formatted(
                 total2xx, SoakScenario.statusCounts, SoakScenario.cacheHeaderCounts));
         log("latency p50=%.1fms p99=%.1fms p99.9=%.1fms max=%.1fms".formatted(

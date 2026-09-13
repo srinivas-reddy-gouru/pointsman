@@ -24,7 +24,7 @@ counter-exactness; raise for cache-hit soaks, which changes the cost arithmetic 
 
 A passing soak requires nonempty successful observed traffic, no failed/refused outcomes,
 no unfinished HTTP work and matching accounting. Empty or partially failed workloads cannot
-pass merely because their successful subset balances. These gates cover observed attempts;
+pass merely because their successful subset balances. The provider-churn soak shares these accounting and traffic gates. These gates cover observed attempts;
 the overhead scenario additionally tracks the population of scheduled offers.
 
 ## What scenario 1 measures and asserts
@@ -175,7 +175,10 @@ before any load; MiniLM loads eagerly at bean construction, so the model is alre
 its download (when the artifact is not cached) has already happened inside the boot wait - outside
 every measured number. **loaded** is after a fixed count of cache-MISS requests.
 
-Results append to `results/footprint.csv`, two rows per run.
+Results append to `results/footprint.csv`, two rows per run. Both rows carry the workload's
+verdict and response/cache composition. The scenario refuses failed traffic or the wrong cache
+path using the overhead scenario's existing success and MISS gates. Use a fresh result directory
+when upgrading the harness: the added columns change the footprint CSV schema.
 
 ### Read the delta, not the residual
 
