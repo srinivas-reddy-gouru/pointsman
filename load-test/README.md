@@ -284,8 +284,17 @@ JAVA_HOME=$(/usr/libexec/java_home -v 21) mvn -q compile \
 ./stop-gateways.sh && docker compose down
 ```
 
-Asserts three things (all must hold): a large fraction of offers return **503** with `Retry-After`
-and the shed is **fast** (a refused request costs ~nothing); the **post-GC heap floor is flat**
+Asserts three things (all must hold): admitted responses and verified **503** refusals both occur,
+and refusal p99 meets the configured acceptance threshold; the **post-GC heap floor is flat**
 across the overload (no latent growth from queued in-flight work - the collapse signature the fix
 removes); and **admitted-request p99 stays in the same band** as an unloaded baseline (backpressure
 protects the admitted, it doesn't smear everyone). Appends the result to `docs/project/record/perf-baseline.md`.
+
+The overload workload requires every scheduled offer to finish, at least one admitted response
+and one verified intake refusal. Only HTTP 503 with `error.code=overloaded` and a positive
+`Retry-After` counts as an intake refusal. All other HTTP/transport errors count against its
+existing <2% allowance. Baseline samples are excluded from the overload population. Concurrent
+latency recording is synchronized, and unfinished work refuses the verdict.
+`BP_MAX_SHED_P99_MS` (default **100 ms**, finite and positive) is the explicit acceptance limit
+for refusal p99; it is a benchmark threshold, not a gateway timeout. Heap growth <15 MiB and
+admitted p99 <= baseline p99 ×3 +1000 ms remain the other bounded-workload criteria.

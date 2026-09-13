@@ -23,9 +23,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * ceiling and asserts the three properties that distinguish "sheds" from "collapses":
  *
  * <ol>
- *   <li><b>Excess sheds as 503, doesn't accumulate:</b> a large fraction of offers return 503
- *       {@code overloaded} with {@code Retry-After}, and the shed is FAST (a refused request costs
- *       ~nothing).</li>
+ *   <li><b>Excess sheds as 503, doesn't accumulate:</b> excess offers return 503
+ *       {@code overloaded} with {@code Retry-After}, and the shed p99 meets the configured acceptance threshold.</li>
  *   <li><b>Heap stays flat:</b> the post-GC floor after the overload matches the floor before it —
  *       no latent growth from queued in-flight work (the collapse signature the fix removes).</li>
  *   <li><b>Admitted requests keep their latency:</b> the p99 of the 200s under overload stays in the
@@ -43,6 +42,9 @@ public final class BackpressureScenario {
     static final int    ROUNDS    = Integer.parseInt(SoakScenario.env("BP_ROUNDS", "40"));
     static final long   ROUND_GAP_MS = Long.parseLong(SoakScenario.env("BP_ROUND_GAP_MS", "300"));
 
+    /** Workload acceptance threshold, not a gateway runtime setting. */
+    static final double MAX_SHED_P99_MS = Double.parseDouble(SoakScenario.env("BP_MAX_SHED_P99_MS", "100"));
+
     static final ObjectMapper JSON = new ObjectMapper();
     static final HttpClient HTTP = HttpClient.newBuilder()
             .executor(Executors.newVirtualThreadPerTaskExecutor())
@@ -50,10 +52,14 @@ public final class BackpressureScenario {
             .build();
 
     static final Map<Integer, AtomicLong> statuses = new ConcurrentHashMap<>();
+    static final AtomicLong verifiedSheds = new AtomicLong();
     static final Histogram admittedLatency = new Histogram(TimeUnit.SECONDS.toMicros(60), 3);
     static final Histogram shedLatency = new Histogram(TimeUnit.SECONDS.toMicros(60), 3);
 
     public static void main(String[] args) throws Exception {
+        if (!Double.isFinite(MAX_SHED_P99_MS) || MAX_SHED_P99_MS <= 0) {
+            throw new IllegalArgumentException("BP_MAX_SHED_P99_MS must be finite and positive");
+        }
         SoakScenario.waitForHealth(GATEWAY);
         SoakScenario.ensureSetup();
 
@@ -61,8 +67,8 @@ public final class BackpressureScenario {
         Histogram baseline = new Histogram(TimeUnit.SECONDS.toMicros(60), 3);
         for (int i = 0; i < 30; i++) {
             long t = fire("baseline warm-up request " + i, baseline, null);
-            if (t < 0) {
-                i--;   // retry transient
+            if (t < 0 || baseline.getTotalCount() != i + 1) {
+                throw new IllegalStateException("Baseline request did not complete with HTTP 200");
             }
             Thread.sleep(50);
         }
@@ -70,9 +76,12 @@ public final class BackpressureScenario {
         log("baseline p99=%.1fms; pre-overload post-GC floor=%s".formatted(
                 baseline.getValueAtPercentile(99) / 1000.0, mb(floorBefore)));
 
+        statuses.clear();
+        verifiedSheds.set(0);
         // Overload: ROUNDS bursts of OFFERED concurrent requests, far past any sane ceiling.
         ExecutorService vt = Executors.newVirtualThreadPerTaskExecutor();
         Instant start = Instant.now();
+        boolean roundsDrained = true;
         for (int round = 0; round < ROUNDS; round++) {
             CountDownLatch done = new CountDownLatch(OFFERED);
             for (int i = 0; i < OFFERED; i++) {
@@ -85,16 +94,18 @@ public final class BackpressureScenario {
                     }
                 });
             }
-            done.await(30, TimeUnit.SECONDS);
+            roundsDrained &= done.await(30, TimeUnit.SECONDS);
             Thread.sleep(ROUND_GAP_MS);
         }
         vt.shutdown();
+        boolean drained = vt.awaitTermination(30, TimeUnit.SECONDS) && roundsDrained;
+        if (!drained) vt.shutdownNow();
         log("overload done in %ds".formatted(Duration.between(start, Instant.now()).toSeconds()));
 
         Thread.sleep(2_000);   // let any tail drain
         long floorAfter = SoakScenario.settledPostGcHeap(GATEWAY);
 
-        report(baseline, floorBefore, floorAfter);
+        report(baseline, floorBefore, floorAfter, drained);
     }
 
     /** One request; records into the admitted or shed histogram by status. Returns latency µs, or -1. */
@@ -118,9 +129,11 @@ public final class BackpressureScenario {
             long micros = (System.nanoTime() - t0) / 1_000;
             statuses.computeIfAbsent(res.statusCode(), k -> new AtomicLong()).incrementAndGet();
             if (res.statusCode() == 200 && admitted != null) {
-                admitted.recordValue(Math.min(micros, admitted.getHighestTrackableValue()));
+                recordLatency(admitted, micros);
             } else if (res.statusCode() == 503 && shed != null) {
-                shed.recordValue(Math.min(micros, shed.getHighestTrackableValue()));
+                recordLatency(shed, micros);
+                if (isIntakeShed(res.statusCode(), res.headers().firstValue("Retry-After").orElse(""),
+                        res.body())) verifiedSheds.incrementAndGet();
             }
             return micros;
         } catch (Exception e) {
@@ -129,42 +142,74 @@ public final class BackpressureScenario {
         }
     }
 
-    static void report(Histogram baseline, long floorBefore, long floorAfter) throws Exception {
+    static void recordLatency(Histogram histogram, long micros) {
+        synchronized (histogram) {
+            histogram.recordValue(Math.min(micros, histogram.getHighestTrackableValue()));
+        }
+    }
+
+    static boolean isIntakeShed(int status, String retryAfter, String body) {
+        if (status != 503) return false;
+        try {
+            return Long.parseLong(retryAfter) > 0
+                    && "overloaded".equals(JSON.readTree(body).path("error").path("code").asText());
+        } catch (Exception malformed) {
+            return false;
+        }
+    }
+
+    static boolean saneTraffic(long offered, long observed, long admitted, long verifiedShed,
+                               boolean drained) {
+        long unexpected = observed - admitted - verifiedShed;
+        return drained && offered > 0 && observed == offered && admitted > 0 && verifiedShed > 0
+                && unexpected >= 0 && unexpected < offered * 0.02;
+    }
+
+    static void report(Histogram baseline, long floorBefore, long floorAfter, boolean drained) throws Exception {
         long ok = statuses.getOrDefault(200, new AtomicLong()).get();
         long shed = statuses.getOrDefault(503, new AtomicLong()).get();
-        long errors = statuses.getOrDefault(-1, new AtomicLong()).get();
         long total = statuses.values().stream().mapToLong(AtomicLong::get).sum();
+        long offered = (long) OFFERED * ROUNDS;
+        long verifiedShed = verifiedSheds.get();
+        long errors = total - ok - verifiedShed;
+        Histogram admittedSnapshot;
+        Histogram shedSnapshot;
+        synchronized (admittedLatency) { admittedSnapshot = admittedLatency.copy(); }
+        synchronized (shedLatency) { shedSnapshot = shedLatency.copy(); }
         double heapDeltaMb = (floorAfter - floorBefore) / 1048576.0;
 
         double baseP99 = baseline.getValueAtPercentile(99) / 1000.0;
-        double admittedP99 = admittedLatency.getTotalCount() > 0
-                ? admittedLatency.getValueAtPercentile(99) / 1000.0 : 0.0;
-        double shedP99 = shedLatency.getTotalCount() > 0
-                ? shedLatency.getValueAtPercentile(99) / 1000.0 : 0.0;
+        double admittedP99 = admittedSnapshot.getTotalCount() > 0
+                ? admittedSnapshot.getValueAtPercentile(99) / 1000.0 : 0.0;
+        double shedP99 = shedSnapshot.getTotalCount() > 0
+                ? shedSnapshot.getValueAtPercentile(99) / 1000.0 : 0.0;
 
         // Verdicts: excess actually shed (not errored/hung); heap flat; admitted latency not smeared.
-        boolean sheddingWorked = shed > 0 && errors < total * 0.02;
+        boolean sheddingWorked = saneTraffic(offered, total, ok, verifiedShed, drained);
         boolean heapFlat = heapDeltaMb < 15.0;                            // no latent growth from queueing
         boolean admittedProtected = admittedP99 <= baseP99 * 3.0 + 1_000; // same band, generous slack
-        boolean pass = sheddingWorked && heapFlat && admittedProtected;
+        boolean shedFast = verifiedShed > 0 && shedP99 <= MAX_SHED_P99_MS;
+        boolean pass = sheddingWorked && shedFast && heapFlat && admittedProtected;
 
         log("──────────── BACKPRESSURE (scenario 7) ────────────");
-        log("offered=%d  ->  200=%d  503=%d  errors=%d  (%.0f%% shed)".formatted(
+        log("scheduled=%d observed=%d drained=%s verified intake refusals=%d statuses=%s"
+                .formatted(offered, total, drained, verifiedShed, statuses));
+        log("observed=%d  ->  200=%d  503=%d  errors=%d  (%.0f%% shed)".formatted(
                 total, ok, shed, errors, 100.0 * shed / Math.max(total, 1)));
         log("shed latency  p50=%.1fms p99=%.1fms   (fast-fail: a refused request costs ~nothing)".formatted(
-                shedLatency.getTotalCount() > 0 ? shedLatency.getValueAtPercentile(50) / 1000.0 : 0.0, shedP99));
+                shedSnapshot.getTotalCount() > 0 ? shedSnapshot.getValueAtPercentile(50) / 1000.0 : 0.0, shedP99));
         log("admitted p99=%.1fms  vs  baseline p99=%.1fms   (protected: same band)".formatted(admittedP99, baseP99));
         log("post-GC heap floor: %s -> %s (delta %.1fMB — flat = no queued-work growth)".formatted(
                 mb(floorBefore), mb(floorAfter), heapDeltaMb));
-        log("verdicts: shedding=%s  heapFlat=%s  admittedProtected=%s".formatted(
-                sheddingWorked, heapFlat, admittedProtected));
+        log("verdicts: shedding=%s shedFast=%s (p99 <= %.1fms) heapFlat=%s admittedProtected=%s".formatted(
+                sheddingWorked, shedFast, MAX_SHED_P99_MS, heapFlat, admittedProtected));
         log("VERDICT: " + (pass ? "PASS" : "FAIL"));
 
-        appendBaseline(total, ok, shed, errors, shedP99, admittedP99, baseP99, floorBefore, floorAfter, pass);
+        appendBaseline(offered, total, ok, shed, verifiedShed, drained, errors, shedP99, admittedP99, baseP99, floorBefore, floorAfter, pass);
         System.exit(pass ? 0 : 1);
     }
 
-    static void appendBaseline(long total, long ok, long shed, long errors, double shedP99,
+    static void appendBaseline(long offered, long total, long ok, long shed, long verifiedShed, boolean drained, long errors, double shedP99,
                                double admittedP99, double baseP99, long floorBefore, long floorAfter,
                                boolean pass) throws Exception {
         java.nio.file.Path md = java.nio.file.Path.of(SoakScenario.env("BASELINE_MD", "../docs/project/record/perf-baseline.md"));
@@ -179,21 +224,21 @@ public final class BackpressureScenario {
                 + "| | |\n|---|---|\n"
                 + "| gateway commit | `" + sha + "` |\n"
                 + "| intake ceiling | `pointsman.intake.max-in-flight` small · offered far past it |\n"
-                + "| offered | " + total + " requests in bursts |\n"
+                + "| offered / observed | " + offered + " / " + total + " requests in bursts |\n"
+                + "| verified intake refusals / drained | " + verifiedShed + " / " + drained + " |\n"
                 + "| outcome | 200 " + ok + " · **503 shed " + shed
                 + " (" + String.format("%.0f", 100.0 * shed / Math.max(total, 1)) + "%%)** · errors " + errors + " |\n"
                 + "| shed latency | p99 " + String.format("%.1f", shedP99)
-                + " ms (fast-fail — a refused request costs ~nothing) |\n"
+                + " ms; acceptance threshold " + MAX_SHED_P99_MS + " ms |\n"
                 + "| admitted p99 | " + String.format("%.1f", admittedP99) + " ms vs baseline p99 "
                 + String.format("%.1f", baseP99) + " ms (protected: same band) |\n"
                 + "| post-GC heap floor | " + mb(floorBefore) + " -> " + mb(floorAfter)
                 + " (delta " + String.format("%.1f", (floorAfter - floorBefore) / 1048576.0)
                 + " MB — flat = no queued-work growth) |\n"
                 + "| verdict | **" + (pass ? "PASS" : "FAIL") + "** |\n\n"
-                + "Proof that offered-load-over-capacity SHEDS (fast 503 + Retry-After) rather than "
-                + "accumulating in-flight work until the heap dies — the front-door fix for the "
-                + "soak-autopsy finding.\n";
-        java.nio.file.Files.writeString(md, block, java.nio.file.StandardOpenOption.APPEND);
+                + "This bounded run checks intake refusals, observed traffic and heap/latency gates; "
+                + "it does not establish a long-term memory bound.\n";
+        java.nio.file.Files.writeString(md, block, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
         log("scenario 7 appended to " + md);
     }
 
