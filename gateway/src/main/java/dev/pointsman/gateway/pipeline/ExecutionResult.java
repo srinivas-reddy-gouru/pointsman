@@ -72,7 +72,7 @@ public record ExecutionResult(String servedModel, UUID providerCredentialId, UUI
                     0, 0, BigDecimal.ZERO, Provenance.UNKNOWN, null);
         }
         return new ExecutionResult(servedModel, providerCredentialId, attemptId, Origin.UPSTREAM,
-                usage.promptTokens(), usage.completionTokens(), cost, Provenance.OBSERVED, usage);
+                usage.promptTokens(), usage.completionTokens(), cost, Boolean.TRUE.equals(usage.estimated()) ? Provenance.ESTIMATED : Provenance.OBSERVED, usage);
     }
 
     /** A completed provider call whose usage this gateway had to compute. */
@@ -86,7 +86,8 @@ public record ExecutionResult(String servedModel, UUID providerCredentialId, UUI
     public static ExecutionResult cache(String servedModel, Usage usage) {
         return new ExecutionResult(servedModel, null, null, Origin.CACHE,
                 usage == null ? 0 : usage.promptTokens(), usage == null ? 0 : usage.completionTokens(),
-                BigDecimal.ZERO, usage == null ? Provenance.UNKNOWN : Provenance.OBSERVED, usage);
+                BigDecimal.ZERO, usage == null ? Provenance.UNKNOWN
+                        : Boolean.TRUE.equals(usage.estimated()) ? Provenance.ESTIMATED : Provenance.OBSERVED, usage);
     }
 
     /** This same result as seen by a single-flight FOLLOWER: the delivery is real (the tokens

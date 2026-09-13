@@ -66,6 +66,22 @@ import java.util.function.Supplier;
 @Service
 public class ModelRouter {
 
+    @org.springframework.beans.factory.annotation.Value("${pointsman.ratelimit.budget.price-per-1k-tokens:0.0}")
+    private java.math.BigDecimal fallbackTokenPrice = java.math.BigDecimal.ZERO;
+    private dev.pointsman.gateway.tenancy.UsageJournal usageJournal;
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setUsageJournal(dev.pointsman.gateway.tenancy.UsageJournal journal) { usageJournal = journal; }
+
+    private void beginAccounting(PipelineContext pipeline, RouteCandidate candidate, RoutingOutcome.Capture capture) {
+        capture.physicalAttemptId(usageJournal != null && usageJournal.enabled()
+                ? usageJournal.begin(pipeline.identity(), candidate.model(), candidate.providerName(),
+                        capture.servedProviderCredential()) : java.util.UUID.randomUUID());
+    }
+
+    private void uncertainAccounting(RoutingOutcome.Capture capture) {
+        if (usageJournal != null && usageJournal.enabled()) usageJournal.uncertain(capture.physicalAttemptId());
+    }
+
     private static final Logger log = LoggerFactory.getLogger(ModelRouter.class);
 
     /** MDC key carrying the resolver's inferred provider family — a soft preference within a tier. */
@@ -381,7 +397,13 @@ public class ModelRouter {
                 boolean success = false;
                 try {
                     gateTwo(candidate, pipeline);   // inv. 8 — per ATTEMPT (REQ-S9-06)
+                    beginAccounting(pipeline, candidate, outcome);
                     ChatCompletionResponse response = resilientComplete(provider, effective);
+                    if (response.usage() == null) {
+                        response = response.withUsage(dev.pointsman.gateway.ratelimit.TokenEstimator.estimateUsage(
+                                pipeline != null ? pipeline.requirements().contextFloor()
+                                        : new dev.pointsman.gateway.ratelimit.TokenEstimator(4096).promptEstimate(effective), response));
+                    }
                     success = true;
                     if (response.usage() != null) {
                         // Arc G phase 4: tallied under the provider AND under the key that served.
@@ -417,7 +439,9 @@ public class ModelRouter {
                                 ladder.servingRungCandidateIds(candidate.id())));
                     }
                     // B-2/B-4: charge THIS attempt's actual cost, landing on its reserving window.
-                    budgetAttempt.reconcile(promptTokensOf(response), completionTokensOf(response));
+                    budgetAttempt.reconcile(promptTokensOf(response), completionTokensOf(response),
+                            dev.pointsman.gateway.tenancy.UsageCosts.cost(pipeline == null ? null : pipeline.snapshot(),
+                                    response.model(), response.usage(), fallbackTokenPrice));
                     attempt.tag("pointsman.served", "true");
                     // O-5 golden signal: the serving rung as a distribution (depth 1 = no fallback, 2+ =
                     // recovered by fallback). count-at-depth≥2 ÷ total = the fallback rate; the histogram
@@ -429,6 +453,11 @@ public class ModelRouter {
                     attempt.error(breach);
                     throw breach;   // inv. 8: NEVER laddered — a gate breach is surfaced, not recovered
                 } catch (Exception ex) {
+                    if (ex instanceof dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException unavailable) {
+                        budgetAttempt.release();
+                        throw unavailable; // local refusal, not provider quality or a fallback opportunity
+                    }
+                    uncertainAccounting(outcome);
                     lastFailure = ex;
                     callOutcome = ProviderCallOutcome.classify(ex, candidate.providerName(), candidate.model());
                     // B-2: a failed attempt reports no usage → refund the estimate + count the unbilled
@@ -593,6 +622,12 @@ public class ModelRouter {
     private ChatCompletionRequest effectiveRequest(ChatCompletionRequest request,
                                                    RouteCandidate candidate, PipelineContext pipeline) {
         ChatCompletionRequest effective = withModel(request, candidate.model());
+        if (effective.maxTokens() == null && pipeline != null) {
+            var entry = pipeline.snapshot().models().get(candidate.model());
+            effective = effective.applyDefaultOutputCap(ContextFit.outputCap(null, pipeline.assumedOutputTokens(),
+                    pipeline.requirements().contextFloor(), entry == null ? null : entry.contextWindow(),
+                    entry == null ? null : entry.maxOutput()));
+        }
         if (effective.serviceTier() == null) {
             return effective;
         }
@@ -693,20 +728,31 @@ public class ModelRouter {
         CircuitBreaker cb = breakerFor(provider.name());
         AtomicLong startNanos = new AtomicLong();
         RouteCandidate attempt = candidate;
-        return provider.stream(effectiveRequest(request, attempt, pipeline))
+        var dispatchStarted = new java.util.concurrent.atomic.AtomicBoolean();
+        return Flux.defer(() -> {
+                    beginAccounting(pipeline, attempt, outcome);
+                    dispatchStarted.set(true);
+                    return provider.stream(effectiveRequest(request, attempt, pipeline));
+                })
                 .transform(CircuitBreakerOperator.of(cb))
                 // First-chunk stall (REQ-S9-05): a deadline on the FIRST element only — later
                 // inter-chunk gaps are the provider's pacing, not a stall.
                 .timeout(reactor.core.publisher.Mono.delay(
                                 java.time.Duration.ofMillis(streamFirstChunkTimeoutMs)),
                         chunk -> Flux.never())
+                // Downstream emits through blocking SseEmitter and can fsync usage settlement.
+                // Fallback also reserves counters and journals another dispatch. None may run
+                // on the provider's shared Reactor I/O thread. Keep prefetch small so this
+                // boundary does not turn a slow client into an unbounded chunk queue.
+                .publishOn(reactor.core.scheduler.Schedulers.boundedElastic(), 1)
                 .doOnSubscribe(s -> {
+                    if (!dispatchStarted.get()) return;
                     deploymentRegistry.started(attempt.id());
                     startNanos.set(System.nanoTime());
                     // From here the vendor may be generating, and bills for it whether or not this
                     // gateway ever sees a token. The reconcile reads this to decide whether an empty
                     // stream is a refund or a charge.
-                    outcome.providerStreamStarted();
+                    outcome.providerStreamStarted(attempt.model());
                 })
                 .doOnNext(chunk -> {
                     if (firstChunkEmitted.compareAndSet(false, true)) {
@@ -727,9 +773,15 @@ public class ModelRouter {
                         budgetAttempt.markServingDeferred();
                     }
                 })
-                .doFinally(signal -> deploymentRegistry.finished(
-                        attempt.id(), millisSince(startNanos.get()), signal == SignalType.ON_COMPLETE))
+                .doFinally(signal -> {
+                    if (dispatchStarted.get()) deploymentRegistry.finished(
+                            attempt.id(), millisSince(startNanos.get()), signal == SignalType.ON_COMPLETE);
+                })
                 .onErrorResume(ex -> {
+                    if (ex instanceof dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException) {
+                        budgetAttempt.release();
+                        return Flux.error(ex);
+                    }
                     if (firstChunkEmitted.get()) {
                         // Post-first-chunk: the boundary is closed. The controller's error callback owns
                         // the in-band event + the serving-arm penalty; budget reconciles via the deferred
@@ -769,6 +821,7 @@ public class ModelRouter {
                 "pointsman.fallback.from", failed.id(),
                 "pointsman.fallback.to", hop.get().id(),
                 "pointsman.outcome", oc.label());
+        uncertainAccounting(outcome);
         return Flux.defer(() -> streamAttempt(request, hop.get(), decided, outcome, pipeline,
                 dirs, ladder, firstChunkEmitted, failure, budgetGate));
     }

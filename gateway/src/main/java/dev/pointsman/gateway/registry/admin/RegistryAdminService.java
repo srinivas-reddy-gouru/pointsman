@@ -248,6 +248,7 @@ public class RegistryAdminService {
     /** The context-parameterized core — identical rules for the write path and the import plan. */
     static RegistryProvider validate(RegistryModelRequest req, ModelValidationContext ctx,
                                      boolean budgetEnforcementOn) {
+        validateContext(req);
         if (req.modelId() == null || !MODEL_ID.matcher(req.modelId()).matches()) {
             throw AdminException.badRequest("malformed model_id '" + req.modelId()
                     + "' - letters/digits then [A-Za-z0-9._:/-], max 200 chars");
@@ -388,6 +389,19 @@ public class RegistryAdminService {
      * #9297 shape reborn). Read-side legacy keys ({@code vision}/{@code tools}/{@code modality})
      * are parse-time mappings for pre-V11 rows — new writes must author the closed schema.
      */
+    private static void validateContext(RegistryModelRequest req) {
+        if (req.contextWindow() != null && req.contextWindow() <= 0
+                || req.maxInput() != null && req.maxInput() <= 0
+                || req.maxOutput() != null && req.maxOutput() <= 0) {
+            throw AdminException.badRequest("context_window, max_input and max_output must be positive when set");
+        }
+        if (req.maxInput() != null && req.contextWindow() != null
+                && req.maxInput() > req.contextWindow()) {
+            throw AdminException.badRequest("max_input must not exceed context_window");
+        }
+        normaliseOverflow(req.contextOverflow());
+    }
+
     private static void validateCapabilities(Map<String, Object> capabilities) {
         if (capabilities == null || capabilities.isEmpty()) {
             return;   // absent = nothing claimed (conservative, D-REG-3)
@@ -397,6 +411,12 @@ public class RegistryAdminService {
             // Slice ② vocabulary addition (FLAGGED like SERVICE_TIERS): "tier" is a SCALAR
             // string — the fallback ladder's rung-3/4/5 attribute, previously legacy-read-only
             // and unauthorable through this API (found preparing the S16 smoke scenario).
+            if ("token_encoding".equals(key)) {
+                if (!(entry.getValue() instanceof String encoding)
+                        || !java.util.Set.of("cl100k_base", "o200k_base").contains(encoding))
+                    throw AdminException.badRequest("token_encoding must be cl100k_base or o200k_base");
+                continue;
+            }
             if ("tier".equals(key)) {
                 if (!(entry.getValue() instanceof String)) {
                     throw AdminException.badRequest("capability 'tier' must be a string");

@@ -45,6 +45,9 @@ public interface BudgetGate {
 
     /** Reconcile whichever attempt SERVED (the deferred streaming path, B-3). No-op if none served. */
     void reconcileServing(long promptTokens, long completionTokens);
+    default void reconcileServing(long promptTokens, long completionTokens, java.math.BigDecimal cost) {
+        reconcileServing(promptTokens, completionTokens);
+    }
 
     /** The tightest remaining balance this gate read (for the 402 body, REQ-S4-07). Empty = unlimited. */
     java.util.Optional<java.math.BigDecimal> remaining();
@@ -74,6 +77,9 @@ public interface BudgetGate {
 
         /** Charge this attempt's ACTUAL cost (tokens → the gate's bound-model price). B-2/B-4. */
         void reconcile(long promptTokens, long completionTokens);
+        default void reconcile(long promptTokens, long completionTokens, java.math.BigDecimal cost) {
+            reconcile(promptTokens, completionTokens);
+        }
 
         /** Mark this the SERVING attempt but defer its reconcile (streaming: tokens known at stream end). */
         void markServingDeferred();

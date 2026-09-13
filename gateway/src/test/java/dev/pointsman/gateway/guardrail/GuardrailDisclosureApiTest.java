@@ -240,6 +240,15 @@ class GuardrailDisclosureApiTest {
     @Test
     @DisplayName("M-LIVE-INPUT-ONLY: a live stream's header carries input outcomes only (output rules don't run on a live stream — the documented limit)")
     void liveStreamHeaderCarriesInputOnly() {
+        providerMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse()
+                .withStatus(200).withHeader("Content-Type", "text/event-stream").withBody("""
+                        data: {"id":"c","object":"chat.completion.chunk","model":"m-gr2","choices":[{"index":0,"delta":{"content":"reply"},"finish_reason":null}]}
+
+                        data: {"id":"c","object":"chat.completion.chunk","model":"m-gr2","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}
+
+                        data: [DONE]
+
+                        """)));
         inputMode.set(GuardrailMode.MONITOR);
         inputBehavior.set(ctx -> new GuardrailDecision.Block("guardrail_violation", "would block"));
         outputBuffers.set(false);   // no enforcing-buffered output rule → live stream
@@ -248,6 +257,7 @@ class GuardrailDisclosureApiTest {
         ResponseEntity<String> res = stream("live stream");
 
         assertThat(res.getStatusCode().value()).isEqualTo(200);
+        assertThat(res.getBody()).contains("reply", "[DONE]").doesNotContain("\"error\"");
         assertThat(res.getHeaders().getFirst("X-Guardrail-Result"))
                 .as("input outcomes only; the output probe never ran")
                 .isEqualTo("flagged=gr2-input-probe");

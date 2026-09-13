@@ -80,7 +80,9 @@ class BudgetEndToEndTest {
     private static final UUID PRICED_KEY = UUID.fromString("55555555-5555-5555-5555-555555555555");
 
     @DynamicPropertySource
-    static void props(DynamicPropertyRegistry registry) {
+    static void props(DynamicPropertyRegistry registry) throws java.io.IOException {
+        var journal = java.nio.file.Files.createTempDirectory("pointsman-budget-journal-");
+        registry.add("pointsman.usage.journal-directory", journal::toString);
         registry.add("pointsman.redis.enabled", () -> "true");
         registry.add("pointsman.redis.cache.host", REDIS::getHost);
         registry.add("pointsman.redis.cache.port", () -> REDIS.getMappedPort(6379));
@@ -134,6 +136,16 @@ class BudgetEndToEndTest {
                 dev.pointsman.gateway.core.limit.LimitAction.BLOCK,
                 dev.pointsman.gateway.core.limit.LimitAttribute.SCOPE, null)));
         ruleSnapshot.reload();
+    }
+
+    @Test
+    void aStreamingBudgetRefusalBeforeContentHasAnErrorHttpStatus() {
+        UUID key = UUID.randomUUID();
+        when(identityResolver.resolve(anyString())).thenReturn(Optional.of(keyBudget(key, "0.00001")));
+        seedBudgetRule(key, "0.00001");
+        var response = chat("gpt-e2e-a", "stream-budget-refusal", 50, true);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.PAYMENT_REQUIRED);
+        assertThat(response.getBody()).contains("budget_exhausted");
     }
 
     @Test
@@ -390,12 +402,16 @@ class BudgetEndToEndTest {
     }
 
     private ResponseEntity<String> chat(String model, String content, int maxTokens) {
+        return chat(model, content, maxTokens, false);
+    }
+
+    private ResponseEntity<String> chat(String model, String content, int maxTokens, boolean streaming) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.setBearerAuth(dev.pointsman.gateway.identity.TestTokens.token("budget-key"));
         // Unique content per request → a cache miss → the provider is actually called and spend recorded.
         String body = "{\"model\":\"" + model + "\",\"messages\":[{\"role\":\"user\",\"content\":\"" + content
-                + "\"}],\"max_tokens\":" + maxTokens + ",\"stream\":false}";
+                + "\"}],\"max_tokens\":" + maxTokens + ",\"stream\":" + streaming + "}";
         return rest.exchange("http://localhost:" + port + "/v1/chat/completions",
                 HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
     }

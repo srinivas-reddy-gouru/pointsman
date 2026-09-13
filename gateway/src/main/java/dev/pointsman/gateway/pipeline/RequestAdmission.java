@@ -548,6 +548,11 @@ public class RequestAdmission {
 
     /** Per-model cost from the SERVED model and its usage split, cache-aware when reported. */
     public BigDecimal costOf(String servedModel, Usage usage) {
+        return costOf(modelRegistry.snapshot(), servedModel, usage);
+    }
+
+    public BigDecimal costOf(RegistrySnapshot pinned, String servedModel, Usage usage) {
+        RegistrySnapshot prices = pinned == null ? modelRegistry.snapshot() : pinned;
         if (usage == null) {
             return BigDecimal.ZERO;
         }
@@ -557,16 +562,12 @@ public class RequestAdmission {
         // what was spent; the reward declines to teach the learner from a number whose payoff
         // lands on later turns it cannot see.
         if (servedModel != null && usage.uncachedPromptTokens() != null
-                && modelRegistry.snapshot().isPriced(servedModel)) {
-            var entry = modelRegistry.snapshot().entry(servedModel);
+                && prices.isPriced(servedModel)) {
+            var entry = prices.entry(servedModel);
             cachePricingObserver.observe(servedModel, usage, entry);
-            return modelRegistry.snapshot().cost(servedModel,
-                    usage.uncachedPromptTokens(),
-                    usage.cacheReadTokens()  == null ? 0 : usage.cacheReadTokens(),
-                    usage.cacheWriteTokens() == null ? 0 : usage.cacheWriteTokens(),
-                    usage.completionTokens());
+
         }
-        return costOf(servedModel, usage.promptTokens(), usage.completionTokens());
+        return dev.pointsman.gateway.tenancy.UsageCosts.cost(prices, servedModel, usage, pricePer1kTokens);
     }
 
     /** Cost in USD: the model's rates from the snapshot when priced; otherwise the flat fallback

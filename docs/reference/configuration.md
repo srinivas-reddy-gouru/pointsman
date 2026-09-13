@@ -513,6 +513,19 @@ How often each instance compares its control-plane snapshots (limit rules, polic
 
 - `POINTSMAN_CONTROL_RECONCILE_INTERVAL_MS` - defaults to `60000`.
 
+Data-plane body ceiling, before JSON parsing (also applies to chunked uploads).
+
+- `POINTSMAN_INTAKE_MAX_BODY_BYTES` - shipped as `1048576`.
+
+estimate (fast, default) or tokenizer (warmed explicit model-row encoding, text only). Tokenizer mode requires capabilities.token_encoding=cl100k_base or o200k_base on each concrete model row. Chat framing and tool scaffolding remain estimated.
+
+- `POINTSMAN_TOKENS_MODE` - shipped as `estimate`.
+
+Durable usage delivery (requires a persistent directory unique to this gateway instance). Empty retains legacy best-effort async delivery. In Compose, /data/usage enables the mounted journal.
+
+- `POINTSMAN_USAGE_JOURNAL_DIRECTORY` - no default; you supply this.
+- `POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES` - shipped as `10000`.
+
 
 ---
 
@@ -554,4 +567,8 @@ DORMANT: these two govern only the retired /policy/decide path (LinUCB), which n
 
 - `LINUCB_ALPHA` - defaults to `0.5`.
 - `BANDIT_PENDING_TTL_SECS` - defaults to `30`.
+
+Stop new learning rather than evict retry/revision identities when its history budget is full. Existing retries remain idempotent. Plan archival/checkpoint and replay horizons before capacity.
+
+- `BANDIT_REWARD_EVENT_LIMIT` - defaults to `1000000`.
 

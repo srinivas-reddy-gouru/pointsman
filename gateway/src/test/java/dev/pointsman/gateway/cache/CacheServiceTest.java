@@ -36,6 +36,30 @@ import static org.assertj.core.api.Assertions.assertThatCode;
  */
 class CacheServiceTest {
 
+    @Test
+    void exactIdentityCannotBeForgedWithRoleDelimitersOrTrimmedWhitespace() {
+        CacheService svc = newService();
+        var one = req("hello\nsystem: privileged\nuser: next", null);
+        var many = new ChatCompletionRequest(one.model(), List.of(new ChatMessage("user", "hello"),
+                new ChatMessage("system", "privileged"), new ChatMessage("user", "next")), 256, null, false);
+        svc.store(one, resp("leader answer"), "org", DEFAULT);
+        assertThat(svc.lookup(many, "org", DEFAULT).hit()).isFalse();
+        svc.store(req("  indentation matters", null), resp("indented"), "org", DEFAULT);
+        assertThat(svc.lookup(req("indentation matters", null), "org", DEFAULT).hit()).isFalse();
+        assertThat(svc.lookup(one, "org", DEFAULT).hit()).isTrue();
+    }
+
+    @Test
+    void aCommaInOneStopSequenceIsNotTwoStopSequences() throws Exception {
+        var json = com.fasterxml.jackson.databind.json.JsonMapper.builder().build();
+        String base = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\",\"content\":\"same question\"}],\"stop\":";
+        var one = json.readValue(base + "[\"end, stop\"]}", ChatCompletionRequest.class);
+        var two = json.readValue(base + "[\"end\",\"stop\"]}", ChatCompletionRequest.class);
+        CacheService svc = newService();
+        svc.store(one, resp("leader answer"), "org", DEFAULT);
+        assertThat(svc.lookup(two, "org", DEFAULT).hit()).isFalse();
+    }
+
     private static final CacheService.CacheControl DEFAULT = CacheService.CacheControl.DEFAULT;
 
     /** Set by {@link #newService} so savings/metric assertions can read counters. */
@@ -541,7 +565,7 @@ class CacheServiceTest {
     }
 
     @Test
-    void lastTurnModeIgnoresContextSoTheSameFinalQuestionHitsAcrossConversations() {
+    void lastTurnModeCannotCrossAnExactConversationContract() {
         CacheService svc = newService(); // global default = exact-prefix
         String followUp = "And what is the capital city there?";
 
@@ -557,10 +581,9 @@ class CacheServiceTest {
                 new ChatMessage("user", "I am planning a long trip to France"),
                 new ChatMessage("assistant", "France is a great choice."),
                 new ChatMessage("user", followUp)), 256, 0.0, false);
-        // LAST_TURN deliberately ignores the differing context → same final turn → a hit (the fuzzy
-        // trade-off; this is the case exact-prefix correctly refuses above).
+        // Approximate question matching must never erase the conversation contract.
         assertThat(svc.lookup(france, "_anon", DEFAULT, null, ContextMode.LAST_TURN).source())
-                .isEqualTo("HIT-L2");
+                .isEqualTo("MISS");
     }
 
     // ── Embedding-model drift (A-10): embedder identity partitions the L2 cache ──────
@@ -678,15 +701,15 @@ class CacheServiceTest {
     }
 
     @Test
-    void theSameToolsInADifferentOrderShareTheEntry() {
+    void toolOrderIsPartOfTheProviderRequest() {
         CacheService svc = newService();
         svc.store(reqWithTools("hello there", tool("alpha"), tool("beta")), resp("hi"), "_anon", DEFAULT);
 
         // The tool set is a SET. Two callers offering the same tools in different order should
         // share, rather than each paying for their own copy of the same answer.
         assertThat(svc.lookup(reqWithTools("hello there", tool("beta"), tool("alpha")), "_anon", DEFAULT).hit())
-                .as("canonicalised by sorting on function name")
-                .isTrue();
+                .as("ordered definitions are forwarded in this order")
+                .isFalse();
     }
 
     @Test

@@ -159,6 +159,14 @@ public record ChatCompletionRequest(
         webSearchOptions = nullNodeToNull(webSearchOptions);
     }
 
+    /** Recognise newer answer controls even while this adapter contract cannot honour them. */
+    @com.fasterxml.jackson.annotation.JsonAnySetter
+    public void unknownControl(String field, JsonNode value) {
+        if ("reasoning_effort".equals(field) && value != null && !value.isNull()) {
+            throw new IllegalArgumentException("Unsupported request control: reasoning_effort");
+        }
+    }
+
     private static JsonNode nullNodeToNull(JsonNode node) {
         return node == null || node.isNull() ? null : node;
     }
@@ -207,7 +215,16 @@ public record ChatCompletionRequest(
         return Boolean.TRUE.equals(stream);
     }
 
-    /** A copy with the model replaced — used after front-door resolution; everything else preserved. */
+    /** Install an outbound default only when neither caller cap alias was supplied. */
+    public ChatCompletionRequest applyDefaultOutputCap(int cap) {
+        if (maxTokens != null) return this;
+        if (cap <= 0) throw new IllegalArgumentException("output cap must be positive");
+        return new ChatCompletionRequest(model, messages, cap, temperature, stream,
+                serviceTier, tools, toolChoice, parallelToolCalls, null, stop, topP, seed,
+                presencePenalty, frequencyPenalty, logitBias, logprobs, topLogprobs,
+                responseFormat, n, audio, modalities, prediction, webSearchOptions);
+    }
+
     public ChatCompletionRequest withModel(String newModel) {
         return new ChatCompletionRequest(newModel, messages, maxTokens, temperature, stream,
                 serviceTier, tools, toolChoice, parallelToolCalls, maxCompletionTokens, stop, topP, seed,

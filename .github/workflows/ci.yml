@@ -61,6 +61,26 @@ jobs:
   #
   # Separate job rather than a step in `gateway`, so a cluster failure names itself rather than
   # being buried in a 2161-test run, and so the main estate stays at fifteen minutes.
+  gateway-hardening:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Required hardening suite
+        run: ./mvnw --no-transfer-progress test -Phardening
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gateway-hardening-results
+          path: gateway/target/surefire-reports/
+
   gateway-cluster:
     name: Gateway - Redis Cluster (Java 21, Linux only)
     runs-on: ubuntu-latest

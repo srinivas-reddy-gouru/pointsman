@@ -39,6 +39,23 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class ContextAdmissionTest {
 
+    @Test
+    void anInputOnlyCeilingStillAppliesWithoutAKnownWindow() {
+        assertThat(ContextFit.violation(9000, 100, 4096, null, 8000,
+                dev.pointsman.gateway.registry.ContextOverflow.REFUSE,
+                ContextAdmissionPolicy.PROVIDER_COMPATIBLE)).contains("accepts 8000");
+        assertThat(ContextFit.violation(8000, 100, 4096, null, 8000,
+                dev.pointsman.gateway.registry.ContextOverflow.REFUSE,
+                ContextAdmissionPolicy.PROVIDER_COMPATIBLE)).isNull();
+    }
+
+    @Test
+    void anImplicitOutboundCapFitsTheSelectedModelsRoomAndOutputCeiling() {
+        assertThat(ContextFit.outputCap(null, 4096, 900, 1000, 800)).isEqualTo(100);
+        assertThat(ContextFit.outputCap(null, 4096, 100, 10000, 800)).isEqualTo(800);
+        assertThat(ContextFit.outputCap(2000, 4096, 900, 1000, 800)).isEqualTo(2000);
+    }
+
     private static final int WINDOW = 128_000;
     private static final int MAX_OUTPUT = 16_384;
 

@@ -167,6 +167,8 @@ services:
       - path: .env
         required: false
     environment:
+      POINTSMAN_USAGE_JOURNAL_DIRECTORY: ${POINTSMAN_USAGE_JOURNAL_DIRECTORY:-}
+      POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES: ${POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES:-10000}
       # The two the image must NEVER carry and compose must never invent:
       # - the pepper: required, stable across restarts, treat like the database password.
       #   Missing -> compose refuses HERE with this message, before any container starts.
@@ -246,6 +248,8 @@ services:
       # where multi-instance correctness becomes testable.
       - "${POINTSMAN_GATEWAY_HOST_PORTS:-8080}:8080"
     volumes:
+      # Enable /data/usage for one instance. Replicas require SEPARATE stable persistent volumes.
+      - usage_journal:/data/usage
       # DJL's native runtime (PyTorch engine + tokenizers, a few hundred MB of shared
       # objects), which really is pinned here across restarts and rebuilds.
       #
@@ -398,6 +402,7 @@ services:
       - "127.0.0.1:${POINTSMAN_DEMO_ARMS_HOST_PORT:-8089}:8080"
 
 volumes:
+  usage_journal:
   model_cache:
   policy_data:
   postgres_data:

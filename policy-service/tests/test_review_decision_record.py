@@ -112,3 +112,43 @@ def test_the_context_is_bounded_and_closed() -> None:
         _req(decision_context={"schema": "lints-v1", "task_type": "chat", "log_prompt_length": 99})
     with pytest.raises(ValueError):
         _req(decision_context={"schema": "lints-v1", "task_type": "chat", "log_prompt_length": 1, "x": []})
+
+
+def test_contextual_feedback_revises_once_and_survives_restart(tmp_path: Path) -> None:
+    path = str(tmp_path / "feedback.db")
+    settings = LearnerSettings(bandit_decay_gamma=1)
+    registry = ThompsonRegistry(BanditStore(path), settings)
+    main.thompson_registry = registry
+    context = {"schema": "lints-v1", "task_type": "chat", "log_prompt_length": 4.0}
+    main.reward(_req(decision_context=context))
+    before = json.dumps(registry.parameters_doc()["lints_keys"], sort_keys=True)
+    negative = _req(signal_kind="feedback", revision=1, reward=0, weight=3, decision_context=context)
+    main.reward(negative)
+    after = json.dumps(registry.parameters_doc()["lints_keys"], sort_keys=True)
+    assert before != after
+    main.reward(negative)
+    assert after == json.dumps(registry.parameters_doc()["lints_keys"], sort_keys=True)
+    main.reward(_req(signal_kind="feedback", revision=2, reward=1, weight=3, decision_context=context))
+    revised = registry.parameters_doc()["lints_keys"]
+    assert after != json.dumps(revised, sort_keys=True)
+    restarted = ThompsonRegistry(BanditStore(path), settings)
+    assert restarted.parameters_doc()["lints_keys"] == revised
+
+
+def test_contextual_precision_is_one_observation_independent_of_arrival_order(tmp_path: Path) -> None:
+    settings = LearnerSettings(bandit_decay_gamma=1)
+    context = {"schema": "lints-v1", "task_type": "chat", "log_prompt_length": 4.0}
+    documents = []
+    for feedback_first in (False, True):
+        registry = ThompsonRegistry(BanditStore(str(tmp_path / f"order-{feedback_first}.db")), settings)
+        main.thompson_registry = registry
+        completion = _req(reward=1, decision_context=context)
+        feedback = _req(signal_kind="feedback", reward=0, weight=3, decision_context=context)
+        for event in ([feedback, completion] if feedback_first else [completion, feedback]):
+            main.reward(event)
+        documents.append(registry.parameters_doc()["lints_keys"])
+    assert documents[0] == documents[1]
+    # Changing quality corrects the target but never increases precision.
+    before_a = registry._lints["tenant:chat"]._A["provider:model"].copy()
+    main.reward(_req(signal_kind="feedback", revision=1, reward=1, weight=3, decision_context=context))
+    np.testing.assert_allclose(before_a, registry._lints["tenant:chat"]._A["provider:model"])

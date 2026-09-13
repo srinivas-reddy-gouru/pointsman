@@ -38,12 +38,9 @@ class DecideResponse(BaseModel):
 
 
 class DecisionContext(BaseModel):
-    """The context a decision was MADE with (September 2026 review, F03, the capture half): the
-    feature schema, the task type and the raw ``ln(estimated prompt tokens)`` the gateway sampled
-    with, carried unchanged on every event kind of that decision. It is accepted, bounded and
-    part of the event's payload identity here; what the learner DOES with it on a feedback or
-    failure event is R7 and unruled, so today it is carried and not consumed (``log_prompt_length``
-    remains the field the LinTS update reads, and those events leave it absent)."""
+    """Decision-time features, carried unchanged on completion, failure and feedback.
+    LinTS corrects one observation per decision using this context, including cross-instance feedback.
+    The context is bounded and contributes to the event's payload identity."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, populate_by_name=True)
 

@@ -63,12 +63,17 @@ class ServableForMaxTokensTest {
         assertThat(CacheService.servableForMaxTokens(response("length", 100), null)).isFalse();
     }
 
-    // ── usage unavailable (e.g. Ollama) → reuse only a complete answer ───────────────
+    // ── unverified usage cannot prove a capped replay fits ────────────────────────
 
     @Test
-    void usageMissingReusesCompleteButNeverTruncated() {
-        assertThat(CacheService.servableForMaxTokens(response("stop", null), 100)).isTrue();
+    void missingOrEstimatedUsageCannotAuthorizeACappedReplay() {
+        assertThat(CacheService.servableForMaxTokens(response("stop", null), 100)).isFalse();
         assertThat(CacheService.servableForMaxTokens(response("stop", null), null)).isTrue();
         assertThat(CacheService.servableForMaxTokens(response("length", null), 100)).isFalse();
+        var estimated = response("stop", 8).withUsage(new dev.pointsman.gateway.api.dto.Usage(
+                1, 8, 9, null, null, null, true));
+        assertThat(CacheService.servableForMaxTokens(estimated, 100)).isFalse();
+        assertThat(CacheReplayPolicy.shareable(null, estimated, 100)).isFalse();
+        assertThat(CacheService.servableForMaxTokens(estimated, null)).isTrue();
     }
 }

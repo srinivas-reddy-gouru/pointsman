@@ -17,8 +17,8 @@ import java.math.BigDecimal;
  * (the fail-closed {@code LedgerBudgetOracle}), the dashboard, and per-arm reward roll up from. The row
  * is scoped by the identity bundle's org/app/user/key chain.
  *
- * <p>Recording is {@link Async asynchronous} and fail-safe: it runs off the request hot path and a
- * failure is logged but never propagated, so accounting can never break a user's request. {@code cost}
+ * <p>With a configured UsageJournal, records are fsynced on the caller thread and replayed to
+ * Postgres idempotently. Without a journal, the legacy async writer is explicitly best effort. {@code cost}
  * is the <b>same</b> value the Redis budget counter was charged (passed from the controller's reconcile
  * point, never recomputed), so the durable ledger and the live counter agree by construction. A cache
  * hit records zero cost (no provider spend) but is still logged for analytics.
@@ -30,6 +30,25 @@ public class UsageRecorder {
 
     private final UsageEventRepository usageEvents;
     private final ModelRegistry registry;
+    private UsageJournal journal;
+    private UsageAsyncWriter asyncWriter;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void configureDelivery(UsageJournal journal, UsageAsyncWriter asyncWriter) {
+        this.journal = journal;
+        this.asyncWriter = asyncWriter;
+    }
+
+    public void markUnobservedAttempt(java.util.UUID attemptId) {
+        if (journal != null && journal.enabled()) journal.uncertain(attemptId);
+    }
+
+    private void persist(UsageEvent event) {
+        if (journal != null && journal.enabled()) journal.append(event);
+        else if (asyncWriter != null) asyncWriter.save(event);
+        else usageEvents.save(event); // direct unit callers
+    }
+
 
     public UsageRecorder(UsageEventRepository usageEvents, ModelRegistry registry) {
         this.usageEvents = usageEvents;
@@ -37,13 +56,11 @@ public class UsageRecorder {
     }
 
     /** Pre-tracing signature (tests, callers without a trace) — records with no trace correlation. */
-    @Async
     public void recordNewPath(IdentityBundle bundle, String model, Usage usage, BigDecimal cost, boolean cacheHit) {
         recordNewPath(bundle, model, usage, cost, cacheHit, null, null);
     }
 
     /** Pre-Phase-A signature (existing tests/callers) — success row, no latency. */
-    @Async
     public void recordNewPath(IdentityBundle bundle, String model, Usage usage, BigDecimal cost,
                               boolean cacheHit, String traceId) {
         recordNewPath(bundle, model, usage, cost, cacheHit, traceId, null);
@@ -55,7 +72,6 @@ public class UsageRecorder {
      * "Store nothing but correlate everything": the spend row deep-links to its trace in whatever
      * backend the operator runs.
      */
-    @Async
     public void recordNewPath(IdentityBundle bundle, String model, Usage usage, BigDecimal cost,
                               boolean cacheHit, String traceId, Long latencyMs) {
         recordNewPath(bundle, model, usage, cost, cacheHit, traceId, latencyMs, null);
@@ -74,7 +90,6 @@ public class UsageRecorder {
      * <p>Null when the provider expresses no addressable credential, which is honest rather than
      * convenient: inventing an id there would destroy the meaning of a null row.
      */
-    @Async
     public void recordNewPath(IdentityBundle bundle, String model, Usage usage, BigDecimal cost,
                               boolean cacheHit, String traceId, Long latencyMs,
                               java.util.UUID providerCredentialId) {
@@ -86,11 +101,13 @@ public class UsageRecorder {
             int completion = usage != null ? usage.completionTokens() : 0;
             int total = usage != null ? usage.totalTokens() : prompt + completion;
             BigDecimal spend = cacheHit || cost == null ? BigDecimal.ZERO : cost;   // a cache hit incurs no spend
-            usageEvents.save(new UsageEvent(
+            persist(new UsageEvent(
                     bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
                     model, providerName(model),
                     prompt, completion, total, spend, cacheHit, traceId,
                     200, null, latencyMs, providerCredentialId));
+        } catch (UsageJournal.JournalUnavailableException e) {
+            throw e;
         } catch (Exception e) {
             log.warn("Usage recording failed (non-fatal): {}", e.getMessage());
         }
@@ -104,14 +121,13 @@ public class UsageRecorder {
      * and {@code errorType} are the CLIENT's outcome, which can be a 400 on a row that still
      * carries what the provider billed: an output-stage guardrail block (ruling R2).
      */
-    @Async
     public void record(IdentityBundle bundle, ExecutionResult result, int status, String errorType,
                        String traceId, Long latencyMs) {
         if (bundle == null || result == null) {
             return;
         }
         try {
-            usageEvents.save(new UsageEvent(
+            persist(new UsageEvent(
                     bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
                     result.servedModel(),
                     result.servedModel() == null ? null : providerName(result.servedModel()),
@@ -120,6 +136,8 @@ public class UsageRecorder {
                     result.origin() == ExecutionResult.Origin.CACHE, traceId,
                     status, errorType, latencyMs, result.providerCredentialId(),
                     result.origin().name(), result.attemptId(), result.provenance().name()));
+        } catch (UsageJournal.JournalUnavailableException e) {
+            throw e;
         } catch (Exception e) {
             log.warn("Usage recording failed (non-fatal): {}", e.getMessage());
         }
@@ -162,38 +180,46 @@ public class UsageRecorder {
      * for a request with no visible output is explicable from surfaces that exist rather than from
      * a column nothing queries. The status stays 200: the client was served, or served itself away.
      */
-    @Async
     public void recordUnsettled(IdentityBundle bundle, String model, int promptTokens,
                                 BigDecimal cost, Long latencyMs, String traceId,
                                 java.util.UUID providerCredentialId) {
+        recordUnsettled(bundle, model, promptTokens, cost, latencyMs, traceId, providerCredentialId, null);
+    }
+
+    public void recordUnsettled(IdentityBundle bundle, String model, int promptTokens,
+                                BigDecimal cost, Long latencyMs, String traceId,
+                                java.util.UUID providerCredentialId, java.util.UUID attemptId) {
         if (bundle == null) {
             return;
         }
         try {
-            usageEvents.save(new UsageEvent(
+            persist(new UsageEvent(
                     bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
                     model, model == null ? null : providerName(model),
                     promptTokens, 0, promptTokens, cost, false, traceId,
                     200, SETTLEMENT_UNAVAILABLE, latencyMs, providerCredentialId,
-                    "UPSTREAM", null, "ESTIMATED"));   // V48: an estimate, and labelled as one
+                    "UPSTREAM", attemptId, "ESTIMATED"));   // V48: an estimate, and labelled as one
+        } catch (UsageJournal.JournalUnavailableException e) {
+            throw e;
         } catch (Exception e) {
             log.warn("Unsettled-usage recording failed (non-fatal): {}", e.getMessage());
         }
     }
 
-    @Async
     public void recordFailure(IdentityBundle bundle, String model, int status, String errorType,
                               Long latencyMs, String traceId) {
         if (bundle == null) {
             return;
         }
         try {
-            usageEvents.save(new UsageEvent(
+            persist(new UsageEvent(
                     bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
                     model, model == null ? null : providerName(model),
                     0, 0, 0, BigDecimal.ZERO, false, traceId,
                     status, errorType, latencyMs, null,
                     "UPSTREAM", null, "UNKNOWN"));   // V48: nothing is known about what a failure billed
+        } catch (UsageJournal.JournalUnavailableException e) {
+            throw e;
         } catch (Exception e) {
             log.warn("Failure recording failed (non-fatal): {}", e.getMessage());
         }

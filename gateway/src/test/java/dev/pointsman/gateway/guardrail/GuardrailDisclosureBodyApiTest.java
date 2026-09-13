@@ -124,11 +124,21 @@ class GuardrailDisclosureBodyApiTest {
     @Test
     @DisplayName("flag ON, streamed: the SSE body never carries guardrail_results (header-only on streams)")
     void bodyMirrorNeverOnStreamedResponses() {
+        providerMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse()
+                .withStatus(200).withHeader("Content-Type", "text/event-stream").withBody("""
+                        data: {"id":"c","object":"chat.completion.chunk","model":"m-gr2b","choices":[{"index":0,"delta":{"content":"reply"},"finish_reason":null}]}
+
+                        data: {"id":"c","object":"chat.completion.chunk","model":"m-gr2b","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}
+
+                        data: [DONE]
+
+                        """)));
         ResponseEntity<String> res = call(Map.of("model", "m-gr2b", "stream", true,
                 "messages", List.of(Map.of("role", "user", "content", "please FLAGME now"))));
         assertThat(res.getStatusCode().value()).isEqualTo(200);
         assertThat(res.getHeaders().getFirst("X-Guardrail-Result")).isEqualTo("flagged=gr2-body-probe");
         assertThat(res.getBody()).as("the annex never rides SSE chunks").doesNotContain("guardrail_results");
+        assertThat(res.getBody()).contains("reply", "[DONE]").doesNotContain("\"error\"");
     }
 
     private ResponseEntity<String> call(Map<String, Object> body) {

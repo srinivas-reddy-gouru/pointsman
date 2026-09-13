@@ -156,3 +156,53 @@ def test_a_reward_with_an_unbounded_field_is_refused_at_the_boundary(tmp_path, m
                 body(log_prompt_length=1e9), body(task_type="chat with spaces"),
                 body(signal_kind="rumour"), body(revision=-1)]:
         assert client.post("/policy/reward", json=bad).status_code == 422, bad
+
+
+def test_revision_removes_only_evidence_surviving_decay(tmp_path, monkeypatch):
+    import pytest
+    r = ThompsonRegistry(BanditStore(str(tmp_path / "decay.db")),
+                         LearnerSettings(bandit_decay_gamma=0.5))
+    monkeypatch.setattr(main, "thompson_registry", r)
+    client = TestClient(main.app)
+    assert client.post("/policy/reward", json=body(signal_kind="feedback")).status_code == 202
+    assert client.post("/policy/reward", json=body(decision_id="other", reward=0)).status_code == 202
+    assert client.post("/policy/reward", json=body(signal_kind="feedback", revision=1, reward=0)).status_code == 202
+    assert arm(r)["alpha"] == pytest.approx(0.125)
+    assert arm(r)["beta"] == pytest.approx(1.625)
+
+
+def test_revision_removes_only_evidence_surviving_confidence_cap(tmp_path, monkeypatch):
+    import pytest
+    r = ThompsonRegistry(BanditStore(str(tmp_path / "cap.db")),
+                         LearnerSettings(bandit_decay_gamma=1, bandit_posterior_cap=2))
+    monkeypatch.setattr(main, "thompson_registry", r)
+    client = TestClient(main.app)
+    assert client.post("/policy/reward", json=body(signal_kind="feedback")).status_code == 202
+    assert client.post("/policy/reward", json=body(decision_id="other", reward=0)).status_code == 202
+    assert client.post("/policy/reward", json=body(signal_kind="feedback", revision=1, reward=0)).status_code == 202
+    assert arm(r)["alpha"] == pytest.approx(8 / 23)
+    assert arm(r)["beta"] == pytest.approx(38 / 23)
+
+
+def test_force_seed_discards_the_old_revisions_evidence_mass(tmp_path, monkeypatch):
+    r = fresh(tmp_path)
+    monkeypatch.setattr(main, "thompson_registry", r)
+    client = TestClient(main.app)
+    assert client.post("/policy/reward", json=body(signal_kind="feedback")).status_code == 202
+    r.seed({"tenant:chat": {"provider:model": 0.5}}, strength=10, force=True)
+    assert client.post("/policy/reward", json=body(signal_kind="feedback", revision=1, reward=0)).status_code == 202
+    assert arm(r)["alpha"] == 6
+    assert arm(r)["beta"] == 7
+
+
+def test_history_capacity_preserves_deduplication_and_rolls_back_new_learning(tmp_path, monkeypatch):
+    r = ThompsonRegistry(BanditStore(str(tmp_path / "bounded.db")),
+                         LearnerSettings(bandit_reward_event_limit=1))
+    monkeypatch.setattr(main, "thompson_registry", r)
+    client = TestClient(main.app)
+    first = client.post("/policy/reward", json=body())
+    assert first.status_code == 202
+    before = r.parameters_doc()
+    assert client.post("/policy/reward", json=body(decision_id="new")).status_code == 503
+    assert r.parameters_doc() == before
+    assert client.post("/policy/reward", json=body()).json() == first.json()

@@ -87,8 +87,12 @@ class CacheReplayBenchmarkTest {
 
     private static MiniLmTextEmbedder miniLm() throws Exception {
         TransformersEmbeddingModel model = new TransformersEmbeddingModel();
+        model.setTokenizerResource(dev.pointsman.gateway.cache.CacheBackendConfig.BAKED_MINILM_TOKENIZER);
         model.afterPropertiesSet();
-        return new MiniLmTextEmbedder(model);
+        MiniLmTextEmbedder embedder = new MiniLmTextEmbedder(model);
+        embedder.warmUp(); // match production readiness; an unready embedder never exercises L2
+        assertThat(embedder.ready()).as("the benchmark must exercise the semantic tier").isTrue();
+        return embedder;
     }
 
     // ── harness ──────────────────────────────────────────────────────────────────

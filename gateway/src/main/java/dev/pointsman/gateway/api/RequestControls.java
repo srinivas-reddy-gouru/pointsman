@@ -191,6 +191,6 @@ public final class RequestControls {
     /** The controls as key text for the cache: what changes the answer must change the key. */
     public static String cacheKey(ChatCompletionRequest request) {
         Map<String, Object> present = present(request);
-        return present.isEmpty() ? "" : present.toString();
+        return present.isEmpty() ? "" : dev.pointsman.gateway.cache.CacheIdentity.encode(present);
     }
 }

@@ -171,12 +171,12 @@ public class LedgerBudgetOracle implements BudgetOracle {
         // Deny if ANY resolved cap would be exceeded over its own calendar period.
         for (Cap cap : caps.readable()) {
             if (cap.spent().get().add(cost).compareTo(cap.value()) > 0) {
-                return new Proof(false, caps.unanswerable());
+                return new Proof(false, caps.unanswerable(), caps.readable().size() + caps.unanswerable());
             }
         }
         // Every cap the ledger CAN answer for is under its ceiling. Whether that means the spend
         // is proved depends on how many applied that it could not answer - see Proof.
-        return new Proof(true, caps.unanswerable());
+        return new Proof(true, caps.unanswerable(), caps.readable().size() + caps.unanswerable());
     }
 
     /**

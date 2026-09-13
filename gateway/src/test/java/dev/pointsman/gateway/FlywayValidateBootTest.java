@@ -144,7 +144,7 @@ class FlywayValidateBootTest {
                 "48",   // V48 usage_events.origin / attempt_id / usage_provenance (September 2026
                         //     review, R1 + R2: a row says whether its cost is provider spend, which
                         //     attempt it settles, and whether its counts were observed or estimated)
-                "49"    // V49 models.max_input / context_overflow (September 2026 review, the
+                "49", "50", "51"    // V49 models.max_input / context_overflow (September 2026 review, the
                         //     token-counting round: context_window is the SHARED budget, a separate
                         //     input ceiling is declared and never derived, and whether the provider
                         //     refuses or truncates an over-ask is a property of the row)

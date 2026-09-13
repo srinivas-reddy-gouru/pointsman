@@ -21,5 +21,12 @@ public record FeedbackRequest(
         @NotNull
         @Min(-1)
         @Max(1)
-        Integer rating
-) {}
+        Integer rating,
+
+        /** Caller-owned sequence per decision: retries reuse it; edits increment it. */
+        @Min(0)
+        @Max(9007199254740991L)
+        Long revision
+) {
+    public FeedbackRequest(String decisionId, Integer rating) { this(decisionId, rating, null); }
+}

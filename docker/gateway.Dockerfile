@@ -28,7 +28,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends wget \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -r -m -d /home/pointsman pointsman \
-    && mkdir -p /home/pointsman/.djl.ai && chown -R pointsman /home/pointsman
+    && mkdir -p /home/pointsman/.djl.ai /data/usage && chown -R pointsman /home/pointsman /data/usage
 USER pointsman
 
 COPY --from=build /workspace/target/*.jar app.jar

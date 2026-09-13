@@ -31,16 +31,21 @@ import java.util.Base64;
  */
 public record DecisionEnvelope(String decisionId, String samplingKey, String armId,
                                String provenance, String traceId, String spanId,
-                               boolean sampled, long issuedAtMs) {
+                               boolean sampled, long issuedAtMs,
+                               dev.pointsman.gateway.routing.strategy.DecisionContext decisionContext) {
+    public DecisionEnvelope(String decisionId, String samplingKey, String armId, String provenance,
+                            String traceId, String spanId, boolean sampled, long issuedAtMs) {
+        this(decisionId, samplingKey, armId, provenance, traceId, spanId, sampled, issuedAtMs, null);
+    }
 
     /** The wire prefix; a version so a later field change is a new prefix, not a silent reinterpretation. */
-    public static final String VERSION = "v1";
+    public static final String VERSION = "v2";
 
     private static final String FIELD_SEPARATOR = "\n";
 
     /** Whether this string is shaped like an envelope at all - a bare decision id is not. */
     public static boolean looksLikeEnvelope(String submitted) {
-        return submitted != null && submitted.startsWith(VERSION + ".");
+        return submitted != null && (submitted.startsWith(VERSION + ".") || submitted.startsWith("v1."));
     }
 
     /**
@@ -58,7 +63,10 @@ public record DecisionEnvelope(String decisionId, String samplingKey, String arm
         return String.join(FIELD_SEPARATOR,
                 VERSION, decisionId, samplingKey, nullToEmpty(armId), nullToEmpty(provenance),
                 nullToEmpty(traceId), nullToEmpty(spanId), Boolean.toString(sampled),
-                Long.toString(issuedAtMs)).getBytes(StandardCharsets.UTF_8);
+                Long.toString(issuedAtMs),
+                decisionContext == null ? "" : decisionContext.schema(),
+                decisionContext == null ? "" : decisionContext.taskType(),
+                decisionContext == null ? "" : Double.toString(decisionContext.logPromptLength())).getBytes(StandardCharsets.UTF_8);
     }
 
     /** True when no field would break the encoding (a newline would make the payload ambiguous). */
@@ -68,7 +76,11 @@ public record DecisionEnvelope(String decisionId, String samplingKey, String arm
                 return false;
             }
         }
-        return decisionId != null && !decisionId.isBlank() && samplingKey != null;
+        return decisionId != null && !decisionId.isBlank() && samplingKey != null
+                && (decisionContext == null || ("lints-v1".equals(decisionContext.schema())
+                    && decisionContext.taskType() != null && !decisionContext.taskType().contains(FIELD_SEPARATOR)
+                    && Double.isFinite(decisionContext.logPromptLength())
+                    && decisionContext.logPromptLength() >= 0 && decisionContext.logPromptLength() <= 64));
     }
 
     static String encode(byte[] payload, byte[] signature) {
@@ -107,7 +119,8 @@ public record DecisionEnvelope(String decisionId, String samplingKey, String arm
 
     /** Rebuild the value from a payload whose signature has ALREADY been verified. */
     static java.util.Optional<DecisionEnvelope> fromVerifiedPayload(String[] fields) {
-        if (fields.length != 9 || !VERSION.equals(fields[0])) {
+        boolean legacy = fields.length == 9 && "v1".equals(fields[0]);
+        if (!legacy && (fields.length != 12 || !VERSION.equals(fields[0]))) {
             return java.util.Optional.empty();
         }
         long issuedAt;
@@ -116,9 +129,19 @@ public record DecisionEnvelope(String decisionId, String samplingKey, String arm
         } catch (NumberFormatException malformed) {
             return java.util.Optional.empty();
         }
+        dev.pointsman.gateway.routing.strategy.DecisionContext context = null;
+        if (!legacy && !fields[9].isEmpty()) {
+            try {
+                double length = Double.parseDouble(fields[11]);
+                if (!"lints-v1".equals(fields[9]) || fields[10].isBlank()
+                        || !Double.isFinite(length) || length < 0 || length > 64) return java.util.Optional.empty();
+                context = new dev.pointsman.gateway.routing.strategy.DecisionContext(fields[9], fields[10], length,
+                        LinTSFeatures.vector(fields[10], length));
+            } catch (IllegalArgumentException invalid) { return java.util.Optional.empty(); }
+        }
         return java.util.Optional.of(new DecisionEnvelope(fields[1], fields[2],
                 emptyToNull(fields[3]), emptyToNull(fields[4]), emptyToNull(fields[5]),
-                emptyToNull(fields[6]), Boolean.parseBoolean(fields[7]), issuedAt));
+                emptyToNull(fields[6]), Boolean.parseBoolean(fields[7]), issuedAt, context));
     }
 
     private static String nullToEmpty(String s) {

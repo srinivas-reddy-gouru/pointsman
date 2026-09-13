@@ -51,6 +51,7 @@ public record CacheResult(
         /** The request carries an image by remote URL, whose bytes can change under the cache
          *  (September 2026 review, G02): not looked up, not stored. */
         SKIPPED_MUTABLE_IMAGE("skipped-mutable-image"),
+        SKIPPED_LOGPROBS("skipped-logprobs"),
         /** An entry existed but its served model is outside THIS caller's allow set (G01): served
          *  as a miss and routed normally. The exact and semantic tiers both report it this way. */
         REPLAY_REFUSED("replay-refused"),

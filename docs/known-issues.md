@@ -355,19 +355,8 @@ applicable cap cannot be read from the ledger is refused with a 503 (`budget_unv
 rather than admitted; `allow` is the behaviour described above. The schema change is still what
 would let those caps be ENFORCED during an outage rather than merely refused, so KI-6 stays open.
 
-**Two residuals that `deny` does NOT close, stated rather than implied.**
-
-1. *Concurrency at the boundary of a readable cap.* The ledger read is a sum over committed
-   `usage_events` rows, not a reservation, so several concurrent requests at the last dollar of
-   an ANSWERABLE cap each read the same remaining balance and each pass. `deny` refuses what
-   cannot be read; it does not serialise what can. Closing it needs a lock held during exactly
-   the outage that removed the counter store, which is a slice of its own and was deliberately
-   not attempted here.
-2. *A store error that begins BETWEEN admission and an arm's reserve.* A store error present at
-   admission routes through the ledger fallback, where a model-keyed cap is unanswerable and
-   `deny` refuses. But the per-arm model-keyed recheck has its own posture: when THAT call
-   store-errors it yields no verdict and fails open, admitting the arm without consulting the
-   oracle at all (`RequestBudgetGate`, the `modelCount.storeErrored()` branch). The window is
-   narrow - Redis has to fail after admission passed and before the arm reserves - and the
-   posture matches the rate side's, which is why it was left alone rather than changed inside a
-   budget commit. It is nonetheless a way a model-keyed cap goes unenforced under `deny`.
+**Closed in the 13 September launch follow-up.** DENY now refuses every applicable spend cap
+when atomic reservation is unavailable, including historically readable caps. The per-model recheck
+uses that same rule when the store fails between admission and dispatch. Explicitly uncapped traffic
+can still proceed. ALLOW remains a deliberate availability tradeoff, without a hard-spend guarantee.
+See [the follow-up record](project/process/launch-readiness-followup.md) for release evidence.

@@ -68,6 +68,9 @@ class LearnerSettings(BaseSettings):
     #: Where the SQLite state lives. The compose stack sets it to the mounted volume.
     bandit_db_path: str = DEFAULT_DB_PATH
 
+    #: Durable reward identities are never silently evicted: once full, new learning returns 503.
+    bandit_reward_event_limit: int = Field(default=1_000_000, ge=1, le=100_000_000)
+
     #: R4 non-stationarity: the per-observation discount on every arm's posterior.
     bandit_decay_gamma: float = Field(default=0.999, gt=0.0, le=1.0)
     #: The ceiling on alpha+beta per arm after discounting.

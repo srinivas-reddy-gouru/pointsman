@@ -160,7 +160,7 @@ public class FeedbackController {
         // NEW-1: the reward is applied ONLY if this decision was made by the SUBMITTING key (ownership) —
         // reportFeedback rejects a decisionId the caller didn't make, and anonymous feedback (null key)
         // never influences learning. Closes targeted reward poisoning. Response stays fire-and-forget 202.
-        boolean applied = rewardReporter.reportFeedback(decisionId, score, submitterKeyId());
+        boolean applied = rewardReporter.reportFeedback(decisionId, score, submitterKeyId(), req.revision() == null ? 0L : req.revision());
         log.debug("[feedback] decisionId={} score={} applied={}", decisionId, score, applied);
 
         return ResponseEntity.accepted().body(Map.of("accepted", true));

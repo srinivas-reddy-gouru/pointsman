@@ -84,8 +84,8 @@ class TraceTruthRedisTest {
         registry.add("pointsman.redis.cache.port", () -> REDIS.getMappedPort(6379));
         registry.add("pointsman.redis.counter.host", REDIS::getHost);
         registry.add("pointsman.redis.counter.port", () -> REDIS.getMappedPort(6379));
-        registry.add("pointsman.pricing.models.gpt-e2e-a.input-per-1k", () -> "1.0");
-        registry.add("pointsman.pricing.models.gpt-e2e-a.output-per-1k", () -> "1.0");
+        registry.add("pointsman.pricing.models.gpt-4o-mini.input-per-1k", () -> "1.0");
+        registry.add("pointsman.pricing.models.gpt-4o-mini.output-per-1k", () -> "1.0");
         registry.add("spring.ai.openai.base-url", openAiMock::baseUrl);
         registry.add("spring.ai.anthropic.base-url", openAiMock::baseUrl);
     }
@@ -93,6 +93,8 @@ class TraceTruthRedisTest {
     @LocalServerPort int port;
     @Autowired TestRestTemplate rest;
     @Autowired MeterRegistry meters;
+    @Autowired dev.pointsman.gateway.core.store.LimitRuleRepository limitRules;
+    @Autowired dev.pointsman.gateway.core.store.LimitRuleSnapshot ruleSnapshot;
 
     @MockBean IdentityResolver identityResolver;
 
@@ -100,12 +102,25 @@ class TraceTruthRedisTest {
     void healthAndTheFailClosedMetricTellTheTruthWhenRedisDies() {
         IdentityBundle bundle = TestBundles.bundle(KEY, true, null, null, null, IdentityBundle.Limits.NONE /* budgets live as rules; the fail-closed signal needs no cap */, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of());
         when(identityResolver.resolve(anyString())).thenReturn(Optional.of(bundle));
-        stubModel("gpt-e2e-a");
+        stubModel("gpt-4o-mini");
+        var credential = dev.pointsman.gateway.core.limit.LimitAttribute.CREDENTIAL;
+        var scope = dev.pointsman.gateway.core.store.Derivation.rootScopeId();
+        limitRules.save(dev.pointsman.gateway.core.store.LimitRuleEntity.fromDomain(
+                new dev.pointsman.gateway.core.limit.LimitRule(UUID.randomUUID(), scope,
+                        Map.of(credential, KEY.toString()), List.of(credential),
+                        dev.pointsman.gateway.core.limit.LimitAmount.COST, new BigDecimal("100"),
+                        new dev.pointsman.gateway.core.limit.LimitWindow(
+                                dev.pointsman.gateway.core.limit.LimitWindow.Kind.CALENDAR, 1,
+                                dev.pointsman.gateway.core.limit.LimitWindow.Unit.MONTH,
+                                new dev.pointsman.gateway.core.limit.CalendarAnchor(java.time.ZoneId.of("UTC"),
+                                        java.time.LocalTime.MIDNIGHT, 1)),
+                        dev.pointsman.gateway.core.limit.LimitAction.BLOCK, credential, null)));
+        ruleSnapshot.reload();
 
         // Redis UP — /health is UP and the redis component is UP.
         String up = health();
         assertThat(up).as("before: /health UP").contains("\"status\":\"UP\"").contains("\"redis\"");
-        chat("first, redis up");   // reserves via the Redis counter — the healthy path
+        chat("first, redis up", 200);   // reserves via the Redis counter — the healthy path
 
         // Redis DIES.
         REDIS.stop();
@@ -114,7 +129,7 @@ class TraceTruthRedisTest {
         // over to the ledger (fail-closed) → the metric fires; the gateway still SERVES (fail-open), it
         // does not drop the request. Driving it first also marks the Lettuce connection dead, so the
         // subsequent health PING fails FAST instead of blocking on the command timeout.
-        chat("second, redis down");
+        chat("second, redis down", 503);
 
         // (1) /health reflects the dead Redis — 503 with redis DOWN (not a lie of UP). Poll generously:
         // the first PING after stop can block on Lettuce's command timeout (~60s worst case) before the
@@ -150,17 +165,15 @@ class TraceTruthRedisTest {
                 .withStatus(200).withHeader("Content-Type", "application/json").withBody(body)));
     }
 
-    private void chat(String content) {
+    private void chat(String content, int expectedStatus) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth("q3-key");
-        String body = "{\"model\":\"gpt-e2e-a\",\"messages\":[{\"role\":\"user\",\"content\":\"" + content
+        headers.setBearerAuth(dev.pointsman.gateway.identity.TestTokens.token("q3-key"));
+        String body = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\",\"content\":\"" + content
                 + "\"}],\"max_tokens\":60,\"stream\":false}";
-        try {
-            rest.exchange("http://localhost:" + port + "/v1/chat/completions",
-                    HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
-        } catch (RuntimeException ignored) {
-            // fail-open: the request may error once Redis is gone; the fail-closed reserve still fired.
-        }
+        ResponseEntity<String> response = rest.exchange("http://localhost:" + port + "/v1/chat/completions",
+                HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
+        assertThat(response.getStatusCode().value()).as("real chat request must reach the provider: %s", response.getBody())
+                .isEqualTo(expectedStatus);
     }
 }

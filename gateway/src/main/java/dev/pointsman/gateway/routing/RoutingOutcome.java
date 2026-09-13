@@ -188,7 +188,22 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
         }
 
         /** Whether a provider's stream was actually subscribed for this request. */
+        private volatile java.util.UUID physicalAttemptId;
+        public void physicalAttemptId(java.util.UUID id) { physicalAttemptId = id; }
+        public java.util.UUID physicalAttemptId() {
+            if (physicalAttemptId == null) physicalAttemptId = java.util.UUID.randomUUID();
+            return physicalAttemptId;
+        }
+
+        private volatile dev.pointsman.gateway.registry.RegistrySnapshot pricingSnapshot;
+        public void pricingSnapshot(dev.pointsman.gateway.registry.RegistrySnapshot snapshot) { pricingSnapshot = snapshot; }
+        public dev.pointsman.gateway.registry.RegistrySnapshot pricingSnapshot() { return pricingSnapshot; }
+        private volatile Long admittedPromptTokens;
+        public void admittedPromptTokens(long tokens) { this.admittedPromptTokens = tokens; }
+        public Long admittedPromptTokens() { return admittedPromptTokens; }
+
         private volatile boolean providerStreamStarted;
+        private volatile String startedStreamModel;
 
         /**
          * Records that this request got as far as subscribing to a provider's stream - the moment
@@ -201,6 +216,13 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
          * chunk was surfaced). The first must be refunded and the second must not, and the
          * signal type alone cannot separate them: both arrive as ON_ERROR.
          */
+        public void providerStreamStarted(String model) {
+            this.startedStreamModel = model;
+            providerStreamStarted();
+        }
+
+        public String startedStreamModel() { return startedStreamModel; }
+
         public void providerStreamStarted() {
             this.providerStreamStarted = true;
         }

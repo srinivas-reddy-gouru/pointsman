@@ -220,6 +220,7 @@ public final class RequestBudgetGate implements BudgetGate {
                         new ModelLimit(modelCount.wouldRefuse(), modelCount.retryAfterMillis()));
             }
             if (modelCount.storeErrored()) {
+                if (!failClosedAdmit(model, estCost)) return DENIED;
                 modelCount = null;   // no verdict, nothing reserved - nothing to reconcile
             }
         }
@@ -248,7 +249,7 @@ public final class RequestBudgetGate implements BudgetGate {
     }
 
     /**
-     * B-8: the store is down, so budget enforcement drops to estimate-only against the ledger.
+     * The store is down: DENY requires atomic reservation; ALLOW may use a historical estimate.
      *
      * <h2>What the ledger can and cannot answer (September 2026 review, G10)</h2>
      * It answers for the credential, the principal, and the derived app and org scopes. An
@@ -257,13 +258,9 @@ public final class RequestBudgetGate implements BudgetGate {
      * behind them. Those caps used to be skipped and counted, and a request with NO answerable
      * cap left was admitted - which reads as "under budget" and means "nothing was checked".
      *
-     * <h2>What "proved" does not cover, and why it still says deny</h2>
-     * Even an answerable cap is a read of COMMITTED history, not a reservation. Two concurrent
-     * requests at a boundary both read the same remaining balance and both pass it. Deny mode
-     * does not close that - it closes the unanswerable half only - and the residual is recorded
-     * in known-issues.md beside KI-6 rather than implied by silence. Refusing what cannot be read
-     * at all is worth doing on its own; serialising the boundary needs a lock during exactly the
-     * outage that took the counter store away, which is a slice of its own.
+     * A readable ledger balance is historical evidence, not a reservation. In DENY mode every
+     * applicable cap therefore requires the atomic counter store; concurrent requests cannot
+     * spend the same remaining balance during an outage. Only explicitly uncapped traffic passes.
      */
     private boolean failClosedAdmit(String model, BigDecimal estCost) {
         meters.counter("pointsman_budget_failclosed_active").increment();
@@ -279,8 +276,14 @@ public final class RequestBudgetGate implements BudgetGate {
             }
             return false;
         }
-        BudgetOracle.Proof proof = oracle.prove(bundle, scopePath, model, estCost);
-        if (failureMode == BudgetFailureMode.DENY && !proof.proved() && proof.withinAnswerable()) {
+        BudgetOracle.Proof proof;
+        try {
+            proof = oracle.prove(bundle, scopePath, model, estCost);
+        } catch (RuntimeException unavailable) {
+            meters.counter("pointsman.budget.unverifiable_refusals").increment();
+            throw new dev.pointsman.gateway.exception.BudgetUnverifiableException(0);
+        }
+        if (failureMode == BudgetFailureMode.DENY && proof.applicable() > 0 && proof.withinAnswerable()) {
             // Applicable caps the ledger cannot read. NOT a 402: the caller is not over budget,
             // the gateway cannot tell. Thrown rather than returned as a denial because a denial
             // eliminates the ARM and advances the ladder, and a spend cap belongs to the identity
@@ -288,9 +291,9 @@ public final class RequestBudgetGate implements BudgetGate {
             // same answer. Same throw site as the 402, so it propagates the same way.
             meters.counter("pointsman.budget.unverifiable_refusals").increment();
             log.warn("Budget UNVERIFIABLE for model '{}' - the counter store is unavailable and {} "
-                    + "applicable cap(s) cannot be read from the ledger. Refusing (503) because "
-                    + "pointsman.budget.failure-mode=deny.", model, proof.unanswerable());
-            throw new dev.pointsman.gateway.exception.BudgetUnverifiableException(proof.unanswerable());
+                    + "applicable cap(s) cannot be reserved atomically. Refusing (503) because "
+                    + "pointsman.budget.failure-mode=deny.", model, proof.applicable());
+            throw new dev.pointsman.gateway.exception.BudgetUnverifiableException(proof.applicable());
         }
         log.warn("Budget in FAIL-CLOSED mode for model '{}' — counter store unavailable, enforcing on "
                 + "the ledger-oracle estimate only (no reconcile to actual). Spend is estimate-bounded "
@@ -310,6 +313,12 @@ public final class RequestBudgetGate implements BudgetGate {
     @Override
     public Optional<BigDecimal> remaining() {
         return tightestRemaining;
+    }
+
+    @Override
+    public void reconcileServing(long promptTokens, long completionTokens, BigDecimal cost) {
+        Attempt attempt = serving.get();
+        if (attempt != null) attempt.reconcile(promptTokens, completionTokens, cost);
     }
 
     @Override
@@ -357,6 +366,11 @@ public final class RequestBudgetGate implements BudgetGate {
 
         @Override
         public synchronized void reconcile(long promptTokens, long completionTokens) {
+            reconcile(promptTokens, completionTokens, actualCost(model, promptTokens, completionTokens));
+        }
+
+        @Override
+        public synchronized void reconcile(long promptTokens, long completionTokens, BigDecimal actual) {
             if (settled) {
                 return;   // B-6: already reconciled/released — never emit twice
             }
@@ -368,9 +382,8 @@ public final class RequestBudgetGate implements BudgetGate {
             }
             if (modelCount != null) {
                 modelCount.reconcile(promptTokens + completionTokens,
-                        actualCost(model, promptTokens, completionTokens));
+                        actual);
             }
-            BigDecimal actual = actualCost(model, promptTokens, completionTokens);
             // O-1 (G-B), inside the settle-once guard so a double-call can never double-emit: a zero
             // actual is the failed-attempt refund (budget.released), anything else is the real charge.
             if (actual.signum() == 0) {

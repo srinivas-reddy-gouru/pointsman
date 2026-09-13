@@ -22,6 +22,23 @@ import java.util.Map;
  */
 public class StreamAccumulator {
 
+    public static final int DEFAULT_MAX_CHARS = 524288;
+    private final int maxChars;
+    private long retainedChars;
+
+    public StreamAccumulator() { this(DEFAULT_MAX_CHARS); }
+    public StreamAccumulator(int maxChars) {
+        if (maxChars < 1) throw new IllegalArgumentException("stream assembly limit must be positive");
+        this.maxChars = maxChars;
+    }
+
+    private void reserve(String value) {
+        if (value == null) return;
+        retainedChars += value.length();
+        if (retainedChars > maxChars)
+            throw new IllegalStateException("Provider response exceeds the stream assembly limit");
+    }
+
     private final StringBuilder content = new StringBuilder();
     private String id;
     private String model;
@@ -42,6 +59,22 @@ public class StreamAccumulator {
 
     /** Fold one streamed chunk into the running answer. */
     public void add(ChatChunk chunk) {
+        if (chunk.choices() != null) {
+            for (var choice : chunk.choices()) {
+                var message = choice.delta();
+                if (message == null) continue;
+                reserve(message.content());
+                reserve(message.reasoningContent());
+                if (message.toolCalls() != null) {
+                    for (var call : message.toolCalls()) {
+                        reserve(call.id()); reserve(call.type());
+                        if (call.function() != null) {
+                            reserve(call.function().name()); reserve(call.function().arguments());
+                        }
+                    }
+                }
+            }
+        }
         if (id == null) {
             id = chunk.id();
             model = chunk.model();
@@ -81,8 +114,11 @@ public class StreamAccumulator {
         }
         for (int i = 0; i < deltas.size(); i++) {
             ToolCall delta = deltas.get(i);
-            PartialToolCall call = toolCalls.computeIfAbsent(
-                    delta.index() != null ? delta.index() : i, k -> new PartialToolCall());
+            int index = delta.index() != null ? delta.index() : i;
+            if (!toolCalls.containsKey(index) && toolCalls.size() >= 128) {
+                throw new IllegalStateException("stream exceeds 128 tool calls");
+            }
+            PartialToolCall call = toolCalls.computeIfAbsent(index, k -> new PartialToolCall());
             if (delta.id() != null) {
                 call.id = delta.id();
             }

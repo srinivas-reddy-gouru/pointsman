@@ -24,6 +24,20 @@ class DecisionEnvelopeSealTest {
     }
 
     @Test
+    void signedContextSurvivesAnotherInstancesFeedback() {
+        var original = decision();
+        var context = dev.pointsman.gateway.routing.strategy.DecisionContext.of("code", 1234);
+        var contextual = new DecisionEnvelope(original.decisionId(), original.samplingKey(), original.armId(),
+                original.provenance(), original.traceId(), original.spanId(), original.sampled(),
+                original.issuedAtMs(), context);
+        String wire = seal.seal(contextual, owner).orElseThrow();
+        var opened = seal.open(wire, owner);
+        assertThat(opened.ok()).isTrue();
+        assertThat(opened.envelope().decisionContext().logPromptLength()).isEqualTo(context.logPromptLength());
+        assertThat(opened.envelope().decisionContext().x()).containsExactly(context.x());
+    }
+
+    @Test
     @DisplayName("the facts survive the round trip, and the id is readable before verification")
     void roundTrip() {
         String wire = seal.seal(decision(), owner).orElseThrow();

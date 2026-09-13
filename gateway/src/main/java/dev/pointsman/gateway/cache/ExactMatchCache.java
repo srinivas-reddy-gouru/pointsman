@@ -27,11 +27,28 @@ public class ExactMatchCache {
                            @Value("${pointsman.cache.refresh-on-hit:true}") boolean refreshOnHit) {
         Duration ttl = Duration.ofMinutes(props.l1().ttlMinutes());
         Caffeine<Object, Object> builder = Caffeine.newBuilder()
-                .maximumSize(props.l1().maxSize())
+                .maximumWeight(Math.min(64L * 1024 * 1024, props.l1().maxSize() * 4096L))
+                .weigher((Object key, Object value) -> weight((ChatCompletionResponse) value))
                 .recordStats();
         this.refreshOnHit = refreshOnHit;
         this.cache = (refreshOnHit ? builder.expireAfterAccess(ttl) : builder.expireAfterWrite(ttl))
                 .build();
+    }
+
+    private static int weight(ChatCompletionResponse response) {
+        long chars = 0;
+        if (response.choices() != null) for (var choice : response.choices()) {
+            var m = choice.message();
+            if (m == null) continue;
+            if (m.content() != null) chars += m.content().length();
+            if (m.reasoningContent() != null) chars += m.reasoningContent().length();
+            if (m.toolCalls() != null) for (var call : m.toolCalls()) {
+                if (call.function() != null && call.function().arguments() != null)
+                    chars += call.function().arguments().length();
+            }
+            if (choice.logprobs() != null) chars += choice.logprobs().toString().length();
+        }
+        return (int) Math.min(Integer.MAX_VALUE, Math.max(4096, 1024 + chars * 2));
     }
 
     /** Whether a hit extends the entry's life, for projections that must not restate the

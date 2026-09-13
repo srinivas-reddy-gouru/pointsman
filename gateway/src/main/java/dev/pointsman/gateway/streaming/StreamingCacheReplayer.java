@@ -115,8 +115,12 @@ public class StreamingCacheReplayer {
         String finish = choice.finishReason() != null ? choice.finishReason() : "stop";
 
         out.add(chunk(cached, new ChatChoiceDelta(0, new ChatMessage(role, null), null))); // role δ
-        for (String piece : split(content)) {
-            out.add(chunk(cached, new ChatChoiceDelta(0, new ChatMessage(null, piece), null))); // content δ
+        if (choice.logprobs() != null) {
+            out.add(chunk(cached, new ChatChoiceDelta(0, new ChatMessage(null, content), null, choice.logprobs())));
+        } else {
+            for (String piece : split(content)) {
+                out.add(chunk(cached, new ChatChoiceDelta(0, new ChatMessage(null, piece), null)));
+            }
         }
         out.add(chunk(cached, new ChatChoiceDelta(0, new ChatMessage(null, null), finish))); // finish δ ({}, stop)
 

@@ -34,6 +34,7 @@ import copy
 import hashlib
 import json
 import logging
+import math
 import threading
 import uuid
 from collections.abc import Callable
@@ -67,6 +68,7 @@ class ThompsonRegistry:
 
     def __init__(self, store: BanditStore, settings: LearnerSettings | None = None) -> None:
         s = settings if settings is not None else LearnerSettings()
+        store.reward_event_limit = s.bandit_reward_event_limit
         self._store = store
         self._lock = threading.Lock()
         self._samplers: dict[str, ThompsonSampler] = {}
@@ -245,6 +247,7 @@ class ThompsonRegistry:
                         0.0, 0.0, 0, 0, None, None, self._version, applied=False), conn)
                     return {"accepted": True, "applied": False, "version": self._version}
 
+                old_lints_events = self._store.active_decision_events(decision_id, conn)
                 after_commit: list[Callable[[], None]] = []
                 # A key's first event configures its sampler; the sampler is installed after the
                 # commit, with the committed values, by the install loop below.
@@ -274,29 +277,36 @@ class ThompsonRegistry:
                 if prior is not None:
                     # R6: a revision REPLACES its predecessor's contribution.
                     p_alpha, p_beta, p_pulls = current(prior.arm_key, prior.model)
+                    recorded_mass = self._store.event_mass(prior, conn)
+                    if recorded_mass is None:
+                        # Old releases did not record the intervening decay/cap/reset factors.
+                        # Subtracting a full historical delta would corrupt current evidence.
+                        raise EventConflict("Cannot revise legacy evidence without its decay history")
+                    previous_scale, multiplier, previous_epoch = recorded_mass
+                    current_scale, current_epoch = self._store.evidence_mass(prior.arm_key, prior.model, conn)
+                    surviving = (multiplier * math.exp(min(0.0, current_scale - previous_scale))
+                                 if previous_epoch == current_epoch else 0.0)
                     proposed[(prior.arm_key, prior.model)] = ThompsonSampler.reverse(
-                        p_alpha, p_beta, p_pulls, prior.delta_alpha, prior.delta_alpha + prior.delta_beta)
+                        p_alpha, p_beta, p_pulls, prior.delta_alpha * surviving,
+                        (prior.delta_alpha + prior.delta_beta) * surviving)
                     uniform[(prior.arm_key, prior.model)] = max(
                         uniform.get((prior.arm_key, prior.model),
                                     self._uniform_pulls.get((prior.arm_key, prior.model), 0))
                         - prior.delta_uniform, 0)
-                    if prior.lints_x is not None and prior.lints_reward is not None:
-                        a_m, b_v = lints_current(prior.arm_key, prior.model)
-                        x_p = np.asarray(prior.lints_x, dtype=np.float64)
-                        lints_proposed[(prior.arm_key, prior.model)] = (
-                            a_m - np.outer(x_p, x_p), b_v - prior.lints_reward * x_p)
                     self._store.mark_superseded(prior.decision_id, prior.signal_kind, prior.revision, conn)
 
                 # R4 change-point (config-gated OFF): Page-Hinkley on the RAW reward stream,
                 # one-sided downward. Detection resets the ARM to the prior for a fast re-learn.
                 # The detector is advanced on a COPY and installed after the commit.
                 alpha0, beta0, pulls0 = current(key, arm)
+                mass_scale, mass_epoch = self._store.evidence_mass(key, arm, conn)
                 if self._changepoint_for(key):
                     detector = copy.deepcopy(self._detectors.get((key, arm))
                                              or PageHinkley(self._ph_delta, self._ph_lambda))
                     fired = detector.observe(reward)
                     if fired:
                         alpha0, beta0 = 1.0, 1.0
+                        mass_scale, mass_epoch = 0.0, mass_epoch + 1
                         installed = PageHinkley(self._ph_delta, self._ph_lambda)
                         after_commit.append(lambda: self._detectors.__setitem__((key, arm), installed))
                         after_commit.append(lambda: setattr(self, "_change_points", self._change_points + 1))
@@ -310,19 +320,61 @@ class ThompsonRegistry:
                 b, w = ThompsonSampler.propose(reward, weight, rng)
                 proposed[(key, arm)] = ThompsonSampler.project(
                     alpha0, beta0, pulls0, b, w, sampler._gamma, sampler._cap)
+                before_cap = sampler._gamma * (alpha0 + beta0) + w
+                multiplier = min(1.0, sampler._cap / before_cap) if sampler._cap is not None else 1.0
+                mass_scale += math.log(sampler._gamma) + math.log(multiplier)
+                self._store.save_evidence_mass(key, arm, mass_scale, multiplier, mass_epoch,
+                                              decision_id, signal_kind, revision, conn)
                 delta_uniform = 1 if provenance == "uniform_prior" else 0
                 uniform[(key, arm)] = uniform.get(
                     (key, arm), self._uniform_pulls.get((key, arm), 0)) + delta_uniform
 
-                # R5: LinTS state learns from the same reward when the context is buildable.
-                # (Delta documented in §R5: the learner trains on provider-reported prompt tokens,
-                # the gateway samples with its decision-time estimate — both normalised+clamped.)
+                # R7: one contextual observation per decision. Feedback changes its target,
+                # not its precision. The late weight p/(1-p) composes quality with the earlier
+                # efficiency score; it is not a request to manufacture w independent samples.
                 lints_x: list[float] | None = None
                 if log_prompt_length is not None:
-                    x = build_feature_vector({"log_prompt_length": log_prompt_length}, task_type)
-                    a_m, b_v = lints_current(key, arm)
-                    lints_proposed[(key, arm)] = (a_m + np.outer(x, x), b_v + reward * x)
-                    lints_x = [float(v) for v in x]
+                    lints_x = [float(v) for v in build_feature_vector(
+                        {"log_prompt_length": log_prompt_length}, task_type)]
+                previous = self._store.lints_decision_state(decision_id, conn)
+                previous_pairs = {(k, a) for k, a, _, _ in previous}
+                # Upgrade old event-backed state lazily: before this table existed each stored
+                # contextual event contributed independently. Remove those exact contributions.
+                for event in old_lints_events:
+                    if ((event.arm_key, event.model) not in previous_pairs
+                            and event.lints_x is not None and event.lints_reward is not None):
+                        previous.append((event.arm_key, event.model, event.lints_x, event.lints_reward))
+                for k, a, old_x, old_reward in previous:
+                    a_m, b_v = lints_current(k, a)
+                    x_p = np.asarray(old_x, dtype=np.float64)
+                    lints_proposed[(k, a)] = (a_m - np.outer(x_p, x_p), b_v - old_reward * x_p)
+
+                # (kind, x, raw reward, late signal weight), grouped by the attributed arm.
+                signals: dict[tuple[str, str], dict[str, tuple[list[float], float, float]]] = {}
+                for event in old_lints_events:
+                    if event.signal_kind == signal_kind:
+                        continue  # the incoming revision replaces this signal
+                    if event.lints_x is not None and event.lints_reward is not None:
+                        signals.setdefault((event.arm_key, event.model), {})[event.signal_kind] = (
+                            event.lints_x, event.lints_reward, event.delta_alpha + event.delta_beta)
+                if lints_x is not None:
+                    signals.setdefault((key, arm), {})[signal_kind] = (lints_x, reward, weight)
+                corrected: list[tuple[str, str, list[float], float]] = []
+                for (k, a), kinds in signals.items():
+                    base = kinds.get("completion") or kinds.get("failure")
+                    feedback = kinds.get("feedback")
+                    selected = base or (feedback if feedback is not None and feedback[2] > 0 else None)
+                    if selected is None:
+                        continue
+                    features, corrected_reward, _ = selected
+                    if base is not None and feedback is not None:
+                        _, quality, strength = feedback
+                        corrected_reward = (corrected_reward + strength * quality) / (1 + strength)
+                    x = np.asarray(features, dtype=np.float64)
+                    a_m, b_v = lints_current(k, a)
+                    lints_proposed[(k, a)] = (a_m + np.outer(x, x), b_v + corrected_reward * x)
+                    corrected.append((k, a, features, corrected_reward))
+                self._store.save_lints_decision_state(decision_id, corrected, conn)
 
                 new_version = self._version + 1
                 for (k, a), (alpha, beta, pulls) in proposed.items():
@@ -442,6 +494,9 @@ class ThompsonRegistry:
                     for (key, arm), (alpha, beta, pulls) in proposed.items():
                         self._store.save_arm(key, arm, alpha, beta, pulls,
                                              self._uniform_pulls.get((key, arm), 0), n, conn=conn)
+                        _, epoch = self._store.evidence_mass(key, arm, conn)
+                        conn.execute("INSERT OR REPLACE INTO arm_evidence_mass VALUES (?, ?, ?, ?)",
+                                     (key, arm, 0.0, epoch + 1))
                     self._store.set_meta(VERSION_META_KEY, str(new_version), conn=conn)
                 for (key, arm), (alpha, beta, pulls) in proposed.items():
                     target = self._samplers.get(key)

@@ -320,7 +320,7 @@ public class ChatCompletionsController {
         // is derived from THIS endpoint's body; the seam takes the finished object, and the token
         // estimates for the same reason.
         Requirements requirements = requirementsExtractor.extract(request);
-        long estPrompt = tokenEstimator.promptEstimate(request);      // counted from message content
+        long estPrompt = requirements.contextFloor();                 // reuse the admission count
         long estOutput = tokenEstimator.outputEstimate(request);      // max_tokens (default 4096)
         // THE DEGRADE DISCLOSURE, rendered by this caller at the moment the seam decides it.
         // MANDATORY: a silent substitution is a lie about what served. It is a callback and not a
@@ -336,6 +336,7 @@ public class ChatCompletionsController {
         final java.util.concurrent.atomic.AtomicReference<ExecutionResult> billed =
                 new java.util.concurrent.atomic.AtomicReference<>();
         final RoutingOutcome.Capture billedRouting = new RoutingOutcome.Capture();
+        billedRouting.admittedPromptTokens(estPrompt);
         RequestAdmission.Admission admission = requestAdmission.admit(bundle, tenantId,
                 request.model(), requirements, estPrompt, estOutput, sessionHeader, routingModeHeader,
                 request,   // the resolver's blank-model rungs read this; a null switches them off
@@ -402,7 +403,8 @@ public class ChatCompletionsController {
                 emitRemainingHeaders(servletResponse, admission.rpmRemaining(), admission.tpmRemaining());
             }
             final PipelineContext pipeline = new PipelineContext(snapshot, allowSet, requirements,
-                    outcome, admissionPolicy, tokenEstimator.defaultOutputTokens());
+                    outcome, admissionPolicy, tokenEstimator.defaultOutputTokens(), bundle);
+            billedRouting.pricingSnapshot(snapshot);
             final BudgetGate budgetGate = admission.budgetGate();
 
             // Per-request guardrail skip list (X-Guardrails). resolveOverride gates it behind the operator
@@ -469,7 +471,7 @@ public class ChatCompletionsController {
                 // refunded in full, ledgered nowhere and rewarded never (review finding 8.1).
                 if (streamingCacheEnabled) {
                     CacheResult cached = replayable(cacheService.lookup(req, tenantId, cc, tempMode, ctxMode),
-                            allowSet);
+                            pipeline, req);
                     if (cached.hit()) {
                         setCacheHeaders(servletResponse, cached);
                         // G01's second defect: this replay ran with NO output guardrails. The cached
@@ -624,7 +626,7 @@ public class ChatCompletionsController {
                                       GuardrailOutcome gOutcome,
                                       java.util.concurrent.atomic.AtomicReference<ExecutionResult> billed) {
         CacheResult cached = replayable(cacheService.lookup(req, tenantId, cc, tempMode, ctxMode),
-                pipeline.allowSet());
+                pipeline, req);
         if (cached.hit()) {
             setCacheHeaders(servletResponse, cached);
             ChatCompletionResponse guarded = guardrailService.applyOutput(
@@ -642,8 +644,8 @@ public class ChatCompletionsController {
                     // THE VALUE IS BUILT HERE, before the output stage sees the answer: the provider
                     // has billed, and whatever applyOutput decides, that bill is what settles.
                     ExecutionResult upstream = ExecutionResult.upstream(raw.model(),
-                            routing.servedProviderCredential(), java.util.UUID.randomUUID(), raw.usage(),
-                            requestAdmission.costOf(raw.model(), raw.usage()));
+                            routing.servedProviderCredential(), routing.physicalAttemptId(), raw.usage(),
+                            requestAdmission.costOf(pipeline.snapshot(), raw.model(), raw.usage()));
                     billed.set(upstream);
                     ChatCompletionResponse guarded = guardrailService.applyOutput(
                             raw, req, tenantId, scopePath, gOverride, gOutcome);
@@ -660,12 +662,16 @@ public class ChatCompletionsController {
             // violates the request it made. Chosen over widening the single-flight key because
             // the servable rule is finish-reason-aware and cannot be expressed as key equality.
             if (!dev.pointsman.gateway.cache.CacheReplayPolicy.shareable(
-                    pipeline.allowSet(), shared.value().response(), req.maxTokens())) {
+                    pipeline.allowSet(), shared.value().response(), replayCap(req, pipeline, shared.value().response().model()))) {
                 meters.counter("gateway.cache.share_refused", "reason", "allow_set").increment();
                 return ownCall.get();
             }
             // R1: a follower's row is a delivery against the leader's attempt, never a call of its own.
-            return new Execution(shared.value().response(), shared.value().result().asCoalesced());
+            ExecutionResult delivery = shared.value().result().asCoalesced();
+            billed.set(delivery);
+            ChatCompletionResponse guarded = guardrailService.applyOutput(shared.value().response(),
+                    req, tenantId, scopePath, gOverride, gOutcome);
+            return new Execution(guarded, delivery);
         }
         return shared.value();
     }
@@ -677,11 +683,19 @@ public class ChatCompletionsController {
      * {@code X-Cache-Semantic}, and the request routes normally. The exact and semantic tiers
      * both pass through here; single-flight followers have their own check above.
      */
-    private CacheResult replayable(CacheResult cached, EffectiveAllowSet allowSet) {
+    private Integer replayCap(ChatCompletionRequest request, PipelineContext pipeline, String servedModel) {
+        if (request.maxTokens() != null) return request.maxTokens();
+        var row = pipeline.snapshot().entry(servedModel);
+        return dev.pointsman.gateway.routing.ContextFit.outputCap(null, pipeline.assumedOutputTokens(),
+                pipeline.requirements().contextFloor(), row == null ? null : row.contextWindow(),
+                row == null ? null : row.maxOutput());
+    }
+
+    private CacheResult replayable(CacheResult cached, PipelineContext pipeline, ChatCompletionRequest request) {
         if (!cached.hit()) {
             return cached;
         }
-        if (dev.pointsman.gateway.cache.CacheReplayPolicy.permits(allowSet, cached.response())) {
+        if (dev.pointsman.gateway.cache.CacheReplayPolicy.shareable(pipeline.allowSet(), cached.response(), replayCap(request, pipeline, cached.response().model()))) {
             return cached;
         }
         meters.counter("gateway.cache.replay_refused").increment();
@@ -942,7 +956,7 @@ public class ChatCompletionsController {
             completionTokens = assembled.usage().completionTokens();
         } else if (accumulator.hasContent()) {
             // The abort case, charged the way the budget charges it: chars/4 rather than free.
-            promptTokens = (int) tokenEstimator.promptEstimate(request);
+            promptTokens = (int) admittedPrompt(request, routing);
             completionTokens = (int) accumulator.estimatedCompletionTokens();
         } else if (unsettledPromptTokens > 0) {
             // Settlement was impossible and the tenant is being charged the prompt estimate, so the
@@ -1044,16 +1058,21 @@ public class ChatCompletionsController {
      * did not. Built once per stream, on completion or on the partial-stream exit, and read by
      * every consumer. The attempt id is minted here because a stream's attempt completes here.
      */
+    private long admittedPrompt(ChatCompletionRequest request, RoutingOutcome.Capture routing) {
+        return routing.admittedPromptTokens() != null ? routing.admittedPromptTokens()
+                : tokenEstimator.promptEstimate(request); // direct unit callers without admission
+    }
+
     private ExecutionResult streamResult(ChatCompletionResponse assembled, ChatCompletionRequest request,
                                          StreamAccumulator accumulator, RoutingOutcome.Capture routing) {
         if (assembled.usage() != null) {
             return ExecutionResult.upstream(assembled.model(), routing.servedProviderCredential(),
-                    java.util.UUID.randomUUID(), assembled.usage(), costOf(assembled));
+                    routing.physicalAttemptId(), assembled.usage(), requestAdmission.costOf(routing.pricingSnapshot(), assembled.model(), assembled.usage()));
         }
-        long prompt = tokenEstimator.promptEstimate(request);
+        long prompt = admittedPrompt(request, routing);
         long completion = accumulator.estimatedCompletionTokens();
         return ExecutionResult.estimated(assembled.model(), routing.servedProviderCredential(),
-                java.util.UUID.randomUUID(), prompt, completion, costOf(assembled.model(), prompt, completion));
+                routing.physicalAttemptId(), prompt, completion, costOf(assembled.model(), prompt, completion, routing));
     }
 
     /** Per-model cost for the streaming settlement: DELEGATED, never a second implementation.
@@ -1064,8 +1083,9 @@ public class ChatCompletionsController {
                 : requestAdmission.costOf(response.model(), response.usage());
     }
 
-    private BigDecimal costOf(String model, long promptTokens, long completionTokens) {
-        return requestAdmission.costOf(model, promptTokens, completionTokens);
+    private BigDecimal costOf(String model, long promptTokens, long completionTokens, RoutingOutcome.Capture routing) {
+        return requestAdmission.costOf(routing.pricingSnapshot(), model,
+                new dev.pointsman.gateway.api.dto.Usage((int) promptTokens, (int) completionTokens, (int) (promptTokens + completionTokens)));
     }
 
 
@@ -1209,7 +1229,9 @@ public class ChatCompletionsController {
                         request.model());
 
         Disposable subscription = streamFlux
+                .doOnNext(accumulator::add)
                 .doFinally(signalType -> {
+                    try {
                     // Fires exactly once on ON_COMPLETE (clean), ON_ERROR (provider), or CANCEL. A client
                     // socket abort → emitter terminal callback → subscription.dispose() → CANCEL propagates
                     // HERE, so the concurrency slot is released by the PRIMARY path, not the eviction backstop.
@@ -1243,13 +1265,15 @@ public class ChatCompletionsController {
                     boolean unsettled = assembled == null
                             && signalType != reactor.core.publisher.SignalType.ON_COMPLETE
                             && routing.didStartProviderStream();
-                    long unsettledPrompt = unsettled ? tokenEstimator.promptEstimate(request) : 0L;
+                    long unsettledPrompt = unsettled ? admittedPrompt(request, routing) : 0L;
                     if (unsettled) {
-                        BigDecimal estimatedCost = costOf(request.model(), unsettledPrompt, 0L);
+                        String attemptedModel = routing.startedStreamModel() != null
+                                ? routing.startedStreamModel() : request.model();
+                        BigDecimal estimatedCost = costOf(attemptedModel, unsettledPrompt, 0L, routing);
                         ruleCount.reconcile(unsettledPrompt, estimatedCost);
-                        usageRecorder.recordUnsettled(bundle, request.model(), (int) unsettledPrompt,
+                        usageRecorder.recordUnsettled(bundle, attemptedModel, (int) unsettledPrompt,
                                 estimatedCost, System.currentTimeMillis() - receiptMs, streamTraceId,
-                                routing.servedProviderCredential());
+                                routing.servedProviderCredential(), routing.physicalAttemptId());
                         log.warn("[stream] settlement unavailable for a served request ({}): the "
                                 + "provider was generating and no usage arrived, so the prompt "
                                 + "estimate stands charged rather than refunded", signalType);
@@ -1265,9 +1289,9 @@ public class ChatCompletionsController {
                     // the ledger settle on; with nothing assembled, the local tally (chars/4) of a
                     // truncated stream still charges — never free.
                     if (result != null) {
-                        budgetGate.reconcileServing(result.promptTokens(), result.completionTokens());
+                        budgetGate.reconcileServing(result.promptTokens(), result.completionTokens(), result.cost());
                     } else {
-                        budgetGate.reconcileServing(tokenEstimator.promptEstimate(request),
+                        budgetGate.reconcileServing(admittedPrompt(request, routing),
                                 accumulator.estimatedCompletionTokens());
                     }
                     if (result != null) {
@@ -1284,7 +1308,11 @@ public class ChatCompletionsController {
                     // ceilings and the rate-limit-aware strategy's headroom correction both read
                     // this, so a half-blind tally made both wrong in the same direction.
                     recordOutboundForStream(routing, assembled, request, accumulator, unsettledPrompt);
-                    
+                    if (result == null && !unsettled && routing.didStartProviderStream())
+                        usageRecorder.markUnobservedAttempt(routing.physicalAttemptId());
+                    } finally {
+                        if (slot != null) slot.release();
+                    }
                 })
                 .subscribe(
                         chunk -> {
@@ -1316,7 +1344,6 @@ public class ChatCompletionsController {
                                             .record(ttftMs, java.util.concurrent.TimeUnit.MILLISECONDS);
                                 }
                                 chunkCount.incrementAndGet();
-                                accumulator.add(chunk);   // the tee: accounting always, cache when enabled
                                 emitter.send(SseEmitter.event()
                                         .data(objectMapper.writeValueAsString(chunk)));
                             } catch (JsonProcessingException e) {
@@ -1340,6 +1367,13 @@ public class ChatCompletionsController {
                                     reportFailureReward(routing.get());
                                 }
                                 auditLogger.logError(request, "unknown", ex.getMessage());
+                                // Before any emitted chunk the transport status is still ours to set.
+                                // After commitment, the established SSE error event remains the only channel.
+                                if (!firstChunk.get() && !servletResponse.isCommitted()) {
+                                    var typed = ex instanceof dev.pointsman.gateway.exception.GatewayException ge
+                                            ? ge : exceptionMapper.map("gateway", request.model(), ex);
+                                    servletResponse.setStatus(typed.getHttpStatus());
+                                }
                                 sendInBandErrorAndComplete(emitter, request, ex);
                             } finally {
                                 MDC.clear();
