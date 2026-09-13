@@ -26,14 +26,17 @@ A passing soak requires nonempty successful observed traffic, no failed/refused 
 no unfinished HTTP work and matching accounting. Empty or partially failed workloads cannot
 pass merely because their successful subset balances. The provider-churn soak shares these accounting and traffic gates. These gates cover observed attempts;
 the overhead scenario additionally tracks the population of scheduled offers.
+The churn rebuild probe alternates between both gateway instances and requests `no-cache`,
+so its provider marker proves a rebuilt client served rather than a response-cache replay.
 
 ## What scenario 1 measures and asserts
 
 - **Latency** p50/p99/p99.9 from an **open-loop** fixed-arrival-rate generator (ticks fire on
   schedule regardless of backlog - no coordinated omission), warmup discarded, HdrHistogram.
-- **Heap verdict = the post-GC floor**, not the raw slope: `jcmd GC.run` at warmup end and soak
-  end; a rising settled trough is a leak, a rising sawtooth over a flat trough is just allocation
-  churn. The raw prometheus series (heap/GC/Hikari, 15 s cadence) lands in `out/prom-series.csv`.
+- **Heap observation:** `jcmd GC.run` at warmup end and soak end records the settled floor.
+  A sustained rise warrants investigation; a flat floor alone does not prove the absence of
+  leaks, especially in native memory. Heap values are recorded for inspection, not used as an
+  automatic pass gate. The raw series (heap/GC/Hikari, 15 s cadence) lands in `out/prom-series.csv`.
 - **Counter exactness, drained first**: the usage ledger write is async and TPM/budget reconcile is
   post-response, so the harness stops load, polls `usage_events` until the count is stable for 10 s
   (timeout 120 s -> loud FAIL - non-convergence would be a real dropped-write bug), then asserts
@@ -298,3 +301,8 @@ latency recording is synchronized, and unfinished work refuses the verdict.
 `BP_MAX_SHED_P99_MS` (default **100 ms**, finite and positive) is the explicit acceptance limit
 for refusal p99; it is a benchmark threshold, not a gateway timeout. Heap growth <15 MiB and
 admitted p99 <= baseline p99 ×3 +1000 ms remain the other bounded-workload criteria.
+
+Session rows record their own nonempty-workload, 99% completed-turn and 1% non-200 gates;
+they do not inherit the overhead scenario's 99.9% success or cache-composition thresholds.
+Linux host labels distinguish the presence of a container marker without asserting bare metal;
+record VM type separately in the run manifest.

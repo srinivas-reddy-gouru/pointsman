@@ -211,21 +211,27 @@ public final class Phase2ChurnScenario {
     /** Fires one dyn-load request and returns whether the response carried the row-provider marker. */
     static boolean probeDynCarriesMarker(long n) {
         try {
-            HttpResponse<String> res = HTTP.send(HttpRequest.newBuilder(
-                            URI.create(GATEWAY_A + "/v1/chat/completions"))
-                    .timeout(Duration.ofSeconds(30))
-                    .header("Content-Type", "application/json")
-                    .header("Authorization", "Bearer " + SoakScenario.apiKey)
-                    .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of(
-                            "model", "dyn-load",
-                            "messages", List.of(Map.of("role", "user", "content",
-                                    SoakScenario.randomPrompt(n)))))))
-                    .build(), HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> res = HTTP.send(rebuildProbeRequest(n), HttpResponse.BodyHandlers.ofString());
             return res.statusCode() == 200 && res.body().contains(DYN_MARKER);
         } catch (Exception e) {
             log("end-probe request failed: " + e);
             return false;
         }
+    }
+
+    /** A rebuilt client must serve on EACH instance, without a response-cache hit hiding it. */
+    static HttpRequest rebuildProbeRequest(long n) throws IOException {
+        return HttpRequest.newBuilder(
+                            URI.create((n % 2 == 0 ? GATEWAY_A : GATEWAY_B) + "/v1/chat/completions"))
+                    .timeout(Duration.ofSeconds(30))
+                    .header("Content-Type", "application/json")
+                    .header("X-Cache-Control", "no-cache")
+                    .header("Authorization", "Bearer " + SoakScenario.apiKey)
+                    .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of(
+                            "model", "dyn-load",
+                            "messages", List.of(Map.of("role", "user", "content",
+                                    SoakScenario.randomPrompt(n)))))))
+                    .build();
     }
 
     // ── setup: the dyn-stub provider ROW + its model, exactly as an operator would ──

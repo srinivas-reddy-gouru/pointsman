@@ -78,8 +78,18 @@ class CacheL2ArmorTest {
 
         for (int i = 0; i < 40; i++) {
             // Every failure fails open to a miss; after the window fills, the breaker OPENS.
-            assertThat(svc.lookup(req("prompt variant " + i), "_anon",
-                    CacheService.CacheControl.DEFAULT).hit()).isFalse();
+            int before = l2Calls.get();
+            CacheResult result = svc.lookup(req("prompt variant " + i), "_anon",
+                    CacheService.CacheControl.DEFAULT);
+            assertThat(result.hit()).isFalse();
+            // A breaker skip must not claim that embedding/index lookup happened. The load
+            // harness uses this header to prove that its MISS arm actually exercises L2.
+            if (l2Calls.get() == before) {
+                assertThat(result.semantic()).isEqualTo(CacheResult.SemanticOutcome.SKIPPED_CIRCUIT_OPEN);
+                assertThat(result.semantic().token()).isEqualTo("skipped-circuit-open");
+            } else {
+                assertThat(result.semantic()).isEqualTo(CacheResult.SemanticOutcome.ERROR);
+            }
         }
 
         int reached = l2Calls.get();

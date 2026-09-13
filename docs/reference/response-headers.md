@@ -25,7 +25,8 @@ from a running gateway.
   meaningful embedding, `skipped-temperature` when the request is sampled (an explicit
   temperature above zero, or no temperature at all, under the default `exact-only` mode),
   `skipped-tools`, `skipped-window`, `skipped-mutable-image` (an image by remote URL is never
-  cached), `replay-refused` (an entry existed but its served model is outside your key's allow
+  cached), `skipped-circuit-open` when the L2 circuit breaker refused the operation (no embedding
+  or index lookup happened), `replay-refused` (an entry existed but its served model is outside your key's allow
   set: served as a miss and routed), `bypassed`, `disabled`, `unready`, `error`.
 
 ## The ones that appear only when something happened

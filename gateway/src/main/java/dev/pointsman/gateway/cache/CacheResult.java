@@ -42,6 +42,8 @@ public record CacheResult(
     public enum SemanticOutcome {
         /** L2 was consulted: the input was embedded and the index queried. */
         CONSULTED("consulted"),
+        /** The L2 breaker refused the operation; no embedding/index lookup was attempted. */
+        SKIPPED_CIRCUIT_OPEN("skipped-circuit-open"),
         /** Input exceeds the embedder's window - matching would use a fragment. */
         SKIPPED_WINDOW("skipped-window"),
         /** Tool requests never touch the semantic tier (T-2). */

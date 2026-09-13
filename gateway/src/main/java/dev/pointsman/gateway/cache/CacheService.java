@@ -165,10 +165,12 @@ public class CacheService {
      * caller's fail-open catch. The op itself is already bounded by the connection's command
      * timeout, so "slow" converts to "failed" at the budget and never parks a thread.
      */
-    private <T> T l2Guarded(String op, java.util.function.Supplier<T> call, T fallback) {
+    private record L2OperationResult<T>(boolean attempted, T value) { }
+
+    private <T> L2OperationResult<T> l2Guarded(String op, java.util.function.Supplier<T> call, T fallback) {
         if (!l2Breaker.tryAcquirePermission()) {
             metrics.counter("gateway.cache.l2.skipped", "op", op).increment();
-            return fallback;
+            return new L2OperationResult<>(false, fallback);
         }
         long start = System.nanoTime();
         try {
@@ -177,7 +179,7 @@ public class CacheService {
             l2Breaker.onSuccess(elapsed, java.util.concurrent.TimeUnit.NANOSECONDS);
             metrics.timer("gateway.cache.l2.op", "op", op)
                     .record(elapsed, java.util.concurrent.TimeUnit.NANOSECONDS);
-            return result;
+            return new L2OperationResult<>(true, result);
         } catch (RuntimeException e) {
             long elapsed = System.nanoTime() - start;
             l2Breaker.onError(elapsed, java.util.concurrent.TimeUnit.NANOSECONDS, e);
@@ -270,10 +272,15 @@ public class CacheService {
             List<ContentPart> queryParts = ctx.embedParts();
             CacheResult.SemanticOutcome semantic = semanticEligibility(request, queryParts, mode);
             if (semantic == CacheResult.SemanticOutcome.CONSULTED) {
-                Optional<CacheResult> l2Hit = l2Guarded("lookup",
+                L2OperationResult<Optional<CacheResult>> lookup = l2Guarded("lookup",
                         () -> l2.lookup(queryParts, tenantId, contractScope(request, ctx.scopeKey()),
                                 props.l2TtlFor(modelKey(request))),
                         Optional.empty());
+                if (!lookup.attempted()) {
+                    metrics.counter("gateway.cache.misses").increment();
+                    return CacheResult.miss(CacheResult.SemanticOutcome.SKIPPED_CIRCUIT_OPEN);
+                }
+                Optional<CacheResult> l2Hit = lookup.value();
                 if (l2Hit.isPresent() && servableForMaxTokens(l2Hit.get().response(), request.maxTokens())) {
                     CacheResult r = l2Hit.get();
                     metrics.counter("gateway.cache.hits", "source", "HIT-L2").increment();

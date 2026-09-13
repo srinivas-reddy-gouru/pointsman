@@ -125,4 +125,37 @@ class OverheadGatesTest {
         assertThat(OverheadScenario.composition(mixed)).isEqualTo("HIT-L2=3 MISS=15000");
         assertThat(OverheadScenario.composition(null)).isEmpty();
     }
+
+    private static SessionOverheadScenario.SessionLeg sessionLeg(long turns, long nonOk) {
+        return new SessionOverheadScenario.SessionLeg("session", samples(1), new AtomicLong(turns),
+                new AtomicLong(nonOk), new AtomicLong(), Map.of());
+    }
+
+    @Test
+    void anEmptySessionWorkloadCannotPass() {
+        assertThat(SessionOverheadScenario.sane(sessionLeg(0, 0), 0)).isFalse();
+    }
+
+    @Test
+    void theSessionSuccessThresholdDoesNotRoundDown() {
+        assertThat(SessionOverheadScenario.sane(sessionLeg(1062, 0), 1073)).isFalse();
+        assertThat(SessionOverheadScenario.sane(sessionLeg(1063, 0), 1073)).isTrue();
+    }
+
+    @Test
+    void sessionErrorsAreBoundedByOnePercentOfTheExpectedPopulation() {
+        assertThat(SessionOverheadScenario.sane(sessionLeg(1073, 10), 1073)).isTrue();
+        assertThat(SessionOverheadScenario.sane(sessionLeg(1073, 11), 1073)).isFalse();
+    }
+
+    @Test
+    void theChurnRebuildProbeVisitsBothInstancesAndCannotReplayACachedMarker() throws Exception {
+        var first = Phase2ChurnScenario.rebuildProbeRequest(9_000_000L);
+        var second = Phase2ChurnScenario.rebuildProbeRequest(9_000_001L);
+        assertThat(first.uri().toString()).isEqualTo(SoakScenario.GATEWAY_A + "/v1/chat/completions");
+        assertThat(second.uri().toString()).isEqualTo(SoakScenario.GATEWAY_B + "/v1/chat/completions");
+        assertThat(first.headers().firstValue("X-Cache-Control")).contains("no-cache");
+        assertThat(second.headers().firstValue("X-Cache-Control")).contains("no-cache");
+    }
+
 }
