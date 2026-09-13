@@ -115,8 +115,12 @@ needs work. A 512-MiB heap was not a 512-MiB process: peak RSS in the 50-RPS arm
 
 ## Launch scope
 
-Pointsman is ready to evaluate as a pre-1.0 Chat Completions gateway. The current
-evidence does **not** support an unqualified production-grade claim.
+Pointsman's initial release focuses on Chat Completions, with adaptive routing,
+access controls, budgets, caching and observability. Start with the
+[quickstart](docs/tutorial/README.md) and
+[supported-provider matrix](docs/reference/compatibility.md). Production adoption
+should begin with a staged rollout; the [launch report](docs/launch-status.md)
+documents tested workloads and outstanding validation.
 
 - Chat Completions, model listing and feedback are the launch API surface. There is
   no Responses API, embeddings API, audio API, batch API or MCP gateway.
@@ -126,8 +130,9 @@ evidence does **not** support an unqualified production-grade claim.
   see the [compatibility table](docs/reference/compatibility.md).
 - The semantic Redis cache does not support Redis Cluster. Other Redis-backed
   controls have separate cluster support and tests.
-- Real-provider streaming, recovery drills, longer soaks and representative client
-  workloads still need deployment evidence beyond the stub measurements.
+- [Live-provider validation](docs/benchmarks-data/2026-09-13-live/README.md) covers
+  JSON/SSE, multilingual conversations, tools and selected long contexts. Recovery
+  drills, longer soaks and broader client workloads remain rollout requirements.
 
 [Launch status](docs/launch-status.md) · [Known issues](docs/known-issues.md) ·
 [Deployment guide](docs/how-to/deploy.md) · [Security posture](docs/security.md)
