@@ -228,6 +228,9 @@ public final class OverheadScenario {
         try {
             return JSON.writeValueAsString(Map.of(
                     "model", model,
+                    // The semantic-cache arm requires an explicitly deterministic request.
+                    // An omitted temperature preserves provider sampling and skips L2 by default.
+                    "temperature", 0.0,
                     "messages", List.of(Map.of("role", "user", "content", prompt))));
         } catch (IOException impossible) { throw new RuntimeException(impossible); }
     }
@@ -651,6 +654,7 @@ public final class OverheadScenario {
                 + ", cache=" + env("CACHE_ENABLED", "true")
                 + ", otel=" + env("OTEL_ENABLED", "true")
                 + ", embedder=" + env("CACHE_EMBEDDER", "hashing")
+                + ", request_temperature=0.0"
                 // The gate thresholds in force, so a row marked PASS under a relaxed gate is
                 // distinguishable from an honest one: a configured gate belongs on the record.
                 + ", gates=2xx>=" + OK_PER_MILLE + "/1000 miss>=" + MISS_PER_CENT + "% bypass>="

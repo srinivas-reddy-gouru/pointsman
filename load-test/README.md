@@ -52,6 +52,12 @@ the hit leg. The per-leg population by outcome and the header composition are CS
 `latency_basis` says the percentiles cover completed responses only (timeouts are censored). The
 gates are unit-tested: `mvn -q test` in this directory.
 
+Overhead and session requests explicitly send `temperature: 0` on both direct and gateway
+legs. An omitted temperature preserves provider sampling and is not eligible for semantic
+caching under the default policy; it would not measure the advertised full cache path.
+The overhead flag line records the temperature. This also applies to the footprint scenario,
+which reuses the overhead request builder.
+
 ```bash
 RPS=50 WARMUP_SEC=60 MEASURE_MIN=5 JAVA_HOME=$(/usr/libexec/java_home -v 21) \
   mvn -q compile exec:java -Dexec.mainClass=dev.pointsman.loadtest.OverheadScenario

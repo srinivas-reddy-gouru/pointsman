@@ -154,7 +154,8 @@ public final class SessionOverheadScenario {
         }
         try {
             return b.POST(HttpRequest.BodyPublishers.ofString(SoakScenario.JSON.writeValueAsString(
-                    Map.of("model", MODEL, "messages", List.copyOf(transcript))))).build();
+                    Map.of("model", MODEL, "temperature", 0.0,
+                            "messages", List.copyOf(transcript))))).build();
         } catch (Exception impossible) {
             throw new RuntimeException(impossible);
         }
