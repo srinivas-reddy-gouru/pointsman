@@ -1,3 +1,4 @@
+import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, Check, CircleSlash, Info, Lock } from "lucide-react";
@@ -37,6 +38,9 @@ export default function GuardrailHealth() {
     placeholderData: keepPreviousData,
   });
   const data = q.data;
+
+  if (q.isError) return <QueryProblem title="Could not load guardrailhealth" onRetry={() => void q.refetch()} />;
+  if (q.isLoading) return <QueryLoading label="Loading guardrailhealth..." />;
 
   return (
     <div className="mx-auto max-w-[860px]">

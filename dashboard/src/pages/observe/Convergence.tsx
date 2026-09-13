@@ -1,3 +1,4 @@
+import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
@@ -56,6 +57,9 @@ export default function Convergence() {
   const data = q.data;
   const workloads = useMemo(() => groupWorkloads(data?.items ?? []), [data]);
   const empty = !q.isLoading && (data?.items.length ?? 0) === 0;
+
+  if (q.isError) return <QueryProblem title="Could not load convergence" onRetry={() => void q.refetch()} />;
+  if (q.isLoading) return <QueryLoading label="Loading convergence..." />;
 
   return (
     <div className="mx-auto max-w-[860px]">

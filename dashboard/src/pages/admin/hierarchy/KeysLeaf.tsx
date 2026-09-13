@@ -1,3 +1,4 @@
+import { QueryProblem } from "@/components/observe/QueryStatus";
 import { useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -153,6 +154,8 @@ export default function KeysLeaf() {
       </div>
     );
   }
+
+  if (q.isError) return <QueryProblem title="Could not load keys" onRetry={() => void q.refetch()} />;
 
   return (
     <div className="mx-auto max-w-[1180px]">

@@ -1,3 +1,4 @@
+import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock } from "lucide-react";
@@ -57,7 +58,8 @@ function RetentionPage({ orgId }: { orgId: string }) {
     onError: (e) => setServerError(e instanceof ApiError ? e.message : String(e)),
   });
 
-  if (q.isLoading || !q.data) return <div className="h-40" aria-busy="true" />;
+  if (q.isError) return <QueryProblem title="Could not load retention" onRetry={() => void q.refetch()} />;
+  if (q.isLoading || !q.data) return <QueryLoading label="Loading retention..." />;
   const r: RetentionEffective = q.data;
   const shown = input ?? String(r.days);
 

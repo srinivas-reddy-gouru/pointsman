@@ -1,3 +1,4 @@
+import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useId, useMemo, useState } from "react";
 import { usePersistedState, ORG_KEY, WINDOW_KEY } from "@/lib/usePersistedState";
 import { useQuery } from "@tanstack/react-query";
@@ -40,7 +41,7 @@ const BLUE = "var(--color-primary)";
 const BLUE_DEEP = "var(--color-primary-deep)";
 const BLUE_SOFT = "var(--color-blue-soft)";
 const INK_SOFT = "#5a5e6e";
-const INK_FAINT = "#8f93a3";
+const INK_FAINT = "var(--color-ink-faint)";
 const HAIRLINE = "#e9ebf0";
 const DANGER = "var(--color-danger)";
 const OK = "var(--color-ok)";
@@ -66,7 +67,7 @@ export default function Analytics() {
           <h1 className="text-2xl font-semibold tracking-tight text-ink">Analytics</h1>
           <p className="mt-1 text-sm text-ink-soft">Your organization's traffic, from the usage ledger - no external backend required.</p>
         </div>
-        <div className="flex items-end gap-3">
+        <div className="flex flex-wrap items-end gap-3">
           {me?.orgId == null && (orgList.data?.length ?? 0) > 1 && (
             <div className="w-48">
               <Label htmlFor="an-org" className="sr-only">Organization</Label>
@@ -103,7 +104,9 @@ export default function Analytics() {
         ))}
       </div>
 
-      {!orgId ? <div className="h-40" aria-busy="true" /> : (
+      {orgList.isError && <QueryProblem title="Could not load organizations" onRetry={() => void orgList.refetch()} />}
+      {!orgId ? (orgList.isLoading ? <QueryLoading label="Loading organizations..." /> : !orgList.isError &&
+        <p role="status" className="mt-6 text-sm text-ink-soft">No organization is available yet. Set up an organization to view its traffic.</p>) : (
         <div key={tab} className="animate-page-in mt-6">
           {tab === "overview" && <OverviewTab orgId={orgId} window={window} />}
           {tab === "models" && <ModelsTab orgId={orgId} window={window} />}
@@ -222,7 +225,7 @@ function KpiCard({ label, value, unit, title, chip, sparkValues, sparkStroke, sp
 }) {
   return (
     <div className={cn(
-      "flex flex-col rounded-(--radius-card) border border-hairline bg-ground px-5 pb-3.5 pt-[18px] shadow-(--shadow-card)",
+      "max-sm:col-span-4 flex min-w-0 flex-col rounded-(--radius-card) border border-hairline bg-ground px-5 pb-3.5 pt-[18px] shadow-(--shadow-card)",
       span ?? cn("col-span-2 lg:col-span-4", hero ? "xl:col-span-4" : "xl:col-span-2"))}>
       <div className="text-[10.5px] font-semibold uppercase tracking-[0.09em] text-ink-faint">{label}</div>
       <div className="mb-1.5 mt-[7px]">
@@ -262,7 +265,8 @@ function OverviewTab({ orgId, window }: { orgId: string; window: AnalyticsWindow
     queryKey: ["an-groupby", orgId, window, "model"],
     queryFn: () => analytics.groupBy(orgId, window, "model"),
   });
-  if (q.isLoading || !q.data) return <div className="h-40" aria-busy="true" />;
+  if (q.isError) return <QueryProblem title="Could not load analytics" onRetry={() => void q.refetch()} />;
+  if (q.isLoading || !q.data) return <QueryLoading label="Loading analytics..." />;
   const d = q.data;
   if (d.totals.requests === 0) return <Empty text="No traffic in this window - send a request via Connect -> API keys, or widen the window." />;
 
@@ -617,7 +621,8 @@ function GroupByTable({ orgId, window, fixedDimension }: {
     return m;
   }, [modelList.data]);
 
-  if (q.isLoading || !q.data) return <div className="h-24" aria-busy="true" />;
+  if (q.isError) return <QueryProblem title="Could not load analytics" onRetry={() => void q.refetch()} />;
+  if (q.isLoading || !q.data) return <QueryLoading label="Loading analytics..." />;
   const totalSpend = q.data.reduce((a, r) => a + Number(r.cost), 0);
 
   return (
@@ -695,7 +700,8 @@ function ModelsTab({ orgId, window }: { orgId: string; window: AnalyticsWindow }
     queryKey: ["an-groupby", orgId, window, "model"],
     queryFn: () => analytics.groupBy(orgId, window, "model"),
   });
-  if (q.isLoading || !q.data) return <div className="h-24" aria-busy="true" />;
+  if (q.isError) return <QueryProblem title="Could not load analytics" onRetry={() => void q.refetch()} />;
+  if (q.isLoading || !q.data) return <QueryLoading label="Loading analytics..." />;
   if (q.data.length === 0) return <Empty text="No traffic in this window." />;
   const totalSpend = q.data.reduce((a, r) => a + Number(r.cost), 0);
 
@@ -720,7 +726,8 @@ function CacheTab({ orgId, window }: { orgId: string; window: AnalyticsWindow })
     queryKey: ["an-cache", orgId, window],
     queryFn: () => analytics.cache(orgId, window),
   });
-  if (q.isLoading || !q.data) return <div className="h-40" aria-busy="true" />;
+  if (q.isError) return <QueryProblem title="Could not load analytics" onRetry={() => void q.refetch()} />;
+  if (q.isLoading || !q.data) return <QueryLoading label="Loading analytics..." />;
   const d = q.data;
   if (d.hits + d.misses === 0) return <Empty text="No cache activity in this window - the semantic cache may not be enabled, or there was no traffic." />;
 
@@ -795,7 +802,8 @@ function ErrorsTab({ orgId, window }: { orgId: string; window: AnalyticsWindow }
     queryKey: ["an-errors", orgId, window],
     queryFn: () => analytics.errors(orgId, window),
   });
-  if (q.isLoading || !q.data) return <div className="h-40" aria-busy="true" />;
+  if (q.isError) return <QueryProblem title="Could not load analytics" onRetry={() => void q.refetch()} />;
+  if (q.isLoading || !q.data) return <QueryLoading label="Loading analytics..." />;
   const d = q.data;
   const totalFailures = d.by_type.reduce((a, b) => a + b.count, 0);
   if (totalFailures === 0) return <Empty text="No failures in this window - that's the good kind of empty. Pre-auth failures (bad keys) live in metrics and logs." />;

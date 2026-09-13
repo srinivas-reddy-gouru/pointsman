@@ -37,7 +37,7 @@
   /* ── ink ── */
   --color-ink: #0a0a0a;             /* near-black, never pure */
   --color-ink-soft: #5a5e6e;        /* secondary text */
-  --color-ink-faint: #8f93a3;       /* placeholders, captions */
+  --color-ink-faint: #686d7d;       /* secondary captions: readable on white and surface */
 
   /* ── THE blue (the only color with a job) ──
      #3565f0: the ~#3B6EF6 family, tuned one notch deeper so white button
@@ -50,9 +50,9 @@
   --color-blue-soft: #a9c3fb;       /* the OUT half of stacked token bars — data only */
 
   /* ── status (working-page semantics; used sparingly) ── */
-  --color-ok: #17b389;
-  --color-warn: #e8a13c;
-  --color-danger: #e5484d;
+  --color-ok: #08785b;
+  --color-warn: #925a0a;
+  --color-danger: #c32c38;
 
   /* ── type ── */
   --font-sans: "Geist Sans", "Inter", system-ui, sans-serif;
@@ -102,11 +102,10 @@
 
   @keyframes overlay-in  { from { opacity: 0; } to { opacity: 1; } }
   @keyframes overlay-out { from { opacity: 1; } to { opacity: 0; } }
-  /* pop carries the dialog's own centering translate: transform is ONE
-     property, so a bare scale() keyframe would yank a centered dialog to the
-     corner mid-animation. Pop is the centered-dialog entrance, by contract. */
-  @keyframes pop-in  { from { opacity: 0; transform: translate(-50%, -50%) scale(0.97); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
-  @keyframes pop-out { from { opacity: 1; transform: translate(-50%, -50%) scale(1); } to { opacity: 0; transform: translate(-50%, -50%) scale(0.97); } }
+  /* Tailwind v4 centers the dialog with the independent CSS translate property.
+     Animate scale only: a second translation here moves it off center on entry/exit. */
+  @keyframes pop-in  { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: scale(1); } }
+  @keyframes pop-out { from { opacity: 1; transform: scale(1); } to { opacity: 0; transform: scale(0.97); } }
   @keyframes drop-in  { from { opacity: 0; transform: translateY(-4px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
   @keyframes drop-out { from { opacity: 1; transform: translateY(0) scale(1); } to { opacity: 0; transform: translateY(-4px) scale(0.98); } }
   @keyframes rise-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }

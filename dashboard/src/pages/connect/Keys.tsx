@@ -1,3 +1,4 @@
+import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useMemo, useState } from "react";
 import { usePersistedState, ORG_KEY } from "@/lib/usePersistedState";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -64,7 +65,8 @@ export default function Keys() {
       </div>
     );
   }
-  if (!orgId) return <div className="h-40" aria-busy="true" />;
+  if (orgList.isError && !orgId) return <QueryProblem title="Could not load organizations" onRetry={() => void orgList.refetch()} />;
+  if (!orgId) return <QueryLoading label="Loading organizations..." />;
 
   // ── the reveal moment (create or rotate just returned a raw key) ──
   if (issued) {
@@ -104,6 +106,9 @@ export default function Keys() {
   // The debt, countable (V34): unclassified keys predate the personal/service distinction and
   // stay unprotected until classified - the count-that-filters keeps that visible.
   const unclassifiedCount = all.filter((k) => k.kind === "UNCLASSIFIED").length;
+  if (list.isError) return <QueryProblem title="Could not load API keys" onRetry={() => void list.refetch()} />;
+  if (list.isLoading) return <QueryLoading label="Loading API keys..." />;
+
   const rows = onlyUnclassified ? all.filter((k) => k.kind === "UNCLASSIFIED") : all;
 
   return (

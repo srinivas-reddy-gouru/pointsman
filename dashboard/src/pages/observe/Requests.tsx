@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { QueryLoading, QueryProblem, RefreshControls } from "@/components/observe/QueryStatus";
+import { useMemo, useRef, useState } from "react";
 import { usePersistedState, ORG_KEY } from "@/lib/usePersistedState";
 import { useQuery } from "@tanstack/react-query";
 import { Info } from "lucide-react";
@@ -6,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { RegistryTable, Td, Th } from "@/components/registry/RegistryTable";
 import { useAuth } from "@/auth/AuthContext";
@@ -29,10 +30,12 @@ export default function Requests() {
   const [pickedOrg, setPickedOrg] = usePersistedState<string | null>(ORG_KEY, null);
   const orgId = me?.orgId ?? pickedOrg ?? (orgList.data && orgList.data[0]?.id) ?? null;
 
+  const [live, setLive] = useState(true);
   const [model, setModel] = useState("");
   const [cache, setCache] = useState<"any" | "hit" | "miss">("any");
   const [outcome, setOutcome] = useState<"any" | "success" | "failure">("any");
   const [page, setPage] = useState(0);
+  const detailTrigger = useRef<HTMLButtonElement | null>(null);
   const [detail, setDetail] = useState<LedgerRequest | null>(null);
 
   const filters = useMemo<RequestFilters>(() => ({
@@ -44,7 +47,9 @@ export default function Requests() {
   }), [model, cache, outcome, page]);
 
   const list = useQuery({
-    refetchInterval: 10_000,   // live like BeliefState - the observe cadence
+    refetchOnWindowFocus: live && page === 0 && !detail,
+    refetchOnReconnect: live && page === 0 && !detail,
+    refetchInterval: live && page === 0 && !detail ? 10_000 : false,   // live like BeliefState - the observe cadence
     queryKey: ["observe-requests", orgId, filters],
     queryFn: () => observe.requests(orgId!, filters),
     enabled: !!orgId,
@@ -52,10 +57,12 @@ export default function Requests() {
 
   const rows = list.data?.items ?? [];
   const totalPages = list.data?.total_pages ?? 0;
+  const hasFilters = model.trim() !== "" || cache !== "any" || outcome !== "any";
+  function clearFilters() { setModel(""); setCache("any"); setOutcome("any"); setPage(0); }
 
   return (
     <div>
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink">Requests</h1>
           <p className="mt-1 text-sm text-ink-soft">Every request, from the usage ledger - what ran, what it cost, what failed.</p>
@@ -73,6 +80,11 @@ export default function Requests() {
         )}
       </div>
 
+      <div className="mt-4">
+        <RefreshControls updatedAt={list.dataUpdatedAt} fetching={list.isFetching} live={live && page === 0 && !detail}
+          disabled={!orgId || page > 0 || !!detail} onLiveChange={setLive} onRefresh={() => void list.refetch()} />
+        {page > 0 && <p className="mt-1 text-xs text-ink-faint">Auto-refresh pauses while you browse older requests.</p>}
+      </div>
       {/* filters + the honest-absence note */}
       <div className="mt-5 flex flex-wrap items-end gap-3">
         <div className="space-y-1.5">
@@ -102,24 +114,32 @@ export default function Requests() {
             </SelectContent>
           </Select>
         </div>
+        {hasFilters && <Button variant="ghost" size="sm" onClick={clearFilters}>Clear filters</Button>}
         <p className="flex items-center gap-1.5 pb-2 text-xs text-ink-faint">
           <Info className="size-3.5 shrink-0" aria-hidden />
           Every request lands here, success or failure. Pre-auth failures (bad or missing keys) appear in metrics and logs.
         </p>
       </div>
 
-      {list.isSuccess && rows.length === 0 ? (
+      {orgList.isError && <QueryProblem title="Could not load organizations" onRetry={() => void orgList.refetch()} />}
+      {list.isError && <QueryProblem title="Could not refresh requests" stale={!!list.data} onRetry={() => void list.refetch()} />}
+      {!orgId ? (
+        orgList.isLoading ? <QueryLoading label="Loading organizations..." /> : !orgList.isError &&
+          <p role="status" className="mt-6 text-sm text-ink-soft">No organization is available. Ask your administrator to set up an organization before inspecting requests.</p>
+      ) : list.isLoading ? <QueryLoading label="Loading requests..." /> : !list.data ? null : rows.length === 0 ? (
         <div className="mt-6 rounded-(--radius-card) border border-hairline bg-surface/50 p-10 text-center text-sm text-ink-soft">
-          No served requests match - send one via Connect -&gt; API keys, or widen the filters.
+          <h2 className="font-medium text-ink">{hasFilters ? "No requests match your filters" : "No requests recorded yet"}</h2>
+          <p className="mt-2">{hasFilters ? "Try another model or clear the filters to see more requests." : "Send a Chat Completions request using a key for this organization. Its result will appear here."}</p>
+          {hasFilters && <Button className="mt-4" variant="outline" onClick={clearFilters}>Show all requests</Button>}
         </div>
       ) : (
         <RegistryTable className="mt-4" head={
-          <><Th>When</Th><Th>Status</Th><Th>Model</Th><Th className="text-right">Latency</Th><Th className="text-right">Tokens</Th><Th className="text-right">Cost</Th><Th>Cache</Th><Th>Trace</Th></>
+          <><Th>When</Th><Th>Status</Th><Th>Model</Th><Th className="text-right">Latency</Th><Th className="text-right">Tokens</Th><Th className="text-right">Cost</Th><Th>Cache</Th><Th>Trace</Th><Th><span className="sr-only">Details</span></Th></>
         }>
           {rows.map((r) => {
             const failed = (r.status ?? 200) >= 400;
             return (
-            <tr key={r.id} className="cursor-pointer hover:bg-surface/50" onClick={() => setDetail(r)}>
+            <tr key={r.id} className="cursor-pointer hover:bg-surface/50" onClick={(event) => { detailTrigger.current = event.currentTarget.querySelector("button"); setDetail(r); }}>
               <Td className="font-data text-ink-soft">{new Date(r.created_at).toLocaleString()}</Td>
               <Td>
                 {failed
@@ -132,6 +152,7 @@ export default function Requests() {
               <Td className="text-right font-data text-ink">{failed || r.cache_hit ? "-" : `$${Number(r.cost_usd).toFixed(6)}`}</Td>
               <Td>{failed ? <span className="text-ink-faint">-</span> : r.cache_hit ? <Badge variant="ok">hit</Badge> : <Badge variant="neutral">miss</Badge>}</Td>
               <Td className="font-data text-xs text-ink-faint">{r.trace_id ? r.trace_id.slice(0, 12) : "-"}</Td>
+              <Td><Button variant="ghost" size="sm" aria-label={`View request ${r.id}`} onClick={(event) => { event.stopPropagation(); detailTrigger.current = event.currentTarget; setDetail(r); }}>View</Button></Td>
             </tr>
             );
           })}
@@ -147,8 +168,8 @@ export default function Requests() {
       )}
 
       <Dialog open={!!detail} onOpenChange={(o) => { if (!o) setDetail(null); }}>
-        <DialogContent>
-          <DialogHeader><DialogTitle>Request detail</DialogTitle></DialogHeader>
+        <DialogContent onCloseAutoFocus={(event) => { event.preventDefault(); detailTrigger.current?.focus(); }}>
+          <DialogHeader><DialogTitle>Request detail</DialogTitle><DialogDescription>Recorded outcome, usage and trace information for this request.</DialogDescription></DialogHeader>
           {detail && <RequestDetail r={detail} />}
         </DialogContent>
       </Dialog>
@@ -187,7 +208,7 @@ function RequestDetail({ r }: { r: LedgerRequest }) {
           <div key={label} className="animate-drop-in flex items-baseline gap-3"
             style={{ animationDelay: `${i * 40}ms`, animationFillMode: "both" }}>
             <dt className="w-36 shrink-0 text-xs uppercase tracking-[0.05em] text-ink-faint">{label}</dt>
-            <dd className="min-w-0 text-sm text-ink">{value}</dd>
+            <dd className="min-w-0 break-all text-sm text-ink">{value}</dd>
           </div>
         ))}
       </dl>
@@ -197,7 +218,7 @@ function RequestDetail({ r }: { r: LedgerRequest }) {
         {r.trace_id ? (
           <>
             <div className="mb-1 font-data text-[11px] uppercase tracking-[0.05em] text-ink-faint">Trace</div>
-            <div className="font-data text-ink">{r.trace_id}</div>
+            <div className="break-all font-data text-ink">{r.trace_id}</div>
             <p className="mt-1 text-ink-soft">The routing narrative - resolution, rung path, attempts - lives in this request's trace.</p>
           </>
         ) : (

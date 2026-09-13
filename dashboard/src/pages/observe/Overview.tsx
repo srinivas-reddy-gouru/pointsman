@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { QueryLoading, QueryProblem, RefreshControls } from "@/components/observe/QueryStatus";
 import { useQuery } from "@tanstack/react-query";
 import { Area, AreaChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Telescope } from "lucide-react";
@@ -9,8 +11,7 @@ import { msParts } from "@/lib/format";
  * Observe → Overview (P4b): the operator's global-health instrument. ADMIN-only-global
  * (RULED — no metric carries a tenant label, by CardinalityGate design; a tenant's view is
  * the ledger-backed Requests page). Golden signals up top; the DIFFERENTIATOR ROW — cache
- * economics + the learning router — is the page's signature: the two numbers no other
- * gateway dashboard can show. Prometheus absent is a DESIGNED state, not an error.
+ * economics + the learning router — is the page's signature: the gateway-specific measurements. Prometheus absent is a DESIGNED state, not an error.
  *
  * Chart discipline: the one blue for the primary series, inks for context lines, aurora
  * NEVER as data colors (light, not data). Numbers in Geist Mono. Calm, precise, working.
@@ -18,16 +19,19 @@ import { msParts } from "@/lib/format";
 
 const BLUE = "var(--color-primary)";
 const INK_SOFT = "#5a5e6e";
-const INK_FAINT = "#8f93a3";
+const INK_FAINT = "var(--color-ink-faint)";
 const HAIRLINE = "#e9ebf0";
 const DANGER = "var(--color-danger)";
 
 export default function Overview() {
   const { me } = useAuth();
+  const [live, setLive] = useState(true);
   const overview = useQuery({
     queryKey: ["observe-overview"],
     queryFn: observeMetrics.overview,
-    refetchInterval: 10_000,   // the observe cadence, shared with the other seven observe pages
+    refetchOnWindowFocus: live,
+    refetchOnReconnect: live,
+    refetchInterval: live ? 10_000 : false,   // the observe cadence, shared with the other seven observe pages
     enabled: me?.role === "ADMIN",
   });
 
@@ -38,13 +42,21 @@ export default function Overview() {
         <p className="mt-1 text-sm text-ink-soft">Gateway health across all tenants - the operator's view, from Prometheus.</p>
       </div>
 
+      {me?.role === "ADMIN" && <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-xs text-ink-soft">All organizations{overview.data?.available ? ` | Last ${overview.data.window_minutes} minutes` : ""}</p>
+        <RefreshControls updatedAt={overview.dataUpdatedAt} fetching={overview.isFetching} live={live}
+          onLiveChange={setLive} onRefresh={() => void overview.refetch()} />
+      </div>}
+      {overview.isError && <QueryProblem title="Could not refresh gateway metrics" stale={!!overview.data}
+        onRetry={() => void overview.refetch()} />}
+
       {me?.role !== "ADMIN" ? (
         <NotConfigured title="Overview is the operator's view"
           body="Global metrics carry no per-tenant labels, so this page is admin-only. Your organization's requests live under Observe -> Requests." />
       ) : overview.isLoading ? (
-        <div className="mt-6 h-40" aria-busy="true" />
-      ) : !overview.data || !overview.data.available ? (
-        <NotConfigured title="Metrics backend not configured"
+        <QueryLoading label="Loading gateway metrics..." />
+      ) : overview.isError && !overview.data ? null : !overview.data || !overview.data.available ? (
+        <NotConfigured title="Metrics backend unavailable"
           body={`The gateway couldn't reach Prometheus${overview.data?.reason ? ` - ${overview.data.reason}` : ""}. Start the full docker compose (it includes Prometheus scraping the gateway), or point pointsman.observability.prometheus.url at your own Prometheus.`} />
       ) : (
         <Instrument data={overview.data} />
@@ -115,31 +127,31 @@ function Instrument({ data }: { data: OverviewData }) {
         </ChartCard>
       </div>
 
-      {/* THE SIGNATURE ROW — what no other gateway dashboard shows */}
+      {/* THE SIGNATURE ROW — cache estimates and observed learning activity */}
       <div data-testid="differentiator-row" className="grid gap-4 lg:grid-cols-2">
         <div className="animate-rise-in rounded-(--radius-card) border border-hairline bg-ground p-5 shadow-(--shadow-card)" style={{ animationDelay: "240ms" }}>
-          <div className="text-xs font-medium uppercase tracking-[0.06em] text-ink-faint">The cache pays for itself</div>
+          <div className="text-xs font-medium uppercase tracking-[0.06em] text-ink-faint">Cache savings estimate</div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="font-data text-3xl font-semibold text-ink">
-              ${(cache?.cost_saved_usd ?? 0).toFixed(4)}
+              {cache?.cost_saved_usd == null ? "Unavailable" : `$${cache.cost_saved_usd.toFixed(4)}`}
             </span>
-            <span className="text-sm text-ink-soft">provider spend avoided</span>
+            <span className="text-sm text-ink-soft">estimated provider spend avoided</span>
           </div>
           <p className="mt-2 font-data text-xs text-ink-faint">
-            {cache ? `${cache.hits} hits | ${cache.misses} misses` : "no cache traffic yet"}
+            {cache ? `${cache.hits} hits | ${cache.misses} misses` : "cache metrics unavailable"}
             {data.spend ? ` | $${data.spend.window_usd.toFixed(4)} spent last ${data.window_minutes}m` : ""}
           </p>
         </div>
         <div className="animate-rise-in rounded-(--radius-card) border border-hairline bg-ground p-5 shadow-(--shadow-card)" style={{ animationDelay: "280ms" }}>
-          <div className="text-xs font-medium uppercase tracking-[0.06em] text-ink-faint">The router is learning</div>
+          <div className="text-xs font-medium uppercase tracking-[0.06em] text-ink-faint">Learning activity</div>
           <div className="mt-2 flex items-baseline gap-2">
-            <span className="font-data text-3xl font-semibold text-ink">{data.bandit?.decisions ?? 0}</span>
+            <span className="font-data text-3xl font-semibold text-ink">{data.bandit?.decisions ?? "Unavailable"}</span>
             <span className="text-sm text-ink-soft">bandit decisions last {data.window_minutes}m</span>
           </div>
           <p className="mt-2 font-data text-xs text-ink-faint">
             {data.bandit
               ? `${data.bandit.rewards_delivered} rewards delivered${data.bandit.params_age_seconds != null ? ` | params ${Math.round(data.bandit.params_age_seconds)}s old` : ""}`
-              : "no learning traffic yet"}
+              : "learning metrics unavailable"}
           </p>
         </div>
       </div>

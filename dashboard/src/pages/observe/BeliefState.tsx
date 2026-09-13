@@ -1,3 +1,4 @@
+import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -41,6 +42,9 @@ export default function BeliefState() {
   });
 
   const s = q.data;
+
+  if (q.isError) return <QueryProblem title="Could not load beliefstate" onRetry={() => void q.refetch()} />;
+  if (q.isLoading) return <QueryLoading label="Loading beliefstate..." />;
 
   return (
     <div className="mx-auto max-w-[1080px]">

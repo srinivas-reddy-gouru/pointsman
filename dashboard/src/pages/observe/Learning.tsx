@@ -1,3 +1,4 @@
+import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, CircleDot, CircleSlash, Hourglass } from "lucide-react";
@@ -60,6 +61,9 @@ export default function Learning() {
     { key: "reward", label: "Reward", align: "right",
       render: (d) => <RewardCell reward={d.reward} settled={d.reward_at != null} /> },
   ];
+
+  if (q.isError) return <QueryProblem title="Could not load learning" onRetry={() => void q.refetch()} />;
+  if (q.isLoading) return <QueryLoading label="Loading learning..." />;
 
   return (
     <div className="mx-auto max-w-[1080px]">
