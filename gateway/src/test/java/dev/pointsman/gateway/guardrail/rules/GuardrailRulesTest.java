@@ -26,8 +26,11 @@ class GuardrailRulesTest {
         return new GuardrailContext(Stage.INPUT, req, null, "_anon");
     }
 
-    private static GuardrailContext output(Integer totalTokens) {
-        Usage usage = totalTokens == null ? null : new Usage(1, totalTokens, totalTokens);
+    private static GuardrailContext output(Integer completionTokens) {
+        return output(completionTokens == null ? null : new Usage(1, completionTokens, 1 + completionTokens));
+    }
+
+    private static GuardrailContext output(Usage usage) {
         ChatCompletionResponse resp = new ChatCompletionResponse("id", "chat.completion", 1L, "gpt-4o-mini",
                 List.of(new ChatChoice(0, new ChatMessage("assistant", "hi"), "stop")), usage);
         ChatCompletionRequest req = new ChatCompletionRequest("gpt-4o-mini", List.of(new ChatMessage("user", "x")), 256, null, false);
@@ -59,7 +62,20 @@ class GuardrailRulesTest {
         MaxResponseTokensRule rule = new MaxResponseTokensRule(true, "enforce", 100);
         assertThat(rule.inspect(output(200))).isInstanceOf(GuardrailDecision.Block.class);
         assertThat(rule.inspect(output(50))).isEqualTo(GuardrailDecision.ALLOW);
-        assertThat(rule.inspect(output(null))).isEqualTo(GuardrailDecision.ALLOW); // e.g. Ollama, no usage
+        assertThat(rule.inspect(output((Usage) null))).isEqualTo(GuardrailDecision.ALLOW); // e.g. Ollama, no usage
+    }
+
+    @Test
+    void responseLimitDoesNotChargeThePromptAgainstGeneratedTokens() {
+        MaxResponseTokensRule rule = new MaxResponseTokensRule(true, "enforce", 100);
+        // Live long-context regression: prompt + a one-token answer exceeded the
+        // default output rule, after the provider had already incurred the spend.
+        assertThat(rule.inspect(output(new Usage(46_952, 1, 46_953))))
+                .isEqualTo(GuardrailDecision.ALLOW);
+        assertThat(rule.inspect(output(new Usage(46_952, 100, 47_052))))
+                .isEqualTo(GuardrailDecision.ALLOW);
+        assertThat(rule.inspect(output(new Usage(46_952, 101, 47_053))))
+                .isInstanceOf(GuardrailDecision.Block.class);
     }
 
     // ── edge cases (null/empty content, role coverage, boundaries) ──────────────────
