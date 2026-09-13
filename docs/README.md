@@ -1,38 +1,54 @@
 # Pointsman documentation
 
-Four kinds of page, split by the question you arrived with:
+Start with the task you want to complete. These pages describe the current gateway;
+[design history and research](project/README.md) are kept separately.
 
-- **[Tutorial](tutorial/)** - "show me": a guided quarter hour from nothing to a routed
-  request, with what you should see at every step.
-- **[How-to guides](how-to/)** - "I know what I want": add a provider, give it a second key,
-  issue a key with a budget, split traffic, turn on outcome learning, write a guardrail, tune
-  the cache, diagnose a request. Every command in them was run against a live gateway.
-- **[Reference](reference/)** - "what is the setting and its default": the configuration
-  reference (generated from the file you actually edit, guarded by a test) and every response
-  header with the condition it appears under.
-- **[Explanation](explanation/)** - "how does it work, and why": how the router learns, how
-  the cache decides, the component diagram, and the properties the machinery keeps.
+## Evaluate
 
-The subject pages, each written for a user of the gateway:
-
-| Page | Read it when |
+| Question | Read |
 |---|---|
-| [auth-and-tenancy.md](auth-and-tenancy.md) | what a key is, which of the two tenancy models decides today, how they fit, and where each design lives |
-| [gateway-controls.md](gateway-controls.md) | putting a cap - money, tokens, requests - on real traffic |
-| [guardrails.md](guardrails.md) | deciding whether a rule is safe to turn on |
-| [routing-strategies.md](routing-strategies.md) | choosing a strategy for a model group |
-| [semantic-cache.md](semantic-cache.md) | deciding whether to trust cached answers |
-| [multi-instance.md](multi-instance.md) | before the second gateway instance, not after |
-| [security.md](security.md) | before you deploy, not after an incident |
-| [benchmarks.md](benchmarks.md) | wanting the overhead numbers and their conditions |
-| [known-issues.md](known-issues.md) | wondering what is broken right now |
-| [operating-notes.md](operating-notes.md) | before a version bump |
-| [CHANGELOG.md](CHANGELOG.md) | checking for caller-visible behaviour changes |
-| [ROADMAP.md](ROADMAP.md) | wondering what is coming for the part you care about, and what is deliberately not planned |
+| What is Pointsman? | [Product overview](../README.md) |
+| What is ready for the launch? | [Launch status and open work](launch-status.md) |
+| Will my client and provider work? | [API compatibility](reference/compatibility.md) |
+| What do the performance claims measure? | [Benchmarks and evidence](benchmarks.md) |
+| How is it built? | [C4 architecture](explanation/c4-model.md) and [module flows](explanation/modules/README.md) |
 
-[architecture.svg](architecture.svg) is the whole system in one look, derived from code, with
-its sources named inside the file.
+## Run and operate
 
-`project/` is the working record - design history, research, plans, process - kept because
-decisions age better with their reasoning attached. It is not user documentation, and pages
-above occasionally cite into it for the full reasoning behind a behaviour.
+1. [Quickstart](tutorial/README.md): boot the stack, create a key and send a completion.
+2. [Add a provider](how-to/add-a-provider-and-a-model.md) and [set budgets](how-to/issue-keys-and-set-budgets.md).
+3. [Deploy deliberately](how-to/deploy.md): credentials, persistence, resource sizing and rollout checks.
+4. [Diagnose a request](how-to/diagnose-a-request.md) and [operate multiple instances](multi-instance.md).
+5. [Upgrade safely](operating-notes.md), checking the [changelog](CHANGELOG.md) and [known issues](known-issues.md).
+
+[All task guides →](how-to/README.md)
+
+## Look up a detail
+
+- [Configuration and defaults](reference/configuration.md)
+- [Operational limits, units and saturation behavior](reference/operational-limits.md)
+- [Chat Completions compatibility](reference/compatibility.md)
+- [Response headers](reference/response-headers.md)
+- [Admin API](reference/admin-api.md)
+
+[Reference index →](reference/README.md)
+
+## Understand the system
+
+| Topic | Explanation |
+|---|---|
+| Routing | [Strategies](routing-strategies.md), [learning loop](explanation/how-the-router-learns.md), [bandit math](explanation/the-bandit.md) |
+| Caching | [Semantic cache, context isolation and tradeoffs](semantic-cache.md) |
+| Identity | [Auth and tenancy](auth-and-tenancy.md) |
+| Governance | [Limits and budgets](gateway-controls.md), [guardrails](guardrails.md) |
+| Operations | [Multi-instance behavior](multi-instance.md), [security](security.md) |
+
+[Explanation index →](explanation/README.md)
+
+## Contribute
+
+Read [CONTRIBUTING.md](../CONTRIBUTING.md) for setup and checks. The
+[roadmap](ROADMAP.md) describes future work; it is not a capability list.
+The [project record](project/README.md) holds proposals, historical benchmarks,
+research and maintainer process. Existing subject-page URLs are retained so links
+from issues and earlier discussions continue to work.

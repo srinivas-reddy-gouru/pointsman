@@ -1,5 +1,9 @@
 # Known Issues
 
+For the latest measured overload and native-resource gaps, start with
+[launch status](launch-status.md) and [the September benchmarks](benchmarks.md).
+The dated investigations below retain their own evidence and status.
+
 > Live issues that are understood but not closed. Each entry records what was **proven**, what was
 > **eliminated**, and what remains **unknown** — so the next person resumes from the evidence instead of
 > re-diagnosing from scratch. Status legend: **OPEN** (reproducible or recurring, unfixed) ·
@@ -135,6 +139,8 @@ falsified hypothesis and of the seam (which stays: it was justified as simplific
 own merits, not as a fix).
 
 ---
+
+<a id="ki-3"></a>
 
 ## KI-3 🟡 OPEN-UNREPRODUCED — reactor-netty test-client transport failures under full-estate load
 

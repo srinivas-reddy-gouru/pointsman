@@ -4,10 +4,11 @@
 out what you want, read an explanation page instead; if you know the name of the setting and want
 its default, that is [reference](../reference/).
 
-Every command in these guides was run against a live gateway while the guide was written. That is
-not a style choice - the first draft of the response-header reference was written from the code
-alone and was wrong twice, and running it is what found both.
+Begin with the [quickstart](../tutorial/README.md) for a running stack. Individual guides
+record their own examples and validation; a documentation refresh does not represent
+a new live-provider run.
 
+- [Prepare a deployment](deploy.md) - network boundaries, persistence, resource sizing and rollout validation.
 - [Add a provider and a model](add-a-provider-and-a-model.md) - any OpenAI-compatible vendor as
   a database row: create disabled, probe, enable, prove a request landed there.
 - [Add a second key to a provider, and rotate one](add-a-second-provider-key.md) - a sibling

@@ -4,8 +4,9 @@
 drifts, on its own, toward whichever one actually serves your traffic best - measured by
 latency, cost, and whatever your application reports back.
 
-Every command below was run against a live gateway while this page was written; the numbers
-shown are from that run.
+The response examples below were recorded in an earlier live run. The Compose
+invocation now follows the repository-root quickstart; this documentation refresh
+does not represent a new provider run.
 
 ## What you are turning on
 
@@ -32,6 +33,9 @@ and the policy service (the learner) running - the compose stack starts it as
 `policy-service`. Run the learner **single-worker** (`WEB_CONCURRENCY=1`): its posteriors live
 in process memory, and two workers would each hold half the truth.
 
+Run the Compose commands below from the repository root after the
+[quickstart](../tutorial/README.md).
+
 ## Define a bandit group
 
 Same mechanism as any [traffic split](split-traffic-between-models.md), different strategy:
@@ -42,7 +46,7 @@ SPRING_APPLICATION_JSON='{"pointsman":{"routing":{"groups":{
     {"provider":"openai","model":"gpt-4o-mini"},
     {"provider":"deepseek","model":"deepseek-chat"},
     {"provider":"anthropic","model":"claude-sonnet-4-5"}]}}}}}' \
-  docker compose up -d gateway
+  docker compose --env-file docker/.env -f docker/docker-compose.yml up -d gateway
 ```
 
 No weights - the whole point is that the gateway finds them. Candidates start as equals
