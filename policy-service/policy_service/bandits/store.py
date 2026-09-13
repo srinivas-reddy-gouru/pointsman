@@ -66,18 +66,22 @@ class BanditStore:
     when needed. The endpoints that call this run in FastAPI's threadpool (F09), never on the
     event loop."""
 
-    def __init__(self, db_path: str = "bandit_state.db") -> None:
+    def __init__(self, db_path: str = "bandit_state.db", timeout_secs: float = 5.0) -> None:
+        if not 0 < timeout_secs <= 300:
+            raise ValueError("BANDIT_DB_TIMEOUT_SECS must be in (0, 300]")
+        self._timeout_secs = timeout_secs
         self._db_path = db_path
         self.reward_event_limit = 1_000_000
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(self._db_path, check_same_thread=False)
+        return sqlite3.connect(self._db_path, check_same_thread=False, timeout=self._timeout_secs)
 
     @contextlib.contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """One connection, one ``BEGIN IMMEDIATE`` ... ``COMMIT``; any exception rolls back."""
-        conn = sqlite3.connect(self._db_path, check_same_thread=False, isolation_level=None)
+        conn = sqlite3.connect(self._db_path, check_same_thread=False, timeout=self._timeout_secs,
+                               isolation_level=None)
         try:
             conn.execute("BEGIN IMMEDIATE")
             try:

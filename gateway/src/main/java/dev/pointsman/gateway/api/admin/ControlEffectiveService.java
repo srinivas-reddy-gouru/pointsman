@@ -432,6 +432,13 @@ public class ControlEffectiveService {
                 "prompts shorter than this never cache (too ambiguous)"));
         out.add(entry("pointsman.cache.l1.max-size", cache.l1().maxSize(), "boot",
                 "L1 (in-process, exact) entry ceiling"));
+        out.add(entry("pointsman.cache.l1.max-weight-bytes", cache.l1().maxWeightBytes(), "boot",
+                "configured estimated-payload ceiling in bytes; effective budget including max-size = "
+                        + cache.l1().effectiveMaxWeightBytes() + " bytes"));
+        out.add(entry("pointsman.cache.l1.min-entry-weight-bytes", cache.l1().minEntryWeightBytes(), "boot",
+                "minimum weight per entry; max-size times this bounds the effective budget"));
+        out.add(entry("pointsman.cache.l1.entry-overhead-bytes", cache.l1().entryOverheadBytes(), "boot",
+                "estimated metadata overhead per entry, in addition to UTF-16 payload"));
         out.add(entry("pointsman.cache.l1.ttl-minutes", cache.l1().ttlMinutes(), "boot",
                 "L1 entry lifetime"));
         out.add(entry("pointsman.cache.l2.ttl-hours", cache.l2().ttlHours(), "boot",
@@ -647,9 +654,19 @@ public class ControlEffectiveService {
             if ("configurationProperties".equals(name)) {
                 continue;
             }
-            if (!source.containsProperty(key)) {
-                continue;
+            boolean present = source.containsProperty(key);
+            // Constructor-bound properties use Boot's relaxed environment spelling (hyphens
+            // removed). Use the same adapter per concrete source without trusting the aggregator.
+            if (!present) {
+                var propertyName = org.springframework.boot.context.properties.source.ConfigurationPropertyName.of(key);
+                for (var boundSource : org.springframework.boot.context.properties.source.ConfigurationPropertySources.from(source)) {
+                    if (boundSource.getConfigurationProperty(propertyName) != null) {
+                        present = true;
+                        break;
+                    }
+                }
             }
+            if (!present) continue;
             if (name.contains("applicationConfig") || name.contains("Config resource")
                     || name.contains("application.yml") || name.contains("application.properties")) {
                 return "yaml";

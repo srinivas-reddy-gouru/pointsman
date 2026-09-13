@@ -152,6 +152,9 @@ public class ChatCompletionsController {
      *  records there - the same split B-3 already makes for the budget reconcile. */
     private final dev.pointsman.gateway.routing.ProviderHealthRegistry healthRegistry;
 
+    private final int streamAssemblyMaxChars;
+    private final int streamAssemblyMaxToolCalls;
+
     public ChatCompletionsController(RequestAdmission requestAdmission,
                                      ModelRouter router,
                                      dev.pointsman.gateway.exception.ProviderExceptionMapper exceptionMapper,
@@ -187,7 +190,13 @@ public class ChatCompletionsController {
                                      @Value("${pointsman.resolution.unknown-model:}") String unknownModel,
                                      @Value("${pointsman.resolution.on-denied:}") String onDenied,
                                      @Value("${pointsman.ratelimit.budget.price-per-1k-tokens:0.0}") BigDecimal pricePer1kTokens,
-                                     @Value("${pointsman.guardrails.expose-results-in-body:false}") boolean exposeGuardrailResultsInBody) {
+                                     @Value("${pointsman.guardrails.expose-results-in-body:false}") boolean exposeGuardrailResultsInBody,
+                                     @Value("${pointsman.streaming.assembly-max-chars:524288}") int streamAssemblyMaxChars,
+                                     @Value("${pointsman.streaming.assembly-max-tool-calls:128}") int streamAssemblyMaxToolCalls) {
+        if (streamAssemblyMaxChars < 1 || streamAssemblyMaxToolCalls < 1)
+            throw new IllegalArgumentException("pointsman.streaming.assembly-max-chars and assembly-max-tool-calls must be positive");
+        this.streamAssemblyMaxChars = streamAssemblyMaxChars;
+        this.streamAssemblyMaxToolCalls = streamAssemblyMaxToolCalls;
         this.requestAdmission      = requestAdmission;
         this.router                = router;
         this.exceptionMapper       = exceptionMapper;
@@ -1177,7 +1186,7 @@ public class ChatCompletionsController {
         AtomicInteger chunkCount = new AtomicInteger(0);
         // Unconditional: see the javadoc. Its memory is the response text, the same buffer the
         // default (cache-on) configuration has always carried per in-flight stream.
-        StreamAccumulator accumulator = new StreamAccumulator();
+        StreamAccumulator accumulator = new StreamAccumulator(streamAssemblyMaxChars, streamAssemblyMaxToolCalls);
 
         final Map<String, String> mdcSnapshot = MDC.getCopyOfContextMap();
         // The tracing twin of the MDC snapshot (invariant #3, belt and braces with Reactor's

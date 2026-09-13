@@ -47,19 +47,29 @@ public class LoginThrottle {
     private final long windowMinutes;
     private final Cache<String, AtomicInteger> failures;
 
+    public LoginThrottle(int maxAttempts, long windowMinutes) {
+        this(maxAttempts, windowMinutes, 100000);
+    }
+
     @org.springframework.beans.factory.annotation.Autowired
     public LoginThrottle(@Value("${pointsman.auth.login-throttle.max-attempts:10}") int maxAttempts,
-                         @Value("${pointsman.auth.login-throttle.window-minutes:15}") long windowMinutes) {
-        this(maxAttempts, windowMinutes, Ticker.systemTicker());
+                         @Value("${pointsman.auth.login-throttle.window-minutes:15}") long windowMinutes,
+                         @Value("${pointsman.auth.login-throttle.max-entries:100000}") long maxEntries) {
+        this(maxAttempts, windowMinutes, Ticker.systemTicker(), maxEntries);
     }
 
     /** Test seam: an injectable {@link Ticker} so window expiry is provable without sleeping. */
     LoginThrottle(int maxAttempts, long windowMinutes, Ticker ticker) {
+        this(maxAttempts, windowMinutes, ticker, 100000);
+    }
+
+    LoginThrottle(int maxAttempts, long windowMinutes, Ticker ticker, long maxEntries) {
+        if (maxEntries < 1) throw new IllegalArgumentException("pointsman.auth.login-throttle.max-entries must be positive");
         this.maxAttempts = maxAttempts;
         this.windowMinutes = windowMinutes;
         long windowNanos = TimeUnit.MINUTES.toNanos(windowMinutes);
         this.failures = Caffeine.newBuilder()
-                .maximumSize(100_000)   // bounded: pathological username floods evict, never OOM
+                .maximumSize(maxEntries)   // bounded: pathological username floods evict, never OOM
                 .ticker(ticker)
                 .expireAfter(new Expiry<String, AtomicInteger>() {
                     @Override

@@ -6,6 +6,7 @@ trying to work out what you want, the explanation pages are the better door.
 
 - [Configuration](configuration.md) - every setting the gateway reads, with its shipped default.
   Generated from `docker/.env.example` and tested against it, so the two cannot drift.
+- [Operational limits](operational-limits.md) - resource budgets, timeouts, units, saturation behavior and L1 sizing.
 - [Response headers](response-headers.md) - every header a completion carries, and the condition
   under which it appears. The conditions matter: several are absent on an ordinary request.
 - [Admin API](admin-api.md) - every administrative endpoint: auth per door, request and

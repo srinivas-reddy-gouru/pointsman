@@ -58,7 +58,7 @@ import java.util.concurrent.TimeUnit;
  * builds a fresh ChatModel and the old entry is <b>closed</b> (gracefully, off-thread — in-flight
  * requests finish, new ones use the new client). {@link #sweep} (registered as a
  * {@code ModelRegistry} swap listener) closes entries whose provider vanished or was disabled.
- * Bounded: at most {@value #MAX_ENTRIES} entries; beyond that, refuse loudly rather than churn.
+ * Bounded: configurable, default {@value #MAX_ENTRIES} entries; beyond that, refuse loudly rather than churn.
  *
  * <p>Credential refs ({@code env:NAME}) resolve at build time; an unresolvable ref fails the build
  * with an actionable error — never a silent null-key call upstream.
@@ -83,17 +83,11 @@ public class DynamicChatModelCache {
     /** TCP connect timeout for the sync (JDK) client. The streaming client's connect budget is
      *  the intake's first-chunk timeout, a different setting. */
     private final long connectTimeoutMs;
+    private final int maxEntries;
 
     private final ConcurrentHashMap<String, Entry> entries = new ConcurrentHashMap<>();
     private final Counter evictions;
-    private final ThreadPoolExecutor closer = new ThreadPoolExecutor(1, 1,
-            30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(100),
-            r -> {
-                Thread t = new Thread(r, "chatmodel-closer");
-                t.setDaemon(true);
-                return t;
-            },
-            new ThreadPoolExecutor.CallerRunsPolicy());   // never drop a close — run it inline if full
+    private final ThreadPoolExecutor closer;
 
     private final io.micrometer.observation.ObservationRegistry observations;
     private final java.util.Optional<org.springframework.ai.chat.observation.ChatModelObservationConvention>
@@ -153,6 +147,13 @@ public class DynamicChatModelCache {
                 DEFAULT_READ_TIMEOUT_MS, DEFAULT_CONNECT_TIMEOUT_MS);
     }
 
+    public DynamicChatModelCache(MeterRegistry metrics,
+            io.micrometer.observation.ObservationRegistry observations,
+            java.util.Optional<org.springframework.ai.chat.observation.ChatModelObservationConvention> convention,
+            int intakeMaxInFlight, long defaultTimeoutMs, long connectTimeoutMs) {
+        this(metrics, observations, convention, intakeMaxInFlight, defaultTimeoutMs, connectTimeoutMs, MAX_ENTRIES, 100);
+    }
+
     @org.springframework.beans.factory.annotation.Autowired
     public DynamicChatModelCache(MeterRegistry metrics,
             io.micrometer.observation.ObservationRegistry observations,
@@ -163,13 +164,26 @@ public class DynamicChatModelCache {
             @org.springframework.beans.factory.annotation.Value("${pointsman.providers.default-timeout-ms:60000}")
             long defaultTimeoutMs,
             @org.springframework.beans.factory.annotation.Value("${pointsman.providers.connect-timeout-ms:10000}")
-            long connectTimeoutMs) {
+            long connectTimeoutMs,
+            @org.springframework.beans.factory.annotation.Value("${pointsman.providers.model-cache-max-entries:64}") int maxEntries,
+            @org.springframework.beans.factory.annotation.Value("${pointsman.providers.close-queue-capacity:100}") int closeQueueCapacity) {
+        if (closeQueueCapacity < 1) throw new IllegalArgumentException("pointsman.providers.close-queue-capacity must be positive");
+        if (maxEntries < 1) throw new IllegalArgumentException("pointsman.providers.model-cache-max-entries must be positive");
+        this.maxEntries = maxEntries;
         this.streamingPoolSize = Math.max(1, intakeMaxInFlight);
         if (defaultTimeoutMs < 1 || connectTimeoutMs < 1) {
             throw new IllegalArgumentException("pointsman.providers.default-timeout-ms and "
                     + "connect-timeout-ms must be positive, were " + defaultTimeoutMs + " / " + connectTimeoutMs);
         }
         this.defaultTimeoutMs = defaultTimeoutMs;
+        this.closer = new ThreadPoolExecutor(1, 1,
+            30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(closeQueueCapacity),
+            r -> {
+                Thread t = new Thread(r, "chatmodel-closer");
+                t.setDaemon(true);
+                return t;
+            },
+            new ThreadPoolExecutor.CallerRunsPolicy());   // never drop a close — run it inline if full
         this.connectTimeoutMs = connectTimeoutMs;
         this.observations = observations;
         this.observationConvention = observationConvention;
@@ -238,9 +252,9 @@ public class DynamicChatModelCache {
             if (existing != null && existing.fingerprint.equals(fingerprint)) {
                 return existing;                        // another thread already rebuilt
             }
-            if (existing == null && entries.size() >= MAX_ENTRIES) {
+            if (existing == null && entries.size() >= maxEntries) {
                 throw new IllegalStateException("dynamic ChatModel cache is at its bound ("
-                        + MAX_ENTRIES + ") - refusing to build for '" + k
+                        + maxEntries + ") - refusing to build for '" + k
                         + "'. Each entry owns an HTTP client and a connection pool, and the bound "
                         + "counts (provider, credential) pairs since provider pools - this many "
                         + "live pairs is almost certainly a misconfiguration.");

@@ -85,8 +85,13 @@ public class RedisVectorIndex implements VectorIndex {
     private static final String SCORE = "vec_score";
 
     private final CacheRedisConnection redis;
+    private final int scanCount;
 
-    public RedisVectorIndex(CacheRedisConnection redis) {
+    public RedisVectorIndex(CacheRedisConnection redis) { this(redis, 500); }
+
+    public RedisVectorIndex(CacheRedisConnection redis, int scanCount) {
+        if (scanCount < 1) throw new IllegalArgumentException("pointsman.cache.redis-scan-count must be positive");
+        this.scanCount = scanCount;
         this.redis = redis;
         ensureIndex();
     }
@@ -174,7 +179,7 @@ public class RedisVectorIndex implements VectorIndex {
     @Override
     public void deleteByPrefix(String namespacePrefix) {
         String pattern = PREFIX + namespacePrefix + "*";
-        KeyScanCursor<String> cursor = cmd().scan(ScanArgs.Builder.matches(pattern).limit(500));
+        KeyScanCursor<String> cursor = cmd().scan(ScanArgs.Builder.matches(pattern).limit(scanCount));
         while (true) {
             List<String> keys = cursor.getKeys();
             if (!keys.isEmpty()) {
@@ -183,7 +188,7 @@ public class RedisVectorIndex implements VectorIndex {
             if (cursor.isFinished()) {
                 break;
             }
-            cursor = cmd().scan(cursor, ScanArgs.Builder.matches(pattern).limit(500));
+            cursor = cmd().scan(cursor, ScanArgs.Builder.matches(pattern).limit(scanCount));
         }
     }
 

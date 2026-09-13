@@ -23,11 +23,16 @@ import java.util.Map;
 public class StreamAccumulator {
 
     public static final int DEFAULT_MAX_CHARS = 524288;
+    public static final int DEFAULT_MAX_TOOL_CALLS = 128;
     private final int maxChars;
+    private final int maxToolCalls;
     private long retainedChars;
 
     public StreamAccumulator() { this(DEFAULT_MAX_CHARS); }
-    public StreamAccumulator(int maxChars) {
+    public StreamAccumulator(int maxChars) { this(maxChars, DEFAULT_MAX_TOOL_CALLS); }
+    public StreamAccumulator(int maxChars, int maxToolCalls) {
+        if (maxToolCalls < 1) throw new IllegalArgumentException("stream tool-call limit must be positive");
+        this.maxToolCalls = maxToolCalls;
         if (maxChars < 1) throw new IllegalArgumentException("stream assembly limit must be positive");
         this.maxChars = maxChars;
     }
@@ -115,8 +120,8 @@ public class StreamAccumulator {
         for (int i = 0; i < deltas.size(); i++) {
             ToolCall delta = deltas.get(i);
             int index = delta.index() != null ? delta.index() : i;
-            if (!toolCalls.containsKey(index) && toolCalls.size() >= 128) {
-                throw new IllegalStateException("stream exceeds 128 tool calls");
+            if (!toolCalls.containsKey(index) && toolCalls.size() >= maxToolCalls) {
+                throw new IllegalStateException("stream exceeds " + maxToolCalls + " tool calls");
             }
             PartialToolCall call = toolCalls.computeIfAbsent(index, k -> new PartialToolCall());
             if (delta.id() != null) {

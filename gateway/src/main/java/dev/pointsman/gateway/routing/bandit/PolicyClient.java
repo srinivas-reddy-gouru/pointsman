@@ -21,13 +21,13 @@ import java.util.Optional;
  *
  * <p>The two calls are guarded differently, on purpose:
  * <ul>
- *   <li>{@link #fetchParameters} (the background poll) runs with NO circuit breaker and a fixed
- *       2-second budget: a failed poll is an expected, counted condition the registry's
+ *   <li>{@link #fetchParameters} (the background poll) runs with NO circuit breaker and a configurable
+ *       parameter-fetch budget (default 2 seconds): a failed poll is an expected, counted condition the registry's
  *       fail-static semantics absorb, not a fault to trip on.</li>
  *   <li>{@link #rewardOrThrow} runs inside a Resilience4j {@link CircuitBreaker} - opens at
  *       {@code pointsman.bandit.breaker.failure-rate-percent} (default 50) over the last 5 calls,
  *       stays open for {@code pointsman.bandit.breaker.open-seconds} (default 10), then probes 3
- *       half-open calls - with a budget of {@code pointsman.bandit.timeout-ms} x 4, so a
+ *       half-open calls - with a budget of {@code pointsman.bandit.timeout-ms} times the configured reward multiplier (default 4), so a
  *       definitively-down learner fails fast and the reward queue drains by counted drops.</li>
  * </ul>
  *
@@ -48,9 +48,16 @@ public class PolicyClient {
 
     private final WebClient      webClient;
     private final CircuitBreaker circuitBreaker;
-    private final Duration       timeout;
+    private final Duration parameterTimeout;
+    private final Duration rewardTimeout;
     private final CircuitBreakerConfig breakerConfig;
 
+    public PolicyClient(WebClient.Builder builder, dev.pointsman.gateway.config.PolicyServiceEndpoint endpoint,
+            long timeoutMs, float failureRate, long openSeconds) {
+        this(builder, endpoint, timeoutMs, failureRate, openSeconds, 2000, 4, 5, 3);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public PolicyClient(
             WebClient.Builder webClientBuilder,
             // The address resolves in ONE place now - see PolicyServiceEndpoint, which carries
@@ -58,29 +65,36 @@ public class PolicyClient {
             dev.pointsman.gateway.config.PolicyServiceEndpoint endpoint,
             @Value("${pointsman.bandit.timeout-ms:50}") long timeoutMs,
             @Value("${pointsman.bandit.breaker.failure-rate-percent:50}") float breakerFailureRatePercent,
-            @Value("${pointsman.bandit.breaker.open-seconds:10}") long breakerOpenSeconds) {
+            @Value("${pointsman.bandit.breaker.open-seconds:10}") long breakerOpenSeconds,
+            @Value("${pointsman.bandit.params-timeout-ms:2000}") long paramsTimeoutMs,
+            @Value("${pointsman.bandit.reward-timeout-multiplier:4}") int rewardTimeoutMultiplier,
+            @Value("${pointsman.bandit.breaker.window-size:5}") int breakerWindowSize,
+            @Value("${pointsman.bandit.breaker.half-open-calls:3}") int halfOpenCalls) {
+        if (timeoutMs < 1 || paramsTimeoutMs < 1 || rewardTimeoutMultiplier < 1
+                || breakerWindowSize < 1 || halfOpenCalls < 1 || breakerOpenSeconds < 1)
+            throw new IllegalArgumentException("pointsman.bandit timeouts, multiplier and breaker sizes must be positive");
+        this.parameterTimeout = Duration.ofMillis(paramsTimeoutMs);
+        this.rewardTimeout = Duration.ofMillis(Math.multiplyExact(timeoutMs, rewardTimeoutMultiplier));
         String baseUrl = endpoint.banditUrl();
 
         this.webClient = webClientBuilder
                 .baseUrl(baseUrl)
                 .defaultHeader("Content-Type", "application/json")
                 .build();
-        this.timeout = Duration.ofMillis(timeoutMs);
 
-        // Window shape (5 calls, 3 half-open probes) stays compiled in: it is the breaker's
-        // statistics. The failure rate and the open window are what an operator tunes (lifted
-        // from literals 2026-09-02, defaults unchanged).
+        // The full breaker window is operator-configurable; defaults preserve the shipped behavior.
         CircuitBreakerConfig config = CircuitBreakerConfig.custom()
                 .failureRateThreshold(breakerFailureRatePercent)
-                .slidingWindowSize(5)
+                .slidingWindowSize(breakerWindowSize)
                 .waitDurationInOpenState(Duration.ofSeconds(breakerOpenSeconds))
-                .permittedNumberOfCallsInHalfOpenState(3)
+                .permittedNumberOfCallsInHalfOpenState(halfOpenCalls)
                 .build();
         this.circuitBreaker = CircuitBreaker.of("policy-service", config);
         this.breakerConfig = config;
 
-        log.info("PolicyClient configured: url={} timeout={}ms breaker={}%/{}s", baseUrl, timeoutMs,
-                breakerFailureRatePercent, breakerOpenSeconds);
+        log.info("PolicyClient configured: url={} params-timeout={}ms reward-timeout={}ms breaker={}%/{}s window={} half-open={}",
+                baseUrl, parameterTimeout.toMillis(), rewardTimeout.toMillis(),
+                breakerFailureRatePercent, breakerOpenSeconds, breakerWindowSize, halfOpenCalls);
     }
 
     /** The learner breaker's configuration as built, so the lifted parameters are pinned. */
@@ -89,7 +103,7 @@ public class PolicyClient {
     }
 
     /**
-     * Fetches the published bandit parameters (WP3 1b). Background-poll budget (2s), no circuit
+     * Fetches the published bandit parameters (WP3 1b). Configurable background-poll budget (default 2s), no circuit
      * breaker — a failed poll is an expected, counted condition handled by the registry's
      * fail-static semantics, not a fault to trip on. The per-request decide() call this client
      * used to make — and its 50ms hot-path budget — no longer exist: sampling is in-process.
@@ -100,7 +114,7 @@ public class PolicyClient {
                     .uri("/policy/parameters")
                     .retrieve()
                     .bodyToMono(ParametersDoc.class)
-                    .timeout(Duration.ofSeconds(2))
+                    .timeout(parameterTimeout)
                     .block();
             if (doc == null) {
                 return Optional.empty();
@@ -176,7 +190,7 @@ public class PolicyClient {
                         .bodyValue(request)
                         .retrieve()
                         .toBodilessEntity()
-                        .timeout(timeout.multipliedBy(4))
+                        .timeout(rewardTimeout)
                         .block());
     }
 }

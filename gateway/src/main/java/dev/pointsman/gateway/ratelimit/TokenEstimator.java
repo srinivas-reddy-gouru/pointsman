@@ -18,13 +18,22 @@ public class TokenEstimator {
     private final int defaultOutputTokens;
     private org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.registry.ModelRegistry> registry;
     private com.knuddels.jtokkit.api.EncodingRegistry encodings;
-    private final java.util.concurrent.Semaphore tokenizerSlots = new java.util.concurrent.Semaphore(2);
+    private java.util.concurrent.Semaphore tokenizerSlots;
+    private static final int ESTIMATED_CHAT_FRAMING_TOKENS = 3;
+
+    public TokenEstimator(int defaultOutputTokens, String mode,
+            org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.registry.ModelRegistry> registry) {
+        this(defaultOutputTokens, mode, registry, 2);
+    }
 
     @org.springframework.beans.factory.annotation.Autowired
     public TokenEstimator(@Value("${pointsman.ratelimit.tpm.default-output-estimate:4096}") int defaultOutputTokens,
                           @Value("${pointsman.tokens.mode:estimate}") String mode,
-                          org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.registry.ModelRegistry> registry) {
+                          org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.registry.ModelRegistry> registry,
+                          @Value("${pointsman.tokens.max-concurrent-tokenizations:2}") int maxConcurrent) {
         this(defaultOutputTokens);
+        if (maxConcurrent < 1) throw new IllegalArgumentException("pointsman.tokens.max-concurrent-tokenizations must be positive");
+        this.tokenizerSlots = new java.util.concurrent.Semaphore(maxConcurrent);
         this.registry = registry;
         if (!"estimate".equals(mode) && !"tokenizer".equals(mode))
             throw new IllegalArgumentException("pointsman.tokens.mode must be estimate or tokenizer");
@@ -123,11 +132,11 @@ public class TokenEstimator {
             throw new dev.pointsman.gateway.exception.TokenizerBusyException();
         try {
             var encoding = encodings.getEncoding(name).orElseThrow();
-            long count = 3; // estimated assistant priming; provider chat framing is not public/stable
+            long count = ESTIMATED_CHAT_FRAMING_TOKENS; // estimated assistant priming; provider chat framing is not public/stable
             for (var m : request.messages()) {
                 if (m.hasImage()) throw new dev.pointsman.gateway.exception.UnsupportedRequestControlException(
                         "messages", "tokenizer mode does not count image tokens; use estimate mode for vision");
-                count += 3 + count(encoding, m.role()) + count(encoding, m.content());
+                count += ESTIMATED_CHAT_FRAMING_TOKENS + count(encoding, m.role()) + count(encoding, m.content());
                 count += count(encoding, m.name()) + count(encoding, m.toolCallId());
                 if (m.toolCalls() != null) for (var call : m.toolCalls()) {
                     if (call.function() != null) count += count(encoding, call.function().name())

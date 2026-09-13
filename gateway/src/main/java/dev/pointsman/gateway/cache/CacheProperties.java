@@ -55,10 +55,26 @@ public record CacheProperties(
     }
 
     /** L1 (Caffeine, in-process exact match). */
-    public record L1(int maxSize, int ttlMinutes) {
+    public record L1(
+            @org.springframework.boot.context.properties.bind.DefaultValue("10000") int maxSize,
+            @org.springframework.boot.context.properties.bind.DefaultValue("15") int ttlMinutes,
+            @org.springframework.boot.context.properties.bind.DefaultValue("67108864") long maxWeightBytes,
+            @org.springframework.boot.context.properties.bind.DefaultValue("4096") int minEntryWeightBytes,
+            @org.springframework.boot.context.properties.bind.DefaultValue("1024") int entryOverheadBytes) {
+        public L1(int maxSize, int ttlMinutes) { this(maxSize, ttlMinutes, 64L * 1024 * 1024, 4096, 1024); }
+
+        @org.springframework.boot.context.properties.bind.ConstructorBinding
         public L1 {
-            if (maxSize <= 0)    maxSize = 10_000;
-            if (ttlMinutes <= 0) ttlMinutes = 15;
+            if (maxSize < 1 || ttlMinutes < 1 || maxWeightBytes < 1
+                    || minEntryWeightBytes < 1 || entryOverheadBytes < 0)
+                throw new IllegalArgumentException("pointsman.cache.l1 limits must be positive; entry-overhead-bytes may be zero");
+            if (minEntryWeightBytes > maxWeightBytes)
+                throw new IllegalArgumentException("pointsman.cache.l1.min-entry-weight-bytes must not exceed max-weight-bytes");
+        }
+
+        /** Caffeine accepts a weight bound OR an entry bound. The per-entry floor enforces both. */
+        public long effectiveMaxWeightBytes() {
+            return Math.min(maxWeightBytes, (long) maxSize * minEntryWeightBytes);
         }
     }
 

@@ -57,14 +57,17 @@ class IntakeBackpressureTest {
 
     @RegisterExtension
     static WireMockExtension providerMock = WireMockExtension.newInstance()
-            .options(wireMockConfig().dynamicPort())
+            // An explicit address makes port allocation and the client destination identical.
+            // A wildcard dynamic listener overlapped Grammarly's specific loopback port on
+            // macOS: the gateway received non-HTTP data while this mock saw no requests.
+            .options(wireMockConfig().bindAddress("127.0.0.1").dynamicPort())
             .build();
 
     @DynamicPropertySource
     static void overrideProviderBaseUrls(DynamicPropertyRegistry registry) {
-        registry.add("spring.ai.openai.base-url",    providerMock::baseUrl);
-        registry.add("spring.ai.anthropic.base-url", providerMock::baseUrl);
-        registry.add("spring.ai.ollama.base-url",    providerMock::baseUrl);
+        registry.add("spring.ai.openai.base-url",    () -> providerMock.baseUrl().replace("localhost", "127.0.0.1"));
+        registry.add("spring.ai.anthropic.base-url", () -> providerMock.baseUrl().replace("localhost", "127.0.0.1"));
+        registry.add("spring.ai.ollama.base-url",    () -> providerMock.baseUrl().replace("localhost", "127.0.0.1"));
     }
 
     @LocalServerPort

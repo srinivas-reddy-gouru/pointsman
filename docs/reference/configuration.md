@@ -526,6 +526,106 @@ Durable usage delivery (requires a persistent directory unique to this gateway i
 - `POINTSMAN_USAGE_JOURNAL_DIRECTORY` - no default; you supply this.
 - `POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES` - shipped as `10000`.
 
+Operational resource budgets and timing (restart gateway after changes). Positive integers unless noted. Defaults preserve the launch-readiness settings. Maximum entry-equivalent count; the per-entry weight floor enforces it.
+
+- `POINTSMAN_CACHE_L1_MAXSIZE` - defaults to `10000`.
+
+L1 TTL in minutes; refresh-on-hit determines sliding versus fixed expiry.
+
+- `POINTSMAN_CACHE_L1_TTLMINUTES` - defaults to `15`.
+
+Estimated payload ceiling in bytes (64 MiB), not a measured JVM heap limit.
+
+- `POINTSMAN_CACHE_L1_MAXWEIGHTBYTES` - defaults to `67108864`.
+
+Minimum weight per entry. Effective budget=min(max-weight-bytes, max-size * this).
+
+- `POINTSMAN_CACHE_L1_MINENTRYWEIGHTBYTES` - defaults to `4096`.
+
+Estimated metadata bytes added to key/text UTF-16 bytes; zero is allowed.
+
+- `POINTSMAN_CACHE_L1_ENTRYOVERHEADBYTES` - defaults to `1024`.
+
+Maximum cumulative UTF-16 characters accepted while assembling one provider stream; overflow aborts the stream.
+
+- `POINTSMAN_STREAMING_ASSEMBLY_MAX_CHARS` - defaults to `524288`.
+
+Maximum distinct tool-call indices assembled in one stream; overflow aborts the stream.
+
+- `POINTSMAN_STREAMING_ASSEMBLY_MAX_TOOL_CALLS` - defaults to `128`.
+
+Concurrent tokenizer-mode requests per instance; excess work receives 503 without queuing.
+
+- `POINTSMAN_TOKENS_MAX_CONCURRENT_TOKENIZATIONS` - defaults to `2`.
+
+Maximum terminal journal records delivered per replay pass.
+
+- `POINTSMAN_USAGE_JOURNAL_REPLAY_BATCH_SIZE` - defaults to `100`.
+
+Delay after each journal replay pass and before its first pass, milliseconds.
+
+- `POINTSMAN_USAGE_JOURNAL_REPLAY_INTERVAL_MS` - defaults to `1000`.
+
+Maximum conversation summaries held per instance; eviction only causes recomputation.
+
+- `POINTSMAN_CACHE_CONTEXT_MEMO_MAX_SIZE` - defaults to `1000`.
+
+Fixed conversation-summary memo lifetime, milliseconds.
+
+- `POINTSMAN_CACHE_CONTEXT_MEMO_TTL_MS` - defaults to `120000`.
+
+Redis SCAN work hint for cache clearing; a hint, not a guaranteed batch size.
+
+- `POINTSMAN_CACHE_REDIS_SCAN_COUNT` - defaults to `500`.
+
+Prometheus TCP connection timeout, milliseconds.
+
+- `POINTSMAN_PROMETHEUS_CONNECT_TIMEOUT_MS` - defaults to `2000`.
+
+Prometheus response read timeout, milliseconds.
+
+- `POINTSMAN_PROMETHEUS_READ_TIMEOUT_MS` - defaults to `3000`.
+
+Background learner parameter-fetch timeout, milliseconds; independent of poll cadence.
+
+- `POINTSMAN_BANDIT_PARAMS_TIMEOUT_MS` - defaults to `2000`.
+
+Reward timeout is existing POINTSMAN_BANDIT_TIMEOUT_MS times this multiplier.
+
+- `POINTSMAN_BANDIT_REWARD_TIMEOUT_MULTIPLIER` - defaults to `4`.
+
+Number of reward calls in the learner circuit-breaker sliding window.
+
+- `POINTSMAN_BANDIT_BREAKER_WINDOW_SIZE` - defaults to `5`.
+
+Number of permitted learner reward probes in half-open state.
+
+- `POINTSMAN_BANDIT_BREAKER_HALF_OPEN_CALLS` - defaults to `3`.
+
+Local feedback throttle key capacity; eviction can reset a local-only throttle. Use Redis for fleet limits.
+
+- `POINTSMAN_BANDIT_FEEDBACK_WINDOW_MAX_ENTRIES` - defaults to `100000`.
+
+Local failed-login username capacity; eviction forgets that username window. Size for exposed account cardinality.
+
+- `POINTSMAN_AUTH_LOGIN_THROTTLE_MAX_ENTRIES` - defaults to `100000`.
+
+Maximum local conversation pins; at capacity new pins are declined after expired pins are removed.
+
+- `POINTSMAN_ROUTING_AFFINITY_MAX_ENTRIES` - defaults to `32768`.
+
+Sliding conversation affinity lifetime, milliseconds; this does not extend provider-side prompt cache lifetime.
+
+- `POINTSMAN_ROUTING_AFFINITY_TTL_MS` - defaults to `300000`.
+
+Maximum dynamic provider/credential client entries; new entries at capacity are refused.
+
+- `POINTSMAN_PROVIDERS_MODEL_CACHE_MAX_ENTRIES` - defaults to `64`.
+
+Queued retired clients awaiting closure; saturation runs the close on the caller, never drops it.
+
+- `POINTSMAN_PROVIDERS_CLOSE_QUEUE_CAPACITY` - defaults to `100`.
+
 
 ---
 
@@ -571,4 +671,12 @@ DORMANT: these two govern only the retired /policy/decide path (LinUCB), which n
 Stop new learning rather than evict retry/revision identities when its history budget is full. Existing retries remain idempotent. Plan archival/checkpoint and replay horizons before capacity.
 
 - `BANDIT_REWARD_EVENT_LIMIT` - defaults to `1000000`.
+
+SQLite writer-lock wait per connection, seconds; >0 and <=300. Restart learner after changing.
+
+- `BANDIT_DB_TIMEOUT_SECS` - defaults to `5.0`.
+
+Dormant /policy/decide pending-state cleanup interval, seconds; >0 and <=3600.
+
+- `BANDIT_PENDING_SWEEP_INTERVAL_SECS` - defaults to `60.0`.
 

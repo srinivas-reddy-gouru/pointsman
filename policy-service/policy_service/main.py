@@ -74,7 +74,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Orphaned entries accumulate when the gateway restarts between decide and reward.
     async def _evict_loop() -> None:
         while True:
-            await asyncio.sleep(60)
+            await asyncio.sleep(settings.bandit_pending_sweep_interval_secs)
             if bandit_registry is not None:
                 bandit_registry.evict_stale_pending()
 

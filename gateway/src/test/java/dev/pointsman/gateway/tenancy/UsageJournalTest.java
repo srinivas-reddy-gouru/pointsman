@@ -25,6 +25,19 @@ class UsageJournalTest {
                 null, "UPSTREAM", attempt, "OBSERVED");
     }
 
+    @Test void configuredReplayBatchLeavesTheRemainderDurableForTheNextPass() throws Exception {
+        try (var ignored = new AutoClose(new UsageJournal(repo, meters, directory.toString(), 10, 1, 1000))) {
+            ignored.journal.append(event(UUID.randomUUID()));
+            ignored.journal.append(event(UUID.randomUUID()));
+            ignored.journal.replay();
+            verify(repo, times(1)).saveAndFlush(any());
+            assertThat(ignored.journal.pending()).isEqualTo(1);
+            ignored.journal.replay();
+            verify(repo, times(2)).saveAndFlush(any());
+            assertThat(ignored.journal.pending()).isZero();
+        }
+    }
+
     @Test void databaseOutageSurvivesRestartAndPreservesAmountsAndTimestamp() throws Exception {
         UsageEvent expected = event(UUID.randomUUID());
         try (var ignored = new AutoClose(open(10))) {

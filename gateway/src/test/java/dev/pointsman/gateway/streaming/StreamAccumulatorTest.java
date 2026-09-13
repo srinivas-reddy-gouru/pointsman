@@ -30,6 +30,19 @@ class StreamAccumulatorTest {
                 List.of(new ChatChoiceDelta(0, delta, finish)));
     }
 
+    @Test void configuredToolCallLimitRejectsNewIndicesButAllowsContinuation() {
+        var acc = new StreamAccumulator(1000, 1);
+        var first = new ToolCall("a", "function", new FunctionCall("f", "{"), 0);
+        var rest = new ToolCall(null, null, new FunctionCall(null, "}"), 0);
+        acc.add(chunk(new ChatMessage("assistant", null, List.of(), null, List.of(first), null, null), null));
+        acc.add(chunk(new ChatMessage(null, null, List.of(), null, List.of(rest), null, null), null));
+        assertThat(acc.toResponse().choices().getFirst().message().toolCalls().getFirst().function().arguments()).isEqualTo("{}");
+        var second = new ToolCall("b", "function", new FunctionCall("g", "{}"), 1);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> acc.add(chunk(
+                new ChatMessage(null, null, List.of(), null, List.of(second), null, null), null)))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("1 tool calls");
+    }
+
     @Test
     void assemblesContentRoleAndFinishFromDeltas() {
         var acc = new StreamAccumulator();

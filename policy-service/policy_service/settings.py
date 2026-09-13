@@ -67,6 +67,7 @@ class LearnerSettings(BaseSettings):
 
     #: Where the SQLite state lives. The compose stack sets it to the mounted volume.
     bandit_db_path: str = DEFAULT_DB_PATH
+    bandit_db_timeout_secs: float = Field(default=5.0, gt=0.0, le=300.0)
 
     #: Durable reward identities are never silently evicted: once full, new learning returns 503.
     bandit_reward_event_limit: int = Field(default=1_000_000, ge=1, le=100_000_000)
@@ -93,6 +94,7 @@ class LearnerSettings(BaseSettings):
     #: and change nothing live.
     linucb_alpha: float = Field(default=0.5, gt=0.0)
     bandit_pending_ttl_secs: float = Field(default=30.0, gt=0.0)
+    bandit_pending_sweep_interval_secs: float = Field(default=60.0, gt=0.0, le=3600.0)
 
     #: Not a knob. Read so the service can refuse more than one worker.
     web_concurrency: int = Field(default=1, ge=1)

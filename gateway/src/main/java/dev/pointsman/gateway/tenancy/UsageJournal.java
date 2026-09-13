@@ -33,15 +33,26 @@ public class UsageJournal {
     private final MeterRegistry meters;
     private final Path directory;
     private final int maxEntries;
+    private final int replayBatchSize;
     private final ObjectMapper mapper = JsonMapper.builder().addModule(new JavaTimeModule()).build()
             .setVisibility(PropertyAccessor.ALL, JsonAutoDetect.Visibility.NONE)
             .setVisibility(PropertyAccessor.FIELD, JsonAutoDetect.Visibility.ANY);
     private FileChannel lockChannel;
     private FileLock lock;
 
+    public UsageJournal(UsageEventRepository repository, MeterRegistry meters, String directory, int maxEntries) throws IOException {
+        this(repository, meters, directory, maxEntries, 100, 1000);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public UsageJournal(UsageEventRepository repository, MeterRegistry meters,
                         @Value("${pointsman.usage.journal-directory:}") String directory,
-                        @Value("${pointsman.usage.journal-max-entries:10000}") int maxEntries) throws IOException {
+                        @Value("${pointsman.usage.journal-max-entries:10000}") int maxEntries,
+                        @Value("${pointsman.usage.journal-replay-batch-size:100}") int replayBatchSize,
+                        @Value("${pointsman.usage.journal-replay-interval-ms:1000}") long replayIntervalMs) throws IOException {
+        if (replayBatchSize < 1 || replayIntervalMs < 1)
+            throw new IllegalArgumentException("pointsman.usage.journal-replay-batch-size and journal-replay-interval-ms must be positive");
+        this.replayBatchSize = replayBatchSize;
         this.repository = repository;
         this.meters = meters;
         if (maxEntries < 1) throw new IllegalArgumentException("journal max entries must be positive");
@@ -144,11 +155,12 @@ public class UsageJournal {
         } catch (IOException e) { return maxEntries; }
     }
 
-    @Scheduled(fixedDelay = 1000, initialDelay = 1000)
+    @Scheduled(fixedDelayString = "${pointsman.usage.journal-replay-interval-ms:1000}",
+            initialDelayString = "${pointsman.usage.journal-replay-interval-ms:1000}")
     public void replay() {
         if (!enabled()) return;
         try (var paths = Files.list(directory)) {
-            for (Path path : paths.filter(p -> p.toString().endsWith(".json")).limit(100).toList()) {
+            for (Path path : paths.filter(p -> p.toString().endsWith(".json")).limit(replayBatchSize).toList()) {
                 UsageEvent event = mapper.readValue(Files.readAllBytes(path), UsageEvent.class);
                 if (!repository.existsByEventId(event.getEventId())) repository.saveAndFlush(event);
                 Files.delete(path);
