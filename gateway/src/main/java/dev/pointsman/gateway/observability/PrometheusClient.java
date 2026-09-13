@@ -25,12 +25,19 @@ public class PrometheusClient {
     private final RestClient rest;
     private final String baseUrl;
 
+    public PrometheusClient(String baseUrl) { this(baseUrl, 2000, 3000); }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public PrometheusClient(
-            @Value("${pointsman.observability.prometheus.url:http://localhost:9090}") String baseUrl) {
+            @Value("${pointsman.observability.prometheus.url:http://localhost:9090}") String baseUrl,
+            @Value("${pointsman.prometheus.connect-timeout-ms:2000}") long connectTimeoutMs,
+            @Value("${pointsman.prometheus.read-timeout-ms:3000}") long readTimeoutMs) {
+        if (connectTimeoutMs < 1 || readTimeoutMs < 1)
+            throw new IllegalArgumentException("pointsman.prometheus connect-timeout-ms and read-timeout-ms must be positive");
         this.baseUrl = baseUrl;
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofSeconds(2));
-        factory.setReadTimeout(Duration.ofSeconds(3));
+        factory.setConnectTimeout(Duration.ofMillis(connectTimeoutMs));
+        factory.setReadTimeout(Duration.ofMillis(readTimeoutMs));
         this.rest = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
     }
 

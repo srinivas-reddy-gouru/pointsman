@@ -1,3 +1,4 @@
+import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
@@ -41,7 +42,9 @@ export default function Models() {
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["models"] }); setDeleting(null); },
   });
 
-  if (modelList.isLoading) return <div className="h-40" aria-busy="true" />;
+  if (modelList.isError) return <QueryProblem title="Could not load models" onRetry={() => void modelList.refetch()} />;
+  if (providerList.isError) return <QueryProblem title="Could not load providers" onRetry={() => void providerList.refetch()} />;
+  if (modelList.isLoading || providerList.isLoading) return <QueryLoading label="Loading models..." />;
 
   const rows = modelList.data ?? [];
   const providerNames = (providerList.data ?? []).map((p) => p.name);

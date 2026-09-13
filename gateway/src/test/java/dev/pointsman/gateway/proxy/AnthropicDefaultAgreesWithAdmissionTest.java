@@ -31,8 +31,13 @@ class AnthropicDefaultAgreesWithAdmissionTest {
     @Test
     @DisplayName("the shipped default moved to the reservation side: 4096, never a number Anthropic could exceed")
     void theShippedDefaultIsTheCapNotTheOldEstimate() throws Exception {
-        // The default lives in exactly one place, the constructor's @Value; read it there.
-        var ctor = TokenEstimator.class.getConstructors()[0];
+        // Read the constructor Spring actually uses. Reflection order is unspecified,
+        // and fixture overloads deliberately have no injected configuration annotations.
+        var wired = java.util.Arrays.stream(TokenEstimator.class.getConstructors())
+                .filter(c -> c.isAnnotationPresent(org.springframework.beans.factory.annotation.Autowired.class))
+                .toList();
+        assertThat(wired).hasSize(1);
+        var ctor = wired.getFirst();
         String spec = ctor.getParameters()[0]
                 .getAnnotation(org.springframework.beans.factory.annotation.Value.class).value();
         assertThat(spec).endsWith(":4096}");

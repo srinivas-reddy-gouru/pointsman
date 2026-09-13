@@ -130,15 +130,14 @@ class ThompsonSampler:
                 beta *= scale
         return alpha, beta, pulls0 + 1
 
-    #: The smallest alpha or beta a reversal may leave. A reversal under decay is approximate (the
-    #: contribution being removed has itself been discounted since it was applied), so the floor
-    #: keeps the posterior a valid Beta rather than trusting the arithmetic to.
-    REVERSAL_FLOOR = 1e-3
+    #: A floating-point guard only: the registry passes each delta's surviving mass after
+    #: intervening decay, confidence caps and resets. Do not impose a material pseudo-prior.
+    REVERSAL_FLOOR = 1e-300
 
     @staticmethod
     def reverse(alpha0: float, beta0: float, pulls0: int, b: float, w: float) -> tuple[float, float, int]:
         """(alpha, beta, pulls) after REMOVING a previously applied (b, w) - R6's revision
-        replacement. Exact under gamma 1 and no cap; approximate otherwise, and floored."""
+        replacement. The caller supplies the surviving, not original, contribution."""
         alpha = max(alpha0 - b, ThompsonSampler.REVERSAL_FLOOR)
         beta = max(beta0 - (w - b), ThompsonSampler.REVERSAL_FLOOR)
         return alpha, beta, max(pulls0 - 1, 0)

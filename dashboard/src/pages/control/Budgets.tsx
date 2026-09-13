@@ -1,3 +1,4 @@
+import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -21,7 +22,8 @@ export default function ControlBudgets() {
   const orgList = useQuery({ queryKey: ["orgs"], queryFn: orgs.list });
   const [editing, setEditing] = useState<Organization | null>(null);
 
-  if (q.isLoading || !q.data) return <div className="h-40" aria-busy="true" />;
+  if (q.isError) return <QueryProblem title="Could not load budgets" onRetry={() => void q.refetch()} />;
+  if (q.isLoading || !q.data) return <QueryLoading label="Loading budgets..." />;
 
   return (
     <div className="space-y-5">
@@ -36,7 +38,8 @@ export default function ControlBudgets() {
       </header>
 
       <ConfigCard title="Organization limits - the editable layer">
-        {!orgList.data ? <div className="h-16" aria-busy="true" /> : (
+        {orgList.isError ? <QueryProblem title="Could not load organization limits" onRetry={() => void orgList.refetch()} />
+          : !orgList.data ? <QueryLoading label="Loading organization limits..." /> : (
           <RegistryTable head={
             <><Th>Organization</Th><Th className="text-right">RPM</Th><Th className="text-right">TPM</Th>
               <Th className="text-right">Budget</Th><Th className="text-right">Concurrency</Th>

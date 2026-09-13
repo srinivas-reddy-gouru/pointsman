@@ -1,3 +1,4 @@
+import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { control, type CacheProbeResponse } from "@/lib/control";
@@ -18,7 +19,8 @@ import { ReadingGuide, Term } from "@/components/observe/ReadingGuide";
  */
 export default function ControlCache() {
   const q = useQuery({ queryKey: ["control-effective"], queryFn: control.effective });
-  if (q.isLoading || !q.data) return <div className="h-40" aria-busy="true" />;
+  if (q.isError) return <QueryProblem title="Could not load cache" onRetry={() => void q.refetch()} />;
+  if (q.isLoading || !q.data) return <QueryLoading label="Loading cache..." />;
   const entries = q.data.cache;
 
   const pick = (suffix: string) => entries.filter((e) => e.key.includes(suffix));

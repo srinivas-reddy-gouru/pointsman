@@ -98,11 +98,11 @@ class RulesReadThePathTest {
         return new GuardrailContext(Stage.OUTPUT, req(1, "hi", "gpt-4o"), response, tenantId, path);
     }
 
-    /** usage.total_tokens = 2, over the tenant ceiling of 1. */
+    /** usage.completion_tokens = 2, over the tenant output ceiling of 1. */
     private static ChatCompletionResponse resp() {
         return new ChatCompletionResponse("id", "chat.completion", 1L, "gpt-4o",
                 List.of(new ChatChoice(0, new ChatMessage("assistant", "ok"), "stop")),
-                new Usage(1, 1, 2));
+                new Usage(1, 2, 3));
     }
 
     // ── the four rule families: path and null identical; the path decides when present ──────────

@@ -4,8 +4,10 @@
 is the name of the setting that does X" for someone who already knows they want X. If you are
 trying to work out what you want, the explanation pages are the better door.
 
+- [API compatibility](compatibility.md) - launch endpoints, accepted controls, refusals and streaming boundaries.
 - [Configuration](configuration.md) - every setting the gateway reads, with its shipped default.
   Generated from `docker/.env.example` and tested against it, so the two cannot drift.
+- [Operational limits](operational-limits.md) - resource budgets, timeouts, units, saturation behavior and L1 sizing.
 - [Response headers](response-headers.md) - every header a completion carries, and the condition
   under which it appears. The conditions matter: several are absent on an ordinary request.
 - [Admin API](admin-api.md) - every administrative endpoint: auth per door, request and
@@ -20,5 +22,5 @@ complete:
 - [Gateway controls](../gateway-controls.md) - the limit rule shape, its windows and its actions.
 - [Auth and tenancy](../auth-and-tenancy.md) - keys, scopes, and how access composes.
 
-Still to write, and named here so the gap is visible rather than implied: an API compatibility
-matrix against the OpenAI surface, and a metrics catalogue.
+A complete metrics catalogue remains to be written; use the observability module and
+operational guidance for the currently documented signals.

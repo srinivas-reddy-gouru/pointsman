@@ -10,3 +10,13 @@ p3-screenshots
 docs
 .claude
 **/.claude
+
+# Local interpreters, test caches and operator secrets are not release inputs.
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.env
+**/.env.*
+!**/.env.example

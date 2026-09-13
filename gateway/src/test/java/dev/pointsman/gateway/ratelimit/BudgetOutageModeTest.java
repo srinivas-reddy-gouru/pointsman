@@ -92,12 +92,18 @@ class BudgetOutageModeTest {
     }
 
     @Test
-    @DisplayName("deny: every applicable cap answerable and under its ceiling is admitted")
-    void denyAdmitsWhatItCanProve() {
+    @DisplayName("deny: readable historical spend is not an atomic reservation")
+    void denyRefusesEvenReadableCaps() {
         oracleSays(true, 0);
-        assertThatCode(() -> assertThat(gate(true, BudgetFailureMode.DENY).reserve("gpt-4o-mini").allowed())
-                .isTrue()).doesNotThrowAnyException();
-        assertThat(meters.find("pointsman.budget.unverifiable_refusals").counter()).isNull();
+        assertThatThrownBy(() -> gate(true, BudgetFailureMode.DENY).reserve("gpt-4o-mini"))
+                .isInstanceOf(BudgetUnverifiableException.class);
+    }
+
+    @Test
+    void denyStillAdmitsTrafficWithNoApplicableCap() {
+        when(oracle.prove(any(), any(), anyString(), any()))
+                .thenReturn(new BudgetOracle.Proof(true, 0, 0));
+        assertThat(gate(true, BudgetFailureMode.DENY).reserve("gpt-4o-mini").allowed()).isTrue();
     }
 
     @Test

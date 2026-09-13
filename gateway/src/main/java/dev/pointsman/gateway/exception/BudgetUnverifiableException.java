@@ -25,8 +25,7 @@ public class BudgetUnverifiableException extends GatewayException {
 
     public BudgetUnverifiableException(int unprovableCaps) {
         super("Spend cannot be verified right now: the counter store is unavailable and "
-                        + unprovableCaps + " applicable spend cap(s) cannot be read from the usage "
-                        + "ledger. Refused rather than admitted because pointsman.budget.failure-mode "
+                        + unprovableCaps + " applicable spend cap(s) cannot be reserved atomically. Refused rather than admitted because pointsman.budget.failure-mode "
                         + "is 'deny'. Retry shortly, or set it to 'allow' to admit unverifiable spend.",
                 null, null, 503, "service_unavailable", ErrorCodes.BUDGET_UNVERIFIABLE, null);
     }

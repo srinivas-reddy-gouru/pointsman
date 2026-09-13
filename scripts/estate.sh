@@ -74,7 +74,7 @@ say "ESTATE: fork gc log $GCLOG"
 MAX_RAM_PERCENT="${ESTATE_MAX_RAM_PERCENT:-50}"
 say "ESTATE: fork heap MaxRAMPercentage=$MAX_RAM_PERCENT"
 ./mvnw clean test -Destate.expected-tests="$EXPECTED" \
-  -Dsurefire.extraJvmArgs="-XX:MaxRAMPercentage=$MAX_RAM_PERCENT -Xlog:gc:file=$GCLOG:time,uptime" > "$LOG" 2>&1
+  -Dsurefire.extraJvmArgs="-XX:MaxRAMPercentage=$MAX_RAM_PERCENT -Dspring.test.context.cache.maxSize=10 -Xlog:gc:file=$GCLOG:time,uptime" > "$LOG" 2>&1
 RC=$?
 LOAD_AFTER="$(load)"
 SUMMARY="$(grep -E 'Tests run: [0-9]+, Failures: [0-9]+, Errors: [0-9]+, Skipped: [0-9]+$' "$LOG" | tail -1 | sed 's/^\[[A-Z]*\] //')"

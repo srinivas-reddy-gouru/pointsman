@@ -20,6 +20,8 @@ import java.util.UUID;
  * not double-count silently.
  */
 public interface UsageEventRepository extends JpaRepository<UsageEvent, Long> {
+    boolean existsByEventId(java.util.UUID eventId);
+
 
     /** Total USD spent by one API key since {@code since} (0 when there are no events). */
     @Query("select coalesce(sum(u.costUsd), 0) from UsageEvent u "

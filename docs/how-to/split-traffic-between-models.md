@@ -6,6 +6,9 @@ you are evaluating, and your application code does not change - it keeps asking 
 This is the same mechanism as a canary deploy, an A/B test, and a gradual migration. They differ
 only in the numbers you write.
 
+Run the Compose commands below from the repository root after the
+[quickstart](../tutorial/README.md).
+
 ## The idea
 
 A **group** is a name your callers ask for that stands in front of several real models. When a
@@ -26,7 +29,7 @@ SPRING_APPLICATION_JSON='{"pointsman":{"routing":{"groups":{
   "chat-tier":{"strategy":"weighted-random","candidates":[
     {"provider":"openai","model":"gpt-4o-mini","weight":9},
     {"provider":"openai","model":"gpt-4o","weight":1}]}}}}}' \
-  docker compose up -d gateway
+  docker compose --env-file docker/.env -f docker/docker-compose.yml up -d gateway
 ```
 
 **This is boot-scoped and leaves on the next plain restart.** That is a real constraint and it cuts

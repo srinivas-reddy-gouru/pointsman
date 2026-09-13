@@ -90,7 +90,7 @@ export function PaginatedTable<T>({
       {/* toolbar */}
       <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
         {toolbarStart}
-        <div className="relative max-w-[340px] flex-1">
+        {searchPlaceholder && <div className="relative max-w-[340px] flex-1">
           <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-[15px] -translate-y-1/2 text-ink-faint" />
           <Input
             value={search}
@@ -99,11 +99,7 @@ export function PaginatedTable<T>({
             aria-label={searchPlaceholder}
             className="h-9 pl-9"
           />
-        </div>
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-surface px-2.5 py-1 text-[10.5px] text-ink-faint">
-          <span aria-hidden className="size-1.5 rounded-full bg-ok" />
-          server-paginated | index-backed
-        </span>
+        </div>}
         <span className="ml-auto text-xs text-ink-faint" data-testid="page-count">
           {total === 0 ? "0" : `${from.toLocaleString()}-${to.toLocaleString()}`} of {total.toLocaleString()}
         </span>
@@ -113,13 +109,13 @@ export function PaginatedTable<T>({
       <div className="relative overflow-hidden rounded-(--radius-card) border border-hairline">
         {isLoading && data && <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 animate-pulse bg-primary/40" />}
         {initialLoading ? (
-          <div className="h-64" aria-busy="true" />
+          <div role="status" className="p-6 text-sm text-ink-soft">Loading {noun}...</div>
         ) : total === 0 ? (
           search.trim()
             ? <NoMatch search={search} noun={noun} />
             : <div>{empty}</div>
         ) : (
-          <div className={cn(isLoading && "opacity-55 transition-opacity")}>
+          <div className={cn("overflow-x-auto", isLoading && "opacity-55 transition-opacity")}>
             <table className="w-full border-collapse text-[13.5px]">
               <thead>
                 <tr className="border-b border-hairline bg-surface text-left">
@@ -131,14 +127,14 @@ export function PaginatedTable<T>({
                           c.align === "right" && "text-right",
                           c.sortKey && "cursor-pointer select-none hover:text-ink-soft",
                           c.headClassName)}
-                        onClick={c.sortKey ? () => toggleSort(c) : undefined}
                         aria-sort={d === "asc" ? "ascending" : d === "desc" ? "descending" : undefined}>
-                        {c.label}
-                        {d && (d === "asc" ? <ChevronUp aria-hidden className="ml-1.5 inline size-3" />
-                          : <ChevronDown aria-hidden className="ml-1.5 inline size-3" />)}
+                        {c.sortKey ? <button type="button" className="inline-flex items-center gap-1.5 py-1 text-inherit uppercase tracking-inherit" onClick={() => toggleSort(c)}>
+                          {c.label}{d && (d === "asc" ? <ChevronUp aria-hidden className="size-3" /> : <ChevronDown aria-hidden className="size-3" />)}
+                        </button> : c.label}
                       </th>
                     );
                   })}
+                  {onRowClick && <th scope="col"><span className="sr-only">Details</span></th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-hairline bg-ground">
@@ -153,6 +149,8 @@ export function PaginatedTable<T>({
                         {c.render(row)}
                       </td>
                     ))}
+                    {onRowClick && <td className="px-4 py-3"><Button variant="ghost" size="sm" aria-label={`View ${noun} ${rowKey(row)}`}
+                      onClick={(event) => { event.stopPropagation(); onRowClick(row); }}>View</Button></td>}
                   </tr>
                 ))}
               </tbody>

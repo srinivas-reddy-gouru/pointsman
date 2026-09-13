@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 
 from .bandits.registry import BanditRegistry
+from .bandits.store import EventCapacityError
 from .bandits.thompson_registry import EventConflict, ThompsonRegistry, payload_hash
 from .context import ContextDepsMissing
 from .context import process as process_context
@@ -73,7 +74,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Orphaned entries accumulate when the gateway restarts between decide and reward.
     async def _evict_loop() -> None:
         while True:
-            await asyncio.sleep(60)
+            await asyncio.sleep(settings.bandit_pending_sweep_interval_secs)
             if bandit_registry is not None:
                 bandit_registry.evict_stale_pending()
 
@@ -184,7 +185,8 @@ def reward(req: RewardRequest) -> dict[str, object]:
             ack = thompson_registry.update(
                 req.tenant, req.task_type, req.arm, req.reward,
                 provenance=req.decision_provenance,
-                log_prompt_length=req.log_prompt_length,
+                log_prompt_length=(req.decision_context.log_prompt_length
+                                   if req.decision_context is not None else req.log_prompt_length),
                 weight=req.weight,
                 composition=req.reward_composition,
                 decision_id=req.decision_id,
@@ -192,6 +194,8 @@ def reward(req: RewardRequest) -> dict[str, object]:
                 revision=req.revision,
                 event_hash=payload_hash(req.payload_hash_material()),
             )
+        except EventCapacityError as e:
+            raise HTTPException(status_code=503, detail=str(e)) from e
         except EventConflict as e:
             raise HTTPException(status_code=409, detail=str(e)) from e
         logger.debug(

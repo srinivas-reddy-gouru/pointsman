@@ -1,0 +1,67 @@
+# Prepare a deployment
+
+[Documentation](../README.md) / How-to / Deployment
+
+The [quickstart](../tutorial/README.md) is a local evaluation setup. Before exposing
+a deployment, work through the items that affect your intended workload. The
+[launch status](../launch-status.md) separates implemented features from completed
+release evidence.
+
+## Credentials and network boundary
+
+Use real credentials for every provider you enable. Keep the key-hash pepper
+stable, backed up and separate from the repository. Set the key environment
+explicitly and replace sample database/admin credentials. Bootstrap admin settings
+seed an empty admin table; they are not a password-reset mechanism.
+
+The base Compose stack publishes the gateway and dashboard ports on the Docker
+host. Put the application behind authenticated administrative access and your TLS
+ingress. Keep Postgres, Redis, the learner and observability services private.
+The learner has no public authentication boundary of its own. Read the
+[security posture](../security.md) for the exact published surfaces.
+
+## Persistence and upgrades
+
+Preserve the database, Redis and learner volumes according to the behavior you
+need to recover. Test restoring a backup with the same pepper. Apply migrations
+to a representative database copy before a version upgrade; see
+[operating notes](../operating-notes.md).
+
+For durable usage delivery on one Compose gateway, set
+`POINTSMAN_USAGE_JOURNAL_DIRECTORY=/data/usage`. That directory is already mounted
+by the stack. Each replica needs its own stable persistent journal volume; do not
+scale multiple processes onto the same journal. Empty means legacy best-effort
+async recording. [Durable accounting design and limits](../project/process/launch-readiness-followup.md#durable-accounting-option)
+explain unresolved provider-outcome reconciliation after interruption.
+
+## Capacity and observability
+
+Size total process memory, not only Java heap. The latest unconstrained native
+JVM benchmark observed 2,227 MiB peak RSS with a 512-MiB heap. The Compose gateway
+currently has a 2-GiB container limit; those are different experiments and the
+latest measurements do not validate that limit for your workload. Test the actual
+container limits before routing production traffic.
+
+Choose intake, cache, stream-assembly and tokenizer limits from the
+[operational limits reference](../reference/operational-limits.md). The overload
+probe still misses its refusal-latency and heap-delta gates; do not assume a
+configured permit count alone proves fast shedding.
+
+Use INFO logging for an operational baseline. Keep tracing explicitly disabled
+or configure a working collector; do not compare an unavailable-collector run
+with a healthy tracing deployment as if they were the same profile. Monitor
+request errors and latency, budget-store failures, cache skips/errors/dropped
+stores, intake refusals, usage-delivery backlog and process memory.
+
+## Validate and roll out
+
+Exercise the [compatibility subset](../reference/compatibility.md) with your clients
+and provider credentials, including streaming cancellation and usage tails. Run
+load tests against disposable stores, not an existing tenant database. Include a
+separate load generator for capacity claims and test your real ingress and
+connection behavior. [Benchmark method](../benchmarks.md) covers the current proof.
+
+Start with traffic you can inspect, define rollback criteria, and test recovery
+from provider and store outages. For replicas, read [multi-instance operation](../multi-instance.md)
+first. If enabling learning, use a bounded workload and meaningful feedback;
+[the learning guide](turn-on-outcome-learning.md) explains cold-start exploration.

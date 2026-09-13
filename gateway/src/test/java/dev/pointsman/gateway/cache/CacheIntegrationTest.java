@@ -105,11 +105,12 @@ class CacheIntegrationTest {
             }
             """;
 
-    /** OpenAI SSE: role+content, " stream.", finish, DONE. Assembles to "Cached stream.". */
+    /** OpenAI SSE: role+content, " stream.", finish, usage, DONE. Usage proves a capped replay fits. */
     private static final String OPENAI_STREAM_RESPONSE =
             "data: {\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Cached\"},\"finish_reason\":null}]}\n\n"
           + "data: {\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" stream.\"},\"finish_reason\":null}]}\n\n"
           + "data: {\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+          + "data: {\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":3,\"total_tokens\":13}}\n\n"
           + "data: [DONE]\n\n";
 
     private void stubOpenAi() {

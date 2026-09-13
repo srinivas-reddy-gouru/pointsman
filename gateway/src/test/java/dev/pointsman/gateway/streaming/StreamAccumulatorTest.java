@@ -13,10 +13,34 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class StreamAccumulatorTest {
+    @org.junit.jupiter.api.Test
+    void assemblyStopsAtItsBoundInsteadOfGrowingUntilOom() {
+        var accumulator = new StreamAccumulator(3);
+        var chunk = new dev.pointsman.gateway.api.dto.ChatChunk("id", "chat.completion.chunk", 0, "m",
+                java.util.List.of(new dev.pointsman.gateway.api.dto.ChatChoiceDelta(0,
+                        new dev.pointsman.gateway.api.dto.ChatMessage("assistant", "four"), null)), null);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> accumulator.add(chunk))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("assembly limit");
+        org.assertj.core.api.Assertions.assertThat(accumulator.hasContent()).isFalse();
+    }
+
 
     private static ChatChunk chunk(ChatMessage delta, String finish) {
         return new ChatChunk("id1", "chat.completion.chunk", 1_700_000_000L, "gpt-4o-mini",
                 List.of(new ChatChoiceDelta(0, delta, finish)));
+    }
+
+    @Test void configuredToolCallLimitRejectsNewIndicesButAllowsContinuation() {
+        var acc = new StreamAccumulator(1000, 1);
+        var first = new ToolCall("a", "function", new FunctionCall("f", "{"), 0);
+        var rest = new ToolCall(null, null, new FunctionCall(null, "}"), 0);
+        acc.add(chunk(new ChatMessage("assistant", null, List.of(), null, List.of(first), null, null), null));
+        acc.add(chunk(new ChatMessage(null, null, List.of(), null, List.of(rest), null, null), null));
+        assertThat(acc.toResponse().choices().getFirst().message().toolCalls().getFirst().function().arguments()).isEqualTo("{}");
+        var second = new ToolCall("b", "function", new FunctionCall("g", "{}"), 1);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> acc.add(chunk(
+                new ChatMessage(null, null, List.of(), null, List.of(second), null, null), null)))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("1 tool calls");
     }
 
     @Test

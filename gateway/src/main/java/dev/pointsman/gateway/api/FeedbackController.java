@@ -105,13 +105,21 @@ public class FeedbackController {
         @Override public T getIfUnique() { return value; }
     }
 
+    public FeedbackController(Optional<RewardReporter> reporter,
+            org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.ratelimit.RateLimitStrategyRegistry> strategies,
+            io.micrometer.core.instrument.MeterRegistry meters, int limit, int windowSeconds) {
+        this(reporter, strategies, meters, limit, windowSeconds, 100000);
+    }
+
     @org.springframework.beans.factory.annotation.Autowired
     public FeedbackController(Optional<RewardReporter> rewardReporter,
                               org.springframework.beans.factory.ObjectProvider<
                                       dev.pointsman.gateway.ratelimit.RateLimitStrategyRegistry> strategies,
                               io.micrometer.core.instrument.MeterRegistry meters,
                               @org.springframework.beans.factory.annotation.Value("${pointsman.bandit.feedback-rpm-limit:5}") int feedbackRpmLimit,
-                              @org.springframework.beans.factory.annotation.Value("${pointsman.bandit.feedback-window-seconds:60}") int feedbackWindowSeconds) {
+                              @org.springframework.beans.factory.annotation.Value("${pointsman.bandit.feedback-window-seconds:60}") int feedbackWindowSeconds,
+                              @org.springframework.beans.factory.annotation.Value("${pointsman.bandit.feedback-window-max-entries:100000}") long maxEntries) {
+        if (maxEntries < 1) throw new IllegalArgumentException("pointsman.bandit.feedback-window-max-entries must be positive");
         if (feedbackWindowSeconds < 1) {
             throw new IllegalArgumentException("pointsman.bandit.feedback-window-seconds must be positive, was " + feedbackWindowSeconds);
         }
@@ -120,7 +128,7 @@ public class FeedbackController {
         this.feedbackWindowSeconds = feedbackWindowSeconds;
         this.feedbackWindows = Caffeine.newBuilder()
                 .expireAfterWrite(Duration.ofSeconds(feedbackWindowSeconds))
-                .maximumSize(100_000)
+                .maximumSize(maxEntries)
                 .build();
         this.rewardReporter = rewardReporter.orElse(null);
         this.feedbackRpmLimit = feedbackRpmLimit;
@@ -160,7 +168,7 @@ public class FeedbackController {
         // NEW-1: the reward is applied ONLY if this decision was made by the SUBMITTING key (ownership) —
         // reportFeedback rejects a decisionId the caller didn't make, and anonymous feedback (null key)
         // never influences learning. Closes targeted reward poisoning. Response stays fire-and-forget 202.
-        boolean applied = rewardReporter.reportFeedback(decisionId, score, submitterKeyId());
+        boolean applied = rewardReporter.reportFeedback(decisionId, score, submitterKeyId(), req.revision() == null ? 0L : req.revision());
         log.debug("[feedback] decisionId={} score={} applied={}", decisionId, score, applied);
 
         return ResponseEntity.accepted().body(Map.of("accepted", true));

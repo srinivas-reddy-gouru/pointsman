@@ -27,9 +27,14 @@ public class RedisResponseStore implements ResponseStore {
     static final String PREFIX = "pointsmanresp:";
 
     private final CacheRedisConnection redis;
+    private final int scanCount;
     private final ObjectMapper objectMapper;
 
-    public RedisResponseStore(CacheRedisConnection redis, ObjectMapper objectMapper) {
+    public RedisResponseStore(CacheRedisConnection redis, ObjectMapper objectMapper) { this(redis, objectMapper, 500); }
+
+    public RedisResponseStore(CacheRedisConnection redis, ObjectMapper objectMapper, int scanCount) {
+        if (scanCount < 1) throw new IllegalArgumentException("pointsman.cache.redis-scan-count must be positive");
+        this.scanCount = scanCount;
         this.redis = redis;
         this.objectMapper = objectMapper;
     }
@@ -95,7 +100,7 @@ public class RedisResponseStore implements ResponseStore {
      * before that happens.
      */
     public void clear() {
-        KeyScanCursor<String> cursor = cmd().scan(ScanArgs.Builder.matches(PREFIX + "*").limit(500));
+        KeyScanCursor<String> cursor = cmd().scan(ScanArgs.Builder.matches(PREFIX + "*").limit(scanCount));
         while (true) {
             List<String> keys = cursor.getKeys();
             if (!keys.isEmpty()) {
@@ -104,7 +109,7 @@ public class RedisResponseStore implements ResponseStore {
             if (cursor.isFinished()) {
                 break;
             }
-            cursor = cmd().scan(cursor, ScanArgs.Builder.matches(PREFIX + "*").limit(500));
+            cursor = cmd().scan(cursor, ScanArgs.Builder.matches(PREFIX + "*").limit(scanCount));
         }
     }
 }

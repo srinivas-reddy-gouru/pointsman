@@ -1,3 +1,4 @@
+import { QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -52,6 +53,8 @@ export default function AppsList() {
     { key: "status", label: "Status", render: (a) => <StatusChip status={a.status} /> },
     { key: "drill", label: "", align: "right", render: () => <ChevronRight aria-hidden className="size-3.5 text-ink-faint" /> },
   ];
+
+  if (q.isError) return <QueryProblem title="Could not load apps" onRetry={() => void q.refetch()} />;
 
   return (
     <div className="mx-auto max-w-[1180px]">

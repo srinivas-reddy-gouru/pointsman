@@ -262,7 +262,7 @@ class ModelKeyedRuleGateTest extends AbstractRedisStrategyTest {
     @Test
     @DisplayName("store down: the model gate fails OPEN like every rate limit - never a stuck group")
     @SuppressWarnings("unchecked")
-    void storeErrorFailsOpen() {
+    void storeErrorWithoutAnOracleRefusesUnverifiableSpend() {
         when(snapshot.rulesAt(orgScope)).thenReturn(List.of(modelRequestsRule("1", LimitAction.BLOCK)));
         // A real engine whose executor throws: attemptForModel must catch, mark storeErrored,
         // and the gate must treat that as no-verdict (rate limits fail open - the engine's own
@@ -282,7 +282,8 @@ class ModelKeyedRuleGateTest extends AbstractRedisStrategyTest {
                 new DefaultKeyCeilingRules(new dev.pointsman.gateway.tenancy.AuthProperties(null, null),
                         new RateLimitProperties()));
 
-        assertThat(gate(down, true).reserve("kimi-k2.6").modelLimit()).isNull();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> gate(down, true).reserve("kimi-k2.6"))
+                .isInstanceOf(dev.pointsman.gateway.exception.BudgetUnverifiableException.class);
     }
 
     // -- The refusal memory: the eligibility half of the two-moment model --------

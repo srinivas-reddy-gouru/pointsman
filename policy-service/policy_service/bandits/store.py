@@ -36,6 +36,10 @@ logger = logging.getLogger(__name__)
 VERSION_META_KEY = "registry_version"
 
 
+class EventCapacityError(RuntimeError):
+    """The durable learning-history budget is full; do not evict deduplication identities."""
+
+
 @dataclass(frozen=True)
 class RewardEventRow:
     """One applied (or superseded) reward event, as the ledger recorded it."""
@@ -62,17 +66,22 @@ class BanditStore:
     when needed. The endpoints that call this run in FastAPI's threadpool (F09), never on the
     event loop."""
 
-    def __init__(self, db_path: str = "bandit_state.db") -> None:
+    def __init__(self, db_path: str = "bandit_state.db", timeout_secs: float = 5.0) -> None:
+        if not 0 < timeout_secs <= 300:
+            raise ValueError("BANDIT_DB_TIMEOUT_SECS must be in (0, 300]")
+        self._timeout_secs = timeout_secs
         self._db_path = db_path
+        self.reward_event_limit = 1_000_000
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(self._db_path, check_same_thread=False)
+        return sqlite3.connect(self._db_path, check_same_thread=False, timeout=self._timeout_secs)
 
     @contextlib.contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """One connection, one ``BEGIN IMMEDIATE`` ... ``COMMIT``; any exception rolls back."""
-        conn = sqlite3.connect(self._db_path, check_same_thread=False, isolation_level=None)
+        conn = sqlite3.connect(self._db_path, check_same_thread=False, timeout=self._timeout_secs,
+                               isolation_level=None)
         try:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -161,6 +170,27 @@ class BanditStore:
                     ack_version   INTEGER NOT NULL,
                     applied       INTEGER NOT NULL DEFAULT 1,
                     applied_at    TEXT DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (decision_id, signal_kind, revision)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS lints_decision_state (
+                    decision_id TEXT NOT NULL, arm_key TEXT NOT NULL, model TEXT NOT NULL,
+                    x TEXT NOT NULL, reward REAL NOT NULL,
+                    PRIMARY KEY (decision_id, arm_key, model)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS arm_evidence_mass (
+                    arm_key TEXT NOT NULL, model TEXT NOT NULL,
+                    log_scale REAL NOT NULL, epoch INTEGER NOT NULL,
+                    PRIMARY KEY (arm_key, model)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS reward_evidence_mass (
+                    decision_id TEXT NOT NULL, signal_kind TEXT NOT NULL, revision INTEGER NOT NULL,
+                    log_scale REAL NOT NULL, multiplier REAL NOT NULL, epoch INTEGER NOT NULL,
                     PRIMARY KEY (decision_id, signal_kind, revision)
                 )
             """)
@@ -275,6 +305,12 @@ class BanditStore:
         return None if row is None else self._row(row)
 
     def insert_event(self, event: RewardEventRow, conn: sqlite3.Connection) -> None:
+        row = conn.execute("SELECT value FROM schema_meta WHERE key='reward_event_count'").fetchone()
+        count = int(row[0]) if row is not None else int(conn.execute("SELECT COUNT(*) FROM reward_events").fetchone()[0])
+        if count >= self.reward_event_limit:
+            raise EventCapacityError("Learning history is full; preserve the database and raise its event budget "
+                                     "or rotate it under an explicit replay/deduplication plan")
+        self.set_meta("reward_event_count", str(count + 1), conn=conn)
         conn.execute(
             f"INSERT INTO reward_events ({self._EVENT_COLUMNS}, applied_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
@@ -282,6 +318,40 @@ class BanditStore:
              event.arm_key, event.model, event.delta_alpha, event.delta_beta, event.delta_pulls,
              event.delta_uniform, None if event.lints_x is None else json.dumps(event.lints_x),
              event.lints_reward, event.ack_version, 1 if event.applied else 0))
+
+    def evidence_mass(self, key: str, arm: str, conn: sqlite3.Connection) -> tuple[float, int]:
+        row = conn.execute("SELECT log_scale, epoch FROM arm_evidence_mass WHERE arm_key=? AND model=?",
+                           (key, arm)).fetchone()
+        return (0.0, 0) if row is None else (float(row[0]), int(row[1]))
+
+    def event_mass(self, event: RewardEventRow, conn: sqlite3.Connection) -> tuple[float, float, int] | None:
+        row = conn.execute("SELECT log_scale, multiplier, epoch FROM reward_evidence_mass "
+                           "WHERE decision_id=? AND signal_kind=? AND revision=?",
+                           (event.decision_id, event.signal_kind, event.revision)).fetchone()
+        return None if row is None else (float(row[0]), float(row[1]), int(row[2]))
+
+    def save_evidence_mass(self, key: str, arm: str, log_scale: float, multiplier: float, epoch: int,
+                           decision_id: str, signal_kind: str, revision: int, conn: sqlite3.Connection) -> None:
+        conn.execute("INSERT OR REPLACE INTO arm_evidence_mass VALUES (?, ?, ?, ?)",
+                     (key, arm, log_scale, epoch))
+        conn.execute("INSERT INTO reward_evidence_mass VALUES (?, ?, ?, ?, ?, ?)",
+                     (decision_id, signal_kind, revision, log_scale, multiplier, epoch))
+
+    def active_decision_events(self, decision_id: str, conn: sqlite3.Connection) -> list[RewardEventRow]:
+        return [self._row(row) for row in conn.execute(
+            f"SELECT {self._EVENT_COLUMNS} FROM reward_events WHERE decision_id = ? AND applied = 1",
+            (decision_id,)).fetchall()]
+
+    def lints_decision_state(self, decision_id: str, conn: sqlite3.Connection) -> list[tuple[str, str, list[float], float]]:
+        return [(str(k), str(m), json.loads(x), float(r)) for k, m, x, r in conn.execute(
+            "SELECT arm_key, model, x, reward FROM lints_decision_state WHERE decision_id = ?",
+            (decision_id,)).fetchall()]
+
+    def save_lints_decision_state(self, decision_id: str,
+                                 rows: list[tuple[str, str, list[float], float]], conn: sqlite3.Connection) -> None:
+        conn.execute("DELETE FROM lints_decision_state WHERE decision_id = ?", (decision_id,))
+        conn.executemany("INSERT INTO lints_decision_state VALUES (?, ?, ?, ?, ?)",
+                         [(decision_id, k, m, json.dumps(x), reward) for k, m, x, reward in rows])
 
     def mark_superseded(self, decision_id: str, signal_kind: str, revision: int,
                         conn: sqlite3.Connection) -> None:

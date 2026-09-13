@@ -7,7 +7,7 @@ dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.32.0",
     "pydantic>=2.9.0",
-    "pydantic-settings>=2.5.0",
+    "pydantic-settings>=2.14.2",
     "httpx>=0.27.0",
     "numpy>=2.1.0",
     "scipy>=1.14.0",
@@ -61,3 +61,7 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+
+# Security floors for transitive runtime dependencies; the frozen lock records exact versions.
+[tool.uv]
+constraint-dependencies = ["pillow>=12.3.0", "starlette>=1.6.0"]

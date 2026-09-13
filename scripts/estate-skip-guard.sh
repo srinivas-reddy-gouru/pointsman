@@ -11,7 +11,7 @@
 # So it asserts. Skips above the known baseline fail the build, and the message says what the
 # usual cause is. A control that only works when someone remembers it is not a control.
 #
-# Baseline: the estate's 5 deliberate skips. Override for a tier that legitimately skips more:
+# Baseline: the deliberate skips declared in estate-baseline.env. Override for a separate tier:
 #   ./mvnw test -Destate.max-skipped=N
 #
 # THE DENOMINATOR MUST BE THIS RUN. Surefire never deletes stale reports, so a renamed or
@@ -51,8 +51,8 @@ if unset_or_placeholder "$EXPECTED_TOTAL"; then
   EXPECTED_TOTAL="${ESTATE_EXPECTED_TESTS:-}"
 fi
 
-# A targeted run (-Dtest=Foo) leaves the PREVIOUS run's reports in place, so the directory is
-# not this run's result and the count would be meaningless. Guard the estate, not the inner
+# A targeted run (-Dtest=Foo) does not execute the full estate, so comparing its count with
+# the full baseline would be meaningless. Guard the estate, not the inner
 # loop. (Maven renders an unset property as the literal placeholder.)
 if [ -n "$TEST_FILTER" ] && [ "$TEST_FILTER" != '${test}' ]; then
   echo "[skip-guard] targeted run (-Dtest=$TEST_FILTER) - the estate guard does not apply"
@@ -60,21 +60,31 @@ if [ -n "$TEST_FILTER" ] && [ "$TEST_FILTER" != '${test}' ]; then
 fi
 
 if [ ! -d "$REPORTS" ]; then
-  echo "[skip-guard] no surefire reports at $REPORTS - nothing to check"
-  exit 0
+  echo "[skip-guard] REFUSING: no surefire reports at $REPORTS" >&2
+  exit 1
 fi
 
-# Sum the skipped= attribute across every suite report. One awk pass, no XML parser needed:
-# the attribute is emitted once per <testsuite> element on the opening line.
-SKIPPED=$(grep -ho 'skipped="[0-9]*"' "$REPORTS"/*.xml 2>/dev/null \
-  | grep -o '[0-9]*' | awk '{ s += $1 } END { print s + 0 }')
+# Count actual testcase/skipped elements, not suite attributes. Surefire can write all seven
+# inherited nested cases in BeanArrivalHarnessTest while its suite header says four. A proper
+# XML reader also ignores markup inside captured output. Java is already required by this build;
+# source-file launch avoids adding a Python/runtime dependency to the release gate.
+JAVA_BIN=java
+if [ -n "${JAVA_HOME:-}" ]; then JAVA_BIN="$JAVA_HOME/bin/java"; fi
+if ! COUNTS=$("$JAVA_BIN" "$(dirname "$0")/EstateReportCounts.java" "$REPORTS"); then
+  echo "[skip-guard] REFUSING: JUnit reports could not be counted" >&2
+  exit 1
+fi
+read -r TOTAL SKIPPED FAILURES ERRORS <<< "$COUNTS"
+if [ "$FAILURES" -gt 0 ] || [ "$ERRORS" -gt 0 ]; then
+  echo "[skip-guard] REFUSING: $FAILURES failures and $ERRORS errors in case records" >&2
+  exit 1
+fi
 
 # THE TOTAL, not only the skips. "1844 with 5 skipped" passes a skip check and so does "1200
 # with 5 skipped" - a whole tier failing to run looks identical from the skip count alone. This
 # assertion was impossible while stale reports contaminated the directory; it is possible now
 # that the pom clears it, which is the second thing that fix bought.
 if [ -n "${EXPECTED_TOTAL:-}" ] && [ "$EXPECTED_TOTAL" != '${estate.expected-tests}' ] && [ "$EXPECTED_TOTAL" != "0" ]; then
-  TOTAL=$(grep -ho 'tests="[0-9]*"' "$REPORTS"/*.xml 2>/dev/null | grep -o '[0-9]*' | awk '{ s += $1 } END { print s + 0 }')
   if [ "$TOTAL" != "$EXPECTED_TOTAL" ]; then
     cat >&2 <<TOTALMSG
 [skip-guard] REFUSING: $TOTAL tests ran, expected $EXPECTED_TOTAL.

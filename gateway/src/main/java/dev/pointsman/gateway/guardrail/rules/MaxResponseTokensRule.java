@@ -13,7 +13,7 @@ import org.springframework.stereotype.Component;
 import java.util.Set;
 
 /**
- * An OUTPUT-stage guardrail that flags/blocks responses whose {@code usage.total_tokens} exceeds a
+ * An OUTPUT-stage guardrail that flags/blocks responses whose {@code usage.completion_tokens} exceeds a
  * limit — a backstop against runaway generations. No-op when the provider returns no usage (e.g. Ollama).
  */
 @Component
@@ -51,10 +51,13 @@ public class MaxResponseTokensRule extends AbstractGuardrail {
                 : ctx.scopePath() != null
                 ? resolver().effectiveIntParamAt(name(), "max", globalMax, ctx.scopePath(), null)
                 : resolver().effectiveIntParam(name(), "max", globalMax, ctx.tenantId());
-        int total = response.usage().totalTokens();
-        if (total > liveMax) {
+        // The prompt has already passed context admission. Charging it here would
+        // reject a short answer to a long prompt after the provider was paid.
+        // Adapters normalize generated/reasoning usage before this rule runs.
+        int generated = response.usage().completionTokens();
+        if (generated > liveMax) {
             return new GuardrailDecision.Block("guardrail_violation",
-                    "response exceeds the " + liveMax + " token limit (" + total + ")");
+                    "response exceeds the " + liveMax + " generated-token limit (" + generated + ")");
         }
         return GuardrailDecision.ALLOW;
     }

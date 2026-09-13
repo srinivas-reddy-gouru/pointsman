@@ -1,3 +1,4 @@
+import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -59,7 +60,8 @@ export default function TenantGuardrails({ orgId }: { orgId: string }) {
       qc.invalidateQueries({ queryKey: ["tenant-guardrails", orgId] });
     },
   });
-  if (q.isLoading || !q.data) return <div className="h-40" aria-busy="true" />;
+  if (q.isError) return <QueryProblem title="Could not load guardrails" onRetry={() => void q.refetch()} />;
+  if (q.isLoading || !q.data) return <QueryLoading label="Loading guardrails..." />;
 
   const rules = [...q.data].sort((a, b) =>
     a.stage === b.stage ? a.order - b.order : a.stage === "input" ? -1 : 1,
@@ -82,6 +84,7 @@ export default function TenantGuardrails({ orgId }: { orgId: string }) {
         </p>
       </div>
 
+      {save.isError && <p role="alert" className="mt-4 rounded-(--radius-control) border border-danger/25 bg-danger/5 p-3 text-sm text-danger">Could not save this guardrail. {(save.error as Error).message}</p>}
       <Section title="Before the model">
         {request.map((r) => (
           <TenantCard key={r.rule} r={r} onSave={onSave} saved={savedRule === r.rule} />

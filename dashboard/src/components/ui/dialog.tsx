@@ -40,10 +40,10 @@ const DialogContent = React.forwardRef<
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        "fixed left-1/2 top-1/2 z-50 w-full max-w-lg -translate-x-1/2 -translate-y-1/2",
+        "fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2",
         "rounded-(--radius-card) border border-hairline bg-ground p-6 shadow-(--shadow-pop)",
         "max-h-[85vh] overflow-y-auto",
-        // pop's keyframes carry the same centering translate (see index.css)
+        // pop animates scale; Tailwind's independent translate keeps the dialog centered.
         "data-[state=open]:animate-pop-in data-[state=closed]:animate-pop-out",
         className
       )}
@@ -51,7 +51,7 @@ const DialogContent = React.forwardRef<
     >
       {children}
       <DialogPrimitive.Close
-        className="absolute right-4 top-4 rounded-md p-1 text-ink-faint hover:bg-surface hover:text-ink"
+        className="absolute right-4 top-4 rounded-md p-2 text-ink-faint hover:bg-surface hover:text-ink"
         aria-label="Close"
       >
         <X className="size-4" />

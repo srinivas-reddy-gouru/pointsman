@@ -165,10 +165,12 @@ public class CacheService {
      * caller's fail-open catch. The op itself is already bounded by the connection's command
      * timeout, so "slow" converts to "failed" at the budget and never parks a thread.
      */
-    private <T> T l2Guarded(String op, java.util.function.Supplier<T> call, T fallback) {
+    private record L2OperationResult<T>(boolean attempted, T value) { }
+
+    private <T> L2OperationResult<T> l2Guarded(String op, java.util.function.Supplier<T> call, T fallback) {
         if (!l2Breaker.tryAcquirePermission()) {
             metrics.counter("gateway.cache.l2.skipped", "op", op).increment();
-            return fallback;
+            return new L2OperationResult<>(false, fallback);
         }
         long start = System.nanoTime();
         try {
@@ -177,7 +179,7 @@ public class CacheService {
             l2Breaker.onSuccess(elapsed, java.util.concurrent.TimeUnit.NANOSECONDS);
             metrics.timer("gateway.cache.l2.op", "op", op)
                     .record(elapsed, java.util.concurrent.TimeUnit.NANOSECONDS);
-            return result;
+            return new L2OperationResult<>(true, result);
         } catch (RuntimeException e) {
             long elapsed = System.nanoTime() - start;
             l2Breaker.onError(elapsed, java.util.concurrent.TimeUnit.NANOSECONDS, e);
@@ -241,10 +243,12 @@ public class CacheService {
                 return CacheResult.miss(CacheResult.SemanticOutcome.SKIPPED_TEMPERATURE);
             }
 
-            if (ContentExtractor.hasMutableImage(request)) {
+            if (ContentExtractor.hasMutableImage(request) || Boolean.TRUE.equals(request.logprobs())) {
                 // G02: a remote image URL is an identity the cache cannot hold still.
                 metrics.counter("gateway.cache.misses").increment();
-                return CacheResult.miss(CacheResult.SemanticOutcome.SKIPPED_MUTABLE_IMAGE);
+                return CacheResult.miss(Boolean.TRUE.equals(request.logprobs())
+                        ? CacheResult.SemanticOutcome.SKIPPED_LOGPROBS
+                        : CacheResult.SemanticOutcome.SKIPPED_MUTABLE_IMAGE);
             }
             List<ContentPart> parts = extractor.extract(request);
 
@@ -268,10 +272,15 @@ public class CacheService {
             List<ContentPart> queryParts = ctx.embedParts();
             CacheResult.SemanticOutcome semantic = semanticEligibility(request, queryParts, mode);
             if (semantic == CacheResult.SemanticOutcome.CONSULTED) {
-                Optional<CacheResult> l2Hit = l2Guarded("lookup",
+                L2OperationResult<Optional<CacheResult>> lookup = l2Guarded("lookup",
                         () -> l2.lookup(queryParts, tenantId, contractScope(request, ctx.scopeKey()),
                                 props.l2TtlFor(modelKey(request))),
                         Optional.empty());
+                if (!lookup.attempted()) {
+                    metrics.counter("gateway.cache.misses").increment();
+                    return CacheResult.miss(CacheResult.SemanticOutcome.SKIPPED_CIRCUIT_OPEN);
+                }
+                Optional<CacheResult> l2Hit = lookup.value();
                 if (l2Hit.isPresent() && servableForMaxTokens(l2Hit.get().response(), request.maxTokens())) {
                     CacheResult r = l2Hit.get();
                     metrics.counter("gateway.cache.hits", "source", "HIT-L2").increment();
@@ -321,7 +330,7 @@ public class CacheService {
         if (!props.enabled() || control == CacheControl.NO_STORE) {
             return;
         }
-        if (!isCacheable(response) || ContentExtractor.hasMutableImage(request)) {
+        if (!isCacheable(response) || ContentExtractor.hasMutableImage(request) || Boolean.TRUE.equals(request.logprobs())) {
             return;
         }
         TemperatureMode mode = temperaturePolicy.effectiveMode(temperatureOverride);
@@ -408,6 +417,7 @@ public class CacheService {
             return produced;
         };
         if (!singleFlightEnabled || !props.enabled() || control == CacheControl.NO_STORE
+                || Boolean.TRUE.equals(request.logprobs())
                 || ContentExtractor.hasMutableImage(request)   // G02: ineligible for every reuse, sharing included
                 || !temperaturePolicy.coalesceEligibleForTemperature(mode, request.temperature())) {
             return new SingleFlight.Shared<>(compute.get(), false);
@@ -554,44 +564,6 @@ public class CacheService {
         return request.tools() != null && !request.tools().isEmpty();
     }
 
-    /**
-     * T-2: the tool offer is part of the request's identity.
-     *
-     * <p>Two requests with identical messages and different tools are DIFFERENT REQUESTS - the
-     * model's answer depends on what it was offered, so sharing an entry hands back an answer
-     * computed against a tool set this caller never offered. That is a correctness bug, not an
-     * accuracy one, which is why it leads this commit.
-     *
-     * <p>Canonicalised by sorting on function name, because the tool set is a SET: two callers
-     * offering the same tools in a different order should share the entry rather than each paying
-     * for their own. Within a single schema, JSON key order is deliberately NOT canonicalised -
-     * the failure mode there is an extra cache MISS, and over-keying is safe in a way
-     * under-keying is not.
-     */
-    private static String toolScope(ChatCompletionRequest request) {
-        if (!hasTools(request) && request.toolChoice() == null && request.parallelToolCalls() == null) {
-            return "";   // absent entirely: byte-identical keys to every entry written before T-2
-        }
-        StringBuilder sb = new StringBuilder("|tools=");
-        if (request.tools() != null) {
-            request.tools().stream()
-                    .sorted(java.util.Comparator.comparing(
-                            t -> t.function() == null || t.function().name() == null
-                                    ? "" : t.function().name()))
-                    .forEach(t -> {
-                        var fn = t.function();
-                        sb.append(t.type()).append(':')
-                          .append(fn == null ? "" : fn.name()).append(':')
-                          .append(fn == null ? "" : fn.description()).append(':')
-                          .append(fn == null || fn.parameters() == null ? "" : fn.parameters().toString())
-                          .append(';');
-                    });
-        }
-        sb.append("|choice=").append(request.toolChoice() == null ? "" : request.toolChoice().toString());
-        sb.append("|par=").append(request.parallelToolCalls());
-        return sb.toString();
-    }
-
     /** Skip L2 when every text part is shorter than {@code min-prompt-chars} (kills "ok"/"hi" collisions). */
     private boolean meetsMinLength(List<ContentPart> parts) {
         for (ContentPart p : parts) {
@@ -631,13 +603,7 @@ public class CacheService {
         // check (see servableForMaxTokens). An ABSENT temperature is its own key value (ruling R4,
         // September 2026 review): the provider samples at its own default for it, so it is not
         // the deterministic 0.0 it used to be normalised to. contractScope() renders it the same way.
-        String keyFields = modelKey(request)
-                + "|temp=" + temperatureKey(request)
-                + toolScope(request)
-                // R5: a sampling control that changes the answer changes the key (G02's rule);
-                // max_tokens stays out (a ceiling, see above)
-                + "|controls=" + dev.pointsman.gateway.api.RequestControls.cacheKey(request);
-        return CacheKeys.composite(tenantId, props.version(), keyFields, prints);
+        return CacheKeys.composite(tenantId, props.version(), CacheIdentity.request(request), prints);
     }
 
     /**
@@ -645,8 +611,9 @@ public class CacheService {
      * {@code max_tokens} is a ceiling, so a <strong>complete</strong> answer (finish_reason != "length")
      * is reusable under any cap at least as large as the answer's length; a <strong>truncated</strong>
      * answer (finish_reason == "length") was cut at its own cap, so it's only reusable at that same cap.
-     * When token counts are unavailable (e.g. Ollama) we fall back to "reuse only a complete answer",
-     * which still serves identical-cap repeats while never serving a half-finished one.
+     * Missing or estimated token counts cannot prove that an answer fits a cap. Capped requests
+     * therefore miss in that case; a complete answer remains reusable only on a genuinely uncapped
+     * legacy call. The HTTP controller also checks the gateway's implied cap for capless requests.
      */
     public static boolean servableForMaxTokens(ChatCompletionResponse cached, Integer requestMaxTokens) {
         boolean truncated = cached.choices() != null && !cached.choices().isEmpty()
@@ -656,8 +623,8 @@ public class CacheService {
         if (requestMaxTokens == null) {
             return !truncated;          // no cap → wants the full answer; never serve a truncated one
         }
-        if (completion == null) {
-            return !truncated;          // length unknown (e.g. Ollama) → reuse only a complete answer
+        if (completion == null || Boolean.TRUE.equals(cached.usage().estimated())) {
+            return false;              // an estimate cannot establish this caller's output ceiling
         }
         if (truncated) {
             return requestMaxTokens.intValue() == completion.intValue(); // same cap → same truncation
@@ -695,16 +662,11 @@ public class CacheService {
         // The embedder fingerprint pins the embedding space: swapping/upgrading the embedder changes
         // the scope, so old (incompatible) vectors become unreachable instead of being matched against
         // new query vectors — the embedding-model-drift guard (audit A-10).
-        String contract = String.join("|",
-                props.version(),
-                modelKey(request),
-                "temp=" + temperature,
-                "sys=" + extractor.systemText(request),
-                "ctx=" + contextScopeKey,
-                "tail=" + extractor.conversationSuffix(request),   // G02: turns after the question
-                "media=" + extractor.imageIdentities(request),      // G02: which picture, as a partition
-                "controls=" + dev.pointsman.gateway.api.RequestControls.cacheKey(request),   // R5
-                "emb=" + l2.embedderFingerprint());
+        String contract = CacheIdentity.encode("semantic-v2", props.version(), modelKey(request),
+                temperature, request.serviceTier(), CacheIdentity.semanticHistory(request), contextScopeKey,
+                extractor.conversationSuffix(request), extractor.imageIdentities(request),
+                request.tools(), request.toolChoice(), request.parallelToolCalls(),
+                dev.pointsman.gateway.api.RequestControls.cacheKey(request), l2.embedderFingerprint());
         return CacheKeys.hex(CacheKeys.sha256(contract));
     }
 

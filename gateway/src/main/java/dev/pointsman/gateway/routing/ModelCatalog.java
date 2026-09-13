@@ -117,7 +117,7 @@ public class ModelCatalog {
         BigDecimal costPer1k = caps.get("cost_per_1k") instanceof String c ? new BigDecimal(c) : null;
         boolean catalogued = family != null || tier != null || costPer1k != null
                 || !modality.isEmpty() || !params.isEmpty()
-                || entry.contextWindow() != null || !entry.tags().isEmpty();
+                || entry.contextWindow() != null || entry.maxInput() != null || !entry.tags().isEmpty();
         if (!catalogued) {
             return null;
         }

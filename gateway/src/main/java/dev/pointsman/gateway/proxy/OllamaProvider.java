@@ -190,6 +190,7 @@ public class OllamaProvider implements LlmProvider {
 
     /** Ollama's eval counts as OpenAI-shaped usage; static package-private for the pin tests. */
     static Usage usageOf(org.springframework.ai.chat.metadata.Usage u) {
+        if (u == null || u instanceof org.springframework.ai.chat.metadata.EmptyUsage) return null;
         int prompt     = u.getPromptTokens()     != null ? u.getPromptTokens()     : 0;
         int completion = u.getCompletionTokens() != null ? u.getCompletionTokens() : 0;
         return new Usage(prompt, completion, prompt + completion);

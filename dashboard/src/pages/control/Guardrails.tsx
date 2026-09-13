@@ -1,3 +1,4 @@
+import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useMemo, useState, type ReactNode } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -118,7 +119,8 @@ function CalmGuardrails() {
       });
   }, [effectiveQ.data, healthQ.data]);
 
-  if (effectiveQ.isLoading || !effectiveQ.data) return <div className="h-40" aria-busy="true" />;
+  if (effectiveQ.isError) return <QueryProblem title="Could not load guardrails" onRetry={() => void effectiveQ.refetch()} />;
+  if (effectiveQ.isLoading || !effectiveQ.data) return <QueryLoading label="Loading guardrails..." />;
 
   // The master kill switch: with the chain off, NOTHING below runs — rendering the sections
   // without saying so would be this page asserting enforcement over an inert engine (the

@@ -1,73 +1,60 @@
-# React + TypeScript + Vite
+# Pointsman dashboard
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+The React control plane for connecting providers, managing access and budgets, inspecting
+requests, and understanding outcome-learning routing. Uses React 19, TypeScript, Vite,
+TanStack Query, Tailwind 4, Radix primitives and Recharts. Fonts are served locally.
 
-Currently, two official plugins are available:
+## Run against a gateway
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Use Node 22. From this directory:
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+npm ci
+npm run dev
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+Vite proxies `/admin/**` and `/v1/**` to `localhost:8080`. Sign in with a gateway dashboard
+account. For the full stack, use the [gateway quickstart](../docs/tutorial/README.md).
+The production dashboard runs behind the [Compose nginx configuration](../docker/dashboard-nginx.conf).
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+## Preview without infrastructure
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+npm run dev:mock -- --host 127.0.0.1
 ```
+
+This development-only mode serves synthetic fixtures, automatically uses a demo administrator,
+and bypasses the gateway proxy. A banner identifies sample data. It is useful for layout and
+interaction review; it does not verify provider behavior, permissions, persistence or mutations.
+Never use a demo screenshot as evidence of production traffic. Do not expose the development
+server publicly. The mock middleware is excluded from production builds.
+
+## Working in the dashboard
+
+- **Connect:** configure providers and models, issue virtual keys, try Chat Completions.
+- **Control:** inspect routing and guardrails, configure caching and budgets.
+- **Observe:** gateway health, organization analytics, requests and learning outcomes.
+- **Admin:** organizations, scopes and people. Entries depend on the signed-in role.
+
+Use **Find a page** to filter navigation. Below 768 CSS pixels, navigation moves into a
+keyboard-accessible dialog. **Skip to content** bypasses navigation for keyboard users.
+Overview and Requests support pause/resume and manual refresh; Requests pauses automatic
+refresh while inspecting details or browsing older pages. The displayed fetch time identifies
+the last successful API response, not necessarily the age of its underlying measurements.
+
+## Validate a change
+
+```bash
+npm run type-check
+npm run lint
+npm test
+npm run build
+```
+
+Use the mock preview for desktop and narrow-window visual checks. Exercise errors, no-data
+states, keyboard navigation, dialog dismissal and the relevant non-admin role as well as the
+happy path. Keep backend integration checks separate from fixture-driven tests.
+
+Read the [design system](DESIGN.md), [UI/UX review](../docs/project/record/dashboard-ux-review.md)
+and [contribution guide](../CONTRIBUTING.md). Server authorization remains authoritative;
+hiding a navigation item is not an access-control boundary.

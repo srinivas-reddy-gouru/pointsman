@@ -33,7 +33,7 @@ class BanditRegistry:
     ) -> None:
         s = settings if settings is not None else LearnerSettings()
         path: str = db_path or s.bandit_db_path
-        self._store = BanditStore(path)
+        self._store = BanditStore(path, timeout_secs=s.bandit_db_timeout_secs)
         # DORMANT knob: this registry serves only the retired /policy/decide path.
         self._alpha = s.linucb_alpha
         self._d = D

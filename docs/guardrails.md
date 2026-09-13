@@ -50,6 +50,13 @@ email, SSN, credit card, phone - regex engine by default, Presidio pluggable),
 `valid-urls` (optionally resolves each URL against a budget - hallucinated links caught
 before your user clicks them).
 
+`max-response-tokens` compares generated `usage.completion_tokens` with its configured
+limit, including reasoning tokens normalized into that count by an adapter. Prompt
+tokens are governed by context admission. Before the live-corpus fix, this output
+rule incorrectly compared total prompt-plus-completion usage, so a short response
+to a large prompt could be blocked after the provider call. The default remains
+32,768; a completion exactly at the limit is allowed.
+
 **External services, both stages** - `openai-moderation`, `mistral-moderation`,
 `azure-content-safety`, a generic `webhook` (your service gets the payload, votes, and can
 time out into the fail posture above), and `log` (ship the payload to a collector, monitor

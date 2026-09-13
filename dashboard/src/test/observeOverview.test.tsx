@@ -66,7 +66,7 @@ describe("honest degradation (the designed absent state)", () => {
     }));
     renderPage();
     const card = await screen.findByTestId("metrics-unavailable");
-    expect(card).toHaveTextContent(/metrics backend not configured/i);
+    expect(card).toHaveTextContent(/metrics backend unavailable/i);
     expect(card).toHaveTextContent(/docker compose|prometheus\.url/i);   // direction, not mood
     expect(screen.queryByTestId("differentiator-row")).not.toBeInTheDocument();
     expect(screen.queryByText(/request rate/i)).not.toBeInTheDocument(); // no broken stat cards
@@ -87,5 +87,34 @@ describe("chart color discipline", () => {
     const src = readFileSync(resolve(process.cwd(), "src/pages/observe/Overview.tsx"), "utf8");
     expect(src).toContain('const BLUE = "var(--color-primary)"');
     expect(src).not.toMatch(/aurora-(sky|mint|violet)/);
+  });
+});
+
+describe("fetch failures and missing samples", () => {
+  it("does not describe an HTTP failure as unconfigured Prometheus, and can retry", async () => {
+    const user = (await import("@testing-library/user-event")).default.setup();
+    fetchMock.mockResolvedValue(json(503, {}));
+    renderPage();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not refresh gateway metrics");
+    expect(screen.queryByTestId("metrics-unavailable")).not.toBeInTheDocument();
+    fetchMock.mockResolvedValue(json(200, HEALTHY));
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("14.0")).toBeInTheDocument();
+  });
+  it("keeps a prior result visible but explicitly stale when refresh fails", async () => {
+    const user = (await import("@testing-library/user-event")).default.setup();
+    fetchMock.mockResolvedValue(json(200, HEALTHY));
+    renderPage();
+    await screen.findByText("14.0");
+    fetchMock.mockResolvedValue(json(503, {}));
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("may be out of date");
+    expect(screen.getByText("14.0")).toBeInTheDocument();
+  });
+  it("does not turn missing cost or learning observations into measured zeros", async () => {
+    fetchMock.mockResolvedValue(json(200, { ...HEALTHY, cache: null, bandit: null }));
+    renderPage();
+    expect(await screen.findAllByText("Unavailable")).toHaveLength(2);
+    expect(screen.queryByText("$0.0000")).not.toBeInTheDocument();
   });
 });

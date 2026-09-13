@@ -31,7 +31,11 @@ public interface BudgetOracle {
      * I can read says you are over", and that difference is the whole finding: with every cap
      * unanswerable, {@code withinAnswerable} is true and nothing was checked at all.
      */
-    record Proof(boolean withinAnswerable, int unanswerable) {
+    record Proof(boolean withinAnswerable, int unanswerable, int applicable) {
+        /** A legacy oracle cannot establish that no cap applies. */
+        public Proof(boolean withinAnswerable, int unanswerable) {
+            this(withinAnswerable, unanswerable, Math.max(1, unanswerable));
+        }
         /** True only when a cap that applies was actually checked, or none applies. */
         public boolean proved() {
             return withinAnswerable && unanswerable == 0;

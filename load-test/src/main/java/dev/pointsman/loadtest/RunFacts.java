@@ -59,7 +59,7 @@ final class RunFacts {
         String os = System.getProperty("os.name", "unknown");
         String version = System.getProperty("os.version", "");
         if (os.toLowerCase().contains("linux")) {
-            String container = Files.exists(Path.of("/.dockerenv")) ? " (in a container)" : " (bare host)";
+            String container = Files.exists(Path.of("/.dockerenv")) ? " (container marker present)" : " (container not detected)";
             return os + " " + version + container;
         }
         if (os.toLowerCase().contains("mac")) {

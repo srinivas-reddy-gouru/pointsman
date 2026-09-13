@@ -84,9 +84,8 @@ class RewardEventIdentityWireTest {
         UUID owner = UUID.fromString("00000000-0000-0000-0000-0000000000bb");
         RewardReporter reporter = reporter();
         reporter.reportAsync(outcome("gw-ev-2"), 900L, "gpt-4o-mini", new Usage(10, 5, 15), "stop", owner);
-        assertThat(reporter.reportFeedback("gw-ev-2", 1.0, owner)).isTrue();
-        Thread.sleep(2);   // a revision is the submission clock, comparable across instances
-        assertThat(reporter.reportFeedback("gw-ev-2", 0.0, owner))
+        assertThat(reporter.reportFeedback("gw-ev-2", 1.0, owner, 1L)).isTrue();
+        assertThat(reporter.reportFeedback("gw-ev-2", 0.0, owner, 2L))
                 .as("the memo is NOT invalidated by a rating: a change of mind must still correlate")
                 .isTrue();
         reporter.awaitIdle(java.time.Duration.ofSeconds(5));

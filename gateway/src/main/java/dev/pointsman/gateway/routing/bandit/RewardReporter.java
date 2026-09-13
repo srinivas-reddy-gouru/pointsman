@@ -317,7 +317,7 @@ public class RewardReporter implements SmartLifecycle {
                 outcome.armId(), outcome.provenance(),
                 trace == null ? null : trace.traceId(), trace == null ? null : trace.spanId(),
                 trace != null && Boolean.TRUE.equals(trace.sampled()),
-                System.currentTimeMillis()), ownerKeyId);
+                System.currentTimeMillis(), outcome.decisionContext()), ownerKeyId);
     }
 
     /**
@@ -334,12 +334,17 @@ public class RewardReporter implements SmartLifecycle {
      * authoritative, so a forged payload naming a real decision gains nothing.
      */
     public boolean reportFeedback(String submitted, double score, java.util.UUID submitterKeyId) {
+        return reportFeedback(submitted, score, submitterKeyId, 0L);
+    }
+
+    public boolean reportFeedback(String submitted, double score, java.util.UUID submitterKeyId, long revision) {
+        if (revision < 0) throw new IllegalArgumentException("feedback revision must be non-negative");
         String decisionId = DecisionEnvelope.looksLikeEnvelope(submitted)
                 ? DecisionEnvelope.unverifiedDecisionId(submitted).orElse(submitted)
                 : submitted;
         CorrelationMemo memo = recentDecisions.getIfPresent(decisionId);
         if (memo == null) {
-            return correlateByEnvelope(submitted, decisionId, score, submitterKeyId);
+            return correlateByEnvelope(submitted, decisionId, score, submitterKeyId, revision);
         }
         // NEW-1: only the KEY that made the decision may reward it. An anonymous decision (null owner) and
         // an anonymous submitter (null key) NEVER influence learning — an anon caller has no stable identity
@@ -354,7 +359,7 @@ public class RewardReporter implements SmartLifecycle {
         SamplingKey key = SamplingKey.parse(memo.samplingKey());
         offer(new PendingReward(decisionId, key.tenant(), key.taskType(), key.composition(),
                 memo.armId(), memo.provenance(), 0L, null, null, null, score, null, false,
-                feedbackRevision(),
+                revision,
                 memo.traceContext(),     // the ORIGINATING request's trace, not the feedback call's
                 memo.decisionContext()));   // F03: the context it was decided with
         return true;
@@ -362,7 +367,7 @@ public class RewardReporter implements SmartLifecycle {
 
     /** The memo missed: another instance decided this. Verify what the rating carried (M-2). */
     private boolean correlateByEnvelope(String submitted, String decisionId, double score,
-                                        java.util.UUID submitterKeyId) {
+                                        java.util.UUID submitterKeyId, long revision) {
         DecisionEnvelopeSeal seal = envelopeSeal;
         DecisionEnvelopeSeal.Opened opened = seal == null
                 ? new DecisionEnvelopeSeal.Opened(DecisionEnvelopeSeal.Verdict.NOT_AN_ENVELOPE, null)
@@ -373,11 +378,9 @@ public class RewardReporter implements SmartLifecycle {
                 SamplingKey key = SamplingKey.parse(envelope.samplingKey());
                 offer(new PendingReward(envelope.decisionId(), key.tenant(), key.taskType(),
                         key.composition(), envelope.armId(), envelope.provenance(), 0L, null, null,
-                        null, score, null, false, feedbackRevision(),
+                        null, score, null, false, revision,
                         tracing.contextFrom(envelope.traceId(), envelope.spanId(), envelope.sampled()),
-                        // the v1 envelope carries no context; a rating landing on an instance that
-                        // did not decide arrives without it (F03 capture half, recorded as a gap)
-                        null));
+                        envelope.decisionContext()));
                 return true;
             }
             case BAD_SIGNATURE -> {
@@ -396,21 +399,8 @@ public class RewardReporter implements SmartLifecycle {
         }
     }
 
-    /**
-     * The revision of a rating (R6): the wall clock at submission, in milliseconds. It has to be
-     * comparable ACROSS instances, because behind a balancer the second rating of a decision lands
-     * on a different instance than the first with probability (N-1)/N, and a per-instance counter
-     * would make every instance's first rating "revision 1". Two ratings of one decision in the
-     * same millisecond with different scores are the one shape this cannot order; the learner
-     * refuses the second as a conflict and the bounded retry drops it, counted.
-     *
-     * <p>The memo is deliberately NOT invalidated after a rating: a re-submitted rating is a
-     * revision that replaces the earlier one at the learner, and invalidating the memo would make
-     * a change of mind from the deciding instance uncorrelatable for a bare decision id.
-     */
-    private static long feedbackRevision() {
-        return System.currentTimeMillis();
-    }
+    // Revision order belongs to the client, not gateway wall clocks. A retry reuses the same
+    // decision/revision pair; changing a rating increments it. Omission means the first rating (0).
 
     private void offer(PendingReward reward) {
         if (!running || !queue.offer(reward)) {
@@ -520,8 +510,7 @@ public class RewardReporter implements SmartLifecycle {
                     p.feedbackScore(), p.tenant(), p.taskType(), p.arm(), p.provenance(),
                     rewardComputer.lateExplicitWeight(p.taskType()), null,
                     p.composition(), PolicyRewardRequest.SIGNAL_FEEDBACK, p.revision(),
-                    // F03: the context arrives; log_prompt_length stays null so the learner's
-                    // LinTS handling of a rating is unchanged until R7 is ruled
+                    // The signed decision-time context corrects the original LinTS observation.
                     PolicyRewardRequest.DecisionContextDto.of(p.decisionContext()));
         }
         if (p.failed()) {

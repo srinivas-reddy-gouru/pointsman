@@ -22,13 +22,21 @@ JAVA_HOME=$(/usr/libexec/java_home -v 21) mvn -q compile exec:java   # 2min warm
 Knobs (env): `RPS` (100), `WARMUP_MIN` (2), `SOAK_MIN` (13), `REPEAT_PCT` (0 - keep 0 for
 counter-exactness; raise for cache-hit soaks, which changes the cost arithmetic by design).
 
+A passing soak requires nonempty successful observed traffic, no failed/refused outcomes,
+no unfinished HTTP work and matching accounting. Empty or partially failed workloads cannot
+pass merely because their successful subset balances. The provider-churn soak shares these accounting and traffic gates. These gates cover observed attempts;
+the overhead scenario additionally tracks the population of scheduled offers.
+The churn rebuild probe alternates between both gateway instances and requests `no-cache`,
+so its provider marker proves a rebuilt client served rather than a response-cache replay.
+
 ## What scenario 1 measures and asserts
 
 - **Latency** p50/p99/p99.9 from an **open-loop** fixed-arrival-rate generator (ticks fire on
   schedule regardless of backlog - no coordinated omission), warmup discarded, HdrHistogram.
-- **Heap verdict = the post-GC floor**, not the raw slope: `jcmd GC.run` at warmup end and soak
-  end; a rising settled trough is a leak, a rising sawtooth over a flat trough is just allocation
-  churn. The raw prometheus series (heap/GC/Hikari, 15 s cadence) lands in `out/prom-series.csv`.
+- **Heap observation:** `jcmd GC.run` at warmup end and soak end records the settled floor.
+  A sustained rise warrants investigation; a flat floor alone does not prove the absence of
+  leaks, especially in native memory. Heap values are recorded for inspection, not used as an
+  automatic pass gate. The raw series (heap/GC/Hikari, 15 s cadence) lands in `out/prom-series.csv`.
 - **Counter exactness, drained first**: the usage ledger write is async and TPM/budget reconcile is
   post-response, so the harness stops load, polls `usage_events` until the count is stable for 10 s
   (timeout 120 s -> loud FAIL - non-convergence would be a real dropped-write bug), then asserts
@@ -36,6 +44,13 @@ counter-exactness; raise for cache-hit soaks, which changes the cost arithmetic 
   25 in / 50 out tokens at $0.0002/$0.0006 per 1k).
 - The registry runs as **DB truth** (the setup phase POSTs the model through
   `/admin/registry/models`), so the soak exercises the snapshot path, not the yaml seed.
+
+The budget check resolves the issued credential's monthly cost rule from Postgres and scans
+that rule's current Redis counter namespace. It refuses missing/ambiguous rules, read errors
+and a UTC month boundary crossing; these are not recorded as zero spend. SCAN duplicates
+are counted once. This replaces the obsolete `rl:fw:budget:key=*` lookup.
+`COUNTER_SCAN_COUNT` (default 500, positive) is the Redis scan work hint for this quiesced
+verification step; Redis may return more or fewer keys per page.
 
 ## Overhead benchmark (gateway-only latency)
 
@@ -51,6 +66,14 @@ disabled on a cache-off rung; 99% `X-Cache-Semantic: bypassed` on the no-cache l
 the hit leg. The per-leg population by outcome and the header composition are CSV columns, and
 `latency_basis` says the percentiles cover completed responses only (timeouts are censored). The
 gates are unit-tested: `mvn -q test` in this directory.
+
+Overhead and session requests explicitly send `temperature: 0` on both direct and gateway
+legs. An omitted temperature preserves provider sampling and is not eligible for semantic
+caching under the default policy; it would not measure the advertised full cache path.
+The overhead flag line records the temperature. This also applies to the footprint scenario,
+which reuses the overhead request builder.
+Steady-soak and provider-churn requests also set zero so their sustained full-path load includes
+semantic-cache work. The overload scenario retains its original short-request shape.
 
 ```bash
 RPS=50 WARMUP_SEC=60 MEASURE_MIN=5 JAVA_HOME=$(/usr/libexec/java_home -v 21) \
@@ -155,7 +178,10 @@ before any load; MiniLM loads eagerly at bean construction, so the model is alre
 its download (when the artifact is not cached) has already happened inside the boot wait - outside
 every measured number. **loaded** is after a fixed count of cache-MISS requests.
 
-Results append to `results/footprint.csv`, two rows per run.
+Results append to `results/footprint.csv`, two rows per run. Both rows carry the workload's
+verdict and response/cache composition. The scenario refuses failed traffic or the wrong cache
+path using the overhead scenario's existing success and MISS gates. Use a fresh result directory
+when upgrading the harness: the added columns change the footprint CSV schema.
 
 ### Read the delta, not the residual
 
@@ -261,8 +287,22 @@ JAVA_HOME=$(/usr/libexec/java_home -v 21) mvn -q compile \
 ./stop-gateways.sh && docker compose down
 ```
 
-Asserts three things (all must hold): a large fraction of offers return **503** with `Retry-After`
-and the shed is **fast** (a refused request costs ~nothing); the **post-GC heap floor is flat**
+Asserts three things (all must hold): admitted responses and verified **503** refusals both occur,
+and refusal p99 meets the configured acceptance threshold; the **post-GC heap floor is flat**
 across the overload (no latent growth from queued in-flight work - the collapse signature the fix
 removes); and **admitted-request p99 stays in the same band** as an unloaded baseline (backpressure
 protects the admitted, it doesn't smear everyone). Appends the result to `docs/project/record/perf-baseline.md`.
+
+The overload workload requires every scheduled offer to finish, at least one admitted response
+and one verified intake refusal. Only HTTP 503 with `error.code=overloaded` and a positive
+`Retry-After` counts as an intake refusal. All other HTTP/transport errors count against its
+existing <2% allowance. Baseline samples are excluded from the overload population. Concurrent
+latency recording is synchronized, and unfinished work refuses the verdict.
+`BP_MAX_SHED_P99_MS` (default **100 ms**, finite and positive) is the explicit acceptance limit
+for refusal p99; it is a benchmark threshold, not a gateway timeout. Heap growth <15 MiB and
+admitted p99 <= baseline p99 ×3 +1000 ms remain the other bounded-workload criteria.
+
+Session rows record their own nonempty-workload, 99% completed-turn and 1% non-200 gates;
+they do not inherit the overhead scenario's 99.9% success or cache-composition thresholds.
+Linux host labels distinguish the presence of a container marker without asserting bare metal;
+record VM type separately in the run manifest.

@@ -61,6 +61,7 @@ public final class SoakScenario {
     static final int    WARMUP_MIN  = Integer.parseInt(env("WARMUP_MIN", "2"));
     static final int    SOAK_MIN    = Integer.parseInt(env("SOAK_MIN", "13"));
     static final int    REPEAT_PCT  = Integer.parseInt(env("REPEAT_PCT", "0"));   // 0 → exactness stays exact
+    static final int    COUNTER_SCAN_COUNT = Integer.parseInt(env("COUNTER_SCAN_COUNT", "500"));
     static final String PG_URL      = env("PG_URL", "jdbc:postgresql://localhost:5434/pointsman"
             + "?connectTimeout=10&socketTimeout=30&loginTimeout=10");   // a strangled PG must not hang main
     static final String REDIS_URI   = env("REDIS_URI", "redis://localhost:6380");
@@ -84,6 +85,9 @@ public final class SoakScenario {
 
     // ── run state ──
     static volatile String apiKey;
+    static volatile java.util.UUID apiKeyId;
+    static volatile java.util.UUID budgetRuleId;
+    static volatile java.time.YearMonth budgetMonth;
     static final Histogram latencies = new Histogram(TimeUnit.MINUTES.toMicros(2), 3);
     static final Map<Integer, AtomicLong> statusCounts = new ConcurrentHashMap<>();
     static final Map<String, AtomicLong> cacheHeaderCounts = new ConcurrentHashMap<>();
@@ -161,6 +165,7 @@ public final class SoakScenario {
         try {
             body = JSON.writeValueAsString(Map.of(
                     "model", "gpt-load",
+                    "temperature", 0.0,
                     "messages", List.of(Map.of("role", "user", "content", content))));
         } catch (IOException impossible) { throw new RuntimeException(impossible); }
         String target = (n % 2 == 0 ? GATEWAY_A : GATEWAY_B) + "/v1/chat/completions";
@@ -207,6 +212,22 @@ public final class SoakScenario {
                 Map.of("label", "soak", "kind", "service", "budget_usd", 5_000,
                        "rate_limit_rpm", 1_000_000, "rate_limit_tpm", 1_000_000_000), 201);
         apiKey = key.get("key").asText();
+        apiKeyId = java.util.UUID.fromString(key.get("id").asText());
+        budgetMonth = java.time.YearMonth.now(java.time.ZoneOffset.UTC);
+        // Discover the persisted rule instead of duplicating the gateway's UUID derivation.
+        try (Connection pg = DriverManager.getConnection(PG_URL, "postgres", "postgres");
+             var query = pg.prepareStatement("select id from limit_rules where amount = 'COST' "
+                     + "and action = 'BLOCK' and applies_when::jsonb ->> 'credential' = ? "
+                     + "and count_by::jsonb = '[\"credential\"]'::jsonb "
+                     + "and window_kind = 'CALENDAR' and window_unit = 'MONTH' "
+                     + "and window_count = 1 and anchor_zone = 'UTC'")) {
+            query.setString(1, apiKeyId.toString());
+            try (ResultSet rules = query.executeQuery()) {
+                if (!rules.next()) throw new IllegalStateException("issued key has no monthly cost rule");
+                budgetRuleId = rules.getObject(1, java.util.UUID.class);
+                if (rules.next()) throw new IllegalStateException("issued key has multiple matching cost rules");
+            }
+        }
         // The registry becomes DB-truth (version ≥ 1) — the soak runs the snapshot path, not the
         // seed. 409 = already registered by an earlier run against the same DB: fine, still DB-truth.
         postJsonTolerating409(GATEWAY_A + "/admin/registry/models", auth, Map.ofEntries(
@@ -317,22 +338,36 @@ public final class SoakScenario {
     }
 
     /**
-     * The key-scope budget counters, summed across tumbling windows, in micro-USD
-     * (key shape: {@code rl:fw:budget:key=<id>:-:-:m<window>}). Deltas against the warmup baseline
-     * make the assertion window-roll-proof within a run.
+     * The issued key's actual cost-rule counters, in micro-USD. The old rl:fw namespace
+     * belongs to the retired budget path. Scan only this credential and rule, deduplicate
+     * SCAN results, and refuse a monthly reset crossing rather than compare different windows.
      */
     static long budgetKeyScopeMicros() {
-        try (RedisClient client = RedisClient.create(REDIS_URI)) {
-            RedisCommands<String, String> redis = client.connect().sync();
+        if (budgetRuleId == null || apiKeyId == null
+                || !java.time.YearMonth.now(java.time.ZoneOffset.UTC).equals(budgetMonth)) {
+            throw new IllegalStateException("budget rule not initialized or monthly window changed during run");
+        }
+        if (COUNTER_SCAN_COUNT < 1) throw new IllegalArgumentException("COUNTER_SCAN_COUNT must be positive");
+        try (RedisClient client = RedisClient.create(REDIS_URI);
+             var connection = client.connect()) {
+            RedisCommands<String, String> redis = connection.sync();
+            var args = io.lettuce.core.ScanArgs.Builder.matches(
+                    "*:limitrule:" + budgetRuleId + ":credential=" + apiKeyId + ":*").limit(COUNTER_SCAN_COUNT);
+            var keys = new java.util.HashSet<String>();
+            io.lettuce.core.ScanCursor cursor = io.lettuce.core.ScanCursor.INITIAL;
+            do {
+                var page = redis.scan(cursor, args);
+                keys.addAll(page.getKeys());
+                cursor = page;
+            } while (!cursor.isFinished());
             long sum = 0;
-            for (String key : redis.keys("rl:fw:budget:key=*")) {
+            for (String key : keys) {
                 String v = redis.get(key);
-                if (v != null) sum += Long.parseLong(v);
+                if (v != null) sum = Math.addExact(sum, Long.parseLong(v));
             }
             return sum;
         } catch (Exception e) {
-            log("budget counter read failed: " + e);
-            return Long.MIN_VALUE;
+            throw new IllegalStateException("budget counter read failed", e);
         }
     }
 
@@ -340,6 +375,8 @@ public final class SoakScenario {
     static final class Report {
         final Instant soakStart; final long total2xx; final DrainResult drain; final LedgerSnapshot baseline;
         final long wfA, wfB, efA, efB; final boolean pass;
+        final boolean successfulTraffic;
+        final long unfinishedRequests;
         final BigDecimal expectedCost;
         final long rowsDelta; final BigDecimal costDelta; final long budgetDeltaMicros;
 
@@ -355,12 +392,17 @@ public final class SoakScenario {
                     && rowsDelta == total2xx
                     && costDelta.compareTo(expectedCost) == 0
                     && budgetDeltaMicros == expectedCost.movePointRight(6).longValueExact();
-            this.pass = exact;
+            long observed = statusCounts.values().stream().mapToLong(AtomicLong::get).sum();
+            this.successfulTraffic = total2xx > 0 && observed == total2xx;
+            this.unfinishedRequests = inFlight.get();
+            this.pass = exact && successfulTraffic && unfinishedRequests == 0;
         }
 
         void print() {
             Histogram h; synchronized (latencies) { h = latencies.copy(); }
             log("──────────── SOAK RESULT ────────────");
+            log("observed traffic successful=%s; unfinished requests=%d"
+                    .formatted(successfulTraffic, unfinishedRequests));
             log("requests recorded: %d  (2xx=%d, statuses=%s, X-Cache=%s)".formatted(
                     h.getTotalCount(), total2xx, statusCounts, cacheHeaderCounts));
             log("latency  p50=%.1fms  p99=%.1fms  p99.9=%.1fms  max=%.1fms".formatted(

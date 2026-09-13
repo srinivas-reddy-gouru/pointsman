@@ -1,3 +1,4 @@
+import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { Navigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/auth/AuthContext";
@@ -26,7 +27,8 @@ export default function AdminHierarchyHome() {
 
 function WorkspaceRootRedirect({ appId }: { appId: string }) {
   const q = useQuery({ queryKey: ["hier-app", appId], queryFn: () => hierarchy.app(appId) });
-  if (q.isLoading) return <div className="h-40" aria-busy="true" />;
+  if (q.isError) return <QueryProblem title="Could not load your workspace" onRetry={() => void q.refetch()} />;
+  if (q.isLoading) return <QueryLoading label="Loading your workspace..." />;
   if (!q.data) return <Navigate to="/observe/analytics" replace />;
   return <Navigate to={`/admin-area/orgs/${q.data.org_id}/apps/${appId}/keys`} replace />;
 }

@@ -151,7 +151,7 @@ class CacheHitBudgetRefundTest {
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.setBearerAuth(dev.pointsman.gateway.identity.TestTokens.token("cache-key"));
         String body = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],"
-                + "\"max_tokens\":50,\"stream\":" + streaming + "}";
+                + "\"max_tokens\":100,\"stream\":" + streaming + "}";
         return rest.exchange("http://localhost:" + port + "/v1/chat/completions",
                 HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
     }

@@ -139,30 +139,19 @@ artifacts:
 The mechanism (an unset ceiling defaulting to the heap) is real on both. The magnitude was not.
 Size against the cgroup numbers above, not against a model fitted on a developer laptop.
 
-## Size the L1 cache in bytes, because the setting counts entries
+## Size the local caches against the heap
 
-`pointsman.cache.l1.max-size` (10,000 by default) is an ENTRY count, not a byte budget:
-`CaffeineResponseStore` builds `Caffeine.maximumSize(maxSize)`, and each entry is a whole
-`ChatCompletionResponse` object held on the heap. So the memory L1 can take scales with your
-average response size, and nothing in the gateway measures or bounds it in bytes. Budget it
-yourself:
+`ExactMatchCache` now bounds L1 by estimated payload weight and an entry-equivalent count.
+The defaults are a 64 MiB weight ceiling, 10,000 entries and a 4 KiB minimum entry weight.
+The effective weight budget is therefore 40,960,000 bytes (about 39.1 MiB). All three are
+configurable; see [operational limits](reference/operational-limits.md) for the formula and examples.
+Weights include keys, response text and a configurable metadata estimate. They are not exact heap
+measurements. Measure GC and retained heap on representative responses when setting this budget.
 
-    L1 heap  ~=  max-size  x  average response bytes  x  2 to 3
-
-The multiplier is Java's per-object overhead plus UTF-16 strings, and it is the right order
-for responses that are mostly text. Worked examples at the shipped 10,000 entries:
-
-| average response | L1 at capacity | against the shipped 512 MB max heap |
-|---|---|---|
-| 2 KB (short chat turns) | about 50 MB | fine |
-| 10 KB (typical assistant answers) | about 250 MB | half the heap; watch GC |
-| 40 KB (long-form, code, tool results) | about 1 GB | does not fit; lower max-size or raise the heap |
-
-L1 is per instance and exact-match only, so the entries a tenant hits repeatedly are the ones
-worth holding; a busy long-form workload does better with a smaller L1 and the shared L2 (which
-lives in Redis, off the heap) doing the work. The 15-minute TTL bounds age, not size. The
-setting is a `@ConfigurationProperties` leaf, so it is not on the generated configuration
-reference; the comment above it in `application.yml` says the same thing this section does.
+The separate in-memory **L2 response store**, `CaffeineResponseStore`, still uses the L1 max-size
+as its entry count. Its whole-response objects and the in-memory vector index consume additional
+heap outside L1's weight budget. The Redis L2 backend moves those shared stores off the JVM.
+TTL bounds age; it does not replace capacity planning for either tier or the process as a whole.
 
 ## What to alert on when the counter store fails open
 

@@ -369,13 +369,84 @@ class ModelRouterTest {
                 .hasMessageContaining("no registry record in the pinned snapshot");
     }
 
+    @Test
+    void caplessRequestIsBoundedBeforeProviderDispatch() {
+        var capless = new ChatCompletionRequest("gpt-4o-mini",
+                List.of(new ChatMessage("user", "Hello")), null, null, false);
+        when(openAiProvider.complete(any())).thenReturn(dummyResponse("gpt-4o-mini"));
+        router.complete(capless, Map.of(), new RoutingOutcome.Capture(), pipeline("gpt-4o-mini"));
+        var captured = org.mockito.ArgumentCaptor.forClass(ChatCompletionRequest.class);
+        verify(openAiProvider).complete(captured.capture());
+        assertThat(captured.getValue().maxTokens()).isEqualTo(4096);
+        assertThat(capless.maxTokens()).isNull();
+    }
+
+    @Test
+    void unavailableJournalRefusesSyncBeforeCallingAnyProvider() {
+        var journal = org.mockito.Mockito.mock(dev.pointsman.gateway.tenancy.UsageJournal.class);
+        when(journal.enabled()).thenReturn(true);
+        when(journal.begin(any(), any(), any(), any())).thenThrow(
+                new dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException(new java.io.IOException("full")));
+        router.setUsageJournal(journal);
+        assertThatThrownBy(() -> complete("gpt-4o-mini"))
+                .isInstanceOf(dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException.class);
+        verify(openAiProvider, never()).complete(any());
+        verify(anthropicProvider, never()).complete(any());
+    }
+
+    @Test
+    void unavailableJournalDoesNotMarkAStreamAsDispatched() {
+        var journal = org.mockito.Mockito.mock(dev.pointsman.gateway.tenancy.UsageJournal.class);
+        when(journal.enabled()).thenReturn(true);
+        when(journal.begin(any(), any(), any(), any())).thenThrow(
+                new dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException(new java.io.IOException("full")));
+        router.setUsageJournal(journal);
+        var capture = new RoutingOutcome.Capture();
+        reactor.test.StepVerifier.create(router.stream(request("gpt-4o-mini"), Map.of(), capture, pipeline("gpt-4o-mini")))
+                .expectError(dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException.class)
+                .verify(java.time.Duration.ofSeconds(5));
+        assertThat(capture.didStartProviderStream()).isFalse();
+        verify(openAiProvider, never()).stream(any());
+        verify(anthropicProvider, never()).stream(any());
+    }
+
     // ── Helpers ────────────────────────────────────────────────────────────────
+
+    @Test
+    void providerIoThreadsNeverRunFallbackJournalOrDownstreamSettlement() throws Exception {
+        var journal = org.mockito.Mockito.mock(dev.pointsman.gateway.tenancy.UsageJournal.class);
+        when(journal.enabled()).thenReturn(true);
+        when(journal.begin(any(), any(), any(), any())).thenAnswer(call -> {
+            assertThat(reactor.core.scheduler.Schedulers.isInNonBlockingThread()).isFalse();
+            return java.util.UUID.randomUUID();
+        });
+        org.mockito.Mockito.doAnswer(call -> {
+            assertThat(reactor.core.scheduler.Schedulers.isInNonBlockingThread()).isFalse();
+            return null;
+        }).when(journal).uncertain(any());
+        router.setUsageJournal(journal);
+        when(openAiProvider.stream(any())).thenReturn(reactor.core.publisher.Flux
+                .<dev.pointsman.gateway.api.dto.ChatChunk>error(new RateLimitException("openai", "gpt-4o-mini", null))
+                .subscribeOn(reactor.core.scheduler.Schedulers.parallel()));
+        var chunk = new dev.pointsman.gateway.api.dto.ChatChunk("c", "chat.completion.chunk", 1L,
+                PROPS.anthropicFallbackModel(), List.of());
+        when(anthropicProvider.stream(any())).thenReturn(reactor.core.publisher.Flux.just(chunk)
+                .subscribeOn(reactor.core.scheduler.Schedulers.parallel()));
+        var settlementThread = new java.util.concurrent.CompletableFuture<Boolean>();
+        reactor.test.StepVerifier.create(router.stream(request("gpt-4o-mini"), Map.of(),
+                        new RoutingOutcome.Capture(), pipeline("gpt-4o-mini"))
+                .doOnNext(value -> assertThat(reactor.core.scheduler.Schedulers.isInNonBlockingThread()).isFalse())
+                .doFinally(signal -> settlementThread.complete(reactor.core.scheduler.Schedulers.isInNonBlockingThread())))
+                .expectNext(chunk).expectComplete().verify(java.time.Duration.ofSeconds(5));
+        assertThat(settlementThread.get(5, java.util.concurrent.TimeUnit.SECONDS)).isFalse();
+        verify(journal, org.mockito.Mockito.times(2)).begin(any(), any(), any(), any());
+    }
 
     private static ChatCompletionRequest request(String model) {
         return new ChatCompletionRequest(
                 model,
                 List.of(new ChatMessage("user", "Hello")),
-                null, null, false);
+                4096, null, false);
     }
 
     private static ChatCompletionResponse dummyResponse(String model) {

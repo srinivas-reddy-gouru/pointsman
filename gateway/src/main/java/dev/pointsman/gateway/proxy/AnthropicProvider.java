@@ -95,6 +95,18 @@ public class AnthropicProvider implements LlmProvider {
         return model != null && model.toLowerCase().startsWith("claude-");
     }
 
+    private io.micrometer.core.instrument.MeterRegistry meters;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setMeters(io.micrometer.core.instrument.MeterRegistry meters) { this.meters = meters; }
+
+    private void observeStop(ChatResponse response) {
+        if (meters == null || response.getResult() == null || response.getResult().getMetadata() == null) return;
+        String raw = response.getResult().getMetadata().getFinishReason();
+        if ("max_tokens".equals(raw) || "model_context_window_exceeded".equals(raw))
+            meters.counter("gateway.provider.truncations", "provider", "anthropic", "reason", raw).increment();
+    }
+
     // ── Non-streaming ──────────────────────────────────────────────────────────
 
     @Override
@@ -102,6 +114,7 @@ public class AnthropicProvider implements LlmProvider {
         log.debug("sync call model={} messages={}", req.model(), req.messages().size());
         try {
             ChatResponse aiResponse = chatModel.call(buildPrompt(req));
+            observeStop(aiResponse);
             return mapResponse(aiResponse, req.model());
         } catch (GatewayException ge) {
             throw ge;  // already typed — pass through
@@ -118,6 +131,7 @@ public class AnthropicProvider implements LlmProvider {
         String chunkId = generateId();
         long   created = Instant.now().getEpochSecond();
         return chatModel.stream(buildPrompt(req))
+                .doOnNext(this::observeStop)
                 .map(aiChunk -> mapChunk(aiChunk, req.model(), chunkId, created))
                 .onErrorMap(ex -> !(ex instanceof GatewayException),
                         ex -> exceptionMapper.map(name(), req.model(), ex))
@@ -219,6 +233,7 @@ public class AnthropicProvider implements LlmProvider {
      * providers. The old number remains available as {@code uncached_prompt_tokens}.
      */
     static Usage usageOf(org.springframework.ai.chat.metadata.Usage u) {
+        if (u == null || u instanceof org.springframework.ai.chat.metadata.EmptyUsage) return null;
         int uncached   = u.getPromptTokens()     != null ? u.getPromptTokens()     : 0;
         int completion = u.getCompletionTokens() != null ? u.getCompletionTokens() : 0;
 

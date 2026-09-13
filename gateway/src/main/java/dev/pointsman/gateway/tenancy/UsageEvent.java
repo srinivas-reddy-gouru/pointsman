@@ -36,6 +36,11 @@ public class UsageEvent {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @Column(name = "event_id", nullable = false, updatable = false, unique = true)
+    private UUID eventId = UUID.randomUUID();
+    public UUID getEventId() { return eventId; }
+    void journalIdentity(UUID value) { eventId = value; }
+
     // The identity-chain scope — what the fail-closed budget oracle (LedgerBudgetOracle) sums per scope.
     @Column(name = "org_id", updatable = false)
     private UUID orgId;

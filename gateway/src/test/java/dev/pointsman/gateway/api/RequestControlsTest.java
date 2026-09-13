@@ -31,6 +31,12 @@ class RequestControlsTest {
     }
 
     @Test
+    void aRecognisedReasoningControlCannotDisappearDuringParsing() {
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> parse("{" + BASE + ",\"reasoning_effort\":\"high\"}"))
+                .hasMessageContaining("reasoning_effort");
+    }
+
+    @Test
     @DisplayName("max_completion_tokens: 10 reserves an output estimate of 10, not the 4096 default")
     void maxCompletionTokensFeedsTheOutputEstimate() throws Exception {
         TokenEstimator estimator = new TokenEstimator(4096);

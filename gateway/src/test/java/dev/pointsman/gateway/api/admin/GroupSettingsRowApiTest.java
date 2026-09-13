@@ -210,8 +210,18 @@ class GroupSettingsRowApiTest {
                         + "(the escalation would enforce without buffering)")
                 .isEqualTo("transformed=buffer-probe:3");
 
+        providerMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(aResponse()
+                .withStatus(200).withHeader("Content-Type", "text/event-stream").withBody("""
+                        data: {"id":"c","object":"chat.completion.chunk","model":"m-grp","choices":[{"index":0,"delta":{"content":"reply"},"finish_reason":null}]}
+
+                        data: {"id":"c","object":"chat.completion.chunk","model":"m-grp","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}
+
+                        data: [DONE]
+
+                        """)));
         ResponseEntity<String> inB = stream(keyInB, "stream me");
         assertThat(inB.getStatusCode().value()).isEqualTo(200);
+        assertThat(inB.getBody()).contains("reply", "[DONE]").doesNotContain("\"error\"");
         assertThat(inB.getHeaders().getFirst("X-Guardrail-Result"))
                 .as("team B streams LIVE: no escalation on its path, output rules don't run")
                 .isNull();

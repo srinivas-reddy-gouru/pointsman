@@ -20,6 +20,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongFunction;
 
@@ -228,6 +229,9 @@ public final class OverheadScenario {
         try {
             return JSON.writeValueAsString(Map.of(
                     "model", model,
+                    // The semantic-cache arm requires an explicitly deterministic request.
+                    // An omitted temperature preserves provider sampling and skips L2 by default.
+                    "temperature", 0.0,
                     "messages", List.of(Map.of("role", "user", "content", prompt))));
         } catch (IOException impossible) { throw new RuntimeException(impossible); }
     }
@@ -264,14 +268,14 @@ public final class OverheadScenario {
         AtomicLong timedOut = new AtomicLong();
         AtomicLong transportFailed = new AtomicLong();
         AtomicLong inFlightRecorded = new AtomicLong();
-        // Volatile-via-array flag the ticker lambda can see; flipped after warmup.
-        boolean[] recording = { false };
+        // Publish window boundaries to the ticker thread; an array element is not volatile.
+        AtomicBoolean recording = new AtomicBoolean();
 
         ExecutorService vthreads = Executors.newVirtualThreadPerTaskExecutor();
         ScheduledExecutorService ticker = Executors.newSingleThreadScheduledExecutor();
         ticker.scheduleAtFixedRate(() -> {
             long n = sent.incrementAndGet();
-            boolean record = recording[0];
+            boolean record = recording.get();
             if (record) offered.incrementAndGet();
             vthreads.submit(() -> {
                 inFlight.incrementAndGet();
@@ -320,11 +324,11 @@ public final class OverheadScenario {
         // The measured window ends on a MONOTONIC deadline, and the flag flips before anything
         // else happens, so a slow scrape or a stalled ticker cannot stretch the population.
         long windowEnd = System.nanoTime() + TimeUnit.MINUTES.toNanos(MEASURE_MIN);
-        recording[0] = true;
+        recording.set(true);
         while (System.nanoTime() < windowEnd) {
             Thread.sleep(Math.max(1, Math.min(1_000, TimeUnit.NANOSECONDS.toMillis(windowEnd - System.nanoTime()))));
         }
-        recording[0] = false;
+        recording.set(false);
         Map<String, Double> stagesAfter = RunFacts.stageCounts(GATEWAY_A);
         Map<String, java.util.TreeMap<Double, Double>> bucketsAfter = RunFacts.stageBuckets(GATEWAY_A);
         ticker.shutdownNow();
@@ -341,9 +345,9 @@ public final class OverheadScenario {
 
         Histogram copy;
         synchronized (latencies) { copy = latencies.copy(); }
-        log("%s: %d completed samples, p50=%.2fms p99=%.2fms p99.9=%.2fms max=%.2fms (latency over "
+        log(("%s: %d completed samples, p50=%.2fms p99=%.2fms p99.9=%.2fms max=%.2fms (latency over "
                 + "completed responses only; %d timed out, censored), attempts: %s, statuses=%s, "
-                + "X-Cache=%s, X-Cache-Semantic=%s"
+                + "X-Cache=%s, X-Cache-Semantic=%s")
                 .formatted(name, copy.getTotalCount(),
                         ms(copy, 50), ms(copy, 99), ms(copy, 99.9), copy.getMaxValue() / 1000.0,
                         attempts.timedOut(), attempts, statuses, cacheHeaders, semanticHeaders));
@@ -641,7 +645,7 @@ public final class OverheadScenario {
      * from. Derived, never typed: the old block hardcoded "auth ON ... rate limiting ON", which was
      * true the day it was written and silently wrong for any arm that turned something off.
      */
-    static String flagLine() {
+    static String configurationLine() {
         return "gc=" + env("GC", "g1")
                 + ", heap=" + env("HEAP_MIN", "256m") + "-" + env("HEAP_MAX", "512m")
                 + ", auth=" + env("AUTH_ENABLED", "true")
@@ -651,9 +655,11 @@ public final class OverheadScenario {
                 + ", cache=" + env("CACHE_ENABLED", "true")
                 + ", otel=" + env("OTEL_ENABLED", "true")
                 + ", embedder=" + env("CACHE_EMBEDDER", "hashing")
-                // The gate thresholds in force, so a row marked PASS under a relaxed gate is
-                // distinguishable from an honest one: a configured gate belongs on the record.
-                + ", gates=2xx>=" + OK_PER_MILLE + "/1000 miss>=" + MISS_PER_CENT + "% bypass>="
+                + ", request_temperature=0.0";
+    }
+
+    static String flagLine() {
+        return configurationLine() + ", gates=2xx>=" + OK_PER_MILLE + "/1000 miss>=" + MISS_PER_CENT + "% bypass>="
                 + BYPASS_PER_CENT + "% hit>=" + HIT_PER_CENT + "%";
     }
 

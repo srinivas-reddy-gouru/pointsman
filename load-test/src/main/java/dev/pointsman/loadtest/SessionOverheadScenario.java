@@ -154,7 +154,8 @@ public final class SessionOverheadScenario {
         }
         try {
             return b.POST(HttpRequest.BodyPublishers.ofString(SoakScenario.JSON.writeValueAsString(
-                    Map.of("model", MODEL, "messages", List.copyOf(transcript))))).build();
+                    Map.of("model", MODEL, "temperature", 0.0,
+                            "messages", List.copyOf(transcript))))).build();
         } catch (Exception impossible) {
             throw new RuntimeException(impossible);
         }
@@ -173,9 +174,12 @@ public final class SessionOverheadScenario {
     // -- gates and report ----------------------------------------------------
 
     static boolean sane(SessionLeg leg) {
-        long expected = (long) SESSIONS * TURNS;
-        boolean pass = leg.turns().get() >= expected * 99 / 100
-                && leg.nonOk().get() <= expected / 100;
+        return sane(leg, (long) SESSIONS * TURNS);
+    }
+
+    static boolean sane(SessionLeg leg, long expected) {
+        boolean pass = expected > 0 && leg.turns().get() * 100 >= expected * 99
+                && leg.nonOk().get() * 100 <= expected;
         if (!pass) {
             log("SANITY FAIL on %s: %d/%d turns, %d non-200"
                     .formatted(leg.name(), leg.turns().get(), expected, leg.nonOk().get()));
@@ -197,7 +201,8 @@ public final class SessionOverheadScenario {
         log("which is %+.2f ms per turn at p50".formatted(perTurnP50));
         log("VERDICT: " + (pass ? "PASS" : "FAIL"));
 
-        String flags = OverheadScenario.flagLine();
+        String flags = OverheadScenario.configurationLine()
+                + ", gates=completed_turns>=99% non_200<=1%";
         String md = """
 
         ## Session run %s (arm: %s)

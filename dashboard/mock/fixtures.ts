@@ -225,24 +225,34 @@ export const MODELS = [
     output_per1k: 0.004, family: "claude" }),
 ];
 
+// Shapes verified against ObserveMetricsController and ObserveController, 2026-09-13.
+// Synthetic series: these are UI review data, never benchmark evidence.
+const metricSeries = (base: number) => Array.from({ length: 13 }, (_, i) => ({
+  t: Math.floor(Date.now() / 1000) - (12 - i) * 300, v: base * (1 + Math.sin(i * 0.7) * 0.15),
+}));
 export const METRICS_OVERVIEW = {
-  window_minutes: 60,
-  requests: { total: 4820, ok: 4711, failed: 109 },
-  cache: { hits: 612, misses: 4208 },
-  spend: { window_usd: 18.4231 },
-  bandit: { rewards_delivered: 3990, params_age_seconds: 4, params_version: 412 },
-  latency_ms: { p50: [], p95: [], p99: [] },
+  available: true, reason: null, window_minutes: 60,
+  request_rate_per_min: metricSeries(80),
+  error_rate_pct: metricSeries(0.6),
+  cache: { hits: 612, misses: 4208, hit_rate_pct: 12.7, cost_saved_usd: 2.6314 },
+  spend: { window_usd: 18.4231, by_model: [{ model: "gpt-4o", usd: 18.4231 }] },
+  bandit: { decisions: 4120, rewards_delivered: 3990, params_age_seconds: 4 },
+  latency_ms: { p50: metricSeries(320), p95: metricSeries(740), p99: metricSeries(920) },
 };
 
 export const REQUESTS = {
-  items: Array.from({ length: 8 }, (_, i) => ({
-    id: 900 - i, ts: ago(i * 3 + 1), api_key_id: "k-1", org_id: "acme",
-    requested_model: "gpt-4o", served_model: i % 4 === 3 ? "gpt-4o-mini" : "gpt-4o",
-    provider: "openai", status: i % 7 === 5 ? 503 : 200,
-    error_type: i % 7 === 5 ? "all_allowed_models_unavailable" : null,
-    latency_ms: 420 + i * 37, prompt_tokens: 800 + i * 12, completion_tokens: 200 + i * 5,
-    total_tokens: 1000 + i * 17, cost_usd: 0.004 + i * 0.0003, cache: i % 5 === 0 ? "HIT" : "MISS",
-  })),
+  items: Array.from({ length: 8 }, (_, i) => {
+    const failed = i % 7 === 5;
+    const hit = !failed && i % 5 === 0;
+    return {
+      id: 900 - i, created_at: ago(i * 3 + 1), api_key_id: "k-1", org_id: "acme", app_id: null, user_id: null,
+      model: i % 4 === 3 ? "gpt-4o-mini" : "gpt-4o", provider: failed ? null : "openai",
+      status: failed ? 503 : 200, error_type: failed ? "all_allowed_models_unavailable" : null,
+      latency_ms: hit ? 8 : 420 + i * 37, prompt_tokens: failed ? 0 : 800 + i * 12,
+      completion_tokens: failed ? 0 : 200 + i * 5, total_tokens: failed ? 0 : 1000 + i * 17,
+      cost_usd: failed || hit ? 0 : 0.004 + i * 0.0003, cache_hit: hit, trace_id: null,
+    };
+  }),
   page: 0, size: 25, total_items: 8, total_pages: 1,
 };
 

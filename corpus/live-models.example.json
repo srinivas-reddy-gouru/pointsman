@@ -1,0 +1,9 @@
+{
+  "reviewed_on": "2026-09-13",
+  "note": "Example fixture, not a maintained price catalogue. Match registry rows and verify rates before paid runs. DeepSeek rates below use the published peak tier; the original baseline used legacy deepseek-chat and earlier fixture rates recorded in its manifest.",
+  "models": [
+    {"id": "gpt-4o-mini", "rates_per_million": [0.15, 0.6], "supports_tools": true, "source": "https://developers.openai.com/api/docs/models/gpt-4o-mini"},
+    {"id": "claude-haiku-4-5", "rates_per_million": [1.0, 5.0], "supports_tools": false, "source": "https://platform.claude.com/docs/en/about-claude/pricing"},
+    {"id": "deepseek-flash", "rates_per_million": [0.3, 1.2], "supports_tools": true, "source": "https://api-docs.deepseek.com/quick_start/pricing/"}
+  ]
+}

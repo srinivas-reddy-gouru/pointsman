@@ -14,6 +14,7 @@ package dev.pointsman.gateway.exception;
 public final class ErrorCodes {
 
     /** Spend could not be verified during a counter-store outage under failure-mode=deny (G10). */
+    public static final String ACCOUNTING_UNAVAILABLE        = "accounting_unavailable";
     public static final String BUDGET_UNVERIFIABLE          = "budget_unverifiable";
 
     /** Prompt exceeds the model's context window â OpenAI's canonical code, kept verbatim. */

@@ -35,9 +35,18 @@ public class CacheContextClient {
     private final RestClient client;
     private final Cache<String, String> memo;
 
+    public CacheContextClient(dev.pointsman.gateway.config.PolicyServiceEndpoint endpoint, int timeoutMs) {
+        this(endpoint, timeoutMs, 1000, 120000);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public CacheContextClient(
             dev.pointsman.gateway.config.PolicyServiceEndpoint endpoint,
-            @Value("${pointsman.cache.context.timeout-ms:2000}") int timeoutMs) {
+            @Value("${pointsman.cache.context.timeout-ms:2000}") int timeoutMs,
+            @Value("${pointsman.cache.context.memo-max-size:1000}") long memoMaxSize,
+            @Value("${pointsman.cache.context.memo-ttl-ms:120000}") long memoTtlMs) {
+        if (timeoutMs < 1 || memoMaxSize < 1 || memoTtlMs < 1)
+            throw new IllegalArgumentException("pointsman.cache.context timeout-ms, memo-max-size and memo-ttl-ms must be positive");
         String baseUrl = endpoint.baseUrl();
         SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
         rf.setConnectTimeout(Duration.ofMillis(timeoutMs));
@@ -46,8 +55,8 @@ public class CacheContextClient {
         // Same conversation is processed twice per miss (lookup then store); memoise briefly so the
         // model runs once. Small + short-lived: this is a de-dup window, not a second cache.
         this.memo = Caffeine.newBuilder()
-                .maximumSize(1_000)
-                .expireAfterWrite(Duration.ofMinutes(2))
+                .maximumSize(memoMaxSize)
+                .expireAfterWrite(Duration.ofMillis(memoTtlMs))
                 .build();
     }
 

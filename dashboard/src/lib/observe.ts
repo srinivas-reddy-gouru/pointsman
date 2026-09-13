@@ -2,8 +2,7 @@ import { api } from "@/lib/api";
 
 /**
  * The observe read plane (P4a): /admin/observe/requests — SERVED requests from the usage
- * LEDGER (one row per billable request; failures and rate-limit rejections produce no ledger
- * row and live in metrics/traces — P4b/P4c). Every field is real, recorded at serve time.
+ * LEDGER (successes and terminal failures; unattributable pre-auth failures live in metrics/logs). Every field is real, recorded at serve time.
  * Tenant scoping is server-side (ADMIN any org; TENANT_ADMIN/VIEWER locked to their own).
  */
 

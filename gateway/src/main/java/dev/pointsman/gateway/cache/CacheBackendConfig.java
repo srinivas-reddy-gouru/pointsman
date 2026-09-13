@@ -72,9 +72,10 @@ public class CacheBackendConfig {
 
     @Bean
     @ConditionalOnProperty(name = "pointsman.cache.vector-backend", havingValue = "redis")
-    VectorIndex redisVectorIndex(CacheRedisConnection cacheRedis) {
+    VectorIndex redisVectorIndex(CacheRedisConnection cacheRedis,
+            @Value("${pointsman.cache.redis-scan-count:500}") int scanCount) {
         log.info("L2 vector backend: Redis RediSearch (pointsman.cache.vector-backend=redis)");
-        return new RedisVectorIndex(cacheRedis);
+        return new RedisVectorIndex(cacheRedis, scanCount);
     }
 
     /**
@@ -174,9 +175,10 @@ public class CacheBackendConfig {
     @Bean
     @ConditionalOnProperty(name = "pointsman.cache.vector-backend", havingValue = "redis")
     ResponseStore redisResponseStore(CacheRedisConnection cacheRedis,
-                                     ObjectMapper objectMapper) {
+                                     ObjectMapper objectMapper,
+                                     @Value("${pointsman.cache.redis-scan-count:500}") int scanCount) {
         log.info("L2 response store: Redis (shared with the vector index)");
-        return new RedisResponseStore(cacheRedis, objectMapper);
+        return new RedisResponseStore(cacheRedis, objectMapper, scanCount);
     }
 
     // ── Text ContentEmbedder (L2 embedder) ────────────────────────────────────────

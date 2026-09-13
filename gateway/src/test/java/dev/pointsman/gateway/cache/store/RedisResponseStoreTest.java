@@ -25,17 +25,25 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
 
 /**
  * Verifies {@link RedisResponseStore} and — the point of the P0 fix — that with the Redis backend a
  * response written by one gateway instance is fully serveable by another (shared vectors AND bodies).
  *
- * <p>Connect-or-skip against {@code POINTSMAN_TEST_REDIS} (default {@code localhost:6380}); skipped when
- * no Redis Stack is reachable, so the default suite needs no Docker. Start one with:
- * {@code docker run -d -p 6380:6379 redis/redis-stack:latest}.
+ * <p>Owns a disposable, pinned Redis Stack container. Docker is required: unavailable
+ * infrastructure fails this suite rather than silently removing its cases. No connection to
+ * a development Redis or fixed host port is permitted; each test may clear only this container.
  */
+@Testcontainers
 class RedisResponseStoreTest {
+
+    @Container
+    static final GenericContainer<?> REDIS = new GenericContainer<>(
+            "redis/redis-stack-server:7.4.0-v8@sha256:798ab84d9f266936b034ab11c4d04a2b8e4b441884c5aa7d17ac951eefdf742a")
+            .withExposedPorts(6379);
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Duration TTL = Duration.ofHours(1);
@@ -45,23 +53,10 @@ class RedisResponseStoreTest {
 
     @BeforeAll
     static void connect() {
-        String hostPort = System.getenv().getOrDefault("POINTSMAN_TEST_REDIS", "localhost:6380");
-        String[] hp = hostPort.split(":");
-        try {
-            client = io.lettuce.core.RedisClient.create(
-                    io.lettuce.core.RedisURI.create(hp[0], Integer.parseInt(hp[1])));
-            CacheRedisConnection candidate =
-                    new CacheRedisConnection(client, java.time.Duration.ofSeconds(2), "", "");
-            candidate.sync().ping();
-            redis = candidate;
-        } catch (Exception e) {
-            if (client != null) {
-                client.shutdown();
-            }
-            client = null;
-            redis = null;
-        }
-        assumeTrue(redis != null, "No Redis Stack reachable at POINTSMAN_TEST_REDIS (default localhost:6380) — skipping");
+        client = io.lettuce.core.RedisClient.create(
+                io.lettuce.core.RedisURI.create(REDIS.getHost(), REDIS.getMappedPort(6379)));
+        redis = new CacheRedisConnection(client, Duration.ofSeconds(2), "", "");
+        redis.sync().ping();
     }
 
     @AfterAll

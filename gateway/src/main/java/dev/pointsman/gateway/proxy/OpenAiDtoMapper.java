@@ -334,7 +334,7 @@ final class OpenAiDtoMapper {
         var choice = new ChatChoice(0,
                 new ChatMessage("assistant", content, List.of(), reasoning,
                         toolCallsOf(generation, false), null, null),
-                finishReason);
+                finishReason, logprobsOf(generation));
 
         Usage usage = null;
         if (aiResponse.getMetadata() != null && aiResponse.getMetadata().getUsage() != null) {
@@ -388,6 +388,7 @@ final class OpenAiDtoMapper {
      */
     static Usage usageOf(org.springframework.ai.chat.metadata.Usage u,
                          QuirkSet.ReasoningTokens reasoningTokens) {
+        if (u == null || u instanceof org.springframework.ai.chat.metadata.EmptyUsage) return null;
         int prompt     = u.getPromptTokens()     != null ? u.getPromptTokens()     : 0;
         int completion = u.getCompletionTokens() != null ? u.getCompletionTokens() : 0;
 
@@ -448,7 +449,7 @@ final class OpenAiDtoMapper {
 
         var delta  = new ChatMessage("assistant", content, List.of(), reasoning,
                 toolCallsOf(result, true), null, null);
-        var choice = new ChatChoiceDelta(0, delta, finishReason);
+        var choice = new ChatChoiceDelta(0, delta, finishReason, logprobsOf(result));
 
         // Providers that report stream usage do it on ONE (final) chunk; attach it there so the
         // accumulator can ledger real tokens for streamed responses. A zero-total usage object
@@ -483,6 +484,11 @@ final class OpenAiDtoMapper {
      * exactly this problem, reading a field off the raw JSON because Spring AI's model layer does
      * not surface it.
      */
+    private static Object logprobsOf(Generation generation) {
+        return generation == null || generation.getMetadata() == null ? null
+                : generation.getMetadata().get("logprobs");
+    }
+
     private static List<ToolCall> toolCallsOf(Generation generation, boolean streaming) {
         List<AssistantMessage.ToolCall> calls = Optional.ofNullable(generation)
                 .map(Generation::getOutput)

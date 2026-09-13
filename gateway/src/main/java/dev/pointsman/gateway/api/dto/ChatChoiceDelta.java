@@ -12,6 +12,10 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 public record ChatChoiceDelta(
     int index,
     ChatMessage delta,
-    @JsonProperty("finish_reason") String finishReason
+    @JsonProperty("finish_reason") String finishReason,
+    Object logprobs
 ) {
+    public ChatChoiceDelta(int index, ChatMessage delta, String finishReason) {
+        this(index, delta, finishReason, null);
+    }
 }

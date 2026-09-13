@@ -7,7 +7,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>3.5.0</version>
+        <version>3.5.16</version>
         <relativePath/>
     </parent>
 
@@ -73,11 +73,19 @@
              refuses a build nobody asked it to check is worse than no guard. -->
         <skipTests>false</skipTests>
         <java.version>21</java.version>
-        <spring-ai.version>1.1.0</spring-ai.version>
+        <spring-ai.version>1.1.8</spring-ai.version>
+        <!-- Security patches newer than the final 3.5 BOM; keep these families aligned. -->
+        <tomcat.version>10.1.59</tomcat.version>
+        <netty.version>4.1.138.Final</netty.version>
+        <jackson-bom.version>2.21.6</jackson-bom.version>
+        <log4j2.version>2.26.1</log4j2.version>
+        <commons-lang3.version>3.20.0</commons-lang3.version>
+        <postgresql.version>42.7.13</postgresql.version>
+        <opentelemetry.version>1.65.0</opentelemetry.version>
         <!-- The logback→OTel LOGS bridge (the third signal). NOT managed by the Boot BOM —
-             instrumentation 2.15.0 is built against the BOM's opentelemetry.version (SDK 1.49.0):
+             instrumentation 2.31.1 is built against opentelemetry.version (SDK 1.65.0):
              must pair; bump TOGETHER when the Boot BOM moves the SDK. -->
-        <otel-logback-appender.version>2.15.0-alpha</otel-logback-appender.version>
+        <otel-logback-appender.version>2.31.1-alpha</otel-logback-appender.version>
         <spring-cloud-context.version>4.3.0</spring-cloud-context.version>
         <resilience4j.version>2.3.0</resilience4j.version>
         <testcontainers.version>1.20.4</testcontainers.version>
@@ -85,6 +93,18 @@
 
     <dependencyManagement>
         <dependencies>
+            <!-- The updated logback bridge needs its matching semantic-convention API. -->
+            <dependency>
+                <groupId>io.opentelemetry.semconv</groupId>
+                <artifactId>opentelemetry-semconv</artifactId>
+                <version>1.43.0</version>
+            </dependency>
+        <dependency>
+            <groupId>com.knuddels</groupId>
+            <artifactId>jtokkit</artifactId>
+            <version>1.1.0</version>
+        </dependency>
+
             <dependency>
                 <groupId>org.springframework.ai</groupId>
                 <artifactId>spring-ai-bom</artifactId>
@@ -96,6 +116,10 @@
     </dependencyManagement>
 
     <dependencies>
+        <dependency>
+            <groupId>com.knuddels</groupId>
+            <artifactId>jtokkit</artifactId>
+        </dependency>
         <!-- Spring Boot Core -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -491,6 +515,10 @@
              gated out of the fast inner loop, REQUIRED pre-release). Usage: ./mvnw test -Phardening -->
         <profile>
             <id>hardening</id>
+            <properties>
+                <estate.expected-tests>7</estate.expected-tests>
+                <estate.max-skipped>0</estate.max-skipped>
+            </properties>
             <build>
                 <plugins>
                     <plugin>

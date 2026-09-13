@@ -4,10 +4,11 @@ WORKDIR /app
 
 RUN pip install uv --no-cache-dir
 
-COPY policy-service/pyproject.toml pyproject.toml
+COPY policy-service/pyproject.toml policy-service/uv.lock ./
 COPY policy-service/policy_service policy_service/
 
-RUN uv pip install --system --no-cache .
+RUN uv sync --frozen --no-dev --no-editable
+ENV PATH="/app/.venv/bin:$PATH"
 
 RUN adduser --system --no-create-home pointsman \
     && mkdir /data && chown pointsman /data

@@ -51,8 +51,17 @@ public record Usage(
 
     /** Prompt tokens written INTO the provider's cache, billed at a premium over input. Null on
      *  providers with no separate write concept (OpenAI bills cache population as ordinary input). */
-    @JsonProperty("cache_write_tokens") Integer cacheWriteTokens
+    @JsonProperty("cache_write_tokens") Integer cacheWriteTokens,
+
+    /** Gateway estimate, never a claim that the provider reported these numbers. */
+    @JsonProperty("x_pointsman_estimated") Boolean estimated
 ) {
+    public Usage(int promptTokens, int completionTokens, int totalTokens,
+                 Integer uncachedPromptTokens, Integer cacheReadTokens, Integer cacheWriteTokens) {
+        this(promptTokens, completionTokens, totalTokens, uncachedPromptTokens, cacheReadTokens,
+                cacheWriteTokens, null);
+    }
+
     /** The pre-cache-awareness shape: no breakdown reported. Every internal builder still uses it. */
     public Usage(int promptTokens, int completionTokens, int totalTokens) {
         this(promptTokens, completionTokens, totalTokens, null, null, null);

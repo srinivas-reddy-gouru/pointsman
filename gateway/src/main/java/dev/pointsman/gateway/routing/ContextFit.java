@@ -36,15 +36,15 @@ public final class ContextFit {
     public static String violation(long promptTokens, Integer explicitOutput, long assumedOutput,
                                    Integer window, Integer maxInput, ContextOverflow overflow,
                                    ContextAdmissionPolicy policy) {
-        if (window == null) {
-            return null;                                   // unknown: not our refusal to make
+        if (maxInput != null && promptTokens > maxInput) {
+            return "needs " + promptTokens + " input tokens and the model accepts " + maxInput
+                    + (window == null ? "" : " (inside a " + window + "-token window)");
         }
-        int inputCeiling = maxInput != null ? maxInput : window;
-        if (promptTokens > inputCeiling) {
-            return maxInput != null && maxInput < window
-                    ? "needs " + promptTokens + " input tokens and the model accepts " + maxInput
-                            + " (inside a " + window + "-token window)"
-                    : "needs " + promptTokens + " input tokens and the window is " + window;
+        if (window == null) {
+            return null;
+        }
+        if (promptTokens > window) {
+            return "needs " + promptTokens + " input tokens and the window is " + window;
         }
         long required = requiredOutput(promptTokens, explicitOutput, assumedOutput, window);
         if (explicitOutput == null && required <= 0) {
@@ -58,6 +58,16 @@ public final class ContextFit {
                     + (promptTokens + required) + " against a shared window of " + window;
         }
         return null;
+    }
+
+    /** A gateway default is an outbound bound, recomputed for each selected model. */
+    public static int outputCap(Integer explicit, long assumed, long prompt,
+                                Integer window, Integer maxOutput) {
+        if (explicit != null) return explicit;
+        long cap = requiredOutput(prompt, null, assumed, window);
+        if (maxOutput != null) cap = Math.min(cap, maxOutput);
+        if (cap <= 0) throw new IllegalArgumentException("No context room for an output token");
+        return (int) Math.min(Integer.MAX_VALUE, cap);
     }
 
     /**

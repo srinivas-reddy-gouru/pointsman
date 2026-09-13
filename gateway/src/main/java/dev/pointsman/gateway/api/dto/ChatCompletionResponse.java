@@ -77,6 +77,11 @@ public record ChatCompletionResponse(
         this(id, object, created, model, choices, usage, serviceTier, guardrailResults, null);
     }
 
+    public ChatCompletionResponse withUsage(Usage value) {
+        return new ChatCompletionResponse(id, object, created, model, choices, value,
+                serviceTier, guardrailResults, providerModel);
+    }
+
     /** The same response carrying the provider's concrete model (set once by the mapper). */
     public ChatCompletionResponse withProviderModel(String concreteModel) {
         return new ChatCompletionResponse(id, object, created, model, choices, usage,

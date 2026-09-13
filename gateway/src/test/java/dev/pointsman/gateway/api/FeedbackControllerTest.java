@@ -115,7 +115,7 @@ class FeedbackControllerTest {
 
         // WP3 1d: dispatch is synchronous ENQUEUE into the reporter's bounded queue - the
         // controller's contract is "hand the score to the reporter", verified directly.
-        verify(rewardReporter).reportFeedback(eq(decisionId), eq(1.0), any());
+        verify(rewardReporter).reportFeedback(eq(decisionId), eq(1.0), any(), eq(0L));
     }
 
     @Test
@@ -127,7 +127,7 @@ class FeedbackControllerTest {
                 .content(body(decisionId, -1)))
                .andExpect(status().isAccepted());
 
-        verify(rewardReporter).reportFeedback(eq(decisionId), eq(0.0), any());
+        verify(rewardReporter).reportFeedback(eq(decisionId), eq(0.0), any(), eq(0L));
     }
 
     // -- input validation ------------------------------------------------------

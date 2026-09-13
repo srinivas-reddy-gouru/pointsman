@@ -7,7 +7,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * The pre-call TPM/budget token estimate — deliberately <b>not a constant</b>. It is the counted prompt
- * tokens (the 4-chars/token heuristic, reused from {@link RequestProfile}) plus the caller's declared
+ * tokens (a fast text estimate or an explicitly selected tokenizer) plus the caller's declared
  * {@code max_tokens} output cap, falling back to a configured default only when {@code max_tokens} is
  * absent. So a big prompt or a big requested output reserves proportionally and the pre-call TPM check has
  * real teeth; the post-call reconcile then corrects the reservation to the true usage.
@@ -16,11 +16,40 @@ import org.springframework.stereotype.Component;
 public class TokenEstimator {
 
     private final int defaultOutputTokens;
+    private org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.registry.ModelRegistry> registry;
+    private com.knuddels.jtokkit.api.EncodingRegistry encodings;
+    private java.util.concurrent.Semaphore tokenizerSlots;
+    private static final int ESTIMATED_CHAT_FRAMING_TOKENS = 3;
+
+    public TokenEstimator(int defaultOutputTokens, String mode,
+            org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.registry.ModelRegistry> registry) {
+        this(defaultOutputTokens, mode, registry, 2);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public TokenEstimator(@Value("${pointsman.ratelimit.tpm.default-output-estimate:4096}") int defaultOutputTokens,
+                          @Value("${pointsman.tokens.mode:estimate}") String mode,
+                          org.springframework.beans.factory.ObjectProvider<dev.pointsman.gateway.registry.ModelRegistry> registry,
+                          @Value("${pointsman.tokens.max-concurrent-tokenizations:2}") int maxConcurrent) {
+        this(defaultOutputTokens);
+        if (maxConcurrent < 1) throw new IllegalArgumentException("pointsman.tokens.max-concurrent-tokenizations must be positive");
+        this.tokenizerSlots = new java.util.concurrent.Semaphore(maxConcurrent);
+        this.registry = registry;
+        if (!"estimate".equals(mode) && !"tokenizer".equals(mode))
+            throw new IllegalArgumentException("pointsman.tokens.mode must be estimate or tokenizer");
+        if ("tokenizer".equals(mode)) {
+            encodings = com.knuddels.jtokkit.Encodings.newLazyEncodingRegistry();
+            // Warm both supported tables before the gateway can become ready. Never use the
+            // library's model-name inference: the operator owns the encoding on the model row.
+            encodings.getEncoding(com.knuddels.jtokkit.api.EncodingType.CL100K_BASE).countTokensOrdinary("warm");
+            encodings.getEncoding(com.knuddels.jtokkit.api.EncodingType.O200K_BASE).countTokensOrdinary("warm");
+        }
+    }
 
     /**
-     * The default output size, reserved when {@code max_tokens} is absent AND sent to the one
-     * provider that requires a cap (Anthropic) in that case, so what is reserved is what is
-     * allowed. The shipped default moved from 512 to 4096 when that agreement was made: 512 was
+     * The default output size, reserved when {@code max_tokens} is absent and sent to every
+     * provider, bounded further by the selected model's output limit and remaining window.
+     * The shipped default moved from 512 to 4096 when that agreement was made: 512 was
      * the number Anthropic answers were allowed to exceed eightfold, and the recorded rationale
      * for this knob ("over-estimating is the safe direction for an admission gate") points the
      * other way. A request that omits max_tokens now reserves 4096 up front and is reconciled to
@@ -28,6 +57,7 @@ public class TokenEstimator {
      * sends max_tokens.
      */
     public TokenEstimator(@Value("${pointsman.ratelimit.tpm.default-output-estimate:4096}") int defaultOutputTokens) {
+        if (defaultOutputTokens < 1) throw new IllegalArgumentException("default output estimate must be positive");
         this.defaultOutputTokens = defaultOutputTokens;
     }
 
@@ -48,23 +78,79 @@ public class TokenEstimator {
      * text and the reservation counted text plus tool definitions, and on a tool-heavy request
      * they differed threefold.
      *
-     * <p>The kind is ESTIMATE and says so. It covers TEXT and TOOLS; it does not cover the
-     * provider's per-message framing, and it does not cover images beyond the text beside them.
-     * Both omissions are under-counts, which is the unsafe direction, and both are named here
-     * rather than left for a reader to discover. Making this EXACT_FOR_TOKENIZER is the next
-     * change and is deliberately not this one.
+     * <p>The kind remains ESTIMATE in both modes. Fast mode does not cover provider message
+     * framing or images beyond their accompanying text. Tokenizer mode counts ordinary text
+     * with the declared encoding, estimates chat framing, and refuses images. Neither mode
+     * claims provider-exact accounting.
      */
     public TokenAccount account(ChatCompletionRequest request) {
         return new TokenAccount(promptEstimate(request), outputEstimate(request),
                 request.maxTokens() != null,
                 TokenAccount.Kind.ESTIMATE,
                 java.util.Set.of(TokenAccount.Component.TEXT, TokenAccount.Component.TOOLS),
-                "chars/" + RequestProfile.charsPerToken());
+                encodings == null ? "latin-chars/" + RequestProfile.charsPerToken() + "+utf8-foreign" : "declared-tokenizer+estimated-framing");
     }
 
     /** The counted-prompt half of {@link #estimate} — needed separately for per-model input pricing. */
     public long promptEstimate(ChatCompletionRequest request) {
-        return RequestProfile.of(request).estimatedTokens() + toolDefinitionTokens(request);
+        if (encodings != null) return tokenizedPrompt(request);
+        long history = 0;
+        for (var message : request.messages()) {
+            if (message.toolCalls() != null) for (var call : message.toolCalls()) {
+                if (call.function() != null) {
+                    history += fastCount(call.function().name());
+                    history += fastCount(call.function().arguments());
+                }
+            }
+            history += fastCount(message.toolCallId()) + fastCount(message.name());
+        }
+        long text = request.messages().stream().mapToLong(m -> fastCount(m.content())).sum();
+        return Math.max(1, text) + history + toolDefinitionTokens(request);
+    }
+
+    private static long fastCount(String text) {
+        if (text == null || text.isEmpty()) return 0;
+        long ascii = 0, nonAscii = 0;
+        for (int i = 0; i < text.length();) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+            if (cp < 128) ascii++;
+            else nonAscii += cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+        }
+        // Preserve the cheap Latin estimate; foreign scripts no longer get one token per
+        // four UTF-16 code units. This remains an estimate, not a universal tokenizer bound.
+        return Math.max(1L, ascii / RequestProfile.charsPerToken() + nonAscii);
+    }
+
+    private long tokenizedPrompt(ChatCompletionRequest request) {
+        var row = registry.getObject().snapshot().entry(request.model());
+        Object declared = row == null ? null : row.capabilities().get("token_encoding");
+        if (!(declared instanceof String name) || !(name.equals("cl100k_base") || name.equals("o200k_base")))
+            throw new dev.pointsman.gateway.exception.UnsupportedRequestControlException("model",
+                    "tokenizer mode requires a concrete model row with token_encoding=cl100k_base or o200k_base");
+        if (!tokenizerSlots.tryAcquire())
+            throw new dev.pointsman.gateway.exception.TokenizerBusyException();
+        try {
+            var encoding = encodings.getEncoding(name).orElseThrow();
+            long count = ESTIMATED_CHAT_FRAMING_TOKENS; // estimated assistant priming; provider chat framing is not public/stable
+            for (var m : request.messages()) {
+                if (m.hasImage()) throw new dev.pointsman.gateway.exception.UnsupportedRequestControlException(
+                        "messages", "tokenizer mode does not count image tokens; use estimate mode for vision");
+                count += ESTIMATED_CHAT_FRAMING_TOKENS + count(encoding, m.role()) + count(encoding, m.content());
+                count += count(encoding, m.name()) + count(encoding, m.toolCallId());
+                if (m.toolCalls() != null) for (var call : m.toolCalls()) {
+                    if (call.function() != null) count += count(encoding, call.function().name())
+                            + count(encoding, call.function().arguments());
+                }
+            }
+            if (request.tools() != null) count += count(encoding,
+                    dev.pointsman.gateway.cache.CacheIdentity.encode(request.tools(), request.toolChoice()));
+            return count;
+        } finally { tokenizerSlots.release(); }
+    }
+
+    private static int count(com.knuddels.jtokkit.api.Encoding encoding, String text) {
+        return text == null ? 0 : encoding.countTokensOrdinary(text);
     }
 
     /**
@@ -93,24 +179,47 @@ public class TokenEstimator {
         if (request.tools() == null || request.tools().isEmpty()) {
             return 0L;
         }
-        long chars = 0L;
+        long tokens = 0L;
         for (var tool : request.tools()) {
-            if (tool.type() != null) {
-                chars += tool.type().length();
-            }
+            tokens += fastCount(tool.type());
             var fn = tool.function();
             if (fn != null) {
-                chars += fn.name() == null ? 0 : fn.name().length();
-                chars += fn.description() == null ? 0 : fn.description().length();
-                chars += fn.parameters() == null ? 0 : fn.parameters().toString().length();
+                tokens += fastCount(fn.name()) + fastCount(fn.description());
+                tokens += fn.parameters() == null ? 0 : fastCount(fn.parameters().toString());
             }
         }
-        if (request.toolChoice() != null) {
-            chars += request.toolChoice().toString().length();
+        if (request.toolChoice() != null) tokens += fastCount(request.toolChoice().toString());
+        return Math.max(1L, tokens);
+    }
+
+    /** Estimate missing provider usage once, before any budget, health or ledger consumer. */
+    public dev.pointsman.gateway.api.dto.Usage estimateUsage(ChatCompletionRequest request,
+            dev.pointsman.gateway.api.dto.ChatCompletionResponse response) {
+        return estimateUsage(promptEstimate(request), response);
+    }
+
+    /** The caller passes its already-computed admission estimate; no second BPE pass is needed. */
+    public static dev.pointsman.gateway.api.dto.Usage estimateUsage(long promptEstimate,
+            dev.pointsman.gateway.api.dto.ChatCompletionResponse response) {
+        long output = 0;
+        if (response.choices() != null) {
+            for (var choice : response.choices()) {
+                var message = choice.message();
+                if (message == null) continue;
+                output += fastCount(message.content()) + fastCount(message.reasoningContent());
+                if (message.toolCalls() != null) {
+                    for (var call : message.toolCalls()) {
+                        if (call.function() != null) {
+                            output += fastCount(call.function().name()) + fastCount(call.function().arguments());
+                        }
+                    }
+                }
+            }
         }
-        // The SAME divisor RequestProfile uses (pointsman.estimate.chars-per-token): the ruling above
-        // needs the two counts wrong in the same direction, so there is one number, not two.
-        return Math.max(1L, chars / (long) RequestProfile.charsPerToken());   // never zero once a tool was offered
+        int prompt = (int) Math.min(Integer.MAX_VALUE, Math.max(0, promptEstimate));
+        int completion = (int) Math.min(Integer.MAX_VALUE - prompt, output);
+        return new dev.pointsman.gateway.api.dto.Usage(prompt, completion, prompt + completion,
+                null, null, null, true);
     }
 
     /** The output half of {@link #estimate}: the caller's {@code max_tokens} cap, or the configured default. */

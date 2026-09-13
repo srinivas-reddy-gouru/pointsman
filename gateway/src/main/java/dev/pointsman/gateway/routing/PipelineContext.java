@@ -25,7 +25,13 @@ public record PipelineContext(
         ContextAdmissionPolicy admissionPolicy,
         /** The output reservation to assume when the caller sent no cap - the same number the
          *  budget reserves, so the two cannot drift. */
-        long assumedOutputTokens) {
+        long assumedOutputTokens,
+        dev.pointsman.gateway.identity.IdentityBundle identity) {
+
+    public PipelineContext(RegistrySnapshot snapshot, EffectiveAllowSet allowSet, Requirements requirements,
+                           ResolutionOutcome outcome, ContextAdmissionPolicy admissionPolicy, long assumedOutputTokens) {
+        this(snapshot, allowSet, requirements, outcome, admissionPolicy, assumedOutputTokens, null);
+    }
 
     /** Pre-review shape (unit fixtures and the explain service): the shipped policy and default. */
     public PipelineContext(RegistrySnapshot snapshot, EffectiveAllowSet allowSet,

@@ -1,6 +1,9 @@
 # Pointsman gateway test corpus
 
-Three artifacts, all assembled from openly-licensed sources on 2026-08-23.
+The original quality corpus and arrival trace were assembled on 2026-08-23.
+For current live-provider contract testing, use [LIVE-VALIDATION.md](LIVE-VALIDATION.md):
+it preserves the original 3,000 inputs and adds multilingual conversations, tool
+exchanges and long-context scenarios with a stricter runner.
 
 ## `chat_corpus_3000.jsonl`
 
@@ -105,11 +108,10 @@ exactly the signal the bandit is supposed to find.
 ```
 
 For streamed requests, reassemble the deltas into a normal completion object
-before writing the line, so both paths score through identical code. That
-reassembly is itself a test: for a temperature-0 prompt, the concatenated
-deltas should equal the non-streamed answer. If they diverge, you have a
-translation bug rather than a model difference, and you have found it without
-writing a single extra assertion.
+before writing the line, so both paths score through identical code. Reassembly checks transport structure. Even at temperature zero, separate live
+provider calls can produce different text; a difference alone does not prove a
+translation defect. Byte-for-byte stream/sync parity requires a deterministic
+upstream fixture or a captured upstream response.
 
 ## What this corpus is not for
 
@@ -181,8 +183,10 @@ thing has already happened once on this project.
 | `--grade-code` | grade MBPP inline. Executes model-generated code. Container only. |
 | `--no-feedback` | bandit mode without posting grades. Measures nothing; for checking the wiring. |
 
-Runs are resumable: `run.py` skips ids already present in the output file, so a
-dropped connection at request 2400 costs the reconnect rather than the run.
+The legacy `run.py` resumes by skipping IDs already present, including failed
+requests. Its stream parser and feedback counting have known measurement limits;
+use `validate_live.py` for launch contract evidence. That runner preserves each
+attempt in a new output file and stops after a configurable failure threshold.
 
 ## Before the first real run
 

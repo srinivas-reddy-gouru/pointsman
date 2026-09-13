@@ -1,185 +1,135 @@
-# Tutorial: from nothing to a routed request
+# Quickstart: your first Chat Completion
 
-**Where you will be at the end:** a gateway running on your machine, a key you minted yourself,
-a request served through it, a cached repeat served for free, and a traffic split you defined -
-with the gateway telling you, in headers, exactly what it did at every step.
+Run Pointsman locally, issue a virtual key, and make a real provider request. This
+is an evaluation setup. Read the [deployment guide](../how-to/deploy.md) before
+exposing the stack to other users.
 
-This page is a guided walk, not a reference: do the steps in order, and each one shows what you
-should see before you move on. If you already know what you want and just need the commands,
-the [how-to guides](../how-to/) are shorter. Expect the whole walk to take about fifteen
-minutes, most of it waiting for the first boot.
+## 1. Prepare the environment
 
-You need **Docker** and **one provider API key** (the walk uses OpenAI; any of the supported
-vendors works the same way). Total provider spend for the whole tutorial: well under one cent.
-
-## 1. Start it
+Install Docker with Compose **2.24 or newer**, `curl`, `jq` and `openssl`. You need
+an OpenAI API key for this walkthrough; requests incur provider charges. Leave time
+for the first image build and the roughly 90-MB embedding-model download.
 
 ```bash
 git clone https://github.com/srinivas-reddy-gouru/pointsman.git
 cd pointsman
-
-export POINTSMAN_AUTH_PEPPER=$(openssl rand -hex 32)
-export POINTSMAN_KEY_ENVIRONMENT=test
-export POINTSMAN_ADMIN_USERNAME=admin
-export POINTSMAN_ADMIN_PASSWORD=change-me-now
-export OPENAI_API_KEY=sk-...
-
-docker compose -f docker/docker-compose.yml up -d
+cp docker/.env.example docker/.env
+openssl rand -hex 32
 ```
 
-Two of those exports are refused rather than defaulted if you skip them, on purpose: keys are
-stored as keyed hashes, so the pepper must exist before the first key does, and every key
-carries the environment segment (`pointsman_test_...`) so a production key in a test config is
-refused by name. A deployment declares what it is.
+Edit `docker/.env`, setting these existing entries. Paste the generated hex string
+as the pepper and choose your own admin password:
 
-**The first boot is slow, and slow is not stuck.** It downloads an 87MB embedding model and has
-been measured taking 40 seconds on an idle laptop and three minutes on a busy one. This is what
-patience looks like:
-
-```bash
-until curl -sf -o /dev/null localhost:8080/actuator/health/readiness; do sleep 2; done
-echo up
+```dotenv
+POINTSMAN_AUTH_PEPPER=<paste-the-generated-value>
+POINTSMAN_KEY_ENVIRONMENT=test
+POINTSMAN_ADMIN_USERNAME=admin
+POINTSMAN_ADMIN_PASSWORD=<choose-a-long-password>
+OPENAI_API_KEY=<your-openai-api-key>
+ANTHROPIC_API_KEY=dummy-key
 ```
 
-When `up` prints, everything below works.
+The current bootstrap initializes both provider clients. `dummy-key` satisfies the
+unused Anthropic client's startup check for this OpenAI-only local trial; Anthropic
+requests will fail until you configure a real credential. Keep requests explicitly
+on `gpt-4o-mini` for this walkthrough. Placeholder credentials are not a production
+configuration.
 
-## 2. Send a request the wrong way first
+Keep the pepper stable across restarts and back it up with your secrets: changing
+it invalidates existing key hashes. Do not commit `docker/.env`. Shell-exported
+variables override values in the file during Compose interpolation; unset stale
+exports if the running settings differ from what you edited.
+
+## 2. Start and check readiness
+
+From the repository root:
 
 ```bash
-curl -s -w "\n%{http_code}\n" localhost:8080/v1/chat/completions \
+docker compose --env-file docker/.env -f docker/docker-compose.yml up -d --build
+docker compose --env-file docker/.env -f docker/docker-compose.yml ps
+curl --fail --show-error http://localhost:8080/actuator/health/readiness
+```
+
+Repeat the readiness request until it returns a successful HTTP response. If
+startup fails, inspect the logs instead of waiting indefinitely:
+
+```bash
+docker compose --env-file docker/.env -f docker/docker-compose.yml logs --tail=100 gateway
+```
+
+The gateway uses port **8080** and the dashboard uses **3001**. The base Compose file
+publishes these application ports on the Docker host; it keeps the backing-service
+ports inside the Compose network. Use a trusted local machine for this walkthrough.
+The [dev overlay](../../docker/docker-compose.dev.yml) is only needed to access
+backing services from the host, and publishes those additional ports on loopback.
+
+## 3. Create an organization and a virtual key
+
+These commands use the bootstrap admin `admin`. `curl` prompts for the password you
+chose in step 1. The provider key stays in the gateway; your application receives
+a separate revocable virtual key.
+
+```bash
+ORG_ID=$(curl --fail-with-body --silent --show-error --user admin \
   -H 'Content-Type: application/json' \
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hello"}]}'
+  -d '{"name":"my-team"}' \
+  http://localhost:8080/admin/organizations | jq -er '.id')
+
+KEY=$(curl --fail-with-body --silent --show-error --user admin \
+  -H 'Content-Type: application/json' \
+  -d '{"label":"first-app","kind":"service"}' \
+  "http://localhost:8080/admin/organizations/$ORG_ID/keys" | jq -er '.key')
 ```
 
-```
-401
-```
+Check each command succeeded before continuing. The complete key is returned only
+once; the server stores a keyed hash. `kind: service` means the key belongs to the
+organization. [Key ownership and budgets →](../how-to/issue-keys-and-set-budgets.md)
 
-Refused - and this refusal is the point of the whole product. Your applications will never hold
-your OpenAI key again. They hold **virtual keys** that you mint, that belong to an
-organisation, that carry budgets, and that die individually when revoked. The provider
-credential lives in exactly one place: the gateway's environment.
-
-## 3. Mint your key
-
-An organisation to own it, then the key:
+## 4. Send a completion
 
 ```bash
-ORG=$(curl -s -u admin:change-me-now -X POST localhost:8080/admin/organizations \
-  -H "Content-Type: application/json" -d '{"name":"my-team"}' | jq -r .id)
-
-KEY=$(curl -s -u admin:change-me-now -X POST localhost:8080/admin/organizations/$ORG/keys \
-  -H "Content-Type: application/json" -d '{"label":"tutorial","kind":"service"}' | jq -r .key)
-
-echo $KEY
-```
-
-```
-pointsman_test_77658dca...
-```
-
-Note the shape: the `test` segment is the `POINTSMAN_KEY_ENVIRONMENT` you exported, baked into
-every key so environments cannot cross-contaminate silently. `kind: service` means the key
-belongs to the organisation and survives people leaving; a `personal` key dies with its
-creator's account. You had to choose because the wrong default is a security problem in one
-direction and a surprise outage in the other.
-
-This is the only time the full key is ever shown - the gateway stores a hash.
-
-## 4. The first real request
-
-```bash
-curl -si localhost:8080/v1/chat/completions \
+curl --fail-with-body -i http://localhost:8080/v1/chat/completions \
   -H "Authorization: Bearer $KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"model":"gpt-4o-mini","temperature":0,"messages":[{"role":"user","content":"Say hello in exactly five words."}]}'
+  -d '{"model":"gpt-4o-mini","max_tokens":64,"temperature":0,"messages":[{"role":"user","content":"Explain what an AI gateway does in one sentence."}]}'
 ```
 
-`temperature: 0` is there on purpose. A request that names no temperature is sampled at the
-provider's default, so the gateway treats it as a sampled request: the exact tier still serves a
-byte-identical retry, but the semantic tier and request coalescing stay out of it unless you run
-the cache in `full` or `probabilistic` mode (ruling R4 of the September 2026 review; before it
-an absent temperature was silently treated as zero). Step 5 relies on the semantic tier, which
-is why the request says zero.
+Expect an OpenAI-shaped Chat Completion response. Inspect `X-Request-ID`,
+`X-Served-Provider`, `X-Provider-Model`, `X-Cache` and `X-Cache-Semantic` to see what
+happened. Their exact values depend on the selected model and cache state; the
+[header reference](../reference/response-headers.md) explains the conditions.
 
-The body is a standard OpenAI-shaped response - any OpenAI SDK pointed at
-`http://localhost:8080/v1` with your new key just works. The headers are the gateway talking
-to you:
+Repeat the identical request to try the exact cache. An eligible stored response
+can produce `X-Cache: HIT-L1`, avoiding another provider call. Cache eligibility,
+store completion and output guardrails still apply; a paraphrase is not guaranteed
+to hit the semantic tier. `temperature: 0` explicitly requests deterministic
+sampling. [Cache behavior and tuning →](../semantic-cache.md)
 
-```
-X-Request-ID:       req-52aa5f5a     <- the id to search logs and the observe page with
-X-Requested-Model:  gpt-4o-mini      <- what you asked for
-X-Provider-Model:   gpt-4o-mini-...  <- what the provider says actually ran
-X-Served-Provider:  openai           <- which provider row served it
-X-Cache:            MISS             <- nobody asked this before
-X-Cache-Threshold:  0.92             <- how similar a repeat must be to hit
-```
+## 5. Open the dashboard and choose a next step
 
-Every claim in that block is a disclosure, not decoration: when routing substitutes, falls
-back, or resolves an alias, more headers appear saying exactly what changed and why. The full
-vocabulary, with the condition each header appears under:
-[response headers](../reference/response-headers.md).
+Open [localhost:3001](http://localhost:3001) and log in with the same admin account.
+Inspect the provider/model catalog and request usage, then:
 
-## 5. Ask again, pay nothing
+- [Issue a key with a budget](../how-to/issue-keys-and-set-budgets.md).
+- [Add another provider](../how-to/add-a-provider-and-a-model.md).
+- [Split traffic between models](../how-to/split-traffic-between-models.md).
+- [Turn on outcome learning](../how-to/turn-on-outcome-learning.md) when you have feedback to provide.
 
-Run the exact same curl again:
+## Troubleshooting and stopping
 
-```
-X-Cache: HIT-L1
-```
-
-Same answer, served from memory in a few milliseconds, zero tokens billed. Ask the same thing
-in *different words* and the semantic tier answers - `HIT-L2` - which is the part that saves
-real money on real traffic, where users rarely phrase things identically twice. How it decides,
-and how to tune how aggressive it is: [tune the semantic cache](../how-to/tune-the-semantic-cache.md).
-
-## 6. Your first routed request
-
-So far every request named one model, so there was nothing to decide. Give the gateway a
-decision to make: a **group** - a name that stands in front of several models. Stop the
-gateway and start it again with one addition:
+| Symptom | Check |
+|---|---|
+| Compose refuses the pepper or environment | Set the required entries and use `--env-file docker/.env` on every command. |
+| A provider client refuses startup | The bootstrap requires both credential fields; see the trial-only placeholder above. |
+| Readiness never succeeds | Inspect gateway and backing-service logs; check model-download access and available Docker memory. |
+| Chat returns 401 | Use the virtual key, not the provider key or admin password. Check the key's environment. |
+| Chat returns 400 | Check the [supported controls](../reference/compatibility.md). |
+| Provider authentication fails | Confirm the provider credential and the model/provider being requested. |
+| Changed admin password has no effect | Bootstrap seeds only an empty admin table; editing the environment does not reset an existing account. |
 
 ```bash
-SPRING_APPLICATION_JSON='{"pointsman":{"routing":{"groups":{
-  "chat":{"strategy":"weighted-random","candidates":[
-    {"provider":"openai","model":"gpt-4o-mini","weight":9},
-    {"provider":"openai","model":"gpt-4o","weight":1}]}}}}}' \
-  docker compose -f docker/docker-compose.yml up -d gateway
-
-until curl -sf -o /dev/null localhost:8080/actuator/health/readiness; do sleep 2; done
+docker compose --env-file docker/.env -f docker/docker-compose.yml down
 ```
 
-Now ask for the *name*:
-
-```bash
-curl -si localhost:8080/v1/chat/completions \
-  -H "Authorization: Bearer $KEY" \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"chat","messages":[{"role":"user","content":"Pick a number between one and ten."}]}' \
-  | grep -iE "x-served-provider|x-provider-model"
-```
-
-```
-X-Provider-Model: gpt-4o-mini-2024-07-18
-X-Served-Provider: openai
-```
-
-Run it a handful of times and `X-Provider-Model` will mostly say `gpt-4o-mini` and occasionally
-`gpt-4o` - the nine-to-one split you declared, decided per request by a loaded random draw.
-Your application only ever says `chat`; moving traffic between models is now a gateway config
-change, not a redeploy of everything that calls it.
-
-## Where you are, and where to go
-
-You have the whole shape now: a gateway holding the only provider credential, keys you mint
-and can cap, a cache that turns repeats into free requests, and routing that decides per
-request behind a stable name. Three natural next steps, in rising order of ambition:
-
-- **Put a budget on that key** so it stops working when the money runs out:
-  [issue keys and set budgets](../how-to/issue-keys-and-set-budgets.md).
-- **Add a second provider** so the split crosses vendors:
-  [add a provider and a model](../how-to/add-a-provider-and-a-model.md).
-- **Replace the weights you guessed with weights the gateway learns** from how answers
-  actually turn out: [turn on outcome learning](../how-to/turn-on-outcome-learning.md), and
-  the [explanation of what it optimises](../explanation/how-the-router-learns.md) before you
-  trust it.
+This stops the stack while retaining named volumes. Keep those volumes and the
+same pepper if you want existing keys and data to survive the next start.

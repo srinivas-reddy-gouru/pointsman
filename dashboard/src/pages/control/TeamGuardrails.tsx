@@ -1,3 +1,4 @@
+import { QueryLoading, QueryProblem } from "@/components/observe/QueryStatus";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { control, type TenantGuardrailWrite, type WorkspaceRuleView } from "@/lib/control";
 import { TenantParamControls, type CommitFn } from "@/pages/control/TenantGuardrails";
@@ -36,7 +37,8 @@ export default function TeamGuardrails({ workspaceId, workspaceName }: {
       control.updateWorkspaceGuardrail(rule, workspaceId, body),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["workspace-guardrails", workspaceId] }),
   });
-  if (q.isLoading || !q.data) return <div className="h-24" aria-busy="true" />;
+  if (q.isError) return <QueryProblem title="Could not load guardrails" onRetry={() => void q.refetch()} />;
+  if (q.isLoading || !q.data) return <QueryLoading label="Loading guardrails..." />;
 
   return (
     <div className="space-y-3" data-testid="team-guardrails">
@@ -53,7 +55,7 @@ export default function TeamGuardrails({ workspaceId, workspaceName }: {
           onSave={(rule, body) => save.mutate({ rule, body })} />
       ))}
       {save.isError && (
-        <p className="text-[11.5px] font-medium text-danger">{(save.error as Error).message}</p>
+        <p role="alert" className="text-[11.5px] font-medium text-danger">{(save.error as Error).message}</p>
       )}
     </div>
   );

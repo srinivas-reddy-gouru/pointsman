@@ -148,3 +148,33 @@ describe("the Requests page", () => {
     expect(screen.queryByText("User")).not.toBeInTheDocument();
   });
 });
+
+describe("request investigation", () => {
+  it("opens a request detail using the keyboard", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    const view = await screen.findByRole("button", { name: "View request 1" });
+    view.focus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("dialog")).toHaveTextContent("Request detail");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(view).toHaveFocus();
+  });
+  it("shows a retryable failure instead of an empty table", async () => {
+    fetchMock.mockResolvedValue(json(503, {}));
+    renderPage();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not refresh requests");
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.queryByText("No requests recorded yet")).not.toBeInTheDocument();
+  });
+  it("clears a model filter from the empty result", async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(json(200, pageOf([]))));
+    renderPage();
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Model"), "missing-model");
+    await user.click(await screen.findByRole("button", { name: "Show all requests" }));
+    expect(screen.getByLabelText("Model")).toHaveValue("");
+    expect(await screen.findByText("No requests recorded yet")).toBeInTheDocument();
+  });
+});
