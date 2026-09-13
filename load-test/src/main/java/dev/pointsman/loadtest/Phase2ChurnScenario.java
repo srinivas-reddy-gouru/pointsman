@@ -170,6 +170,7 @@ public final class Phase2ChurnScenario {
         try {
             body = JSON.writeValueAsString(Map.of(
                     "model", model,
+                    "temperature", 0.0,
                     "messages", List.of(Map.of("role", "user", "content", SoakScenario.randomPrompt(n)))));
         } catch (IOException impossible) { throw new RuntimeException(impossible); }
         String target = (n % 2 == 0 ? GATEWAY_A : GATEWAY_B) + "/v1/chat/completions";

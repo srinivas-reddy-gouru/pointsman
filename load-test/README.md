@@ -37,6 +37,13 @@ counter-exactness; raise for cache-hit soaks, which changes the cost arithmetic 
 - The registry runs as **DB truth** (the setup phase POSTs the model through
   `/admin/registry/models`), so the soak exercises the snapshot path, not the yaml seed.
 
+The budget check resolves the issued credential's monthly cost rule from Postgres and scans
+that rule's current Redis counter namespace. It refuses missing/ambiguous rules, read errors
+and a UTC month boundary crossing; these are not recorded as zero spend. SCAN duplicates
+are counted once. This replaces the obsolete `rl:fw:budget:key=*` lookup.
+`COUNTER_SCAN_COUNT` (default 500, positive) is the Redis scan work hint for this quiesced
+verification step; Redis may return more or fewer keys per page.
+
 ## Overhead benchmark (gateway-only latency)
 
 Isolates the gateway's own added latency against a ZERO-delay stub: direct-vs-through percentile
@@ -57,6 +64,8 @@ legs. An omitted temperature preserves provider sampling and is not eligible for
 caching under the default policy; it would not measure the advertised full cache path.
 The overhead flag line records the temperature. This also applies to the footprint scenario,
 which reuses the overhead request builder.
+Steady-soak and provider-churn requests also set zero so their sustained full-path load includes
+semantic-cache work. The overload scenario retains its original short-request shape.
 
 ```bash
 RPS=50 WARMUP_SEC=60 MEASURE_MIN=5 JAVA_HOME=$(/usr/libexec/java_home -v 21) \
