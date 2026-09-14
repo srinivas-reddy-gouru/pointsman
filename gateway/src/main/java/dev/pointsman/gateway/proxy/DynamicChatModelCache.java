@@ -371,10 +371,14 @@ public class DynamicChatModelCache {
                 // A 429 keeps its headers on the way to the strategy (the provider's Retry-After
                 // is read there); installed here BY NAME rather than inherited from the Boot
                 // builders, which these hand-built clients never see.
-                .requestInterceptor(UpstreamRateLimitCapture.restInterceptor());
+                .requestInterceptor(UpstreamRateLimitCapture.restInterceptor())
+                // Phase B: the dispatch id, installed BY NAME for the same reason. It replaces any value a row's
+                // extra_headers set as a default header.
+                .requestInterceptor(DispatchHeader.restInterceptor());
         WebClient.Builder webBuilder = WebClient.builder()
                 .clientConnector(new ReactorClientHttpConnector(nettyClient))
-                .filter(UpstreamRateLimitCapture.webFilter());
+                .filter(UpstreamRateLimitCapture.webFilter())
+                .filter(DispatchHeader.webFilter());
         if (quirks.reasoningField() == QuirkSet.ReasoningField.REASONING_CONTENT) {
             // Sync-path reasoning lives only on the wire (Spring AI 1.1.0 attaches it to metadata
             // for streaming only) — buffer + lift it; the adapter decides drop vs pass-through.

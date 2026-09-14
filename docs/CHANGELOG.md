@@ -4,6 +4,15 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — Provider requests carry X-Pointsman-Dispatch-Id
+
+Operator- and provider-visible. Every request the gateway sends to a provider now carries
+`X-Pointsman-Dispatch-Id`, one value per physical send, retries included. Its value is the send's
+`provider_dispatches.dispatch_id`: a random UUID with no tenant or caller information. Providers that log
+request headers can therefore be joined to the gateway's dispatch records. The provider learns an internal
+correlation id and nothing else. A provider row's `extra_headers` cannot set or override it.
+`POINTSMAN_USAGE_DISPATCH_HEADER_ENABLED=false` sends no header.
+
 ## Unreleased — One usage row per client request; provider sends recorded separately
 
 Operator-visible in the usage ledger and analytics; no API change for callers except the stream

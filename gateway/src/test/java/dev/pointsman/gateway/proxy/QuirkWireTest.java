@@ -49,6 +49,7 @@ class QuirkWireTest {
     private static HttpServer stub;
     private static String host;
     private static final Map<String, String> capturedBodies = new ConcurrentHashMap<>();
+    private static final Map<String, String> capturedDispatchIds = new ConcurrentHashMap<>();
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final DynamicChatModelCache cache = new DynamicChatModelCache(new SimpleMeterRegistry());
@@ -262,12 +263,44 @@ class QuirkWireTest {
         assertThat(response.choices().get(0).message().reasoningContent()).isNull();
     }
 
+    // ── Phase B, slice B2: a row-backed provider's own clients carry the dispatch id ──
+
+    @Test
+    void aRowBackedSyncSendCarriesItsDispatchIdAndARowCannotSpoofIt() {
+        OpenAiCompatibleProvider provider = providerWith("g-dispatch-sync", Map.of(),
+                Map.of(DispatchHeader.NAME, "spoofed-by-the-row"));
+        java.util.UUID id = java.util.UUID.randomUUID();
+
+        DispatchHeader.withSync(id, () -> provider.complete(request(0.7)));
+        provider.complete(request(0.7));   // no id carried: only the row's own value could appear
+
+        assertThat(capturedDispatchIds.get("/g-dispatch-sync/v1/chat/completions"))
+                .as("the last send carried no id, so the row's preset reached the wire").isEqualTo("spoofed-by-the-row");
+        DispatchHeader.withSync(id, () -> provider.complete(request(0.7)));
+        assertThat(capturedDispatchIds).containsEntry("/g-dispatch-sync/v1/chat/completions", id.toString());
+    }
+
+    @Test
+    void aRowBackedStreamCarriesItsDispatchIdAndARowCannotSpoofIt() {
+        OpenAiCompatibleProvider provider = providerWith("g-dispatch-stream", Map.of(),
+                Map.of(DispatchHeader.NAME, "spoofed-by-the-row"));
+        java.util.UUID id = java.util.UUID.randomUUID();
+
+        DispatchHeader.withStream(id, provider.stream(request(0.7))).collectList().block(Duration.ofSeconds(10));
+
+        assertThat(capturedDispatchIds).containsEntry("/g-dispatch-stream/v1/chat/completions", id.toString());
+    }
+
     // ── Fixtures ──────────────────────────────────────────────────────────────
 
     private OpenAiCompatibleProvider providerWith(String name, Map<String, Object> quirks) {
+        return providerWith(name, quirks, Map.of());
+    }
+
+    private OpenAiCompatibleProvider providerWith(String name, Map<String, Object> quirks, Map<String, Object> extraHeaders) {
         RegistrySnapshot.ProviderEntry row = new RegistrySnapshot.ProviderEntry(
                 name, "openai_compatible", host + "/" + name,
-                quirks, Map.of(), 10_000, true, "env:HOME", true);
+                quirks, extraHeaders, 10_000, true, "env:HOME", true);
         RegistrySnapshot snap = new RegistrySnapshot(1L,
                 Map.of("stub-model", new RegistrySnapshot.ModelEntry(name, "stub-model",
                         null, null, null, null, Map.of(), null, null, List.of())),
@@ -288,6 +321,8 @@ class QuirkWireTest {
     private static void handle(HttpExchange exchange) throws IOException {
         String requestBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
         capturedBodies.put(exchange.getRequestURI().getPath(), requestBody);
+        String dispatchId = exchange.getRequestHeaders().getFirst(DispatchHeader.NAME);
+        capturedDispatchIds.put(exchange.getRequestURI().getPath(), dispatchId == null ? "<absent>" : dispatchId);
 
         boolean streaming = requestBody.contains("\"stream\":true");
         if (streaming) {

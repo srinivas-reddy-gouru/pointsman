@@ -30,4 +30,17 @@ public class UpstreamRateLimitCaptureConfig {
     WebClientCustomizer upstreamRateLimitWebCapture() {
         return builder -> builder.filter(UpstreamRateLimitCapture.webFilter());
     }
+
+    /** Phase B: the dispatch id on every code-backed provider send (Spring AI 1.1.8's openAiApi, anthropicApi and
+     *  ollamaApi all take these builders). It writes nothing unless the router carried an id, so the other
+     *  users of these builders, such as the policy client, send no header. */
+    @Bean
+    RestClientCustomizer dispatchHeaderRestCarrier() {
+        return builder -> builder.requestInterceptor(dev.pointsman.gateway.proxy.DispatchHeader.restInterceptor());
+    }
+
+    @Bean
+    WebClientCustomizer dispatchHeaderWebCarrier() {
+        return builder -> builder.filter(dev.pointsman.gateway.proxy.DispatchHeader.webFilter());
+    }
 }

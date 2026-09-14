@@ -161,6 +161,50 @@ class UpstreamAuthContractTest {
         cooldownCache.clearAll();
     }
 
+    // ── Phase B, slice B2: every physical send carries its own dispatch id, on every code-backed adapter ──
+
+    /** The dispatch id each provider request WireMock received carried, for one path. */
+    private List<String> dispatchIdsReceived(String path) {
+        return providerMock.findAll(postRequestedFor(urlPathEqualTo(path))).stream()
+                .map(r -> r.getHeader("X-Pointsman-Dispatch-Id"))
+                .toList();
+    }
+
+    private static void assertAllDistinctUuids(List<String> ids) {
+        assertThat(ids).doesNotContainNull().doesNotHaveDuplicates();
+        ids.forEach(id -> assertThat(java.util.UUID.fromString(id).toString()).isEqualTo(id));
+    }
+
+    @Test
+    void everySyncSendAcrossTheLadderCarriesItsOwnDispatchId() {
+        postChat(jsonHeaders(), "Testing the dispatch id on a synchronous ladder walk.");
+
+        List<String> all = new java.util.ArrayList<>();
+        for (String path : List.of("/v1/chat/completions", "/v1/messages", "/api/chat")) {   // openai, anthropic, ollama
+            List<String> ids = dispatchIdsReceived(path);
+            assertThat(ids).as("the %s adapter's sends carry the header", path).isNotEmpty();
+            all.addAll(ids);
+        }
+        assertAllDistinctUuids(all);
+    }
+
+    @Test
+    void everyStreamingSendAcrossTheLadderCarriesItsOwnDispatchId() {
+        Map<String, Object> body = Map.of(
+                "model", "gpt-4o-mini", "stream", true,
+                "messages", List.of(Map.of("role", "user", "content", "Testing the dispatch id on a streamed ladder walk.")));
+        restTemplate.exchange("http://localhost:" + port + "/v1/chat/completions",
+                HttpMethod.POST, new HttpEntity<>(body, jsonHeaders()), String.class);
+
+        List<String> all = new java.util.ArrayList<>();
+        for (String path : List.of("/v1/chat/completions", "/v1/messages", "/api/chat")) {
+            List<String> ids = dispatchIdsReceived(path);
+            assertThat(ids).as("the %s adapter's streamed sends carry the header", path).isNotEmpty();
+            all.addAll(ids);
+        }
+        assertAllDistinctUuids(all);
+    }
+
     private ResponseEntity<String> postChat(HttpHeaders headers, String content) {
         Map<String, Object> body = Map.of(
                 "model", "gpt-4o-mini",
