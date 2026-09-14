@@ -200,8 +200,6 @@ class StreamingLadderRouterTest {
         assertThat(settled.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getOutcome)
                 .containsExactly(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.ERROR_RESPONSE,
                         dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN);
-        assertThat(capture.failedDispatchOutcome()).as("D-A5 must not refund a send that may have generated")
-                .isEqualTo(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN);
     }
 
     @Test
@@ -218,7 +216,5 @@ class StreamingLadderRouterTest {
         assertThat(settled.getValue().getOutcome())
                 .isEqualTo(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN);
         assertThat(settled.getValue().getHttpStatus()).isNull();
-        assertThat(capture.failedDispatchOutcome())
-                .isEqualTo(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN);
     }
 }

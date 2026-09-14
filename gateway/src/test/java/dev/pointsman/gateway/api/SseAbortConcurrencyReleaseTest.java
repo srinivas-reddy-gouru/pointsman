@@ -510,13 +510,14 @@ class SseAbortConcurrencyReleaseTest {
     }
 
     /**
-     * The other half, and the reason the reconcile needs a signal rather than a guess: a stream that
-     * legitimately produced nothing STILL REFUNDS. Same empty accumulator, different fact - the
-     * provider completed and generated nothing, so there is nothing to charge for. If these two
-     * were treated alike, every clean empty stream would bill a prompt it never spent.
+     * D-A5 as revised after review of e8a52182 (decided 2026-09-14). A stream that completed cleanly with
+     * nothing used to be refunded, on the reasoning that the provider generated nothing. That reasoning did
+     * not hold: the prompt was sent and may have been processed and billed, and no provider documents an
+     * empty completion as unbilled. It is now charged its prompt estimate, like every other send whose usage
+     * was never observed.
      */
     @Test
-    void aStreamThatCleanlyProducedNothingIsStillRefunded() throws Exception {
+    void aStreamThatCleanlyProducedNothingKeepsThePromptEstimateCharged() throws Exception {
         openAiMock.resetAll();
         openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(
                 aResponse().withStatus(200)
@@ -529,29 +530,27 @@ class SseAbortConcurrencyReleaseTest {
         try (Socket socket = openStream(body)) {
             readToEnd(socket.getInputStream());
         }
-        Thread.sleep(1_500);   // long enough for an async row to have landed, had one been written
 
-        assertThat(unsettledRows())
-                .as("a clean empty stream generated nothing, so nothing is charged and nothing is marked")
-                .isEqualTo(rowsBefore);
+        var row = awaitUnsettledRow(rowsBefore, 8_000);
+        assertThat(row).as("an empty completion is an unobserved send: charged, and says why").isNotNull();
+        assertThat(row.getPromptTokens()).as("the prompt was sent, so its estimate is charged").isGreaterThan(0);
+        assertThat(row.getCompletionTokens()).isZero();
+        assertThat(row.getStatus()).as("the client received a completed 200 stream").isEqualTo(200);
     }
 
     /**
-     * D-A5 (decided 2026-09-14): the provider REFUSED before any chunk - an error response, nothing generated.
-     * Unlike the break above (an unknown send, charged), this is a failure row with the client's status and
-     * no charge, like a sync failure. A provider 400 is a non-advancing caller error, so exactly one send
-     * is made and it is an ERROR_RESPONSE whatever other providers the ladder knows.
+     * D-A5 as revised after review of e8a52182 (decided 2026-09-14): an error response before any chunk
+     * establishes the HTTP outcome, not that nothing was generated or billed. The first version refunded it.
+     * It now keeps the prompt-estimate charge, and the row carries the status the client received. A provider
+     * 400 is a non-advancing caller error, so exactly one send is made whatever other providers the ladder knows.
      */
     @Test
-    void aStreamTheProviderRefusedBeforeAnyChunkIsARefundedFailureRow() throws Exception {
+    void aStreamTheProviderRefusedBeforeAnyChunkKeepsThePromptEstimateCharged() throws Exception {
         openAiMock.resetAll();
         openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(
                 aResponse().withStatus(400).withHeader("Content-Type", "application/json")
                         .withBody("{\"error\":{\"message\":\"invalid request\",\"type\":\"invalid_request_error\"}}")));
         long unsettledBefore = unsettledRows();
-        java.util.Set<Long> idsBefore = usageEventsRepo.findAll().stream()
-                .map(dev.pointsman.gateway.tenancy.UsageEvent::getId)
-                .collect(java.util.stream.Collectors.toSet());
 
         String body = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\","
                 + "\"content\":\"a request the provider refuses\"}],\"stream\":true}";
@@ -559,23 +558,12 @@ class SseAbortConcurrencyReleaseTest {
             readToEnd(socket.getInputStream());
         }
 
-        dev.pointsman.gateway.tenancy.UsageEvent row = null;
-        long deadline = System.currentTimeMillis() + 8_000;
-        while (row == null && System.currentTimeMillis() < deadline) {
-            row = usageEventsRepo.findAll().stream().filter(e -> !idsBefore.contains(e.getId()))
-                    .findFirst().orElse(null);
-            if (row == null) {
-                Thread.sleep(100);
-            }
-        }
-        assertThat(row).as("a refused stream is still one request row").isNotNull();
-        assertThat(unsettledRows()).as("a refused request is not a settlement_unavailable charge")
-                .isEqualTo(unsettledBefore);
+        var row = awaitUnsettledRow(unsettledBefore, 8_000);
+        assertThat(row).as("a refused send may still have been billed: charged, and says why").isNotNull();
         assertThat(row.getStatus()).as("the row carries the status the client received").isEqualTo(400);
-        assertThat(row.getTotalTokens()).isZero();
-        assertThat(row.getCostUsd()).isEqualByComparingTo("0");
-        assertThat(row.getErrorType()).isNotEqualTo(dev.pointsman.gateway.tenancy.UsageRecorder.SETTLEMENT_UNAVAILABLE);
-        assertThat(row.getUsageProvenance()).isEqualTo("UNKNOWN");
+        assertThat(row.getPromptTokens()).as("the prompt was sent, so its estimate is charged").isGreaterThan(0);
+        assertThat(row.getCompletionTokens()).isZero();
+        assertThat(row.getCostUsd()).isPositive();
     }
 
     private long unsettledRows() {

@@ -346,7 +346,7 @@ check window.held_entry_provenance OBSERVED "$(jq -er '.usageProvenance' "$held_
 # V52: the held request names its serving send; that send's settled dispatch entry is held beside it.
 HELD_DISPATCH_ID="$(jq -er '.attemptId' "$held_file")"
 check window.held_dispatch_entry_present yes \
-  "$([ -f "$JOURNAL_DIR/$HELD_DISPATCH_ID.dispatch.json" ] && echo yes || echo no)"
+  "$([ -f "$JOURNAL_DIR/$HELD_EVENT_ID.$HELD_DISPATCH_ID.dispatch.json" ] && echo yes || echo no)"
 
 # The failure point: gateway stops with the held entry still on its journal volume.
 compose stop --timeout 30 gateway >"$EVIDENCE_DIR/failure-gateway-stop.log" 2>&1

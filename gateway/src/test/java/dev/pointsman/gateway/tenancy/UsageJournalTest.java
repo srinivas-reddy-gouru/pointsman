@@ -235,10 +235,11 @@ class UsageJournalTest {
         try (var ignored = new AutoClose(openWithDispatches(1))) {
             var journal = ignored.journal;
             UUID first = UUID.randomUUID();
-            journal.beginDispatch(dispatchIntent(first, UUID.randomUUID()));
+            UUID firstRequest = UUID.randomUUID();
+            journal.beginDispatch(dispatchIntent(first, firstRequest));
             assertThatThrownBy(() -> journal.beginDispatch(dispatchIntent(UUID.randomUUID(), UUID.randomUUID())))
                     .isInstanceOf(UsageJournal.JournalUnavailableException.class);
-            assertThatCode(() -> journal.settleDispatch(dispatchObserved(first, UUID.randomUUID())))
+            assertThatCode(() -> journal.settleDispatch(dispatchObserved(first, firstRequest)))
                     .as("the provider was already dispatched: settling it must not be refused as a new entry")
                     .doesNotThrowAnyException();
             assertThat(journal.pending()).isEqualTo(1);
@@ -269,6 +270,40 @@ class UsageJournalTest {
                     new RequestIdentity(UUID.randomUUID(), null), "model", "provider"))
                     .as("a third client request does not")
                     .isInstanceOf(UsageJournal.JournalUnavailableException.class);
+        }
+    }
+
+    /** Review of e8a52182 (P1): with the request row delivered and its dispatch records still pending, the
+     *  request's slot was released, so a limit of 1 admitted request after request, each leaving an orphan. */
+    @Test void aRequestKeepsItsSlotUntilItsDispatchRecordsAreDelivered() throws Exception {
+        try (var ignored = new AutoClose(openWithDispatches(1))) {
+            var journal = ignored.journal;
+            UUID first = UUID.randomUUID();
+            UUID dispatch = UUID.randomUUID();
+            journal.beginRequest(TestBundles.expiringAt(null), new RequestIdentity(first, null), "model", "provider");
+            journal.beginDispatch(dispatchIntent(dispatch, first));
+            UsageEvent row = event(UUID.randomUUID());
+            row.requestIdentity(first, null);
+            journal.append(row);
+            journal.replay();   // the request row is delivered while its send is still open (an intent never replays)
+            verify(repo).saveAndFlush(any());
+            journal.settleDispatch(dispatchObserved(dispatch, first));
+            when(dispatches.saveAndFlush(any())).thenThrow(new RuntimeException("dispatch table unavailable"));
+            journal.replay();
+            assertThat(journal.pending()).as("the request row delivered; its dispatch record did not").isEqualTo(1);
+
+            assertThatThrownBy(() -> journal.beginRequest(TestBundles.expiringAt(null),
+                    new RequestIdentity(UUID.randomUUID(), null), "model", "provider"))
+                    .as("an undelivered dispatch record still holds its request's slot")
+                    .isInstanceOf(UsageJournal.JournalUnavailableException.class);
+
+            reset(dispatches);
+            journal.replay();
+            assertThat(journal.pending()).isZero();
+            assertThatCode(() -> journal.beginRequest(TestBundles.expiringAt(null),
+                    new RequestIdentity(UUID.randomUUID(), null), "model", "provider"))
+                    .as("the slot frees once every record of the request is delivered")
+                    .doesNotThrowAnyException();
         }
     }
 

@@ -99,6 +99,14 @@ class BudgetEndToEndTest {
         registry.add("pointsman.auth.default-key.budget-usd", () -> "0.25");
         registry.add("spring.ai.openai.base-url", openAiMock::baseUrl);
         registry.add("spring.ai.anthropic.base-url", openAiMock::baseUrl);
+        // Review of e8a52182: a GROUP request, so the per-attempt model reservation exists (a named model
+        // reserves its model rules at admission), and a short emitter timeout, whose onTimeout disposes the
+        // subscription: the same CANCEL a client abort produces, reliably before a delayed first chunk.
+        registry.add("pointsman.routing.groups.grp-e2e.strategy", () -> "priority");
+        registry.add("pointsman.routing.groups.grp-e2e.candidates[0].provider", () -> "openai");
+        registry.add("pointsman.routing.groups.grp-e2e.candidates[0].model", () -> "gpt-e2e-a");
+        registry.add("pointsman.routing.groups.grp-e2e.candidates[0].weight", () -> "1");
+        registry.add("pointsman.streaming.sse-timeout-ms", () -> "1500");
     }
 
     @LocalServerPort
@@ -136,6 +144,141 @@ class BudgetEndToEndTest {
                 dev.pointsman.gateway.core.limit.LimitAction.BLOCK,
                 dev.pointsman.gateway.core.limit.LimitAttribute.SCOPE, null)));
         ruleSnapshot.reload();
+    }
+
+    @Autowired
+    dev.pointsman.gateway.tenancy.ProviderDispatchRepository dispatchRows;
+
+    /**
+     * Review of e8a52182 (P1): a stream cancelled after its send left and before its first chunk left the
+     * model reservation neither reconciled nor released, and the dispatch as an intent until restart. The send
+     * may have generated (D-A5: an UNKNOWN send keeps the prompt-estimate charge), so the model-keyed counter
+     * must settle to exactly the prompt estimate the request row charges: not the full reservation (stranded),
+     * not zero (released). And the dispatch must publish on the running gateway.
+     */
+    @Test
+    void aGroupStreamCancelledBeforeItsFirstChunkReconcilesItsModelReservationToThePromptEstimate() throws Exception {
+        UUID key = UUID.randomUUID();
+        when(identityResolver.resolve(anyString())).thenReturn(Optional.of(keyBudget(key, "10")));
+        UUID ruleId = seedModelCostRule(key, "gpt-e2e-a");
+        String marker = "cancel-before-first-chunk-" + key;
+        openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .withRequestBody(com.github.tomakehurst.wiremock.client.WireMock.containing(marker))
+                .atPriority(1)
+                .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "text/event-stream")
+                        .withFixedDelay(5_000)   // far past the 1.5 s emitter timeout: no chunk ever arrives in time
+                        .withBody("data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,"
+                                + "\"model\":\"gpt-e2e-a\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"late\"},"
+                                + "\"finish_reason\":null}]}\n\ndata: [DONE]\n\n")));
+
+        chat("grp-e2e", marker, 50, true);   // returns when the emitter times out and the stream is cancelled
+
+        assertThat(openAiMock.findAll(com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor(
+                        urlEqualTo("/v1/chat/completions"))
+                .withRequestBody(com.github.tomakehurst.wiremock.client.WireMock.containing(marker))))
+                .as("the send left before the cancel").hasSize(1);
+
+        dev.pointsman.gateway.tenancy.UsageEvent row = null;
+        long deadline = System.currentTimeMillis() + 8_000;
+        while (row == null && System.currentTimeMillis() < deadline) {
+            row = usageEvents.findAll().stream()
+                    .filter(e -> key.equals(e.getApiKeyId())
+                            && dev.pointsman.gateway.tenancy.UsageRecorder.SETTLEMENT_UNAVAILABLE.equals(e.getErrorType()))
+                    .findFirst().orElse(null);
+            if (row == null) Thread.sleep(100);
+        }
+        assertThat(row).as("an uncertain send is charged its prompt estimate, and says why").isNotNull();
+        long promptEstimateMicros = row.getCostUsd().movePointRight(6).longValue();
+        assertThat(promptEstimateMicros).isPositive();
+
+        long counterMicros = -1;
+        deadline = System.currentTimeMillis() + 5_000;
+        while (System.currentTimeMillis() < deadline) {
+            counterMicros = sumCostCounters(ruleId.toString());
+            if (counterMicros == promptEstimateMicros) break;
+            Thread.sleep(100);
+        }
+        assertThat(counterMicros)
+                .as("the model reservation settles to the prompt estimate: not stranded at the full reservation, "
+                        + "not released to zero")
+                .isEqualTo(promptEstimateMicros);
+
+        List<dev.pointsman.gateway.tenancy.ProviderDispatch> sends = List.of();
+        deadline = System.currentTimeMillis() + 10_000;
+        while (sends.isEmpty() && System.currentTimeMillis() < deadline) {
+            sends = dispatchRows.findAll().stream().filter(d -> key.equals(d.getApiKeyId())).toList();
+            if (sends.isEmpty()) Thread.sleep(200);
+        }
+        assertThat(sends).as("the cancelled send is published by the running gateway, no restart").hasSize(1);
+        assertThat(sends.get(0).getOutcome()).isEqualTo(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN);
+        assertThat(sends.get(0).isStreaming()).isTrue();
+        assertThat(sends.get(0).getCostUsd()).as("unknown is not zero").isNull();
+    }
+
+    /**
+     * D-A5 as revised: a group stream that completes cleanly with zero chunks keeps its prompt-estimate charge
+     * on the model-keyed counter too. This pins an ORDERING: the controller's doFinally runs before the router's
+     * on completion, so the router must hand its attempt over in doOnComplete. From doFinally the serving
+     * reconcile would find nothing, and the reservation would stay stranded at the full estimate.
+     */
+    @Test
+    void aGroupStreamThatCompletesEmptyChargesItsModelReservationThePromptEstimate() throws Exception {
+        UUID key = UUID.randomUUID();
+        when(identityResolver.resolve(anyString())).thenReturn(Optional.of(keyBudget(key, "10")));
+        UUID ruleId = seedModelCostRule(key, "gpt-e2e-a");
+        String marker = "empty-completion-" + key;
+        openAiMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .withRequestBody(com.github.tomakehurst.wiremock.client.WireMock.containing(marker))
+                .atPriority(1)
+                .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "text/event-stream")
+                        .withBody("data: [DONE]\n\n")));
+
+        chat("grp-e2e", marker, 50, true);
+
+        dev.pointsman.gateway.tenancy.UsageEvent row = null;
+        long deadline = System.currentTimeMillis() + 8_000;
+        while (row == null && System.currentTimeMillis() < deadline) {
+            row = usageEvents.findAll().stream()
+                    .filter(e -> key.equals(e.getApiKeyId())
+                            && dev.pointsman.gateway.tenancy.UsageRecorder.SETTLEMENT_UNAVAILABLE.equals(e.getErrorType()))
+                    .findFirst().orElse(null);
+            if (row == null) Thread.sleep(100);
+        }
+        assertThat(row).as("an empty completion is charged its prompt estimate, and says why").isNotNull();
+        long promptEstimateMicros = row.getCostUsd().movePointRight(6).longValue();
+        assertThat(promptEstimateMicros).isPositive();
+
+        long counterMicros = -1;
+        deadline = System.currentTimeMillis() + 5_000;
+        while (System.currentTimeMillis() < deadline) {
+            counterMicros = sumCostCounters(ruleId.toString());
+            if (counterMicros == promptEstimateMicros) break;
+            Thread.sleep(100);
+        }
+        assertThat(counterMicros)
+                .as("the model reservation settles to the prompt estimate: not stranded, not released")
+                .isEqualTo(promptEstimateMicros);
+    }
+
+    /** A root-scoped, credential-pinned, model-keyed calendar-day COST rule: the kind of rule a GROUP request
+     *  reserves per attempt (a named model's model rules reserve at admission instead). */
+    private UUID seedModelCostRule(UUID keyId, String model) {
+        UUID ruleId = UUID.nameUUIDFromBytes(("model-cost-" + keyId).getBytes());
+        ruleRepo.save(dev.pointsman.gateway.core.store.LimitRuleEntity.fromDomain(new dev.pointsman.gateway.core.limit.LimitRule(
+                ruleId, dev.pointsman.gateway.core.store.Derivation.rootScopeId(),
+                Map.of(dev.pointsman.gateway.core.limit.LimitAttribute.MODEL, model,
+                        dev.pointsman.gateway.core.limit.LimitAttribute.CREDENTIAL, keyId.toString()),
+                List.of(dev.pointsman.gateway.core.limit.LimitAttribute.CREDENTIAL),
+                dev.pointsman.gateway.core.limit.LimitAmount.COST, new BigDecimal("10"),
+                new dev.pointsman.gateway.core.limit.LimitWindow(
+                        dev.pointsman.gateway.core.limit.LimitWindow.Kind.CALENDAR, 1,
+                        dev.pointsman.gateway.core.limit.LimitWindow.Unit.DAY,
+                        new dev.pointsman.gateway.core.limit.CalendarAnchor(
+                                java.time.ZoneId.of("UTC"), java.time.LocalTime.MIDNIGHT, null)),
+                dev.pointsman.gateway.core.limit.LimitAction.BLOCK,
+                dev.pointsman.gateway.core.limit.LimitAttribute.SCOPE, null)));
+        ruleSnapshot.reload();
+        return ruleId;
     }
 
     @Test

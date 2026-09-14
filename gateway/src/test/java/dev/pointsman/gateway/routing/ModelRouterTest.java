@@ -533,6 +533,125 @@ class ModelRouterTest {
         verify(journal, org.mockito.Mockito.times(1)).settleDispatch(any());   // the refused send; the serving one settles at the controller
     }
 
+    // ── Review of e8a52182: every started stream dispatch has a terminal path, with zero chunks too ──
+
+    @org.junit.jupiter.api.io.TempDir java.nio.file.Path journalDirectory;
+    private final dev.pointsman.gateway.tenancy.UsageEventRepository usageRows =
+            org.mockito.Mockito.mock(dev.pointsman.gateway.tenancy.UsageEventRepository.class);
+    private final dev.pointsman.gateway.tenancy.ProviderDispatchRepository dispatchRows =
+            org.mockito.Mockito.mock(dev.pointsman.gateway.tenancy.ProviderDispatchRepository.class);
+
+    /** A real journal at a limit of ONE request, so a request that leaks its slot refuses the next one. */
+    private dev.pointsman.gateway.tenancy.UsageJournal realJournalAtLimitOne() throws Exception {
+        var journal = new dev.pointsman.gateway.tenancy.UsageJournal(usageRows,
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry(), journalDirectory.toString(), 1);
+        journal.setDispatchRepository(dispatchRows);
+        router.setUsageJournal(journal);
+        return journal;
+    }
+
+    /** The production-shaped pipeline WITH the caller's identity, which the durable request intent requires. */
+    private static PipelineContext identifiedPipeline(String model) {
+        RegistrySnapshot snapshot = REGISTRY.snapshot();
+        EffectiveAllowSet allowSet = new EffectiveAllowSetCalculator(true).compute(anonBundle(), snapshot);
+        return new PipelineContext(snapshot, allowSet, Requirements.none(),
+                new ResolutionOutcome.Target(model, ResolutionOutcome.Reason.EXACT,
+                        new ResolutionOutcome.Disclosure(model, model, List.of(ResolutionOutcome.Reason.EXACT))),
+                ContextAdmissionPolicy.PROVIDER_COMPATIBLE, 4096, anonBundle());
+    }
+
+    /** Stands in for the controller's request row, which settles the request intent (no Spring context here). */
+    private static void settleRequestRow(dev.pointsman.gateway.tenancy.UsageJournal journal, RoutingOutcome.Capture capture) {
+        var row = new dev.pointsman.gateway.tenancy.UsageEvent(null, null, null, java.util.UUID.randomUUID(),
+                "gpt-4o-mini", "openai", 0, 0, 0, BigDecimal.ZERO, false, null, 200, null, 1L, null, "UPSTREAM",
+                capture.physicalAttemptId(), "UNKNOWN");
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(row, "requestIdentity",
+                capture.requestIdentity().requestId(), null);
+        journal.append(row);
+    }
+
+    /** Records what the router did with the model reservation. */
+    private static final class RecordingGate implements dev.pointsman.gateway.ratelimit.BudgetGate {
+        final List<String> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
+        @Override public List<dev.pointsman.gateway.routing.strategy.RouteCandidate> filterAffordable(
+                List<dev.pointsman.gateway.routing.strategy.RouteCandidate> c, boolean t) { return c; }
+        @Override public Attempt reserve(String model) {
+            return new Attempt() {
+                @Override public boolean allowed() { return true; }
+                @Override public void reconcile(long p, long c) { calls.add("reconcile"); }
+                @Override public void markServingDeferred() { calls.add("serving-deferred"); }
+                @Override public void release() { calls.add("release"); }
+            };
+        }
+        @Override public void reconcileServing(long p, long c) { }
+        @Override public java.util.Optional<BigDecimal> remaining() { return java.util.Optional.empty(); }
+        @Override public BigDecimal cheapestEstCost(List<String> models) { return BigDecimal.ZERO; }
+    }
+
+    private reactor.core.publisher.Flux<dev.pointsman.gateway.api.dto.ChatChunk> streamThrough(
+            RoutingOutcome.Capture capture, RecordingGate gate) {
+        return router.stream(new ChatCompletionRequest("gpt-4o-mini",
+                        List.of(new ChatMessage("user", "Hello")), 64, null, true),
+                Map.of(), capture, identifiedPipeline("gpt-4o-mini"), null, gate);
+    }
+
+    @Test
+    void aCancelBeforeTheFirstChunkSettlesAndPublishesItsDispatchWithoutARestart() throws Exception {
+        var journal = realJournalAtLimitOne();
+        when(openAiProvider.stream(any())).thenReturn(reactor.core.publisher.Flux.never());   // sent; nothing returns
+        for (int request = 0; request < 3; request++) {   // a leaked slot would refuse the second request
+            var capture = identifiedCapture();
+            var gate = new RecordingGate();
+            reactor.test.StepVerifier.create(streamThrough(capture, gate))
+                    .expectSubscription()
+                    .thenAwait(java.time.Duration.ofMillis(50))
+                    .thenCancel()
+                    .verify(java.time.Duration.ofSeconds(5));
+
+            assertThat(gate.calls).as("the reservation goes to the serving reconcile (prompt estimate), never stranded")
+                    .containsExactly("serving-deferred");
+            settleRequestRow(journal, capture);
+            journal.replay();   // the scheduled replay, no restart
+            assertThat(journal.pending()).as("request %d fully delivered", request).isZero();
+        }
+        var published = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
+        verify(dispatchRows, org.mockito.Mockito.times(3)).saveAndFlush(published.capture());
+        assertThat(published.getAllValues()).allSatisfy(d -> {
+            assertThat(d.getOutcome()).isEqualTo(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN);
+            assertThat(d.isStreaming()).isTrue();
+            assertThat(d.getPromptTokens()).as("unknown is not zero").isNull();
+            assertThat(d.getCostUsd()).as("unknown is not zero").isNull();
+        });
+        verify(anthropicProvider, never()).stream(any());
+    }
+
+    @Test
+    void aCleanEmptyCompletionSettlesAndPublishesItsDispatchAndHandsTheReservationToTheServingReconcile() throws Exception {
+        var journal = realJournalAtLimitOne();
+        when(openAiProvider.stream(any())).thenReturn(reactor.core.publisher.Flux.empty());
+        for (int request = 0; request < 3; request++) {
+            var capture = identifiedCapture();
+            var gate = new RecordingGate();
+            reactor.test.StepVerifier.create(streamThrough(capture, gate))
+                    .expectComplete().verify(java.time.Duration.ofSeconds(5));
+            assertThat(gate.calls)
+                    .as("settled BEFORE onComplete reaches the controller, whose doFinally charges the prompt estimate "
+                            + "through the serving reconcile (D-A5 as revised): not released, not stranded")
+                    .containsExactly("serving-deferred");
+            assertThat(capture.servingDispatch()).as("no chunk: nothing served").isNull();
+            settleRequestRow(journal, capture);
+            journal.replay();
+            assertThat(journal.pending()).as("request %d fully delivered", request).isZero();
+        }
+        var published = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
+        verify(dispatchRows, org.mockito.Mockito.times(3)).saveAndFlush(published.capture());
+        assertThat(published.getAllValues()).allSatisfy(d -> {
+            assertThat(d.getOutcome()).isEqualTo(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN);
+            assertThat(d.getHttpStatus()).as("a response was seen; its usage was not").isEqualTo(200);
+            assertThat(d.getCompletionTokens()).isNull();
+        });
+    }
+
     private static dev.pointsman.gateway.tenancy.UsageJournal journalMock() {
         var journal = org.mockito.Mockito.mock(dev.pointsman.gateway.tenancy.UsageJournal.class);
         when(journal.enabled()).thenReturn(true);

@@ -15,11 +15,12 @@ column), and every physical provider send, retries included, is a row in the new
 `UNKNOWN`). **Analytics failure counts and `accounting_interrupted` breakdowns drop accordingly**;
 per-send failures are read from `provider_dispatches`.
 
-A stream that fails before its first chunk is recorded by what its sends were. If every failed send
-was refused by the provider, the row is a failure with the client's status, zero tokens, and the
-estimate refunded. If any send broke or timed out, it may have been billed: the prompt estimate stays
-charged (`settlement_unavailable`), and the row now carries the status the client received rather
-than 200.
+A stream that produces nothing after its send has left keeps the prompt-estimate charge, recorded as
+`settlement_unavailable`. That covers a provider error response, a break or timeout, a cancellation,
+and a clean completion with zero chunks. No provider documents such requests as unbilled in general.
+The row now carries the status the client received rather than 200. **Behaviour change:** a stream
+that completed cleanly with nothing used to be refunded with a zero-cost row; it is now charged its
+prompt estimate. Synchronous request failures are unchanged: they are still refunded.
 
 ## Unreleased — The audit line names the model that served, on a degraded request
 

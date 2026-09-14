@@ -26,8 +26,11 @@ import java.util.UUID;
 /** Per-instance durable delivery journal. Contains usage metadata, never prompts or credentials.
  * A persistent local volume and a filesystem supporting atomic rename/fsync are required.
  * Unmatched dispatch intents recover as UNKNOWN, requiring provider reconciliation, never as free usage.
- * V52: {@code <request_id>.intent} stands for a client request; {@code <dispatch_id>.dispatch.intent} and
- * {@code .dispatch.json} hold one physical provider send each and replay to {@code provider_dispatches}.
+ * V52: {@code <request_id>.intent} stands for a client request; {@code <request_id>.<dispatch_id>.dispatch.intent}
+ * and {@code .dispatch.json} hold one physical provider send each and replay to {@code provider_dispatches}.
+ * Every record file's name begins with the identity it belongs to, so capacity ({@code journal-max-entries}) is
+ * the number of distinct identities with any record still pending: a request keeps its slot until its row AND
+ * every one of its dispatch records are delivered.
  */
 @Component
 public class UsageJournal {
@@ -168,21 +171,23 @@ public class UsageJournal {
         if (!enabled()) return;
         if (intent.getOutcome() != ProviderDispatch.Outcome.UNKNOWN)
             throw new IllegalArgumentException("a dispatch intent is UNKNOWN until its outcome is observed");
-        // Capacity bounds CLIENT REQUESTS: a send made under a live request intent rides on that request's slot
-        // (its sends are bounded by the ladder and retry depth). A send with no request intent counts itself.
-        writeRecord(intent.getDispatchId().toString(), DISPATCH_INTENT, intent,
-                Files.exists(directory.resolve(intent.getRequestId() + ".intent")), true);
+        // Capacity bounds client requests: a send rides on its request's slot while any record of that request is
+        // pending (its sends are bounded by the ladder and retry depth); a send whose request holds no slot takes one.
+        writeRecord(intent.getRequestId().toString(), dispatchBase(intent), DISPATCH_INTENT, intent);
+    }
+
+    private static String dispatchBase(ProviderDispatch dispatch) {
+        return dispatch.getRequestId() + "." + dispatch.getDispatchId();
     }
 
     /** V52: the send's outcome is known. Replaces its intent; a full journal never refuses this, because the
      *  provider was already dispatched. */
     public synchronized void settleDispatch(ProviderDispatch settled) {
         if (!enabled()) return;
-        String id = settled.getDispatchId().toString();
-        writeRecord(id, DISPATCH_SETTLED, settled, Files.exists(directory.resolve(id + DISPATCH_INTENT))
-                || Files.exists(directory.resolve(settled.getRequestId() + ".intent")), true);
+        String base = dispatchBase(settled);
+        writeRecord(settled.getRequestId().toString(), base, DISPATCH_SETTLED, settled);
         try {
-            Files.deleteIfExists(directory.resolve(id + DISPATCH_INTENT));
+            Files.deleteIfExists(directory.resolve(base + DISPATCH_INTENT));
             forceDirectory();
         } catch (IOException failure) { throw unavailable(failure); }
     }
@@ -191,20 +196,21 @@ public class UsageJournal {
      *  never the settlement of one it already holds - the provider has been dispatched by then. */
     private void write(UsageEvent event, String suffix, UUID settlesIntent) {
         String id = event.getEventId().toString();
-        boolean existing = Files.exists(directory.resolve(id + ".intent"))
-                || Files.exists(directory.resolve(id + ".json"))
-                || (settlesIntent != null && Files.exists(directory.resolve(settlesIntent + ".intent")));
-        writeRecord(id, suffix, event, existing, false);
+        // A row settling a legacy attempt intent lives under that attempt's identity until it is replaced.
+        String holder = settlesIntent != null && !pendingIdentities().contains(id)
+                && pendingIdentities().contains(settlesIntent.toString()) ? settlesIntent.toString() : id;
+        writeRecord(holder, id, suffix, event);
     }
 
-    /** One fsynced, atomically renamed record file. {@code existing}: this write settles or replaces an entry
-     *  the journal already holds, so capacity does not refuse it. {@code dispatchRecord}: a per-send record
-     *  with no live request to ride on, counted against every pending file rather than request entries. */
-    private void writeRecord(String id, String suffix, Object record, boolean existing, boolean dispatchRecord) {
-        Path destination = directory.resolve(id + suffix);
-        Path temporary = directory.resolve(id + ".tmp");
+    /** One fsynced, atomically renamed record file named {@code <base><suffix>}. {@code identity} is the slot the
+     *  record belongs to: capacity refuses only a record whose identity holds no slot yet, so settling or adding
+     *  to a request the journal already holds is never refused - the provider has been dispatched by then. */
+    private void writeRecord(String identity, String base, String suffix, Object record) {
+        Path destination = directory.resolve(base + suffix);
+        Path temporary = directory.resolve(base + ".tmp");
         try {
-            if (!existing && (dispatchRecord ? pending() : requestEntries()) >= maxEntries)
+            java.util.Set<String> held = pendingIdentities();
+            if (!held.contains(identity) && held.size() >= maxEntries)
                 throw new IOException("usage journal capacity exhausted");
             byte[] bytes = mapper.writeValueAsBytes(record);
             try (FileChannel file = FileChannel.open(temporary, StandardOpenOption.CREATE,
@@ -234,14 +240,20 @@ public class UsageJournal {
         } catch (IOException e) { return maxEntries; }
     }
 
-    /** V52: pending CLIENT REQUEST entries - what {@code journal-max-entries} bounds. Dispatch records
-     *  ({@code .dispatch.intent}, {@code .dispatch.json}) are per-send detail riding on their request. */
-    private long requestEntries() {
+    /** The identities holding a slot: the distinct name prefixes (before the first dot) of every pending record,
+     *  request rows, request intents and dispatch records alike. What {@code journal-max-entries} bounds. An
+     *  unreadable directory reads as full, so capacity fails closed. */
+    synchronized java.util.Set<String> pendingIdentities() {
         try (var paths = Files.list(directory)) {
             return paths.map(p -> p.getFileName().toString())
-                    .filter(name -> (name.endsWith(".json") || name.endsWith(".intent")) && !name.contains(".dispatch."))
-                    .count();
-        } catch (IOException e) { return maxEntries; }
+                    .filter(name -> name.endsWith(".json") || name.endsWith(".intent"))
+                    .map(name -> name.substring(0, name.indexOf('.')))
+                    .collect(java.util.stream.Collectors.toSet());
+        } catch (IOException e) {
+            java.util.Set<String> full = new java.util.HashSet<>();
+            for (int i = 0; i < maxEntries; i++) full.add("unreadable-" + i);
+            return full;
+        }
     }
 
     @Scheduled(fixedDelayString = "${pointsman.usage.journal-replay-interval-ms:1000}",

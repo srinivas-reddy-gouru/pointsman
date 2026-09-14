@@ -118,6 +118,16 @@ public class ModelRouter {
                 cost, outcome.name(), response.model()));
     }
 
+    /** V52: a send that left but whose usage was never observed - cancelled before its first chunk, or ended
+     *  without one. Always UNKNOWN with null usage; {@code httpStatus} records a response that was seen. */
+    private void settleUnobservedDispatch(dev.pointsman.gateway.tenancy.ProviderDispatch intent, RouteCandidate candidate,
+                                          Integer httpStatus, String reason) {
+        meters.counter("gateway.usage.dispatch.unknown", "provider", candidate.providerName()).increment();
+        if (intent == null) return;
+        usageJournal.settleDispatch(intent.settled(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN,
+                httpStatus, reason, null, null, null, "UNKNOWN", null));
+    }
+
     private static boolean carriesProviderResponse(Throwable failure) {
         for (Throwable t = failure; t != null; t = t.getCause()) {
             if (t instanceof org.springframework.web.client.RestClientResponseException
@@ -133,7 +143,7 @@ public class ModelRouter {
      *  been billed and is counted as exposure (decision A: never charged to budgets); an error the provider
      *  answered is ERROR_RESPONSE with its mapped status. Unknown usage stays null, never zero. */
     private void settleFailedDispatch(dev.pointsman.gateway.tenancy.ProviderDispatch intent, RuntimeException failure,
-                                      RouteCandidate candidate, RoutingOutcome.Capture capture) {
+                                      RouteCandidate candidate) {
         ProviderCallOutcome classified = ProviderCallOutcome.classify(failure, candidate.providerName(), candidate.model());
         boolean unknown = classified instanceof ProviderCallOutcome.Transient
                 || (classified instanceof ProviderCallOutcome.UpstreamServerError(var cause, boolean unmapped) && unmapped)
@@ -146,7 +156,8 @@ public class ModelRouter {
         }
         var outcome = unknown ? dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN
                 : dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.ERROR_RESPONSE;
-        if (capture != null) capture.recordFailedDispatch(outcome);   // D-A5 reads it, journal or not
+        // ERROR_RESPONSE records the HTTP outcome only. It is not evidence that the send was unbilled
+        // (review of e8a52182); billing stays unknown for every send whose usage was not observed.
         if (intent == null) return;
         Integer status = !unknown && failure instanceof GatewayException ge ? ge.getHttpStatus() : null;
         usageJournal.settleDispatch(intent.settled(outcome, status, failure.getClass().getSimpleName(),
@@ -807,6 +818,11 @@ public class ModelRouter {
         RouteCandidate attempt = candidate;
         var dispatchStarted = new java.util.concurrent.atomic.AtomicBoolean();
         var attemptDispatch = new java.util.concurrent.atomic.AtomicReference<dev.pointsman.gateway.tenancy.ProviderDispatch>();
+        // Review of e8a52182: exactly ONE terminal path per attempt. Whichever comes first claims it - the first
+        // chunk (the controller then owns the serving send), a pre-first-byte error (settled below), or, in
+        // doFinally, a cancellation or a completion that never produced a chunk. Before this, the last two left
+        // the dispatch as an intent until the next restart and the model reservation neither reconciled nor released.
+        var attemptTerminal = new java.util.concurrent.atomic.AtomicBoolean();
         return Flux.defer(() -> {
                     // V52: the breaker operator below acquires permission BEFORE it subscribes here, so an open
                     // breaker never mints a dispatch. Streams have no Retry: one send per subscription.
@@ -851,15 +867,41 @@ public class ModelRouter {
                         // under a body-derived key instead. Null (affinity off, or an
                         // unidentifiable request) is a no-op inside pin().
                         sessionAffinity.pin(outcome.conversationKey(), attempt.providerName());
-                        budgetAttempt.markServingDeferred();
-                        outcome.servingDispatch(attemptDispatch.get());   // V52: the controller settles it at completion
+                        if (attemptTerminal.compareAndSet(false, true)) {
+                            budgetAttempt.markServingDeferred();
+                            outcome.servingDispatch(attemptDispatch.get());   // V52: the controller settles it at completion
+                        }
                     }
+                })
+                .doOnComplete(() -> {
+                    // The provider answered and ended without a single chunk (a first chunk would have claimed the
+                    // attempt). Usage was never observed: the send is UNKNOWN (null usage, never zero), and the
+                    // reservation goes to the controller's serving reconcile, which charges the prompt estimate its
+                    // settlement_unavailable row records (D-A5 as revised). This runs BEFORE onComplete reaches the
+                    // controller, whose doFinally reconciles; doFinally here would run after it and strand the reservation.
+                    if (!dispatchStarted.get() || !attemptTerminal.compareAndSet(false, true)) return;
+                    settleUnobservedDispatch(attemptDispatch.get(), attempt, 200, null);
+                    budgetAttempt.markServingDeferred();
                 })
                 .doFinally(signal -> {
                     if (dispatchStarted.get()) deploymentRegistry.finished(
                             attempt.id(), millisSince(startNanos.get()), signal == SignalType.ON_COMPLETE);
+                    // What is left unclaimed here is a cancellation: an error was claimed in onErrorResume, a first
+                    // chunk in doOnNext, an empty completion in doOnComplete. A cancel propagates upstream before the
+                    // controller's own doFinally runs, so the hand-off below lands before its serving reconcile.
+                    if (!attemptTerminal.compareAndSet(false, true)) return;
+                    if (!dispatchStarted.get()) {
+                        budgetAttempt.release();   // cancelled before anything was sent: nothing to charge
+                        return;
+                    }
+                    // Cancelled after the send left and before any chunk: it may have generated.
+                    settleUnobservedDispatch(attemptDispatch.get(), attempt, null, signal.name());
+                    budgetAttempt.markServingDeferred();
                 })
                 .onErrorResume(ex -> {
+                    if (!firstChunkEmitted.get() && !attemptTerminal.compareAndSet(false, true)) {
+                        return Flux.error(ex);   // already claimed (cancelled): nothing left to settle here
+                    }
                     if (ex instanceof dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException) {
                         budgetAttempt.release();
                         return Flux.error(ex);
@@ -873,7 +915,7 @@ public class ModelRouter {
                     budgetAttempt.release();   // pre-first-byte failure of THIS attempt → refund estimate
                     if (dispatchStarted.get()) {   // a breaker refusal never dispatched: not a send, not exposure
                         settleFailedDispatch(attemptDispatch.get(),
-                                ex instanceof RuntimeException runtime ? runtime : new RuntimeException(ex), attempt, outcome);
+                                ex instanceof RuntimeException runtime ? runtime : new RuntimeException(ex), attempt);
                     }
                     ProviderCallOutcome oc = ProviderCallOutcome.classify(
                             ex, attempt.providerName(), attempt.model());
@@ -1380,7 +1422,7 @@ public class ModelRouter {
                 serving.set(dispatch);
                 return response;
             } catch (RuntimeException failure) {
-                settleFailedDispatch(dispatch, failure, candidate, capture);
+                settleFailedDispatch(dispatch, failure, candidate);
                 throw failure;
             }
         };

@@ -996,17 +996,6 @@ public class ChatCompletionsController {
         return start == null ? null : System.currentTimeMillis() - start;
     }
 
-    /** D-A5: the error grammar a refused stream's request row carries - the envelope code, else the type. */
-    private String streamErrorType(Throwable failure, ChatCompletionRequest request) {
-        if (failure == null) {
-            return "stream_error";
-        }
-        dev.pointsman.gateway.exception.GatewayException typed =
-                failure instanceof dev.pointsman.gateway.exception.GatewayException ge
-                        ? ge : exceptionMapper.map("gateway", request.model(), failure);
-        return typed.getCode() != null ? typed.getCode() : typed.getErrorType();
-    }
-
     /** The correlation filter's receipt stamp, readable only on the request thread. */
     private static Long receiptStartMs() {
         var attrs = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
@@ -1289,19 +1278,13 @@ public class ChatCompletionsController {
                     // outcome, and only the first is a refund. The charge is the PROMPT estimate:
                     // certainly transmitted, conservative in the tenant's favour, and the same
                     // number the budget gate below already charges, so the three ledgers agree.
-                    // D-A5 (decided 2026-09-14): a stream that failed before any chunk reached the client and
-                    // whose every failed send the provider REFUSED (ERROR_RESPONSE dispatches only) generated
-                    // nothing - a failure row, the estimate refunded, like a sync failure. If ANY send was a
-                    // break or timeout (UNKNOWN), it may have generated: the prompt-estimate charge below stands,
-                    // and the row carries the status the client received.
-                    boolean providerRefused = assembled == null
-                            && signalType == reactor.core.publisher.SignalType.ON_ERROR
-                            && routing.servingDispatch() == null
-                            && routing.failedDispatchOutcome()
-                                    == dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.ERROR_RESPONSE;
-                    boolean unsettled = !providerRefused && assembled == null
-                            && signalType != reactor.core.publisher.SignalType.ON_COMPLETE
-                            && routing.didStartProviderStream();
+                    // D-A5, revised after review of e8a52182 (decided 2026-09-14). An error response establishes
+                    // the HTTP outcome, not that nothing was generated or billed. No provider documents error
+                    // responses or empty completions as unbilled in general, and none of the narrow documented
+                    // exceptions is modelled. So a stream that produced nothing after its send left keeps the
+                    // prompt-estimate charge, whether it was refused, broke, was cancelled or completed empty.
+                    // The row carries the status the client received.
+                    boolean unsettled = assembled == null && routing.didStartProviderStream();
                     // The onError consumer ran before this and set the mapped status while still uncommitted.
                     int clientStatus = servletResponse.getStatus();
                     long unsettledPrompt = unsettled ? admittedPrompt(request, routing) : 0L;
@@ -1317,11 +1300,6 @@ public class ChatCompletionsController {
                         log.warn("[stream] settlement unavailable for a served request ({}): the "
                                 + "provider was generating and no usage arrived, so the prompt "
                                 + "estimate stands charged rather than refunded", signalType);
-                    } else if (providerRefused) {
-                        ruleCount.reconcile(0L, BigDecimal.ZERO);   // nothing was generated: refund the estimate
-                        usageRecorder.recordFailure(bundle, request.model(), clientStatus,
-                                streamErrorType(streamError.get(), request), System.currentTimeMillis() - receiptMs,
-                                streamTraceId, routing.requestIdentity());
                     } else {
                         // real or estimated usage on complete; partial on abort/error; zero when nothing streamed
                         ruleCount.reconcile(result == null ? 0L : result.totalTokens(),
@@ -1335,7 +1313,7 @@ public class ChatCompletionsController {
                     // truncated stream still charges — never free.
                     if (result != null) {
                         budgetGate.reconcileServing(result.promptTokens(), result.completionTokens(), result.cost());
-                    } else if (!providerRefused) {   // D-A5: nothing served a refused stream, so nothing is charged
+                    } else {
                         budgetGate.reconcileServing(admittedPrompt(request, routing),
                                 accumulator.estimatedCompletionTokens());
                     }
@@ -1369,16 +1347,6 @@ public class ChatCompletionsController {
                                     streamError.get() == null ? null : streamError.get().getClass().getSimpleName(),
                                     null, null, null, "UNKNOWN", null));
                         }
-                    }
-                    if (result == null && !unsettled && !providerRefused && routing.didStartProviderStream()) {
-                        // A clean empty stream: still one row per request, so its journal intent settles.
-                        // Zero cost, provenance UNKNOWN - the provider completed and reported nothing.
-                        String startedModel = routing.startedStreamModel() != null
-                                ? routing.startedStreamModel() : request.model();
-                        usageRecorder.record(bundle, routing.requestIdentity(),
-                                ExecutionResult.upstream(startedModel, routing.servedProviderCredential(),
-                                        routing.physicalAttemptId(), null, BigDecimal.ZERO),
-                                200, null, streamTraceId, System.currentTimeMillis() - receiptMs);
                     }
                     } finally {
                         if (slot != null) slot.release();
