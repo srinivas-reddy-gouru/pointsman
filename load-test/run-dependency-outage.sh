@@ -76,6 +76,14 @@ check() {
 }
 record() { printf 'INFO\t%s\t%s\n' "$1" "$2" | tee -a "$EVIDENCE_DIR/verdicts.tsv"; }
 
+# mark <scenario> <event>: "event iso-utc epoch-seconds" in the scenario's fault timeline. Runs 1-3
+# removed faults a fixed time after the burst finished, so the recorded "20 s" faults lasted about 50 s;
+# the timeline records what actually happened.
+mark() {
+  mkdir -p "$EVIDENCE_DIR/$1"
+  printf '%s %s %s\n' "$2" "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" "$(date +%s.%N)" >>"$EVIDENCE_DIR/$1/fault-timeline.txt"
+}
+
 psql_q() { compose exec -T postgres psql -U pointsman -d pointsman -At -F '|' -v ON_ERROR_STOP=1 -c "$1"; }
 
 post_admin() {
@@ -177,6 +185,7 @@ burst() {
 # it clears, so the no-cold-admission check applies only when PostgreSQL cannot answer at all.
 summarise_fault() {
   local scenario="$1" db_unavailable="$2" results="$EVIDENCE_DIR/$1/results.txt"
+  record "$scenario.fault_seconds_actual" "$(awk '$1 == "fault_injected" { a = $3 } $1 == "fault_removed" { b = $3 } END { printf "%.3f", b - a }' "$EVIDENCE_DIR/$scenario/fault-timeline.txt")"
   for class in warm-capped warm-uncapped cold; do
     record "$scenario.$class.statuses" "$(awk -v c="$class" '$1 == c { n[$2]++ } END { s=""; for (k in n) s = s k ":" n[k] " "; print s }' "$results")"
     record "$scenario.$class.max_seconds" "$(awk -v c="$class" '$1 == c && $3 > m { m = $3 } END { printf "%.3f", m }' "$results")"
@@ -217,11 +226,13 @@ recover_and_account() {
   check "$scenario.journal_drained" 0 "$(journal_pending)"
   served="$(awk '$2 == 200' "$results" | wc -l | tr -d ' ')"
   ids="$(sed "s/.*/'&'/" "$EVIDENCE_DIR/$scenario/key-ids.txt" | paste -sd, -)"
-  # A client that gives up does not stop a request the gateway later completes, so client 200s are a
-  # floor, not the exact count. Provider dispatches are the exact count: each one must be one row.
+  # AGGREGATE checks only. A client that gives up does not stop a request the gateway later completes,
+  # so client 200s are a floor. Equal totals can still hide one missing row offset by one duplicated
+  # under a different event id; per-attempt correlation of provider requests to ledger rows is still
+  # to be built, and until then these checks must not be reported as exactly-once proof.
   ledger_ok="$(psql_q "select count(*) from usage_events where api_key_id in ($ids) and status = 200")"
-  check "$scenario.ledger_success_rows_equal_provider_dispatches" "$(scenario_provider_count "$scenario")" "$ledger_ok"
-  check "$scenario.every_client_200_is_in_the_ledger" yes "$([ "$ledger_ok" -ge "$served" ] && echo yes || echo no)"
+  check "$scenario.aggregate_ledger_success_rows_equal_provider_dispatches" "$(scenario_provider_count "$scenario")" "$ledger_ok"
+  check "$scenario.aggregate_ledger_success_rows_at_least_client_200s" yes "$([ "$ledger_ok" -ge "$served" ] && echo yes || echo no)"
   record "$scenario.completed_after_client_gave_up" "$((ledger_ok - served))"
   # Per-scenario logs: a later phase recreates the gateway container, which discards earlier logs.
   compose logs --no-color gateway >"$EVIDENCE_DIR/$scenario/gateway.log" 2>&1 || true
@@ -258,9 +269,11 @@ record config.fault_seconds "$FAULT_SECONDS"
 # ---- pg-stall: the database process is frozen; TCP stays open and nothing answers ---------------
 prepare pg-stall
 compose pause postgres >"$EVIDENCE_DIR/pg-stall/fault.log" 2>&1
+mark pg-stall fault_injected
+( sleep "$FAULT_SECONDS"; compose unpause postgres >>"$EVIDENCE_DIR/pg-stall/fault.log" 2>&1; mark pg-stall fault_removed ) &
+remover=$!
 burst pg-stall
-sleep "$FAULT_SECONDS"
-compose unpause postgres >>"$EVIDENCE_DIR/pg-stall/fault.log" 2>&1
+wait "$remover"
 summarise_fault pg-stall yes
 recover_and_account pg-stall
 
@@ -269,22 +282,27 @@ prepare pg-blackhole
 BLACKHOLE_PID="$(docker inspect -f '{{.State.Pid}}' "$(compose ps -q postgres)")"
 nsenter -t "$BLACKHOLE_PID" -n iptables -I INPUT -p tcp --dport 5432 -j DROP
 nsenter -t "$BLACKHOLE_PID" -n iptables -I OUTPUT -p tcp --sport 5432 -j DROP
+mark pg-blackhole fault_injected
+( sleep "$FAULT_SECONDS"; remove_blackhole; mark pg-blackhole fault_removed ) &
+remover=$!
 burst pg-blackhole
-sleep "$FAULT_SECONDS"
-remove_blackhole
+wait "$remover"
+remove_blackhole   # the removal ran in a subshell; clear this shell's copy of the pid too
 summarise_fault pg-blackhole yes
 recover_and_account pg-blackhole
 
 # ---- pg-lock-pool: api_keys locked; cold lookups queue on the lock and exhaust a small pool ------
 prepare pg-lock-pool
-compose exec -T postgres psql -U pointsman -d pointsman -c \
-  "begin; lock table api_keys in access exclusive mode; select pg_sleep($FAULT_SECONDS); commit;" \
-  >"$EVIDENCE_DIR/pg-lock-pool/lock-holder.log" 2>&1 &
+( compose exec -T postgres psql -U pointsman -d pointsman -c \
+    "begin; lock table api_keys in access exclusive mode; select pg_sleep($FAULT_SECONDS); commit;" \
+    >"$EVIDENCE_DIR/pg-lock-pool/lock-holder.log" 2>&1
+  mark pg-lock-pool fault_removed ) &
 lock_pid=$!
 for _ in $(seq 1 50); do
   test "$(psql_q "select count(*) from pg_locks l join pg_class c on c.oid = l.relation where c.relname = 'api_keys' and l.mode = 'AccessExclusiveLock' and l.granted")" -ge 1 && break
   sleep 0.1
 done
+mark pg-lock-pool fault_injected
 burst pg-lock-pool
 wait "$lock_pid" || true
 summarise_fault pg-lock-pool no
