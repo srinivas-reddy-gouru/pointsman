@@ -25,8 +25,9 @@ import java.util.UUID;
  * {@code decision_log}) retired in the same commit, so the table never has two owners that can drift
  * and never has zero.
  *
- * <p><b>Five tables today; the three ruled at Phase-0 first</b> (guardrail_events and
- * cache_hit_samples follow below with their own rules):
+ * <p><b>Six tables today; the three ruled at Phase-0 first</b> (guardrail_events and
+ * cache_hit_samples follow below with their own rules; provider_dispatches, V52, follows
+ * usage_events' operator-only billing window because it is evidence for the same requests):
  * <ul>
  *   <li><b>{@code usage_events}</b> — the billable-request ledger. Operator-ONLY knob
  *       ({@code pointsman.retention.usage-events-days}, default 730, hard floor 365 enforced at boot):
@@ -227,10 +228,10 @@ public class RetentionService {
     public int guardrailDegradedDays() { return guardrailDegradedDays; }
 
     /** Per-run counts (rows deleted, or rows that WOULD be deleted under report-only). */
-    public record RunReport(long usageEvents, long decisionLog, long budgetRollup,
+    public record RunReport(long usageEvents, long providerDispatches, long decisionLog, long budgetRollup,
                             long guardrailEvents, long cacheHitSamples, boolean reportOnly) {
         public long total() {
-            return usageEvents + decisionLog + budgetRollup + guardrailEvents + cacheHitSamples;
+            return usageEvents + providerDispatches + decisionLog + budgetRollup + guardrailEvents + cacheHitSamples;
         }
     }
 
@@ -267,22 +268,23 @@ public class RetentionService {
 
     /**
      * One purge pass at {@code now} (a parameter, not a clock read — the deterministic test seam).
-     * Order is deliberate: usage_events first (largest), then decision_log, then budget_rollup,
-     * then guardrail_events, then cache_hit_samples.
+     * Order is deliberate: usage_events first (largest), then provider_dispatches (the same billing
+     * window), then decision_log, then budget_rollup, then guardrail_events, then cache_hit_samples.
      */
     public RunReport purge(Instant now) {
         long usage = purgeUsageEvents(now);
+        long dispatches = purgeProviderDispatches(now);
         long decisions = purgeDecisionLog(now);
         long rollup = purgeBudgetRollup(now);
         long guardrails = purgeGuardrailEvents(now);
         long samples = purgeCacheHitSamples(now);
-        RunReport report = new RunReport(usage, decisions, rollup, guardrails, samples, reportOnly);
-        log.info("retention {}: usage_events={} decision_log={} budget_rollup={} guardrail_events={} "
-                        + "cache_hit_samples={} (usage_events_days={} tenant_default_days={} "
+        RunReport report = new RunReport(usage, dispatches, decisions, rollup, guardrails, samples, reportOnly);
+        log.info("retention {}: usage_events={} provider_dispatches={} decision_log={} budget_rollup={} "
+                        + "guardrail_events={} cache_hit_samples={} (usage_events_days={} tenant_default_days={} "
                         + "decision_log_cap_days={} guardrail_days=compliance:{}/flag:{}/degraded:{} "
                         + "cache_samples_days={})",
                 reportOnly ? "report-only (nothing deleted)" : "purged",
-                usage, decisions, rollup, guardrails, samples, usageEventsDays, tenantDefaultDays,
+                usage, dispatches, decisions, rollup, guardrails, samples, usageEventsDays, tenantDefaultDays,
                 decisionLogCapDays, guardrailComplianceDays, guardrailFlagDays, guardrailDegradedDays,
                 cacheSamplesDays);
         return report;
@@ -321,6 +323,18 @@ public class RetentionService {
         Timestamp cutoff = ts(now, usageEventsDays);
         return apply("usage_events",
                 "from usage_events where created_at < ?", new Object[]{cutoff});
+    }
+
+    /**
+     * provider_dispatches (V52) is billing evidence for the same requests usage_events records - one
+     * row per physical provider send - so it follows the same operator-only knob, never a tenant's.
+     * Keeping it longer would be storage for evidence of rows already gone; keeping it shorter would
+     * leave request rows whose sends can no longer be reconciled.
+     */
+    private long purgeProviderDispatches(Instant now) {
+        Timestamp cutoff = ts(now, usageEventsDays);
+        return apply("provider_dispatches",
+                "from provider_dispatches where dispatched_at < ?", new Object[]{cutoff});
     }
 
     /** One org's retention row, read natively (no JPA session in a maintenance job; also keeps the

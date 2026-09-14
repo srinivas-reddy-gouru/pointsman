@@ -135,7 +135,7 @@ restore_journal() {
 
 TABLES="flyway_schema_history admin_accounts admin_audit_events api_keys apps budget_rollup cache_hit_samples
 control_version decision_log grants guardrail_events guardrail_settings guardrail_tenant_settings limit_rules
-models organizations pepper_fingerprint policy_value principals provider_credentials providers registry_version
+models organizations pepper_fingerprint policy_value principals provider_credentials provider_dispatches providers registry_version
 scopes usage_events users workspace_memberships"
 
 # One line per table: name|rows|md5 of the ordered row texts. Equal files mean equal table contents.

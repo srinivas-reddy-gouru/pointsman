@@ -87,6 +87,7 @@ class RetentionServiceTest {
         jdbc.update("delete from budget_rollup");
         jdbc.update("delete from decision_log");
         jdbc.update("delete from usage_events");
+        jdbc.update("delete from provider_dispatches");
         jdbc.update("delete from api_keys");
         jdbc.update("delete from users");
         jdbc.update("delete from apps");
@@ -143,6 +144,13 @@ class RetentionServiceTest {
                 + "total_tokens, cache_hit) values (?, ?, 0, 0, 0, false)", orgId, Timestamp.from(at));
     }
 
+    private void providerDispatch(UUID orgId, Instant at) {
+        jdbc.update("insert into provider_dispatches (dispatch_id, request_id, sequence_no, rung_no, try_no, "
+                + "org_id, provider, model, streaming, dispatched_at, outcome, usage_provenance) "
+                + "values (?, ?, 1, 1, 1, ?, 'openai', 'gpt-4o-mini', false, ?, 'UNKNOWN', 'UNKNOWN')",
+                UUID.randomUUID(), UUID.randomUUID(), orgId, Timestamp.from(at));
+    }
+
     private void decision(String tenant, Instant at) {
         jdbc.update("insert into decision_log (decision_id, ts, tenant, strategy, action, candidates) "
                 + "values (?, ?, ?, 'bandit', 'openai:gpt-4o-mini', '[]')",
@@ -187,6 +195,22 @@ class RetentionServiceTest {
         assertThat(count("usage_events", "created_at = ?", Timestamp.from(daysAgo(800)))).isZero();
         assertThat(count("decision_log", "ts = ?", Timestamp.from(daysAgo(40)))).isZero();
         assertThat(count("budget_rollup", "window_start = ?", Timestamp.from(daysAgo(400)))).isZero();
+    }
+
+    @Test
+    @DisplayName("provider_dispatches follows usage_events' operator-only billing window, never a tenant's retention")
+    void providerDispatchesFollowTheBillingWindow() {
+        UUID shortTenant = org("ShortDispatches", 30);   // a tenant at the floor must not shorten billing evidence
+        providerDispatch(shortTenant, daysAgo(800));     // > 730 → delete
+        providerDispatch(shortTenant, daysAgo(100));     // inside 730, though far past the tenant's 30 → KEEP
+
+        RetentionService.RunReport r = service().purge(now);
+
+        assertThat(r.providerDispatches()).isEqualTo(1);
+        assertThat(count("provider_dispatches", "dispatched_at = ?", Timestamp.from(daysAgo(100))))
+                .as("a 100-day dispatch row is inside the 730-day billing window whatever the tenant set")
+                .isEqualTo(1);
+        assertThat(count("provider_dispatches", "dispatched_at = ?", Timestamp.from(daysAgo(800)))).isZero();
     }
 
     @Test
