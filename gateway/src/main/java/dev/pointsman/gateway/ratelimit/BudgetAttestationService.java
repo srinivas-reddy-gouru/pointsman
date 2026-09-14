@@ -1,0 +1,116 @@
+package dev.pointsman.gateway.ratelimit;
+
+import dev.pointsman.gateway.redis.RedisScriptExecutor;
+import dev.pointsman.gateway.tenancy.AdminAuditor;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * THE PHASE-1 WAY OUT OF A FENCE: an operator attests a tag's balances with an evidence reference (budget recovery
+ * design section 7, phase 1; decision D6's audited endpoint). Until automatic recovery exists (phase 4) nothing else
+ * reopens a fenced tag, so a fence is never lifted silently.
+ *
+ * <h2>Order, and why</h2>
+ * One PostgreSQL transaction: lock the trust row, require it FENCED or RECOVERING, open generation + 1, write one
+ * ATTESTED balance per counter, set TRUSTED with the epoch not yet installed, and audit - the audit row commits iff
+ * the attestation does. Then, after commit, replace the Redis epoch with the new generation. A crash between the two
+ * leaves PostgreSQL trusting a generation whose epoch is not written; the engine's first reservation sees the old
+ * epoch's generation, and the replace is retried by re-running the attestation's second half on the next call
+ * ({@link #installEpoch}). It never re-grants: until the new epoch exists, reservations fence.
+ */
+@Service
+public class BudgetAttestationService {
+
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate tx;
+    private final AdminAuditor auditor;
+    private final ObjectProvider<RedisScriptExecutor> redis;
+    private final ObjectProvider<BudgetTrustStore> trustStores;
+
+    public BudgetAttestationService(JdbcTemplate jdbc, TransactionTemplate tx, AdminAuditor auditor,
+                                    ObjectProvider<RedisScriptExecutor> redis,
+                                    ObjectProvider<BudgetTrustStore> trustStores) {
+        this.trustStores = trustStores;
+        this.jdbc = jdbc;
+        this.tx = tx;
+        this.auditor = auditor;
+        this.redis = redis;
+    }
+
+    public record TrustRow(String tag, long generation, String state, boolean epochInstalled) { }
+
+    public record Attested(String tag, long generation, UUID recoveryId, int counters) { }
+
+    public List<TrustRow> list() {
+        return jdbc.query("select tag, generation, state, epoch_installed_at is not null from budget_trust "
+                        + "order by state <> 'FENCED', tag",
+                (rs, i) -> new TrustRow(rs.getString(1), rs.getLong(2), rs.getString(3), rs.getBoolean(4)));
+    }
+
+    public Attested attest(String tag, String evidenceRef, Map<String, Long> balances) {
+        if (evidenceRef == null || evidenceRef.isBlank()) {
+            throw new IllegalArgumentException("evidence_ref is required: an attestation names what it rests on");
+        }
+        String prefix = "{" + tag + "}:" + LimitRuleEngine.KEY_PREFIX;
+        for (Map.Entry<String, Long> balance : balances.entrySet()) {
+            if (!balance.getKey().startsWith(prefix)) {
+                throw new IllegalArgumentException("counter " + balance.getKey() + " is not a cost counter of tag " + tag);
+            }
+            if (balance.getValue() == null || balance.getValue() < 0) {
+                throw new IllegalArgumentException("balance for " + balance.getKey() + " must be zero or more micros");
+            }
+        }
+        UUID recoveryId = UUID.randomUUID();
+        Attested attested = tx.execute(status -> {
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                    "select generation, state from budget_trust where tag = ? for update", tag);
+            if (rows.isEmpty()) {
+                throw new java.util.NoSuchElementException("no budget trust for tag " + tag);
+            }
+            String state = (String) rows.get(0).get("state");
+            if (!"FENCED".equals(state) && !"RECOVERING".equals(state)) {
+                throw new IllegalStateException("tag " + tag + " is " + state + "; only a fenced tag is attested");
+            }
+            long generation = ((Number) rows.get(0).get("generation")).longValue() + 1;
+            for (Map.Entry<String, Long> balance : balances.entrySet()) {
+                String key = balance.getKey();
+                jdbc.update("insert into budget_counter_init (counter_key, generation, tag, bucket_id, recovery_id, "
+                                + "initial_micros, basis, evidence_ref, created_at) values (?, ?, ?, ?, ?, ?, 'ATTESTED', ?, current_timestamp)",
+                        key, generation, tag, key.substring(key.lastIndexOf(':') + 1), recoveryId, balance.getValue(),
+                        evidenceRef);
+            }
+            jdbc.update("update budget_trust set generation = ?, state = 'TRUSTED', recovery_id = ?, trusted_at = current_timestamp, "
+                    + "epoch_installed_at = null, updated_at = current_timestamp where tag = ?", generation, recoveryId, tag);
+            auditor.record("budget.attest", "budget_tag", tag, Map.of(
+                    "generation", generation, "counters", balances.size(), "evidence_ref", evidenceRef,
+                    "recovery_id", recoveryId.toString()));
+            return new Attested(tag, generation, recoveryId, balances.size());
+        });
+        installEpoch(tag, attested.generation());
+        // This instance cached the refusal; drop it so the attested generation serves now. Other instances re-read
+        // a refused tag within JdbcBudgetTrustStore.UNTRUSTED_RECHECK_MILLIS.
+        BudgetTrustStore store = trustStores.getIfAvailable();
+        if (store != null) {
+            store.invalidate(tag);
+        }
+        return attested;
+    }
+
+    void installEpoch(String tag, long generation) {
+        RedisScriptExecutor executor = redis.getIfAvailable();
+        if (executor == null) {
+            return;
+        }
+        executor.evalLong(executor.longScript("lua/budget_epoch_replace.lua"),
+                List.of(LimitRuleEngine.epochKey(tag), LimitRuleEngine.countersKey(tag)), Long.toString(generation));
+        jdbc.update("update budget_trust set epoch_installed_at = now() where tag = ? and generation = ? "
+                + "and epoch_installed_at is null", tag, generation);
+    }
+}
+

@@ -19,8 +19,8 @@
 --                  re-enters the decision as the rule's named substitute. Nothing is written.
 --                  A rule already spent (the one whose crossing caused this re-entry) rides as
 --                  '0': it counts on, it fires never - the substitution IS its enforcement.
--- PRECEDENCE, stated rather than emergent: REFUSED > DEGRADE > WAIT > RESERVED. A crossed block
--- refuses whatever else crossed (degrade cannot rescue a blocked request). A crossed degrade
+-- PRECEDENCE, stated rather than emergent: FENCED > REFUSED > DEGRADE > WAIT > RESERVED. A crossed
+-- block refuses whatever else crossed (degrade cannot rescue a blocked request). A crossed degrade
 -- outranks a short throttle: the degrade rule already redirected this traffic, and the
 -- substitute's own re-entry evaluates the throttle afresh (an unqualified throttle counter is
 -- the SAME counter there, so the wait still happens - for the substitute). Warn fires only on
@@ -35,6 +35,18 @@
 -- a refusal reserves nothing and the honest number is the unconsumed one. -1 means no gating
 -- counter of that metric rode this call.
 --
+-- THE FENCE (budget recovery design 4.1): a cost counter is read only inside a trusted epoch, so a
+-- missing counter is never read as unspent - the Redis-loss re-grant this closes was a `held = 0`
+-- here. A call carrying cost counters carries two extra KEYS on the same slot, the tag's epoch
+-- hash and its counter set, and an ARGV tail: the expected generation, the durable watermark,
+-- and one init value per rule key ('-' = none). It returns FENCED and writes nothing when the
+-- epoch is missing, the server's run_id is not the epoch's (restart, failover, reload), the
+-- generation differs, seq is behind the watermark, a gating cost counter is in the set but its
+-- key is gone, or a gating cost counter is not in the set and no init value was supplied. A WARN
+-- cost counter under a fence is advisory (D4): skipped, not applied, reported as a negative
+-- index. A call with no cost counter carries no fence (D5: rolling limits may reset). A cost
+-- counter in an unfenced call is a malformed call: no path reads a missing counter as zero.
+--
 -- Two counter shapes ride in one call:
 --   'tb'   = a token-bucket hash {tokens, ts} - the REQUESTS/TOKENS rule counters, replicating
 --            token_bucket_acquire.lua exactly (lazy refill, %.6f string storage) so the stored
@@ -42,9 +54,11 @@
 --   'cost' = a plain-string micros counter - the COST rule counters (limit_rule_cost.lua's
 --            shape), with the rule's budget as its check capacity.
 --
--- KEYS[i]  = the i-th rule counter key
--- ARGV[1]  = now_ms
--- then 7 args per key, base = 1 + (i-1)*7:
+-- KEYS[1..n]  = the rule counter keys
+-- KEYS[n+1]   = {tag}:budget:epoch      (fenced calls only)
+-- KEYS[n+2]   = {tag}:budget:counters   (fenced calls only)
+-- ARGV[1]     = now_ms
+-- then 7 args per rule key, base = 1 + (i-1)*7:
 -- ARGV[base+1] = type      ('tb' | 'cost')
 -- ARGV[base+2] = metric    ('rpm' | 'tpm' | 'budget')
 -- ARGV[base+3] = amount    (tb: tokens to consume; cost: micros to add)
@@ -57,7 +71,15 @@
 --                           construction; defensively, a 't' on a cost counter gates);
 --                           'd' = DEGRADE, reports that it crossed - on both counter shapes,
 --                           the calendar cost degrade being the flagship.)
--- returns, by outcome (precedence: REFUSED > DEGRADE > WAIT > RESERVED):
+-- then, fenced calls only:
+-- ARGV[2+7n]   = expected generation
+-- ARGV[3+7n]   = durable watermark (the epoch seq the caller knows was durably recorded)
+-- ARGV[3+7n+i] = init micros for rule key i (an explicit balance, set even over an existing key),
+--                'z' (zero only if the key does not exist - generation 1's implicit start), or '-'
+-- returns, by outcome (precedence: FENCED > REFUSED > DEGRADE > WAIT > RESERVED):
+--   FENCED:   {-1, reason, index, 0}                       - nothing written; reason 1 epoch
+--             missing, 2 run_id, 3 generation, 4 counter lost, 5 seq, 6 uninitialized; index
+--             is the 1-based rule key for 4 and 6, and 1 for the tag-level reasons.
 --   REFUSED:  {firstFail, rpm, tpm, budget}                - current values; nothing written
 --   DEGRADE:  {0, rpm, tpm, budget, 0, 0, degradeIdx}      - current values; nothing written;
 --             degradeIdx is the FIRST crossed degrade counter in walk order (root-first) - the
@@ -67,11 +89,90 @@
 --             the engine holds waitMs (bounded) and re-attempts fresh. waitMs is the MAX
 --             time-to-room across short throttle counters, waitIdx its 1-based index.
 --   RESERVED: {0, rpm, tpm, budget, 0, 0, 0, warned...}    - post-reserve values; elements 8+
---             are the 1-based indexes of counting-only counters this request crossed.
+--             are the 1-based indexes of counting-only counters this request crossed, and the
+--             NEGATIVE indexes of WARN cost counters a fence skipped.
 --   Warn counters count nothing on REFUSED, DEGRADE or WAIT - a request that did not proceed
 --   counts nowhere, exactly as before.
 local now = tonumber(ARGV[1])
 local n = #KEYS
+local fenced = false
+local epochKey, setKey, generation, watermark
+if #ARGV ~= 1 + 7 * n then
+  n = n - 2
+  if n < 1 or #ARGV ~= 3 + 8 * n then
+    return redis.error_reply('limit_rule_reserve: malformed call')
+  end
+  fenced = true
+  epochKey = KEYS[n + 1]
+  setKey = KEYS[n + 2]
+  generation = ARGV[2 + 7 * n]
+  watermark = tonumber(ARGV[3 + 7 * n])
+end
+
+local skipCost = {}     -- WARN cost counters a fence made advisory
+local initFor = {}      -- non-member cost counters this call initializes
+local held = {}         -- each cost counter's proven balance: a live member's value, or its init
+local anyCost = false
+for i = 1, n do
+  if ARGV[1 + (i - 1) * 7 + 1] == 'cost' then
+    anyCost = true
+  end
+end
+if anyCost and not fenced then
+  return redis.error_reply('limit_rule_reserve: cost counters require the budget fence')
+end
+
+-- phase 0: FENCE - prove every cost counter's balance before reading any of them
+if anyCost then
+  local epoch = redis.call('HMGET', epochKey, 'generation', 'seq', 'redis_run_id')
+  local reason = 0
+  if epoch[1] == false or epoch[3] == false then
+    reason = 1                                   -- Redis lost or flushed
+  elseif string.match(redis.call('INFO', 'server'), 'run_id:(%x+)') ~= epoch[3] then
+    reason = 2                                   -- a new process lifetime
+  elseif epoch[1] ~= generation then
+    reason = 3                                   -- another generation's epoch
+  elseif tonumber(epoch[2] or '0') < watermark then
+    reason = 5                                   -- behind durable evidence (defence in depth)
+  end
+  for i = 1, n do
+    local base = 1 + (i - 1) * 7
+    if ARGV[base + 1] == 'cost' then
+      local r = reason
+      if r == 0 then
+        local member = redis.call('SISMEMBER', setKey, KEYS[i]) == 1
+        local value = redis.call('GET', KEYS[i])
+        local init = ARGV[3 + 7 * n + i]
+        if member and value == false then
+          r = 4                                  -- one counter lost while the epoch survived
+        elseif member then
+          held[i] = tonumber(value)
+        elseif init == '-' then
+          r = 6                                  -- never initialized in this generation
+        elseif init == 'z' then
+          -- generation 1's implicit zero: true only for a counter that does not exist. An existing
+          -- non-member predates the fence and was not adopted; overwriting it would re-grant.
+          if value == false then
+            held[i] = 0
+            initFor[i] = '0'
+          else
+            r = 6
+          end
+        else
+          held[i] = tonumber(init)
+          initFor[i] = init
+        end
+      end
+      if r ~= 0 then
+        if ARGV[base + 7] ~= '0' then
+          return { -1, r, (r == 4 or r == 6) and i or 1, 0 }
+        end
+        skipCost[i] = true
+      end
+    end
+  end
+end
+
 local newTokens = {}
 local newTs = {}
 local firstFail = 0
@@ -146,15 +247,12 @@ for i = 1, n do
         tighten(post, metric, math.floor(tokens - amount))
       end
     end
-  else
-    local held = tonumber(redis.call('GET', KEYS[i]))
-    if held == nil then
-      held = 0
-    end
+  elseif not skipCost[i] then
+    local h = held[i]                     -- proven by the fence: never a missing key read as zero
     if not counts then
-      tighten(current, metric, capacity - held)
+      tighten(current, metric, capacity - h)
     end
-    if held + amount > capacity then
+    if h + amount > capacity then
       if counts then
         warned[#warned + 1] = i           -- crossed its number: the INCRBY still applies
       elseif g == 'd' then
@@ -168,7 +266,7 @@ for i = 1, n do
       end
     else
       if not counts then
-        tighten(post, metric, capacity - held - amount)
+        tighten(post, metric, capacity - h - amount)
       end
     end
   end
@@ -194,6 +292,7 @@ end
 
 -- phase 2: APPLY - every gating counter has room, so every write below is safe (a counting-only
 -- counter past its number applies too: it counts, that is its whole job)
+local appliedCost = false
 for i = 1, n do
   local base = 1 + (i - 1) * 7
   local kind = ARGV[base + 1]
@@ -202,13 +301,27 @@ for i = 1, n do
   if kind == 'tb' then
     redis.call('HSET', KEYS[i], 'tokens', string.format('%.6f', newTokens[i]),
                'ts', string.format('%d', newTs[i]))
-  else
+    redis.call('PEXPIRE', KEYS[i], ttl)
+  elseif not skipCost[i] then
+    if initFor[i] then
+      redis.call('SET', KEYS[i], initFor[i])   -- the explicit starting balance, then membership
+      redis.call('SADD', setKey, KEYS[i])
+    end
     redis.call('INCRBY', KEYS[i], amount)
+    redis.call('PEXPIRE', KEYS[i], ttl)
+    appliedCost = true
   end
-  redis.call('PEXPIRE', KEYS[i], ttl)
+end
+if appliedCost then
+  redis.call('HINCRBY', epochKey, 'seq', 1)
 end
 local out = { 0, post.rpm, post.tpm, post.budget, 0, 0, 0 }
 for i = 1, #warned do
-  out[7 + i] = warned[i]
+  out[#out + 1] = warned[i]
+end
+for i = 1, n do
+  if skipCost[i] then
+    out[#out + 1] = -i
+  end
 end
 return out

@@ -197,6 +197,15 @@ public final class RequestBudgetGate implements BudgetGate {
             // configured for this identity - admit. With the store DOWN it means the rules
             // could not speak at all: fail CLOSED through the durable ledger (B-8).
             case UNSPOKEN -> !storeErrored || failClosedAdmit(model, estCost);   // may THROW under deny
+            // FENCED: the store answered that a gating balance cannot be believed. Admitting would
+            // re-grant spend a lost counter had recorded, so this refuses under allow as well (D4).
+            // Thrown, like budget_unverifiable, because the cap belongs to the identity: every arm
+            // is equally fenced and hopping would burn the ladder to reach the same refusal.
+            case FENCED -> {
+                meters.counter("pointsman.budget.fenced_refusals").increment();
+                throw new dev.pointsman.gateway.exception.BudgetRecoveringException(
+                        "the counter's trust epoch is missing, stale, or from another generation");
+            }
         };
         if (!allowed) {
             return DENIED;
@@ -210,6 +219,12 @@ public final class RequestBudgetGate implements BudgetGate {
         if (engine != null && !model.equals(admissionModel)) {
             modelCount = engine.attemptForModel(bundle, scopePath, model,
                     estPromptTokens + estOutputTokens, estCost, sessionId);
+            if (modelCount.costVerdict() == RuleCostVerdict.FENCED) {
+                // A model-keyed cap on an untrusted tag: the same identity-level refusal as admission's (D4).
+                meters.counter("pointsman.budget.fenced_refusals").increment();
+                throw new dev.pointsman.gateway.exception.BudgetRecoveringException(
+                        "the counter's trust epoch is missing, stale, or from another generation");
+            }
             if (!modelCount.storeErrored() && modelCount.wouldRefuse() != null) {
                 tracing.eventCurrent("limit.model_rule_refused",
                         "pointsman.limits.constraint", modelCount.wouldRefuse(),

@@ -106,6 +106,32 @@ public class RedisScriptExecutor {
                 () -> redis.execute(script, keys, (Object[]) args));
     }
 
+    /**
+     * The STRING keys matching {@code pattern}, by SCAN (never KEYS). Cold path only: the one-time budget fence
+     * installation adopts the cost counters that existed before the fence. Standalone topology only.
+     */
+    public List<String> scanStringKeys(String pattern) {
+        List<String> found = new java.util.ArrayList<>();
+        try (var cursor = redis.scan(org.springframework.data.redis.core.ScanOptions.scanOptions()
+                .match(pattern).count(1000).type(org.springframework.data.redis.connection.DataType.STRING).build())) {
+            cursor.forEachRemaining(found::add);
+        }
+        return found;
+    }
+
+    /** The counter server's {@code run_id} (INFO server), for the installation's record. */
+    public String serverRunId() {
+        return redis.execute((org.springframework.data.redis.core.RedisCallback<String>) connection -> {
+            java.util.Properties info = connection.serverCommands().info("server");
+            return info == null ? null : info.getProperty("run_id");
+        });
+    }
+
+    /** A plain GET, for the installation's evidence rows. */
+    public String get(String key) {
+        return redis.opsForValue().get(key);
+    }
+
     /** Loads a Lua script from the classpath as a list-returning {@link RedisScript}. */
     @SuppressWarnings("rawtypes")
     public RedisScript<java.util.List> listScript(String classpathLocation) {

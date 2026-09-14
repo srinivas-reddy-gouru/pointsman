@@ -106,6 +106,18 @@ refused at the door naming the legal set. Responses add `id` and `inherited`.
 | `GET/POST /admin/apps/{appId}/rules` / `PUT/DELETE .../rules/{ruleId}` | The same door at app level. *From code.* |
 | `POST/GET /admin/scopes/{id}/rules` / `DELETE .../rules/{ruleId}` | The same machinery addressed by tree scope - dedup by counter shape, restrict-only clamp against every ancestor. ADMIN at the scope. *Run (the deep-key demo's budget).* |
 
+## Budget trust (the budget fence)
+
+A budget counter is trusted only inside its tenant slot's current generation (see
+[gateway-controls.md](../gateway-controls.md) and [KI-7](../known-issues.md)). When the counter store restarts,
+loses data or rolls back, budgeted requests refuse `503 budget_recovering` until a new generation is trusted. These
+two endpoints are the phase-1 way to establish one. Both are operator-only (root ADMIN).
+
+| | |
+|---|---|
+| `GET /admin/budget/trust` | Every tenant slot (`tag`) with its `generation`, `state` (`TRUSTED`, `FENCED`, `RECOVERING`) and `epoch_installed`. Fenced slots first. *Run (the backup-restore drill).* |
+| `POST /admin/budget/trust/{tag}/attest` | Body `{evidence_ref, balances: {counter_key: micros}}`. Opens generation + 1 on a `FENCED` or `RECOVERING` slot. Each named cost counter starts at its attested balance; a counter whose period began before the attestation and is not named stays refused, and a new period starts at zero. Recorded in the audit log (`budget.attest`). `evidence_ref` is required (400 without it); a counter key outside the slot or a negative balance is a 400; an unknown slot is a 404; a slot that is not fenced is a 409. *Run (the backup-restore drill).* |
+
 ## Scopes, grants, and policy (the tree)
 
 | | |

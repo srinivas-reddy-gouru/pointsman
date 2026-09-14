@@ -5,12 +5,33 @@
 -- rather than accumulating forever. Clamped at 0 the same composing way window_adjust.lua is:
 -- INCRBY -v cancels exactly the overshoot while composing with concurrent increments.
 --
--- KEYS[1] = limitrule:<ruleId>:<bucketId>
+-- FENCED (budget recovery design 4.1): a settlement adjusts a counter only inside the generation
+-- and the Redis process lifetime that reserved it, and only while the counter still exists. It
+-- never re-creates a lost counter from its delta - that would turn "lost" into "the delta is the
+-- whole balance". A fenced settlement's effect arrives through recovery instead (design 4.4, 4.5).
+--
+-- KEYS[1] = {tag}:limitrule:<ruleId>...:<bucketId>
+-- KEYS[2] = {tag}:budget:epoch
+-- KEYS[3] = {tag}:budget:counters
 -- ARGV[1] = delta micros
 -- ARGV[2] = ttl_ms  (time left in the period + grace)
+-- ARGV[3] = the generation the reservation was made in
+-- returns the post-clamp balance, or -1 when fenced (nothing written)
+local epoch = redis.call('HMGET', KEYS[2], 'generation', 'redis_run_id')
+if epoch[1] == false or epoch[2] == false then
+  return -1
+end
+if string.match(redis.call('INFO', 'server'), 'run_id:(%x+)') ~= epoch[2] or epoch[1] ~= ARGV[3] then
+  return -1
+end
+if redis.call('SISMEMBER', KEYS[3], KEYS[1]) == 0 or redis.call('EXISTS', KEYS[1]) == 0 then
+  return -1
+end
 local v = redis.call('INCRBY', KEYS[1], ARGV[1])
 if v < 0 then
   redis.call('INCRBY', KEYS[1], -v)
+  v = 0
 end
 redis.call('PEXPIRE', KEYS[1], ARGV[2])
+redis.call('HINCRBY', KEYS[2], 'seq', 1)
 return v

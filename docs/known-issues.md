@@ -366,3 +366,33 @@ when atomic reservation is unavailable, including historically readable caps. Th
 uses that same rule when the store fails between admission and dispatch. Explicitly uncapped traffic
 can still proceed. ALLOW remains a deliberate availability tradeoff, without a hard-spend guarantee.
 See [the follow-up record](project/process/launch-readiness-followup.md) for release evidence.
+
+## KI-7 🟠 OPEN (accepted, phase 1 of budget recovery) - every Redis restart refuses budgeted traffic until an operator attests
+
+**Symptom.** After any counter-store restart, failover, reload or data loss, requests governed by an enforcing cost
+rule (block, degrade, throttle) are refused with **503** `budget_recovering`, including after a clean restart that
+lost nothing. They stay refused until an operator attests the tag's balances
+(`POST /admin/budget/trust/{tag}/attest`). Request and token rate limits, WARN cost rules and identities without a
+cost rule are unaffected.
+
+**Why this is the accepted posture.** A lost counter used to read as unspent, so a restart from an older snapshot
+re-granted spend silently (the backup-restore drill's failing check). The fence closes that: a missing or stale
+counter is never read as zero. What phase 1 does not yet have is the automatic recovery that rebuilds a balance
+from durable evidence (budget recovery design 4.7, phase 4), so the only way out of a fence today is an attested
+balance. Recovery time for budgeted traffic is therefore operator time.
+
+**The store checks report rather than refuse by default.** The fence detects a new Redis process by `run_id`. It
+detects an in-process restore (`RESTORE`, `FLUSHALL`, `SWAPDB`, `DEBUG RELOAD`) or eviction only when the gateway's
+Redis user is denied those commands and the server runs `maxmemory-policy noeviction`. The shipped Compose runs one
+shared Redis with no ACL user, so those checks fail there. `pointsman.budget.fence.store-checks=report` (the
+default) shows the failure on health and on `pointsman.budget.store_checks_failing`; `enforce` refuses budgeted
+traffic while a check fails. Closing this needs a dedicated counter Redis with an ACL user, which Compose does not
+ship yet.
+
+**A limit of attestation.** After an attestation, a cost counter whose period began before it starts only from an
+attested balance. A new period starts at zero. A rule created after the attestation, whose current period began
+before it, is refused until that counter is attested too: the gateway has no creation time for a rule, so it cannot
+prove the counter held no earlier spend.
+
+**Also not covered.** Sentinel- and cluster-managed failover are not validated against the fence. That includes a
+failover back to a node whose `run_id` was recorded earlier. The shipped topology is a single Redis.

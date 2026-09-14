@@ -84,7 +84,7 @@ class ModelKeyedRuleGateTest extends AbstractRedisStrategyTest {
                 meters, clock,
                 new PlatformCeilingRules(props),
                 new DefaultKeyCeilingRules(new dev.pointsman.gateway.tenancy.AuthProperties(null, null),
-                        new RateLimitProperties()));
+                        new RateLimitProperties()), new InMemoryBudgetTrustStore());
     }
 
     private IdentityBundle bundle() {
@@ -280,7 +280,7 @@ class ModelKeyedRuleGateTest extends AbstractRedisStrategyTest {
         LimitRuleEngine down = new LimitRuleEngine(snapshot, props, regProvider, brokenProvider,
                 meters, java.time.Clock.systemUTC(), new PlatformCeilingRules(props),
                 new DefaultKeyCeilingRules(new dev.pointsman.gateway.tenancy.AuthProperties(null, null),
-                        new RateLimitProperties()));
+                        new RateLimitProperties()), new InMemoryBudgetTrustStore());
 
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> gate(down, true).reserve("kimi-k2.6"))
                 .isInstanceOf(dev.pointsman.gateway.exception.BudgetUnverifiableException.class);

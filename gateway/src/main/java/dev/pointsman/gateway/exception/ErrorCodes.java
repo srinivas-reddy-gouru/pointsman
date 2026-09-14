@@ -16,6 +16,9 @@ public final class ErrorCodes {
     /** Spend could not be verified during a counter-store outage under failure-mode=deny (G10). */
     public static final String ACCOUNTING_UNAVAILABLE        = "accounting_unavailable";
     public static final String BUDGET_UNVERIFIABLE          = "budget_unverifiable";
+    /** A spend cap's counter is not trusted (lost, restarted, other generation) and is being recovered:
+     *  refused whatever failure-mode says, because admitting would re-grant spend (budget recovery 4.6). */
+    public static final String BUDGET_RECOVERING            = "budget_recovering";
     /** The gateway's own database was unavailable (unreachable, no connection, statement deadline):
      *  a retryable outage, distinct from a provider failure and from a defect. */
     public static final String DATABASE_UNAVAILABLE         = "database_unavailable";

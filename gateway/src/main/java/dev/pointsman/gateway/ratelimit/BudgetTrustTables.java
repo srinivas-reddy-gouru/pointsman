@@ -1,0 +1,138 @@
+package dev.pointsman.gateway.ratelimit;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.IdClass;
+import jakarta.persistence.Table;
+
+import java.io.Serializable;
+import java.time.Instant;
+import java.util.Objects;
+import java.util.UUID;
+
+/**
+ * The V54 budget fence tables as mappings, for two readers only: {@code ddl-auto: validate}, which proves at every
+ * boot that the migration and the code agree, and the H2 suite's create-drop schema. Reads and writes go through
+ * {@link JdbcBudgetTrustStore}, {@link BudgetFenceInstallation} and the attestation service in plain SQL; nothing
+ * loads these entities.
+ */
+final class BudgetTrustTables {
+
+    private BudgetTrustTables() {
+    }
+
+    @Entity
+    @Table(name = "budget_trust")
+    static class Trust {
+        @Id
+        @Column(nullable = false)
+        private String tag;
+
+        @Column(nullable = false)
+        private Long generation;
+
+        @Column(nullable = false)
+        private String state;
+
+        @Column(name = "redis_run_id")
+        private String redisRunId;
+
+        @Column(name = "max_durable_seq", nullable = false)
+        private Long maxDurableSeq;
+
+        @Column(name = "recovery_id")
+        private UUID recoveryId;
+
+        @Column(name = "trusted_at")
+        private Instant trustedAt;
+
+        @Column(name = "epoch_installed_at")
+        private Instant epochInstalledAt;
+
+        @Column(name = "updated_at", nullable = false)
+        private Instant updatedAt;
+
+        protected Trust() {
+        }
+    }
+
+    @Entity
+    @Table(name = "budget_counter_init")
+    @IdClass(CounterInit.Key.class)
+    static class CounterInit {
+        @Id
+        @Column(name = "counter_key", nullable = false)
+        private String counterKey;
+
+        @Id
+        @Column(nullable = false)
+        private Long generation;
+
+        @Column(nullable = false)
+        private String tag;
+
+        @Column(name = "bucket_id", nullable = false)
+        private String bucketId;
+
+        @Column(name = "recovery_id")
+        private UUID recoveryId;
+
+        @Column(name = "initial_micros", nullable = false)
+        private Long initialMicros;
+
+        @Column(nullable = false)
+        private String basis;
+
+        @Column(name = "evidence_ref")
+        private String evidenceRef;
+
+        @Column(name = "created_at", nullable = false)
+        private Instant createdAt;
+
+        protected CounterInit() {
+        }
+
+        static class Key implements Serializable {
+            private String counterKey;
+            private Long generation;
+
+            protected Key() {
+            }
+
+            @Override
+            public boolean equals(Object o) {
+                return o instanceof Key k && Objects.equals(counterKey, k.counterKey)
+                        && Objects.equals(generation, k.generation);
+            }
+
+            @Override
+            public int hashCode() {
+                return Objects.hash(counterKey, generation);
+            }
+        }
+    }
+
+    @Entity
+    @Table(name = "budget_fence_install")
+    static class Install {
+        @Id
+        @Column(nullable = false)
+        private Short id;
+
+        @Column(name = "installed_at", nullable = false)
+        private Instant installedAt;
+
+        @Column(name = "redis_run_id", nullable = false)
+        private String redisRunId;
+
+        @Column(name = "tags_adopted", nullable = false)
+        private Integer tagsAdopted;
+
+        @Column(name = "counters_adopted", nullable = false)
+        private Integer countersAdopted;
+
+        protected Install() {
+        }
+    }
+}

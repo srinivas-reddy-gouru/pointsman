@@ -122,7 +122,9 @@ public class LimitRuleEngine {
     private final PlatformCeilingRules platformCeiling;
     private final DefaultKeyCeilingRules defaultKeyCeiling;
     private final ModelRuleRefusalMemory refusalMemory;
+    private final BudgetTrustStore trustStore;
     private volatile RedisScript<Long> costScript;
+    private volatile RedisScript<Long> epochInstallScript;
     private volatile RedisScript<Long> haltSetScript;
     private volatile RedisScript<Long> haltCheckScript;
     @SuppressWarnings("rawtypes")
@@ -132,7 +134,8 @@ public class LimitRuleEngine {
                            ObjectProvider<RateLimitStrategyRegistry> strategies,
                            ObjectProvider<RedisScriptExecutor> redis, MeterRegistry meters,
                            java.time.Clock clock, PlatformCeilingRules platformCeiling,
-                           DefaultKeyCeilingRules defaultKeyCeiling) {
+                           DefaultKeyCeilingRules defaultKeyCeiling, BudgetTrustStore trustStore) {
+        this.trustStore = trustStore;
         this.snapshot = snapshot;
         this.props = props;
         this.strategies = strategies;
@@ -181,18 +184,25 @@ public class LimitRuleEngine {
         private String sessionHaltKey;        // (credential, session) - where a halt would live
         private Object refusedEntry;          // the Tracked/TrackedCost that refused (memory key)
         private Object pendingHoldEntry;      // the throttle entry behind a pending hold
+        private BudgetTrustStore.FenceReason fenced;   // a gating cost counter is not trusted
 
         private Count() {
         }
 
         /**
-         * Has one slot's reservation already settled this request? Refused, degrading, holding,
-         * or the store gave no verdict at all - each means the second call must not run and, if
-         * the FIRST call reserved anything, that it has to be given back.
+         * Has one slot's reservation already settled this request? Refused, fenced, degrading,
+         * holding, or the store gave no verdict at all - each means the second call must not run
+         * and, if the FIRST call reserved anything, that it has to be given back.
          */
         private boolean decided() {
-            return wouldRefuse != null || pendingDegradeTo != null
+            return wouldRefuse != null || fenced != null || pendingDegradeTo != null
                     || pendingHoldMillis > 0 || storeErrored;
+        }
+
+        /** Why a gating cost counter could not be trusted, or null. A fenced request refuses
+         *  {@code 503 budget_recovering}: the store answered that its balance cannot be believed. */
+        public BudgetTrustStore.FenceReason fenceReason() {
+            return fenced;
         }
 
         /** True when a degrade rule crossed: nothing is reserved, and the caller re-enters the
@@ -268,6 +278,9 @@ public class LimitRuleEngine {
          *  budget is configured for this identity) OR when the store was unreachable (the gate
          *  then consults the oracle), REFUSE when the reservation ran out, ADMIT otherwise. */
         public RuleCostVerdict costVerdict() {
+            if (fenced != null) {
+                return RuleCostVerdict.FENCED;
+            }
             if (costs.isEmpty() || storeErrored) {
                 return RuleCostVerdict.UNSPOKEN;
             }
@@ -355,6 +368,10 @@ public class LimitRuleEngine {
         boolean reserved;
         /** The Tracked pair's mirror - see there. */
         boolean supraTenant;
+        /** The hash tag this counter lives on: its trust epoch and counter set share the slot. */
+        String tag;
+        /** The trusted generation the reservation was made in; settlement adjusts only inside it. */
+        long generation;
 
         TrackedCost(String ruleKey, dev.pointsman.gateway.core.limit.CalendarBucket bucket,
                     String level, long budgetMicros, java.util.UUID ruleId, String gateFlag,
@@ -792,6 +809,26 @@ public class LimitRuleEngine {
     private void reserveGroup(RedisScriptExecutor executor, Count count,
                               List<Tracked> requestsIn, List<Tracked> tokensIn,
                               List<TrackedCost> costsIn, boolean keepRequestAcquisitions) {
+        // THE FENCE, durable half: a cost counter reserves only inside the tag's trusted generation.
+        // An untrusted tag refuses when any of its cost counters gates; WARN-only cost counters are
+        // advisory (D4) and drop out of the call, which still reserves the rate counters (D5).
+        String costTag = null;
+        BudgetTrustStore.Trust trust = null;
+        if (!costsIn.isEmpty()) {
+            costTag = costsIn.get(0).tag;
+            java.util.Optional<BudgetTrustStore.Trust> trusted = trustStore.trusted(costTag);
+            if (trusted.isPresent()) {
+                trust = trusted.get();
+            } else if (costsIn.stream().anyMatch(c -> !"0".equals(c.gateFlag))) {
+                count.fenced = BudgetTrustStore.FenceReason.UNTRUSTED;
+                count.refusedEntry = costsIn.stream().filter(c -> !"0".equals(c.gateFlag)).findFirst().orElse(null);
+                meters.counter("pointsman.budget.fenced_attempts", "reason", count.fenced.wire()).increment();
+                return;
+            } else {
+                meters.counter("pointsman.budget.fenced_advisory").increment(costsIn.size());
+                costsIn = List.of();
+            }
+        }
         int n = requestsIn.size() + tokensIn.size() + costsIn.size();
         if (n == 0) {
             return;
@@ -823,12 +860,48 @@ public class LimitRuleEngine {
             args.add(Long.toString(Math.max(1, c.bucket.end().toEpochMilli() - now) + BUCKET_GRACE_MILLIS));
             args.add(c.gateFlag);
         }
+        if (trust != null) {
+            keys.add(epochKey(costTag));
+            keys.add(countersKey(costTag));
+            args.add(Long.toString(trust.generation()));
+            args.add("0");   // durable watermark: durable reservations are phase 2; run_id is the rollback defence
+            for (Object entry : entries) {
+                args.add(entry instanceof TrackedCost c
+                        ? trust.initFor(c.ruleKey, c.bucket.start().toEpochMilli()) : "-");
+            }
+        }
         if (reserveScript == null) {
             reserveScript = executor.listScript("lua/limit_rule_reserve.lua");
         }
-        List<Long> result = executor.evalLongs(reserveScript, keys, args.toArray(String[]::new));
+        String[] argv = args.toArray(String[]::new);
+        List<Long> result = executor.evalLongs(reserveScript, keys, argv);
+        boolean fenceReported = false;
+        if (trust != null && result != null && result.size() >= 4 && result.get(0) < 0
+                && BudgetTrustStore.FenceReason.of(result.get(1)) == BudgetTrustStore.FenceReason.EPOCH_MISSING) {
+            fenceReported = true;
+            if (trustStore.fenced(costTag, trust.generation(), BudgetTrustStore.FenceReason.EPOCH_MISSING)) {
+                // A generation trusted in PostgreSQL whose epoch was never written: write it (only if
+                // absent), record that it exists, and re-attempt once. From here a missing epoch is a loss.
+                installEpoch(executor, costTag, trust.generation());
+                trustStore.epochInstalled(costTag, trust.generation());
+                result = executor.evalLongs(reserveScript, keys, argv);
+                fenceReported = false;
+            }
+        }
         if (result == null || result.size() < 4) {
             count.storeErrored = true;   // no verdict: nothing marked reserved, reconcile no-ops
+            return;
+        }
+        if (result.get(0) < 0) {
+            // FENCED: nothing was written. The tag's balance cannot be believed; refuse, never read as zero.
+            BudgetTrustStore.FenceReason reason = BudgetTrustStore.FenceReason.of(result.get(1));
+            if (!fenceReported) {
+                trustStore.fenced(costTag, trust == null ? 0 : trust.generation(), reason);
+            }
+            count.fenced = reason;
+            int index = result.get(2).intValue();
+            count.refusedEntry = index >= 1 && index <= entries.size() ? entries.get(index - 1) : null;
+            meters.counter("pointsman.budget.fenced_attempts", "reason", reason.wire()).increment();
             return;
         }
         long ranOut = result.get(0);
@@ -915,13 +988,31 @@ public class LimitRuleEngine {
         for (TrackedCost c : costsIn) {
             c.reservedMicros = costMicros;
             c.reserved = true;
+            c.generation = trust.generation();
         }
         // elements 8+ name the counting-only counters this ADMITTED request crossed - a warn
         // fires on traffic that proceeded, never on a refusal, a degrade or a hold (a request
-        // that did not proceed counts nowhere)
+        // that did not proceed counts nowhere). A NEGATIVE index is a WARN cost counter a fence
+        // made advisory: not applied, so nothing to reconcile.
         for (int j = 7; j < result.size(); j++) {
-            warnCrossed(entries, labels, result.get(j).intValue());
+            int index = result.get(j).intValue();
+            if (index < 0) {
+                if (entries.get(-index - 1) instanceof TrackedCost skipped) {
+                    skipped.reserved = false;
+                }
+                meters.counter("pointsman.budget.fenced_advisory").increment();
+                continue;
+            }
+            warnCrossed(entries, labels, index);
         }
+    }
+
+    /** Write a tag's epoch for a generation PostgreSQL already trusts - only where none exists. */
+    private void installEpoch(RedisScriptExecutor executor, String tag, long generation) {
+        if (epochInstallScript == null) {
+            epochInstallScript = executor.longScript("lua/budget_epoch_install.lua");
+        }
+        executor.evalLong(epochInstallScript, List.of(epochKey(tag), countersKey(tag)), Long.toString(generation));
     }
 
     /** What WARN emits: a counter and a log line naming the rule, the scope and the number
@@ -1093,8 +1184,9 @@ public class LimitRuleEngine {
                 dev.pointsman.gateway.core.limit.CalendarBucket.of(window, clock.instant());
         String qualifier = qualifierOf(counter.identity().countByResolved());
         String qualifierSegment = CounterKey.UNQUALIFIED.equals(qualifier) ? "" : ":" + qualifier;
+        String tag = CounterSlot.tagFor(counter.ruleScopeId(), tagNode);
         TrackedCost tracked = new TrackedCost(
-                CounterSlot.tagged(CounterSlot.tagFor(counter.ruleScopeId(), tagNode),
+                CounterSlot.tagged(tag,
                         KEY_PREFIX + counter.ruleId() + qualifierSegment + ":" + bucket.id()),
                 bucket, level, toMicros(counter.budget()), counter.ruleId(),
                 gateFlagOf(counter, spent), counter.degradeTo(), haltMillisOf(counter));
@@ -1102,7 +1194,18 @@ public class LimitRuleEngine {
                 .get(dev.pointsman.gateway.core.limit.LimitAttribute.SCOPE);
         tracked.sessionScoped = identityMentionsSession(counter);
         tracked.supraTenant = CounterSlot.isSupraTenant(counter.ruleScopeId());
+        tracked.tag = tag;
         return tracked;
+    }
+
+    /** The tag's trust epoch: a hash of generation, seq and the Redis run_id it was written under. */
+    static String epochKey(String tag) {
+        return CounterSlot.tagged(tag, "budget:epoch");
+    }
+
+    /** The tag's counter set: every cost counter initialized in the epoch's generation. */
+    static String countersKey(String tag) {
+        return CounterSlot.tagged(tag, "budget:counters");
     }
 
     private static String levelOf(LimitCounter counter, IdentityBundle bundle) {
@@ -1161,8 +1264,17 @@ public class LimitRuleEngine {
             costScript = executor.longScript("lua/limit_rule_cost.lua");
         }
         long ttl = Math.max(1, cost.bucket.end().toEpochMilli() - clock.millis()) + BUCKET_GRACE_MILLIS;
-        executor.evalLong(costScript, List.of(cost.ruleKey),
-                Long.toString(deltaMicros), Long.toString(ttl));
+        Long balance = executor.evalLong(costScript,
+                List.of(cost.ruleKey, epochKey(cost.tag), countersKey(cost.tag)),
+                Long.toString(deltaMicros), Long.toString(ttl), Long.toString(cost.generation));
+        if (balance != null && balance < 0) {
+            // Fenced: the counter is lost, or belongs to another process lifetime or generation. The
+            // settlement is not applied - never re-creating a lost counter from its delta - and its effect
+            // reaches the counter through recovery (design 4.4, 4.5). The next reservation fences the tag.
+            meters.counter("pointsman.budget.fenced_settlements").increment();
+            log.warn("budget settlement fenced on tag {} generation {}: {} micros not applied to {}",
+                    cost.tag, cost.generation, deltaMicros, cost.ruleKey);
+        }
     }
 
     /** The rule counters' OWN strategy, explicitly token-bucket: the atomic reserve writes

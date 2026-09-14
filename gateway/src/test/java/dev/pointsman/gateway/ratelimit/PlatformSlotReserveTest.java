@@ -82,7 +82,7 @@ class PlatformSlotReserveTest extends AbstractRedisStrategyTest {
                 meters, CLOCK, new PlatformCeilingRules(props),
                 new DefaultKeyCeilingRules(
                         new dev.pointsman.gateway.tenancy.AuthProperties(null, null),
-                        new RateLimitProperties()));
+                        new RateLimitProperties()), new InMemoryBudgetTrustStore());
     }
 
     private IdentityBundle bundle() {

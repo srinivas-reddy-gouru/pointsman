@@ -127,6 +127,32 @@ September 2026 review. Budgets set on an organization, app, user or key are answ
 ledger and are enforced in both modes. See [KI-6](../known-issues.md) for the history and the
 residuals that remain in both.
 
+## What happens if Redis restarts or loses data
+
+Redis coming back is a different case from Redis being down. A budget counter restored from an older snapshot, flushed,
+or lost used to read as unspent, which quietly granted the spend again. Budgets now refuse instead. After any Redis
+restart, failover, reload or data loss, a request governed by a blocking, degrading or throttling cost rule gets a 503
+with the code `budget_recovering`. That happens under both failure modes, until the balance is re-established. A
+clean restart that lost nothing refuses too, because nothing yet proves what it kept. Rate limits, warn-only budgets
+and keys with no budget are unaffected.
+
+To reopen a tenant's budgets, attest their balances from your own evidence, for example the usage ledger or a
+counter snapshot:
+
+```bash
+curl -u admin:... https://gateway.example/admin/budget/trust
+```
+
+```bash
+curl -u admin:... -H 'Content-Type: application/json' https://gateway.example/admin/budget/trust/<tag>/attest --data '{"evidence_ref":"usage_events export 2026-09-14","balances":{"{<tag>}:limitrule:<rule>:<bucket>":100000}}'
+```
+
+The first command lists each tenant slot (its tag) with its state. The second opens a new generation where each named
+counter starts at the balance you give, in micros. Every attestation is recorded in the admin audit log. A counter
+whose current period began before the attestation and was not named in it stays refused. A new period starts at zero.
+The first boot after upgrading adopts the counters already in Redis, once, so an upgrade does not refuse anything.
+See [KI-7](../known-issues.md) for what this phase does not yet do, including automatic recovery.
+
 See [multi-instance.md](../multi-instance.md) for the full failure posture.
 
 Full wire shapes for every door this guide touches: [the admin API reference](../reference/admin-api.md).

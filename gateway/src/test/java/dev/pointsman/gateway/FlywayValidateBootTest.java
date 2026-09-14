@@ -150,7 +150,9 @@ class FlywayValidateBootTest {
                         //     refuses or truncates an over-ask is a property of the row)
                 "52",   // V52 provider_dispatches (one row per physical provider send, retries included)
                         //     and usage_events.request_id / client_request_id (physical-attempt accounting)
-                "53"    // V53 provider_dispatches outcome NOT_SENT: proven not to have left the gateway
+                "53",   // V53 provider_dispatches outcome NOT_SENT: proven not to have left the gateway
+                "54"    // V54 budget_trust / budget_counter_init / budget_fence_install: the durable half
+                        //     of the budget fence (budget recovery design 4.1, phase 1)
         );   // V31 the old limit columns become rules (concurrency stays: gauge, not counter)
 
         // The migrated schema serves the real path: exotic column types round-trip.

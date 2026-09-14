@@ -121,6 +121,21 @@ The fast counters live in Redis, and the failure posture is split on purpose:
   counter store, and it is not in this release
   ([known-issues.md](known-issues.md), KI-6).
 
+  **When the store is reachable but cannot be believed: `budget_recovering`.** The modes above cover a store that
+  does not answer. A store that answers after losing data is a different failure: a counter restored from an older
+  snapshot, flushed, or lost on its own used to read as unspent and grant the spend again. Every cost counter now
+  lives in a trusted epoch per tenant slot, checked inside the same atomic script that reserves. The check fails
+  when the epoch is missing, the Redis process is not the one that wrote it (any restart, failover or reload), it
+  belongs to another generation, or a counter inside it is gone. A request under an enforcing cost rule (block,
+  degrade, throttle) is then refused with **503** and `budget_recovering`, in both modes, because admitting would
+  re-grant recorded spend. A WARN cost rule stays advisory, and request and token limits are unaffected. The
+  refusal lasts until the balance is recovered or an operator attests it. A clean Redis restart refuses budgeted
+  traffic too: the gateway cannot tell a clean restart from a stale one without evidence. The first boot after the
+  upgrade adopts the counters already in Redis, once. The store checks that close in-process rollback (an ACL
+  denying `RESTORE`, `FLUSHALL` and similar to the gateway's Redis user, and `maxmemory-policy noeviction`) report
+  rather than refuse by default, because the shipped Compose runs one shared Redis without an ACL user.
+  Design: [budget-recovery.md](project/design/budget-recovery.md).
+
   **Why `deny` is the default, given that rate limits above fail open.** The asymmetry is the
   point. Over-admitting on a rate limit is bounded - one window, per instance - and repairs
   itself when the store returns. Over-admitting on a spend cap is unbounded and cannot be

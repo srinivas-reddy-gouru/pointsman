@@ -4,6 +4,22 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — A budget whose counter cannot be trusted refuses with 503 budget_recovering
+
+Caller-visible on budgeted requests. A lost Redis cost counter used to read as unspent, so a Redis restart from
+an older snapshot, a flush, or a lost key quietly granted spend again. Each budget counter now belongs to a
+trusted epoch recorded in Redis and PostgreSQL. When that epoch is missing or belongs to another Redis process
+lifetime or generation, or a counter inside it is gone, a request governed by an enforcing cost rule (block,
+degrade, throttle) is refused with **503**, `error.type = "service_unavailable"`, `error.code =
+"budget_recovering"`. That is not the budget's 402: the caller is not known to be over budget. It applies
+whatever `pointsman.budget.failure-mode` is set to, because admitting would re-grant recorded spend. It lasts
+until the balance is recovered or an operator attests it. A WARN cost rule stays advisory, and request and
+token rate limits are unaffected.
+
+On upgrade, the first boot adopts the budget counters already in Redis, once, so existing budgets carry on without
+interruption. **Every Redis restart, including a clean one, now refuses budgeted traffic until trust is
+re-established.**
+
 ## Unreleased — A provider send refused at connect is not billable
 
 Caller-visible in budgets; operator-visible in `provider_dispatches`. A send that provably never left the

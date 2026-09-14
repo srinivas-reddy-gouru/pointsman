@@ -47,9 +47,12 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
     private RateLimitProperties props;
     private LimitRuleSnapshot snapshot;
     private SimpleMeterRegistry meters;
+    /** One deployment's trust store: every engine a test builds shares it, as replicas share PostgreSQL. */
+    private InMemoryBudgetTrustStore trust;
 
     @BeforeEach
     void setUp() {
+        trust = new InMemoryBudgetTrustStore();
         props = new RateLimitProperties();
         props.setRpmWindowMillis(86_400_000);   // frozen: no refill during the test
         props.setTpmWindowMillis(86_400_000);
@@ -66,7 +69,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> executorProvider = mock(ObjectProvider.class);
         when(executorProvider.getIfAvailable()).thenReturn(executor);
         return new LimitRuleEngine(snapshot, props, registryProvider, executorProvider,
-                meters, clock, new PlatformCeilingRules(props), defaultKey);
+                meters, clock, new PlatformCeilingRules(props), defaultKey, trust);
     }
 
     private LimitRuleEngine engine(java.time.Clock clock) {
@@ -159,7 +162,7 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         ObjectProvider<dev.pointsman.gateway.redis.RedisScriptExecutor> executorProvider = mock(ObjectProvider.class);
         when(executorProvider.getIfAvailable()).thenReturn(executor);
         return new LimitRuleEngine(snapshot, props, registryProvider, executorProvider,
-                meters, clock, new PlatformCeilingRules(props), noDefaultKey()) {
+                meters, clock, new PlatformCeilingRules(props), noDefaultKey(), trust) {
             @Override
             protected void hold(long millis) {
                 onHold.accept(millis);
@@ -490,8 +493,12 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
         when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
         IdentityBundle bundle = budgetBundle();
 
-        // spend from EARLIER IN THE MONTH - inside the calendar period, outside any tumbling day
-        raw.opsForValue().set(costRuleKey(monthly), "900000");
+        // spend from EARLIER IN THE MONTH - inside the calendar period, outside any tumbling day. Accrued
+        // through a reservation, as a deployment accrues it: a counter written straight into Redis now
+        // predates the fence and refuses rather than being read (see the fence pins below).
+        LimitRuleEngine earlier = engine(java.time.Clock.fixed(
+                MID_MONTH.minus(java.time.Duration.ofDays(10)), java.time.ZoneOffset.UTC));
+        earlier.attempt(bundle, orgPath, 0, new BigDecimal("0.9")).reconcile(0, new BigDecimal("0.9"));
 
         LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
         LimitRuleEngine.Count count = engine.attempt(bundle, orgPath, 0, new BigDecimal("0.05"));
@@ -507,6 +514,134 @@ class LimitRuleEngineTest extends AbstractRedisStrategyTest {
                 .end().toEpochMilli() - MID_MONTH.toEpochMilli();
         assertThat(ttl).isGreaterThan(remaining)
                 .isLessThanOrEqualTo(remaining + LimitRuleEngine.BUCKET_GRACE_MILLIS);
+    }
+
+    // ---- THE BUDGET FENCE (budget recovery design 4.1) ------------------------------------------
+
+    private String orgTag() {
+        return CounterSlot.tenantTagNode(orgPath).toString();
+    }
+
+    @Test
+    @DisplayName("THE RE-GRANT, CLOSED: a lost cost counter fences the request instead of reading as unspent")
+    void aLostCostCounterFencesInsteadOfReGranting() {
+        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
+        IdentityBundle bundle = budgetBundle();
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        engine.attempt(bundle, orgPath, 0, new BigDecimal("0.9")).reconcile(0, new BigDecimal("0.9"));
+        assertThat(engine.attempt(bundle, orgPath, 0, new BigDecimal("0.2")).costVerdict())
+                .as("0.9 + 0.2 > 1.0 while the counter is intact").isEqualTo(RuleCostVerdict.REFUSE);
+
+        raw.delete(costRuleKey(monthly));   // Redis lost this counter; the epoch survived
+
+        LimitRuleEngine.Count after = engine.attempt(bundle, orgPath, 0, new BigDecimal("0.2"));
+        assertThat(after.costVerdict()).as("never ADMIT against a counter that reads as zero")
+                .isEqualTo(RuleCostVerdict.FENCED);
+        assertThat(after.fenceReason()).isEqualTo(BudgetTrustStore.FenceReason.COUNTER_LOST);
+        assertThat(raw.opsForValue().get(costRuleKey(monthly))).as("nothing re-created").isNull();
+        assertThat(trust.fenceOf(orgTag())).as("the fence is durable, not per request")
+                .isEqualTo(BudgetTrustStore.FenceReason.COUNTER_LOST);
+    }
+
+    @Test
+    @DisplayName("A LOST EPOCH after installation fences every cost counter on the tag, and stays fenced")
+    void aLostEpochFencesTheTag() {
+        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
+        IdentityBundle bundle = budgetBundle();
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        assertThat(engine.attempt(bundle, orgPath, 0, new BigDecimal("0.1")).costVerdict())
+                .as("a new tag: generation 1 installs its epoch on first use").isEqualTo(RuleCostVerdict.ADMIT);
+
+        raw.delete(List.of(LimitRuleEngine.epochKey(orgTag()), LimitRuleEngine.countersKey(orgTag()),
+                costRuleKey(monthly)));   // Redis flushed
+
+        LimitRuleEngine.Count fenced = engine.attempt(bundle, orgPath, 0, new BigDecimal("0.1"));
+        assertThat(fenced.costVerdict()).isEqualTo(RuleCostVerdict.FENCED);
+        assertThat(fenced.fenceReason()).isEqualTo(BudgetTrustStore.FenceReason.EPOCH_MISSING);
+        assertThat(raw.hasKey(LimitRuleEngine.epochKey(orgTag()))).as("a lost epoch is never re-created").isFalse();
+        assertThat(engine.attempt(bundle, orgPath, 0, new BigDecimal("0.1")).fenceReason())
+                .as("still refused: the store holds the fence").isEqualTo(BudgetTrustStore.FenceReason.UNTRUSTED);
+    }
+
+    @Test
+    @DisplayName("A PRE-FENCE COUNTER that installation did not adopt fences, and is left as it was")
+    void anUnadoptedPreFenceCounterFences() {
+        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
+        raw.opsForValue().set(costRuleKey(monthly), "900000");
+
+        LimitRuleEngine.Count count = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC))
+                .attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.05"));
+
+        assertThat(count.fenceReason()).isEqualTo(BudgetTrustStore.FenceReason.UNINITIALIZED);
+        assertThat(raw.opsForValue().get(costRuleKey(monthly))).as("never overwritten with zero").isEqualTo("900000");
+    }
+
+    @Test
+    @DisplayName("ATTESTATION reopens a fenced tag at the attested balance, in a new generation")
+    void attestationReopensAtTheAttestedBalance() {
+        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(orgCostRule("1", monthly)));
+        IdentityBundle bundle = budgetBundle();
+        LimitRuleEngine engine = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC));
+        engine.attempt(bundle, orgPath, 0, new BigDecimal("0.9")).reconcile(0, new BigDecimal("0.9"));
+        raw.delete(List.of(LimitRuleEngine.epochKey(orgTag()), LimitRuleEngine.countersKey(orgTag()),
+                costRuleKey(monthly)));
+        assertThat(engine.attempt(bundle, orgPath, 0, new BigDecimal("0.05")).costVerdict())
+                .isEqualTo(RuleCostVerdict.FENCED);
+
+        // the recovered 0.90, attested at MID_MONTH
+        trust.attest(orgTag(), java.util.Map.of(costRuleKey(monthly), 900_000L), MID_MONTH.toEpochMilli());
+
+        assertThat(engine.attempt(bundle, orgPath, 0, new BigDecimal("0.2")).costVerdict())
+                .as("0.90 attested + 0.2 > 1.0: the spend survived the loss").isEqualTo(RuleCostVerdict.REFUSE);
+        LimitRuleEngine.Count fits = engine.attempt(bundle, orgPath, 0, new BigDecimal("0.05"));
+        assertThat(fits.costVerdict()).isEqualTo(RuleCostVerdict.ADMIT);
+        assertThat(fits.budgetRemaining()).contains(new BigDecimal("0.050000"));
+
+        // NEXT MONTH: a bucket that began after the attestation holds no spend from before it, so it starts at
+        // zero rather than fencing at every period boundary for want of an attested balance.
+        LimitRuleEngine nextMonth = engine(java.time.Clock.fixed(
+                MID_MONTH.plus(java.time.Duration.ofDays(31)), java.time.ZoneOffset.UTC));
+        LimitRuleEngine.Count fresh = nextMonth.attempt(bundle, orgPath, 0, new BigDecimal("0.3"));
+        assertThat(fresh.fenceReason()).as("a new period after trust is provably new").isNull();
+        assertThat(fresh.costVerdict()).isEqualTo(RuleCostVerdict.ADMIT);
+    }
+
+    @Test
+    @DisplayName("AFTER AN ATTESTATION, a counter whose period began before it and was not attested still fences")
+    void anUnattestedEarlierPeriodFencesAfterAttestation() {
+        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
+        LimitRule second = orgCostRule("1", monthly);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(second));
+        trust.fenced(orgTag(), 1, BudgetTrustStore.FenceReason.RUN_ID);
+        trust.attest(orgTag(), java.util.Map.of(), MID_MONTH.toEpochMilli());   // attested nothing for this counter
+
+        LimitRuleEngine.Count count = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC))
+                .attempt(budgetBundle(), orgPath, 0, new BigDecimal("0.05"));
+
+        assertThat(count.fenceReason()).as("this month began before the attestation: no proof, no zero")
+                .isEqualTo(BudgetTrustStore.FenceReason.UNINITIALIZED);
+    }
+
+    @Test
+    @DisplayName("A FENCED ENFORCING cost rule refuses even with rate room; a WARN cost rule stays advisory")
+    void warnCostRulesStayAdvisoryUnderAFence() {
+        LimitWindow monthly = calendarWindow(LimitWindow.Unit.MONTH, 1);
+        LimitRule warn = new LimitRule(UUID.nameUUIDFromBytes(("warn-cost" + orgId).getBytes()), orgScope,
+                Map.of(), List.of(), LimitAmount.COST, new BigDecimal("1"), monthly,
+                LimitAction.WARN, LimitAttribute.SCOPE, null);
+        when(snapshot.rulesAt(orgScope)).thenReturn(List.of(warn));
+        IdentityBundle bundle = budgetBundle();
+        trust.fenced(orgTag(), 1, BudgetTrustStore.FenceReason.RUN_ID);   // the tag is fenced
+
+        LimitRuleEngine.Count count = engine(java.time.Clock.fixed(MID_MONTH, java.time.ZoneOffset.UTC))
+                .attempt(bundle, orgPath, 0, new BigDecimal("0.5"));
+
+        assertThat(count.fenceReason()).as("WARN never decides admission (D4)").isNull();
+        assertThat(count.costVerdict()).isNotEqualTo(RuleCostVerdict.FENCED);
     }
 
     @Test

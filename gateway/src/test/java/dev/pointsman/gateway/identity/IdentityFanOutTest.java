@@ -373,7 +373,8 @@ class IdentityFanOutTest {
                 java.time.Clock.systemUTC(), new dev.pointsman.gateway.ratelimit.PlatformCeilingRules(props),
                 new dev.pointsman.gateway.ratelimit.DefaultKeyCeilingRules(
                         new dev.pointsman.gateway.tenancy.AuthProperties(null, null),
-                        new dev.pointsman.gateway.ratelimit.RateLimitProperties()));
+                        new dev.pointsman.gateway.ratelimit.RateLimitProperties()),
+                new dev.pointsman.gateway.ratelimit.InMemoryBudgetTrustStore());
         try {
             // Instance A: an organisation, then a rule at its scope - requests, one per rolling minute -
             // through the rule door (the fixture mocks the projector that turns a LimitSpec into rule

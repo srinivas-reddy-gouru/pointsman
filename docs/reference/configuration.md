@@ -134,6 +134,14 @@ What the budget does when Redis is down and an applicable spend cap cannot be re
 
 - `POINTSMAN_BUDGET_FAILURE_MODE` - defaults to `deny`.
 
+What the budget fence does when its store checks fail (budget recovery design 4.1). The fence detects a restarted, failed-over or reloaded Redis by run_id on its own; it detects an in-process restore or eviction only when the gateway's Redis user is denied RESTORE, SWAPDB, FLUSHALL, FLUSHDB, DEBUG and CONFIG SET, and the server runs maxmemory-policy noeviction. report (the default) shows a failing check on health and pointsman.budget.store_checks_failing and keeps budgets open; enforce refuses budgeted requests with 503 budget_recovering while a check fails. The shipped Compose runs one shared Redis with no ACL user, so the checks fail there. See docs/known-issues.md, KI-7.
+
+- `POINTSMAN_BUDGET_FENCE_STORE_CHECKS` - defaults to `report`.
+
+How often the budget fence store checks run, in milliseconds.
+
+- `POINTSMAN_BUDGET_FENCE_STORE_CHECK_MS` - defaults to `60000`.
+
 Sample credentials, and the two that are knobs. Set these before the stack sits anywhere with an address other people can reach (docs/security.md, "What the stack publishes").
 
 - `POSTGRES_PASSWORD` - defaults to `pointsman`.

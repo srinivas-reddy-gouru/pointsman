@@ -189,9 +189,34 @@ restore_into() {
     "$(sha256sum <"$EVIDENCE_DIR/$2-key-status.psv" | cut -d' ' -f1)"
 }
 
-# verify_restored <label>: boot the gateway on the restored database and check authorization.
+# attest_from_snapshot <label>: reopen every fenced budget slot at the balances the backup-time Redis snapshot held.
+# The evidence is the snapshot taken with the gateway stopped at backup; spend after the backup is the RPO window,
+# recorded separately. A slot whose snapshot holds no cost counter is attested with none.
+attest_from_snapshot() {
+  local label="$1" tags tag balances status evidence attested=0
+  curl -fsS -u "$ADMIN_USER:$ADMIN_PASSWORD" "http://127.0.0.1:$GATEWAY_PORT/admin/budget/trust" \
+    >"$EVIDENCE_DIR/$label-trust-before-attest.json"
+  tags="$(jq -r '.[] | select(.state == "FENCED") | .tag' "$EVIDENCE_DIR/$label-trust-before-attest.json")"
+  check "$label.fenced_budget_slots" 2 "$(printf '%s\n' "$tags" | grep -c . || true)"
+  evidence="snapshot-redis-counters.tsv sha256 $(sha256sum <"$EVIDENCE_DIR/snapshot-redis-counters.tsv" | cut -d' ' -f1)"
+  for tag in $tags; do
+    balances="$(awk -F '\t' -v prefix="{$tag}:limitrule:" 'index($1, prefix) == 1 && $2 == "string" { print $1 "\t" $4 }' \
+      "$EVIDENCE_DIR/snapshot-redis-counters.tsv" | jq -Rn '[inputs | split("\t") | {(.[0]): (.[1] | tonumber)}] | add // {}')"
+    status="$(curl -sS -o "$EVIDENCE_DIR/$label-attest-$tag.json" -w '%{http_code}' -u "$ADMIN_USER:$ADMIN_PASSWORD" \
+      -H 'Content-Type: application/json' \
+      --data "$(jq -nc --arg evidence "$evidence" --argjson balances "$balances" '{evidence_ref:$evidence,balances:$balances}')" \
+      "http://127.0.0.1:$GATEWAY_PORT/admin/budget/trust/$tag/attest" || true)"
+    check "$label.attest_$tag" 200 "$status"
+    attested=$((attested + 1))
+  done
+  record "$label.budget_slots_attested" "$attested"
+}
+
+# verify_restored <label> [fenced]: boot the gateway on the restored database and check authorization. "fenced" is
+# the Redis-lost case: every budgeted key refuses 503 budget_recovering until its slot is attested, and only then do
+# the ordinary checks run.
 verify_restored() {
-  local label="$1" before after
+  local label="$1" before after fenced_before
   restore_journal
   journal_manifest "$JOURNAL_DIR" >"$EVIDENCE_DIR/$label-journal-before-boot.sha256"
   check "$label.journal_before_boot_matches_failure_copy" \
@@ -202,6 +227,18 @@ verify_restored() {
   compose up --detach --no-deps gateway >"$EVIDENCE_DIR/$label-gateway-up.log" 2>&1
   wait_for_ready
   GATEWAY_READY_AT="$(now)"
+  if [ "${2:-}" = fenced ]; then
+    # The re-grant check (run 7 failed it 51/52): with Redis lost, no budgeted key may be admitted against a counter
+    # that reads as zero.
+    fenced_before="$(provider_count)"
+    check "$label.active_key_refused_while_fenced" 503 "$(chat "$ACTIVE_KEY" gpt-restore "$label-fenced-active")"
+    check "$label.refusal_code_is_budget_recovering" 1 \
+      "$(grep -l '"budget_recovering"' "$EVIDENCE_DIR"/responses/*-"$label"-fenced-active.json 2>/dev/null | wc -l | tr -d ' ')"
+    check "$label.tenant_b_refused_while_fenced" 503 "$(chat "$TENANT_B_KEY" gpt-restore-other "$label-fenced-tenant-b")"
+    check "$label.budget_key_refused_while_fenced" 503 "$(chat "$BUDGET_KEY" gpt-restore "$label-fenced-budget")"
+    check "$label.provider_calls_while_fenced" 0 "$(( $(provider_count) - fenced_before ))"
+    attest_from_snapshot "$label"
+  fi
   before="$(provider_count)"
   FIRST_STATUS="$(chat "$ACTIVE_KEY" gpt-restore "$label-first")"
   FIRST_COMPLETION_AT="$(now)"
@@ -397,7 +434,7 @@ REDIS_VOLUME=redis_fresh
 compose up --detach --no-deps --force-recreate redis-stack >"$EVIDENCE_DIR/restore-b-redis-up.log" 2>&1
 for _ in $(seq 1 60); do compose exec -T redis-stack redis-cli ping 2>/dev/null | grep -q PONG && break; sleep 0.5; done
 restore_into postgres_restored_b restore-b
-verify_restored restore-b
+verify_restored restore-b fenced
 psql_q "select event_id from usage_events order by 1" >"$EVIDENCE_DIR/restore-b-event-ids.txt"
 comm -23 "$EVIDENCE_DIR/source-event-ids.txt" "$EVIDENCE_DIR/restore-b-event-ids.txt" >"$EVIDENCE_DIR/restore-b-lost-event-ids.txt"
 check restore-b.lost_rows_are_exactly_the_acknowledged_window \

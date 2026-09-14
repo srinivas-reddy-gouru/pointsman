@@ -329,6 +329,92 @@ class BudgetEndToEndTest {
         return ruleId;
     }
 
+    @Autowired
+    dev.pointsman.gateway.tenancy.AdminAccountRepository adminAccounts;
+    @Autowired
+    org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
+
+    /**
+     * THE RE-GRANT, CLOSED THROUGH THE REQUEST PATH (budget recovery design 4.1, phase 1). A tenant's Redis state is
+     * lost after it spent; the next budgeted request used to be admitted against a counter that read as zero. It is
+     * now refused 503 budget_recovering, the fence is visible to the operator, and attesting the balance reopens the
+     * budget at the attested number, not at zero.
+     */
+    @Test
+    void aLostTenantCounterRefusesUntilAttestedThenEnforcesTheAttestedBalance() {
+        UUID orgId = UUID.randomUUID();
+        UUID keyId = UUID.randomUUID();
+        String tag = dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId).toString();
+        when(identityResolver.resolve(anyString())).thenReturn(Optional.of(dev.pointsman.gateway.identity.TestBundles
+                .bundle(keyId, true, orgId, null, null, IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE,
+                        IdentityBundle.Limits.NONE, IdentityBundle.Limits.NONE, List.of())));
+        ruleRepo.save(dev.pointsman.gateway.core.store.LimitRuleEntity.fromDomain(new dev.pointsman.gateway.core.limit.LimitRule(
+                UUID.randomUUID(), dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId),
+                java.util.Map.of(), java.util.List.of(),
+                dev.pointsman.gateway.core.limit.LimitAmount.COST, new BigDecimal("0.25"),
+                new dev.pointsman.gateway.core.limit.LimitWindow(
+                        dev.pointsman.gateway.core.limit.LimitWindow.Kind.CALENDAR, 1,
+                        dev.pointsman.gateway.core.limit.LimitWindow.Unit.DAY,
+                        new dev.pointsman.gateway.core.limit.CalendarAnchor(
+                                java.time.ZoneId.of("UTC"), java.time.LocalTime.MIDNIGHT, null)),
+                dev.pointsman.gateway.core.limit.LimitAction.BLOCK,
+                dev.pointsman.gateway.core.limit.LimitAttribute.SCOPE, null)));
+        ruleSnapshot.reload();
+        stubModel("gpt-e2e-a");
+        if (adminAccounts.findAll().stream().noneMatch(a -> "fence-admin".equals(a.getUsername()))) {
+            adminAccounts.save(new dev.pointsman.gateway.tenancy.AdminAccount("fence-admin",
+                    passwordEncoder.encode("fence-pw"), dev.pointsman.gateway.tenancy.Role.ADMIN));
+        }
+        TestRestTemplate admin = rest.withBasicAuth("fence-admin", "fence-pw");
+
+        assertThat(chat("gpt-e2e-a", "fence-1", 50).getStatusCode()).isEqualTo(HttpStatus.OK);   // $0.10 spent
+
+        org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory f =
+                new org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory(
+                        new org.springframework.data.redis.connection.RedisStandaloneConfiguration(
+                                REDIS.getHost(), REDIS.getMappedPort(6379)));
+        f.afterPropertiesSet();
+        org.springframework.data.redis.core.StringRedisTemplate redis =
+                new org.springframework.data.redis.core.StringRedisTemplate(f);
+        redis.afterPropertiesSet();
+        try {
+            java.util.Set<String> counters = redis.keys("{" + tag + "}:limitrule:*");
+            assertThat(counters).as("one cost counter on the tenant's tag").hasSize(1);
+            String counterKey = counters.iterator().next();
+            assertThat(redis.opsForValue().get(counterKey)).isEqualTo("100000");
+
+            // Redis loses the tenant's budget state: its counter, its epoch and its counter set.
+            redis.delete(java.util.List.of(counterKey, "{" + tag + "}:budget:epoch", "{" + tag + "}:budget:counters"));
+
+            ResponseEntity<String> refused = chat("gpt-e2e-a", "fence-2", 50);
+            assertThat(refused.getStatusCode()).as("never admitted against a counter that reads as zero")
+                    .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+            assertThat(refused.getBody()).contains("budget_recovering");
+            assertThat(redis.hasKey(counterKey)).as("the refusal re-created nothing").isFalse();
+
+            ResponseEntity<String> listed = admin.getForEntity("http://localhost:" + port + "/admin/budget/trust",
+                    String.class);
+            assertThat(listed.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(listed.getBody()).contains(tag).contains("FENCED");
+
+            ResponseEntity<String> attested = admin.postForEntity(
+                    "http://localhost:" + port + "/admin/budget/trust/" + tag + "/attest",
+                    java.util.Map.of("evidence_ref", "usage_events for org " + orgId,
+                            "balances", java.util.Map.of(counterKey, 100_000L)), String.class);
+            assertThat(attested.getStatusCode()).as(attested.getBody()).isEqualTo(HttpStatus.OK);
+            assertThat(attested.getBody()).contains("\"generation\":2");
+
+            assertThat(chat("gpt-e2e-a", "fence-3", 50).getStatusCode())
+                    .as("0.10 attested + 0.10 <= 0.25").isEqualTo(HttpStatus.OK);
+            ResponseEntity<String> overCap = chat("gpt-e2e-a", "fence-4", 50);
+            assertThat(overCap.getStatusCode())
+                    .as("0.20 + 0.10 > 0.25: the attested spend counts, the budget did not restart at zero")
+                    .isEqualTo(HttpStatus.PAYMENT_REQUIRED);
+        } finally {
+            f.destroy();
+        }
+    }
+
     @Test
     void aStreamingBudgetRefusalBeforeContentHasAnErrorHttpStatus() {
         UUID key = UUID.randomUUID();
