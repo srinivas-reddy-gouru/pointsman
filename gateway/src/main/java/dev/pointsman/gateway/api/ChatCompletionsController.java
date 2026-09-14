@@ -996,6 +996,17 @@ public class ChatCompletionsController {
         return start == null ? null : System.currentTimeMillis() - start;
     }
 
+    /** D-A5: the error grammar a refused stream's request row carries - the envelope code, else the type. */
+    private String streamErrorType(Throwable failure, ChatCompletionRequest request) {
+        if (failure == null) {
+            return "stream_error";
+        }
+        dev.pointsman.gateway.exception.GatewayException typed =
+                failure instanceof dev.pointsman.gateway.exception.GatewayException ge
+                        ? ge : exceptionMapper.map("gateway", request.model(), failure);
+        return typed.getCode() != null ? typed.getCode() : typed.getErrorType();
+    }
+
     /** The correlation filter's receipt stamp, readable only on the request thread. */
     private static Long receiptStartMs() {
         var attrs = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
@@ -1240,8 +1251,12 @@ public class ChatCompletionsController {
                         router.stream(request, requestHeaders, routing, pipeline, directives, budgetGate).contextCapture(),
                         request.model());
 
+        // D-A5: the terminal error, read by doFinally (which receives only the signal type).
+        final java.util.concurrent.atomic.AtomicReference<Throwable> streamError =
+                new java.util.concurrent.atomic.AtomicReference<>();
         Disposable subscription = streamFlux
                 .doOnNext(accumulator::add)
+                .doOnError(streamError::set)
                 .doFinally(signalType -> {
                     try {
                     // Fires exactly once on ON_COMPLETE (clean), ON_ERROR (provider), or CANCEL. A client
@@ -1274,9 +1289,21 @@ public class ChatCompletionsController {
                     // outcome, and only the first is a refund. The charge is the PROMPT estimate:
                     // certainly transmitted, conservative in the tenant's favour, and the same
                     // number the budget gate below already charges, so the three ledgers agree.
-                    boolean unsettled = assembled == null
+                    // D-A5 (decided 2026-09-14): a stream that failed before any chunk reached the client and
+                    // whose every failed send the provider REFUSED (ERROR_RESPONSE dispatches only) generated
+                    // nothing - a failure row, the estimate refunded, like a sync failure. If ANY send was a
+                    // break or timeout (UNKNOWN), it may have generated: the prompt-estimate charge below stands,
+                    // and the row carries the status the client received.
+                    boolean providerRefused = assembled == null
+                            && signalType == reactor.core.publisher.SignalType.ON_ERROR
+                            && routing.servingDispatch() == null
+                            && routing.failedDispatchOutcome()
+                                    == dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.ERROR_RESPONSE;
+                    boolean unsettled = !providerRefused && assembled == null
                             && signalType != reactor.core.publisher.SignalType.ON_COMPLETE
                             && routing.didStartProviderStream();
+                    // The onError consumer ran before this and set the mapped status while still uncommitted.
+                    int clientStatus = servletResponse.getStatus();
                     long unsettledPrompt = unsettled ? admittedPrompt(request, routing) : 0L;
                     if (unsettled) {
                         String attemptedModel = routing.startedStreamModel() != null
@@ -1286,10 +1313,15 @@ public class ChatCompletionsController {
                         usageRecorder.recordUnsettled(bundle, attemptedModel, (int) unsettledPrompt,
                                 estimatedCost, System.currentTimeMillis() - receiptMs, streamTraceId,
                                 routing.servedProviderCredential(), routing.physicalAttemptId(),
-                                routing.requestIdentity());
+                                routing.requestIdentity(), clientStatus);
                         log.warn("[stream] settlement unavailable for a served request ({}): the "
                                 + "provider was generating and no usage arrived, so the prompt "
                                 + "estimate stands charged rather than refunded", signalType);
+                    } else if (providerRefused) {
+                        ruleCount.reconcile(0L, BigDecimal.ZERO);   // nothing was generated: refund the estimate
+                        usageRecorder.recordFailure(bundle, request.model(), clientStatus,
+                                streamErrorType(streamError.get(), request), System.currentTimeMillis() - receiptMs,
+                                streamTraceId, routing.requestIdentity());
                     } else {
                         // real or estimated usage on complete; partial on abort/error; zero when nothing streamed
                         ruleCount.reconcile(result == null ? 0L : result.totalTokens(),
@@ -1303,7 +1335,7 @@ public class ChatCompletionsController {
                     // truncated stream still charges — never free.
                     if (result != null) {
                         budgetGate.reconcileServing(result.promptTokens(), result.completionTokens(), result.cost());
-                    } else {
+                    } else if (!providerRefused) {   // D-A5: nothing served a refused stream, so nothing is charged
                         budgetGate.reconcileServing(admittedPrompt(request, routing),
                                 accumulator.estimatedCompletionTokens());
                     }
@@ -1321,8 +1353,33 @@ public class ChatCompletionsController {
                     // ceilings and the rate-limit-aware strategy's headroom correction both read
                     // this, so a half-blind tally made both wrong in the same direction.
                     recordOutboundForStream(routing, assembled, request, accumulator, unsettledPrompt);
-                    if (result == null && !unsettled && routing.didStartProviderStream())
-                        usageRecorder.markUnobservedAttempt(routing.physicalAttemptId());
+                    // V52: settle the send whose first chunk reached the client, with what was observed of it.
+                    dev.pointsman.gateway.tenancy.ProviderDispatch serving = routing.servingDispatch();
+                    if (serving != null) {
+                        if (result != null && result.provenance() != ExecutionResult.Provenance.UNKNOWN) {
+                            var observed = result.provenance() == ExecutionResult.Provenance.OBSERVED
+                                    ? dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.OBSERVED
+                                    : dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.ESTIMATED;
+                            usageRecorder.settleDispatch(serving.settled(observed, 200, null, result.promptTokens(),
+                                    result.completionTokens(), result.cost(), result.provenance().name(),
+                                    result.servedModel()));
+                        } else {
+                            usageRecorder.settleDispatch(serving.settled(
+                                    dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN, null,
+                                    streamError.get() == null ? null : streamError.get().getClass().getSimpleName(),
+                                    null, null, null, "UNKNOWN", null));
+                        }
+                    }
+                    if (result == null && !unsettled && !providerRefused && routing.didStartProviderStream()) {
+                        // A clean empty stream: still one row per request, so its journal intent settles.
+                        // Zero cost, provenance UNKNOWN - the provider completed and reported nothing.
+                        String startedModel = routing.startedStreamModel() != null
+                                ? routing.startedStreamModel() : request.model();
+                        usageRecorder.record(bundle, routing.requestIdentity(),
+                                ExecutionResult.upstream(startedModel, routing.servedProviderCredential(),
+                                        routing.physicalAttemptId(), null, BigDecimal.ZERO),
+                                200, null, streamTraceId, System.currentTimeMillis() - receiptMs);
+                    }
                     } finally {
                         if (slot != null) slot.release();
                     }

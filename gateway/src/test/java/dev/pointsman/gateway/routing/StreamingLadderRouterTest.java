@@ -144,4 +144,81 @@ class StreamingLadderRouterTest {
                 .extracting(RoutingOutcome::armId).containsExactly("openai:m-x");
         assertThat(capture.ladder().lastErrorLabel()).isEqualTo("transient");
     }
+
+    private dev.pointsman.gateway.tenancy.UsageJournal identifiedJournal() {
+        var journal = mock(dev.pointsman.gateway.tenancy.UsageJournal.class);
+        when(journal.enabled()).thenReturn(true);
+        router.setUsageJournal(journal);
+        capture.requestIdentity(new dev.pointsman.gateway.tenancy.RequestIdentity(java.util.UUID.randomUUID(), null));
+        return journal;
+    }
+
+    @Test
+    @DisplayName("V52: a pre-first-byte refusal settles its send ERROR_RESPONSE; the serving send is handed to the controller")
+    void aPreFirstByteRefusalSettlesItsSendAndTheServingSendIsRecorded() {
+        var journal = identifiedJournal();
+        when(openAi.stream(any())).thenReturn(Flux.error(
+                new dev.pointsman.gateway.exception.RateLimitException("openai", "m-x", null)));
+        when(anthropic.stream(any())).thenReturn(Flux.just(CHUNK));
+
+        StepVerifier.create(stream()).expectNext(CHUNK).verifyComplete();
+
+        var begun = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
+        verify(journal, org.mockito.Mockito.times(2)).beginDispatch(begun.capture());
+        assertThat(begun.getAllValues()).allMatch(dev.pointsman.gateway.tenancy.ProviderDispatch::isStreaming);
+        assertThat(begun.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getSequenceNo)
+                .containsExactly(1, 2);
+        var settled = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
+        verify(journal).settleDispatch(settled.capture());
+        assertThat(settled.getValue().getDispatchId()).isEqualTo(begun.getAllValues().get(0).getDispatchId());
+        assertThat(settled.getValue().getOutcome())
+                .isEqualTo(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.ERROR_RESPONSE);
+        assertThat(settled.getValue().getHttpStatus()).isEqualTo(429);
+        assertThat(capture.servingDispatch()).as("the controller settles the send that served")
+                .isNotNull()
+                .extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getDispatchId)
+                .isEqualTo(begun.getAllValues().get(1).getDispatchId());
+        assertThat(capture.physicalAttemptId()).isEqualTo(begun.getAllValues().get(1).getDispatchId());
+    }
+
+    @Test
+    @DisplayName("V52: a 502 the provider SENT is an error response; a BadGateway with no response behind it is UNKNOWN")
+    void aBadGatewayIsAnErrorResponseOnlyWhenTheProviderSentOne() {
+        var journal = identifiedJournal();
+        var sent = org.springframework.web.reactive.function.client.WebClientResponseException.create(
+                502, "Bad Gateway", null, null, null);
+        when(openAi.stream(any())).thenReturn(Flux.error(
+                new dev.pointsman.gateway.exception.BadGatewayException("openai", "m-x", sent)));
+        when(anthropic.stream(any())).thenReturn(Flux.error(
+                new dev.pointsman.gateway.exception.BadGatewayException("anthropic", "m-x",
+                        new IllegalStateException("Failed to json: nope"))));
+
+        StepVerifier.create(stream()).expectError().verify(Duration.ofSeconds(5));
+
+        var settled = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
+        verify(journal, org.mockito.Mockito.times(2)).settleDispatch(settled.capture());
+        assertThat(settled.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getOutcome)
+                .containsExactly(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.ERROR_RESPONSE,
+                        dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN);
+        assertThat(capture.failedDispatchOutcome()).as("D-A5 must not refund a send that may have generated")
+                .isEqualTo(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN);
+    }
+
+    @Test
+    @DisplayName("V52: a first-chunk stall is an UNKNOWN send - it may have generated, so it is never called refused")
+    void aStalledFirstChunkIsAnUnknownSend() {
+        var journal = identifiedJournal();
+        when(openAi.stream(any())).thenReturn(Flux.never());
+        when(anthropic.stream(any())).thenReturn(Flux.just(CHUNK));
+
+        StepVerifier.create(stream()).expectNext(CHUNK).expectComplete().verify(Duration.ofSeconds(5));
+
+        var settled = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
+        verify(journal).settleDispatch(settled.capture());
+        assertThat(settled.getValue().getOutcome())
+                .isEqualTo(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN);
+        assertThat(settled.getValue().getHttpStatus()).isNull();
+        assertThat(capture.failedDispatchOutcome())
+                .isEqualTo(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN);
+    }
 }

@@ -72,16 +72,6 @@ public class ModelRouter {
     @org.springframework.beans.factory.annotation.Autowired
     public void setUsageJournal(dev.pointsman.gateway.tenancy.UsageJournal journal) { usageJournal = journal; }
 
-    private void beginAccounting(PipelineContext pipeline, RouteCandidate candidate, RoutingOutcome.Capture capture) {
-        capture.physicalAttemptId(usageJournal != null && usageJournal.enabled()
-                ? usageJournal.begin(pipeline.identity(), candidate.model(), candidate.providerName(),
-                        capture.servedProviderCredential()) : java.util.UUID.randomUUID());
-    }
-
-    private void uncertainAccounting(RoutingOutcome.Capture capture) {
-        if (usageJournal != null && usageJournal.enabled()) usageJournal.uncertain(capture.physicalAttemptId());
-    }
-
     /** V52: the client request's own journal intent, once, before its first sync send (idempotent per request). */
     private void beginRequestAccounting(PipelineContext pipeline, RouteCandidate candidate, RoutingOutcome.Capture capture) {
         if (usageJournal == null || !usageJournal.enabled()) return;
@@ -92,7 +82,8 @@ public class ModelRouter {
     /** V52: mint one physical send. Its id becomes the capture's attempt id, so the send that finally serves is
      *  the one the request row names. Journaled as UNKNOWN before the send when durable accounting is on. */
     private dev.pointsman.gateway.tenancy.ProviderDispatch beginDispatch(PipelineContext pipeline, RouteCandidate candidate,
-                                                                         RoutingOutcome.Capture capture, int rung, int attempt) {
+                                                                         RoutingOutcome.Capture capture, int rung, int attempt,
+                                                                         boolean streaming) {
         java.util.UUID dispatchId = java.util.UUID.randomUUID();
         capture.physicalAttemptId(dispatchId);
         if (usageJournal == null || !usageJournal.enabled()) return null;
@@ -106,7 +97,7 @@ public class ModelRouter {
                 dispatchId, requestId, capture.nextDispatchSequence(), rung, attempt,
                 bundle == null ? null : bundle.orgId(), bundle == null ? null : bundle.appId(),
                 bundle == null ? null : bundle.userId(), bundle == null ? null : bundle.keyId(),
-                candidate.providerName(), candidate.model(), capture.servedProviderCredential(), false,
+                candidate.providerName(), candidate.model(), capture.servedProviderCredential(), streaming,
                 java.time.Instant.now(), null, dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN,
                 null, null, null, null, null, "UNKNOWN");
         usageJournal.beginDispatch(intent);
@@ -122,36 +113,44 @@ public class ModelRouter {
                 pipeline == null ? null : pipeline.snapshot(), response.model(), usage, fallbackTokenPrice);
         var outcome = usageReported ? dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.OBSERVED
                 : dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.ESTIMATED;
-        usageJournal.settleDispatch(new dev.pointsman.gateway.tenancy.ProviderDispatch(
-                intent.getDispatchId(), intent.getRequestId(), intent.getSequenceNo(), intent.getRungNo(), intent.getTryNo(),
-                intent.getOrgId(), intent.getAppId(), intent.getUserId(), intent.getApiKeyId(),
-                intent.getProvider(), response.model() != null ? response.model() : intent.getModel(),
-                intent.getProviderCredentialId(), false, intent.getDispatchedAt(), java.time.Instant.now(), outcome,
-                200, null, usage == null ? null : usage.promptTokens(), usage == null ? null : usage.completionTokens(),
-                cost, outcome.name()));
+        usageJournal.settleDispatch(intent.settled(outcome, 200, null,
+                usage == null ? null : usage.promptTokens(), usage == null ? null : usage.completionTokens(),
+                cost, outcome.name(), response.model()));
+    }
+
+    private static boolean carriesProviderResponse(Throwable failure) {
+        for (Throwable t = failure; t != null; t = t.getCause()) {
+            if (t instanceof org.springframework.web.client.RestClientResponseException
+                    || t instanceof org.springframework.web.reactive.function.client.WebClientResponseException) {
+                return true;
+            }
+            if (t.getCause() == t) break;
+        }
+        return false;
     }
 
     /** V52: a failed send. No answer observed (a timeout, an I/O failure, an unmapped escape) is UNKNOWN, may have
      *  been billed and is counted as exposure (decision A: never charged to budgets); an error the provider
      *  answered is ERROR_RESPONSE with its mapped status. Unknown usage stays null, never zero. */
     private void settleFailedDispatch(dev.pointsman.gateway.tenancy.ProviderDispatch intent, RuntimeException failure,
-                                      RouteCandidate candidate) {
+                                      RouteCandidate candidate, RoutingOutcome.Capture capture) {
         ProviderCallOutcome classified = ProviderCallOutcome.classify(failure, candidate.providerName(), candidate.model());
         boolean unknown = classified instanceof ProviderCallOutcome.Transient
-                || (classified instanceof ProviderCallOutcome.UpstreamServerError(var cause, boolean unmapped) && unmapped);
+                || (classified instanceof ProviderCallOutcome.UpstreamServerError(var cause, boolean unmapped) && unmapped)
+                // The mapper's keyword pass ENDS in a BadGatewayException for text of unknown origin - a body
+                // that failed to decode after a 200 lands there. Only a response the provider actually sent
+                // (a status exception in the chain) makes a 5xx an error answer; anything else may have generated.
+                || (failure instanceof dev.pointsman.gateway.exception.BadGatewayException && !carriesProviderResponse(failure));
         if (unknown) {
             meters.counter("gateway.usage.dispatch.unknown", "provider", candidate.providerName()).increment();
         }
-        if (intent == null) return;
         var outcome = unknown ? dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN
                 : dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.ERROR_RESPONSE;
+        if (capture != null) capture.recordFailedDispatch(outcome);   // D-A5 reads it, journal or not
+        if (intent == null) return;
         Integer status = !unknown && failure instanceof GatewayException ge ? ge.getHttpStatus() : null;
-        usageJournal.settleDispatch(new dev.pointsman.gateway.tenancy.ProviderDispatch(
-                intent.getDispatchId(), intent.getRequestId(), intent.getSequenceNo(), intent.getRungNo(), intent.getTryNo(),
-                intent.getOrgId(), intent.getAppId(), intent.getUserId(), intent.getApiKeyId(),
-                intent.getProvider(), intent.getModel(), intent.getProviderCredentialId(), false,
-                intent.getDispatchedAt(), java.time.Instant.now(), outcome, status, failure.getClass().getSimpleName(),
-                null, null, null, "UNKNOWN"));
+        usageJournal.settleDispatch(intent.settled(outcome, status, failure.getClass().getSimpleName(),
+                null, null, null, "UNKNOWN", null));
     }
 
     private static final Logger log = LoggerFactory.getLogger(ModelRouter.class);
@@ -807,8 +806,12 @@ public class ModelRouter {
         AtomicLong startNanos = new AtomicLong();
         RouteCandidate attempt = candidate;
         var dispatchStarted = new java.util.concurrent.atomic.AtomicBoolean();
+        var attemptDispatch = new java.util.concurrent.atomic.AtomicReference<dev.pointsman.gateway.tenancy.ProviderDispatch>();
         return Flux.defer(() -> {
-                    beginAccounting(pipeline, attempt, outcome);
+                    // V52: the breaker operator below acquires permission BEFORE it subscribes here, so an open
+                    // breaker never mints a dispatch. Streams have no Retry: one send per subscription.
+                    beginRequestAccounting(pipeline, attempt, outcome);
+                    attemptDispatch.set(beginDispatch(pipeline, attempt, outcome, ladder.attempts(), 1, true));
                     dispatchStarted.set(true);
                     return provider.stream(effectiveRequest(request, attempt, pipeline));
                 })
@@ -849,6 +852,7 @@ public class ModelRouter {
                         // unidentifiable request) is a no-op inside pin().
                         sessionAffinity.pin(outcome.conversationKey(), attempt.providerName());
                         budgetAttempt.markServingDeferred();
+                        outcome.servingDispatch(attemptDispatch.get());   // V52: the controller settles it at completion
                     }
                 })
                 .doFinally(signal -> {
@@ -867,6 +871,10 @@ public class ModelRouter {
                         return Flux.error(ex);
                     }
                     budgetAttempt.release();   // pre-first-byte failure of THIS attempt → refund estimate
+                    if (dispatchStarted.get()) {   // a breaker refusal never dispatched: not a send, not exposure
+                        settleFailedDispatch(attemptDispatch.get(),
+                                ex instanceof RuntimeException runtime ? runtime : new RuntimeException(ex), attempt, outcome);
+                    }
                     ProviderCallOutcome oc = ProviderCallOutcome.classify(
                             ex, attempt.providerName(), attempt.model());
                     log.warn("[ladder/stream] attempt {} ({}) failed pre-first-byte [{}]: {}",
@@ -899,7 +907,7 @@ public class ModelRouter {
                 "pointsman.fallback.from", failed.id(),
                 "pointsman.fallback.to", hop.get().id(),
                 "pointsman.outcome", oc.label());
-        uncertainAccounting(outcome);
+        // V52: no per-rung request row for a failed stream attempt; its send was settled as a dispatch (decision B).
         return Flux.defer(() -> streamAttempt(request, hop.get(), decided, outcome, pipeline,
                 dirs, ladder, firstChunkEmitted, failure, budgetGate));
     }
@@ -1366,13 +1374,13 @@ public class ModelRouter {
 
         Supplier<ChatCompletionResponse> send = () -> {
             dev.pointsman.gateway.tenancy.ProviderDispatch dispatch =
-                    beginDispatch(pipeline, candidate, capture, rung, tries.incrementAndGet());
+                    beginDispatch(pipeline, candidate, capture, rung, tries.incrementAndGet(), false);
             try {
                 ChatCompletionResponse response = provider.complete(req);
                 serving.set(dispatch);
                 return response;
             } catch (RuntimeException failure) {
-                settleFailedDispatch(dispatch, failure, candidate);
+                settleFailedDispatch(dispatch, failure, candidate, capture);
                 throw failure;
             }
         };

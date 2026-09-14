@@ -487,10 +487,11 @@ class ModelRouterTest {
     void unavailableJournalDoesNotMarkAStreamAsDispatched() {
         var journal = org.mockito.Mockito.mock(dev.pointsman.gateway.tenancy.UsageJournal.class);
         when(journal.enabled()).thenReturn(true);
-        when(journal.begin(any(), any(), any(), any())).thenThrow(
-                new dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException(new java.io.IOException("full")));
+        org.mockito.Mockito.doThrow(
+                new dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException(new java.io.IOException("full")))
+                .when(journal).beginDispatch(any());
         router.setUsageJournal(journal);
-        var capture = new RoutingOutcome.Capture();
+        var capture = identifiedCapture();
         reactor.test.StepVerifier.create(router.stream(request("gpt-4o-mini"), Map.of(), capture, pipeline("gpt-4o-mini")))
                 .expectError(dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException.class)
                 .verify(java.time.Duration.ofSeconds(5));
@@ -505,14 +506,14 @@ class ModelRouterTest {
     void providerIoThreadsNeverRunFallbackJournalOrDownstreamSettlement() throws Exception {
         var journal = org.mockito.Mockito.mock(dev.pointsman.gateway.tenancy.UsageJournal.class);
         when(journal.enabled()).thenReturn(true);
-        when(journal.begin(any(), any(), any(), any())).thenAnswer(call -> {
-            assertThat(reactor.core.scheduler.Schedulers.isInNonBlockingThread()).isFalse();
-            return java.util.UUID.randomUUID();
-        });
         org.mockito.Mockito.doAnswer(call -> {
             assertThat(reactor.core.scheduler.Schedulers.isInNonBlockingThread()).isFalse();
             return null;
-        }).when(journal).uncertain(any());
+        }).when(journal).beginDispatch(any());
+        org.mockito.Mockito.doAnswer(call -> {
+            assertThat(reactor.core.scheduler.Schedulers.isInNonBlockingThread()).isFalse();
+            return null;
+        }).when(journal).settleDispatch(any());
         router.setUsageJournal(journal);
         when(openAiProvider.stream(any())).thenReturn(reactor.core.publisher.Flux
                 .<dev.pointsman.gateway.api.dto.ChatChunk>error(new RateLimitException("openai", "gpt-4o-mini", null))
@@ -523,12 +524,13 @@ class ModelRouterTest {
                 .subscribeOn(reactor.core.scheduler.Schedulers.parallel()));
         var settlementThread = new java.util.concurrent.CompletableFuture<Boolean>();
         reactor.test.StepVerifier.create(router.stream(request("gpt-4o-mini"), Map.of(),
-                        new RoutingOutcome.Capture(), pipeline("gpt-4o-mini"))
+                        identifiedCapture(), pipeline("gpt-4o-mini"))
                 .doOnNext(value -> assertThat(reactor.core.scheduler.Schedulers.isInNonBlockingThread()).isFalse())
                 .doFinally(signal -> settlementThread.complete(reactor.core.scheduler.Schedulers.isInNonBlockingThread())))
                 .expectNext(chunk).expectComplete().verify(java.time.Duration.ofSeconds(5));
         assertThat(settlementThread.get(5, java.util.concurrent.TimeUnit.SECONDS)).isFalse();
-        verify(journal, org.mockito.Mockito.times(2)).begin(any(), any(), any(), any());
+        verify(journal, org.mockito.Mockito.times(2)).beginDispatch(any());
+        verify(journal, org.mockito.Mockito.times(1)).settleDispatch(any());   // the refused send; the serving one settles at the controller
     }
 
     private static dev.pointsman.gateway.tenancy.UsageJournal journalMock() {

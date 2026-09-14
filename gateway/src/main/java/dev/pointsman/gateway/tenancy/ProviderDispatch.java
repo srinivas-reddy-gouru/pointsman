@@ -144,6 +144,15 @@ public class ProviderDispatch {
         this.usageProvenance = usageProvenance;
     }
 
+    /** The same send with its outcome observed: the only way a settled record is built from an intent. */
+    public ProviderDispatch settled(Outcome observed, Integer status, String errorClassName,
+                                    Integer prompt, Integer completion, BigDecimal cost,
+                                    String provenance, String servedModel) {
+        return new ProviderDispatch(dispatchId, requestId, sequenceNo, rungNo, tryNo, orgId, appId, userId, apiKeyId,
+                provider, servedModel != null ? servedModel : model, providerCredentialId, streaming, dispatchedAt,
+                Instant.now(), observed, status, errorClassName, prompt, completion, cost, provenance);
+    }
+
     public Long getId() { return id; }
     public UUID getDispatchId() { return dispatchId; }
     public UUID getRequestId() { return requestId; }

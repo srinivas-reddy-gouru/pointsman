@@ -209,6 +209,24 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
                 new java.util.concurrent.atomic.AtomicInteger();
         public int nextDispatchSequence() { return dispatchSequence.incrementAndGet(); }
 
+        /** V52: the dispatch whose first chunk reached the client (streams); null until then. */
+        private volatile dev.pointsman.gateway.tenancy.ProviderDispatch servingDispatch;
+        public void servingDispatch(dev.pointsman.gateway.tenancy.ProviderDispatch dispatch) { servingDispatch = dispatch; }
+        public dev.pointsman.gateway.tenancy.ProviderDispatch servingDispatch() { return servingDispatch; }
+
+        /** V52: what this request's FAILED sends were, for D-A5. Null when none failed; UNKNOWN once ANY failed send
+         *  was unknown (sticky - a later refusal on another rung cannot prove the earlier send generated nothing);
+         *  otherwise ERROR_RESPONSE. */
+        private volatile dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome failedDispatchOutcome;
+        public synchronized void recordFailedDispatch(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome outcome) {
+            if (failedDispatchOutcome != dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN) {
+                failedDispatchOutcome = outcome;
+            }
+        }
+        public dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome failedDispatchOutcome() {
+            return failedDispatchOutcome;
+        }
+
         private volatile dev.pointsman.gateway.registry.RegistrySnapshot pricingSnapshot;
         public void pricingSnapshot(dev.pointsman.gateway.registry.RegistrySnapshot snapshot) { pricingSnapshot = snapshot; }
         public dev.pointsman.gateway.registry.RegistrySnapshot pricingSnapshot() { return pricingSnapshot; }

@@ -536,6 +536,48 @@ class SseAbortConcurrencyReleaseTest {
                 .isEqualTo(rowsBefore);
     }
 
+    /**
+     * D-A5 (decided 2026-09-14): the provider REFUSED before any chunk - an error response, nothing generated.
+     * Unlike the break above (an unknown send, charged), this is a failure row with the client's status and
+     * no charge, like a sync failure. A provider 400 is a non-advancing caller error, so exactly one send
+     * is made and it is an ERROR_RESPONSE whatever other providers the ladder knows.
+     */
+    @Test
+    void aStreamTheProviderRefusedBeforeAnyChunkIsARefundedFailureRow() throws Exception {
+        openAiMock.resetAll();
+        openAiMock.stubFor(post(urlPathEqualTo("/v1/chat/completions")).willReturn(
+                aResponse().withStatus(400).withHeader("Content-Type", "application/json")
+                        .withBody("{\"error\":{\"message\":\"invalid request\",\"type\":\"invalid_request_error\"}}")));
+        long unsettledBefore = unsettledRows();
+        java.util.Set<Long> idsBefore = usageEventsRepo.findAll().stream()
+                .map(dev.pointsman.gateway.tenancy.UsageEvent::getId)
+                .collect(java.util.stream.Collectors.toSet());
+
+        String body = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\","
+                + "\"content\":\"a request the provider refuses\"}],\"stream\":true}";
+        try (Socket socket = openStream(body)) {
+            readToEnd(socket.getInputStream());
+        }
+
+        dev.pointsman.gateway.tenancy.UsageEvent row = null;
+        long deadline = System.currentTimeMillis() + 8_000;
+        while (row == null && System.currentTimeMillis() < deadline) {
+            row = usageEventsRepo.findAll().stream().filter(e -> !idsBefore.contains(e.getId()))
+                    .findFirst().orElse(null);
+            if (row == null) {
+                Thread.sleep(100);
+            }
+        }
+        assertThat(row).as("a refused stream is still one request row").isNotNull();
+        assertThat(unsettledRows()).as("a refused request is not a settlement_unavailable charge")
+                .isEqualTo(unsettledBefore);
+        assertThat(row.getStatus()).as("the row carries the status the client received").isEqualTo(400);
+        assertThat(row.getTotalTokens()).isZero();
+        assertThat(row.getCostUsd()).isEqualByComparingTo("0");
+        assertThat(row.getErrorType()).isNotEqualTo(dev.pointsman.gateway.tenancy.UsageRecorder.SETTLEMENT_UNAVAILABLE);
+        assertThat(row.getUsageProvenance()).isEqualTo("UNKNOWN");
+    }
+
     private long unsettledRows() {
         return usageEventsRepo.findAll().stream()
                 .filter(e -> dev.pointsman.gateway.tenancy.UsageRecorder.SETTLEMENT_UNAVAILABLE

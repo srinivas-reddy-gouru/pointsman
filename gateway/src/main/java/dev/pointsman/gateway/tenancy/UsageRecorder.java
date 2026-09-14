@@ -39,8 +39,9 @@ public class UsageRecorder {
         this.asyncWriter = asyncWriter;
     }
 
-    public void markUnobservedAttempt(java.util.UUID attemptId) {
-        if (journal != null && journal.enabled()) journal.uncertain(attemptId);
+    /** V52: a settled provider send. Durable only with the journal: without it dispatch records are not kept. */
+    public void settleDispatch(ProviderDispatch settled) {
+        if (settled != null && journal != null && journal.enabled()) journal.settleDispatch(settled);
     }
 
     private void persist(UsageEvent event) {
@@ -212,6 +213,16 @@ public class UsageRecorder {
                                 BigDecimal cost, Long latencyMs, String traceId,
                                 java.util.UUID providerCredentialId, java.util.UUID attemptId,
                                 RequestIdentity identity) {
+        recordUnsettled(bundle, model, promptTokens, cost, latencyMs, traceId, providerCredentialId, attemptId,
+                identity, 200);
+    }
+
+    /** D-A5: the same write with the status the CLIENT received (a stream that broke before any chunk may have
+     *  answered the client with an error status; the row must not claim 200). */
+    public void recordUnsettled(IdentityBundle bundle, String model, int promptTokens,
+                                BigDecimal cost, Long latencyMs, String traceId,
+                                java.util.UUID providerCredentialId, java.util.UUID attemptId,
+                                RequestIdentity identity, int clientStatus) {
         if (bundle == null) {
             return;
         }
@@ -220,7 +231,7 @@ public class UsageRecorder {
                     bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
                     model, model == null ? null : providerName(model),
                     promptTokens, 0, promptTokens, cost, false, traceId,
-                    200, SETTLEMENT_UNAVAILABLE, latencyMs, providerCredentialId,
+                    clientStatus, SETTLEMENT_UNAVAILABLE, latencyMs, providerCredentialId,
                     "UPSTREAM", attemptId, "ESTIMATED"), identity));   // V48: an estimate, and labelled as one
         } catch (UsageJournal.JournalUnavailableException e) {
             throw e;
