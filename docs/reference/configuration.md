@@ -576,6 +576,10 @@ Delay after each journal replay pass and before its first pass, milliseconds.
 
 - `POINTSMAN_USAGE_JOURNAL_REPLAY_INTERVAL_MS` - defaults to `1000`.
 
+Send each physical provider request's dispatch id upstream as X-Pointsman-Dispatch-Id (a random UUID with no tenant information), so provider-side logs join to provider_dispatches. false sends no header.
+
+- `POINTSMAN_USAGE_DISPATCH_HEADER_ENABLED` - defaults to `true`.
+
 Maximum conversation summaries held per instance; eviction only causes recomputation.
 
 - `POINTSMAN_CACHE_CONTEXT_MEMO_MAX_SIZE` - defaults to `1000`.

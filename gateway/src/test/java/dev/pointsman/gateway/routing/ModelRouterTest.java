@@ -533,6 +533,64 @@ class ModelRouterTest {
         verify(journal, org.mockito.Mockito.times(1)).settleDispatch(any());   // the refused send; the serving one settles at the controller
     }
 
+    // ── Phase B, slice B1: each physical send carries its own dispatch id to the provider ──
+
+    @Test
+    void eachSyncTryCarriesItsOwnDispatchIdToTheProvider() {
+        var journal = journalMock();
+        var retrying = routerWith(CircuitBreakerRegistry.ofDefaults(),
+                RetryRegistry.of(RetryConfig.custom().maxAttempts(2).waitDuration(java.time.Duration.ofMillis(1)).build()));
+        retrying.setUsageJournal(journal);
+        var req = request("gpt-4o-mini");
+        List<String> carried = new java.util.concurrent.CopyOnWriteArrayList<>();
+        when(openAiProvider.complete(req)).thenAnswer(call -> {
+            carried.add(dev.pointsman.gateway.proxy.DispatchHeader.currentSyncId());
+            if (carried.size() == 1) {
+                throw new dev.pointsman.gateway.exception.ProviderTimeoutException("openai", "gpt-4o-mini", null);
+            }
+            return dummyResponse("gpt-4o-mini");
+        });
+
+        retrying.complete(req, Map.of(), identifiedCapture(), pipeline("gpt-4o-mini"));
+
+        var begun = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
+        verify(journal, org.mockito.Mockito.times(2)).beginDispatch(begun.capture());
+        assertThat(carried).as("each try carries the id of the dispatch row that records it")
+                .containsExactly(begun.getAllValues().get(0).getDispatchId().toString(),
+                        begun.getAllValues().get(1).getDispatchId().toString());
+        assertThat(dev.pointsman.gateway.proxy.DispatchHeader.currentSyncId())
+                .as("nothing on this thread inherits it after the send").isNull();
+    }
+
+    @Test
+    void aStreamCarriesItsDispatchIdOnTheProviderFluxAndTheSettingOffCarriesNothing() {
+        var journal = journalMock();
+        router.setUsageJournal(journal);
+        var chunk = new dev.pointsman.gateway.api.dto.ChatChunk("c", "chat.completion.chunk", 1L, "gpt-4o-mini", List.of());
+        List<String> carried = new java.util.concurrent.CopyOnWriteArrayList<>();
+        when(openAiProvider.stream(any())).thenAnswer(call -> reactor.core.publisher.Flux.deferContextual(ctx -> {
+            carried.add(ctx.getOrDefault(dev.pointsman.gateway.proxy.DispatchHeader.CONTEXT_KEY, "<absent>"));
+            return reactor.core.publisher.Flux.just(chunk);
+        }));
+
+        var capture = identifiedCapture();
+        reactor.test.StepVerifier.create(router.stream(request("gpt-4o-mini"), Map.of(), capture, pipeline("gpt-4o-mini")))
+                .expectNext(chunk).verifyComplete();
+        router.setDispatchHeaderEnabled(false);
+        reactor.test.StepVerifier.create(router.stream(request("gpt-4o-mini"), Map.of(), identifiedCapture(), pipeline("gpt-4o-mini")))
+                .expectNext(chunk).verifyComplete();
+        when(openAiProvider.complete(any())).thenAnswer(call -> {
+            carried.add(String.valueOf(dev.pointsman.gateway.proxy.DispatchHeader.currentSyncId()));
+            return dummyResponse("gpt-4o-mini");
+        });
+        router.complete(request("gpt-4o-mini"), Map.of(), identifiedCapture(), pipeline("gpt-4o-mini"));
+
+        var begun = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
+        verify(journal, org.mockito.Mockito.atLeast(1)).beginDispatch(begun.capture());
+        assertThat(carried).as("on: the stream carries its dispatch id; off: neither path carries anything")
+                .containsExactly(begun.getAllValues().get(0).getDispatchId().toString(), "<absent>", "null");
+    }
+
     // ── Review of e8a52182: every started stream dispatch has a terminal path, with zero chunks too ──
 
     @org.junit.jupiter.api.io.TempDir java.nio.file.Path journalDirectory;

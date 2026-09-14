@@ -228,6 +228,20 @@ public class ModelRouter {
     /** REQ-S9-05: first-chunk stall deadline; a stream that never starts is a Transient. */
     @org.springframework.beans.factory.annotation.Value("${pointsman.fallback.stream-first-chunk-timeout-ms:10000}")
     private long streamFirstChunkTimeoutMs = 10_000;
+    /** Phase B (decision C): every physical send carries its dispatch id upstream as
+     *  {@code X-Pointsman-Dispatch-Id}. On by default; off sends no header on any path. */
+    @org.springframework.beans.factory.annotation.Value("${pointsman.usage.dispatch-header.enabled:true}")
+    private boolean dispatchHeaderEnabled = true;
+
+    /** Test seam and runtime switch for {@link #dispatchHeaderEnabled}. */
+    public void setDispatchHeaderEnabled(boolean enabled) {
+        this.dispatchHeaderEnabled = enabled;
+    }
+
+    /** The id a send carries upstream: the send's own dispatch id, or none with the setting off. */
+    private java.util.UUID wireDispatchId(RoutingOutcome.Capture capture) {
+        return dispatchHeaderEnabled ? capture.physicalAttemptId() : null;
+    }
 
     /** Row-backed providers (registry Phase 2); optional so the ctor (and its many tests) is untouched. */
     private volatile DynamicProviderSource dynamicProviders;
@@ -829,7 +843,9 @@ public class ModelRouter {
                     beginRequestAccounting(pipeline, attempt, outcome);
                     attemptDispatch.set(beginDispatch(pipeline, attempt, outcome, ladder.attempts(), 1, true));
                     dispatchStarted.set(true);
-                    return provider.stream(effectiveRequest(request, attempt, pipeline));
+                    // Phase B: written on the provider's own Flux, so only this send's exchange carries it.
+                    return dev.pointsman.gateway.proxy.DispatchHeader.withStream(wireDispatchId(outcome),
+                            provider.stream(effectiveRequest(request, attempt, pipeline)));
                 })
                 .transform(CircuitBreakerOperator.of(cb))
                 // First-chunk stall (REQ-S9-05): a deadline on the FIRST element only — later
@@ -1418,7 +1434,9 @@ public class ModelRouter {
             dev.pointsman.gateway.tenancy.ProviderDispatch dispatch =
                     beginDispatch(pipeline, candidate, capture, rung, tries.incrementAndGet(), false);
             try {
-                ChatCompletionResponse response = provider.complete(req);
+                // Phase B: this try's own dispatch id rides the wire (beginDispatch just minted it on the capture).
+                ChatCompletionResponse response =
+                        dev.pointsman.gateway.proxy.DispatchHeader.withSync(wireDispatchId(capture), () -> provider.complete(req));
                 serving.set(dispatch);
                 return response;
             } catch (RuntimeException failure) {
