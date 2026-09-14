@@ -75,4 +75,12 @@ class ConfigReferenceTest {
         // and the gateway's file no longer carries the learner's keys at all
         assertThat(ConfigReferenceGenerator.generate(ENV)).doesNotContain("- `BANDIT_DECAY_GAMMA`");
     }
+
+    @Test
+    @DisplayName("the generated document has one final newline, not a whitespace-only final line")
+    void generatedPageEndsWithOneNewline() throws Exception {
+        String page = ConfigReferenceGenerator.generate(ENV, LEARNER_ENV);
+        assertThat(page).endsWith("- `BANDIT_PENDING_SWEEP_INTERVAL_SECS` - defaults to `60.0`.\n")
+                .doesNotEndWith("\n\n");
+    }
 }

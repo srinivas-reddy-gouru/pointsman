@@ -71,10 +71,10 @@ First-boot admin. Seeds ONLY into an empty admin table; blank seeds no admin and
 - `POSTGRES_DB` - defaults to `pointsman`.
 - `POSTGRES_USER` - defaults to `pointsman`.
 - `POSTGRES_PASSWORD` - defaults to `pointsman`.
-- `POINTSMAN_DATABASE_CONNECTION_TIMEOUT_MS` - defaults to `2000`. This bounds a request-path
-  PostgreSQL connection acquisition. On an uncached virtual-key lookup during a database outage,
-  the gateway returns retryable 503 after this period instead of silently inheriting Hikari's
-  30-second default. Set it below the caller timeout and above normal connection jitter.
+
+Maximum time the request path waits to obtain a PostgreSQL connection. On a cold key-cache miss, a database outage becomes a retryable 503 after this budget rather than Hikari's hidden 30-second default. Keep it below the client timeout and above ordinary connection jitter.
+
+- `POINTSMAN_DATABASE_CONNECTION_TIMEOUT_MS` - defaults to `2000`.
 
 Two Redis connections by design - the cache and the rate-limit counters, splittable to two hosts for memory isolation. Both point at one instance in this stack.
 

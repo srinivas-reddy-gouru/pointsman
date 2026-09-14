@@ -44,7 +44,7 @@ public final class ConfigReferenceGenerator {
     public static String generate(Path envExample) throws IOException {
         StringBuilder out = new StringBuilder(header());
         appendBody(out, envExample);
-        return out.toString();
+        return withSingleFinalNewline(out);
     }
 
     /**
@@ -57,7 +57,7 @@ public final class ConfigReferenceGenerator {
         appendBody(out, envExample);
         out.append(learnerHeader());
         appendBody(out, learnerEnvExample);
-        return out.toString();
+        return withSingleFinalNewline(out);
     }
 
     private static void appendBody(StringBuilder out, Path file) throws IOException {
@@ -186,6 +186,15 @@ public final class ConfigReferenceGenerator {
             out.append('\n');
         }
         blocks.clear();
+    }
+
+    /** Markdown files end with one newline; the final rendered block already supplies it. */
+    private static String withSingleFinalNewline(StringBuilder out) {
+        int end = out.length();
+        if (end >= 2 && out.charAt(end - 1) == '\n' && out.charAt(end - 2) == '\n') {
+            out.setLength(end - 1);
+        }
+        return out.toString();
     }
 
     private static String header() {
