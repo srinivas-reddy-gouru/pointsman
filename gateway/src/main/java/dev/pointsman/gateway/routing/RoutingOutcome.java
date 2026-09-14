@@ -204,6 +204,11 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
         }
         public dev.pointsman.gateway.tenancy.RequestIdentity requestIdentity() { return requestIdentity; }
 
+        /** V52: numbers every physical send of this request 1..n, across retries AND fallback hops. */
+        private final java.util.concurrent.atomic.AtomicInteger dispatchSequence =
+                new java.util.concurrent.atomic.AtomicInteger();
+        public int nextDispatchSequence() { return dispatchSequence.incrementAndGet(); }
+
         private volatile dev.pointsman.gateway.registry.RegistrySnapshot pricingSnapshot;
         public void pricingSnapshot(dev.pointsman.gateway.registry.RegistrySnapshot snapshot) { pricingSnapshot = snapshot; }
         public dev.pointsman.gateway.registry.RegistrySnapshot pricingSnapshot() { return pricingSnapshot; }

@@ -82,6 +82,78 @@ public class ModelRouter {
         if (usageJournal != null && usageJournal.enabled()) usageJournal.uncertain(capture.physicalAttemptId());
     }
 
+    /** V52: the client request's own journal intent, once, before its first sync send (idempotent per request). */
+    private void beginRequestAccounting(PipelineContext pipeline, RouteCandidate candidate, RoutingOutcome.Capture capture) {
+        if (usageJournal == null || !usageJournal.enabled()) return;
+        usageJournal.beginRequest(pipeline == null ? null : pipeline.identity(), capture.requestIdentity(),
+                candidate.model(), candidate.providerName());
+    }
+
+    /** V52: mint one physical send. Its id becomes the capture's attempt id, so the send that finally serves is
+     *  the one the request row names. Journaled as UNKNOWN before the send when durable accounting is on. */
+    private dev.pointsman.gateway.tenancy.ProviderDispatch beginDispatch(PipelineContext pipeline, RouteCandidate candidate,
+                                                                         RoutingOutcome.Capture capture, int rung, int attempt) {
+        java.util.UUID dispatchId = java.util.UUID.randomUUID();
+        capture.physicalAttemptId(dispatchId);
+        if (usageJournal == null || !usageJournal.enabled()) return null;
+        java.util.UUID requestId = capture.requestIdentity().requestId();
+        if (requestId == null) {
+            meters.counter("gateway.usage.dispatch.unidentified").increment();
+            return null;
+        }
+        dev.pointsman.gateway.identity.IdentityBundle bundle = pipeline == null ? null : pipeline.identity();
+        dev.pointsman.gateway.tenancy.ProviderDispatch intent = new dev.pointsman.gateway.tenancy.ProviderDispatch(
+                dispatchId, requestId, capture.nextDispatchSequence(), rung, attempt,
+                bundle == null ? null : bundle.orgId(), bundle == null ? null : bundle.appId(),
+                bundle == null ? null : bundle.userId(), bundle == null ? null : bundle.keyId(),
+                candidate.providerName(), candidate.model(), capture.servedProviderCredential(), false,
+                java.time.Instant.now(), null, dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN,
+                null, null, null, null, null, "UNKNOWN");
+        usageJournal.beginDispatch(intent);
+        return intent;
+    }
+
+    /** V52: the serving send, settled with the same usage and cost the budget reconcile charges. */
+    private void settleServingDispatch(dev.pointsman.gateway.tenancy.ProviderDispatch intent, ChatCompletionResponse response,
+                                       PipelineContext pipeline, boolean usageReported) {
+        if (intent == null) return;
+        dev.pointsman.gateway.api.dto.Usage usage = response.usage();
+        java.math.BigDecimal cost = usage == null ? null : dev.pointsman.gateway.tenancy.UsageCosts.cost(
+                pipeline == null ? null : pipeline.snapshot(), response.model(), usage, fallbackTokenPrice);
+        var outcome = usageReported ? dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.OBSERVED
+                : dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.ESTIMATED;
+        usageJournal.settleDispatch(new dev.pointsman.gateway.tenancy.ProviderDispatch(
+                intent.getDispatchId(), intent.getRequestId(), intent.getSequenceNo(), intent.getRungNo(), intent.getTryNo(),
+                intent.getOrgId(), intent.getAppId(), intent.getUserId(), intent.getApiKeyId(),
+                intent.getProvider(), response.model() != null ? response.model() : intent.getModel(),
+                intent.getProviderCredentialId(), false, intent.getDispatchedAt(), java.time.Instant.now(), outcome,
+                200, null, usage == null ? null : usage.promptTokens(), usage == null ? null : usage.completionTokens(),
+                cost, outcome.name()));
+    }
+
+    /** V52: a failed send. No answer observed (a timeout, an I/O failure, an unmapped escape) is UNKNOWN, may have
+     *  been billed and is counted as exposure (decision A: never charged to budgets); an error the provider
+     *  answered is ERROR_RESPONSE with its mapped status. Unknown usage stays null, never zero. */
+    private void settleFailedDispatch(dev.pointsman.gateway.tenancy.ProviderDispatch intent, RuntimeException failure,
+                                      RouteCandidate candidate) {
+        ProviderCallOutcome classified = ProviderCallOutcome.classify(failure, candidate.providerName(), candidate.model());
+        boolean unknown = classified instanceof ProviderCallOutcome.Transient
+                || (classified instanceof ProviderCallOutcome.UpstreamServerError(var cause, boolean unmapped) && unmapped);
+        if (unknown) {
+            meters.counter("gateway.usage.dispatch.unknown", "provider", candidate.providerName()).increment();
+        }
+        if (intent == null) return;
+        var outcome = unknown ? dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN
+                : dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.ERROR_RESPONSE;
+        Integer status = !unknown && failure instanceof GatewayException ge ? ge.getHttpStatus() : null;
+        usageJournal.settleDispatch(new dev.pointsman.gateway.tenancy.ProviderDispatch(
+                intent.getDispatchId(), intent.getRequestId(), intent.getSequenceNo(), intent.getRungNo(), intent.getTryNo(),
+                intent.getOrgId(), intent.getAppId(), intent.getUserId(), intent.getApiKeyId(),
+                intent.getProvider(), intent.getModel(), intent.getProviderCredentialId(), false,
+                intent.getDispatchedAt(), java.time.Instant.now(), outcome, status, failure.getClass().getSimpleName(),
+                null, null, null, "UNKNOWN"));
+    }
+
     private static final Logger log = LoggerFactory.getLogger(ModelRouter.class);
 
     /** MDC key carrying the resolver's inferred provider family — a soft preference within a tier. */
@@ -397,13 +469,18 @@ public class ModelRouter {
                 boolean success = false;
                 try {
                     gateTwo(candidate, pipeline);   // inv. 8 — per ATTEMPT (REQ-S9-06)
-                    beginAccounting(pipeline, candidate, outcome);
-                    ChatCompletionResponse response = resilientComplete(provider, effective);
+                    beginRequestAccounting(pipeline, candidate, outcome);
+                    java.util.concurrent.atomic.AtomicReference<dev.pointsman.gateway.tenancy.ProviderDispatch> servingDispatch =
+                            new java.util.concurrent.atomic.AtomicReference<>();
+                    ChatCompletionResponse response = resilientComplete(provider, effective, pipeline, candidate,
+                            outcome, ladder.attempts(), servingDispatch);
+                    boolean usageReported = response.usage() != null && !Boolean.TRUE.equals(response.usage().estimated());
                     if (response.usage() == null) {
                         response = response.withUsage(dev.pointsman.gateway.ratelimit.TokenEstimator.estimateUsage(
                                 pipeline != null ? pipeline.requirements().contextFloor()
                                         : new dev.pointsman.gateway.ratelimit.TokenEstimator(4096).promptEstimate(effective), response));
                     }
+                    settleServingDispatch(servingDispatch.get(), response, pipeline, usageReported);
                     success = true;
                     if (response.usage() != null) {
                         // Arc G phase 4: tallied under the provider AND under the key that served.
@@ -457,7 +534,8 @@ public class ModelRouter {
                         budgetAttempt.release();
                         throw unavailable; // local refusal, not provider quality or a fallback opportunity
                     }
-                    uncertainAccounting(outcome);
+                    // V52: no per-rung request row for a failed sync attempt; the failed SEND was settled as a
+                    // provider_dispatches record inside resilientComplete (decision B).
                     lastFailure = ex;
                     callOutcome = ProviderCallOutcome.classify(ex, candidate.providerName(), candidate.model());
                     // B-2: a failed attempt reports no usage → refund the estimate + count the unbilled
@@ -1273,15 +1351,33 @@ public class ModelRouter {
         return ProviderBreakers.forProvider(cbRegistry, providerName);
     }
 
-    private ChatCompletionResponse resilientComplete(LlmProvider provider,
-                                                     ChatCompletionRequest req) {
+    /**
+     * V52: ONE DISPATCH PER PHYSICAL SEND. The dispatch begins INSIDE the retry, so a retried send is its
+     * own record (a timed-out first send used to vanish under the retry's single attempt id), and INSIDE the
+     * breaker, so an open breaker refuses before anything is minted: a refusal is not a send.
+     */
+    private ChatCompletionResponse resilientComplete(LlmProvider provider, ChatCompletionRequest req,
+                                                     PipelineContext pipeline, RouteCandidate candidate,
+                                                     RoutingOutcome.Capture capture, int rung,
+                                                     java.util.concurrent.atomic.AtomicReference<dev.pointsman.gateway.tenancy.ProviderDispatch> serving) {
         CircuitBreaker cb    = breakerFor(provider.name());
         Retry          retry = retryRegistry.retry(provider.name());
+        java.util.concurrent.atomic.AtomicInteger tries = new java.util.concurrent.atomic.AtomicInteger();
 
+        Supplier<ChatCompletionResponse> send = () -> {
+            dev.pointsman.gateway.tenancy.ProviderDispatch dispatch =
+                    beginDispatch(pipeline, candidate, capture, rung, tries.incrementAndGet());
+            try {
+                ChatCompletionResponse response = provider.complete(req);
+                serving.set(dispatch);
+                return response;
+            } catch (RuntimeException failure) {
+                settleFailedDispatch(dispatch, failure, candidate);
+                throw failure;
+            }
+        };
         Supplier<ChatCompletionResponse> decorated =
-                Retry.decorateSupplier(retry,
-                        CircuitBreaker.decorateSupplier(cb,
-                                () -> provider.complete(req)));
+                Retry.decorateSupplier(retry, CircuitBreaker.decorateSupplier(cb, send));
         return decorated.get();
     }
 }

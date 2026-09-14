@@ -112,11 +112,16 @@ class ModelRouterTest {
     }
 
     private ModelRouter newRouter() {
+        return routerWith(CircuitBreakerRegistry.ofDefaults(), NO_WAIT_RETRY);
+    }
+
+    /** V52: the same router with injectable breaker and retry registries (a retried send; an open breaker). */
+    private ModelRouter routerWith(CircuitBreakerRegistry breakers, RetryRegistry retries) {
         dev.pointsman.gateway.routing.CooldownCache cooldown = freshCooldown();
         return new ModelRouter(
                 List.of(openAiProvider, anthropicProvider, ollamaProvider),
-                CircuitBreakerRegistry.ofDefaults(),
-                NO_WAIT_RETRY,
+                breakers,
+                retries,
                 NO_GROUPS,
                 STRATEGY_REGISTRY,
                 new DeploymentRegistry(),
@@ -383,15 +388,99 @@ class ModelRouterTest {
 
     @Test
     void unavailableJournalRefusesSyncBeforeCallingAnyProvider() {
-        var journal = org.mockito.Mockito.mock(dev.pointsman.gateway.tenancy.UsageJournal.class);
-        when(journal.enabled()).thenReturn(true);
-        when(journal.begin(any(), any(), any(), any())).thenThrow(
-                new dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException(new java.io.IOException("full")));
+        // V52: the sync path journals a DISPATCH per physical send (no longer an attempt intent per rung).
+        var journal = journalMock();
+        org.mockito.Mockito.doThrow(
+                new dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException(new java.io.IOException("full")))
+                .when(journal).beginDispatch(any());
         router.setUsageJournal(journal);
-        assertThatThrownBy(() -> complete("gpt-4o-mini"))
+        assertThatThrownBy(() -> router.complete(request("gpt-4o-mini"), Map.of(), identifiedCapture(),
+                        pipeline("gpt-4o-mini")))
                 .isInstanceOf(dev.pointsman.gateway.tenancy.UsageJournal.JournalUnavailableException.class);
         verify(openAiProvider, never()).complete(any());
         verify(anthropicProvider, never()).complete(any());
+    }
+
+    // ── V52: one dispatch per physical send (physical-attempt accounting, slice A4) ──
+
+    @Test
+    void aRetriedSendMintsTwoDistinctDispatchesAndTheSecondServes() {
+        var journal = journalMock();
+        var retrying = routerWith(CircuitBreakerRegistry.ofDefaults(),
+                RetryRegistry.of(RetryConfig.custom().maxAttempts(2).waitDuration(java.time.Duration.ofMillis(1)).build()));
+        retrying.setUsageJournal(journal);
+        var req = request("gpt-4o-mini");
+        when(openAiProvider.complete(req))
+                .thenThrow(new dev.pointsman.gateway.exception.ProviderTimeoutException("openai", "gpt-4o-mini", null))
+                .thenReturn(dummyResponse("gpt-4o-mini"));
+        var capture = identifiedCapture();
+
+        retrying.complete(req, Map.of(), capture, pipeline("gpt-4o-mini"));
+
+        var begun = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
+        verify(journal, org.mockito.Mockito.times(2)).beginDispatch(begun.capture());
+        assertThat(begun.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getDispatchId)
+                .as("a retried send is its own record, never folded into the first").doesNotHaveDuplicates();
+        assertThat(begun.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getSequenceNo)
+                .containsExactly(1, 2);
+        assertThat(begun.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getTryNo)
+                .containsExactly(1, 2);
+        assertThat(begun.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getRequestId)
+                .containsOnly(capture.requestIdentity().requestId());
+        var settled = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
+        verify(journal, org.mockito.Mockito.times(2)).settleDispatch(settled.capture());
+        assertThat(settled.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getOutcome)
+                .as("the timed-out send may have been billed: UNKNOWN, then the serving send OBSERVED")
+                .containsExactly(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN,
+                        dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.OBSERVED);
+        assertThat(capture.physicalAttemptId()).as("the request row names the send that served")
+                .isEqualTo(begun.getAllValues().get(1).getDispatchId());
+        verify(journal, never()).begin(any(), any(), any(), any());
+    }
+
+    @Test
+    void anOpenBreakerMintsNoDispatchForTheProviderItRefused() {
+        var journal = journalMock();
+        var breakers = CircuitBreakerRegistry.ofDefaults();
+        breakers.circuitBreaker("openai").transitionToForcedOpenState();
+        var guarded = routerWith(breakers, NO_WAIT_RETRY);
+        guarded.setUsageJournal(journal);
+        var fallbackReq = request(PROPS.anthropicFallbackModel());
+        when(anthropicProvider.complete(fallbackReq)).thenReturn(dummyResponse(PROPS.anthropicFallbackModel()));
+
+        guarded.complete(request("gpt-4o-mini"), Map.of(), identifiedCapture(), pipeline("gpt-4o-mini"));
+
+        verify(openAiProvider, never()).complete(any());
+        var begun = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
+        verify(journal, org.mockito.Mockito.times(1)).beginDispatch(begun.capture());
+        assertThat(begun.getValue().getProvider()).as("a breaker refusal is not a send").isEqualTo("anthropic");
+    }
+
+    @Test
+    void dispatchSequenceContinuesAcrossAFallbackHop() {
+        var journal = journalMock();
+        router.setUsageJournal(journal);
+        var req = request("gpt-4o-mini");
+        var fallbackReq = request(PROPS.anthropicFallbackModel());
+        when(openAiProvider.complete(req)).thenThrow(new RateLimitException("openai", "gpt-4o-mini", null));
+        when(anthropicProvider.complete(fallbackReq)).thenReturn(dummyResponse(PROPS.anthropicFallbackModel()));
+
+        router.complete(req, Map.of(), identifiedCapture(), pipeline("gpt-4o-mini"));
+
+        var begun = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
+        verify(journal, org.mockito.Mockito.times(2)).beginDispatch(begun.capture());
+        assertThat(begun.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getSequenceNo)
+                .containsExactly(1, 2);
+        assertThat(begun.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getRungNo)
+                .containsExactly(1, 2);
+        var settled = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
+        verify(journal, org.mockito.Mockito.times(2)).settleDispatch(settled.capture());
+        assertThat(settled.getAllValues().get(0).getOutcome())
+                .as("the provider answered 429: an error response, not an unknown send")
+                .isEqualTo(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.ERROR_RESPONSE);
+        assertThat(settled.getAllValues().get(0).getHttpStatus()).isEqualTo(429);
+        assertThat(settled.getAllValues().get(1).getOutcome())
+                .isEqualTo(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.OBSERVED);
     }
 
     @Test
@@ -440,6 +529,19 @@ class ModelRouterTest {
                 .expectNext(chunk).expectComplete().verify(java.time.Duration.ofSeconds(5));
         assertThat(settlementThread.get(5, java.util.concurrent.TimeUnit.SECONDS)).isFalse();
         verify(journal, org.mockito.Mockito.times(2)).begin(any(), any(), any(), any());
+    }
+
+    private static dev.pointsman.gateway.tenancy.UsageJournal journalMock() {
+        var journal = org.mockito.Mockito.mock(dev.pointsman.gateway.tenancy.UsageJournal.class);
+        when(journal.enabled()).thenReturn(true);
+        return journal;
+    }
+
+    /** A capture carrying a gateway request identity, as the controller supplies on the request thread. */
+    private static RoutingOutcome.Capture identifiedCapture() {
+        var capture = new RoutingOutcome.Capture();
+        capture.requestIdentity(new dev.pointsman.gateway.tenancy.RequestIdentity(java.util.UUID.randomUUID(), null));
+        return capture;
     }
 
     private static ChatCompletionRequest request(String model) {
