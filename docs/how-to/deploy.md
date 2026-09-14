@@ -36,11 +36,13 @@ explain unresolved provider-outcome reconciliation after interruption.
 
 ## Capacity and observability
 
-Size total process memory, not only Java heap. The latest unconstrained native
-JVM benchmark observed 2,227 MiB peak RSS with a 512-MiB heap. The Compose gateway
-currently has a 2-GiB container limit; those are different experiments and the
-latest measurements do not validate that limit for your workload. Test the actual
-container limits before routing production traffic.
+Size total process memory, not only Java heap. The unconstrained native-JVM diagnostic
+observed 2,227 MiB peak RSS with a 512-MiB heap. A separate normal-Compose qualification
+completed 15,001 measured cache misses at 50 RPS under the shipped 2-GiB cgroup limit,
+with exact usage/cost/budget reconciliation and no OOM kill. That run reached the cgroup
+limit and recorded 893 reclaim events, so it qualifies one controlled profile rather than
+providing spare-capacity evidence. Read the [resource investigation](../project/record/resource-validation-2026-09-14.md)
+and test the actual container limits, providers and traffic shape before routing production traffic.
 
 Choose intake, cache, stream-assembly and tokenizer limits from the
 [operational limits reference](../reference/operational-limits.md). The overload
