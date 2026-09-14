@@ -61,7 +61,10 @@ verification step; Redis may return more or fewer keys per page.
 delivery enabled. It waits until a unique request's fsynced `.intent` file exists and WireMock has
 received the request, force-stops the gateway, restarts it, and requires exactly one recovered
 `UNKNOWN` ledger row with the same event/attempt id. The request must not receive a completed
-response, and the journal must drain to zero after replay.
+response, and the journal must drain to zero after replay. It then dispatches a second delayed
+provider request, stops Postgres after WireMock has accepted it, verifies the successful response
+is held in the journal as `OBSERVED`, restarts Postgres, and requires one exact observed ledger row
+with the same event/attempt id.
 
 ```bash
 ./load-test/run-journal-recovery.sh

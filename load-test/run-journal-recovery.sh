@@ -33,6 +33,8 @@ compose() {
 }
 
 cleanup() {
+  compose ps >"$EVIDENCE_DIR/compose-ps-at-exit.txt" 2>&1 || true
+  compose logs gateway postgres >"$EVIDENCE_DIR/compose-logs-at-exit.txt" 2>&1 || true
   compose down --volumes --remove-orphans >"$EVIDENCE_DIR/cleanup.log" 2>&1 || true
 }
 trap cleanup EXIT
@@ -142,6 +144,99 @@ pending="$(find "$journal_dir" -maxdepth 1 -type f \( -name '*.intent' -o -name 
 printf '%s\n' "$pending" >"$EVIDENCE_DIR/journal-pending-after-replay.txt"
 test "$pending" = 0 || { echo "journal did not drain after recovery" >&2; exit 1; }
 
+# A successful provider response while Postgres is unavailable must remain an OBSERVED journal
+# record until the database returns. Use a second key so this assertion cannot hide behind the
+# UNKNOWN record from the forced-stop phase.
+db_org="$(post_admin /admin/organizations "$(jq -nc --arg name "journal-db-outage-$MARKER" '{name:$name,max_budget:10000}')")"
+db_org_id="$(jq -er '.id' <<<"$db_org")"
+db_key="$(post_admin "/admin/organizations/$db_org_id/keys" '{"label":"journal-db-outage","kind":"service","budget_usd":5000,"rate_limit_rpm":1000000,"rate_limit_tpm":1000000000}')"
+db_api_key="$(jq -er '.key' <<<"$db_key")"
+db_key_id="$(jq -er '.id' <<<"$db_key")"
+
+db_marker="$MARKER-db-outage"
+db_mapping="$(jq -nc --arg marker "$db_marker" '
+  {priority:1,
+   request:{method:"POST",urlPath:"/v1/chat/completions",
+            bodyPatterns:[{matchesJsonPath:("$[?(@.messages[0].content == " + "\"" + $marker + "\"" + ")]" )}]},
+   response:{status:200,headers:{"Content-Type":"application/json"},fixedDelayMilliseconds:15000,
+             jsonBody:{id:"chatcmpl-journal-db-outage",object:"chat.completion",created:1700000000,
+                       model:"gpt-load",choices:[{index:0,message:{role:"assistant",content:"observed across database outage"},finish_reason:"stop"}],
+                       usage:{prompt_tokens:25,completion_tokens:50,total_tokens:75}}}}')"
+db_mapping_response="$(curl -fsS -H 'Content-Type: application/json' --data "$db_mapping" "http://127.0.0.1:$WIREMOCK_PORT/__admin/mappings")"
+jq -er '.id' <<<"$db_mapping_response" >"$EVIDENCE_DIR/db-outage-wiremock-mapping-id.txt"
+
+db_request_body="$(jq -nc --arg marker "$db_marker" '{model:"gpt-load",temperature:0,messages:[{role:"user",content:$marker}]}')"
+curl -sS --max-time 45 --output "$EVIDENCE_DIR/db-outage-client-response.json" --write-out '%{http_code}\n' \
+  -H "Authorization: Bearer $db_api_key" -H 'Content-Type: application/json' -H 'X-Cache-Control: no-cache' \
+  --data "$db_request_body" "http://127.0.0.1:$GATEWAY_PORT/v1/chat/completions" \
+  >"$EVIDENCE_DIR/db-outage-client-status.txt" 2>"$EVIDENCE_DIR/db-outage-client.stderr" &
+db_client_pid=$!
+
+for attempt in $(seq 1 200); do
+  received="$(curl -fsS -H 'Content-Type: application/json' --data '{"method":"POST","urlPath":"/v1/chat/completions"}' "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests/count" | jq -er '.count')"
+  test "$received" -ge 2 && break
+  sleep 0.1
+done
+test "${received:-0}" -ge 2 || { echo "database-outage request never reached the provider" >&2; exit 1; }
+
+compose stop --timeout 0 postgres >"$EVIDENCE_DIR/postgres-forced-stop.log" 2>&1
+postgres_id="$(compose ps -aq postgres)"
+docker inspect "$postgres_id" >"$EVIDENCE_DIR/postgres-after-stop.json"
+for attempt in $(seq 1 40); do
+  test "$(docker inspect --format '{{.State.Status}}' "$postgres_id")" = exited && break
+  sleep 0.1
+done
+test "$(docker inspect --format '{{.State.Status}}' "$postgres_id")" = exited \
+  || { echo "Postgres did not stop after provider dispatch" >&2; exit 1; }
+
+set +e
+wait "$db_client_pid"
+db_client_rc=$?
+set -e
+printf '%s\n' "$db_client_rc" >"$EVIDENCE_DIR/db-outage-client-exit-code"
+db_status="$(tr -d '\n' <"$EVIDENCE_DIR/db-outage-client-status.txt")"
+test "$db_client_rc" = 0 && test "$db_status" = 200 \
+  || { echo "provider success did not reach the client during database outage: exit=$db_client_rc status=$db_status" >&2; exit 1; }
+
+for attempt in $(seq 1 80); do
+  observed_journal="$(find "$journal_dir" -maxdepth 1 -type f -name '*.json' -print -quit)"
+  test -n "$observed_journal" && break
+  sleep 0.1
+done
+test -n "${observed_journal:-}" || { echo "observed journal entry was not retained during database outage" >&2; exit 1; }
+cp "$observed_journal" "$EVIDENCE_DIR/observed-before-db-recovery.json"
+sha256sum "$observed_journal" >"$EVIDENCE_DIR/observed-before-db-recovery.sha256"
+observed_event_id="$(jq -er '.eventId' "$observed_journal")"
+observed_attempt_id="$(jq -er '.attemptId' "$observed_journal")"
+test "$observed_event_id" = "$observed_attempt_id" || { echo "observed journal lost attempt identity" >&2; exit 1; }
+test "$(jq -er '.usageProvenance' "$observed_journal")" = OBSERVED \
+  || { echo "successful response was not retained as OBSERVED" >&2; exit 1; }
+
+compose up --detach postgres >"$EVIDENCE_DIR/postgres-restart.log" 2>&1
+wait_for_ready
+
+observed_query="select event_id, attempt_id, status, error_type, prompt_tokens, completion_tokens, total_tokens, cost_usd, origin, usage_provenance from usage_events where api_key_id = '$db_key_id' order by created_at"
+for attempt in $(seq 1 120); do
+  observed_rows="$(compose exec -T postgres psql -U postgres -d pointsman -At -F '|' -c "$observed_query")"
+  if [ "$(printf '%s\n' "$observed_rows" | sed '/^$/d' | wc -l | tr -d ' ')" = 1 ]; then
+    break
+  fi
+  sleep 0.25
+done
+printf '%s\n' "$observed_rows" >"$EVIDENCE_DIR/observed-recovered-rows.psv"
+observed_row_count="$(printf '%s\n' "$observed_rows" | sed '/^$/d' | wc -l | tr -d ' ')"
+test "$observed_row_count" = 1 || { echo "expected exactly one observed replay row, found $observed_row_count" >&2; exit 1; }
+IFS='|' read -r event_id attempt_id status error_type prompt_tokens completion_tokens total_tokens cost_usd origin provenance <<<"$observed_rows"
+test "$event_id" = "$observed_event_id" && test "$attempt_id" = "$observed_attempt_id" \
+  && test "$status" = 200 && test -z "$error_type" && test "$prompt_tokens" = 25 \
+  && test "$completion_tokens" = 50 && test "$total_tokens" = 75 && test "$cost_usd" = 0.000035 \
+  && test "$origin" = UPSTREAM && test "$provenance" = OBSERVED \
+  || { echo "database-outage replay row did not preserve the observed provider outcome" >&2; exit 1; }
+
+pending="$(find "$journal_dir" -maxdepth 1 -type f \( -name '*.intent' -o -name '*.json' \) | wc -l | tr -d ' ')"
+printf '%s\n' "$pending" >"$EVIDENCE_DIR/journal-pending-after-db-replay.txt"
+test "$pending" = 0 || { echo "journal did not drain after database recovery" >&2; exit 1; }
+
 printf 'PASS\n' >"$EVIDENCE_DIR/status"
-printf '%s\n' "journal recovery PASS: one provider-received attempt became one durable UNKNOWN row" \
+printf '%s\n' "journal recovery PASS: forced stop produced UNKNOWN and database outage replayed OBSERVED exactly once" \
   | tee "$EVIDENCE_DIR/summary.txt"
