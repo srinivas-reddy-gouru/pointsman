@@ -168,7 +168,10 @@ public class UsageJournal {
         if (!enabled()) return;
         if (intent.getOutcome() != ProviderDispatch.Outcome.UNKNOWN)
             throw new IllegalArgumentException("a dispatch intent is UNKNOWN until its outcome is observed");
-        writeRecord(intent.getDispatchId().toString(), DISPATCH_INTENT, intent, false);
+        // Capacity bounds CLIENT REQUESTS: a send made under a live request intent rides on that request's slot
+        // (its sends are bounded by the ladder and retry depth). A send with no request intent counts itself.
+        writeRecord(intent.getDispatchId().toString(), DISPATCH_INTENT, intent,
+                Files.exists(directory.resolve(intent.getRequestId() + ".intent")), true);
     }
 
     /** V52: the send's outcome is known. Replaces its intent; a full journal never refuses this, because the
@@ -176,7 +179,8 @@ public class UsageJournal {
     public synchronized void settleDispatch(ProviderDispatch settled) {
         if (!enabled()) return;
         String id = settled.getDispatchId().toString();
-        writeRecord(id, DISPATCH_SETTLED, settled, Files.exists(directory.resolve(id + DISPATCH_INTENT)));
+        writeRecord(id, DISPATCH_SETTLED, settled, Files.exists(directory.resolve(id + DISPATCH_INTENT))
+                || Files.exists(directory.resolve(settled.getRequestId() + ".intent")), true);
         try {
             Files.deleteIfExists(directory.resolve(id + DISPATCH_INTENT));
             forceDirectory();
@@ -190,16 +194,18 @@ public class UsageJournal {
         boolean existing = Files.exists(directory.resolve(id + ".intent"))
                 || Files.exists(directory.resolve(id + ".json"))
                 || (settlesIntent != null && Files.exists(directory.resolve(settlesIntent + ".intent")));
-        writeRecord(id, suffix, event, existing);
+        writeRecord(id, suffix, event, existing, false);
     }
 
     /** One fsynced, atomically renamed record file. {@code existing}: this write settles or replaces an entry
-     *  the journal already holds, so capacity does not refuse it. */
-    private void writeRecord(String id, String suffix, Object record, boolean existing) {
+     *  the journal already holds, so capacity does not refuse it. {@code dispatchRecord}: a per-send record
+     *  with no live request to ride on, counted against every pending file rather than request entries. */
+    private void writeRecord(String id, String suffix, Object record, boolean existing, boolean dispatchRecord) {
         Path destination = directory.resolve(id + suffix);
         Path temporary = directory.resolve(id + ".tmp");
         try {
-            if (!existing && pending() >= maxEntries) throw new IOException("usage journal capacity exhausted");
+            if (!existing && (dispatchRecord ? pending() : requestEntries()) >= maxEntries)
+                throw new IOException("usage journal capacity exhausted");
             byte[] bytes = mapper.writeValueAsBytes(record);
             try (FileChannel file = FileChannel.open(temporary, StandardOpenOption.CREATE,
                     StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
@@ -225,6 +231,16 @@ public class UsageJournal {
         if (!enabled()) return 0;
         try (var paths = Files.list(directory)) {
             return paths.filter(p -> p.toString().endsWith(".json") || p.toString().endsWith(".intent")).count();
+        } catch (IOException e) { return maxEntries; }
+    }
+
+    /** V52: pending CLIENT REQUEST entries - what {@code journal-max-entries} bounds. Dispatch records
+     *  ({@code .dispatch.intent}, {@code .dispatch.json}) are per-send detail riding on their request. */
+    private long requestEntries() {
+        try (var paths = Files.list(directory)) {
+            return paths.map(p -> p.getFileName().toString())
+                    .filter(name -> (name.endsWith(".json") || name.endsWith(".intent")) && !name.contains(".dispatch."))
+                    .count();
         } catch (IOException e) { return maxEntries; }
     }
 

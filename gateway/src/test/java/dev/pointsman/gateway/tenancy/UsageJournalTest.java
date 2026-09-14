@@ -245,6 +245,48 @@ class UsageJournalTest {
         }
     }
 
+    /** Found by the dependency-outage drill (V52 rerun): a limit of 5 admitted one or two requests with the
+     *  database healthy, because each request's dispatch files were counted as entries of their own. */
+    @Test void capacityCountsClientRequestsNotTheirSends() throws Exception {
+        try (var ignored = new AutoClose(openWithDispatches(2))) {
+            var journal = ignored.journal;
+            UUID first = UUID.randomUUID();
+            journal.beginRequest(TestBundles.expiringAt(null), new RequestIdentity(first, null), "model", "provider");
+            for (int send = 0; send < 3; send++) {   // a retried, laddered request: three physical sends
+                UUID dispatch = UUID.randomUUID();
+                journal.beginDispatch(dispatchIntent(dispatch, first));
+                journal.settleDispatch(dispatchObserved(dispatch, first));
+            }
+            UsageEvent row = event(UUID.randomUUID());
+            row.requestIdentity(first, null);
+            journal.append(row);
+            assertThat(journal.pending()).as("one request row and three dispatch records").isEqualTo(4);
+            assertThatCode(() -> journal.beginRequest(TestBundles.expiringAt(null),
+                    new RequestIdentity(UUID.randomUUID(), null), "model", "provider"))
+                    .as("the second client request fits a limit of 2 however many sends the first made")
+                    .doesNotThrowAnyException();
+            assertThatThrownBy(() -> journal.beginRequest(TestBundles.expiringAt(null),
+                    new RequestIdentity(UUID.randomUUID(), null), "model", "provider"))
+                    .as("a third client request does not")
+                    .isInstanceOf(UsageJournal.JournalUnavailableException.class);
+        }
+    }
+
+    @Test void aSendUnderALiveRequestIsNeverRefusedByCapacity() throws Exception {
+        try (var ignored = new AutoClose(openWithDispatches(1))) {
+            var journal = ignored.journal;
+            UUID request = UUID.randomUUID();
+            journal.beginRequest(TestBundles.expiringAt(null), new RequestIdentity(request, null), "model", "provider");
+            assertThatCode(() -> {
+                journal.beginDispatch(dispatchIntent(UUID.randomUUID(), request));
+                journal.beginDispatch(dispatchIntent(UUID.randomUUID(), request));   // the retry
+            }).as("the request was admitted: its sends ride on its slot").doesNotThrowAnyException();
+            assertThatThrownBy(() -> journal.beginDispatch(dispatchIntent(UUID.randomUUID(), UUID.randomUUID())))
+                    .as("a send with no admitted request still counts against a full journal")
+                    .isInstanceOf(UsageJournal.JournalUnavailableException.class);
+        }
+    }
+
     @Test void aRequestIntentIsWrittenOncePerRequest() throws Exception {
         try (var ignored = new AutoClose(openWithDispatches(10))) {
             RequestIdentity identity = new RequestIdentity(UUID.randomUUID(), "caller");
