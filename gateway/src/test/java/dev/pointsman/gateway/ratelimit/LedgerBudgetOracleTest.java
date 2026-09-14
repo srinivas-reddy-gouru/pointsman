@@ -52,6 +52,11 @@ class LedgerBudgetOracleTest {
         registry.add("spring.jpa.properties.hibernate.type.preferred_instant_jdbc_type",
                 () -> "TIMESTAMP_WITH_TIMEZONE");
         registry.add("spring.flyway.enabled", () -> "true");
+        // Short versions of the bounds application.yml ships, so the timeout tests below prove them
+        // against a real server in seconds. Flyway migrates through its own connection and is unaffected.
+        registry.add("spring.datasource.hikari.data-source-properties.options", () -> "-c statement_timeout=1000");
+        registry.add("spring.datasource.hikari.data-source-properties.socketTimeout", () -> "3");
+        registry.add("spring.datasource.hikari.data-source-properties.connectTimeout", () -> "2");
     }
 
     @Autowired
@@ -368,5 +373,66 @@ class LedgerBudgetOracleTest {
         BudgetOracle.Proof proof = oracle.prove(bare, null, "gpt-4", new BigDecimal("0.10"));
         assertThat(proof.unanswerable()).isZero();
         assertThat(proof.proved()).as("no cap applies, so there is nothing to prove").isTrue();
+    }
+
+    // -- bounded database calls (dependency-outage drill, 2026-09-14) --
+    // The drill found a request holding a pooled connection could wait on a stalled or blackholed
+    // server with no deadline. These run outside the test transaction so each call takes its own
+    // pooled connection, the way the request path does.
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional(
+            propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    @DisplayName("a lock-blocked read is cancelled by statement_timeout and classified as unavailability")
+    void aLockBlockedReadIsCancelledByTheStatementTimeout() throws Exception {
+        UUID orgId = UUID.randomUUID();
+        seedRulesDoorBudget(dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId), "100.00");
+        try (var holder = java.sql.DriverManager.getConnection(
+                POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())) {
+            holder.setAutoCommit(false);
+            try (var statement = holder.createStatement()) {
+                statement.execute("lock table limit_rules in access exclusive mode");
+            }
+            long started = System.nanoTime();
+            Throwable failure = org.assertj.core.api.Assertions.catchThrowable(
+                    () -> oracle.tightestRemaining(orgBundle(orgId), mirrorPath(orgBundle(orgId))));
+            long elapsedMillis = (System.nanoTime() - started) / 1_000_000;
+            holder.rollback();
+
+            assertThat(failure).as("the read must fail rather than wait for the lock holder").isNotNull();
+            assertThat(dev.pointsman.gateway.exception.DatabaseUnavailability.isUnavailable(failure))
+                    .as("a cancelled statement is unavailability, not a defect: %s", failure).isTrue();
+            assertThat(elapsedMillis)
+                    .as("ended by the 1 s statement timeout, before the 3 s socket timeout")
+                    .isLessThan(2_500);
+        }
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional(
+            propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    @DisplayName("a server that stops answering ends the read within the connection and socket timeouts")
+    void aStalledServerEndsTheReadWithinItsTimeouts() {
+        UUID orgId = UUID.randomUUID();
+        seedRulesDoorBudget(dev.pointsman.gateway.core.store.Derivation.orgScopeId(orgId), "100.00");
+        oracle.tightestRemaining(orgBundle(orgId), mirrorPath(orgBundle(orgId)));   // a warm pooled connection exists
+
+        var docker = POSTGRES.getDockerClient();
+        docker.pauseContainerCmd(POSTGRES.getContainerId()).exec();
+        try {
+            long started = System.nanoTime();
+            Throwable failure = org.assertj.core.api.Assertions.catchThrowable(
+                    () -> oracle.tightestRemaining(orgBundle(orgId), mirrorPath(orgBundle(orgId))));
+            long elapsedMillis = (System.nanoTime() - started) / 1_000_000;
+
+            assertThat(failure).as("a paused server must not hold the caller forever").isNotNull();
+            assertThat(dev.pointsman.gateway.exception.DatabaseUnavailability.isUnavailable(failure))
+                    .as("a stalled server is unavailability, not a defect: %s", failure).isTrue();
+            assertThat(elapsedMillis)
+                    .as("bounded by the 2 s acquisition timeout or the 3 s socket timeout, with margin")
+                    .isLessThan(10_000);
+        } finally {
+            docker.unpauseContainerCmd(POSTGRES.getContainerId()).exec();
+        }
     }
 }

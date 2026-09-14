@@ -147,7 +147,38 @@ class StartupPostureAnnouncerTest {
                 .getConnectionTimeout()).isEqualTo(875L);
     }
 
-    private static HikariConfig hikari(Map<String, Object> environment) throws Exception {
+    @Test
+    @DisplayName("a held database call is bounded by statement, socket and connect timeouts, each overrideable")
+    void heldDatabaseCallsAreBoundedAndOverrideable() throws Exception {
+        var defaults = hikari(Map.of()).getDataSourceProperties();
+        assertThat(defaults.getProperty("options")).isEqualTo("-c statement_timeout=10000");
+        assertThat(defaults.getProperty("socketTimeout")).isEqualTo("15");
+        assertThat(defaults.getProperty("connectTimeout")).isEqualTo("5");
+        assertThat(Integer.parseInt(defaults.getProperty("socketTimeout")) * 1_000)
+                .as("the socket must outlast the statement, so a live server's cancel arrives first")
+                .isGreaterThan(10_000);
+
+        var overridden = hikari(Map.of(
+                "POINTSMAN_DATABASE_STATEMENT_TIMEOUT_MS", "2500",
+                "POINTSMAN_DATABASE_SOCKET_TIMEOUT_SECONDS", "4",
+                "POINTSMAN_DATABASE_CONNECT_TIMEOUT_SECONDS", "2")).getDataSourceProperties();
+        assertThat(overridden.getProperty("options")).isEqualTo("-c statement_timeout=2500");
+        assertThat(overridden.getProperty("socketTimeout")).isEqualTo("4");
+        assertThat(overridden.getProperty("connectTimeout")).isEqualTo("2");
+    }
+
+    @Test
+    @DisplayName("Flyway migrates the same database through its own connection, outside the pool's timeouts")
+    void flywayUsesItsOwnConnectionToTheSameDatabase() throws Exception {
+        var env = environment(Map.of("POSTGRES_HOST", "db.internal", "POSTGRES_USER", "migrator"));
+        assertThat(env.getProperty("spring.flyway.url"))
+                .isEqualTo(env.getProperty("spring.datasource.url"))
+                .contains("db.internal");
+        assertThat(env.getProperty("spring.flyway.user")).isEqualTo("migrator");
+        assertThat(env.getProperty("spring.flyway.password")).isEqualTo(env.getProperty("spring.datasource.password"));
+    }
+
+    private static StandardEnvironment environment(Map<String, Object> environment) throws Exception {
         var env = new StandardEnvironment();
         env.getPropertySources().remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
         env.getPropertySources().remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
@@ -157,8 +188,12 @@ class StartupPostureAnnouncerTest {
                 .load("application", new ClassPathResource("application.yml"))) {
             env.getPropertySources().addLast(source);
         }
+        return env;
+    }
+
+    private static HikariConfig hikari(Map<String, Object> environment) throws Exception {
         HikariConfig config = new HikariConfig();
-        Binder.get(env).bind("spring.datasource.hikari", Bindable.ofInstance(config));
+        Binder.get(environment(environment)).bind("spring.datasource.hikari", Bindable.ofInstance(config));
         return config;
     }
 }

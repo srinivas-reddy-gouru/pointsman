@@ -76,6 +76,12 @@ Maximum time the request path waits to obtain a PostgreSQL connection. On a cold
 
 - `POINTSMAN_DATABASE_CONNECTION_TIMEOUT_MS` - defaults to `2000`.
 
+Bounds on a database call once a connection is held. The statement timeout (milliseconds) cancels a slow or lock-blocked statement on the server. The socket timeout (SECONDS, pgjdbc's unit) ends a wait on a server that stops answering entirely; keep it above the statement timeout. The connect timeout (SECONDS) bounds opening a connection. They apply to every statement on the gateway's pool, background jobs included; Flyway migrations use their own connection and are not bounded. Raise them if a legitimate job needs longer.
+
+- `POINTSMAN_DATABASE_STATEMENT_TIMEOUT_MS` - defaults to `10000`.
+- `POINTSMAN_DATABASE_SOCKET_TIMEOUT_SECONDS` - defaults to `15`.
+- `POINTSMAN_DATABASE_CONNECT_TIMEOUT_SECONDS` - defaults to `5`.
+
 Two Redis connections by design - the cache and the rate-limit counters, splittable to two hosts for memory isolation. Both point at one instance in this stack.
 
 - `REDIS_CACHE_HOST` - defaults to `redis-stack`.

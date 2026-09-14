@@ -16,6 +16,9 @@ public final class ErrorCodes {
     /** Spend could not be verified during a counter-store outage under failure-mode=deny (G10). */
     public static final String ACCOUNTING_UNAVAILABLE        = "accounting_unavailable";
     public static final String BUDGET_UNVERIFIABLE          = "budget_unverifiable";
+    /** The gateway's own database was unavailable (unreachable, no connection, statement deadline):
+     *  a retryable outage, distinct from a provider failure and from a defect. */
+    public static final String DATABASE_UNAVAILABLE         = "database_unavailable";
 
     /** Prompt exceeds the model's context window â OpenAI's canonical code, kept verbatim. */
     public static final String CONTEXT_LENGTH_EXCEEDED     = "context_length_exceeded";

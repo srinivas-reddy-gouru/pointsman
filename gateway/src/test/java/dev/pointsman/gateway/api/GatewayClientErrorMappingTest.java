@@ -54,6 +54,24 @@ class GatewayClientErrorMappingTest {
         public Map<String, Object> boom() {
             throw new IllegalStateException("genuinely unexpected");
         }
+
+        @GetMapping("/stub/db-down")
+        public Map<String, Object> dbDown() {
+            throw new org.springframework.jdbc.CannotGetJdbcConnectionException("Failed to obtain JDBC Connection",
+                    new java.sql.SQLTransientConnectionException("HikariPool-1 - Connection is not available"));
+        }
+
+        @GetMapping("/stub/db-tx-down")
+        public Map<String, Object> dbTransactionDown() {
+            throw new org.springframework.transaction.CannotCreateTransactionException("Could not open JPA EntityManager",
+                    new java.sql.SQLException("The connection attempt failed.", "08001"));
+        }
+
+        @GetMapping("/stub/db-defect")
+        public Map<String, Object> dbDefect() {
+            throw new org.springframework.jdbc.BadSqlGrammarException("load", "select nope",
+                    new java.sql.SQLException("syntax error", "42601"));
+        }
     }
 
     private MockMvc mvc;
@@ -100,6 +118,27 @@ class GatewayClientErrorMappingTest {
         mvc.perform(post("/stub/body").contentType(MediaType.TEXT_PLAIN).content("hello"))
                 .andExpect(status().isUnsupportedMediaType())
                 .andExpect(jsonPath("$.error.type").value("invalid_request_error"));
+    }
+
+    /**
+     * An unavailable database dispatches to its own handler, not the catch-all. Found live by the
+     * dependency-outage drill (2026-09-14): a pool timeout reached clients as 502 provider_error.
+     */
+    @Test
+    void unavailableDatabaseIs503NotAProviderError() throws Exception {
+        for (String path : new String[]{"/stub/db-down", "/stub/db-tx-down"}) {
+            mvc.perform(get(path))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.error.type").value("service_unavailable"))
+                    .andExpect(jsonPath("$.error.code").value("database_unavailable"));
+        }
+    }
+
+    /** A database defect is not an outage: it keeps the catch-all rather than becoming a retryable 503. */
+    @Test
+    void databaseDefectIsNotARetryable503() throws Exception {
+        mvc.perform(get("/stub/db-defect"))
+                .andExpect(status().isBadGateway());
     }
 
     /** The catch-all keeps its job: a genuinely unexpected exception is still the 502 it was. */

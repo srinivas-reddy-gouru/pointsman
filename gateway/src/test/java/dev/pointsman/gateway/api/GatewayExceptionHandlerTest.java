@@ -171,6 +171,33 @@ class GatewayExceptionHandlerTest {
 
     // ── Catch-all handler ─────────────────────────────────────────────────────
 
+    // ── Database unavailability (dependency-outage drill, 2026-09-14) ─────────
+
+    @Test
+    void anUnavailableDatabaseIsASanitised503NotAProviderError() {
+        var ex = new org.springframework.jdbc.CannotGetJdbcConnectionException("Failed to obtain JDBC Connection",
+                new java.sql.SQLTransientConnectionException("HikariPool-1 - Connection is not available, "
+                        + "request timed out after 2000ms (total=4, active=4, idle=0, waiting=5)"));
+        var response = handler.handleDatabaseFailure(ex, null);
+
+        assertStatus(response, HttpStatus.SERVICE_UNAVAILABLE);
+        assertErrorType(response, "service_unavailable");
+        assertThat(errorMap(response).get("code")).isEqualTo(ErrorCodes.DATABASE_UNAVAILABLE);
+        assertThat(errorMap(response).get("message").toString())
+                .doesNotContainIgnoringCase("hikari")
+                .doesNotContainIgnoringCase("jdbc")
+                .doesNotContain("active=")
+                .doesNotContain("provider");
+    }
+
+    @Test
+    void aDatabaseDefectIsNotDisguisedAsARetryableOutage() {
+        var response = handler.handleDatabaseFailure(new org.springframework.jdbc.BadSqlGrammarException(
+                "load rules", "select nope", new java.sql.SQLException("syntax error", "42601")), null);
+
+        assertStatus(response, HttpStatus.BAD_GATEWAY);
+    }
+
     @Test
     void genericExceptionMapsTo502WithProviderErrorType() {
         var response = handler.handleGeneric(new RuntimeException("unexpected failure"), null);

@@ -533,7 +533,7 @@ public class RequestAdmission {
         BudgetOracle oracle = budgetOracle.getIfAvailable();
         java.util.Optional<BigDecimal> tightest = ruleCount.budgetRemaining().isPresent()
                 ? ruleCount.budgetRemaining()
-                : (oracle != null ? oracle.tightestRemaining(bundle, scopePath) : java.util.Optional.empty());
+                : advisoryTightestRemaining(oracle, bundle, scopePath, meters);
         // The model-keyed recheck consults the engine for any arm whose model differs from what
         // admission already resolved: a group's EVERY arm (admission saw null), and a Target's
         // LADDER HOPS. The admission model itself is skipped: reserved once.
@@ -542,6 +542,37 @@ public class RequestAdmission {
                 estPrompt, estOutput, tightest, tracing, ruleCount.costVerdict(),
                 ruleCount.storeErrored(), oracle, limitRuleEngine, scopePath, admissionModel, sessionId,
                 budgetFailureMode);
+    }
+
+    static final String ADVISORY_READ_FAILURES = "pointsman.budget.advisory_read_failures";
+
+    /**
+     * The ADVISORY balance for a request that reserved no cost counter - best-effort, for the 402 body
+     * and affordability filtering; the per-attempt reserve is the gate. It is a database read on EVERY
+     * such request, uncapped traffic included, so an unavailable database used to escape from here as
+     * {@code 502 provider_error} although no budget applied (dependency-outage drill, 2026-09-14).
+     *
+     * <p>An unavailable database now means "no advisory balance", counted. The budget DECISION is
+     * unchanged: a healthy counter store never consults the oracle (pinned by
+     * {@code BudgetOutageModeTest.aHealthyStoreNeverConsultsTheOracle}), and an errored store reaches
+     * {@code RequestBudgetGate.failClosedAdmit}, which proves or refuses on its own. Anything that is
+     * not unavailability is a defect and still propagates.
+     */
+    static java.util.Optional<BigDecimal> advisoryTightestRemaining(BudgetOracle oracle, IdentityBundle bundle,
+            dev.pointsman.gateway.core.scope.ScopePath scopePath, MeterRegistry meters) {
+        if (oracle == null) {
+            return java.util.Optional.empty();
+        }
+        try {
+            return oracle.tightestRemaining(bundle, scopePath);
+        } catch (RuntimeException e) {
+            if (!dev.pointsman.gateway.exception.DatabaseUnavailability.isUnavailable(e)) {
+                throw e;
+            }
+            meters.counter(ADVISORY_READ_FAILURES).increment();
+            log.debug("Advisory budget read skipped, database unavailable: {}", e.toString());
+            return java.util.Optional.empty();
+        }
     }
 
     // ── pricing (moved from the controller: one chokepoint for counter, ledger and trace) ──────

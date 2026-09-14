@@ -410,6 +410,33 @@ public class GatewayExceptionHandler {
                 "not_found_error", null, dev.pointsman.gateway.exception.ErrorCodes.NOT_FOUND);
     }
 
+    /**
+     * AN UNAVAILABLE DATABASE IS AN OUTAGE, not a provider failure and not a defect: a sanitised,
+     * retryable 503 that names no pool, driver or SQL. The dependency-outage drill (2026-09-14)
+     * found a Hikari acquisition timeout reaching clients as "502 provider_error: The upstream
+     * provider returned an error: Unable to acquire JDBC Connection [HikariPool-1 - ... active=4,
+     * idle=0, waiting=5]" - the wrong status, the wrong blame, and internal state in the body.
+     *
+     * <p>Anything that is NOT unavailability (bad SQL, a constraint, a mapping error) is a defect
+     * and keeps the catch-all below: converting every database exception into a retryable 503
+     * would hide defects as outages. {@link dev.pointsman.gateway.exception.DatabaseUnavailability}
+     * draws that line.
+     */
+    @ExceptionHandler({org.springframework.dao.DataAccessException.class,
+            org.springframework.transaction.CannotCreateTransactionException.class})
+    public ResponseEntity<Map<String, Object>> handleDatabaseFailure(Exception ex,
+            jakarta.servlet.http.HttpServletRequest request) {
+        if (!dev.pointsman.gateway.exception.DatabaseUnavailability.isUnavailable(ex)) {
+            return handleGeneric(ex, request);
+        }
+        log.warn("Database unavailable [{}]: {}", ex.getClass().getSimpleName(), ex.getMessage());
+        recordFailureToLedger(request, 503, "service_unavailable",
+                dev.pointsman.gateway.exception.ErrorCodes.DATABASE_UNAVAILABLE, null);
+        return errorResponse(HttpStatus.SERVICE_UNAVAILABLE,
+                "The gateway's database is temporarily unavailable. Please retry shortly.",
+                "service_unavailable", null, dev.pointsman.gateway.exception.ErrorCodes.DATABASE_UNAVAILABLE);
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleGeneric(Exception ex,
             jakarta.servlet.http.HttpServletRequest request) {

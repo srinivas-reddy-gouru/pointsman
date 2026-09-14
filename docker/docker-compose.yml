@@ -198,6 +198,9 @@ services:
       POSTGRES_USER: pointsman
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pointsman}
       POINTSMAN_DATABASE_CONNECTION_TIMEOUT_MS: ${POINTSMAN_DATABASE_CONNECTION_TIMEOUT_MS:-2000}
+      POINTSMAN_DATABASE_STATEMENT_TIMEOUT_MS: ${POINTSMAN_DATABASE_STATEMENT_TIMEOUT_MS:-10000}
+      POINTSMAN_DATABASE_SOCKET_TIMEOUT_SECONDS: ${POINTSMAN_DATABASE_SOCKET_TIMEOUT_SECONDS:-15}
+      POINTSMAN_DATABASE_CONNECT_TIMEOUT_SECONDS: ${POINTSMAN_DATABASE_CONNECT_TIMEOUT_SECONDS:-5}
       # TWO connections by design (cache + counters, splittable to two hosts for memory
       # isolation) - the old compose's REDIS_HOST matched nothing and the gateway dialed
       # localhost; found by running the image.

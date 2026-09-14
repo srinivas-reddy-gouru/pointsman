@@ -55,6 +55,23 @@ spring:
       # expose it as an operator setting rather than a hidden library default.
       connection-timeout: ${POINTSMAN_DATABASE_CONNECTION_TIMEOUT_MS:2000}
       maximum-pool-size: 20
+      # ONCE A CONNECTION WAS HELD, NOTHING BOUNDED A DATABASE CALL. The dependency-outage drill
+      # (2026-09-14) paused and blackholed PostgreSQL: a request already reading from a pooled
+      # connection hung past its client's 30-second cap, because pgjdbc's socketTimeout defaults to
+      # 0 (wait forever) and no statement_timeout was set. Three bounds, all operator settings:
+      #  - statement_timeout (server side, MILLISECONDS): a slow or lock-blocked statement is
+      #    cancelled and returns an error classified as database unavailability;
+      #  - socketTimeout (client side, SECONDS - pgjdbc's unit): a server that stops answering at
+      #    all (paused, partitioned) cannot hold a request forever. Keep it above the statement
+      #    timeout, so a live server's cancel arrives before the socket gives up;
+      #  - connectTimeout (SECONDS): opening a connection to an unreachable host.
+      # They bound EVERY statement on this pool, background jobs included (retention batches, the
+      # budget rollup, admin analytics). Flyway is exempt: it migrates through its own connection
+      # (spring.flyway below), because a migration rewriting a large table must not be cut off.
+      data-source-properties:
+        options: "-c statement_timeout=${POINTSMAN_DATABASE_STATEMENT_TIMEOUT_MS:10000}"
+        socketTimeout: ${POINTSMAN_DATABASE_SOCKET_TIMEOUT_SECONDS:15}
+        connectTimeout: ${POINTSMAN_DATABASE_CONNECT_TIMEOUT_SECONDS:5}
 
   jpa:
     hibernate:
@@ -75,6 +92,13 @@ spring:
   # + V2__usage_events.sql, validated by ddl-auto: validate above at every boot.
   flyway:
     enabled: true
+    # Migrations use their OWN connection, outside the pool's statement and socket timeouts above:
+    # V51 rewrites usage_events and builds a unique index, work that scales with the ledger and must
+    # not be cut off part-way. Same database, same credentials - setting url is what makes Spring
+    # Boot build a separate connection for Flyway instead of borrowing from the pool.
+    url: ${spring.datasource.url}
+    user: ${spring.datasource.username}
+    password: ${spring.datasource.password}
 
   ai:
     # Disable Spring AI's built-in retry — we use Resilience4j for all retry/circuit-breaker

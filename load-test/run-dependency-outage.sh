@@ -126,8 +126,9 @@ journal_pending() { find "$JOURNAL_DIR" -maxdepth 1 -type f \( -name '*.intent' 
 
 # fire <scenario> <class> <api-key>: one request; appends "class status seconds curl_exit" to the scenario's results.
 fire() {
-  local out="$EVIDENCE_DIR/$1" id status rc
+  local out="$EVIDENCE_DIR/$1" id status rc start
   id="$(date -u +%H%M%S%N)"
+  start="$(date +%s.%N)"
   set +e
   status="$(curl -sS --max-time "$CLIENT_CAP_SECONDS" -o "$out/responses/$id-$2.json" -w '%{http_code} %{time_total}' \
     -H "Authorization: Bearer $3" -H 'Content-Type: application/json' -H 'X-Cache-Control: no-store' \
@@ -135,7 +136,7 @@ fire() {
     "http://127.0.0.1:$GATEWAY_PORT/v1/chat/completions" 2>>"$out/client.stderr")"
   rc=$?
   set -e
-  printf '%s %s %s\n' "$2" "${status:-000 0}" "$rc" >>"$out/results.txt"
+  printf '%s %s %s %s\n' "$2" "${status:-000 0}" "$rc" "$start" >>"$out/results.txt"
 }
 
 issue_key() {
@@ -193,8 +194,16 @@ summarise_fault() {
   check "$scenario.fault_requests_bounded_by_client_cap" 0 \
     "$(awk '$1 !~ /^(warmup|recovery)/ && $4 == 28' "$results" | wc -l | tr -d ' ')"
   if [ "$db_unavailable" = yes ]; then
-    check "$scenario.cold_keys_not_admitted_during_fault" 0 \
-      "$(awk '$1 == "cold" && $2 == 200' "$results" | wc -l | tr -d ' ')"
+    # A cold request that STARTED during the fault may legitimately complete after removal: it
+    # authenticated against a database that had come back. Only a 200 that completed BEFORE removal
+    # is an admission PostgreSQL could not have authorised. Run 4 counted a late 200 as a failure.
+    # results.txt fields: class status seconds curl_exit start_epoch.
+    local removed
+    removed="$(awk '$1 == "fault_removed" { print $3 }' "$EVIDENCE_DIR/$scenario/fault-timeline.txt")"
+    check "$scenario.cold_keys_not_admitted_before_fault_removal" 0 \
+      "$(awk -v removed="$removed" '$1 == "cold" && $2 == 200 && ($5 + $3) < removed' "$results" | wc -l | tr -d ' ')"
+    record "$scenario.cold_admitted_after_fault_removal" \
+      "$(awk -v removed="$removed" '$1 == "cold" && $2 == 200 && ($5 + $3) >= removed' "$results" | wc -l | tr -d ' ')"
   fi
   check "$scenario.no_database_failure_reported_as_provider_error" 0 \
     "$(grep -l '"provider_error"' "$EVIDENCE_DIR/$scenario"/responses/*.json 2>/dev/null | xargs -r grep -l -i 'jdbc' | wc -l | tr -d ' ')"
