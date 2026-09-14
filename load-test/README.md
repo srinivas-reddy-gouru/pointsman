@@ -295,12 +295,23 @@ protects the admitted, it doesn't smear everyone). Appends the result to `docs/p
 
 The overload workload requires every scheduled offer to finish, at least one admitted response
 and one verified intake refusal. Only HTTP 503 with `error.code=overloaded` and a positive
-`Retry-After` counts as an intake refusal. All other HTTP/transport errors count against its
-existing <2% allowance. Baseline samples are excluded from the overload population. Concurrent
-latency recording is synchronized, and unfinished work refuses the verdict.
+`Retry-After` counts as an intake refusal. Every other HTTP/transport error fails the run: even
+one can alter a provider's breaker or cooldown state and make a following cycle ambiguous.
+Baseline samples are excluded from the overload population. Concurrent latency recording is
+synchronized, and unfinished work refuses the verdict.
 `BP_MAX_SHED_P99_MS` (default **100 ms**, finite and positive) is the explicit acceptance limit
 for refusal p99; it is a benchmark threshold, not a gateway timeout. Heap growth <15 MiB and
 admitted p99 <= baseline p99 ×3 +1000 ms remain the other bounded-workload criteria.
+
+Before repeating this scenario in a resource or endurance series, calibrate the controlled
+provider at the same admitted concurrency. It must complete every direct request with HTTP 200;
+otherwise fixture failures can be mistaken for gateway resource behavior.
+
+```bash
+FIXTURE_CONCURRENCY=32 FIXTURE_ROUNDS=40 \
+  mvn -q compile exec:java \
+  -Dexec.mainClass=dev.pointsman.loadtest.ProviderFixtureBurstCalibrationScenario
+```
 
 Session rows record their own nonempty-workload, 99% completed-turn and 1% non-200 gates;
 they do not inherit the overhead scenario's 99.9% success or cache-composition thresholds.

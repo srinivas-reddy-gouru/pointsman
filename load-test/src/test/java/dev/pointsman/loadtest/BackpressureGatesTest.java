@@ -15,7 +15,7 @@ class BackpressureGatesTest {
     @ParameterizedTest
     @CsvSource({
             "1000,1000,100,900,true,true",
-            "1000,1000,100,899,true,true",
+            "1000,1000,100,899,true,false", // A single provider/transport error changes resilience state.
             "1000,1000,100,1,true,false", // Other HTTP failures are not invisible.
             "1000,1000,0,1000,true,false", // Shedding everything protects no admitted work.
             "1000,1000,1000,0,true,false",

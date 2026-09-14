@@ -162,7 +162,10 @@ public final class BackpressureScenario {
                                boolean drained) {
         long unexpected = observed - admitted - verifiedShed;
         return drained && offered > 0 && observed == offered && admitted > 0 && verifiedShed > 0
-                && unexpected >= 0 && unexpected < offered * 0.02;
+                // A provider/transport error can alter breaker or cooldown state after this burst.
+                // It must fail this bounded stability proof instead of becoming the next cycle's
+                // unexplained baseline failure.
+                && unexpected == 0;
     }
 
     static void report(Histogram baseline, long floorBefore, long floorAfter, boolean drained) throws Exception {
