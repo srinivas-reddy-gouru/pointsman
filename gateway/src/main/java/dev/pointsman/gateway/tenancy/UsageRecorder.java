@@ -49,6 +49,14 @@ public class UsageRecorder {
         else usageEvents.save(event); // direct unit callers
     }
 
+    /** V52: every row a client request writes carries that request's identity. */
+    private static UsageEvent stamped(UsageEvent event, RequestIdentity identity) {
+        if (identity != null) {
+            event.requestIdentity(identity.requestId(), identity.clientRequestId());
+        }
+        return event;
+    }
+
 
     public UsageRecorder(UsageEventRepository usageEvents, ModelRegistry registry) {
         this.usageEvents = usageEvents;
@@ -123,11 +131,17 @@ public class UsageRecorder {
      */
     public void record(IdentityBundle bundle, ExecutionResult result, int status, String errorType,
                        String traceId, Long latencyMs) {
+        record(bundle, RequestIdentity.NONE, result, status, errorType, traceId, latencyMs);
+    }
+
+    /** The same write, carrying the client request's identity (V52). */
+    public void record(IdentityBundle bundle, RequestIdentity identity, ExecutionResult result, int status,
+                       String errorType, String traceId, Long latencyMs) {
         if (bundle == null || result == null) {
             return;
         }
         try {
-            persist(new UsageEvent(
+            persist(stamped(new UsageEvent(
                     bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
                     result.servedModel(),
                     result.servedModel() == null ? null : providerName(result.servedModel()),
@@ -135,7 +149,7 @@ public class UsageRecorder {
                     result.upstream() ? result.cost() : BigDecimal.ZERO,
                     result.origin() == ExecutionResult.Origin.CACHE, traceId,
                     status, errorType, latencyMs, result.providerCredentialId(),
-                    result.origin().name(), result.attemptId(), result.provenance().name()));
+                    result.origin().name(), result.attemptId(), result.provenance().name()), identity));
         } catch (UsageJournal.JournalUnavailableException e) {
             throw e;
         } catch (Exception e) {
@@ -189,16 +203,25 @@ public class UsageRecorder {
     public void recordUnsettled(IdentityBundle bundle, String model, int promptTokens,
                                 BigDecimal cost, Long latencyMs, String traceId,
                                 java.util.UUID providerCredentialId, java.util.UUID attemptId) {
+        recordUnsettled(bundle, model, promptTokens, cost, latencyMs, traceId, providerCredentialId, attemptId,
+                RequestIdentity.NONE);
+    }
+
+    /** The same write, carrying the client request's identity (V52). */
+    public void recordUnsettled(IdentityBundle bundle, String model, int promptTokens,
+                                BigDecimal cost, Long latencyMs, String traceId,
+                                java.util.UUID providerCredentialId, java.util.UUID attemptId,
+                                RequestIdentity identity) {
         if (bundle == null) {
             return;
         }
         try {
-            persist(new UsageEvent(
+            persist(stamped(new UsageEvent(
                     bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
                     model, model == null ? null : providerName(model),
                     promptTokens, 0, promptTokens, cost, false, traceId,
                     200, SETTLEMENT_UNAVAILABLE, latencyMs, providerCredentialId,
-                    "UPSTREAM", attemptId, "ESTIMATED"));   // V48: an estimate, and labelled as one
+                    "UPSTREAM", attemptId, "ESTIMATED"), identity));   // V48: an estimate, and labelled as one
         } catch (UsageJournal.JournalUnavailableException e) {
             throw e;
         } catch (Exception e) {
@@ -208,16 +231,22 @@ public class UsageRecorder {
 
     public void recordFailure(IdentityBundle bundle, String model, int status, String errorType,
                               Long latencyMs, String traceId) {
+        recordFailure(bundle, model, status, errorType, latencyMs, traceId, RequestIdentity.NONE);
+    }
+
+    /** The same write, carrying the client request's identity (V52). */
+    public void recordFailure(IdentityBundle bundle, String model, int status, String errorType,
+                              Long latencyMs, String traceId, RequestIdentity identity) {
         if (bundle == null) {
             return;
         }
         try {
-            persist(new UsageEvent(
+            persist(stamped(new UsageEvent(
                     bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
                     model, model == null ? null : providerName(model),
                     0, 0, 0, BigDecimal.ZERO, false, traceId,
                     status, errorType, latencyMs, null,
-                    "UPSTREAM", null, "UNKNOWN"));   // V48: nothing is known about what a failure billed
+                    "UPSTREAM", null, "UNKNOWN"), identity));   // V48: nothing is known about what a failure billed
         } catch (UsageJournal.JournalUnavailableException e) {
             throw e;
         } catch (Exception e) {

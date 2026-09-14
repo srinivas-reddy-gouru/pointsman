@@ -104,7 +104,8 @@ public class GatewayExceptionHandler {
             Long latency = start instanceof Long s ? System.currentTimeMillis() - s : null;
             var trace = tracing.getIfAvailable();
             recorder.recordFailure(apiKey.identity(), model, status,
-                    code != null ? code : type, latency, trace == null ? null : trace.currentTraceId());
+                    code != null ? code : type, latency, trace == null ? null : trace.currentTraceId(),
+                    dev.pointsman.gateway.tenancy.RequestIdentity.of(request));   // V52: the request's identity
         } catch (Exception e) {
             log.warn("Failure-ledger recording skipped (non-fatal): {}", e.getMessage());
         }

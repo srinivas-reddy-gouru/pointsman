@@ -41,6 +41,22 @@ public class UsageEvent {
     public UUID getEventId() { return eventId; }
     void journalIdentity(UUID value) { eventId = value; }
 
+    /** V52: the gateway-minted client request identity; joins this row to provider_dispatches.
+     *  Unique where present. NULL on pre-V52 rows and on rows written outside a servlet request. */
+    @Column(name = "request_id", updatable = false)
+    private UUID requestId;
+    public UUID getRequestId() { return requestId; }
+
+    /** V52: the caller's X-Request-ID, for reference only; caller-controlled, never a key. */
+    @Column(name = "client_request_id", updatable = false)
+    private String clientRequestId;
+    public String getClientRequestId() { return clientRequestId; }
+
+    void requestIdentity(UUID requestId, String clientRequestId) {
+        this.requestId = requestId;
+        this.clientRequestId = clientRequestId;
+    }
+
     // The identity-chain scope — what the fail-closed budget oracle (LedgerBudgetOracle) sums per scope.
     @Column(name = "org_id", updatable = false)
     private UUID orgId;

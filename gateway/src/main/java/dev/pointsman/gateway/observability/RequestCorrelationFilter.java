@@ -71,6 +71,17 @@ public class RequestCorrelationFilter extends OncePerRequestFilter {
      *  handler so the ledger's latency_ms is one uniform measure (receipt → response committed). */
     public static final String REQUEST_START_MS = "pointsman.requestStartMs";
 
+    /** Request attribute: the GATEWAY-minted client request identity (a {@link UUID}), one per request.
+     *  It is the key that joins a usage row to its provider dispatches (V52), so it is never the
+     *  caller's correlation id: a caller may reuse {@value #REQUEST_ID_HEADER}, and a caller-controlled
+     *  value must not decide which rows share an identity. */
+    public static final String GATEWAY_REQUEST_ID = "pointsman.gatewayRequestId";
+
+    /** Request attribute: the caller's {@value #REQUEST_ID_HEADER}, only when the caller supplied one
+     *  that passed {@link #ACCEPTED_ID}; absent when the gateway generated the correlation id. Stored on
+     *  the usage row for reference only. */
+    public static final String CLIENT_REQUEST_ID = "pointsman.clientRequestId";
+
     @Override
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
@@ -87,7 +98,10 @@ public class RequestCorrelationFilter extends OncePerRequestFilter {
         // (Tomcat refuses them); this closes length and character class.
         if (requestId == null || !ACCEPTED_ID.matcher(requestId).matches()) {
             requestId = generateRequestId();
+        } else {
+            request.setAttribute(CLIENT_REQUEST_ID, requestId);
         }
+        request.setAttribute(GATEWAY_REQUEST_ID, UUID.randomUUID());
 
         MDC.put(MDC_REQUEST_ID, requestId);
         MDC.put(MDC_TENANT_ID, "");   // Week 7: tenant filter overwrites this with the real tenant ID

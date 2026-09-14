@@ -107,6 +107,7 @@ class ExactlyOnceAccountingTest {
         assertThat(row.getCompletionTokens()).isEqualTo(5);
         assertThat(row.getTotalTokens()).isEqualTo(22);
         assertThat(row.isCacheHit()).isFalse();
+        assertThat(row.getRequestId()).as("V52: the row carries the gateway-minted request identity").isNotNull();
 
         // V10: the row deep-links to its trace — the SAME traceId the request's server span has.
         String traceId = OtelTestSpanConfig.awaitSpan(
@@ -208,6 +209,9 @@ class ExactlyOnceAccountingTest {
         assertThat(hitRow.getCostUsd()).isEqualByComparingTo(BigDecimal.ZERO);   // no provider spend
         assertThat(hitRow.getOrigin()).isEqualTo("CACHE");                          // V48: and says so
         assertThat(hitRow.getAttemptId()).as("a hit settles no attempt").isNull();
+        assertThat(rows).extracting(UsageEvent::getRequestId)
+                .as("V52: each request row, the hit included, has its own request identity")
+                .doesNotContainNull().doesNotHaveDuplicates();
 
         sleepBriefly();
         assertThat(usageEvents.count()).isEqualTo(2);
@@ -239,6 +243,8 @@ class ExactlyOnceAccountingTest {
         assertThat(row.getTotalTokens()).isZero();
         assertThat(row.getCostUsd()).isEqualByComparingTo("0");
         assertThat(row.getUsageProvenance()).as("nothing is known about what a failure billed").isEqualTo("UNKNOWN");
+        assertThat(row.getRequestId())
+                .as("V52: the exception handler's failure row carries the request identity too").isNotNull();
     }
 
     // ── September 2026 review, slice 2: one settlement value ─────────────────────────────────
@@ -399,6 +405,9 @@ class ExactlyOnceAccountingTest {
             assertThat(leader.getAttemptId()).isNotNull();
             assertThat(follower.getCostUsd()).as("a follower paid nothing").isEqualByComparingTo(BigDecimal.ZERO);
             assertThat(follower.getAttemptId()).as("and points at the leader's attempt").isEqualTo(leader.getAttemptId());
+            assertThat(follower.getRequestId())
+                    .as("V52: sharing an attempt never means sharing a request identity")
+                    .isNotNull().isNotEqualTo(leader.getRequestId());
             assertThat(follower.getProviderCredentialId()).as("no outbound key paid for a share").isNull();
             // Spend over UPSTREAM rows is one call's worth; delivery is two rows.
             assertThat(usageEvents.sumCostByApiKeyIdSince(leader.getApiKeyId(), Instant.EPOCH))

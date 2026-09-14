@@ -745,6 +745,15 @@ public class RequestAdmission {
         private final java.util.concurrent.atomic.AtomicBoolean settled =
                 new java.util.concurrent.atomic.AtomicBoolean(false);
 
+        /** V52: the client request identity every row this admission writes carries. Set by the HTTP
+         *  caller, because this class knows nothing about HTTP; NONE until then. */
+        private volatile dev.pointsman.gateway.tenancy.RequestIdentity requestIdentity =
+                dev.pointsman.gateway.tenancy.RequestIdentity.NONE;
+
+        public void requestIdentity(dev.pointsman.gateway.tenancy.RequestIdentity identity) {
+            this.requestIdentity = identity == null ? dev.pointsman.gateway.tenancy.RequestIdentity.NONE : identity;
+        }
+
         /** Whether this admission has already been settled (by either settlement). */
         public boolean isSettled() {
             return settled.get();
@@ -834,7 +843,7 @@ public class RequestAdmission {
             // path. A near-zero here is the correct answer, and a non-zero one means the executor's
             // queue is backing up, which is worth its own alarm.
             tracing.in("ledger.write", span -> {
-                usageRecorder.record(bundle, result, status, errorType, traceId, latencyMs);
+                usageRecorder.record(bundle, requestIdentity, result, status, errorType, traceId, latencyMs);
                 return null;
             });
         }

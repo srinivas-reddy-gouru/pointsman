@@ -195,6 +195,15 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
             return physicalAttemptId;
         }
 
+        /** V52: the client request identity, read once on the request thread and carried here so the
+         *  streaming settlement (a Reactor thread) writes its row under the same identity. */
+        private volatile dev.pointsman.gateway.tenancy.RequestIdentity requestIdentity =
+                dev.pointsman.gateway.tenancy.RequestIdentity.NONE;
+        public void requestIdentity(dev.pointsman.gateway.tenancy.RequestIdentity identity) {
+            this.requestIdentity = identity == null ? dev.pointsman.gateway.tenancy.RequestIdentity.NONE : identity;
+        }
+        public dev.pointsman.gateway.tenancy.RequestIdentity requestIdentity() { return requestIdentity; }
+
         private volatile dev.pointsman.gateway.registry.RegistrySnapshot pricingSnapshot;
         public void pricingSnapshot(dev.pointsman.gateway.registry.RegistrySnapshot snapshot) { pricingSnapshot = snapshot; }
         public dev.pointsman.gateway.registry.RegistrySnapshot pricingSnapshot() { return pricingSnapshot; }

@@ -72,6 +72,38 @@ class UsageJournalTest {
         }
     }
 
+    @Test void requestIdentityBecomesTheRowIdentityAndStillSettlesTheAttemptIntent() throws Exception {
+        try (var ignored = new AutoClose(open(10))) {
+            UUID attempt = ignored.journal.begin(TestBundles.expiringAt(null), "model", "provider", null);
+            UUID request = UUID.randomUUID();
+            UsageEvent settled = event(attempt);
+            settled.requestIdentity(request, "caller-trace");
+            ignored.journal.append(settled);
+            assertThat(settled.getEventId()).as("V52: one client request is one event_id").isEqualTo(request);
+            assertThat(ignored.journal.pending())
+                    .as("the attempt intent is settled, not left for boot recovery to turn into a second row")
+                    .isEqualTo(1);
+            ignored.journal.replay();
+            var saved = org.mockito.ArgumentCaptor.forClass(UsageEvent.class);
+            verify(repo).saveAndFlush(saved.capture());
+            assertThat(saved.getValue().getRequestId()).isEqualTo(request);
+            assertThat(saved.getValue().getClientRequestId()).isEqualTo("caller-trace");
+            assertThat(ignored.journal.pending()).isZero();
+        }
+    }
+
+    @Test void aFullJournalStillSettlesAnAttemptIntentUnderRequestIdentity() throws Exception {
+        try (var ignored = new AutoClose(open(1))) {
+            UUID attempt = ignored.journal.begin(TestBundles.expiringAt(null), "model", "provider", null);
+            UsageEvent settled = event(attempt);
+            settled.requestIdentity(UUID.randomUUID(), null);
+            assertThatCode(() -> ignored.journal.append(settled))
+                    .as("the provider was already dispatched: settling it must not be refused as a new entry")
+                    .doesNotThrowAnyException();
+            assertThat(ignored.journal.pending()).isEqualTo(1);
+        }
+    }
+
     @Test void crashBetweenDispatchAndSettlementRecoversAnExplicitUnknown() throws Exception {
         UUID attempt;
         try (var ignored = new AutoClose(open(10))) {

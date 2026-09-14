@@ -61,6 +61,42 @@ class RequestCorrelationFilterTest {
                 .isEqualTo("my-trace-id");
     }
 
+    // ── V52: the gateway request identity (physical-attempt accounting, slice A2) ──
+
+    @Test
+    void everyRequestGetsItsOwnGatewayRequestIdEvenWhenTheCallerReusesItsCorrelationId() throws Exception {
+        Set<Object> seen = new HashSet<>();
+        for (int i = 0; i < 3; i++) {
+            MockHttpServletRequest request = new MockHttpServletRequest();
+            request.addHeader(RequestCorrelationFilter.REQUEST_ID_HEADER, "same-caller-id");
+            filter.doFilter(request, new MockHttpServletResponse(), (req, res) -> { });
+            Object id = request.getAttribute(RequestCorrelationFilter.GATEWAY_REQUEST_ID);
+            assertThat(id).isInstanceOf(java.util.UUID.class);
+            seen.add(id);
+        }
+        assertThat(seen).as("a reused X-Request-ID must never make two requests share a ledger identity")
+                .hasSize(3);
+    }
+
+    @Test
+    void theClientRequestIdAttributeHoldsOnlyAnAcceptedCallerSuppliedValue() throws Exception {
+        MockHttpServletRequest supplied = new MockHttpServletRequest();
+        supplied.addHeader(RequestCorrelationFilter.REQUEST_ID_HEADER, "caller-trace-1");
+        filter.doFilter(supplied, new MockHttpServletResponse(), (req, res) -> { });
+        assertThat(supplied.getAttribute(RequestCorrelationFilter.CLIENT_REQUEST_ID)).isEqualTo("caller-trace-1");
+
+        MockHttpServletRequest generated = new MockHttpServletRequest();
+        filter.doFilter(generated, new MockHttpServletResponse(), (req, res) -> { });
+        assertThat(generated.getAttribute(RequestCorrelationFilter.CLIENT_REQUEST_ID))
+                .as("a gateway-generated correlation id is not the caller's").isNull();
+
+        MockHttpServletRequest malformed = new MockHttpServletRequest();
+        malformed.addHeader(RequestCorrelationFilter.REQUEST_ID_HEADER, "id with spaces");
+        filter.doFilter(malformed, new MockHttpServletResponse(), (req, res) -> { });
+        assertThat(malformed.getAttribute(RequestCorrelationFilter.CLIENT_REQUEST_ID))
+                .as("a refused caller value is not stored").isNull();
+    }
+
     // ── X-Request-ID absent: generate and echo ────────────────────────────────
 
     /**

@@ -346,6 +346,8 @@ public class ChatCompletionsController {
                 new java.util.concurrent.atomic.AtomicReference<>();
         final RoutingOutcome.Capture billedRouting = new RoutingOutcome.Capture();
         billedRouting.admittedPromptTokens(estPrompt);
+        // V52: read on the request thread, carried explicitly to every writer from here.
+        billedRouting.requestIdentity(dev.pointsman.gateway.tenancy.RequestIdentity.current());
         RequestAdmission.Admission admission = requestAdmission.admit(bundle, tenantId,
                 request.model(), requirements, estPrompt, estOutput, sessionHeader, routingModeHeader,
                 request,   // the resolver's blank-model rungs read this; a null switches them off
@@ -354,6 +356,7 @@ public class ChatCompletionsController {
                             + (hopSpent ? " refused: a second degrade crossed and the hop is spent" : ""));
                     emitDisclosure(servletResponse, atIntake.withModel(to), substituted, routingModeHeader);
                 });
+        admission.requestIdentity(billedRouting.requestIdentity());
         // THE RESERVATION IS OPEN FROM HERE TO EVERY EXIT (review finding 8.3), AND "HERE" IS THE
         // LINE AFTER admit() RETURNS. The seam released what it acquired for a throw raised inside
         // admit; from here the refund is the caller's, through the SAME single implementation -
@@ -1282,7 +1285,8 @@ public class ChatCompletionsController {
                         ruleCount.reconcile(unsettledPrompt, estimatedCost);
                         usageRecorder.recordUnsettled(bundle, attemptedModel, (int) unsettledPrompt,
                                 estimatedCost, System.currentTimeMillis() - receiptMs, streamTraceId,
-                                routing.servedProviderCredential(), routing.physicalAttemptId());
+                                routing.servedProviderCredential(), routing.physicalAttemptId(),
+                                routing.requestIdentity());
                         log.warn("[stream] settlement unavailable for a served request ({}): the "
                                 + "provider was generating and no usage arrived, so the prompt "
                                 + "estimate stands charged rather than refunded", signalType);
@@ -1304,7 +1308,7 @@ public class ChatCompletionsController {
                                 accumulator.estimatedCompletionTokens());
                     }
                     if (result != null) {
-                        usageRecorder.record(bundle, result, 200, null, streamTraceId,
+                        usageRecorder.record(bundle, routing.requestIdentity(), result, 200, null, streamTraceId,
                                 System.currentTimeMillis() - receiptMs);   // durable ledger write (async)
                     }
                     // The outbound tally, the FOURTH consumer of this completion and the one nothing

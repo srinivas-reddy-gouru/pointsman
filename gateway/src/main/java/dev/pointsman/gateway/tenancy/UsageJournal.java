@@ -92,18 +92,28 @@ public class UsageJournal {
                 model, provider, 0, 0, 0, BigDecimal.ZERO, false, null,
                 503, "accounting_interrupted", null, credential, "UPSTREAM", attempt, "UNKNOWN");
         intent.journalIdentity(attempt);
-        write(intent, ".intent");
+        write(intent, ".intent", null);
         return attempt;
     }
 
     /** Synchronous fsync before returning to the caller. Delivery to Postgres is asynchronous. */
     public synchronized void append(UsageEvent event) {
         if (!enabled()) throw new IllegalStateException("journal disabled");
-        if ("UPSTREAM".equals(event.getOrigin()) && event.getAttemptId() != null)
+        // V52: a row carrying its client request identity is journaled UNDER that identity, so one client
+        // request is one event_id whatever its origin. An UPSTREAM row still settles its attempt's intent,
+        // which lives under the attempt id: left behind, boot recovery would turn it into a second row.
+        // A COALESCED row carries its LEADER's attempt id and must never settle the leader's intent.
+        UUID settlesAttemptIntent = null;
+        if (event.getRequestId() != null) {
+            event.journalIdentity(event.getRequestId());
+            if ("UPSTREAM".equals(event.getOrigin())) settlesAttemptIntent = event.getAttemptId();
+        } else if ("UPSTREAM".equals(event.getOrigin()) && event.getAttemptId() != null) {
             event.journalIdentity(event.getAttemptId());
-        write(event, ".json");
+        }
+        write(event, ".json", settlesAttemptIntent);
         try {
             Files.deleteIfExists(directory.resolve(event.getEventId() + ".intent"));
+            if (settlesAttemptIntent != null) Files.deleteIfExists(directory.resolve(settlesAttemptIntent + ".intent"));
             forceDirectory();
         } catch (IOException failure) { throw unavailable(failure); }
     }
@@ -120,12 +130,15 @@ public class UsageJournal {
         } catch (IOException failure) { throw unavailable(failure); }
     }
 
-    private void write(UsageEvent event, String suffix) {
+    /** {@code settlesIntent}: an attempt intent this write replaces. A full journal refuses NEW entries,
+     *  never the settlement of one it already holds - the provider has been dispatched by then. */
+    private void write(UsageEvent event, String suffix, UUID settlesIntent) {
         Path destination = directory.resolve(event.getEventId() + suffix);
         Path temporary = directory.resolve(event.getEventId() + ".tmp");
         try {
             boolean existing = Files.exists(directory.resolve(event.getEventId() + ".intent"))
-                    || Files.exists(directory.resolve(event.getEventId() + ".json"));
+                    || Files.exists(directory.resolve(event.getEventId() + ".json"))
+                    || (settlesIntent != null && Files.exists(directory.resolve(settlesIntent + ".intent")));
             if (!existing && pending() >= maxEntries) throw new IOException("usage journal capacity exhausted");
             byte[] bytes = mapper.writeValueAsBytes(event);
             try (FileChannel file = FileChannel.open(temporary, StandardOpenOption.CREATE,
