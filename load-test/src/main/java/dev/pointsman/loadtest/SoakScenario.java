@@ -20,6 +20,7 @@ import java.nio.file.StandardOpenOption;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -64,6 +65,8 @@ public final class SoakScenario {
     static final int    COUNTER_SCAN_COUNT = Integer.parseInt(env("COUNTER_SCAN_COUNT", "500"));
     static final String PG_URL      = env("PG_URL", "jdbc:postgresql://localhost:5434/pointsman"
             + "?connectTimeout=10&socketTimeout=30&loginTimeout=10");   // a strangled PG must not hang main
+    static final String PG_USER     = env("PG_USER", "postgres");
+    static final String PG_PASSWORD = env("PG_PASSWORD", "postgres");
     static final String REDIS_URI   = env("REDIS_URI", "redis://localhost:6380");
     static final String ADMIN_USER  = env("ADMIN_USER", "loadadmin");
     static final String ADMIN_PASS  = env("ADMIN_PASS", "loadpass123");
@@ -215,7 +218,7 @@ public final class SoakScenario {
         apiKeyId = java.util.UUID.fromString(key.get("id").asText());
         budgetMonth = java.time.YearMonth.now(java.time.ZoneOffset.UTC);
         // Discover the persisted rule instead of duplicating the gateway's UUID derivation.
-        try (Connection pg = DriverManager.getConnection(PG_URL, "postgres", "postgres");
+        try (Connection pg = postgresConnection();
              var query = pg.prepareStatement("select id from limit_rules where amount = 'COST' "
                      + "and action = 'BLOCK' and applies_when::jsonb ->> 'credential' = ? "
                      + "and count_by::jsonb = '[\"credential\"]'::jsonb "
@@ -298,7 +301,7 @@ public final class SoakScenario {
     record DrainResult(boolean converged, long seconds, LedgerSnapshot end) { }
 
     static LedgerSnapshot ledgerSnapshot() throws Exception {
-        try (Connection pg = DriverManager.getConnection(PG_URL, "postgres", "postgres");
+        try (Connection pg = postgresConnection();
              ResultSet rs = pg.createStatement().executeQuery(
                      "select count(*), coalesce(sum(cost_usd), 0) from usage_events")) {
             rs.next();
@@ -314,7 +317,7 @@ public final class SoakScenario {
 
     /** Polls usage_events until the row count is stable for DRAIN_STABLE_SECONDS. Loud on timeout. */
     static boolean drainUntilStable() throws Exception {
-        try (Connection pg = DriverManager.getConnection(PG_URL, "postgres", "postgres")) {
+        try (Connection pg = postgresConnection()) {
             long lastCount = -1, stableSince = System.currentTimeMillis(), start = stableSince;
             while (true) {
                 long now = System.currentTimeMillis();
@@ -335,6 +338,10 @@ public final class SoakScenario {
                 Thread.sleep(2_000);
             }
         }
+    }
+
+    private static Connection postgresConnection() throws SQLException {
+        return DriverManager.getConnection(PG_URL, PG_USER, PG_PASSWORD);
     }
 
     /**

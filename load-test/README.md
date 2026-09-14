@@ -20,7 +20,10 @@ JAVA_HOME=$(/usr/libexec/java_home -v 21) mvn -q compile exec:java   # 2min warm
 ```
 
 Knobs (env): `RPS` (100), `WARMUP_MIN` (2), `SOAK_MIN` (13), `REPEAT_PCT` (0 - keep 0 for
-counter-exactness; raise for cache-hit soaks, which changes the cost arithmetic by design).
+counter-exactness; raise for cache-hit soaks, which changes the cost arithmetic by design),
+`PG_URL`, `PG_USER` and `PG_PASSWORD` (each has the local fixture default). The Postgres
+credentials are explicit so the harness can validate an operator's Compose stack without assuming
+its database password.
 
 A passing soak requires nonempty successful observed traffic, no failed/refused outcomes,
 no unfinished HTTP work and matching accounting. Empty or partially failed workloads cannot
