@@ -35,8 +35,9 @@ async recording. [Durable accounting design and limits](../project/process/launc
 explain unresolved provider-outcome reconciliation after interruption. The
 [recovery drill](../project/record/journal-recovery-validation-2026-09-14.md)
 proves explicit `UNKNOWN` recovery after a killed gateway and `OBSERVED` replay when
-PostgreSQL fails after provider dispatch. It does not cover PostgreSQL-down admission,
-provider reconciliation or a backup-restore drill.
+PostgreSQL fails after provider dispatch. It also proves the first uncached key request returns
+retryable 503 in the configured database-connection budget while PostgreSQL is down, before any
+provider dispatch. It does not cover provider reconciliation or a backup-restore drill.
 
 ## Capacity and observability
 
