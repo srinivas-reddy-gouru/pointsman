@@ -8,7 +8,7 @@
 #   - service recovers without manual data changes;
 #   - every 200 the clients received is recorded in the ledger exactly once.
 # Scenarios: pg-stall (docker pause), pg-blackhole (packets dropped in the postgres netns),
-# pg-lock-pool (api_keys locked with a pool of OUTAGE_POOL_SIZE), journal-full, journal-unwritable.
+# pg-lock-pool (api_keys locked with a pool of OUTAGE_POOL_SIZE), journal-full, journal-unwritable, reset-not-retried (Phase B4: a reset after sending is never repeated on the provider).
 # Redis reset/recovery is deliberately absent: it is an acceptance test of the budget-recovery design.
 # Assertion failures are recorded in verdicts.tsv and the script exits 1 at the end.
 set -Eeuo pipefail
@@ -242,7 +242,9 @@ recover_and_account() {
   # the gateway later completes, so client 200s are a floor.
   ledger_ok="$(psql_q "select count(*) from usage_events where api_key_id in ($ids) and status = 200")"
   dispatch_rows="$(psql_q "select count(*) from provider_dispatches where api_key_id in ($ids)")"
-  check "$scenario.aggregate_dispatch_rows_equal_provider_requests" "$(scenario_provider_count "$scenario")" "$dispatch_rows"
+  record "$scenario.aggregate_dispatch_rows" "$dispatch_rows"
+  record "$scenario.aggregate_provider_requests" "$(scenario_provider_count "$scenario")"
+  dispatch_join "$scenario" "$ids"   # Phase B4: per send, not per count
   check "$scenario.no_duplicate_dispatch_ids" 0 \
     "$(psql_q "select count(*) - count(distinct dispatch_id) from provider_dispatches where api_key_id in ($ids)")"
   check "$scenario.served_rows_without_their_observed_dispatch" 0 \
@@ -254,6 +256,27 @@ recover_and_account() {
   compose logs --no-color gateway >"$EVIDENCE_DIR/$scenario/gateway.log" 2>&1 || true
   check "$scenario.no_duplicate_event_ids" 0 \
     "$(psql_q "select count(*) - count(distinct event_id) from usage_events where api_key_id in ($ids)")"
+}
+
+# dispatch_join <scenario> <ids-sql-list>: Phase B4, the provider side joined per send. Every request WireMock
+# received for this scenario must carry an X-Pointsman-Dispatch-Id naming exactly one provider_dispatches row, and
+# every dispatch row must have reached WireMock (this drill's provider is always reachable, so no connect-class
+# send is expected). WireMock serialises a single-valued header as a string and a repeated one as an array.
+dispatch_join() {
+  local scenario="$1" ids="$2" out="$EVIDENCE_DIR/$1"
+  curl -fsS -H 'Content-Type: application/json' \
+    --data "$(jq -nc --arg m "$MARKER-$scenario-" '{method:"POST",urlPath:"/v1/chat/completions",bodyPatterns:[{contains:$m}]}')" \
+    "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests/find" >"$out/provider-requests.json"
+  jq -r '.requests[] | ([.headers // {} | to_entries[] | select(.key | ascii_downcase == "x-pointsman-dispatch-id")
+          | .value | if type == "array" then .[0] else . end] | first // "<absent>")' \
+    "$out/provider-requests.json" | sort >"$out/provider-dispatch-ids.txt"
+  psql_q "select dispatch_id from provider_dispatches where api_key_id in ($ids) order by 1" | sort >"$out/ledger-dispatch-ids.txt"
+  check "$scenario.provider_requests_without_dispatch_header" 0 "$(grep -c '^<absent>$' "$out/provider-dispatch-ids.txt" || true)"
+  check "$scenario.duplicate_dispatch_ids_at_provider" 0 "$(grep -v '^<absent>$' "$out/provider-dispatch-ids.txt" | uniq -d | wc -l | tr -d ' ')"
+  check "$scenario.provider_requests_without_dispatch_row" 0 \
+    "$(comm -23 "$out/provider-dispatch-ids.txt" "$out/ledger-dispatch-ids.txt" | grep -vc '^<absent>$' || true)"
+  check "$scenario.dispatch_rows_never_received_by_provider" 0 \
+    "$(comm -13 "$out/provider-dispatch-ids.txt" "$out/ledger-dispatch-ids.txt" | wc -l | tr -d ' ')"
 }
 
 trap cleanup EXIT
@@ -361,6 +384,31 @@ record journal-unwritable.statuses "$(awk '$1 == "unwritable-capped" { n[$2]++ }
 check journal-unwritable.all_refused 3 "$(awk '$1 == "unwritable-capped" && $2 == 503' "$EVIDENCE_DIR/journal-unwritable/results.txt" | wc -l | tr -d ' ')"
 check journal-unwritable.never_dispatched 0 "$((provider_after - provider_before))"
 recover_and_account journal-unwritable
+
+# ---- reset-not-retried: the provider resets the connection after the request is sent -------------
+# Connect-only retry (decided 2026-09-14): a send that may have reached the provider is never repeated on it.
+# This drill seeds one model on one provider, so there is no rung to fall back to: one send, UNKNOWN, client error.
+mkdir -p "$EVIDENCE_DIR/reset-not-retried/responses"
+: >"$EVIDENCE_DIR/reset-not-retried/results.txt"
+reset_key_json="$(issue_key "$UNCAPPED_ORG" "reset-not-retried")"
+reset_key="$(jq -er '.key' <<<"$reset_key_json")"
+reset_key_id="$(jq -er '.id' <<<"$reset_key_json")"
+curl -fsS -H 'Content-Type: application/json' "http://127.0.0.1:$WIREMOCK_PORT/__admin/mappings" \
+  --data "$(jq -nc --arg m "$MARKER-reset-not-retried-reset-" \
+    '{priority:1,request:{method:"POST",urlPath:"/v1/chat/completions",bodyPatterns:[{contains:$m}]},
+      response:{fault:"CONNECTION_RESET_BY_PEER"}}')" >/dev/null
+fire reset-not-retried reset "$reset_key"
+for _ in $(seq 1 240); do test "$(journal_pending)" = 0 && break; sleep 0.25; done
+check reset-not-retried.journal_drained 0 "$(journal_pending)"
+record reset-not-retried.client_status "$(awk '$1 == "reset" { print $2 }' "$EVIDENCE_DIR/reset-not-retried/results.txt")"
+check reset-not-retried.client_not_served yes \
+  "$(awk '$1 == "reset" && $2 != 200' "$EVIDENCE_DIR/reset-not-retried/results.txt" | grep -q . && echo yes || echo no)"
+check reset-not-retried.provider_requests 1 "$(scenario_provider_count reset-not-retried)"
+check reset-not-retried.dispatch_rows_unknown_no_status 1 \
+  "$(psql_q "select count(*) from provider_dispatches where api_key_id = '$reset_key_id' and outcome = 'UNKNOWN' and http_status is null")"
+check reset-not-retried.dispatch_rows 1 "$(psql_q "select count(*) from provider_dispatches where api_key_id = '$reset_key_id'")"
+check reset-not-retried.served_rows 0 "$(psql_q "select count(*) from usage_events where api_key_id = '$reset_key_id' and status = 200")"
+dispatch_join reset-not-retried "'$reset_key_id'"
 
 jq -n --arg marker "$MARKER" --arg commit "$(cat "$EVIDENCE_DIR/source-commit.txt" 2>/dev/null)" \
   --argjson failures "$failures" --rawfile verdicts "$EVIDENCE_DIR/verdicts.tsv" \
