@@ -33,9 +33,10 @@ by the stack. Each replica needs its own stable persistent journal volume; do no
 scale multiple processes onto the same journal. Empty means legacy best-effort
 async recording. [Durable accounting design and limits](../project/process/launch-readiness-followup.md#durable-accounting-option)
 explain unresolved provider-outcome reconciliation after interruption. The
-[forced-stop recovery drill](../project/record/journal-recovery-validation-2026-09-14.md)
-proves replay of an explicit unknown outcome after a killed gateway; it does not
-replace provider reconciliation, database-outage recovery or a backup-restore drill.
+[recovery drill](../project/record/journal-recovery-validation-2026-09-14.md)
+proves explicit `UNKNOWN` recovery after a killed gateway and `OBSERVED` replay when
+PostgreSQL fails after provider dispatch. It does not cover PostgreSQL-down admission,
+provider reconciliation or a backup-restore drill.
 
 ## Capacity and observability
 
