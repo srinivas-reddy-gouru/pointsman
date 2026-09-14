@@ -588,6 +588,28 @@ class ModelRouterTest {
         verify(anthropicProvider, org.mockito.Mockito.atLeast(3)).complete(fallbackReq);   // the ladder still serves each
     }
 
+    /** The sync twin of the review of e8a52182's terminal-path finding: an Error skipped catch (RuntimeException)
+     *  at the send and catch (Exception) in the ladder loop, stranding the dispatch intent and the reservation. */
+    @Test
+    void anErrorThrownByASyncSendSettlesItsDispatchAndReleasesItsReservation() {
+        var journal = journalMock();
+        router.setUsageJournal(journal);
+        var gate = new RecordingGate();
+        when(openAiProvider.complete(any())).thenThrow(new StackOverflowError("simulated provider-layer Error"));
+
+        assertThatThrownBy(() -> router.complete(request("gpt-4o-mini"), Map.of(), identifiedCapture(),
+                pipeline("gpt-4o-mini"), null, gate))
+                .as("an Error is surfaced, never laddered")
+                .isInstanceOf(StackOverflowError.class);
+
+        var settled = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
+        verify(journal).settleDispatch(settled.capture());
+        assertThat(settled.getValue().getOutcome()).as("the send may have left: settled UNKNOWN, not left an intent")
+                .isEqualTo(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN);
+        assertThat(gate.calls).as("the model reservation is released, never stranded").containsExactly("release");
+        verify(anthropicProvider, never()).complete(any());
+    }
+
     // ── Phase B, slice B1: each physical send carries its own dispatch id to the provider ──
 
     @Test

@@ -162,7 +162,7 @@ public class ModelRouter {
     /** V52: a failed send. No answer observed (a timeout, an I/O failure, an unmapped escape) is UNKNOWN, may have
      *  been billed and is counted as exposure (decision A: never charged to budgets); an error the provider
      *  answered is ERROR_RESPONSE with its mapped status. Unknown usage stays null, never zero. */
-    private void settleFailedDispatch(dev.pointsman.gateway.tenancy.ProviderDispatch intent, RuntimeException failure,
+    private void settleFailedDispatch(dev.pointsman.gateway.tenancy.ProviderDispatch intent, Throwable failure,
                                       RouteCandidate candidate) {
         ProviderCallOutcome classified = ProviderCallOutcome.classify(failure, candidate.providerName(), candidate.model());
         boolean unknown = classified instanceof ProviderCallOutcome.Transient
@@ -592,6 +592,13 @@ public class ModelRouter {
                     attempt.tag("pointsman.outcome", callOutcome.label());
                     log.warn("[ladder] attempt {} ({}) failed [{}]: {}", ladder.attempts(),
                             candidate.id(), callOutcome.label(), ex.getMessage());
+                } catch (Error error) {
+                    // Never laddered (the process may be unhealthy), but never stranded either: the send was
+                    // settled UNKNOWN inside resilientComplete, and this attempt's model reservation is released,
+                    // as every failed sync attempt is (decision A). The controller's catch refunds admission.
+                    budgetAttempt.release();
+                    attempt.error(error);
+                    throw error;
                 } finally {
                     deploymentRegistry.finished(candidate.id(), millisSince(startNanos), success);
                 }
@@ -954,7 +961,7 @@ public class ModelRouter {
                     budgetAttempt.release();   // pre-first-byte failure of THIS attempt → refund estimate
                     if (dispatchStarted.get()) {   // a breaker refusal never dispatched: not a send, not exposure
                         settleFailedDispatch(attemptDispatch.get(),
-                                ex instanceof RuntimeException runtime ? runtime : new RuntimeException(ex), attempt);
+                                ex, attempt);
                     }
                     ProviderCallOutcome oc = ProviderCallOutcome.classify(
                             ex, attempt.providerName(), attempt.model());
@@ -1462,7 +1469,9 @@ public class ModelRouter {
                         dev.pointsman.gateway.proxy.DispatchHeader.withSync(wireDispatchId(capture), () -> provider.complete(req));
                 serving.set(dispatch);
                 return response;
-            } catch (RuntimeException failure) {
+            } catch (RuntimeException | Error failure) {
+                // An Error (a StackOverflowError deep in a client, say) is a terminal path too: without this the
+                // dispatch stayed an intent until the next restart (review of e8a52182, the sync twin).
                 settleFailedDispatch(dispatch, failure, candidate);
                 throw failure;
             }
