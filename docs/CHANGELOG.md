@@ -4,6 +4,16 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — A provider send refused at connect is not billable
+
+Caller-visible in budgets; operator-visible in `provider_dispatches`. A send that provably never left the
+gateway (the connection was refused, or the host was unknown or unreachable, proven by a typed transport
+exception) is now recorded with the new outcome `NOT_SENT`, where it was recorded `UNKNOWN` ("may have been
+billed"). A streamed request whose every send was `NOT_SENT` is no longer charged the prompt estimate: its
+reservation is refunded, and it still writes one request row with the error status the client received. A
+stream is charged the prompt estimate only once a send left or may have left. An exception message that merely
+reads like a connection failure is not treated as proof that nothing was sent.
+
 ## Unreleased — Sync provider retry applies to connection failures only
 
 Caller-visible in latency and routing. The configured same-provider retry (`max-attempts: 2`) never actually ran:

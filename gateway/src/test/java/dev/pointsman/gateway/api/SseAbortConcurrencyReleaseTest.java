@@ -264,12 +264,18 @@ class SseAbortConcurrencyReleaseTest {
 
     /** POST a streaming request on a raw socket and return it open (caller reads, then closes). */
     private Socket openStream(String body) throws Exception {
+        return openStream(body, "");
+    }
+
+    /** {@code extraHeaders}: complete header lines, each ending in CRLF (empty for none). */
+    private Socket openStream(String body, String extraHeaders) throws Exception {
         Socket socket = new Socket("localhost", port);
         socket.setSoTimeout(10_000);
         OutputStream out = socket.getOutputStream();
         out.write(("POST /v1/chat/completions HTTP/1.1\r\n"
                 + "Host: localhost:" + port + "\r\n"
                 + "Authorization: Bearer " + dev.pointsman.gateway.identity.TestTokens.token("test-key") + "\r\n"
+                + extraHeaders
                 + "Content-Type: application/json\r\n"
                 + "Content-Length: " + body.getBytes(StandardCharsets.UTF_8).length + "\r\n"
                 + "\r\n" + body).getBytes(StandardCharsets.UTF_8));
@@ -564,6 +570,44 @@ class SseAbortConcurrencyReleaseTest {
         assertThat(row.getPromptTokens()).as("the prompt was sent, so its estimate is charged").isGreaterThan(0);
         assertThat(row.getCompletionTokens()).isZero();
         assertThat(row.getCostUsd()).isPositive();
+    }
+
+    /**
+     * Review of budget-recovery revision 4: a started subscription is not a delivered send. Ollama is not overridden
+     * in this context, so {@code localhost:11434} refuses the connection; {@code X-Route-Mode: consistency} truncates
+     * the ladder after rung 1, so the one send is that refused one and never hops to a WireMock-backed provider (whose
+     * response would legitimately count as delivered). Proven not sent: no prompt-estimate charge, and still exactly
+     * one request row, so the request intent written at the first dispatch settles on the running gateway.
+     */
+    @Test
+    void aStreamWhoseOnlySendIsRefusedAtConnectIsNotChargedAndStillRecordsItsRequest() throws Exception {
+        long unsettledBefore = unsettledRows();
+        java.util.Set<Long> idsBefore = usageEventsRepo.findAll().stream()
+                .map(dev.pointsman.gateway.tenancy.UsageEvent::getId)
+                .collect(java.util.stream.Collectors.toSet());
+
+        String body = "{\"model\":\"llama3.2\",\"messages\":[{\"role\":\"user\","
+                + "\"content\":\"a request no provider ever receives\"}],\"stream\":true}";
+        try (Socket socket = openStream(body, "X-Route-Mode: consistency\r\n")) {
+            readToEnd(socket.getInputStream());
+        }
+
+        dev.pointsman.gateway.tenancy.UsageEvent row = null;
+        long deadline = System.currentTimeMillis() + 8_000;
+        while (row == null && System.currentTimeMillis() < deadline) {
+            row = usageEventsRepo.findAll().stream().filter(e -> !idsBefore.contains(e.getId()))
+                    .findFirst().orElse(null);
+            if (row == null) {
+                Thread.sleep(100);
+            }
+        }
+        assertThat(row).as("a refused-only stream still records one request row").isNotNull();
+        assertThat(unsettledRows()).as("nothing was sent, so nothing is charged as settlement_unavailable")
+                .isEqualTo(unsettledBefore);
+        assertThat(row.getTotalTokens()).isZero();
+        assertThat(row.getCostUsd()).isEqualByComparingTo("0");
+        assertThat(row.getStatus()).as("the client received an error status").isGreaterThanOrEqualTo(400);
+        assertThat(row.getRequestId()).as("written by the request path, carrying its identity").isNotNull();
     }
 
     private long unsettledRows() {

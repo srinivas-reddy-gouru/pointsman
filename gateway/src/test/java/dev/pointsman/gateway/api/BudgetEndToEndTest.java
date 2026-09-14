@@ -149,6 +149,54 @@ class BudgetEndToEndTest {
     @Autowired
     dev.pointsman.gateway.tenancy.ProviderDispatchRepository dispatchRows;
 
+    /** A spy on the real code-backed provider, so a test can make one request's send throw a Java Error through the
+     *  real HTTP path. Reset after each test; every other request reaches WireMock as before. */
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    dev.pointsman.gateway.proxy.OpenAiProvider openAiProviderSpy;
+
+    /**
+     * Review of c036097b: the router fix settles a sync send and releases its reservation when the provider throws an
+     * Error, but that did not show the HTTP request's own ledger row is written. An Error escaping the controller is
+     * wrapped by Spring in a ServletException, which the generic handler should record. If it did not, the row would
+     * appear only at the next restart, as a 503 accounting_interrupted from boot recovery.
+     */
+    @Test
+    void aJavaErrorFromTheProviderOnASyncRequestWritesItsRequestRowThroughTheRequestPath() throws Exception {
+        UUID key = UUID.randomUUID();
+        when(identityResolver.resolve(anyString())).thenReturn(Optional.of(keyBudget(key, "10")));
+        String marker = "sync-java-error-" + key;
+        stubModel("gpt-e2e-a");
+        org.mockito.Mockito.doThrow(new StackOverflowError("simulated provider-layer Error"))
+                .when(openAiProviderSpy).complete(org.mockito.ArgumentMatchers.argThat(r -> r != null
+                        && r.messages() != null
+                        && r.messages().stream().anyMatch(m -> String.valueOf(m.content()).contains(marker))));
+
+        ResponseEntity<String> response = chat("gpt-e2e-a", marker, 50);
+        assertThat(response.getStatusCode().isError()).as("an Error is an error response, never a 200").isTrue();
+
+        List<dev.pointsman.gateway.tenancy.UsageEvent> rows = List.of();
+        long deadline = System.currentTimeMillis() + 8_000;
+        while (rows.isEmpty() && System.currentTimeMillis() < deadline) {
+            rows = usageEvents.findAll().stream().filter(e -> key.equals(e.getApiKeyId())).toList();
+            if (rows.isEmpty()) Thread.sleep(100);
+        }
+        assertThat(rows).as("exactly one request row, written by the request path").hasSize(1);
+        var row = rows.get(0);
+        assertThat(row.getRequestId()).as("it carries the request's identity").isNotNull();
+        assertThat(row.getErrorType()).as("not a boot-recovery row").isNotEqualTo("accounting_interrupted");
+        assertThat(row.getStatus()).isGreaterThanOrEqualTo(500);
+        assertThat(row.getCostUsd()).isEqualByComparingTo("0");
+
+        List<dev.pointsman.gateway.tenancy.ProviderDispatch> sends = List.of();
+        deadline = System.currentTimeMillis() + 10_000;
+        while (sends.isEmpty() && System.currentTimeMillis() < deadline) {
+            sends = dispatchRows.findAll().stream().filter(d -> key.equals(d.getApiKeyId())).toList();
+            if (sends.isEmpty()) Thread.sleep(200);
+        }
+        assertThat(sends).as("the send is published on the running gateway").hasSize(1);
+        assertThat(sends.get(0).getOutcome()).isEqualTo(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN);
+    }
+
     /**
      * Review of e8a52182 (P1): a stream cancelled after its send left and before its first chunk left the
      * model reservation neither reconciled nor released, and the dispatch as an intent until restart. The send

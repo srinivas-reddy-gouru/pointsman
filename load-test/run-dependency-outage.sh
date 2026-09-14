@@ -270,7 +270,9 @@ dispatch_join() {
   jq -r '.requests[] | ([.headers // {} | to_entries[] | select(.key | ascii_downcase == "x-pointsman-dispatch-id")
           | .value | if type == "array" then .[0] else . end] | first // "<absent>")' \
     "$out/provider-requests.json" | sort >"$out/provider-dispatch-ids.txt"
-  psql_q "select dispatch_id from provider_dispatches where api_key_id in ($ids) order by 1" | sort >"$out/ledger-dispatch-ids.txt"
+  # NOT_SENT rows are excluded: a send proven not to have left (a typed connect failure) legitimately has a dispatch
+  # record and no provider receipt. The two-way join holds only for sends that reached a reachable provider.
+  psql_q "select dispatch_id from provider_dispatches where api_key_id in ($ids) and outcome <> 'NOT_SENT' order by 1" | sort >"$out/ledger-dispatch-ids.txt"
   check "$scenario.provider_requests_without_dispatch_header" 0 "$(grep -c '^<absent>$' "$out/provider-dispatch-ids.txt" || true)"
   check "$scenario.duplicate_dispatch_ids_at_provider" 0 "$(grep -v '^<absent>$' "$out/provider-dispatch-ids.txt" | uniq -d | wc -l | tr -d ' ')"
   check "$scenario.provider_requests_without_dispatch_row" 0 \

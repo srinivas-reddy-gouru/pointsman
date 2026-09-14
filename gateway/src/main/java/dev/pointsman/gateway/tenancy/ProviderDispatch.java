@@ -31,7 +31,12 @@ import java.util.UUID;
 public class ProviderDispatch {
 
     /** What is known about the send. See V52 for the exact meaning of each. */
-    public enum Outcome { OBSERVED, ESTIMATED, ERROR_RESPONSE, UNKNOWN }
+    public enum Outcome {
+        OBSERVED, ESTIMATED, ERROR_RESPONSE, UNKNOWN,
+        /** V53: proven not to have left the gateway (a typed connect-phase failure). No response, no usage, and never
+         *  billable exposure, live or in recovery. */
+        NOT_SENT
+    }
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -119,6 +124,10 @@ public class ProviderDispatch {
                             String usageProvenance) {
         if (outcome == Outcome.UNKNOWN && (promptTokens != null || completionTokens != null || costUsd != null)) {
             throw new IllegalArgumentException("an UNKNOWN dispatch carries no usage: unknown is not zero");
+        }
+        if (outcome == Outcome.NOT_SENT && (httpStatus != null || promptTokens != null || completionTokens != null
+                || costUsd != null)) {
+            throw new IllegalArgumentException("a NOT_SENT dispatch never reached the provider: no status, no usage");
         }
         this.dispatchId = dispatchId;
         this.requestId = requestId;

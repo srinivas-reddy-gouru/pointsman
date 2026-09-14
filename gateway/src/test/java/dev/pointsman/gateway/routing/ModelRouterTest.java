@@ -430,8 +430,8 @@ class ModelRouterTest {
         var settled = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
         verify(journal, org.mockito.Mockito.times(2)).settleDispatch(settled.capture());
         assertThat(settled.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getOutcome)
-                .as("the refused send never reached the provider: UNKNOWN (no response seen), then the serving send OBSERVED")
-                .containsExactly(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN,
+                .as("the refused send never left: NOT_SENT, then the serving send OBSERVED")
+                .containsExactly(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.NOT_SENT,
                         dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.OBSERVED);
         assertThat(capture.physicalAttemptId()).as("the request row names the send that served")
                 .isEqualTo(begun.getAllValues().get(1).getDispatchId());
@@ -580,8 +580,8 @@ class ModelRouterTest {
             verify(journal, org.mockito.Mockito.atLeastOnce()).settleDispatch(settled.capture());
             var firstSend = settled.getAllValues().get(0);
             if (failure.getKey().equals("connect refused")) {
-                assertThat(firstSend.getOutcome()).as("nothing reached the provider: no response was seen")
-                        .isEqualTo(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN);
+                assertThat(firstSend.getOutcome()).as("a typed connect failure proves nothing reached the provider")
+                        .isEqualTo(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.NOT_SENT);
                 assertThat(firstSend.getHttpStatus()).isNull();
             }
         }
@@ -608,6 +608,57 @@ class ModelRouterTest {
                 .isEqualTo(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN);
         assertThat(gate.calls).as("the model reservation is released, never stranded").containsExactly("release");
         verify(anthropicProvider, never()).complete(any());
+    }
+
+    // ── Delivery fact (review of budget-recovery revision 4): a started subscription is not a delivered send ──
+
+    private static dev.pointsman.gateway.exception.ProviderUnavailableException refusedAt(String provider, String model) {
+        return new dev.pointsman.gateway.exception.ProviderUnavailableException(provider, model,
+                new java.net.ConnectException("Connection refused"));
+    }
+
+    @Test
+    void aStreamWhoseEverySendIsRefusedIsNotSentAndNeverPossiblyDelivered() {
+        var journal = journalMock();
+        router.setUsageJournal(journal);
+        when(openAiProvider.stream(any())).thenReturn(reactor.core.publisher.Flux.error(refusedAt("openai", "gpt-4o-mini")));
+        when(anthropicProvider.stream(any())).thenReturn(reactor.core.publisher.Flux.error(refusedAt("anthropic", "m")));
+        when(ollamaProvider.stream(any())).thenReturn(reactor.core.publisher.Flux.error(refusedAt("ollama", "m")));
+        var capture = identifiedCapture();
+
+        reactor.test.StepVerifier.create(router.stream(request("gpt-4o-mini"), Map.of(), capture, pipeline("gpt-4o-mini")))
+                .expectError().verify(java.time.Duration.ofSeconds(5));
+
+        var settled = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
+        verify(journal, org.mockito.Mockito.atLeastOnce()).settleDispatch(settled.capture());
+        assertThat(settled.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getOutcome)
+                .as("every refused send is proven not sent").containsOnly(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.NOT_SENT);
+        assertThat(settled.getAllValues()).allSatisfy(d -> assertThat(d.getHttpStatus()).isNull());
+        assertThat(capture.didStartProviderStream()).as("a subscription started").isTrue();
+        assertThat(capture.possiblyDelivered()).as("but nothing left the gateway, so nothing is charged").isFalse();
+    }
+
+    @Test
+    void aStreamWithARefusedSendThenAnOtherFailureIsPossiblyDelivered() {
+        var journal = journalMock();
+        router.setUsageJournal(journal);
+        when(openAiProvider.stream(any())).thenReturn(reactor.core.publisher.Flux.error(refusedAt("openai", "gpt-4o-mini")));
+        when(anthropicProvider.stream(any())).thenReturn(reactor.core.publisher.Flux.error(
+                new dev.pointsman.gateway.exception.ProviderTimeoutException("anthropic", "m",
+                        new java.net.SocketTimeoutException("Read timed out"))));
+        when(ollamaProvider.stream(any())).thenReturn(reactor.core.publisher.Flux.error(refusedAt("ollama", "m")));
+        var capture = identifiedCapture();
+
+        reactor.test.StepVerifier.create(router.stream(request("gpt-4o-mini"), Map.of(), capture, pipeline("gpt-4o-mini")))
+                .expectError().verify(java.time.Duration.ofSeconds(5));
+
+        var settled = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
+        verify(journal, org.mockito.Mockito.atLeastOnce()).settleDispatch(settled.capture());
+        assertThat(settled.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getOutcome)
+                .contains(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.NOT_SENT,
+                        dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN);
+        assertThat(capture.possiblyDelivered()).as("the timed-out send may have left, so the stream is chargeable")
+                .isTrue();
     }
 
     // ── Phase B, slice B1: each physical send carries its own dispatch id to the provider ──

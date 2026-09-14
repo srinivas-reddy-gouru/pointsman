@@ -996,6 +996,17 @@ public class ChatCompletionsController {
         return start == null ? null : System.currentTimeMillis() - start;
     }
 
+    /** The error grammar a stream's failure row carries - the envelope code, else the type. */
+    private String streamErrorType(Throwable failure, ChatCompletionRequest request) {
+        if (failure == null) {
+            return "stream_error";
+        }
+        dev.pointsman.gateway.exception.GatewayException typed =
+                failure instanceof dev.pointsman.gateway.exception.GatewayException ge
+                        ? ge : exceptionMapper.map("gateway", request.model(), failure);
+        return typed.getCode() != null ? typed.getCode() : typed.getErrorType();
+    }
+
     /** The correlation filter's receipt stamp, readable only on the request thread. */
     private static Long receiptStartMs() {
         var attrs = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
@@ -1284,7 +1295,10 @@ public class ChatCompletionsController {
                     // exceptions is modelled. So a stream that produced nothing after its send left keeps the
                     // prompt-estimate charge, whether it was refused, broke, was cancelled or completed empty.
                     // The row carries the status the client received.
-                    boolean unsettled = assembled == null && routing.didStartProviderStream();
+                    // Review of budget-recovery revision 4: a started subscription is not a delivered send. Only a
+                    // send that left or may have left is charged; a stream whose every send was proven NOT_SENT is
+                    // refunded below and still writes its request row.
+                    boolean unsettled = assembled == null && routing.possiblyDelivered();
                     // The onError consumer ran before this and set the mapped status while still uncommitted.
                     int clientStatus = servletResponse.getStatus();
                     long unsettledPrompt = unsettled ? admittedPrompt(request, routing) : 0L;
@@ -1313,13 +1327,20 @@ public class ChatCompletionsController {
                     // truncated stream still charges — never free.
                     if (result != null) {
                         budgetGate.reconcileServing(result.promptTokens(), result.completionTokens(), result.cost());
-                    } else {
+                    } else if (routing.possiblyDelivered()) {   // a NOT_SENT-only stream has no serving charge
                         budgetGate.reconcileServing(admittedPrompt(request, routing),
                                 accumulator.estimatedCompletionTokens());
                     }
                     if (result != null) {
                         usageRecorder.record(bundle, routing.requestIdentity(), result, 200, null, streamTraceId,
                                 System.currentTimeMillis() - receiptMs);   // durable ledger write (async)
+                    } else if (routing.didStartProviderStream() && !routing.possiblyDelivered()) {
+                        // Every send was proven not to have left: no exposure and refunded above, but still one
+                        // request row, so the request intent written at the first dispatch settles now and not at
+                        // the next restart.
+                        usageRecorder.recordFailure(bundle, request.model(), clientStatus,
+                                streamErrorType(streamError.get(), request), System.currentTimeMillis() - receiptMs,
+                                streamTraceId, routing.requestIdentity());
                     }
                     // The outbound tally, the FOURTH consumer of this completion and the one nothing
                     // ever wired. Only the synchronous attempt recorded to the health registry, so

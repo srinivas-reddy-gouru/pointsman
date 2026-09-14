@@ -1,33 +1,31 @@
 package dev.pointsman.gateway.exception;
 
-import java.io.IOException;
 import java.net.ConnectException;
+import java.net.NoRouteToHostException;
 import java.net.UnknownHostException;
 
 /**
- * A failure in the CONNECT phase: the request never left the gateway, so nothing reached the provider and nothing
- * could have been generated or billed.
+ * A failure in the CONNECT phase, proven by a typed transport exception: the request never left the gateway, so
+ * nothing reached the provider and nothing could have been generated or billed.
  *
- * <p>One definition, two readers. The exception mapper turns these into {@link ProviderUnavailableException}, and
- * the router's sync retry repeats ONLY these (decided 2026-09-14). A timeout or a reset after the request was sent
- * is never repeated on the same provider, because the first send may already have generated; the fallback ladder
- * takes it instead.
+ * <p>Typed evidence only (review of revision 4, 14 September 2026). A message that merely reads like a connection
+ * failure is not proof that nothing was sent, so it never counts here. The exception mapper still reads messages to
+ * choose its 503 classification; that is a best-effort label, not a delivery fact. Netty's
+ * {@code AbstractChannel$AnnotatedConnectException} extends {@link ConnectException}, so the streaming client's
+ * refused connection is covered as well as the JDK client's.
+ *
+ * <p>Two readers: the router's sync retry repeats only these (decided 2026-09-14), and a send failing this way is
+ * recorded {@code NOT_SENT}, carrying no billable exposure, live or in recovery.
  */
 public final class ConnectionFailure {
 
     private ConnectionFailure() {
     }
 
-    /** Whether {@code failure}'s cause chain shows a connect-phase failure. */
+    /** Whether {@code failure}'s cause chain holds a typed connect-phase failure. */
     public static boolean nothingWasSent(Throwable failure) {
         for (Throwable t = failure; t != null; t = t.getCause()) {
-            if (t instanceof ConnectException || t instanceof UnknownHostException) {
-                return true;
-            }
-            if (t instanceof IOException io && io.getMessage() != null
-                    && (io.getMessage().contains("Connection refused")
-                        || io.getMessage().contains("Network is unreachable")
-                        || io.getMessage().contains("No route to host"))) {
+            if (t instanceof ConnectException || t instanceof UnknownHostException || t instanceof NoRouteToHostException) {
                 return true;
             }
             if (t.getCause() == t) {

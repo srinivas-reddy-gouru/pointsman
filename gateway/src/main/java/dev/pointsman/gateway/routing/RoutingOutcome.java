@@ -241,6 +241,13 @@ public record RoutingOutcome(String decisionId, long callStartMs, String armId, 
 
         public String startedStreamModel() { return startedStreamModel; }
 
+        /** The delivery fact for a stream (review of budget-recovery revision 4): true once any send of this request
+         *  left or may have left - a first chunk, an empty completion, a cancel after the send, or a failure that is
+         *  not a proven connect-phase refusal. A subscription that started does not by itself mean a send left. */
+        private volatile boolean possiblyDelivered;
+        public void markPossiblyDelivered() { this.possiblyDelivered = true; }
+        public boolean possiblyDelivered() { return possiblyDelivered; }
+
         public void providerStreamStarted() {
             this.providerStreamStarted = true;
         }

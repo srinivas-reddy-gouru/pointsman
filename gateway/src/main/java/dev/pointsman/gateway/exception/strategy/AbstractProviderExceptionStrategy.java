@@ -415,9 +415,23 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
 
     // ── Private helpers ───────────────────────────────────────────────────────
 
-    /** The same connect-phase test the router's sync retry uses: one definition (decided 2026-09-14). */
+    /**
+     * The mapper's CLASSIFICATION of a connection failure (a 503 label). Typed evidence
+     * ({@link ConnectionFailure#nothingWasSent}) or a message that reads like one. The message half is a best-effort
+     * label only: it never makes a send NOT_SENT and never triggers the connect-only retry (review, 14 September 2026).
+     */
     private static boolean isConnectionError(Throwable ex) {
-        return ConnectionFailure.nothingWasSent(ex);
+        if (ConnectionFailure.nothingWasSent(ex)) return true;
+        for (Throwable curr = ex; curr != null; curr = curr.getCause()) {
+            if (curr instanceof IOException ioe && ioe.getMessage() != null
+                    && (ioe.getMessage().contains("Connection refused")
+                        || ioe.getMessage().contains("Network is unreachable")
+                        || ioe.getMessage().contains("No route to host"))) {
+                return true;
+            }
+            if (curr.getCause() == curr) break;
+        }
+        return false;
     }
 
     private static boolean isTimeoutError(Throwable ex) {

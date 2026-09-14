@@ -165,24 +165,27 @@ public class ModelRouter {
     private void settleFailedDispatch(dev.pointsman.gateway.tenancy.ProviderDispatch intent, Throwable failure,
                                       RouteCandidate candidate) {
         ProviderCallOutcome classified = ProviderCallOutcome.classify(failure, candidate.providerName(), candidate.model());
-        boolean unknown = classified instanceof ProviderCallOutcome.Transient
+        // V53, review of budget-recovery revision 4: a typed connect-phase failure proves the send never left. It is
+        // NOT_SENT - no response, no usage, no billable exposure - not UNKNOWN, which means "may have been billed".
+        boolean notSent = dev.pointsman.gateway.exception.ConnectionFailure.nothingWasSent(failure);
+        boolean unknown = !notSent && (classified instanceof ProviderCallOutcome.Transient
                 || (classified instanceof ProviderCallOutcome.UpstreamServerError(var cause, boolean unmapped) && unmapped)
                 // The mapper's keyword pass ENDS in a BadGatewayException for text of unknown origin - a body
                 // that failed to decode after a 200 lands there. Only a response the provider actually sent
                 // (a status exception in the chain) makes a 5xx an error answer; anything else may have generated.
-                || (failure instanceof dev.pointsman.gateway.exception.BadGatewayException && !carriesProviderResponse(failure))
-                // A connect-phase failure never reached the provider: no response was seen, so it is not an
-                // ERROR_RESPONSE (the mapper names it a 503 ProviderUnavailableException).
-                || dev.pointsman.gateway.exception.ConnectionFailure.nothingWasSent(failure);
-        if (unknown) {
+                || (failure instanceof dev.pointsman.gateway.exception.BadGatewayException && !carriesProviderResponse(failure)));
+        if (notSent) {
+            meters.counter("gateway.usage.dispatch.not_sent", "provider", candidate.providerName()).increment();
+        } else if (unknown) {
             meters.counter("gateway.usage.dispatch.unknown", "provider", candidate.providerName()).increment();
         }
-        var outcome = unknown ? dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN
+        var outcome = notSent ? dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.NOT_SENT
+                : unknown ? dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN
                 : dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.ERROR_RESPONSE;
         // ERROR_RESPONSE records the HTTP outcome only. It is not evidence that the send was unbilled
         // (review of e8a52182); billing stays unknown for every send whose usage was not observed.
         if (intent == null) return;
-        Integer status = !unknown && failure instanceof GatewayException ge ? ge.getHttpStatus() : null;
+        Integer status = !notSent && !unknown && failure instanceof GatewayException ge ? ge.getHttpStatus() : null;
         usageJournal.settleDispatch(intent.settled(outcome, status, failure.getClass().getSimpleName(),
                 null, null, null, "UNKNOWN", null));
     }
@@ -913,6 +916,7 @@ public class ModelRouter {
                         // under a body-derived key instead. Null (affinity off, or an
                         // unidentifiable request) is a no-op inside pin().
                         sessionAffinity.pin(outcome.conversationKey(), attempt.providerName());
+                        outcome.markPossiblyDelivered();   // a chunk arrived: the send certainly left
                         if (attemptTerminal.compareAndSet(false, true)) {
                             budgetAttempt.markServingDeferred();
                             outcome.servingDispatch(attemptDispatch.get());   // V52: the controller settles it at completion
@@ -926,6 +930,7 @@ public class ModelRouter {
                     // settlement_unavailable row records (D-A5 as revised). This runs BEFORE onComplete reaches the
                     // controller, whose doFinally reconciles; doFinally here would run after it and strand the reservation.
                     if (!dispatchStarted.get() || !attemptTerminal.compareAndSet(false, true)) return;
+                    outcome.markPossiblyDelivered();   // the provider answered: the send left
                     settleUnobservedDispatch(attemptDispatch.get(), attempt, 200, null);
                     budgetAttempt.markServingDeferred();
                 })
@@ -941,6 +946,7 @@ public class ModelRouter {
                         return;
                     }
                     // Cancelled after the send left and before any chunk: it may have generated.
+                    outcome.markPossiblyDelivered();
                     settleUnobservedDispatch(attemptDispatch.get(), attempt, null, signal.name());
                     budgetAttempt.markServingDeferred();
                 })
@@ -960,6 +966,9 @@ public class ModelRouter {
                     }
                     budgetAttempt.release();   // pre-first-byte failure of THIS attempt → refund estimate
                     if (dispatchStarted.get()) {   // a breaker refusal never dispatched: not a send, not exposure
+                        if (!dev.pointsman.gateway.exception.ConnectionFailure.nothingWasSent(ex)) {
+                            outcome.markPossiblyDelivered();   // anything but a proven refusal may have left
+                        }
                         settleFailedDispatch(attemptDispatch.get(),
                                 ex, attempt);
                     }
