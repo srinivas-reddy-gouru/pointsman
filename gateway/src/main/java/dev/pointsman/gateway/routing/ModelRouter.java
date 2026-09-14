@@ -118,6 +118,26 @@ public class ModelRouter {
                 cost, outcome.name(), response.model()));
     }
 
+    /** Per provider: the configured Retry's attempts, wait and backoff, repeating ONLY connect-phase failures. */
+    private final java.util.concurrent.ConcurrentMap<String, Retry> connectOnlyRetries =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Decided 2026-09-14. The configured {@code retry-exceptions} (IOException, TimeoutException,
+     * WebClientRequestException) never matched: every provider maps its failure to a GatewayException before this
+     * Retry sees it, and Resilience4j matches the thrown class, not its cause, so the sync retry never ran. The
+     * policy is now explicit and narrower: repeat a send only when it never left
+     * ({@link dev.pointsman.gateway.exception.ConnectionFailure#nothingWasSent}). The class list is cleared so it
+     * cannot OR a wider rule back in; attempts, wait and backoff stay the configured ones.
+     */
+    private Retry connectOnlyRetry(String providerName) {
+        return connectOnlyRetries.computeIfAbsent(providerName, name -> Retry.of(name,
+                io.github.resilience4j.retry.RetryConfig.from(retryRegistry.retry(name).getRetryConfig())
+                        .retryExceptions()
+                        .retryOnException(dev.pointsman.gateway.exception.ConnectionFailure::nothingWasSent)
+                        .build()));
+    }
+
     /** V52: a send that left but whose usage was never observed - cancelled before its first chunk, or ended
      *  without one. Always UNKNOWN with null usage; {@code httpStatus} records a response that was seen. */
     private void settleUnobservedDispatch(dev.pointsman.gateway.tenancy.ProviderDispatch intent, RouteCandidate candidate,
@@ -150,7 +170,10 @@ public class ModelRouter {
                 // The mapper's keyword pass ENDS in a BadGatewayException for text of unknown origin - a body
                 // that failed to decode after a 200 lands there. Only a response the provider actually sent
                 // (a status exception in the chain) makes a 5xx an error answer; anything else may have generated.
-                || (failure instanceof dev.pointsman.gateway.exception.BadGatewayException && !carriesProviderResponse(failure));
+                || (failure instanceof dev.pointsman.gateway.exception.BadGatewayException && !carriesProviderResponse(failure))
+                // A connect-phase failure never reached the provider: no response was seen, so it is not an
+                // ERROR_RESPONSE (the mapper names it a 503 ProviderUnavailableException).
+                || dev.pointsman.gateway.exception.ConnectionFailure.nothingWasSent(failure);
         if (unknown) {
             meters.counter("gateway.usage.dispatch.unknown", "provider", candidate.providerName()).increment();
         }
@@ -1427,7 +1450,7 @@ public class ModelRouter {
                                                      RoutingOutcome.Capture capture, int rung,
                                                      java.util.concurrent.atomic.AtomicReference<dev.pointsman.gateway.tenancy.ProviderDispatch> serving) {
         CircuitBreaker cb    = breakerFor(provider.name());
-        Retry          retry = retryRegistry.retry(provider.name());
+        Retry          retry = connectOnlyRetry(provider.name());
         java.util.concurrent.atomic.AtomicInteger tries = new java.util.concurrent.atomic.AtomicInteger();
 
         Supplier<ChatCompletionResponse> send = () -> {

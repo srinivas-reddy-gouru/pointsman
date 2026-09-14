@@ -407,11 +407,11 @@ class ModelRouterTest {
     void aRetriedSendMintsTwoDistinctDispatchesAndTheSecondServes() {
         var journal = journalMock();
         var retrying = routerWith(CircuitBreakerRegistry.ofDefaults(),
-                RetryRegistry.of(RetryConfig.custom().maxAttempts(2).waitDuration(java.time.Duration.ofMillis(1)).build()));
+                productionRetries());
         retrying.setUsageJournal(journal);
         var req = request("gpt-4o-mini");
         when(openAiProvider.complete(req))
-                .thenThrow(new dev.pointsman.gateway.exception.ProviderTimeoutException("openai", "gpt-4o-mini", null))
+                .thenThrow(connectRefused())
                 .thenReturn(dummyResponse("gpt-4o-mini"));
         var capture = identifiedCapture();
 
@@ -430,7 +430,7 @@ class ModelRouterTest {
         var settled = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
         verify(journal, org.mockito.Mockito.times(2)).settleDispatch(settled.capture());
         assertThat(settled.getAllValues()).extracting(dev.pointsman.gateway.tenancy.ProviderDispatch::getOutcome)
-                .as("the timed-out send may have been billed: UNKNOWN, then the serving send OBSERVED")
+                .as("the refused send never reached the provider: UNKNOWN (no response seen), then the serving send OBSERVED")
                 .containsExactly(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN,
                         dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.OBSERVED);
         assertThat(capture.physicalAttemptId()).as("the request row names the send that served")
@@ -533,20 +533,75 @@ class ModelRouterTest {
         verify(journal, org.mockito.Mockito.times(1)).settleDispatch(any());   // the refused send; the serving one settles at the controller
     }
 
+    // ── Sync retry (decided 2026-09-14): repeat only a send that never left ──
+
+    /** The retry registry shaped like application.yml. A retry-everything test config is what hid that the
+     *  configured class list never matched the mapped exceptions providers actually throw. */
+    private static RetryRegistry productionRetries() {
+        return RetryRegistry.of(RetryConfig.custom().maxAttempts(2).waitDuration(java.time.Duration.ofMillis(1))
+                .retryExceptions(java.io.IOException.class, java.util.concurrent.TimeoutException.class,
+                        org.springframework.web.reactive.function.client.WebClientRequestException.class)
+                .build());
+    }
+
+    /** What OpenAiProvider really throws when the connection is refused: the mapper's typed exception. */
+    private static dev.pointsman.gateway.exception.ProviderUnavailableException connectRefused() {
+        return new dev.pointsman.gateway.exception.ProviderUnavailableException("openai", "gpt-4o-mini",
+                new java.net.ConnectException("Connection refused"));
+    }
+
+    @Test
+    void onlyASendThatNeverLeftIsRetriedOnTheSameProvider() {
+        var journal = journalMock();
+        var retrying = routerWith(CircuitBreakerRegistry.ofDefaults(), productionRetries());
+        retrying.setUsageJournal(journal);
+        var req = request("gpt-4o-mini");
+        var fallbackReq = request(PROPS.anthropicFallbackModel());
+        when(anthropicProvider.complete(fallbackReq)).thenReturn(dummyResponse(PROPS.anthropicFallbackModel()));
+
+        java.util.Map<String, RuntimeException> failures = new java.util.LinkedHashMap<>();
+        failures.put("connect refused", connectRefused());
+        failures.put("read timeout", new dev.pointsman.gateway.exception.ProviderTimeoutException("openai", "gpt-4o-mini",
+                new java.net.SocketTimeoutException("Read timed out")));
+        failures.put("provider 503", new dev.pointsman.gateway.exception.ProviderUnavailableException("openai", "gpt-4o-mini", null));
+        java.util.Map<String, Integer> expectedSends = Map.of("connect refused", 2, "read timeout", 1, "provider 503", 1);
+
+        for (var failure : failures.entrySet()) {
+            org.mockito.Mockito.clearInvocations(openAiProvider, journal);
+            var fresh = routerWith(CircuitBreakerRegistry.ofDefaults(), productionRetries());
+            fresh.setUsageJournal(journal);
+            // doThrow, not when(): when() would CALL the mock, which still throws the previous iteration's failure.
+            org.mockito.Mockito.doThrow(failure.getValue()).when(openAiProvider).complete(req);
+
+            fresh.complete(req, Map.of(), identifiedCapture(), pipeline("gpt-4o-mini"));
+
+            verify(openAiProvider, org.mockito.Mockito.times(expectedSends.get(failure.getKey()))).complete(req);
+            var settled = org.mockito.ArgumentCaptor.forClass(dev.pointsman.gateway.tenancy.ProviderDispatch.class);
+            verify(journal, org.mockito.Mockito.atLeastOnce()).settleDispatch(settled.capture());
+            var firstSend = settled.getAllValues().get(0);
+            if (failure.getKey().equals("connect refused")) {
+                assertThat(firstSend.getOutcome()).as("nothing reached the provider: no response was seen")
+                        .isEqualTo(dev.pointsman.gateway.tenancy.ProviderDispatch.Outcome.UNKNOWN);
+                assertThat(firstSend.getHttpStatus()).isNull();
+            }
+        }
+        verify(anthropicProvider, org.mockito.Mockito.atLeast(3)).complete(fallbackReq);   // the ladder still serves each
+    }
+
     // ── Phase B, slice B1: each physical send carries its own dispatch id to the provider ──
 
     @Test
     void eachSyncTryCarriesItsOwnDispatchIdToTheProvider() {
         var journal = journalMock();
         var retrying = routerWith(CircuitBreakerRegistry.ofDefaults(),
-                RetryRegistry.of(RetryConfig.custom().maxAttempts(2).waitDuration(java.time.Duration.ofMillis(1)).build()));
+                productionRetries());
         retrying.setUsageJournal(journal);
         var req = request("gpt-4o-mini");
         List<String> carried = new java.util.concurrent.CopyOnWriteArrayList<>();
         when(openAiProvider.complete(req)).thenAnswer(call -> {
             carried.add(dev.pointsman.gateway.proxy.DispatchHeader.currentSyncId());
             if (carried.size() == 1) {
-                throw new dev.pointsman.gateway.exception.ProviderTimeoutException("openai", "gpt-4o-mini", null);
+                throw connectRefused();
             }
             return dummyResponse("gpt-4o-mini");
         });

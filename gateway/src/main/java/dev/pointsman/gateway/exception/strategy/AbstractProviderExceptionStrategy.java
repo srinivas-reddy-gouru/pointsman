@@ -415,21 +415,9 @@ public abstract class AbstractProviderExceptionStrategy implements ProviderExcep
 
     // ── Private helpers ───────────────────────────────────────────────────────
 
+    /** The same connect-phase test the router's sync retry uses: one definition (decided 2026-09-14). */
     private static boolean isConnectionError(Throwable ex) {
-        Throwable curr = ex;
-        while (curr != null) {
-            if (curr instanceof ConnectException || curr instanceof UnknownHostException) return true;
-            if (curr instanceof IOException ioe) {
-                String msg = ioe.getMessage();
-                if (msg != null && (msg.contains("Connection refused")
-                        || msg.contains("Network is unreachable")
-                        || msg.contains("No route to host"))) {
-                    return true;
-                }
-            }
-            curr = curr.getCause();
-        }
-        return false;
+        return ConnectionFailure.nothingWasSent(ex);
     }
 
     private static boolean isTimeoutError(Throwable ex) {

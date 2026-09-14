@@ -4,6 +4,16 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — Sync provider retry applies to connection failures only
+
+Caller-visible in latency and routing. The configured same-provider retry (`max-attempts: 2`) never actually ran:
+providers map failures to gateway exceptions before the retry sees them, and the configured exception classes
+never matched. The sync path now retries a provider once more, after the configured wait, only when the
+connection could not be made: refused, unreachable, or unknown host. Nothing was sent in those cases, so nothing
+can be billed twice. A timeout, a reset after sending, or a provider error is not repeated on the same provider;
+the fallback ladder moves on, as it effectively always did. Such a request now takes up to one extra wait
+interval before the ladder moves on. Streaming requests are unchanged; they have no same-provider retry.
+
 ## Unreleased — Provider requests carry X-Pointsman-Dispatch-Id
 
 Operator- and provider-visible. Every request the gateway sends to a provider now carries
