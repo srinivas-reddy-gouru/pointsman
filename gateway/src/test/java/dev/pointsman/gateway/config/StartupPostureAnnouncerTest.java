@@ -7,6 +7,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.core.io.ClassPathResource;
 import org.slf4j.LoggerFactory;
 
 import java.util.List;
@@ -118,5 +120,16 @@ class StartupPostureAnnouncerTest {
         announcer(false, false, false, true, "", "", true).afterPropertiesSet();
         assertThat(warns()).singleElement().asString()
                 .contains("logging.level.dev.pointsman.gateway=INFO");
+    }
+
+    @Test
+    @DisplayName("the shipped gateway log level is INFO")
+    void shippedGatewayLogLevelIsInfo() throws Exception {
+        var properties = new YamlPropertySourceLoader()
+                .load("application", new ClassPathResource("application.yml"));
+
+        assertThat(properties).hasSize(1);
+        assertThat(properties.getFirst().getProperty("logging.level.dev.pointsman.gateway"))
+                .isEqualTo("INFO");
     }
 }

@@ -216,7 +216,7 @@ logging:
     # human-friendly correlation id alongside.
     console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level [%X{requestId}] [%X{tenantId}] [%X{traceId}/%X{spanId}] %logger{36} - %msg%n"
   level:
-    dev.pointsman.gateway: DEBUG
+    dev.pointsman.gateway: INFO
     org.springframework.ai: INFO
 
 # Policy service configuration
