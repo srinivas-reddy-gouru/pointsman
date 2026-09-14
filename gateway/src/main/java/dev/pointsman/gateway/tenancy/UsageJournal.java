@@ -26,6 +26,8 @@ import java.util.UUID;
 /** Per-instance durable delivery journal. Contains usage metadata, never prompts or credentials.
  * A persistent local volume and a filesystem supporting atomic rename/fsync are required.
  * Unmatched dispatch intents recover as UNKNOWN, requiring provider reconciliation, never as free usage.
+ * V52: {@code <request_id>.intent} stands for a client request; {@code <dispatch_id>.dispatch.intent} and
+ * {@code .dispatch.json} hold one physical provider send each and replay to {@code provider_dispatches}.
  */
 @Component
 public class UsageJournal {
@@ -39,6 +41,18 @@ public class UsageJournal {
             .setVisibility(PropertyAccessor.FIELD, JsonAutoDetect.Visibility.ANY);
     private FileChannel lockChannel;
     private FileLock lock;
+
+    static final String DISPATCH_INTENT = ".dispatch.intent";
+    static final String DISPATCH_SETTLED = ".dispatch.json";
+
+    /** V52 dispatch records replay here. Setter-injected so existing constructor callers keep working;
+     *  a dispatch file found while this is absent stays on disk and counts as a replay failure. */
+    private volatile ProviderDispatchRepository dispatchRepository;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setDispatchRepository(ProviderDispatchRepository dispatchRepository) {
+        this.dispatchRepository = dispatchRepository;
+    }
 
     public UsageJournal(UsageEventRepository repository, MeterRegistry meters, String directory, int maxEntries) throws IOException {
         this(repository, meters, directory, maxEntries, 100, 1000);
@@ -130,17 +144,63 @@ public class UsageJournal {
         } catch (IOException failure) { throw unavailable(failure); }
     }
 
+    /**
+     * V52: the client request's own intent, written ONCE, at its first dispatch, under its request id.
+     * It stands for the request, not for a send: the request row settles it (append deletes
+     * {@code <request_id>.intent}), as does the terminal failure row, and boot recovery turns a leftover
+     * one into a single 503 {@code accounting_interrupted} request row. Per-send facts never live here.
+     */
+    public synchronized void beginRequest(IdentityBundle bundle, RequestIdentity identity, String model, String provider) {
+        if (!enabled() || identity == null || identity.requestId() == null) return;
+        if (bundle == null) throw new IllegalStateException("durable dispatch requires an identity bundle");
+        if (Files.exists(directory.resolve(identity.requestId() + ".intent"))) return;
+        UsageEvent intent = new UsageEvent(bundle.orgId(), bundle.appId(), bundle.userId(), bundle.keyId(),
+                model, provider, 0, 0, 0, BigDecimal.ZERO, false, null,
+                503, "accounting_interrupted", null, null, "UPSTREAM", null, "UNKNOWN");
+        intent.requestIdentity(identity.requestId(), identity.clientRequestId());
+        intent.journalIdentity(identity.requestId());
+        write(intent, ".intent", null);
+    }
+
+    /** V52: one physical send is about to leave. Written and fsynced BEFORE the send, as UNKNOWN, so a crash
+     *  from here on recovers as a send that may have been billed, never as a free one. */
+    public synchronized void beginDispatch(ProviderDispatch intent) {
+        if (!enabled()) return;
+        if (intent.getOutcome() != ProviderDispatch.Outcome.UNKNOWN)
+            throw new IllegalArgumentException("a dispatch intent is UNKNOWN until its outcome is observed");
+        writeRecord(intent.getDispatchId().toString(), DISPATCH_INTENT, intent, false);
+    }
+
+    /** V52: the send's outcome is known. Replaces its intent; a full journal never refuses this, because the
+     *  provider was already dispatched. */
+    public synchronized void settleDispatch(ProviderDispatch settled) {
+        if (!enabled()) return;
+        String id = settled.getDispatchId().toString();
+        writeRecord(id, DISPATCH_SETTLED, settled, Files.exists(directory.resolve(id + DISPATCH_INTENT)));
+        try {
+            Files.deleteIfExists(directory.resolve(id + DISPATCH_INTENT));
+            forceDirectory();
+        } catch (IOException failure) { throw unavailable(failure); }
+    }
+
     /** {@code settlesIntent}: an attempt intent this write replaces. A full journal refuses NEW entries,
      *  never the settlement of one it already holds - the provider has been dispatched by then. */
     private void write(UsageEvent event, String suffix, UUID settlesIntent) {
-        Path destination = directory.resolve(event.getEventId() + suffix);
-        Path temporary = directory.resolve(event.getEventId() + ".tmp");
+        String id = event.getEventId().toString();
+        boolean existing = Files.exists(directory.resolve(id + ".intent"))
+                || Files.exists(directory.resolve(id + ".json"))
+                || (settlesIntent != null && Files.exists(directory.resolve(settlesIntent + ".intent")));
+        writeRecord(id, suffix, event, existing);
+    }
+
+    /** One fsynced, atomically renamed record file. {@code existing}: this write settles or replaces an entry
+     *  the journal already holds, so capacity does not refuse it. */
+    private void writeRecord(String id, String suffix, Object record, boolean existing) {
+        Path destination = directory.resolve(id + suffix);
+        Path temporary = directory.resolve(id + ".tmp");
         try {
-            boolean existing = Files.exists(directory.resolve(event.getEventId() + ".intent"))
-                    || Files.exists(directory.resolve(event.getEventId() + ".json"))
-                    || (settlesIntent != null && Files.exists(directory.resolve(settlesIntent + ".intent")));
             if (!existing && pending() >= maxEntries) throw new IOException("usage journal capacity exhausted");
-            byte[] bytes = mapper.writeValueAsBytes(event);
+            byte[] bytes = mapper.writeValueAsBytes(record);
             try (FileChannel file = FileChannel.open(temporary, StandardOpenOption.CREATE,
                     StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
                 ByteBuffer buffer = ByteBuffer.wrap(bytes);
@@ -174,8 +234,16 @@ public class UsageJournal {
         if (!enabled()) return;
         try (var paths = Files.list(directory)) {
             for (Path path : paths.filter(p -> p.toString().endsWith(".json")).limit(replayBatchSize).toList()) {
-                UsageEvent event = mapper.readValue(Files.readAllBytes(path), UsageEvent.class);
-                if (!repository.existsByEventId(event.getEventId())) repository.saveAndFlush(event);
+                if (path.getFileName().toString().endsWith(DISPATCH_SETTLED)) {
+                    // V52: a dispatch record is never a usage row; it replays to its own table, idempotently.
+                    ProviderDispatchRepository dispatches = dispatchRepository;
+                    if (dispatches == null) throw new IllegalStateException("dispatch record found with no dispatch repository");
+                    ProviderDispatch dispatch = mapper.readValue(Files.readAllBytes(path), ProviderDispatch.class);
+                    if (!dispatches.existsByDispatchId(dispatch.getDispatchId())) dispatches.saveAndFlush(dispatch);
+                } else {
+                    UsageEvent event = mapper.readValue(Files.readAllBytes(path), UsageEvent.class);
+                    if (!repository.existsByEventId(event.getEventId())) repository.saveAndFlush(event);
+                }
                 Files.delete(path);
                 forceDirectory();
                 meters.counter("gateway.usage.journal.delivered").increment();

@@ -25,6 +25,26 @@ class UsageJournalTest {
                 null, "UPSTREAM", attempt, "OBSERVED");
     }
 
+    private final ProviderDispatchRepository dispatches = mock(ProviderDispatchRepository.class);
+
+    private UsageJournal openWithDispatches(int limit) throws Exception {
+        UsageJournal journal = open(limit);
+        journal.setDispatchRepository(dispatches);
+        return journal;
+    }
+
+    private ProviderDispatch dispatchIntent(UUID dispatchId, UUID requestId) {
+        return new ProviderDispatch(dispatchId, requestId, 1, 1, 1, null, null, null, UUID.randomUUID(),
+                "provider", "model", null, false, java.time.Instant.now(), null,
+                ProviderDispatch.Outcome.UNKNOWN, null, null, null, null, null, "UNKNOWN");
+    }
+
+    private ProviderDispatch dispatchObserved(UUID dispatchId, UUID requestId) {
+        return new ProviderDispatch(dispatchId, requestId, 1, 1, 1, null, null, null, UUID.randomUUID(),
+                "provider", "model", null, false, java.time.Instant.now(), java.time.Instant.now(),
+                ProviderDispatch.Outcome.OBSERVED, 200, null, 25, 50, new BigDecimal("0.000035"), "OBSERVED");
+    }
+
     @Test void configuredReplayBatchLeavesTheRemainderDurableForTheNextPass() throws Exception {
         try (var ignored = new AutoClose(new UsageJournal(repo, meters, directory.toString(), 10, 1, 1000))) {
             ignored.journal.append(event(UUID.randomUUID()));
@@ -150,6 +170,87 @@ class UsageJournalTest {
             verify(repo).saveAndFlush(saved.capture());
             assertThat(saved.getValue().getUsageProvenance()).isEqualTo("OBSERVED");
             assertThat(ignored.journal.pending()).isZero();
+        }
+    }
+
+    // ── V52 dispatch records (physical-attempt accounting, slice A3) ──────────
+
+    @Test void aDispatchIntentRecoversAsAnUnknownDispatchAfterACrash() throws Exception {
+        UUID dispatch = UUID.randomUUID();
+        try (var ignored = new AutoClose(openWithDispatches(10))) {
+            ignored.journal.beginDispatch(dispatchIntent(dispatch, UUID.randomUUID()));
+            ignored.journal.replay();
+            verifyNoInteractions(dispatches);   // an open send is never published before it settles
+        }
+        try (var ignored = new AutoClose(openWithDispatches(10))) {
+            ignored.journal.replay();
+            var saved = org.mockito.ArgumentCaptor.forClass(ProviderDispatch.class);
+            verify(dispatches).saveAndFlush(saved.capture());
+            assertThat(saved.getValue().getDispatchId()).isEqualTo(dispatch);
+            assertThat(saved.getValue().getOutcome()).isEqualTo(ProviderDispatch.Outcome.UNKNOWN);
+            assertThat(saved.getValue().getPromptTokens()).as("unknown is not zero").isNull();
+            assertThat(saved.getValue().getCostUsd()).as("unknown is not zero").isNull();
+            verify(repo, never()).saveAndFlush(any());
+            assertThat(ignored.journal.pending()).isZero();
+        }
+    }
+
+    @Test void aSettledDispatchReplaysToItsOwnRepositoryExactlyOnce() throws Exception {
+        try (var ignored = new AutoClose(openWithDispatches(10))) {
+            UUID request = UUID.randomUUID();
+            UUID dispatch = UUID.randomUUID();
+            ignored.journal.beginDispatch(dispatchIntent(dispatch, request));
+            ignored.journal.settleDispatch(dispatchObserved(dispatch, request));
+            when(dispatches.existsByDispatchId(dispatch)).thenReturn(false, true);
+            when(dispatches.saveAndFlush(any())).thenThrow(new RuntimeException("commit acknowledgement lost"));
+            ignored.journal.replay();
+            assertThat(ignored.journal.pending()).isEqualTo(1);
+            ignored.journal.replay();
+            verify(dispatches, times(1)).saveAndFlush(any());
+            verify(repo, never()).saveAndFlush(any());
+            assertThat(ignored.journal.pending()).isZero();
+        }
+    }
+
+    @Test void requestAndDispatchRecordsNeverCollide() throws Exception {
+        try (var ignored = new AutoClose(openWithDispatches(10))) {
+            var journal = ignored.journal;
+            UUID request = UUID.randomUUID();
+            UUID dispatch = UUID.randomUUID();
+            journal.beginRequest(TestBundles.expiringAt(null), new RequestIdentity(request, null), "model", "provider");
+            journal.beginDispatch(dispatchIntent(dispatch, request));
+            journal.settleDispatch(dispatchObserved(dispatch, request));
+            UsageEvent row = event(dispatch);
+            row.requestIdentity(request, null);
+            journal.append(row);
+            assertThat(journal.pending()).as("one request row and one dispatch record, no intents left").isEqualTo(2);
+            journal.replay();
+            verify(repo, times(1)).saveAndFlush(any());
+            verify(dispatches, times(1)).saveAndFlush(any());
+            assertThat(journal.pending()).isZero();
+        }
+    }
+
+    @Test void aFullJournalRefusesANewDispatchButSettlesAnExistingOne() throws Exception {
+        try (var ignored = new AutoClose(openWithDispatches(1))) {
+            var journal = ignored.journal;
+            UUID first = UUID.randomUUID();
+            journal.beginDispatch(dispatchIntent(first, UUID.randomUUID()));
+            assertThatThrownBy(() -> journal.beginDispatch(dispatchIntent(UUID.randomUUID(), UUID.randomUUID())))
+                    .isInstanceOf(UsageJournal.JournalUnavailableException.class);
+            assertThatCode(() -> journal.settleDispatch(dispatchObserved(first, UUID.randomUUID())))
+                    .as("the provider was already dispatched: settling it must not be refused as a new entry")
+                    .doesNotThrowAnyException();
+            assertThat(journal.pending()).isEqualTo(1);
+        }
+    }
+
+    @Test void aRequestIntentIsWrittenOncePerRequest() throws Exception {
+        try (var ignored = new AutoClose(openWithDispatches(10))) {
+            RequestIdentity identity = new RequestIdentity(UUID.randomUUID(), "caller");
+            ignored.journal.beginRequest(TestBundles.expiringAt(null), identity, "model", "provider");
+            ignored.journal.beginRequest(TestBundles.expiringAt(null), identity, "model", "provider");
+            assertThat(ignored.journal.pending()).isEqualTo(1);
         }
     }
 
