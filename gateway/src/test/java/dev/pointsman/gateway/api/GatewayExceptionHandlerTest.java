@@ -196,6 +196,8 @@ class GatewayExceptionHandlerTest {
                 "load rules", "select nope", new java.sql.SQLException("syntax error", "42601")), null);
 
         assertStatus(response, HttpStatus.BAD_GATEWAY);
+        assertThat(errorMap(response).get("message").toString())
+                .as("the catch-all never echoes the SQL").doesNotContain("select nope");
     }
 
     @Test
@@ -206,11 +208,16 @@ class GatewayExceptionHandlerTest {
         assertErrorType(response, "provider_error");
     }
 
+    /** Inverted 2026-09-14 (review): this used to pin that the raw cause text reached the client. */
     @Test
-    void genericExceptionMessageContainsCauseText() {
-        var response = handler.handleGeneric(new RuntimeException("database crashed"), null);
+    void genericExceptionMessageNeverExposesCauseText() {
+        var response = handler.handleGeneric(
+                new RuntimeException("database crashed at db.internal:5432 for user pointsman"), null);
 
-        assertThat(errorMap(response).get("message").toString()).contains("database crashed");
+        assertThat(errorMap(response).get("message").toString())
+                .doesNotContain("database crashed")
+                .doesNotContain("db.internal")
+                .doesNotContain("pointsman");
     }
 
     @Test

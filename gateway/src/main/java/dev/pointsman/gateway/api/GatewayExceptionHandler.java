@@ -443,7 +443,11 @@ public class GatewayExceptionHandler {
         log.error("Unexpected gateway exception — provider layer should have mapped this", ex);
         recordFailureToLedger(request, 502, "provider_error", null, null);
         return errorResponse(HttpStatus.BAD_GATEWAY,
-                "The upstream provider returned an error: " + ex.getMessage(),
+                // A fixed message: the exception's own text is logged above and never sent. It used to
+                // be appended here, which put pool state, SQL and hostnames in client responses for any
+                // exception no specific handler mapped (review, 2026-09-14). The 502/provider_error
+                // status and type are unchanged here; correcting them is a separate contract decision.
+                "The gateway could not complete the request.",
                 "provider_error", null, null);
     }
 

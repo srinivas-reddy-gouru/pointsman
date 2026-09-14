@@ -17,6 +17,14 @@ import java.util.Set;
  * <p>The cause chain is walked because the same outage arrives wrapped differently by each layer:
  * Spring's translation ({@code CannotGetJdbcConnectionException}), a transaction that could not
  * begin, or a raw driver {@link SQLException} whose SQLState is the only reliable signal.
+ *
+ * <p><b>A SQLState is evidence; a wrapper type is a guess.</b> Any SQLState in the chain decides, and
+ * a permanent one wins over every wrapper. The first version returned {@code true} for any
+ * {@code CannotCreateTransactionException} before looking at its cause, so a transaction that could
+ * not begin because of a wrong password ({@code 28P01}) or a syntax error ({@code 42601}) became a
+ * retryable 503 (review, 2026-09-14). The same applies to a pool timeout: Hikari copies the last
+ * connection failure's SQLState onto its timeout, so bad credentials arrive as a "transient"
+ * connection exception carrying {@code 28P01}. Wrapper types count only when no SQLState exists.
  */
 public final class DatabaseUnavailability {
 
@@ -30,8 +38,16 @@ public final class DatabaseUnavailability {
     private DatabaseUnavailability() { }
 
     public static boolean isUnavailable(Throwable failure) {
+        boolean unavailableState = false;
+        boolean unavailableType = false;
         Throwable current = failure;
         for (int depth = 0; current != null && depth < MAX_DEPTH; depth++) {
+            if (current instanceof SQLException sql && sql.getSQLState() != null) {
+                if (!isUnavailableState(sql.getSQLState())) {
+                    return false;   // a known permanent error decides, whatever wraps it
+                }
+                unavailableState = true;
+            }
             if (current instanceof org.springframework.dao.DataAccessResourceFailureException
                     || current instanceof org.springframework.dao.QueryTimeoutException
                     || current instanceof org.springframework.dao.TransientDataAccessResourceException
@@ -39,15 +55,15 @@ public final class DatabaseUnavailability {
                     || current instanceof java.sql.SQLTransientConnectionException
                     || current instanceof java.sql.SQLTimeoutException
                     || current instanceof java.net.SocketTimeoutException) {
-                return true;
-            }
-            if (current instanceof SQLException sql && sql.getSQLState() != null
-                    && (sql.getSQLState().startsWith("08") || UNAVAILABLE_STATES.contains(sql.getSQLState()))) {
-                return true;
+                unavailableType = true;
             }
             Throwable cause = current.getCause();
             current = cause == current ? null : cause;
         }
-        return false;
+        return unavailableState || unavailableType;
+    }
+
+    private static boolean isUnavailableState(String sqlState) {
+        return sqlState.startsWith("08") || UNAVAILABLE_STATES.contains(sqlState);
     }
 }

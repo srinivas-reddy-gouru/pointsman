@@ -67,6 +67,36 @@ class DatabaseUnavailabilityTest {
     }
 
     @Test
+    @DisplayName("a transaction that cannot begin because of a permanent error is NOT unavailability (review, 2026-09-14)")
+    void transactionWrapperNeverOverridesAPermanentCause() {
+        assertThat(DatabaseUnavailability.isUnavailable(new org.springframework.transaction.CannotCreateTransactionException(
+                "Could not open JPA EntityManager",
+                new SQLException("password authentication failed for user \"pointsman\"", "28P01"))))
+                .as("invalid password: retrying will not fix it").isFalse();
+        assertThat(DatabaseUnavailability.isUnavailable(new org.springframework.transaction.CannotCreateTransactionException(
+                "Could not open JPA EntityManager",
+                new RuntimeException("wrapper", new SQLException("syntax error at or near \"nope\"", "42601")))))
+                .as("syntax error, however deeply wrapped").isFalse();
+    }
+
+    @Test
+    @DisplayName("a pool timeout or resource failure carrying a permanent SQLState is NOT unavailability")
+    void unavailabilityWrappersNeverOverrideAPermanentState() {
+        // Hikari copies the last connection failure's SQLState onto its acquisition timeout, so bad
+        // credentials reach the gateway as a "transient" connection exception that says 28P01.
+        assertThat(DatabaseUnavailability.isUnavailable(new org.springframework.jdbc.CannotGetJdbcConnectionException(
+                "Failed to obtain JDBC Connection",
+                new SQLTransientConnectionException("HikariPool-1 - Connection is not available", "28P01"))))
+                .isFalse();
+        assertThat(DatabaseUnavailability.isUnavailable(new org.springframework.dao.DataAccessResourceFailureException(
+                "Unable to acquire JDBC Connection", new SQLException("database \"nope\" does not exist", "3D000"))))
+                .isFalse();
+        assertThat(DatabaseUnavailability.isUnavailable(new org.springframework.transaction.CannotCreateTransactionException(
+                "Could not open JPA EntityManager", new SQLException("The connection attempt failed.", "08001"))))
+                .as("the same wrapper around a genuine connection failure stays unavailability").isTrue();
+    }
+
+    @Test
     @DisplayName("a self-referential cause chain terminates")
     void selfReferentialCauseTerminates() {
         var loop = new RuntimeException("loop") {
