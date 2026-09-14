@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Proves the durable journal's hard boundary: a forced gateway stop after the provider received
-# an attempt but before settlement must replay one explicit UNKNOWN row after restart.
+# an attempt but before settlement must replay one explicit UNKNOWN row after restart. It also
+# proves observed replay through a post-dispatch database outage and bounded 503 admission while
+# PostgreSQL is down before an uncached virtual key can be resolved.
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -9,6 +11,7 @@ GATEWAY_PORT="${JOURNAL_GATEWAY_PORT:-28083}"
 POSTGRES_PORT="${JOURNAL_POSTGRES_PORT:-25436}"
 REDIS_PORT="${JOURNAL_REDIS_PORT:-26382}"
 WIREMOCK_PORT="${JOURNAL_WIREMOCK_PORT:-28090}"
+DATABASE_ADMISSION_MAX_SECONDS="${JOURNAL_DATABASE_ADMISSION_MAX_SECONDS:-4}"
 EVIDENCE_DIR="${JOURNAL_EVIDENCE_DIR:-$ROOT/load-test/out/journal-recovery-$(date -u +%Y%m%dT%H%M%SZ)}"
 ADMIN_USER="${JOURNAL_ADMIN_USER:-journaladmin}"
 ADMIN_PASSWORD="${JOURNAL_ADMIN_PASSWORD:-journalpass123}"
@@ -237,6 +240,51 @@ pending="$(find "$journal_dir" -maxdepth 1 -type f \( -name '*.intent' -o -name 
 printf '%s\n' "$pending" >"$EVIDENCE_DIR/journal-pending-after-db-replay.txt"
 test "$pending" = 0 || { echo "journal did not drain after database recovery" >&2; exit 1; }
 
+# A Postgres outage before admission is not recoverable by the usage journal: the gateway must
+# authenticate first. A never-used key forces L1/L2 misses; it must return the auth filter's 503
+# within the configured Hikari connection budget and must never reach the provider.
+admission_org="$(post_admin /admin/organizations "$(jq -nc --arg name "journal-admission-outage-$MARKER" '{name:$name,max_budget:10000}')")"
+admission_org_id="$(jq -er '.id' <<<"$admission_org")"
+admission_key="$(post_admin "/admin/organizations/$admission_org_id/keys" '{"label":"journal-admission-outage","kind":"service","budget_usd":5000,"rate_limit_rpm":1000000,"rate_limit_tpm":1000000000}')"
+admission_api_key="$(jq -er '.key' <<<"$admission_key")"
+admission_marker="$MARKER-admission-outage"
+admission_request_body="$(jq -nc --arg marker "$admission_marker" '{model:"gpt-load",temperature:0,messages:[{role:"user",content:$marker}]}')"
+
+compose stop --timeout 0 postgres >"$EVIDENCE_DIR/postgres-admission-stop.log" 2>&1
+admission_postgres_id="$(compose ps -aq postgres)"
+docker inspect "$admission_postgres_id" >"$EVIDENCE_DIR/postgres-admission-after-stop.json"
+for attempt in $(seq 1 40); do
+  test "$(docker inspect --format '{{.State.Status}}' "$admission_postgres_id")" = exited && break
+  sleep 0.1
+done
+test "$(docker inspect --format '{{.State.Status}}' "$admission_postgres_id")" = exited \
+  || { echo "Postgres did not stop before admission" >&2; exit 1; }
+
+set +e
+curl -sS --max-time "$DATABASE_ADMISSION_MAX_SECONDS" \
+  --output "$EVIDENCE_DIR/database-admission-response.json" --write-out '%{http_code} %{time_total}\n' \
+  -H "Authorization: Bearer $admission_api_key" -H 'Content-Type: application/json' -H 'X-Cache-Control: no-cache' \
+  --data "$admission_request_body" "http://127.0.0.1:$GATEWAY_PORT/v1/chat/completions" \
+  >"$EVIDENCE_DIR/database-admission-status-and-seconds.txt" 2>"$EVIDENCE_DIR/database-admission-client.stderr"
+admission_client_rc=$?
+set -e
+printf '%s\n' "$admission_client_rc" >"$EVIDENCE_DIR/database-admission-client-exit-code"
+read -r admission_status admission_seconds <"$EVIDENCE_DIR/database-admission-status-and-seconds.txt"
+test "$admission_client_rc" = 0 && test "$admission_status" = 503 \
+  || { echo "database-down admission was not a completed 503: exit=$admission_client_rc status=$admission_status" >&2; exit 1; }
+awk -v seconds="$admission_seconds" -v maximum="$DATABASE_ADMISSION_MAX_SECONDS" \
+  'BEGIN { exit !(seconds > 0 && seconds <= maximum) }' \
+  || { echo "database-down admission exceeded ${DATABASE_ADMISSION_MAX_SECONDS}s: $admission_seconds" >&2; exit 1; }
+jq -e '.error.type == "service_unavailable"' "$EVIDENCE_DIR/database-admission-response.json" >/dev/null \
+  || { echo "database-down admission did not return service_unavailable" >&2; exit 1; }
+provider_after_admission="$(curl -fsS -H 'Content-Type: application/json' --data '{"method":"POST","urlPath":"/v1/chat/completions"}' "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests/count" | jq -er '.count')"
+printf '%s\n' "$provider_after_admission" >"$EVIDENCE_DIR/provider-received-after-database-admission.txt"
+test "$provider_after_admission" = 2 \
+  || { echo "database-down admission reached the provider unexpectedly: count=$provider_after_admission" >&2; exit 1; }
+
+compose up --detach postgres >"$EVIDENCE_DIR/postgres-admission-restart.log" 2>&1
+wait_for_ready
+
 printf 'PASS\n' >"$EVIDENCE_DIR/status"
-printf '%s\n' "journal recovery PASS: forced stop produced UNKNOWN and database outage replayed OBSERVED exactly once" \
+printf '%s\n' "journal recovery PASS: forced stop produced UNKNOWN, database outage replayed OBSERVED, and database-down admission returned bounded 503" \
   | tee "$EVIDENCE_DIR/summary.txt"

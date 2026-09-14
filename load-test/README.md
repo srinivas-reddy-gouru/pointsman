@@ -64,7 +64,10 @@ received the request, force-stops the gateway, restarts it, and requires exactly
 response, and the journal must drain to zero after replay. It then dispatches a second delayed
 provider request, stops Postgres after WireMock has accepted it, verifies the successful response
 is held in the journal as `OBSERVED`, restarts Postgres, and requires one exact observed ledger row
-with the same event/attempt id.
+with the same event/attempt id. Finally, it stops Postgres before a never-used virtual key is
+resolved and requires a `service_unavailable` 503 before the configured client budget, with no
+provider dispatch. `JOURNAL_DATABASE_ADMISSION_MAX_SECONDS` defaults to 4 seconds; the gateway's
+actual acquisition budget is `POINTSMAN_DATABASE_CONNECTION_TIMEOUT_MS`, default 2 seconds.
 
 ```bash
 ./load-test/run-journal-recovery.sh

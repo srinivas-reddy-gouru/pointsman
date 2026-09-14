@@ -3,15 +3,21 @@ package dev.pointsman.gateway.config;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.zaxxer.hikari.HikariConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
 import org.springframework.core.io.ClassPathResource;
 import org.slf4j.LoggerFactory;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -131,5 +137,28 @@ class StartupPostureAnnouncerTest {
         assertThat(properties).hasSize(1);
         assertThat(properties.getFirst().getProperty("logging.level.dev.pointsman.gateway"))
                 .isEqualTo("INFO");
+    }
+
+    @Test
+    @DisplayName("database acquisition is bounded by a visible, overrideable timeout")
+    void databaseConnectionTimeoutIsBoundedAndOverrideable() throws Exception {
+        assertThat(hikari(Map.of()).getConnectionTimeout()).isEqualTo(2_000L);
+        assertThat(hikari(Map.of("POINTSMAN_DATABASE_CONNECTION_TIMEOUT_MS", "875"))
+                .getConnectionTimeout()).isEqualTo(875L);
+    }
+
+    private static HikariConfig hikari(Map<String, Object> environment) throws Exception {
+        var env = new StandardEnvironment();
+        env.getPropertySources().remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
+        env.getPropertySources().remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
+        env.getPropertySources().addFirst(new SystemEnvironmentPropertySource(
+                StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME, environment));
+        for (var source : new YamlPropertySourceLoader()
+                .load("application", new ClassPathResource("application.yml"))) {
+            env.getPropertySources().addLast(source);
+        }
+        HikariConfig config = new HikariConfig();
+        Binder.get(env).bind("spring.datasource.hikari", Bindable.ofInstance(config));
+        return config;
     }
 }

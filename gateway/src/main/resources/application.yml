@@ -49,6 +49,11 @@ spring:
     password: ${POSTGRES_PASSWORD:postgres}
     driver-class-name: org.postgresql.Driver
     hikari:
+      # Authentication and budget proof both need Postgres on a cache miss. Hikari defaults to
+      # 30 seconds, which turns an unavailable database into a client-side timeout before the
+      # ApiKeyAuthFilter can return its explicit retryable 503. Keep that failure bounded and
+      # expose it as an operator setting rather than a hidden library default.
+      connection-timeout: ${POINTSMAN_DATABASE_CONNECTION_TIMEOUT_MS:2000}
       maximum-pool-size: 20
 
   jpa:

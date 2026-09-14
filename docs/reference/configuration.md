@@ -71,6 +71,10 @@ First-boot admin. Seeds ONLY into an empty admin table; blank seeds no admin and
 - `POSTGRES_DB` - defaults to `pointsman`.
 - `POSTGRES_USER` - defaults to `pointsman`.
 - `POSTGRES_PASSWORD` - defaults to `pointsman`.
+- `POINTSMAN_DATABASE_CONNECTION_TIMEOUT_MS` - defaults to `2000`. This bounds a request-path
+  PostgreSQL connection acquisition. On an uncached virtual-key lookup during a database outage,
+  the gateway returns retryable 503 after this period instead of silently inheriting Hikari's
+  30-second default. Set it below the caller timeout and above normal connection jitter.
 
 Two Redis connections by design - the cache and the rate-limit counters, splittable to two hosts for memory isolation. Both point at one instance in this stack.
 
@@ -679,4 +683,3 @@ SQLite writer-lock wait per connection, seconds; >0 and <=300. Restart learner a
 Dormant /policy/decide pending-state cleanup interval, seconds; >0 and <=3600.
 
 - `BANDIT_PENDING_SWEEP_INTERVAL_SECS` - defaults to `60.0`.
-
