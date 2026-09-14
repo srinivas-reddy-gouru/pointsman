@@ -112,6 +112,9 @@ provider_count() {
 }
 
 journal_pending() { find "$JOURNAL_DIR" -maxdepth 1 -type f \( -name '*.intent' -o -name '*.json' \) | wc -l | tr -d ' '; }
+# V52: a settled request leaves its request entry and its serving send's dispatch entry; count them apart.
+journal_request_entries() { find "$JOURNAL_DIR" -maxdepth 1 -type f \( -name '*.intent' -o -name '*.json' \) ! -name '*.dispatch.*' | wc -l | tr -d ' '; }
+journal_dispatch_entries() { find "$JOURNAL_DIR" -maxdepth 1 -type f -name '*.dispatch.*' | wc -l | tr -d ' '; }
 
 wait_journal_drained() {
   for _ in $(seq 1 120); do
@@ -194,7 +197,8 @@ verify_restored() {
   check "$label.journal_before_boot_matches_failure_copy" \
     "$(sha256sum <"$EVIDENCE_DIR/journal-at-failure.sha256" | cut -d' ' -f1)" \
     "$(sha256sum <"$EVIDENCE_DIR/$label-journal-before-boot.sha256" | cut -d' ' -f1)"
-  check "$label.journal_pending_before_boot" 1 "$(journal_pending)"
+  check "$label.journal_request_entries_before_boot" 1 "$(journal_request_entries)"
+  check "$label.journal_dispatch_entries_before_boot" 1 "$(journal_dispatch_entries)"
   compose up --detach --no-deps gateway >"$EVIDENCE_DIR/$label-gateway-up.log" 2>&1
   wait_for_ready
   GATEWAY_READY_AT="$(now)"
@@ -330,7 +334,8 @@ wait "$held_pid" || true
 check window.held_request_client_status 200 "$(cat "$EVIDENCE_DIR/held-status.txt")"
 held_file=""
 for _ in $(seq 1 80); do
-  held_file="$(find "$JOURNAL_DIR" -maxdepth 1 -type f -name '*.json' -print -quit)"
+  # V52: select the request entry by suffix; the send's .dispatch.json sits beside it.
+  held_file="$(find "$JOURNAL_DIR" -maxdepth 1 -type f -name '*.json' ! -name '*.dispatch.json' -print -quit)"
   test -n "$held_file" && break
   sleep 0.1
 done
@@ -338,11 +343,16 @@ test -n "$held_file" || { echo "held OBSERVED entry was not journaled" >&2; exit
 cp "$held_file" "$EVIDENCE_DIR/held-journal-entry.json"
 HELD_EVENT_ID="$(jq -er '.eventId' "$held_file")"
 check window.held_entry_provenance OBSERVED "$(jq -er '.usageProvenance' "$held_file")"
+# V52: the held request names its serving send; that send's settled dispatch entry is held beside it.
+HELD_DISPATCH_ID="$(jq -er '.attemptId' "$held_file")"
+check window.held_dispatch_entry_present yes \
+  "$([ -f "$JOURNAL_DIR/$HELD_DISPATCH_ID.dispatch.json" ] && echo yes || echo no)"
 
 # The failure point: gateway stops with the held entry still on its journal volume.
 compose stop --timeout 30 gateway >"$EVIDENCE_DIR/failure-gateway-stop.log" 2>&1
 FAILURE_AT="$(now)"
-check failure.journal_pending 1 "$(journal_pending)"
+check failure.journal_request_entries 1 "$(journal_request_entries)"
+check failure.journal_dispatch_entries 1 "$(journal_dispatch_entries)"
 # Independent copy of the failure-point journal: a replay deletes delivered files, so each restore
 # scenario must start from this copy rather than from whatever an earlier scenario left behind.
 JOURNAL_FAILURE_COPY="$EVIDENCE_DIR/journal-at-failure"
@@ -364,6 +374,8 @@ verify_restored restore-a
 for _ in $(seq 1 120); do test "$(journal_pending)" = 0 && break; sleep 0.25; done
 check restore-a.journal_drained_into_restored_db 0 "$(journal_pending)"
 check restore-a.held_entry_rows "1" "$(psql_q "select count(*) from usage_events where event_id = '$HELD_EVENT_ID'")"
+check restore-a.held_dispatch_rows_observed "1" \
+  "$(psql_q "select count(*) from provider_dispatches where dispatch_id = '$HELD_DISPATCH_ID' and request_id = '$HELD_EVENT_ID' and outcome = 'OBSERVED'")"
 psql_q "select event_id from usage_events order by 1" >"$EVIDENCE_DIR/restore-a-event-ids.txt"
 comm -23 "$EVIDENCE_DIR/source-event-ids.txt" "$EVIDENCE_DIR/restore-a-event-ids.txt" >"$EVIDENCE_DIR/restore-a-lost-event-ids.txt"
 check restore-a.lost_rows_are_exactly_the_acknowledged_window \
@@ -394,6 +406,8 @@ check restore-b.lost_rows_are_exactly_the_acknowledged_window \
 for _ in $(seq 1 120); do test "$(journal_pending)" = 0 && break; sleep 0.25; done
 check restore-b.journal_drained_into_restored_db 0 "$(journal_pending)"
 check restore-b.held_entry_rows 1 "$(psql_q "select count(*) from usage_events where event_id = '$HELD_EVENT_ID'")"
+check restore-b.held_dispatch_rows_observed 1 \
+  "$(psql_q "select count(*) from provider_dispatches where dispatch_id = '$HELD_DISPATCH_ID' and request_id = '$HELD_EVENT_ID' and outcome = 'OBSERVED'")"
 redis_counters restore-b-redis-counters.tsv
 record restore-b.rto_seconds "$(elapsed "$RESTORE_B_STARTED_AT" "$FIRST_COMPLETION_AT")"
 record restore-b.pg_restore_seconds "$(elapsed "$RESTORE_PG_READY_AT" "$RESTORE_DONE_AT")"

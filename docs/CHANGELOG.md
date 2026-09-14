@@ -4,6 +4,23 @@ Client-visible behavior changes to the OpenAI-compatible surface (`/v1/*`). Inte
 tests, and infra are tracked in git history / the release tags, not here — this file is for changes
 a **caller** would notice. Newest first.
 
+## Unreleased — One usage row per client request; provider sends recorded separately
+
+Operator-visible in the usage ledger and analytics; no API change for callers except the stream
+status noted below. With the durable usage journal on, a request that crossed fallback rungs or
+retries used to leave one `UNKNOWN` / `accounting_interrupted` row per failed rung in `usage_events`.
+Those rows are gone: `usage_events` is now strictly one row per client request (new `request_id`
+column), and every physical provider send, retries included, is a row in the new
+`provider_dispatches` table with its outcome (`OBSERVED`, `ESTIMATED`, `ERROR_RESPONSE` or
+`UNKNOWN`). **Analytics failure counts and `accounting_interrupted` breakdowns drop accordingly**;
+per-send failures are read from `provider_dispatches`.
+
+A stream that fails before its first chunk is recorded by what its sends were. If every failed send
+was refused by the provider, the row is a failure with the client's status, zero tokens, and the
+estimate refunded. If any send broke or timed out, it may have been billed: the prompt estimate stays
+charged (`settlement_unavailable`), and the row now carries the status the client received rather
+than 200.
+
 ## Unreleased — The audit line names the model that served, on a degraded request
 
 Operator-visible, in the audit log rather than the API. `event=llm_request` names the model a

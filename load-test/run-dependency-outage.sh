@@ -235,12 +235,19 @@ recover_and_account() {
   check "$scenario.journal_drained" 0 "$(journal_pending)"
   served="$(awk '$2 == 200' "$results" | wc -l | tr -d ' ')"
   ids="$(sed "s/.*/'&'/" "$EVIDENCE_DIR/$scenario/key-ids.txt" | paste -sd, -)"
-  # AGGREGATE checks only. A client that gives up does not stop a request the gateway later completes,
-  # so client 200s are a floor. Equal totals can still hide one missing row offset by one duplicated
-  # under a different event id; per-attempt correlation of provider requests to ledger rows is still
-  # to be built, and until then these checks must not be reported as exactly-once proof.
+  # V52: every physical send is a provider_dispatches row, retries included, so sends are compared with
+  # dispatch rows rather than with status-200 request rows. The provider-side comparison is still an
+  # AGGREGATE count against WireMock until Phase B joins each received request to its dispatch id by
+  # header; the served-row join below is per request. A client that gives up does not stop a request
+  # the gateway later completes, so client 200s are a floor.
   ledger_ok="$(psql_q "select count(*) from usage_events where api_key_id in ($ids) and status = 200")"
-  check "$scenario.aggregate_ledger_success_rows_equal_provider_dispatches" "$(scenario_provider_count "$scenario")" "$ledger_ok"
+  dispatch_rows="$(psql_q "select count(*) from provider_dispatches where api_key_id in ($ids)")"
+  check "$scenario.aggregate_dispatch_rows_equal_provider_requests" "$(scenario_provider_count "$scenario")" "$dispatch_rows"
+  check "$scenario.no_duplicate_dispatch_ids" 0 \
+    "$(psql_q "select count(*) - count(distinct dispatch_id) from provider_dispatches where api_key_id in ($ids)")"
+  check "$scenario.served_rows_without_their_observed_dispatch" 0 \
+    "$(psql_q "select count(*) from usage_events e where e.api_key_id in ($ids) and e.status = 200 and not exists (select 1 from provider_dispatches d where d.dispatch_id = e.attempt_id and d.request_id = e.request_id and d.outcome in ('OBSERVED','ESTIMATED'))")"
+  record "$scenario.unknown_dispatches" "$(psql_q "select count(*) from provider_dispatches where api_key_id in ($ids) and outcome = 'UNKNOWN'")"
   check "$scenario.aggregate_ledger_success_rows_at_least_client_200s" yes "$([ "$ledger_ok" -ge "$served" ] && echo yes || echo no)"
   record "$scenario.completed_after_client_gave_up" "$((ledger_ok - served))"
   # Per-scenario logs: a later phase recreates the gateway container, which discards earlier logs.
@@ -328,7 +335,10 @@ for i in $(seq 1 $((JOURNAL_LIMIT + 3))); do fire journal-full full-capped "${WA
 provider_after="$(provider_count)"
 record journal-full.statuses "$(awk '$1 == "full-capped" { n[$2]++ } END { for (k in n) printf "%s:%s ", k, n[k] }' "$EVIDENCE_DIR/journal-full/results.txt")"
 check journal-full.served_until_limit "$JOURNAL_LIMIT" "$(awk '$1 == "full-capped" && $2 == 200' "$EVIDENCE_DIR/journal-full/results.txt" | wc -l | tr -d ' ')"
-check journal-full.pending_at_limit "$JOURNAL_LIMIT" "$(journal_pending)"
+# V52: capacity counts client requests; each held request also holds its sends' dispatch entries.
+check journal-full.request_entries_at_limit "$JOURNAL_LIMIT" \
+  "$(find "$JOURNAL_DIR" -maxdepth 1 -type f \( -name '*.intent' -o -name '*.json' \) ! -name '*.dispatch.*' | wc -l | tr -d ' ')"
+record journal-full.dispatch_entries_at_limit "$(find "$JOURNAL_DIR" -maxdepth 1 -type f -name '*.dispatch.*' | wc -l | tr -d ' ')"
 check journal-full.refusals_never_dispatched "$JOURNAL_LIMIT" "$((provider_after - provider_before))"
 refused="$(awk '$1 == "full-capped" && $2 != 200' "$EVIDENCE_DIR/journal-full/results.txt" | wc -l | tr -d ' ')"
 check journal-full.refusals 3 "$refused"

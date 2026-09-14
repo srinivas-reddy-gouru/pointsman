@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Proves the durable journal's hard boundary: a forced gateway stop after the provider received
-# an attempt but before settlement must replay one explicit UNKNOWN row after restart. It also
+# a send but before settlement must replay one explicit 503 request row (event_id = request_id) and
+# one UNKNOWN provider_dispatches row for that send after restart (V52). It also
 # proves observed replay through a post-dispatch database outage and bounded 503 admission while
 # PostgreSQL is down before an uncached virtual key can be resolved.
 set -Eeuo pipefail
@@ -60,7 +61,7 @@ post_admin() {
 }
 
 printf 'RUNNING\n' >"$EVIDENCE_DIR/status"
-git -C "$ROOT" rev-parse HEAD >"$EVIDENCE_DIR/source-commit.txt"
+{ git -C "$ROOT" rev-parse HEAD 2>/dev/null || cat "$ROOT/../source-commit.txt" 2>/dev/null; } >"$EVIDENCE_DIR/source-commit.txt" || true
 sha256sum "$ROOT/gateway/src/main/resources/application.yml" >"$EVIDENCE_DIR/application-yml.sha256"
 compose config >"$EVIDENCE_DIR/effective-compose.yml"
 cleanup
@@ -99,17 +100,25 @@ test -n "$journal_dir" || { echo "usage journal is not mounted" >&2; exit 1; }
 printf '%s\n' "$journal_dir" >"$EVIDENCE_DIR/journal-host-path.txt"
 
 for attempt in $(seq 1 200); do
-  intent="$(find "$journal_dir" -maxdepth 1 -type f -name '*.intent' -print -quit)"
+  # V52: the request intent (<request_id>.intent) and the send's dispatch intent are separate files.
+  intent="$(find "$journal_dir" -maxdepth 1 -type f -name '*.intent' ! -name '*.dispatch.intent' -print -quit)"
+  dispatch_intent="$(find "$journal_dir" -maxdepth 1 -type f -name '*.dispatch.intent' -print -quit)"
   received="$(curl -fsS -H 'Content-Type: application/json' --data '{"method":"POST","urlPath":"/v1/chat/completions"}' "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests/count" | jq -er '.count')"
-  if [ -n "$intent" ] && [ "$received" -ge 1 ]; then
+  if [ -n "$intent" ] && [ -n "$dispatch_intent" ] && [ "$received" -ge 1 ]; then
     break
   fi
   sleep 0.1
 done
-test -n "${intent:-}" || { echo "journal intent never appeared" >&2; exit 1; }
+test -n "${intent:-}" || { echo "journal request intent never appeared" >&2; exit 1; }
+test -n "${dispatch_intent:-}" || { echo "journal dispatch intent never appeared" >&2; exit 1; }
 test "${received:-0}" -ge 1 || { echo "provider never received the request" >&2; exit 1; }
 cp "$intent" "$EVIDENCE_DIR/intent-before-stop.json"
 sha256sum "$intent" >"$EVIDENCE_DIR/intent-before-stop.sha256"
+cp "$dispatch_intent" "$EVIDENCE_DIR/dispatch-intent-before-stop.json"
+sha256sum "$dispatch_intent" >"$EVIDENCE_DIR/dispatch-intent-before-stop.sha256"
+intent_request_id="$(jq -er '.requestId' "$intent")"
+test "$(jq -er '.requestId' "$dispatch_intent")" = "$intent_request_id" \
+  || { echo "dispatch intent does not name the request intent's request" >&2; exit 1; }
 printf '%s\n' "$received" >"$EVIDENCE_DIR/provider-received-before-stop.txt"
 
 # SIGKILL after fsync is intentional. Compose records an explicit stop, so restart: unless-stopped
@@ -126,7 +135,7 @@ test "$client_rc" -ne 0 || { echo "client unexpectedly received a response befor
 compose up --detach gateway >"$EVIDENCE_DIR/compose-restart.log" 2>&1
 wait_for_ready
 
-unknown_query="select event_id, attempt_id, status, error_type, total_tokens, cost_usd, origin, usage_provenance from usage_events where api_key_id = '$key_id' order by created_at"
+unknown_query="select event_id, request_id, coalesce(attempt_id::text, ''), status, error_type, total_tokens, cost_usd, origin, usage_provenance from usage_events where api_key_id = '$key_id' order by created_at"
 for attempt in $(seq 1 120); do
   rows="$(compose exec -T postgres psql -U postgres -d pointsman -At -F '|' -c "$unknown_query")"
   if [ "$(printf '%s\n' "$rows" | sed '/^$/d' | wc -l | tr -d ' ')" = 1 ]; then
@@ -137,11 +146,29 @@ done
 printf '%s\n' "$rows" >"$EVIDENCE_DIR/recovered-rows.psv"
 row_count="$(printf '%s\n' "$rows" | sed '/^$/d' | wc -l | tr -d ' ')"
 test "$row_count" = 1 || { echo "expected exactly one recovered row, found $row_count" >&2; exit 1; }
-IFS='|' read -r event_id attempt_id status error_type total_tokens cost_usd origin provenance <<<"$rows"
-test "$event_id" = "$attempt_id" || { echo "recovered event did not retain attempt identity" >&2; exit 1; }
+IFS='|' read -r event_id request_id attempt_id status error_type total_tokens cost_usd origin provenance <<<"$rows"
+test "$event_id" = "$request_id" && test "$request_id" = "$intent_request_id" \
+  || { echo "recovered request row did not retain its request identity" >&2; exit 1; }
+test -z "$attempt_id" || { echo "an interrupted request names no serving send, found $attempt_id" >&2; exit 1; }
 test "$status" = 503 && test "$error_type" = accounting_interrupted && test "$total_tokens" = 0 \
   && test "$cost_usd" = 0.000000 && test "$origin" = UPSTREAM && test "$provenance" = UNKNOWN \
   || { echo "recovered row is not the expected explicit UNKNOWN outcome" >&2; exit 1; }
+
+# The send itself: exactly one dispatch row, UNKNOWN (it may have been billed), usage null - never zero.
+dispatch_query="select dispatch_id, request_id, outcome, coalesce(prompt_tokens::text, 'null'), coalesce(cost_usd::text, 'null') from provider_dispatches where api_key_id = '$key_id'"
+for attempt in $(seq 1 120); do
+  dispatch_rows="$(compose exec -T postgres psql -U postgres -d pointsman -At -F '|' -c "$dispatch_query")"
+  [ "$(printf '%s\n' "$dispatch_rows" | sed '/^$/d' | wc -l | tr -d ' ')" = 1 ] && break
+  sleep 0.25
+done
+printf '%s\n' "$dispatch_rows" >"$EVIDENCE_DIR/recovered-dispatch-rows.psv"
+test "$(printf '%s\n' "$dispatch_rows" | sed '/^$/d' | wc -l | tr -d ' ')" = 1 \
+  || { echo "expected exactly one recovered dispatch row" >&2; exit 1; }
+IFS='|' read -r dispatch_id dispatch_request_id dispatch_outcome dispatch_prompt dispatch_cost <<<"$dispatch_rows"
+test "$dispatch_id" = "$(jq -er '.dispatchId' "$EVIDENCE_DIR/dispatch-intent-before-stop.json")" \
+  && test "$dispatch_request_id" = "$request_id" && test "$dispatch_outcome" = UNKNOWN \
+  && test "$dispatch_prompt" = null && test "$dispatch_cost" = null \
+  || { echo "recovered dispatch row is not the interrupted send as UNKNOWN with unknown usage" >&2; exit 1; }
 
 pending="$(find "$journal_dir" -maxdepth 1 -type f \( -name '*.intent' -o -name '*.json' \) | wc -l | tr -d ' ')"
 printf '%s\n' "$pending" >"$EVIDENCE_DIR/journal-pending-after-replay.txt"
@@ -202,7 +229,7 @@ test "$db_client_rc" = 0 && test "$db_status" = 200 \
   || { echo "provider success did not reach the client during database outage: exit=$db_client_rc status=$db_status" >&2; exit 1; }
 
 for attempt in $(seq 1 80); do
-  observed_journal="$(find "$journal_dir" -maxdepth 1 -type f -name '*.json' -print -quit)"
+  observed_journal="$(find "$journal_dir" -maxdepth 1 -type f -name '*.json' ! -name '*.dispatch.json' -print -quit)"
   test -n "$observed_journal" && break
   sleep 0.1
 done
@@ -211,7 +238,10 @@ cp "$observed_journal" "$EVIDENCE_DIR/observed-before-db-recovery.json"
 sha256sum "$observed_journal" >"$EVIDENCE_DIR/observed-before-db-recovery.sha256"
 observed_event_id="$(jq -er '.eventId' "$observed_journal")"
 observed_attempt_id="$(jq -er '.attemptId' "$observed_journal")"
-test "$observed_event_id" = "$observed_attempt_id" || { echo "observed journal lost attempt identity" >&2; exit 1; }
+test "$observed_event_id" = "$(jq -er '.requestId' "$observed_journal")" \
+  || { echo "observed journal entry is not journaled under its request identity" >&2; exit 1; }
+test -n "$observed_attempt_id" && test "$observed_attempt_id" != "$observed_event_id" \
+  || { echo "observed journal entry does not name its serving send" >&2; exit 1; }
 test "$(jq -er '.usageProvenance' "$observed_journal")" = OBSERVED \
   || { echo "successful response was not retained as OBSERVED" >&2; exit 1; }
 
@@ -235,6 +265,22 @@ test "$event_id" = "$observed_event_id" && test "$attempt_id" = "$observed_attem
   && test "$completion_tokens" = 50 && test "$total_tokens" = 75 && test "$cost_usd" = 0.000035 \
   && test "$origin" = UPSTREAM && test "$provenance" = OBSERVED \
   || { echo "database-outage replay row did not preserve the observed provider outcome" >&2; exit 1; }
+
+# The serving send replays too: one dispatch row, the one the request row names, OBSERVED with the same usage.
+observed_dispatch_query="select dispatch_id, request_id, outcome, prompt_tokens, completion_tokens, cost_usd from provider_dispatches where api_key_id = '$db_key_id'"
+for attempt in $(seq 1 120); do
+  observed_dispatch_rows="$(compose exec -T postgres psql -U postgres -d pointsman -At -F '|' -c "$observed_dispatch_query")"
+  [ "$(printf '%s\n' "$observed_dispatch_rows" | sed '/^$/d' | wc -l | tr -d ' ')" = 1 ] && break
+  sleep 0.25
+done
+printf '%s\n' "$observed_dispatch_rows" >"$EVIDENCE_DIR/observed-dispatch-rows.psv"
+test "$(printf '%s\n' "$observed_dispatch_rows" | sed '/^$/d' | wc -l | tr -d ' ')" = 1 \
+  || { echo "expected exactly one observed dispatch row" >&2; exit 1; }
+IFS='|' read -r dispatch_id dispatch_request_id dispatch_outcome dispatch_prompt dispatch_completion dispatch_cost <<<"$observed_dispatch_rows"
+test "$dispatch_id" = "$observed_attempt_id" && test "$dispatch_request_id" = "$observed_event_id" \
+  && test "$dispatch_outcome" = OBSERVED && test "$dispatch_prompt" = 25 && test "$dispatch_completion" = 50 \
+  && test "$dispatch_cost" = 0.000035 \
+  || { echo "observed dispatch row does not match the request row's serving send" >&2; exit 1; }
 
 pending="$(find "$journal_dir" -maxdepth 1 -type f \( -name '*.intent' -o -name '*.json' \) | wc -l | tr -d ' ')"
 printf '%s\n' "$pending" >"$EVIDENCE_DIR/journal-pending-after-db-replay.txt"
