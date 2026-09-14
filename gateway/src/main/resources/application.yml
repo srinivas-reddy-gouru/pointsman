@@ -96,6 +96,10 @@ spring:
 server:
   port: 8080
   tomcat:
+    # TCP connection backlog, separate from the admitted /v1 request limit. Tomcat closes
+    # HTTP/1.1 connections after 503; a backlog of 100 caused SYN retries on 200-connection
+    # bursts. Override with SERVER_TOMCAT_ACCEPTCOUNT; the OS may cap the requested backlog.
+    accept-count: 1024
     threads:
       max: 200
   servlet:
