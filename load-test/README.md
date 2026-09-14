@@ -55,6 +55,23 @@ are counted once. This replaces the obsolete `rl:fw:budget:key=*` lookup.
 `COUNTER_SCAN_COUNT` (default 500, positive) is the Redis scan work hint for this quiesced
 verification step; Redis may return more or fewer keys per page.
 
+## Durable-journal forced-stop recovery
+
+`run-journal-recovery.sh` starts a named, disposable normal Compose stack with durable usage
+delivery enabled. It waits until a unique request's fsynced `.intent` file exists and WireMock has
+received the request, force-stops the gateway, restarts it, and requires exactly one recovered
+`UNKNOWN` ledger row with the same event/attempt id. The request must not receive a completed
+response, and the journal must drain to zero after replay.
+
+```bash
+./load-test/run-journal-recovery.sh
+```
+
+It binds only loopback ports by default and deletes its own Compose project and volumes on exit.
+The evidence directory defaults to `load-test/out/journal-recovery-<UTC timestamp>`; set
+`JOURNAL_EVIDENCE_DIR` to retain it elsewhere. This is a forced-container-stop recovery drill,
+not a power-loss or provider-invoice reconciliation test.
+
 ## Overhead benchmark (gateway-only latency)
 
 Isolates the gateway's own added latency against a ZERO-delay stub: direct-vs-through percentile
