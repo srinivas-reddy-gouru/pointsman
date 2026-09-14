@@ -36,7 +36,7 @@ cache budget. The L2 memory backend, active requests, SDKs and other caches have
 
 ## Audit inventory
 
-All values below are configurable without a source change. Units are part of the names.
+All values in the following table are configurable without a source change. Units are part of the names.
 Invalid nonpositive values refuse startup; the L1 metadata overhead may be zero, and the
 minimum entry weight cannot exceed its byte ceiling. Large values still require operator sizing.
 
@@ -90,3 +90,28 @@ contracts warrants API review rather than silently allowing deployment-specific 
 No claim is made that every numeric literal should become a setting. A future operational limit
 must have an explicit unit, documented default, validation, saturation behavior and a test proving
 its configured value reaches the consumer. Preserve immutable protocol and algorithm constants by name.
+
+## TCP admission before the request gate
+
+`server.tomcat.accept-count` defaults to **1024 queued TCP connections**, configurable
+through Spring Boot's `SERVER_TOMCAT_ACCEPTCOUNT` environment variable. Set a positive
+integer and restart the gateway. The operating system may cap the effective listen
+backlog; inspect it on Linux with `ss -lnt` and check `net.core.somaxconn`.
+
+This queue is separate from `pointsman.intake.max-in-flight`, which bounds admitted
+`/v1/` requests. Increasing the TCP backlog does not grant more application permits.
+It lets short connection bursts reach the request gate instead of waiting for TCP
+retransmission after the listen queue overflows. It is still finite and cannot make
+unbounded connection floods or exhausted CPU capacity safe.
+
+Tomcat 10.1 closes HTTP/1.1 connections after a 503 response, so repeated overload
+refusals create connection churn. On the CPX62 diagnostic workload (200 simultaneous
+requests, 32 application permits), the inherited backlog of 100 produced approximately
+one-second TCP retries. An otherwise identical 1024-backlog arm removed captured
+handshake retries and brought refusal p99 below the unchanged 100-ms gate. This is
+a measured diagnostic profile, not an independent-generator capacity guarantee.
+
+Measure both client latency and server processing time. A fast filter cannot reject
+a request that has not yet crossed the TCP connection queue. Keep ingress/network
+latency, HTTP protocol and connection reuse in the report. See the
+[overload investigation](../project/record/overload-validation-2026-09-14.md).
