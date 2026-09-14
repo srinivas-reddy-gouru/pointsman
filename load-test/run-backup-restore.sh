@@ -1,0 +1,408 @@
+#!/usr/bin/env bash
+# Isolated stopped-write PostgreSQL backup/restore drill (production-readiness step 1).
+#
+# Seeds a disposable deployment, takes a consistent pg_dump with the gateway stopped, generates
+# post-backup traffic (acknowledged rows plus one OBSERVED entry held in the journal), then
+# restores the dump into fresh volumes twice:
+#   A. Redis retained - the "database volume lost" case.
+#   B. Redis lost (fresh volume) - the "database and Redis lost" case.
+# Each scenario starts from its own copy of the journal taken at the failure point (runs 1 and 2
+# predate this: their B reused the journal A had drained).
+# Each scenario records its recovery time and its verdicts. Assertion failures do not stop the run;
+# they are recorded in verdicts.tsv and the script exits 1 at the end. Infrastructure failures exit
+# immediately.
+set -Eeuo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PROJECT="${RESTORE_PROJECT:-pointsman-backup-restore}"
+GATEWAY_PORT="${RESTORE_GATEWAY_PORT:-28183}"
+WIREMOCK_PORT="${RESTORE_WIREMOCK_PORT:-28190}"
+EVIDENCE_DIR="${RESTORE_EVIDENCE_DIR:-$ROOT/load-test/out/backup-restore-$(date -u +%Y%m%dT%H%M%SZ)}"
+KEEP_STACK="${RESTORE_KEEP_STACK:-0}"
+ADMIN_USER="${RESTORE_ADMIN_USER:-restoreadmin}"
+ADMIN_PASSWORD="${RESTORE_ADMIN_PASSWORD:-restorepass123}"
+AUTH_PEPPER="${RESTORE_AUTH_PEPPER:-backup-restore-pepper-not-a-secret}"
+POST_BACKUP_REQUESTS="${RESTORE_POST_BACKUP_REQUESTS:-3}"
+MARKER="backup-restore-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+PG_VOLUME=postgres_data
+REDIS_VOLUME=redis_data
+
+for command in docker curl jq sha256sum awk comm; do
+  command -v "$command" >/dev/null || { echo "missing required command: $command" >&2; exit 2; }
+done
+mkdir -p "$EVIDENCE_DIR"
+: >"$EVIDENCE_DIR/verdicts.tsv"
+failures=0
+
+compose() {
+  RESTORE_PG_VOLUME="$PG_VOLUME" RESTORE_REDIS_VOLUME="$REDIS_VOLUME" RESTORE_WIREMOCK_PORT="$WIREMOCK_PORT" \
+  POINTSMAN_GATEWAY_HOST_PORTS="127.0.0.1:$GATEWAY_PORT" \
+  POINTSMAN_AUTH_PEPPER="$AUTH_PEPPER" POINTSMAN_KEY_ENVIRONMENT=test \
+  POINTSMAN_ADMIN_USERNAME="$ADMIN_USER" POINTSMAN_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
+  docker compose -p "$PROJECT" -f "$ROOT/docker/docker-compose.yml" \
+    -f "$ROOT/load-test/backup-restore.compose.yml" "$@"
+}
+
+cleanup() {
+  compose ps -a >"$EVIDENCE_DIR/compose-ps-at-exit.txt" 2>&1 || true
+  compose logs --no-color gateway postgres redis-stack >"$EVIDENCE_DIR/compose-logs-at-exit.txt" 2>&1 || true
+  if [ "$KEEP_STACK" != 1 ]; then
+    compose down --volumes --remove-orphans >"$EVIDENCE_DIR/cleanup.log" 2>&1 || true
+    # down --volumes removes only volumes the CURRENT service config mounts; the swapped-out source
+    # and scenario-A volumes survive it, so remove everything carrying this project's label.
+    docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" | xargs -r docker volume rm \
+      >>"$EVIDENCE_DIR/cleanup.log" 2>&1 || true
+  fi
+}
+
+now() { date +%s.%N; }
+elapsed() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.3f", b - a }'; }
+
+check() {
+  local name="$1" expected="$2" actual="$3" verdict=PASS
+  if [ "$expected" != "$actual" ]; then verdict=FAIL; failures=$((failures + 1)); fi
+  printf '%s\t%s\texpected=%s\tactual=%s\n' "$verdict" "$name" "$expected" "$actual" | tee -a "$EVIDENCE_DIR/verdicts.tsv"
+}
+
+record() { printf 'INFO\t%s\t%s\n' "$1" "$2" | tee -a "$EVIDENCE_DIR/verdicts.tsv"; }
+
+psql_q() { compose exec -T postgres psql -U pointsman -d pointsman -At -F '|' -v ON_ERROR_STOP=1 -c "$1"; }
+
+wait_for_ready() {
+  for _ in $(seq 1 180); do
+    if curl -fsS "http://127.0.0.1:$GATEWAY_PORT/actuator/health/readiness" 2>/dev/null | grep -q '"status":"UP"'; then
+      return
+    fi
+    sleep 1
+  done
+  echo "gateway did not become ready" >&2
+  return 1
+}
+
+# The image's init runs a socket-only temporary server; a TCP probe answers only for the real one.
+wait_for_postgres() {
+  for _ in $(seq 1 120); do
+    compose exec -T postgres pg_isready -h 127.0.0.1 -U pointsman -d pointsman >/dev/null 2>&1 && return
+    sleep 0.5
+  done
+  echo "postgres did not become ready" >&2
+  return 1
+}
+
+post_admin() {
+  curl -fsS -u "$ADMIN_USER:$ADMIN_PASSWORD" -H 'Content-Type: application/json' \
+    --data "$2" "http://127.0.0.1:$GATEWAY_PORT$1"
+}
+
+# chat <api-key> <model> <label>: prints the HTTP status; the body lands in the evidence directory.
+# Callers capture the status with $(...), a subshell, so the request id cannot be a shell counter.
+chat() {
+  local body request_id
+  request_id="$(date -u +%H%M%S%N)"
+  body="$(jq -nc --arg model "$2" --arg content "$MARKER-$3-$request_id" \
+    '{model:$model,temperature:0,max_tokens:50,messages:[{role:"user",content:$content}]}')"
+  curl -sS --max-time 30 -o "$EVIDENCE_DIR/responses/$request_id-$3.json" -w '%{http_code}' \
+    -H "Authorization: Bearer $1" -H 'Content-Type: application/json' -H 'X-Cache-Control: no-cache' \
+    --data "$body" "http://127.0.0.1:$GATEWAY_PORT/v1/chat/completions" || true
+}
+
+provider_count() {
+  curl -fsS -H 'Content-Type: application/json' --data '{"method":"POST","urlPath":"/v1/chat/completions"}' \
+    "http://127.0.0.1:$WIREMOCK_PORT/__admin/requests/count" | jq -er '.count'
+}
+
+journal_pending() { find "$JOURNAL_DIR" -maxdepth 1 -type f \( -name '*.intent' -o -name '*.json' \) | wc -l | tr -d ' '; }
+
+wait_journal_drained() {
+  for _ in $(seq 1 120); do
+    test "$(journal_pending)" = 0 && return
+    sleep 0.25
+  done
+  echo "journal did not drain" >&2
+  return 1
+}
+
+# Sorted "sha256  filename" lines for every file in a journal directory.
+journal_manifest() {
+  (cd "$1" && find . -maxdepth 1 -type f -printf '%f\n' | sort | xargs -r sha256sum)
+}
+
+# Reset the (stopped) gateway's journal volume to the failure-point copy.
+restore_journal() {
+  find "$JOURNAL_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+  cp -a "$JOURNAL_FAILURE_COPY"/. "$JOURNAL_DIR"/
+}
+
+TABLES="flyway_schema_history admin_accounts admin_audit_events api_keys apps budget_rollup cache_hit_samples
+control_version decision_log grants guardrail_events guardrail_settings guardrail_tenant_settings limit_rules
+models organizations pepper_fingerprint policy_value principals provider_credentials providers registry_version
+scopes usage_events users workspace_memberships"
+
+# One line per table: name|rows|md5 of the ordered row texts. Equal files mean equal table contents.
+fingerprint() {
+  local sql="" table
+  for table in $TABLES; do
+    sql="$sql${sql:+ union all }select '$table', count(*), coalesce(md5(string_agg(x::text, E'\n' order by x::text)), '') from $table x"
+  done
+  psql_q "$sql order by 1" >"$EVIDENCE_DIR/$1"
+}
+
+schema_version() { psql_q "select version from flyway_schema_history where success order by installed_rank desc limit 1"; }
+
+# Every Redis key with its type and TTL, plus the value for strings. Run 1 scanned '*limitrule*' and
+# recorded only the scope-level cost counter: credential-qualified budgets and the rolling request and
+# token windows live under other names, so a pattern guessed from one key family hid the counters
+# that actually refused the budget key. Capture everything; the requests carry no-cache, so the set
+# stays small.
+redis_counters() {
+  compose exec -T redis-stack sh -c '
+    redis-cli --scan | sort | while read -r key; do
+      type="$(redis-cli TYPE "$key")"
+      ttl="$(redis-cli TTL "$key")"
+      if [ "$type" = string ]; then value="$(redis-cli GET "$key")"; else value="-"; fi
+      printf "%s\t%s\t%s\t%s\n" "$key" "$type" "$ttl" "$value"
+    done' | tr -d '\r' >"$EVIDENCE_DIR/$1"
+}
+
+ledger_micros() {
+  psql_q "select coalesce(round(sum(cost_usd) * 1000000), 0)::bigint from usage_events where api_key_id in ('$ACTIVE_KEY_ID', '$BUDGET_KEY_ID') and origin = 'UPSTREAM'"
+}
+
+# restore_into <volume> <label>: fresh Postgres volume, restore the dump, fingerprint before any gateway boot.
+restore_into() {
+  compose stop --timeout 30 gateway >"$EVIDENCE_DIR/$2-gateway-stop.log" 2>&1
+  PG_VOLUME="$1"
+  compose up --detach --no-deps --force-recreate postgres >"$EVIDENCE_DIR/$2-postgres-up.log" 2>&1
+  wait_for_postgres
+  RESTORE_PG_READY_AT="$(now)"
+  compose exec -T postgres pg_restore -U pointsman -d pointsman --no-owner --exit-on-error --single-transaction \
+    <"$EVIDENCE_DIR/backup.dump" >"$EVIDENCE_DIR/$2-pg-restore.log" 2>&1
+  RESTORE_DONE_AT="$(now)"
+  fingerprint "$2-fingerprint.psv"
+  check "$2.table_fingerprints_match_snapshot" "$(sha256sum <"$EVIDENCE_DIR/snapshot-fingerprint.psv" | cut -d' ' -f1)" \
+    "$(sha256sum <"$EVIDENCE_DIR/$2-fingerprint.psv" | cut -d' ' -f1)"
+  psql_q "select id || '|' || status from api_keys order by id" >"$EVIDENCE_DIR/$2-key-status.psv"
+  check "$2.key_statuses_match_snapshot" "$(cat "$EVIDENCE_DIR/snapshot-key-status.psv" | sha256sum | cut -d' ' -f1)" \
+    "$(sha256sum <"$EVIDENCE_DIR/$2-key-status.psv" | cut -d' ' -f1)"
+}
+
+# verify_restored <label>: boot the gateway on the restored database and check authorization.
+verify_restored() {
+  local label="$1" before after
+  restore_journal
+  journal_manifest "$JOURNAL_DIR" >"$EVIDENCE_DIR/$label-journal-before-boot.sha256"
+  check "$label.journal_before_boot_matches_failure_copy" \
+    "$(sha256sum <"$EVIDENCE_DIR/journal-at-failure.sha256" | cut -d' ' -f1)" \
+    "$(sha256sum <"$EVIDENCE_DIR/$label-journal-before-boot.sha256" | cut -d' ' -f1)"
+  check "$label.journal_pending_before_boot" 1 "$(journal_pending)"
+  compose up --detach --no-deps gateway >"$EVIDENCE_DIR/$label-gateway-up.log" 2>&1
+  wait_for_ready
+  GATEWAY_READY_AT="$(now)"
+  before="$(provider_count)"
+  FIRST_STATUS="$(chat "$ACTIVE_KEY" gpt-restore "$label-first")"
+  FIRST_COMPLETION_AT="$(now)"
+  check "$label.active_key_serves" 200 "$FIRST_STATUS"
+  check "$label.schema_version" "$SNAPSHOT_SCHEMA" "$(schema_version)"
+  check "$label.revoked_key_refused" "$SNAPSHOT_REVOKED_STATUS" "$(chat "$REVOKED_KEY" gpt-restore "$label-revoked")"
+  check "$label.model_restriction_refused" "$SNAPSHOT_RESTRICTED_STATUS" "$(chat "$ACTIVE_KEY" gpt-restore-other "$label-restricted")"
+  check "$label.second_tenant_serves" 200 "$(chat "$TENANT_B_KEY" gpt-restore-other "$label-tenant-b")"
+  after="$(provider_count)"
+  check "$label.provider_calls_for_two_admitted_requests" 2 "$((after - before))"
+  check "$label.budget_key_still_exhausted" "$SNAPSHOT_BUDGET_STATUS" "$(chat "$BUDGET_KEY" gpt-restore "$label-budget")"
+}
+
+trap cleanup EXIT
+mkdir -p "$EVIDENCE_DIR/responses"
+printf 'RUNNING\n' >"$EVIDENCE_DIR/status"
+git -C "$ROOT" rev-parse HEAD >"$EVIDENCE_DIR/source-commit.txt" 2>/dev/null \
+  || cp "$ROOT/../source-commit.txt" "$EVIDENCE_DIR/source-commit.txt" 2>/dev/null || true
+compose config >"$EVIDENCE_DIR/effective-compose.yml"
+compose down --volumes --remove-orphans >"$EVIDENCE_DIR/pre-clean.log" 2>&1 || true
+
+# ---- 1. Seed -----------------------------------------------------------------------------------
+compose up --detach gateway wiremock >"$EVIDENCE_DIR/compose-up.log" 2>&1
+wait_for_ready
+JOURNAL_DIR="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data/usage"}}{{.Source}}{{end}}{{end}}' "$(compose ps -q gateway)")"
+test -n "$JOURNAL_DIR" || { echo "usage journal is not mounted" >&2; exit 1; }
+
+curl -fsS -H 'Content-Type: application/json' "http://127.0.0.1:$WIREMOCK_PORT/__admin/mappings" --data '
+  {"priority":5,"request":{"method":"POST","urlPath":"/v1/chat/completions"},
+   "response":{"status":200,"headers":{"Content-Type":"application/json"},
+     "jsonBody":{"id":"chatcmpl-restore","object":"chat.completion","created":1700000000,"model":"gpt-restore",
+       "choices":[{"index":0,"message":{"role":"assistant","content":"restore drill"},"finish_reason":"stop"}],
+       "usage":{"prompt_tokens":25,"completion_tokens":50,"total_tokens":75}}}}' >/dev/null
+
+for model in gpt-restore gpt-restore-other; do
+  post_admin /admin/registry/models "$(jq -nc --arg id "$model" \
+    '{provider_name:"openai",model_id:$id,input_per1k:0.0002,output_per1k:0.0006,context_window:128000,capabilities:{},enabled:true}')" \
+    >"$EVIDENCE_DIR/seed-model-$model.json"
+done
+
+org_a="$(post_admin /admin/organizations "$(jq -nc --arg n "restore-a-$MARKER" '{name:$n,max_budget:10}')")"
+ORG_A_ID="$(jq -er '.id' <<<"$org_a")"
+org_b="$(post_admin /admin/organizations "$(jq -nc --arg n "restore-b-$MARKER" '{name:$n,max_budget:10}')")"
+ORG_B_ID="$(jq -er '.id' <<<"$org_b")"
+
+issue() {
+  post_admin "/admin/organizations/$1/keys" "$(jq -nc --arg label "$2" --arg model "$3" --argjson budget "$4" \
+    '{label:$label,kind:"service",allowed_models:[$model],budget_usd:$budget,rate_limit_rpm:100000,rate_limit_tpm:100000000}')"
+}
+active="$(issue "$ORG_A_ID" restore-active gpt-restore 5)"
+ACTIVE_KEY="$(jq -er '.key' <<<"$active")"; ACTIVE_KEY_ID="$(jq -er '.id' <<<"$active")"
+revoked="$(issue "$ORG_A_ID" restore-revoked gpt-restore 5)"
+REVOKED_KEY="$(jq -er '.key' <<<"$revoked")"; REVOKED_KEY_ID="$(jq -er '.id' <<<"$revoked")"
+budget="$(issue "$ORG_A_ID" restore-budget gpt-restore 0.00009)"
+BUDGET_KEY="$(jq -er '.key' <<<"$budget")"; BUDGET_KEY_ID="$(jq -er '.id' <<<"$budget")"
+tenant_b="$(issue "$ORG_B_ID" restore-tenant-b gpt-restore-other 5)"
+TENANT_B_KEY="$(jq -er '.key' <<<"$tenant_b")"
+curl -fsS -u "$ADMIN_USER:$ADMIN_PASSWORD" -X DELETE "http://127.0.0.1:$GATEWAY_PORT/admin/keys/$REVOKED_KEY_ID" \
+  -o "$EVIDENCE_DIR/seed-revoke.json" -w '%{http_code}\n' >"$EVIDENCE_DIR/seed-revoke-status.txt"
+curl -fsS -u "$ADMIN_USER:$ADMIN_PASSWORD" -X PUT -H 'Content-Type: application/json' \
+  --data '{"unknown_model":"reject","on_denied":"reject"}' \
+  "http://127.0.0.1:$GATEWAY_PORT/admin/keys/$ACTIVE_KEY_ID/policy" >"$EVIDENCE_DIR/seed-key-policy.json"
+
+for i in 1 2 3 4 5; do check "seed.active_request_$i" 200 "$(chat "$ACTIVE_KEY" gpt-restore seed-active)"; done
+for i in 1 2; do check "seed.tenant_b_request_$i" 200 "$(chat "$TENANT_B_KEY" gpt-restore-other seed-tenant-b)"; done
+budget_admitted=0
+SNAPSHOT_BUDGET_STATUS=""
+for _ in $(seq 1 8); do
+  status="$(chat "$BUDGET_KEY" gpt-restore seed-budget)"
+  if [ "$status" = 200 ]; then budget_admitted=$((budget_admitted + 1)); else SNAPSHOT_BUDGET_STATUS="$status"; break; fi
+done
+record seed.budget_key_admitted_before_refusal "$budget_admitted"
+check seed.budget_key_refused 402 "$SNAPSHOT_BUDGET_STATUS"
+SNAPSHOT_REVOKED_STATUS="$(chat "$REVOKED_KEY" gpt-restore seed-revoked)"
+check seed.revoked_key_refused 401 "$SNAPSHOT_REVOKED_STATUS"
+SNAPSHOT_RESTRICTED_STATUS="$(chat "$ACTIVE_KEY" gpt-restore-other seed-restricted)"
+record seed.restricted_model_status "$SNAPSHOT_RESTRICTED_STATUS"
+test "$SNAPSHOT_RESTRICTED_STATUS" != 200 || check seed.restricted_model_refused non-200 200
+wait_journal_drained
+
+# ---- 2. Stopped-write consistent backup ---------------------------------------------------------
+compose stop --timeout 30 gateway >"$EVIDENCE_DIR/backup-gateway-stop.log" 2>&1
+check backup.journal_pending_at_backup 0 "$(journal_pending)"
+fingerprint snapshot-fingerprint.psv
+psql_q "select id || '|' || status from api_keys order by id" >"$EVIDENCE_DIR/snapshot-key-status.psv"
+SNAPSHOT_SCHEMA="$(schema_version)"
+SNAPSHOT_LEDGER_MICROS="$(ledger_micros)"
+redis_counters snapshot-redis-counters.tsv
+BACKUP_STARTED_AT="$(now)"
+BACKUP_EPOCH="$(date -u +%s)"
+compose exec -T postgres pg_dump -U pointsman -d pointsman -Fc >"$EVIDENCE_DIR/backup.dump"
+BACKUP_DONE_AT="$(now)"
+(cd "$EVIDENCE_DIR" && sha256sum backup.dump >backup.dump.sha256)
+compose exec -T postgres pg_restore --list <"$EVIDENCE_DIR/backup.dump" >"$EVIDENCE_DIR/backup-toc.txt"
+# Secrets are preserved SEPARATELY from the dump. This drill's pepper is a disposable test value.
+printf 'POINTSMAN_AUTH_PEPPER=%s\nPOINTSMAN_KEY_ENVIRONMENT=test\n' "$AUTH_PEPPER" >"$EVIDENCE_DIR/secrets-kept-apart.env"
+chmod 600 "$EVIDENCE_DIR/secrets-kept-apart.env"
+record backup.seconds "$(elapsed "$BACKUP_STARTED_AT" "$BACKUP_DONE_AT")"
+record backup.bytes "$(wc -c <"$EVIDENCE_DIR/backup.dump" | tr -d ' ')"
+record backup.schema_version "$SNAPSHOT_SCHEMA"
+
+# ---- 3. Post-backup window: acknowledged rows, then one OBSERVED entry held by the journal -------
+compose start gateway >"$EVIDENCE_DIR/post-backup-gateway-start.log" 2>&1
+wait_for_ready
+for i in $(seq 1 "$POST_BACKUP_REQUESTS"); do check "window.acknowledged_request_$i" 200 "$(chat "$ACTIVE_KEY" gpt-restore window)"; done
+wait_journal_drained
+sleep 1
+psql_q "select event_id from usage_events where created_at > to_timestamp($BACKUP_EPOCH) order by 1" >"$EVIDENCE_DIR/window-acknowledged-event-ids.txt"
+check window.acknowledged_rows_after_backup "$POST_BACKUP_REQUESTS" "$(sed '/^$/d' "$EVIDENCE_DIR/window-acknowledged-event-ids.txt" | wc -l | tr -d ' ')"
+WINDOW_LOST_MICROS="$(psql_q "select coalesce(round(sum(cost_usd) * 1000000), 0)::bigint from usage_events where created_at > to_timestamp($BACKUP_EPOCH)")"
+
+held_marker="$MARKER-held"
+curl -fsS -H 'Content-Type: application/json' "http://127.0.0.1:$WIREMOCK_PORT/__admin/mappings" --data "$(jq -nc --arg m "$held_marker" '
+  {priority:1,request:{method:"POST",urlPath:"/v1/chat/completions",
+     bodyPatterns:[{matchesJsonPath:("$[?(@.messages[0].content == \"" + $m + "\")]")}]},
+   response:{status:200,headers:{"Content-Type":"application/json"},fixedDelayMilliseconds:10000,
+     jsonBody:{id:"chatcmpl-held",object:"chat.completion",created:1700000000,model:"gpt-restore",
+       choices:[{index:0,message:{role:"assistant",content:"held"},finish_reason:"stop"}],
+       usage:{prompt_tokens:25,completion_tokens:50,total_tokens:75}}}}')" >/dev/null
+received_before="$(provider_count)"
+curl -sS --max-time 45 -o "$EVIDENCE_DIR/responses/held.json" -w '%{http_code}' \
+  -H "Authorization: Bearer $ACTIVE_KEY" -H 'Content-Type: application/json' -H 'X-Cache-Control: no-cache' \
+  --data "$(jq -nc --arg m "$held_marker" '{model:"gpt-restore",temperature:0,max_tokens:50,messages:[{role:"user",content:$m}]}')" \
+  "http://127.0.0.1:$GATEWAY_PORT/v1/chat/completions" >"$EVIDENCE_DIR/held-status.txt" 2>"$EVIDENCE_DIR/held.stderr" &
+held_pid=$!
+for _ in $(seq 1 200); do test "$(provider_count)" -gt "$received_before" && break; sleep 0.1; done
+test "$(provider_count)" -gt "$received_before" || { echo "held request never reached the provider" >&2; exit 1; }
+compose stop --timeout 0 postgres >"$EVIDENCE_DIR/held-postgres-stop.log" 2>&1
+wait "$held_pid" || true
+check window.held_request_client_status 200 "$(cat "$EVIDENCE_DIR/held-status.txt")"
+held_file=""
+for _ in $(seq 1 80); do
+  held_file="$(find "$JOURNAL_DIR" -maxdepth 1 -type f -name '*.json' -print -quit)"
+  test -n "$held_file" && break
+  sleep 0.1
+done
+test -n "$held_file" || { echo "held OBSERVED entry was not journaled" >&2; exit 1; }
+cp "$held_file" "$EVIDENCE_DIR/held-journal-entry.json"
+HELD_EVENT_ID="$(jq -er '.eventId' "$held_file")"
+check window.held_entry_provenance OBSERVED "$(jq -er '.usageProvenance' "$held_file")"
+
+# The failure point: gateway stops with the held entry still on its journal volume.
+compose stop --timeout 30 gateway >"$EVIDENCE_DIR/failure-gateway-stop.log" 2>&1
+FAILURE_AT="$(now)"
+check failure.journal_pending 1 "$(journal_pending)"
+# Independent copy of the failure-point journal: a replay deletes delivered files, so each restore
+# scenario must start from this copy rather than from whatever an earlier scenario left behind.
+JOURNAL_FAILURE_COPY="$EVIDENCE_DIR/journal-at-failure"
+mkdir -p "$JOURNAL_FAILURE_COPY"
+cp -a "$JOURNAL_DIR"/. "$JOURNAL_FAILURE_COPY"/
+journal_manifest "$JOURNAL_FAILURE_COPY" >"$EVIDENCE_DIR/journal-at-failure.sha256"
+check failure.journal_copy_matches_volume "$(journal_manifest "$JOURNAL_DIR" | sha256sum | cut -d' ' -f1)" \
+  "$(sha256sum <"$EVIDENCE_DIR/journal-at-failure.sha256" | cut -d' ' -f1)"
+redis_counters failure-redis-counters.tsv
+compose up --detach --no-deps postgres >"$EVIDENCE_DIR/failure-source-postgres-read.log" 2>&1
+wait_for_postgres
+psql_q "select event_id from usage_events order by 1" >"$EVIDENCE_DIR/source-event-ids.txt"
+compose stop --timeout 30 postgres >>"$EVIDENCE_DIR/failure-source-postgres-read.log" 2>&1
+
+# ---- 4A. Restore with Redis and the journal retained ---------------------------------------------
+RESTORE_A_STARTED_AT="$(now)"
+restore_into postgres_restored_a restore-a
+verify_restored restore-a
+for _ in $(seq 1 120); do test "$(journal_pending)" = 0 && break; sleep 0.25; done
+check restore-a.journal_drained_into_restored_db 0 "$(journal_pending)"
+check restore-a.held_entry_rows "1" "$(psql_q "select count(*) from usage_events where event_id = '$HELD_EVENT_ID'")"
+psql_q "select event_id from usage_events order by 1" >"$EVIDENCE_DIR/restore-a-event-ids.txt"
+comm -23 "$EVIDENCE_DIR/source-event-ids.txt" "$EVIDENCE_DIR/restore-a-event-ids.txt" >"$EVIDENCE_DIR/restore-a-lost-event-ids.txt"
+check restore-a.lost_rows_are_exactly_the_acknowledged_window \
+  "$(sha256sum <"$EVIDENCE_DIR/window-acknowledged-event-ids.txt" | cut -d' ' -f1)" \
+  "$(sha256sum <"$EVIDENCE_DIR/restore-a-lost-event-ids.txt" | cut -d' ' -f1)"
+redis_counters restore-a-redis-counters.tsv
+record restore-a.lost_window_cost_micros "$WINDOW_LOST_MICROS"
+record restore-a.ledger_micros_for_org_a_keys "$(ledger_micros)"
+record restore-a.rto_seconds "$(elapsed "$RESTORE_A_STARTED_AT" "$FIRST_COMPLETION_AT")"
+record restore-a.postgres_ready_seconds "$(elapsed "$RESTORE_A_STARTED_AT" "$RESTORE_PG_READY_AT")"
+record restore-a.pg_restore_seconds "$(elapsed "$RESTORE_PG_READY_AT" "$RESTORE_DONE_AT")"
+record restore-a.gateway_boot_seconds "$(elapsed "$RESTORE_DONE_AT" "$GATEWAY_READY_AT")"
+record restore-a.rpo_seconds_backup_to_failure "$(elapsed "$BACKUP_DONE_AT" "$FAILURE_AT")"
+
+# ---- 4B. Restore with Redis lost ----------------------------------------------------------------
+compose stop --timeout 30 gateway >"$EVIDENCE_DIR/restore-b-gateway-stop.log" 2>&1
+RESTORE_B_STARTED_AT="$(now)"
+REDIS_VOLUME=redis_fresh
+compose up --detach --no-deps --force-recreate redis-stack >"$EVIDENCE_DIR/restore-b-redis-up.log" 2>&1
+for _ in $(seq 1 60); do compose exec -T redis-stack redis-cli ping 2>/dev/null | grep -q PONG && break; sleep 0.5; done
+restore_into postgres_restored_b restore-b
+verify_restored restore-b
+psql_q "select event_id from usage_events order by 1" >"$EVIDENCE_DIR/restore-b-event-ids.txt"
+comm -23 "$EVIDENCE_DIR/source-event-ids.txt" "$EVIDENCE_DIR/restore-b-event-ids.txt" >"$EVIDENCE_DIR/restore-b-lost-event-ids.txt"
+check restore-b.lost_rows_are_exactly_the_acknowledged_window \
+  "$(sha256sum <"$EVIDENCE_DIR/window-acknowledged-event-ids.txt" | cut -d' ' -f1)" \
+  "$(sha256sum <"$EVIDENCE_DIR/restore-b-lost-event-ids.txt" | cut -d' ' -f1)"
+for _ in $(seq 1 120); do test "$(journal_pending)" = 0 && break; sleep 0.25; done
+check restore-b.journal_drained_into_restored_db 0 "$(journal_pending)"
+check restore-b.held_entry_rows 1 "$(psql_q "select count(*) from usage_events where event_id = '$HELD_EVENT_ID'")"
+redis_counters restore-b-redis-counters.tsv
+record restore-b.rto_seconds "$(elapsed "$RESTORE_B_STARTED_AT" "$FIRST_COMPLETION_AT")"
+record restore-b.pg_restore_seconds "$(elapsed "$RESTORE_PG_READY_AT" "$RESTORE_DONE_AT")"
+record restore-b.gateway_boot_seconds "$(elapsed "$RESTORE_DONE_AT" "$GATEWAY_READY_AT")"
+
+jq -n --arg marker "$MARKER" --arg commit "$(cat "$EVIDENCE_DIR/source-commit.txt" 2>/dev/null)" \
+  --argjson failures "$failures" --rawfile verdicts "$EVIDENCE_DIR/verdicts.tsv" \
+  '{run:$marker, source_commit:$commit, failed_checks:$failures,
+    verdicts:($verdicts | split("\n") | map(select(length > 0) | split("\t")))}' >"$EVIDENCE_DIR/summary.json"
+if [ "$failures" = 0 ]; then printf 'PASS\n' >"$EVIDENCE_DIR/status"; else printf 'FAIL\n' >"$EVIDENCE_DIR/status"; fi
+echo "backup/restore drill finished: $failures failed checks; evidence in $EVIDENCE_DIR"
+test "$failures" = 0

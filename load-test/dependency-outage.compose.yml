@@ -1,0 +1,20 @@
+# Disposable, named project override for run-dependency-outage.sh (production-readiness step 2).
+# Normal Compose topology plus a local WireMock provider. A small Hikari pool makes exhaustion
+# reachable with a handful of requests; the journal limit is selectable so the journal-full phase
+# can recreate the gateway with a low limit.
+services:
+  gateway:
+    environment:
+      OPENAI_BASE_URL: http://wiremock:8080
+      OPENAI_API_KEY: sk-dependency-outage-dummy
+      ANTHROPIC_API_KEY: sk-dependency-outage-dummy
+      POINTSMAN_BANDIT_ENABLED: "false"
+      POINTSMAN_OBSERVABILITY_OTEL_ENABLED: "false"
+      POINTSMAN_USAGE_JOURNAL_DIRECTORY: /data/usage
+      POINTSMAN_USAGE_JOURNAL_MAX_ENTRIES: "${OUTAGE_JOURNAL_MAX_ENTRIES:-1000}"
+      POINTSMAN_USAGE_JOURNAL_REPLAY_INTERVAL_MS: "250"
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "${OUTAGE_POOL_SIZE:-4}"
+  wiremock:
+    image: wiremock/wiremock:3.9.1
+    ports:
+      - "127.0.0.1:${OUTAGE_WIREMOCK_PORT:-28290}:8080"
