@@ -134,6 +134,20 @@ class RegistryProviderAdminServiceTest {
         verify(versions, never()).bump();              // nothing invalid ever bumps
     }
 
+    /** Phase B3: the gateway sends X-Pointsman-Dispatch-Id on every provider request; a row must not set it. */
+    @Test
+    void theDispatchHeaderIsReservedCaseInsensitively() {
+        for (String name : List.of("X-Pointsman-Dispatch-Id", "x-pointsman-dispatch-id")) {
+            assertThatThrownBy(() -> service.create(new RegistryProviderRequest("v", "openai_compatible",
+                    "https://x", "env:K", Map.of(), Map.of(name, "spoof"), 1000, false)))
+                    .isInstanceOf(AdminException.class)
+                    .hasMessageContaining(name)
+                    .hasMessageContaining("the gateway owns it")
+                    .hasMessageContaining("physical provider send");
+        }
+        verify(versions, never()).bump();              // nothing invalid ever bumps
+    }
+
     @Test
     void theRefusalJudgesTheSubmittedMapNeverTheStoredRow() {
         // Full-replacement semantics: a write that does not resubmit the offending header is

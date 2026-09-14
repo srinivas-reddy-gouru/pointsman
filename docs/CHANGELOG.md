@@ -10,7 +10,9 @@ Operator- and provider-visible. Every request the gateway sends to a provider no
 `X-Pointsman-Dispatch-Id`, one value per physical send, retries included. Its value is the send's
 `provider_dispatches.dispatch_id`: a random UUID with no tenant or caller information. Providers that log
 request headers can therefore be joined to the gateway's dispatch records. The provider learns an internal
-correlation id and nothing else. A provider row's `extra_headers` cannot set or override it.
+correlation id and nothing else. A provider row's `extra_headers` cannot set or override it: the admin API and the registry import refuse the name,
+and a row stored earlier has the value dropped at load, with a WARN and
+`gateway_registry_reserved_header_stripped_total`.
 `POINTSMAN_USAGE_DISPATCH_HEADER_ENABLED=false` sends no header.
 
 ## Unreleased — One usage row per client request; provider sends recorded separately

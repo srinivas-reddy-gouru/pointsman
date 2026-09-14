@@ -223,7 +223,7 @@ public class ModelRegistry {
         for (RegistryProvider p : providerRows) {
             providersById.put(p.getId(), p);
             providerEntries.put(p.getName(), new RegistrySnapshot.ProviderEntry(
-                    p.getName(), p.getAdapterType(), p.getBaseUrl(), p.getQuirks(), p.getExtraHeaders(),
+                    p.getName(), p.getAdapterType(), p.getBaseUrl(), p.getQuirks(), withoutReservedHeaders(p),
                     p.getTimeoutMs(), p.isEnabled(), p.getCredentialRef(),
                     credentialResolves(p.getCredentialRef()),
                     composePool(p, siblingsByProvider.getOrDefault(p.getId(), java.util.List.of()))));
@@ -288,6 +288,33 @@ public class ModelRegistry {
         }
         return new RegistrySnapshot(version, byId, aliasMap, seed.providerFallbacks(),
                 providerEntries);
+    }
+
+    /**
+     * Phase B3, the reader's half of the reserved dispatch header. The write door refuses
+     * {@code X-Pointsman-Dispatch-Id} in {@code extra_headers}. A row stored before the name was reserved
+     * keeps its other headers, and the reserved one is dropped here: counted, warned about, never sent. The
+     * client hooks would overwrite it on the wire anyway; stripping keeps the snapshot and the wire in agreement.
+     */
+    private Map<String, Object> withoutReservedHeaders(RegistryProvider provider) {
+        Map<String, Object> headers = provider.getExtraHeaders();
+        String reserved = dev.pointsman.gateway.proxy.DispatchHeader.NAME;
+        if (headers == null || headers.keySet().stream().noneMatch(k -> k.equalsIgnoreCase(reserved))) {
+            return headers;
+        }
+        io.micrometer.core.instrument.Counter.builder("gateway.registry.reserved_header_stripped")
+                .description("a registry row's extra_headers set a header the gateway sends itself; dropped at build "
+                        + "(fix the row: remove the header)")
+                .tag("provider", provider.getName())
+                .tag("header", reserved.toLowerCase(java.util.Locale.ROOT))
+                .register(metrics)
+                .increment();
+        log.warn("provider '{}' sets extra_headers '{}', which the gateway sends itself on every provider request; "
+                + "the row's value is IGNORED. Remove it from the row "
+                + "(counted as gateway_registry_reserved_header_stripped_total).", provider.getName(), reserved);
+        Map<String, Object> kept = new java.util.LinkedHashMap<>(headers);
+        kept.keySet().removeIf(k -> k.equalsIgnoreCase(reserved));
+        return Map.copyOf(kept);
     }
 
     /**

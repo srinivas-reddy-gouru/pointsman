@@ -136,6 +136,40 @@ class DegradationIsCountedTest {
     }
 
     @Test
+    @DisplayName("a reserved dispatch header stored on a provider row is stripped at build, counted, on the scrape")
+    void theReservedHeaderStrippedFromARowIsCounted() {
+        var models = mock(dev.pointsman.gateway.registry.admin.RegistryModelRepository.class);
+        var providerRepo = mock(dev.pointsman.gateway.registry.admin.RegistryProviderRepository.class);
+        var versions = mock(dev.pointsman.gateway.registry.admin.RegistryVersionRepository.class);
+        java.util.UUID rowId = java.util.UUID.randomUUID();
+        var row = dev.pointsman.gateway.registry.admin.TestIds.provider(rowId, "legacy-row", "openai_compatible");
+        row.setExtraHeaders(Map.of("X-Pointsman-Dispatch-Id", "stored-before-reservation", "X-Tenant-Route", "keep-me"));
+        when(providerRepo.findAll()).thenReturn(List.of(row));
+        // An enabled model makes the database registry authoritative (with none, the seed snapshot stands in).
+        var legacyModel = new dev.pointsman.gateway.registry.admin.RegistryModel(rowId, "legacy-model");
+        legacyModel.setEnabled(true);
+        when(models.findAllByEnabledTrue()).thenReturn(List.of(legacyModel));
+        when(versions.currentVersion()).thenReturn(Optional.of(4L));
+        var seed = new dev.pointsman.gateway.registry.RegistrySeed(
+                new dev.pointsman.gateway.config.CatalogProperties(Map.of()),
+                new PricingProperties(Map.of()),
+                new dev.pointsman.gateway.config.ModelAliasProperties(Map.of()),
+                new dev.pointsman.gateway.config.RoutingProperties(List.of(), "openai"),
+                new dev.pointsman.gateway.config.ProviderProperties("gpt-4o-mini", "claude-haiku-4-5", "llama3.2"));
+        var registry = new dev.pointsman.gateway.registry.ModelRegistry(models, providerRepo, versions, seed, prom);
+
+        registry.initialLoad();
+
+        assertThat(registry.snapshot().providers().get("legacy-row").extraHeaders())
+                .as("the reserved header is never sent from the row; the row's other headers are kept")
+                .containsOnlyKeys("X-Tenant-Route");
+        assertThat(prom.get("gateway.registry.reserved_header_stripped").tag("provider", "legacy-row")
+                .tag("header", "x-pointsman-dispatch-id").counter().count()).isEqualTo(1.0);
+        assertThat(scrape()).contains("gateway_registry_reserved_header_stripped_total{")
+                .contains("provider=\"legacy-row\"");
+    }
+
+    @Test
     @DisplayName("a reward computed for an unpriced arm is counted, on the scrape")
     void theUnpricedRewardIsCounted() {
         RewardReporter reporter = new RewardReporter(

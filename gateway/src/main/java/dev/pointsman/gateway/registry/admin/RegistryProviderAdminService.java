@@ -48,7 +48,8 @@ public class RegistryProviderAdminService {
     private static final Set<String> ADAPTER_TYPES =
             Set.of("openai_compatible", "openai", "anthropic", "ollama");
     /** Headers the gateway owns; a row must not fight the client construction for them. */
-    private static final Set<String> RESERVED_HEADERS = Set.of("authorization", "content-type");
+    private static final Set<String> RESERVED_HEADERS = Set.of("authorization", "content-type",
+            dev.pointsman.gateway.proxy.DispatchHeader.NAME.toLowerCase(java.util.Locale.ROOT));   // Phase B3
     /**
      * Credential-SHAPED header names — a DIFFERENT ruling than {@link #RESERVED_HEADERS}, kept as
      * a separate set so each name's reason stays legible: reserved = collision avoidance (the
@@ -253,8 +254,11 @@ public class RegistryProviderAdminService {
             for (Map.Entry<String, Object> header : req.extraHeaders().entrySet()) {
                 String lower = header.getKey().toLowerCase(Locale.ROOT);
                 if (RESERVED_HEADERS.contains(lower)) {
+                    String why = lower.equals("authorization") ? " (credential_ref carries the key)"
+                            : lower.equals(dev.pointsman.gateway.proxy.DispatchHeader.NAME.toLowerCase(java.util.Locale.ROOT))
+                                    ? " (it identifies each physical provider send)" : "";
                     throw AdminException.badRequest("extra_headers must not set '" + header.getKey()
-                            + "' - the gateway owns it (credential_ref carries the key)");
+                            + "' - the gateway owns it" + why);
                 }
                 if (CREDENTIAL_SHAPED_HEADERS.contains(lower)) {
                     throw AdminException.badRequest("extra_headers must not set '" + header.getKey()
