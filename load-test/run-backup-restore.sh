@@ -8,6 +8,11 @@
 #   B. Redis lost (fresh volume) - the "database and Redis lost" case.
 # Each scenario starts from its own copy of the journal taken at the failure point (runs 1 and 2
 # predate this: their B reused the journal A had drained).
+# Recovery loss is asserted, not only recorded (review of the 15 September soak): restore B's attested balances must
+# equal the backup-time snapshot, and each cost counter's unrecovered spend (failure point minus snapshot) must equal
+# what the ledger and journal say was spent after the backup on that counter's scope; restore A's organisation counter
+# must lead the restored ledger by exactly the lost window. Three acceptance lines are recorded apart: safe refusal,
+# manual reopening, complete spend recovery.
 # Each scenario records its recovery time and its verdicts. Assertion failures do not stop the run;
 # they are recorded in verdicts.tsv and the script exits 1 at the end. Infrastructure failures exit
 # immediately.
@@ -212,6 +217,32 @@ attest_from_snapshot() {
   record "$label.budget_slots_attested" "$attested"
 }
 
+# cost_counters <counters.tsv>: sorted "key<TAB>micros" for every budget cost counter - a string named {tag}:limitrule:...
+# (the rate windows are rl:tb: hashes). Exactly the set attest_from_snapshot attests.
+cost_counters() {
+  awk -F '\t' 'index($1, "{") == 1 && index($1, ":limitrule:") > 0 && $2 == "string" { print $1 "\t" $4 }' \
+    "$EVIDENCE_DIR/$1" | sort
+}
+
+# counter_label <key>: the rule id's first block plus the credential's, readable in verdict names.
+counter_label() {
+  local rule credential
+  rule="$(printf '%s' "$1" | sed -E 's/^.*:limitrule:([0-9a-f]{8}).*$/\1/')"
+  credential="$(printf '%s' "$1" | sed -nE 's/^.*:credential=([0-9a-f]{8}).*$/\1/p')"
+  printf '%s%s' "$rule" "${credential:+-credential-$credential}"
+}
+
+# attested_matches_snapshot <label>: what attestation persisted is exactly the backup-time evidence, counter for counter.
+attested_matches_snapshot() {
+  local label="$1"
+  psql_q "select counter_key || E'\t' || initial_micros from budget_counter_init where basis = 'ATTESTED'" \
+    | sort >"$EVIDENCE_DIR/$label-attested-balances.tsv"
+  cost_counters snapshot-redis-counters.tsv >"$EVIDENCE_DIR/snapshot-cost-counters.tsv"
+  check "$label.recovery.attested_balances_equal_backup_snapshot" \
+    "$(sha256sum <"$EVIDENCE_DIR/snapshot-cost-counters.tsv" | cut -d' ' -f1)" \
+    "$(sha256sum <"$EVIDENCE_DIR/$label-attested-balances.tsv" | cut -d' ' -f1)"
+}
+
 # verify_restored <label> [fenced]: boot the gateway on the restored database and check authorization. "fenced" is
 # the Redis-lost case: every budgeted key refuses 503 budget_recovering until its slot is attested, and only then do
 # the ordinary checks run.
@@ -230,6 +261,7 @@ verify_restored() {
   if [ "${2:-}" = fenced ]; then
     # The re-grant check (run 7 failed it 51/52): with Redis lost, no budgeted key may be admitted against a counter
     # that reads as zero.
+    SAFE_REFUSAL_F0="$failures"
     fenced_before="$(provider_count)"
     check "$label.active_key_refused_while_fenced" 503 "$(chat "$ACTIVE_KEY" gpt-restore "$label-fenced-active")"
     check "$label.refusal_code_is_budget_recovering" 1 \
@@ -237,7 +269,10 @@ verify_restored() {
     check "$label.tenant_b_refused_while_fenced" 503 "$(chat "$TENANT_B_KEY" gpt-restore-other "$label-fenced-tenant-b")"
     check "$label.budget_key_refused_while_fenced" 503 "$(chat "$BUDGET_KEY" gpt-restore "$label-fenced-budget")"
     check "$label.provider_calls_while_fenced" 0 "$(( $(provider_count) - fenced_before ))"
+    SAFE_REFUSAL_FAILURES=$((failures - SAFE_REFUSAL_F0))
+    REOPEN_F0="$failures"
     attest_from_snapshot "$label"
+    attested_matches_snapshot "$label"
   fi
   before="$(provider_count)"
   FIRST_STATUS="$(chat "$ACTIVE_KEY" gpt-restore "$label-first")"
@@ -250,6 +285,9 @@ verify_restored() {
   after="$(provider_count)"
   check "$label.provider_calls_for_two_admitted_requests" 2 "$((after - before))"
   check "$label.budget_key_still_exhausted" "$SNAPSHOT_BUDGET_STATUS" "$(chat "$BUDGET_KEY" gpt-restore "$label-budget")"
+  if [ "${2:-}" = fenced ]; then
+    REOPEN_FAILURES=$((failures - REOPEN_F0))
+  fi
 }
 
 trap cleanup EXIT
@@ -261,8 +299,22 @@ compose config >"$EVIDENCE_DIR/effective-compose.yml"
 compose down --volumes --remove-orphans >"$EVIDENCE_DIR/pre-clean.log" 2>&1 || true
 
 # ---- 1. Seed -----------------------------------------------------------------------------------
+# Build the gateway from THIS tree. `compose up` reuses an existing image of the project's name, and on the test host that
+# image was from 14 September (schema 52, no budget fence): run 7 restored against it, admitted budgeted traffic after
+# Redis loss and read as a fence regression. The second stale-image run on that host, so the drill refuses rather than
+# trusting the cache: it builds, records what it built, and checks the schema the gateway reports.
+compose build gateway >"$EVIDENCE_DIR/compose-build.log" 2>&1 || { echo "gateway image build failed" >&2; exit 1; }
+docker image inspect --format '{{.Id}} created {{.Created}}' "$PROJECT-gateway" >"$EVIDENCE_DIR/gateway-image.txt" 2>&1 || true
+record seed.gateway_image "$(cat "$EVIDENCE_DIR/gateway-image.txt")"
+EXPECTED_SCHEMA="$(find "$ROOT/gateway/src/main/resources/db/migration" -name 'V*__*.sql' -printf '%f\n' \
+  | sed -E 's/^V([0-9]+)__.*$/\1/' | sort -n | tail -1)"
 compose up --detach gateway wiremock >"$EVIDENCE_DIR/compose-up.log" 2>&1
 wait_for_ready
+if [ "$(schema_version)" != "$EXPECTED_SCHEMA" ]; then
+  echo "the gateway migrated to schema $(schema_version), but this tree's newest migration is V$EXPECTED_SCHEMA: stale image" >&2
+  exit 1
+fi
+record seed.schema_version_is_this_tree "$EXPECTED_SCHEMA"
 JOURNAL_DIR="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data/usage"}}{{.Source}}{{end}}{{end}}' "$(compose ps -q gateway)")"
 test -n "$JOURNAL_DIR" || { echo "usage journal is not mounted" >&2; exit 1; }
 
@@ -327,6 +379,11 @@ psql_q "select id || '|' || status from api_keys order by id" >"$EVIDENCE_DIR/sn
 SNAPSHOT_SCHEMA="$(schema_version)"
 SNAPSHOT_LEDGER_MICROS="$(ledger_micros)"
 redis_counters snapshot-redis-counters.tsv
+# Organisation A's tag: the tag of the active key's cost counter. The post-backup traffic runs on that key only.
+ORG_A_TAG="$(cost_counters snapshot-redis-counters.tsv \
+  | awk -F '\t' -v credential="credential=$ACTIVE_KEY_ID:" 'index($1, credential) > 0 { key = $1; sub(/^\{/, "", key); sub(/\}.*$/, "", key); print key; exit }')"
+test -n "$ORG_A_TAG" || { echo "no cost counter for the active key in the backup-time snapshot" >&2; exit 1; }
+record backup.org_a_tag "$ORG_A_TAG"
 BACKUP_STARTED_AT="$(now)"
 BACKUP_EPOCH="$(date -u +%s)"
 compose exec -T postgres pg_dump -U pointsman -d pointsman -Fc >"$EVIDENCE_DIR/backup.dump"
@@ -378,6 +435,10 @@ for _ in $(seq 1 80); do
 done
 test -n "$held_file" || { echo "held OBSERVED entry was not journaled" >&2; exit 1; }
 cp "$held_file" "$EVIDENCE_DIR/held-journal-entry.json"
+# The held request's own journaled cost: spent after the backup, recovered by the ledger through the journal, and not in
+# any backup-time counter.
+HELD_COST_MICROS="$(jq -er '(.costUsd | tonumber) * 1000000 + 0.5 | floor' "$EVIDENCE_DIR/held-journal-entry.json")"
+record window.held_cost_micros "$HELD_COST_MICROS"
 HELD_EVENT_ID="$(jq -er '.eventId' "$held_file")"
 check window.held_entry_provenance OBSERVED "$(jq -er '.usageProvenance' "$held_file")"
 # V52: the held request names its serving send; that send's settled dispatch entry is held beside it.
@@ -420,7 +481,16 @@ check restore-a.lost_rows_are_exactly_the_acknowledged_window \
   "$(sha256sum <"$EVIDENCE_DIR/restore-a-lost-event-ids.txt" | cut -d' ' -f1)"
 redis_counters restore-a-redis-counters.tsv
 record restore-a.lost_window_cost_micros "$WINDOW_LOST_MICROS"
-record restore-a.ledger_micros_for_org_a_keys "$(ledger_micros)"
+RESTORE_A_LEDGER_MICROS="$(ledger_micros)"
+record restore-a.ledger_micros_for_org_a_keys "$RESTORE_A_LEDGER_MICROS"
+# Redis kept, ledger restored from the backup: the organisation counter still holds the lost window's spend, so it leads
+# the ledger for the organisation's keys by exactly that window (held entry and restore traffic are in both).
+cost_counters restore-a-redis-counters.tsv \
+  | awk -F '\t' -v tag="{$ORG_A_TAG}:limitrule:" 'index($1, tag) == 1 && index($1, ":credential=") == 0 { print $2 }' \
+  >"$EVIDENCE_DIR/restore-a-org-a-counter.txt"
+check restore-a.recovery.org_a_counters_found 1 "$(sed '/^$/d' "$EVIDENCE_DIR/restore-a-org-a-counter.txt" | wc -l | tr -d ' ')"
+check restore-a.recovery.org_counter_leads_restored_ledger_by_lost_window_micros "$WINDOW_LOST_MICROS" \
+  "$(( $(head -1 "$EVIDENCE_DIR/restore-a-org-a-counter.txt") - RESTORE_A_LEDGER_MICROS ))"
 record restore-a.rto_seconds "$(elapsed "$RESTORE_A_STARTED_AT" "$FIRST_COMPLETION_AT")"
 record restore-a.postgres_ready_seconds "$(elapsed "$RESTORE_A_STARTED_AT" "$RESTORE_PG_READY_AT")"
 record restore-a.pg_restore_seconds "$(elapsed "$RESTORE_PG_READY_AT" "$RESTORE_DONE_AT")"
@@ -446,6 +516,40 @@ check restore-b.held_entry_rows 1 "$(psql_q "select count(*) from usage_events w
 check restore-b.held_dispatch_rows_observed 1 \
   "$(psql_q "select count(*) from provider_dispatches where dispatch_id = '$HELD_DISPATCH_ID' and request_id = '$HELD_EVENT_ID' and outcome = 'OBSERVED'")"
 redis_counters restore-b-redis-counters.tsv
+# Recovery loss, per cost counter: spend the counter held at the failure point beyond the backup-time balance that was
+# attested. On organisation A's cap and the active key's cap it must be exactly the post-backup spend the ledger and the
+# journal record (the acknowledged window plus the held request); on every other counter, zero.
+unrecovered_total=0
+unrecovered_counters=0
+while IFS=$'\t' read -r key snapshot_micros; do
+  failure_micros="$(awk -F '\t' -v k="$key" '$1 == k && $2 == "string" { print $4 }' "$EVIDENCE_DIR/failure-redis-counters.tsv")"
+  lost=$(( ${failure_micros:-0} - snapshot_micros ))
+  expected=0
+  if [ "${key#"{$ORG_A_TAG}:"}" != "$key" ]; then
+    if [ "${key#*:credential=}" = "$key" ] || [ "${key#*:credential=$ACTIVE_KEY_ID:}" != "$key" ]; then
+      expected=$((WINDOW_LOST_MICROS + HELD_COST_MICROS))
+    fi
+  fi
+  check "restore-b.recovery.unrecovered_spend_micros.$(counter_label "$key")" "$expected" "$lost"
+  unrecovered_total=$((unrecovered_total + lost))
+  if [ "$lost" != 0 ]; then unrecovered_counters=$((unrecovered_counters + 1)); fi
+done <"$EVIDENCE_DIR/snapshot-cost-counters.tsv"
+record restore-b.recovery.unrecovered_spend_micros_total "$unrecovered_total"
+if [ "${SAFE_REFUSAL_FAILURES:-1}" = 0 ]; then
+  record acceptance.safe_refusal "passed: every budgeted key refused 503 budget_recovering, no provider call"
+else
+  record acceptance.safe_refusal "FAILED: ${SAFE_REFUSAL_FAILURES:-unknown} refusal checks failed"
+fi
+if [ "${REOPEN_FAILURES:-1}" = 0 ]; then
+  record acceptance.manual_reopening "passed: attested balances equal the backup snapshot and are enforced"
+else
+  record acceptance.manual_reopening "FAILED: ${REOPEN_FAILURES:-unknown} reopening checks failed"
+fi
+if [ "$unrecovered_total" = 0 ]; then
+  record acceptance.complete_spend_recovery "established: no spend outside the attested balances"
+else
+  record acceptance.complete_spend_recovery "not established: $unrecovered_total micros on $unrecovered_counters counters spent after the backup are not in the attested balances"
+fi
 record restore-b.rto_seconds "$(elapsed "$RESTORE_B_STARTED_AT" "$FIRST_COMPLETION_AT")"
 record restore-b.pg_restore_seconds "$(elapsed "$RESTORE_PG_READY_AT" "$RESTORE_DONE_AT")"
 record restore-b.gateway_boot_seconds "$(elapsed "$RESTORE_DONE_AT" "$GATEWAY_READY_AT")"
